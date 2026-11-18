@@ -23,6 +23,7 @@ pub(crate) use mutation_capacity::admit_mutation_capacity;
 mod snapshot_api;
 #[path = "snapshot_bundle.rs"]
 mod snapshot_bundle;
+pub(crate) use snapshot_bundle::inspect as inspect_reopening;
 #[path = "snapshot_validation.rs"]
 pub(crate) mod snapshot_validation;
 use crate::SnapshotFailure;
@@ -292,6 +293,7 @@ pub struct TenantEngine {
     revision_base: u64,
     restoration_identity: String,
     bootstrap_sha256: std::sync::OnceLock<String>,
+    pub(crate) original_recovery: std::sync::OnceLock<String>,
     application_sources: std::sync::OnceLock<crate::application_sources::SourceRootsRef>,
     access: std::sync::OnceLock<kasumi_store::StorageAccess>,
     pub(crate) snapshot_store: std::sync::OnceLock<Arc<kasumi_store::TenantStore>>,
@@ -448,6 +450,18 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
             custody_snapshot::retired(&generation.state).map_err(Into::into)
         })
     }
+    fn verify_reopen_image(
+        &self,
+        image: Option<&kasumi_store::SnapshotImage>,
+    ) -> anyhow::Result<()> {
+        if let Some(expected) = self.original_recovery.get() {
+            anyhow::ensure!(
+                image.is_some_and(|image| image.sha256() == expected),
+                "recovery snapshot differs from admitted image"
+            );
+        }
+        Ok(())
+    }
     fn prepare_restore<'a>(
         &'a self,
         context: &kasumi_raft::SnapshotRestoreContext,
@@ -468,8 +482,18 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
                 .transpose()?;
             Ok((apply, selection))
         })?;
-        let mut generation =
-            snapshot_bundle::read(self, &ValidationBaseline::from_apply(&apply), bytes, None)?;
+        // Compare against the original store only when publication installs the
+        // selected durable resolver. Transported and unselected snapshots stage fully.
+        let compare_published =
+            selection.is_some() && context.mode == kasumi_raft::SnapshotRestoreMode::Reopen;
+        let mut generation = snapshot_bundle::read_with_original(
+            self,
+            &ValidationBaseline::from_apply(&apply),
+            bytes,
+            None,
+            compare_published,
+            &|| Ok(()),
+        )?;
         kasumi_store::ScratchOperationFailure::ordinary(|| {
             let expected_revision = self
                 .revision_base
@@ -607,6 +631,10 @@ impl kasumi_raft::PreparedStateMachineRestore for PreparedTenantRestore<'_> {
         // held apply owner admits no other capture. A failure leaves the
         // restart to redo it.
         if let Some(documents) = &generation.staged_documents {
+            anyhow::ensure!(
+                selection.is_some() || !documents.reads_published(),
+                "reopened documents need the selected sources that replace them"
+            );
             documents.reconcile(store)?;
         }
         if let Some(selection) = selection {
@@ -1364,6 +1392,7 @@ impl TenantEngine {
         Ok(Self {
             restoration_identity,
             bootstrap_sha256: std::sync::OnceLock::new(),
+            original_recovery: std::sync::OnceLock::new(),
             application_sources: std::sync::OnceLock::new(),
             access: std::sync::OnceLock::new(),
             snapshot_store: std::sync::OnceLock::new(),
@@ -2376,7 +2405,7 @@ impl TenantEngine {
         reader: &mut dyn std::io::Read,
         expected: Option<crate::snapshot_codec::StreamSummary>,
     ) -> std::result::Result<Generation, SnapshotFailure> {
-        self.prepare_snapshot_reader_checked(baseline, disk, reader, expected, &|| Ok(()))
+        self.prepare_snapshot_reader_checked(baseline, disk, reader, expected, None, &|| Ok(()))
     }
 
     fn prepare_snapshot_reader_checked(
@@ -2385,6 +2414,7 @@ impl TenantEngine {
         disk: &Arc<kasumi_store::ScratchDisk>,
         reader: &mut dyn std::io::Read,
         expected: Option<crate::snapshot_codec::StreamSummary>,
+        published: Option<&Arc<kasumi_store::TenantStore>>,
         check: &(dyn Fn() -> anyhow::Result<()> + Send + Sync),
     ) -> std::result::Result<Generation, SnapshotFailure> {
         check()?;
@@ -2397,7 +2427,8 @@ impl TenantEngine {
             target_resolutions,
             summary,
             documents,
-        } = crate::snapshot_codec::read(disk, reader).map_err(SnapshotFailure::from)?;
+        } = crate::snapshot_codec::read_reopening(disk, reader, published)
+            .map_err(SnapshotFailure::from)?;
         if expected.is_some_and(|expected| expected != summary) {
             return Err(Error::new(
                 ErrorCode::Corruption,

@@ -1008,6 +1008,14 @@ pub(crate) fn read(
     disk: &Arc<kasumi_store::ScratchDisk>,
     reader: &mut dyn Read,
 ) -> std::result::Result<Decoded, kasumi_store::ScratchOperationFailure> {
+    read_reopening(disk, reader, None)
+}
+
+pub(crate) fn read_reopening(
+    disk: &Arc<kasumi_store::ScratchDisk>,
+    reader: &mut dyn Read,
+    published: Option<&Arc<kasumi_store::TenantStore>>,
+) -> std::result::Result<Decoded, kasumi_store::ScratchOperationFailure> {
     let mut state: Option<TenantState> = None;
     let mut receipts: Option<crate::mutation_receipt::Builder> = None;
     let mut backup_bindings: Option<crate::backup_binding::Builder> = None;
@@ -1089,6 +1097,14 @@ pub(crate) fn read(
                 &state.tenant,
                 &state.incarnation,
             )?);
+            if let Some(store) = published {
+                kasumi_store::ScratchOperationFailure::ordinary(|| {
+                    documents
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!("document builder absent"))?
+                        .compare_published(store, &state.tenant, &state.incarnation)
+                })?;
+            }
         }
         kasumi_store::ScratchOperationFailure::ordinary(|| {
             let state = state

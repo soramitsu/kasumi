@@ -335,7 +335,7 @@ impl Decoder<'_> {
 
 /// Verify both framing layers and their actual typed counts/digests with fixed
 /// buffers. No JSON DTO or aggregate permanent history is allocated here.
-pub(super) fn inspect(reader: &mut dyn Read) -> Result<crate::snapshot_codec::StreamSummary> {
+pub(crate) fn inspect(reader: &mut dyn Read) -> Result<crate::snapshot_codec::StreamSummary> {
     let mut decoder = Decoder {
         reader,
         digest: Sha256::new(),
@@ -435,6 +435,17 @@ pub(super) fn read_checked(
     expected: Option<crate::snapshot_codec::StreamSummary>,
     check: &(dyn Fn() -> anyhow::Result<()> + Send + Sync),
 ) -> std::result::Result<Generation, kasumi_store::ScratchOperationFailure> {
+    read_with_original(engine, baseline, reader, expected, false, check)
+}
+
+pub(super) fn read_with_original(
+    engine: &TenantEngine,
+    baseline: &ValidationBaseline<'_>,
+    reader: &mut dyn Read,
+    expected: Option<crate::snapshot_codec::StreamSummary>,
+    compare_published: bool,
+    check: &(dyn Fn() -> anyhow::Result<()> + Send + Sync),
+) -> std::result::Result<Generation, kasumi_store::ScratchOperationFailure> {
     let (store, mut decoder, source) = kasumi_store::ScratchOperationFailure::ordinary(|| {
         check()?;
         baseline.current_for(engine)?;
@@ -478,6 +489,7 @@ pub(super) fn read_checked(
             store.scratch_disk(),
             &mut logical,
             expected,
+            compare_published.then_some(store),
             check,
         )
         .map_err(crate::SnapshotFailure::into_scratch_failure)?;

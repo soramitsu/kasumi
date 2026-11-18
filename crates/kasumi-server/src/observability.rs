@@ -159,6 +159,9 @@ pub(crate) struct CapacityObservation {
     pub documents: u64,
     pub logical_bytes: u64,
     pub logical_budget_bytes: u64,
+    pub mutation_receipts: u64,
+    pub mutation_receipt_bytes: u64,
+    pub mutation_receipt_budget_bytes: u64,
     pub snapshot_disk_budget_bytes: u64,
     pub permanent_staged_bytes: u64,
     pub reserved_staged_terminal_bytes: u64,
@@ -949,6 +952,9 @@ impl Observation {
             if let Some(capacity) = &group.capacity {
                 group_gauge!("documents", capacity.documents);
                 group_gauge!("logical_bytes", capacity.logical_bytes);
+                group_gauge!("mutation_receipts", capacity.mutation_receipts);
+                group_gauge!("mutation_receipt_bytes", capacity.mutation_receipt_bytes);
+                group_gauge!("mutation_receipt_budget_bytes", capacity.mutation_receipt_budget_bytes);
                 group_gauge!("logical_budget_bytes", capacity.logical_budget_bytes);
                 group_gauge!(
                     "snapshot_disk_budget_bytes",
