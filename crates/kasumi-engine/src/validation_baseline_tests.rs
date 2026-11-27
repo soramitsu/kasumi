@@ -1415,3 +1415,74 @@ async fn validation_baseline_real_ordered_retirement_uses_apply_prior_without_pu
     drop(response);
     fixture.close().await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(
+    clippy::result_large_err,
+    reason = "The fixture retains original storage failure ownership."
+)]
+async fn snapshot_bundle_preserves_destination_capacity_and_integrity_failures()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    use std::io;
+    // Headers and short writes succeed. Refuse the first full logical chunk inside the encoder.
+    struct RefuseChunk {
+        minimum_write: usize,
+        kind: io::ErrorKind,
+        refused: bool,
+    }
+    impl io::Write for RefuseChunk {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.len() >= self.minimum_write {
+                self.refused = true;
+                return Err(io::Error::from(self.kind));
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let fixture = SourceFixture::new().await?;
+    // A large valid policy makes the real structured writer flush a full chunk.
+    let engine = TenantEngine::new(
+        "validation".into(),
+        uuid::Uuid::from_u128(0x765).to_string(),
+        Policy {
+            grants: (0..1400)
+                .map(|n| Grant {
+                    principal: format!("owner-{n:05}"),
+                    collection: None,
+                    actions: BTreeSet::from([Action::Admin]),
+                })
+                .collect(),
+            strict_read_audit: false,
+        },
+        Limits::default(),
+    )?;
+    let generation = engine.generation()?;
+    for kind in [io::ErrorKind::StorageFull, io::ErrorKind::InvalidData] {
+        let mut output = RefuseChunk {
+            minimum_write: 64 << 10,
+            kind,
+            refused: false,
+        };
+        let error =
+            snapshot_bundle::write(&generation, fixture.stores.application(), &mut output).unwrap_err();
+        assert!(output.refused, "fixture did not enter a full logical chunk");
+        let io = error.downcast_ref::<io::Error>().map(io::Error::kind);
+        let db = error.downcast_ref::<Error>().map(|e| e.code);
+        assert_eq!(io, Some(kind));
+        assert_eq!(db, None);
+
+        output.minimum_write = 1;
+        output.refused = false;
+        let public_error = TenantEngine::write_generation(&generation, &mut output).unwrap_err();
+        assert!(output.refused);
+        assert_eq!(public_error.code, ErrorCode::Corruption);
+        assert_eq!(public_error.message, "snapshot encoding failed");
+    }
+    drop(generation);
+    drop(engine);
+    fixture.close().await?;
+    Ok(())
+}

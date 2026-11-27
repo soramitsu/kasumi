@@ -2328,11 +2328,22 @@ impl TenantEngine {
         generation: &Generation,
         writer: &mut dyn std::io::Write,
     ) -> Result<()> {
+        Self::encode_generation(generation, writer, |_| {
+            Error::new(ErrorCode::Corruption, "snapshot encoding failed")
+        })
+    }
+
+    // The public logical snapshot classifies row encoding failures here. A
+    // bundle retains the original for its owner's pre-publication decision.
+    pub(crate) fn encode_generation<E: From<Error>>(
+        generation: &Generation,
+        writer: &mut dyn std::io::Write,
+        classify_rows: impl FnOnce(anyhow::Error) -> E,
+    ) -> std::result::Result<(), E> {
         if !generation.snapshot_accounting.fits(&generation.state)? {
-            return Err(Error::new(
-                ErrorCode::Corruption,
-                "snapshot byte accounting mismatch",
-            ));
+            return Err(
+                Error::new(ErrorCode::Corruption, "snapshot byte accounting mismatch").into(),
+            );
         }
         crate::snapshot_codec::write_with_resolver(
             &generation.state,
@@ -2343,7 +2354,7 @@ impl TenantEngine {
             generation.document_resolver(),
             writer,
         )
-        .map_err(|_| Error::new(ErrorCode::Corruption, "snapshot encoding failed"))
+        .map_err(classify_rows)
     }
 
     pub(crate) fn logical_snapshot(

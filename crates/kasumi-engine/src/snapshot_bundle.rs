@@ -165,7 +165,7 @@ pub(super) fn write(
         encoder: &mut encoder,
         buffer: Vec::with_capacity(CHUNK),
     };
-    TenantEngine::write_generation(generation, &mut logical)?;
+    TenantEngine::encode_generation(generation, &mut logical, std::convert::identity)?;
     logical.finish()?;
     let retention = &generation.state.audit_retention;
     let mut expected = retention
