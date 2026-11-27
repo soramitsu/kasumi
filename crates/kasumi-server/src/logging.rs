@@ -79,7 +79,7 @@ pub(crate) fn original_engine_open_failed(tenant: &str, original: &kasumi_engine
     );
 }
 
-fn snapshot_failure_class(original: &kasumi_engine::SnapshotFailure) -> &'static str {
+pub(crate) fn snapshot_failure_class(original: &kasumi_engine::SnapshotFailure) -> &'static str {
     use kasumi_engine::SnapshotFailure;
     match original {
         SnapshotFailure::AdmissionRefused(kasumi_store::ScratchAdmissionRefusal::Busy) => {

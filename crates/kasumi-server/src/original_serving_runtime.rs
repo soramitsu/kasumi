@@ -900,6 +900,7 @@ impl OriginalRecoveries {
         let seat = self.seat(index).await;
         seat.node_start_observation.with_disposal_panic(inspect)
     }
+    #[cfg(test)]
     pub(crate) async fn with_failure<R>(
         &self,
         index: usize,
@@ -1152,6 +1153,32 @@ impl Drop for RpcConstructorGuard<'_> {
         if self.original.empty() {
             self.phase.store(0, Ordering::SeqCst);
             self.claimed.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Fixed fields copied from the tenant recovery seat while it is locked.
+pub(super) struct OriginalReopenObservation {
+    pub(super) stage: &'static str,
+    pub(super) failure_class: &'static str,
+    pub(super) fresh_attempt: bool,
+}
+
+impl RecoverySeat {
+    fn reopen_observation(&self, fresh_attempt: bool) -> OriginalReopenObservation {
+        OriginalReopenObservation {
+            stage: self.failure.as_ref().map_or_else(
+                || self.stage(),
+                |failure| {
+                    failure
+                        .source_stage()
+                        .map_or("unclassified", |stage| stage.class())
+                },
+            ),
+            failure_class: self.failure.as_ref().map_or("unclassified", |failure| {
+                crate::logging::snapshot_failure_class(failure.original())
+            }),
+            fresh_attempt,
         }
     }
 }
@@ -1427,23 +1454,23 @@ impl Administration {
     }
 
     #[cfg(test)]
-    pub(crate) async fn test_original_reopen_stage(
+    pub(crate) async fn test_original_reopen_observation(
         &self,
         tenant: &str,
         incarnation: &str,
-    ) -> Option<&'static str> {
+    ) -> Option<(&'static str, &'static str, bool)> {
         let _manager = self.gate.enter().await.unwrap();
         self.recover_original(tenant, incarnation)
             .await
             .err()
-            .map(|error| error.stage)
+            .map(|error| (error.stage, error.failure_class, error.fresh_attempt))
     }
 
     pub(super) async fn recover_original(
         &self,
         tenant: &str,
         incarnation: &str,
-    ) -> std::result::Result<(), OriginalRecoveryObservation> {
+    ) -> std::result::Result<(), OriginalReopenObservation> {
         let Some(index) = self
             .config
             .tenants
@@ -1455,10 +1482,7 @@ impl Administration {
         let index = index + 1;
         let mut seat = self.original_recoveries.seat(index).await;
         if !seat.empty() {
-            return Err(OriginalRecoveryObservation {
-                index,
-                stage: seat.stage(),
-            });
+            return Err(seat.reopen_observation(false));
         }
         let body = self
             .recover_original_body(tenant, incarnation, &mut seat)
@@ -1539,13 +1563,15 @@ impl Administration {
                     )
                     .await;
                 }
-                let stage = seat.stage();
+                // Even a resource-free refusal that we are about to release has
+                // a fixed native class. Copy it before retiring that diagnostic.
+                let observation = seat.reopen_observation(true);
                 seat.release_drained_stores_after_admission_refusal();
                 if seat.native_free_failure() {
                     // This retires only a statically native-free diagnostic.
                     drop(seat.failure.take());
                 }
-                Err(OriginalRecoveryObservation { index, stage })
+                Err(observation)
             }
         }
     }
@@ -2062,7 +2088,25 @@ mod tests {
     }
 
     #[test]
-    fn recover_stage_is_the_only_logged_class_of_a_failed_attempt() {
+    fn retained_original_reopen_keeps_its_native_failure_class_without_another_attempt() {
+        let cause = std::io::Error::new(std::io::ErrorKind::StorageFull, "private fixture detail");
+        let seat = RecoverySeat {
+            failure: Some(OriginalRecoveryFailure::snapshot_at(
+                cause.into(),
+                RecoverStage::AdmissionReserve,
+            )),
+            ..Default::default()
+        };
+        assert!(!seat.native_free_failure());
+        let observed = seat.reopen_observation(false);
+        assert_eq!(observed.stage, "admission_reserve");
+        assert_eq!(observed.failure_class, "io_storage_full");
+        assert!(!observed.fresh_attempt);
+        assert!(seat.failure.is_some());
+    }
+
+    #[test]
+    fn recover_stage_comes_only_from_the_typed_failure() {
         let failed: Result<()> = Err(anyhow::anyhow!("provider https://private.example/key"));
         let error = failed.context(RecoverStage::StorageOpen).unwrap_err();
         let stage = error.downcast_ref::<RecoverStage>().copied();

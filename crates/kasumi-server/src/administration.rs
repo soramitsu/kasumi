@@ -1603,20 +1603,13 @@ impl Administration {
             {
                 // Only fixed classes leave this boundary; the error chain may
                 // carry provider, path or transport detail and is not logged.
-                let recover_stage = self
-                    .original_recoveries
-                    .with_failure(error.index, |original| {
-                        original
-                            .source_stage()
-                            .map_or("unclassified", |stage| stage.class())
-                    })
-                    .await
-                    .unwrap_or(error.stage);
                 let closure_cause = self.record_failed_admission(tenant, &route.incarnation);
                 tracing::warn!(
                     tenant,
                     event = "original_tenant_recovery_failed",
-                    recover_stage,
+                    recover_stage = error.stage,
+                    failure_class = error.failure_class,
+                    fresh_attempt = error.fresh_attempt,
                     closure_cause,
                     "original tenant remains closed pending fresh admission"
                 );
