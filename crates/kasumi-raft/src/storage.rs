@@ -489,6 +489,9 @@ impl LogStore {
             Ok(()) => Ok(LocalAppend::Committed),
             Err(error) => crate::capacity_refusal::take(error)
                 .map(|()| LocalAppend::Refused)
+                .inspect_err(|error| {
+                    crate::write_diagnostics::local_operation("journal_append", error)
+                })
                 .map_err(err),
         }
     }
@@ -813,6 +816,9 @@ impl LogStore {
             Ok(()) => Ok(true),
             Err(error) => crate::capacity_refusal::take(error)
                 .map(|()| false)
+                .inspect_err(|error| {
+                    crate::write_diagnostics::local_operation("snapshot_purge", error)
+                })
                 .map_err(err),
         }
     }
@@ -1564,6 +1570,7 @@ impl CoveringSnapshot for crate::local::LocalSnapshot {
 impl SnapshotBuilder {
     async fn build<O: CoveringSnapshot>(&mut self) -> Result<O, StorageError<u64>> {
         let gate = self.machine.snapshot_gate.clone().lock_owned().await;
+        let local = O::deferred().is_some();
         let captured = match &self.captured {
             Ok(captured) => captured.clone(),
             // A capture refused for capacity left nothing to build.
@@ -1572,7 +1579,12 @@ impl SnapshotBuilder {
                     Some(deferred) if crate::capacity_refusal::scratch_refused(error) => {
                         Ok(deferred)
                     }
-                    _ => Err(err(error)),
+                    _ => {
+                        if local {
+                            crate::write_diagnostics::local_snapshot("snapshot_capture", error);
+                        }
+                        Err(err(error))
+                    }
                 };
             }
         };
@@ -1591,11 +1603,20 @@ impl SnapshotBuilder {
                         Some(deferred) if crate::capacity_refusal::scratch_refused(&error) => {
                             Ok(deferred)
                         }
-                        _ => Err(error),
+                        _ => {
+                            if local {
+                                crate::write_diagnostics::local_snapshot(
+                                    "snapshot_scratch_seat",
+                                    &error,
+                                );
+                            }
+                            Err(error)
+                        }
                     };
                 }
             };
             let failure = StorageWorkFailure::new(failed.clone());
+            let mut stage = "snapshot_access";
             let result = (|| -> Result<O, ScratchOperationFailure> {
                 let _gate = gate;
                 ensure!(
@@ -1603,10 +1624,12 @@ impl SnapshotBuilder {
                     "state machine requires recovery"
                 );
                 domains.check_access()?;
+                stage = "snapshot_read_current";
                 if let Some(current) = load_snapshot(&store, limit)?
                     && current.meta.last_log_id.map(|id| id.index)
                         >= captured.meta.last_log_id.map(|id| id.index)
                 {
+                    stage = "snapshot_verify_current";
                     validate_snapshot_coverage(&domains, &current, limit)?;
                     if current.meta.last_log_id.map(|id| id.index)
                         == captured.meta.last_log_id.map(|id| id.index)
@@ -1629,16 +1652,22 @@ impl SnapshotBuilder {
                     kind: SnapshotKind::Application,
                     meta: logical.meta.clone(),
                     backend: {
+                        stage = "snapshot_open_spool";
                         let mut spool = EncryptedSpool::new(store.scratch_disk(), limit)?;
+                        stage = "snapshot_encode_generation";
                         logical.backend.write(&mut spool)?;
+                        stage = "snapshot_freeze";
                         SnapshotImage::freeze(spool)?
                     },
                     retirement: logical.retirement.clone(),
                     first_membership: logical.first_membership.clone(),
                     initialization_association: logical.initialization_association.clone(),
                 };
+                stage = "snapshot_encode_envelope";
                 let (covering, image) = O::captured(&captured, limit, &snapshot_buffers)?;
+                stage = "snapshot_stage_chunks";
                 let mut pending = stage_snapshot(&domains, &image, limit, &captured)?;
+                stage = "snapshot_checkpoint";
                 pending
                     .application
                     .extend(
@@ -1650,6 +1679,7 @@ impl SnapshotBuilder {
                                 meta: captured.meta.clone(),
                             })?,
                     );
+                stage = "snapshot_publish";
                 let publication = applied
                     .lock()
                     .map_err(|_| anyhow::anyhow!("applied publication lock poisoned"))?;
@@ -1662,6 +1692,7 @@ impl SnapshotBuilder {
                 // Once the image is published its predecessor's chunks are
                 // garbage: the next build or open removes what a refused
                 // standalone cleanup leaves.
+                stage = "snapshot_cleanup";
                 if let Err(error) = cleanup_snapshots(&store, limit) {
                     match O::deferred() {
                         Some(_) => crate::capacity_refusal::take(error)?,
@@ -1684,7 +1715,12 @@ impl SnapshotBuilder {
             };
             match &result {
                 Ok(_) => failure.complete(),
-                Err(_) => drop(failure),
+                Err(error) => {
+                    if local {
+                        crate::write_diagnostics::local_snapshot(stage, error);
+                    }
+                    drop(failure);
+                }
             }
             scratch_guard.capture_result(result)
         })

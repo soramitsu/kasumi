@@ -82,6 +82,84 @@ fn classify(error: &anyhow::Error) -> ErrorClass {
     }
 }
 
+/// At the local storage boundary the OpenRaft adapter will convert the
+/// original into an opaque storage error. Project only fixed types while the
+/// original is still borrowed. This never inspects or retires a census entry.
+#[derive(Debug, PartialEq, Eq)]
+struct LocalErrorClass {
+    source: &'static str,
+    io: Option<std::io::ErrorKind>,
+    database: Option<kasumi_types::ErrorCode>,
+}
+
+impl LocalErrorClass {
+    fn source(source: &'static str) -> Self {
+        Self {
+            source,
+            io: None,
+            database: None,
+        }
+    }
+
+    fn operation(error: &anyhow::Error) -> Self {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            return Self {
+                io: Some(io.kind()),
+                ..Self::source("io")
+            };
+        }
+        if let Some(database) = error.downcast_ref::<kasumi_types::Error>() {
+            return Self {
+                database: Some(database.code),
+                ..Self::source("database")
+            };
+        }
+        Self::source(if error.is::<kasumi_store::NodeScopedWriteFailure>() {
+            "native_write"
+        } else if error.is::<kasumi_store::NodeScopedReadFailure>() {
+            "native_read"
+        } else if error.is::<kasumi_store::NodeScopedReadRetirement>() {
+            "native_read_retirement"
+        } else if error.is::<kasumi_store::PointRetirementFailure>() {
+            "point_retirement"
+        } else if error.is::<kasumi_store::KeyAccessDenied>() {
+            "key_access_denied"
+        } else if error.is::<serde_json::Error>() {
+            "json"
+        } else {
+            "unclassified"
+        })
+    }
+
+    fn scratch(error: &kasumi_store::ScratchOperationFailure) -> Self {
+        use kasumi_store::{ScratchAdmissionRefusal, ScratchOperationFailure};
+        match error {
+            ScratchOperationFailure::Operation(error) => Self::operation(error),
+            ScratchOperationFailure::Creation(_) => Self::source("scratch_creation"),
+            ScratchOperationFailure::AdmissionRefused(ScratchAdmissionRefusal::Busy) => {
+                Self::source("scratch_busy")
+            }
+            ScratchOperationFailure::AdmissionRefused(ScratchAdmissionRefusal::Sealed) => {
+                Self::source("scratch_sealed")
+            }
+        }
+    }
+}
+
+pub(super) fn local_operation(stage: &'static str, error: &anyhow::Error) {
+    eprintln!(
+        "Kasumi local storage failure: stage={stage} class={:?}",
+        LocalErrorClass::operation(error)
+    );
+}
+
+pub(super) fn local_snapshot(stage: &'static str, error: &kasumi_store::ScratchOperationFailure) {
+    eprintln!(
+        "Kasumi local storage failure: stage={stage} class={:?}",
+        LocalErrorClass::scratch(error)
+    );
+}
+
 fn observation(stage: &'static str, value: ApplyObservationRef<'_>) {
     let state = match value {
         ApplyObservationRef::NotEntered => "not_entered",
@@ -176,6 +254,25 @@ mod tests {
         }
     }
     impl std::error::Error for Opaque {}
+
+    #[test]
+    fn local_storage_classes_never_render_the_original_or_private_context() {
+        let error =
+            anyhow::Error::from(std::io::Error::new(std::io::ErrorKind::InvalidData, Opaque))
+                .context("private row");
+        assert_eq!(
+            LocalErrorClass::operation(&error),
+            LocalErrorClass {
+                io: Some(std::io::ErrorKind::InvalidData),
+                ..LocalErrorClass::source("io")
+            }
+        );
+        let unknown = kasumi_store::ScratchOperationFailure::from(anyhow::Error::new(Opaque));
+        assert_eq!(
+            LocalErrorClass::scratch(&unknown),
+            LocalErrorClass::source("unclassified")
+        );
+    }
 
     #[test]
     fn diagnostics_keep_source_labels_and_never_format_opaque_payloads() {
