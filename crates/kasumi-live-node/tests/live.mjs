@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  copyFileSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 
 const addon = resolve(process.env.KASUMI_LIVE_ADDON ?? 'target/release/kasumi_live_node.node');
-const { LiveDatabase } = createRequire(import.meta.url)(addon);
+const { LiveDatabase, ReadOnlyLiveDatabase } = createRequire(import.meta.url)(addon);
 const buf = (value) => Buffer.from(value);
 const empty = Buffer.alloc(0);
 
@@ -250,4 +254,452 @@ test('shared backing is rejected before native borrowing even with a shadowed bu
   assert.throws(() => db.rangePacked({limit: 4, end: shared}), /private ArrayBuffer/);
   assert.equal(db.sequence(), 0n);
   assert.equal(db.get(buf('key')), null);
+});
+
+// ---- Read-only handles ----
+
+/** A deterministic generator, so a failing seed reproduces. */
+function generator(seed) {
+  let state = seed >>> 0 || 1;
+  const next = () => {
+    state ^= state << 13; state >>>= 0;
+    state ^= state >>> 17;
+    state ^= state << 5; state >>>= 0;
+    return state;
+  };
+  return {
+    below: (n) => next() % n,
+    bytes: (n) => { const out = Buffer.alloc(n); for (let i = 0; i < n; i++) out[i] = next() & 0xff; return out; },
+  };
+}
+
+/** Binary keys including the empty key, NUL and 0xff bytes, and a common prefix. */
+function keyPool(rng, count) {
+  const keys = [empty, buf([0]), buf([0, 0]), buf([0xff]), buf([0xff, 0xff, 0xff])];
+  while (keys.length < count) {
+    const kind = rng.below(3);
+    keys.push(kind === 0 ? rng.bytes(1 + rng.below(6))
+      : kind === 1 ? buf(`doc/${String(rng.below(100000)).padStart(6, '0')}`)
+        : Buffer.concat([buf('idx\0'), rng.bytes(rng.below(12))]));
+  }
+  return keys;
+}
+
+function randomBatch(rng, keys, valueBytes) {
+  const batch = [];
+  for (let n = 1 + rng.below(16); n > 0; n--) {
+    const key = keys[rng.below(keys.length)];
+    batch.push(rng.below(5) === 0 ? { key } : { key, value: rng.bytes(rng.below(valueBytes)) });
+  }
+  return batch;
+}
+
+function applyBatch(model, batch) {
+  for (const { key, value } of batch) {
+    if (value === undefined) model.delete(key.toString('hex'));
+    else model.set(key.toString('hex'), { key, value });
+  }
+}
+
+const sortedRows = (model) => [...model.values()].sort((a, b) => Buffer.compare(a.key, b.key));
+
+/** The rows a range must return, computed from the model alone. */
+function expectedRange(sorted, options) {
+  let rows = sorted.filter(({ key }) => {
+    if (options.start !== undefined) {
+      const order = Buffer.compare(key, options.start);
+      if (order < 0 || (order === 0 && options.startExclusive)) return false;
+    }
+    if (options.end !== undefined) {
+      const order = Buffer.compare(key, options.end);
+      if (order > 0 || (order === 0 && !options.endInclusive)) return false;
+    }
+    return true;
+  });
+  if (options.reverse) rows = rows.reverse();
+  return rows.slice(0, options.limit);
+}
+
+function pack(rows) {
+  return Buffer.concat(rows.flatMap((row) => [row.key, row.value].flatMap((field) => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(field.length);
+    return [length, field];
+  })));
+}
+
+/** Every row, read in pages that resume after the last key. */
+function scanAll(db) {
+  const rows = [];
+  let start;
+  for (;;) {
+    const page = db.range({ limit: 4096, start, startExclusive: start !== undefined });
+    rows.push(...page);
+    if (page.length < 4096) return rows;
+    start = page.at(-1).key;
+  }
+}
+
+/** Names, types, modes, inodes, sizes, modification and change times and bytes under a directory. */
+function inventory(root) {
+  const entries = {};
+  const visit = (path) => {
+    const stat = lstatSync(path, { bigint: true });
+    entries[path] = [stat.mode, stat.ino, stat.nlink, stat.size, stat.mtimeNs, stat.ctimeNs,
+      stat.isFile() ? createHash('sha256').update(readFileSync(path)).digest('hex') : null];
+    if (stat.isDirectory()) for (const name of readdirSync(path)) visit(join(path, name));
+  };
+  visit(root);
+  return entries;
+}
+
+function unchanged(root, read) {
+  const before = inventory(root);
+  const result = read();
+  assert.deepEqual(inventory(root), before, 'a read-only operation changed files');
+  return result;
+}
+
+const walName = (directory) => {
+  const names = readdirSync(directory).filter((name) => name.includes('-wal-'));
+  assert.equal(names.length, 1);
+  return names[0];
+};
+
+function thrown(call) {
+  try {
+    call();
+  } catch (error) {
+    return error.message;
+  }
+  assert.fail('expected an exception');
+}
+
+test('read-only handles return exactly what the writer returns for every bound, direction and limit', (t) => {
+  const seed = Number(process.env.KASUMI_PARITY_SEED ?? 0x5eed);
+  const rng = generator(seed);
+  const root = fixture(t);
+  mkdirSync(root);
+  const path = join(root, 'db');
+  const writer = LiveDatabase.create(path, 512 << 10);
+  t.after(() => writer.close());
+  const keys = keyPool(rng, 700);
+  const model = new Map();
+  for (let n = 0; n < 400; n++) {
+    const batch = randomBatch(rng, keys, n % 50 === 0 ? 40000 : 1500);
+    writer.commit(batch);
+    applyBatch(model, batch);
+    if (n === 150 || n === 320) writer.checkpoint();
+  }
+  // Both handles stay open on identical bytes: the reader opens a copy.
+  const copy = join(root, 'copy');
+  cpSync(path, copy, { recursive: true });
+  const reader = ReadOnlyLiveDatabase.open(copy);
+  t.after(() => reader.close());
+  const sorted = sortedRows(model);
+  assert.equal(reader.sequence(), writer.sequence());
+  assert.deepEqual(scanAll(reader), sorted);
+
+  unchanged(root, () => {
+    const probes = [undefined, empty, buf([0]), buf([0xff, 0xff, 0xff, 0xff]), buf('doc/'), buf('idx\0')];
+    for (let i = 0; i < 40; i++) probes.push(sorted[rng.below(sorted.length)].key);
+    for (let i = 0; i < 10; i++) probes.push(rng.bytes(1 + rng.below(5)));
+    const flags = [undefined, false, true];
+    const limits = [0, 1, 2, 3, 17, 255, 4096];
+    let checked = 0;
+    const check = (options) => {
+      const message = `seed ${seed} ${JSON.stringify(options)}`;
+      const wanted = expectedRange(sorted, options);
+      const rows = reader.range(options);
+      assert.deepEqual(rows, writer.range(options), message);
+      assert.deepEqual(rows, wanted, message);
+      const page = reader.rangePacked(options);
+      assert.deepEqual(page, writer.rangePacked(options), message);
+      assert.deepEqual(page, pack(wanted), message);
+      checked++;
+    };
+    // Every flag combination around fixed probes, then random mixtures.
+    for (const start of probes.slice(0, 8)) {
+      for (const end of probes.slice(0, 8)) {
+        for (const startExclusive of flags) {
+          for (const endInclusive of flags) {
+            for (const reverse of flags) {
+              check({ limit: limits[checked % limits.length], start, end, startExclusive, endInclusive, reverse });
+            }
+          }
+        }
+      }
+    }
+    for (let i = 0; i < 1500; i++) {
+      check({
+        limit: rng.below(4) === 0 ? rng.below(4097) : limits[rng.below(limits.length)],
+        start: probes[rng.below(probes.length)],
+        end: probes[rng.below(probes.length)],
+        startExclusive: flags[rng.below(3)],
+        endInclusive: flags[rng.below(3)],
+        reverse: flags[rng.below(3)],
+      });
+    }
+    assert.equal(checked, 8 * 8 * 27 + 1500);
+
+    const destination = Buffer.alloc(2048);
+    for (const key of [...keys, buf('absent'), rng.bytes(9)]) {
+      const value = reader.get(key);
+      assert.deepEqual(value, writer.get(key));
+      assert.deepEqual(value, model.get(key.toString('hex'))?.value ?? null);
+      for (const size of [0, 1, 2048]) {
+        const mine = Buffer.alloc(size, 0xee);
+        const theirs = Buffer.alloc(size, 0xee);
+        assert.equal(reader.getInto(key, mine), writer.getInto(key, theirs));
+        assert.deepEqual(mine, theirs);
+      }
+      assert.equal(reader.getInto(key, destination), value?.length ?? null);
+    }
+
+    // The same arguments are refused with the same messages.
+    const shared = Buffer.from(new SharedArrayBuffer(8));
+    const invalid = [
+      (db) => db.range({ limit: -1 }), (db) => db.range({ limit: 1.5 }), (db) => db.range({ limit: 4097 }),
+      (db) => db.range({ limit: NaN }), (db) => db.range({ limit: Infinity }), (db) => db.range({}),
+      (db) => db.rangePacked({ limit: 4097 }), (db) => db.range({ limit: 1, start: 'text' }),
+      (db) => db.range({ limit: 1, end: shared }), (db) => db.range({ limit: 1, start: Buffer.alloc(4097) }),
+      (db) => db.range({ limit: 1, reverse: 'yes' }), (db) => db.get(shared), (db) => db.get(Buffer.alloc(4097)),
+      (db) => db.get('text'), (db) => db.getInto(empty, 'text'), (db) => db.getInto(shared, destination),
+    ];
+    for (const call of invalid) assert.equal(thrown(() => call(reader)), thrown(() => call(writer)));
+  });
+
+  // A page above 64 MiB is refused the same way.
+  const large = Buffer.alloc(32 << 20, 7);
+  writer.commit([{ key: buf('large-a'), value: large }]);
+  writer.commit([{ key: buf('large-b'), value: large }]);
+  const bigCopy = join(root, 'big');
+  cpSync(path, bigCopy, { recursive: true });
+  const big = ReadOnlyLiveDatabase.open(bigCopy);
+  try {
+    const options = { limit: 2, start: buf('large-a'), end: buf('large-b'), endInclusive: true };
+    assert.equal(thrown(() => big.range(options)), thrown(() => writer.range(options)));
+    assert.equal(thrown(() => big.rangePacked(options)), thrown(() => writer.rangePacked(options)));
+    assert.match(thrown(() => big.range(options)), /range exceeds 64 MiB/);
+    assert.equal(big.get(buf('large-b')).length, large.length);
+  } finally { big.close(); }
+
+  reader.close();
+  reader.close();
+  for (const call of [() => reader.get(empty), () => reader.range({ limit: 1 }), () => reader.sequence()]) {
+    assert.match(thrown(call), /closed/);
+  }
+});
+
+test('read-only handles open as of any sequence from the checkpoint to the last complete frame', (t) => {
+  const rng = generator(0xa5a5);
+  const root = fixture(t);
+  mkdirSync(root);
+  const path = join(root, 'db');
+  const writer = LiveDatabase.create(path, 512 << 10);
+  const keys = keyPool(rng, 300);
+  const log = [];
+  for (let n = 0; n < 240; n++) {
+    const batch = n % 41 === 40 ? [] : randomBatch(rng, keys, 6000);
+    assert.equal(writer.commit(batch), BigInt(n + 1));
+    log.push(batch);
+    if (n === 100) writer.checkpoint();
+  }
+  writer.close();
+  const latest = ReadOnlyLiveDatabase.open(path);
+  const bounds = latest.sequenceBounds();
+  latest.close();
+  assert.equal(typeof bounds.checkpoint, 'bigint');
+  assert.equal(bounds.last, 240n);
+  assert(bounds.checkpoint > 101n && bounds.checkpoint < 238n, `${bounds.checkpoint}`);
+
+  unchanged(root, () => {
+    const model = new Map();
+    for (let sequence = 1n; sequence <= bounds.last; sequence++) {
+      applyBatch(model, log[Number(sequence) - 1]);
+      if (sequence < bounds.checkpoint) continue;
+      const view = ReadOnlyLiveDatabase.open(path, { throughSequence: sequence });
+      try {
+        assert.equal(view.sequence(), sequence);
+        assert.deepEqual(view.sequenceBounds(), bounds);
+        assert.deepEqual(scanAll(view), sortedRows(model), `as of ${sequence}`);
+        const reverse = view.range({ limit: 4096, reverse: true });
+        assert.deepEqual(reverse, sortedRows(model).reverse().slice(0, 4096));
+      } finally { view.close(); }
+    }
+    for (const [throughSequence, pattern] of [
+      [bounds.checkpoint - 1n, /below the checkpoint sequence/],
+      [0n, /below the checkpoint sequence/],
+      [bounds.last + 1n, /beyond the last complete WAL sequence/],
+      [2n ** 64n - 1n, /beyond the last complete WAL sequence/],
+      [5, /throughSequence must be a bigint/],
+      ['5', /throughSequence must be a bigint/],
+      [-1n, /from 0 through 2\^64 - 1/],
+      [2n ** 64n, /from 0 through 2\^64 - 1/],
+    ]) {
+      assert.throws(() => ReadOnlyLiveDatabase.open(path, { throughSequence }), pattern);
+    }
+    assert.throws(() => ReadOnlyLiveDatabase.open(path, { allowIncompleteTail: 'yes' }));
+    for (const options of [undefined, null, {}, { allowIncompleteTail: true }, { throughSequence: undefined }]) {
+      const view = ReadOnlyLiveDatabase.open(path, options);
+      assert.equal(view.sequence(), 240n);
+      view.close();
+    }
+  });
+});
+
+test('a copy that ends inside a WAL frame opens only on request, as recovery would read it', (t) => {
+  const rng = generator(0x7a11);
+  const root = fixture(t);
+  mkdirSync(root);
+  const path = join(root, 'db');
+  const writer = LiveDatabase.create(path);
+  t.after(() => writer.close());
+  const keys = keyPool(rng, 100);
+  const model = new Map();
+  for (let n = 0; n < 30; n++) {
+    const batch = randomBatch(rng, keys, 300);
+    writer.commit(batch);
+    applyBatch(model, batch);
+    if (n === 19) writer.checkpoint();
+  }
+  const kept = writer.sequence();
+  const wal = walName(path);
+  const completeEnd = statSync(join(path, wal)).size;
+  const last = writer.commit([{ key: buf('tail'), value: rng.bytes(5000) }, { key: keys[7] }]);
+  const fullEnd = statSync(join(path, wal)).size;
+  assert(fullEnd - completeEnd > 5000);
+  const wanted = sortedRows(model);
+
+  // A copier pins the manifest and immutable runs, then reads the log to its
+  // current length while the writer is still open.
+  const copyAt = (name, length) => {
+    const copy = join(root, name);
+    mkdirSync(copy);
+    for (const file of readdirSync(path)) {
+      if (file === wal) writeFileSync(join(copy, file), readFileSync(join(path, file)).subarray(0, length));
+      else copyFileSync(join(path, file), join(copy, file));
+    }
+    return copy;
+  };
+  for (const extra of [1, 7, 39, 40, 41, 2000, fullEnd - completeEnd - 1]) {
+    const copy = copyAt(`copy-${extra}`, completeEnd + extra);
+    const rows = unchanged(root, () => {
+      assert.throws(() => ReadOnlyLiveDatabase.open(copy), /incomplete WAL in read-only database/);
+      assert.throws(() => ReadOnlyLiveDatabase.open(copy, { throughSequence: kept }), /incomplete WAL/);
+      assert.throws(() => ReadOnlyLiveDatabase.open(copy, { throughSequence: last, allowIncompleteTail: true }),
+        /beyond the last complete WAL sequence/);
+      const view = ReadOnlyLiveDatabase.open(copy, { allowIncompleteTail: true });
+      try {
+        assert.equal(view.sequence(), kept);
+        assert.deepEqual(view.sequenceBounds(), { checkpoint: 20n, last: kept });
+        assert.equal(view.get(buf('tail')), null);
+        const earlier = ReadOnlyLiveDatabase.open(copy, { throughSequence: 25n, allowIncompleteTail: true });
+        assert.equal(earlier.sequence(), 25n);
+        earlier.close();
+        return scanAll(view);
+      } finally { view.close(); }
+    });
+    assert.deepEqual(rows, wanted, `cut ${extra}`);
+    // The writer's recovery, on another copy, keeps the same rows.
+    const recovered = join(root, `recovered-${extra}`);
+    cpSync(copy, recovered, { recursive: true });
+    const repaired = LiveDatabase.open(recovered);
+    try {
+      assert.equal(repaired.sequence(), kept);
+      assert.deepEqual(scanAll(repaired), rows);
+    } finally { repaired.close(); }
+  }
+  const complete = copyAt('complete', fullEnd);
+  for (const options of [undefined, { allowIncompleteTail: true }]) {
+    const view = ReadOnlyLiveDatabase.open(complete, options);
+    assert.equal(view.sequence(), last);
+    view.close();
+  }
+  const foreign = join(root, 'foreign-tail');
+  cpSync(complete, foreign, { recursive: true });
+  writeFileSync(join(foreign, wal), Buffer.concat([readFileSync(join(path, wal)).subarray(0, completeEnd), buf('XXXX')]));
+  assert.throws(() => ReadOnlyLiveDatabase.open(foreign, { allowIncompleteTail: true }), /unexpected bytes at WAL tail/);
+});
+
+test('copies taken while another process commits open through their last complete frame', async (t) => {
+  const root = fixture(t);
+  mkdirSync(root);
+  const path = join(root, 'db');
+  // Each commit records its own sequence and rewrites one of 50 keys, so any
+  // sequence's complete state is known without the writer.
+  const child = spawn(process.execPath, ['-e', `
+    const { LiveDatabase } = require(process.argv[1]);
+    const db = LiveDatabase.create(process.argv[2], 16 << 20);
+    process.stdout.write('ready\\n');
+    const until = Date.now() + Number(process.argv[3]);
+    // Stay below the 16 MiB buffer so that no checkpoint replaces the files.
+    for (let i = 1; i <= 1500 && Date.now() < until; i++) {
+      const seq = Buffer.alloc(8);
+      seq.writeBigUInt64BE(BigInt(i));
+      const value = Buffer.alloc(200 + (i % 9) * 1500, i & 0xff);
+      for (let j = 0; j < value.length; j += 7) value[j] = (i * j) & 0xff;
+      db.commit([{ key: Buffer.from('seq'), value: seq }, { key: Buffer.from('k' + (i % 50)), value }]);
+    }
+    db.close();
+  `, addon, path, '4000'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const exited = new Promise((done) => child.on('exit', (code) => done(code)));
+  await new Promise((ready) => child.stdout.once('data', ready));
+  let copies = 0;
+  let torn = 0;
+  let running = true;
+  exited.then(() => { running = false; });
+  while (running) {
+    const copy = join(root, `copy-${copies}`);
+    mkdirSync(copy);
+    // No checkpoint happens at this write volume, so the copy holds the
+    // writer's own manifest and its log up to the length read.
+    for (const file of readdirSync(path)) writeFileSync(join(copy, file), readFileSync(join(path, file)));
+    try {
+      ReadOnlyLiveDatabase.open(copy).close();
+    } catch (error) {
+      assert.match(error.message, /incomplete WAL/);
+      torn++;
+    }
+    const view = ReadOnlyLiveDatabase.open(copy, { allowIncompleteTail: true });
+    try {
+      const sequence = view.sequence();
+      if (sequence > 0n) assert.equal(view.get(buf('seq')).readBigUInt64BE(), sequence);
+      for (let j = 0; j < 50; j++) {
+        // The newest commit at or below the sequence that wrote key j.
+        const i = Number(sequence) - ((Number(sequence) - j) % 50 + 50) % 50;
+        const value = view.get(buf(`k${j}`));
+        if (i <= 0) { assert.equal(value, null); continue; }
+        assert.equal(value.length, 200 + (i % 9) * 1500, `key ${j} as of ${sequence}`);
+        assert.equal(value[1], i & 0xff);
+      }
+    } finally { view.close(); }
+    rmSync(copy, { recursive: true });
+    copies++;
+    await new Promise((next) => setImmediate(next));
+  }
+  assert.equal(await exited, 0);
+  assert(copies > 0);
+  t.diagnostic(`${copies} live copies, ${torn} ended inside a frame`);
+});
+
+test('a writer excludes read-only handles and they exclude a writer, but not each other', (t) => {
+  const path = fixture(t);
+  const writer = LiveDatabase.create(path);
+  writer.commit([{ key: buf('a'), value: buf('1') }]);
+  assert.throws(() => ReadOnlyLiveDatabase.open(path), /live database is open for writing/);
+  writer.close();
+  const first = ReadOnlyLiveDatabase.open(path);
+  const second = ReadOnlyLiveDatabase.open(path, { throughSequence: 1n });
+  assert.throws(() => LiveDatabase.open(path));
+  assert.throws(() => LiveDatabase.create(path));
+  assert.deepEqual(first.get(buf('a')), buf('1'));
+  first.close();
+  assert.throws(() => LiveDatabase.open(path));
+  second.close();
+  const reopened = LiveDatabase.open(path);
+  try {
+    assert.equal(reopened.commit([{ key: buf('a') }]), 2n);
+  } finally { reopened.close(); }
+  assert.throws(() => ReadOnlyLiveDatabase.open(join(path, 'missing')), /No such file|not found/i);
 });

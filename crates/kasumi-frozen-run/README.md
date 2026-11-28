@@ -137,14 +137,23 @@ cursor switches pieces. The on-disk format is unchanged.
 
 To stream the complete current rows from a sealed live database, run
 `kasumi-live-transfer export-read-only DIRECTORY > rows.raw`. The reader takes
-the directory lock to exclude writers. It opens the manifest, levels and WAL
-read-only, validates complete WAL frames, and rejects a torn tail. Level
+a shared lock on the directory, which excludes a writer but not other readers.
+It opens the manifest, levels and WAL read-only, validates complete WAL
+frames, and rejects a torn tail. Level
 indexes are checked on open and level pieces are authenticated as visited.
 The transfer format requires at least one row, so exporting an empty database
 fails without producing a partial stream. It does not
 initialize an interrupted database, reclaim stale files or apply a repair.
 The count, byte total, sequence and SHA-256 are printed to stderr. The Rust
-`ReadOnlyLiveDb` API also supports point reads and bounded forward scans.
+`ReadOnlyLiveDb` API also supports point reads and bounded forward and reverse
+scans. `ReadOnlyLiveDb::open_with(path, ReadOnlyOptions { through_sequence,
+allow_incomplete_tail })` reads the database as of an earlier commit, between
+the checkpoint sequence and the last complete WAL frame that
+`sequence_bounds()` reports, or reads a copy whose WAL ends inside a frame as
+recovery would, without truncating it. A read-only open needs no write
+permission and creates nothing; see the
+[Node binding](../kasumi-live-node/README.md#reading-without-writing) for the
+exact permissions.
 
 For an opt-in filtered import, run `kasumi-live-transfer import-filtered NEW_DIRECTORY EXPECTED_ROWS`
 with the same sorted stream on stdin. Use its exact row count. The importer checks the trailer,

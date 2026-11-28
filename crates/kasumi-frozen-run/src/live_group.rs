@@ -1,4 +1,4 @@
-use super::{FRAME_CHARGE, LIVE_GROUP_MAX_BATCHES, LIVE_GROUP_MAX_BYTES, LiveDb, apply, op_charge};
+use super::{LIVE_GROUP_MAX_BATCHES, LIVE_GROUP_MAX_BYTES, LiveDb, apply, batch_charge};
 use crate::{WalOp, live_wal::validate_wal_batch};
 use arrayvec::ArrayVec;
 use std::io;
@@ -45,13 +45,7 @@ impl LiveDb {
         for batch in batches {
             sizes.push(validate_wal_batch(batch)?);
             before_last = charge;
-            charge += FRAME_CHARGE;
-            for &op in *batch {
-                charge += match op {
-                    WalOp::Put(key, value) => op_charge(key, Some(value)),
-                    WalOp::Delete(key) => op_charge(key, None),
-                };
-            }
+            charge += batch_charge(batch);
             if charge > LIVE_GROUP_MAX_BYTES {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,

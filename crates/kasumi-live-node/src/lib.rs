@@ -3,12 +3,12 @@
 
 use kasumi_frozen_run::{
     LIVE_GROUP_MAX_BATCHES, LIVE_GROUP_MAX_BYTES, LiveDb, MAX_KEY, MAX_VALUE, MAX_WAL_BATCH_BYTES,
-    MAX_WAL_BATCH_OPS, WalOp,
+    MAX_WAL_BATCH_OPS, ReadOnlyLiveDb, ReadOnlyOptions, WalOp,
 };
 use napi::bindgen_prelude::{
     Array, BigInt, Buffer, BufferSlice, FromNapiValue, JsObjectValue, Object,
 };
-use napi::{Env, Error, JsValue, Result, Status, Unknown};
+use napi::{Env, Error, JsValue, Result, Status, Unknown, ValueType};
 use napi_derive::napi;
 use std::cell::{RefCell, RefMut};
 use std::io;
@@ -141,24 +141,105 @@ impl BatchInputs {
     }
 }
 
-/// Synchronous operations can be run on the indexer's dedicated worker thread.
-#[napi]
-pub struct LiveDatabase {
-    db: RefCell<Option<LiveDb>>,
+/// The reads both handle kinds serve, so that their argument validation,
+/// limits, bounds and directions cannot drift apart.
+trait Reader {
+    fn value(&mut self, key: &[u8]) -> io::Result<Option<&[u8]>>;
+    fn scan(
+        &mut self,
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        limit: usize,
+        reverse: bool,
+        emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
+    ) -> io::Result<usize>;
 }
 
-impl LiveDatabase {
-    fn inner(&self) -> Result<RefMut<'_, LiveDb>> {
+macro_rules! reader {
+    ($handle:ty) => {
+        impl Reader for $handle {
+            fn value(&mut self, key: &[u8]) -> io::Result<Option<&[u8]>> {
+                self.get_ref(key)
+            }
+            fn scan(
+                &mut self,
+                lower: Bound<&[u8]>,
+                upper: Bound<&[u8]>,
+                limit: usize,
+                reverse: bool,
+                emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
+            ) -> io::Result<usize> {
+                if reverse {
+                    self.visit_reverse(lower, upper, limit, emit)
+                } else {
+                    self.visit_forward(lower, upper, limit, emit)
+                }
+            }
+        }
+    };
+}
+reader!(LiveDb);
+reader!(ReadOnlyLiveDb);
+
+/// One open handle, or none after close. Calls are synchronous; a call that
+/// re-enters the same handle from a JavaScript getter is refused as busy.
+struct Slot<T>(RefCell<Option<T>>);
+
+impl<T> Slot<T> {
+    fn new(db: T) -> Self {
+        Self(RefCell::new(Some(db)))
+    }
+
+    fn inner(&self) -> Result<RefMut<'_, T>> {
         let handle = self
-            .db
+            .0
             .try_borrow_mut()
             .map_err(|_| Error::from_reason("Kasumi database is busy"))?;
         RefMut::filter_map(handle, |slot| slot.as_mut())
             .map_err(|_| Error::from_reason("Kasumi database is closed"))
     }
-    fn read_value<'db>(db: &'db mut LiveDb, key: BufferSlice<'_>) -> Result<Option<&'db [u8]>> {
+
+    /// Drop the handle and its directory lock. Repeated closes are harmless.
+    fn close(&self) -> Result<()> {
+        self.0
+            .try_borrow_mut()
+            .map_err(|_| Error::from_reason("Kasumi database is busy"))?
+            .take();
+        Ok(())
+    }
+}
+
+impl<T: Reader> Slot<T> {
+    fn read_value<'db>(db: &'db mut T, key: BufferSlice<'_>) -> Result<Option<&'db [u8]>> {
         key_within_limit(&key)?;
-        db.get_ref(&key).map_err(|e| storage("get", e))
+        db.value(&key).map_err(|e| storage("get", e))
+    }
+
+    fn get<'a>(&self, env: &Env, key: Unknown<'a>) -> Result<Option<BufferSlice<'a>>> {
+        let mut db = self.inner()?;
+        Self::read_value(&mut db, private_buffer(key)?)?
+            .map(|bytes| {
+                if bytes.len() <= SMALL_READ_BYTES {
+                    BufferSlice::copy_from(env, bytes)
+                } else {
+                    BufferSlice::from_data(env, bytes.to_vec())
+                }
+            })
+            .transpose()
+    }
+
+    fn get_into(&self, key: Unknown<'_>, destination: Unknown<'_>) -> Result<Option<u32>> {
+        validate_private_buffer(destination)?;
+        // Finish borrowing the key before touching the destination. JS may pass overlapping views.
+        let mut db = self.inner()?;
+        let Some(value) = Self::read_value(&mut db, private_buffer(key)?)? else {
+            return Ok(None);
+        };
+        let mut destination = BufferSlice::from_unknown(destination)?;
+        if value.len() <= destination.len() {
+            destination[..value.len()].copy_from_slice(value);
+        }
+        Ok(Some(value.len() as u32))
     }
 
     fn visit_range(
@@ -182,13 +263,56 @@ impl LiveDatabase {
         let reverse: Option<bool> = options.get_named_property("reverse")?;
         let lower = bound_from(start.as_deref(), !start_exclusive.unwrap_or(false));
         let upper = bound_from(end.as_deref(), end_inclusive.unwrap_or(false));
-        let mut db = self.inner()?;
-        if reverse.unwrap_or(false) {
-            db.visit_reverse(lower, upper, limit as usize, emit)
-        } else {
-            db.visit_forward(lower, upper, limit as usize, emit)
+        // Read every option, which may run JavaScript getters, before borrowing.
+        self.inner()?
+            .scan(lower, upper, limit as usize, reverse.unwrap_or(false), emit)
+            .map_err(|e| storage("range", e))
+    }
+
+    fn range(&self, options: &Object<'_>) -> Result<Vec<RangeRow>> {
+        let mut rows = Vec::new();
+        let mut bytes = 0;
+        let emit = |key: &[u8], value: &[u8]| -> io::Result<()> {
+            bytes += key.len() + value.len();
+            if bytes > MAX_RANGE_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "range exceeds 64 MiB; reduce limit or narrow key bounds",
+                ));
+            }
+            rows.push(RangeRow {
+                key: key.to_vec().into(),
+                value: value.to_vec().into(),
+            });
+            Ok(())
+        };
+        self.visit_range(options, emit)?;
+        Ok(rows)
+    }
+
+    fn range_packed<'a>(&self, env: &Env, options: &Object<'a>) -> Result<BufferSlice<'a>> {
+        let mut page = Vec::new();
+        self.visit_range(options, |key, value| {
+            packed::append_row(&mut page, key, value)
+        })?;
+        // A custom allocator can give reserve_exact more capacity than requested. Only the
+        // visible bytes should be retained if that excess would cross the page limit.
+        if page.capacity() > MAX_RANGE_BYTES {
+            page = page.into_boxed_slice().into_vec();
         }
-        .map_err(|e| storage("range", e))
+        BufferSlice::from_data(env, page)
+    }
+}
+
+/// Synchronous operations can be run on the indexer's dedicated worker thread.
+#[napi]
+pub struct LiveDatabase {
+    db: Slot<LiveDb>,
+}
+
+impl LiveDatabase {
+    fn inner(&self) -> Result<RefMut<'_, LiveDb>> {
+        self.db.inner()
     }
 }
 
@@ -213,10 +337,10 @@ impl LiveDatabase {
             Some(_) => return Err(invalid("block codec must be \"lz4\" or \"zstd\"")),
         };
         Ok(Self {
-            db: RefCell::new(Some(
+            db: Slot::new(
                 LiveDb::create_with_codec(path, budget as u64, codec)
                     .map_err(|e| storage("create", e))?,
-            )),
+            ),
         })
     }
 
@@ -233,7 +357,7 @@ impl LiveDatabase {
     #[napi(factory)]
     pub fn open(path: String) -> Result<Self> {
         Ok(Self {
-            db: RefCell::new(Some(LiveDb::open(path).map_err(|e| storage("open", e))?)),
+            db: Slot::new(LiveDb::open(path).map_err(|e| storage("open", e))?),
         })
     }
 
@@ -289,16 +413,7 @@ impl LiveDatabase {
         env: Env,
         #[napi(ts_arg_type = "Buffer")] key: Unknown<'a>,
     ) -> Result<Option<BufferSlice<'a>>> {
-        let mut db = self.inner()?;
-        Self::read_value(&mut db, private_buffer(key)?)?
-            .map(|bytes| {
-                if bytes.len() <= SMALL_READ_BYTES {
-                    BufferSlice::copy_from(&env, bytes)
-                } else {
-                    BufferSlice::from_data(&env, bytes.to_vec())
-                }
-            })
-            .transpose()
+        self.db.get(&env, key)
     }
 
     /// Copy a present value into caller-owned storage when it fits.
@@ -309,56 +424,20 @@ impl LiveDatabase {
         #[napi(ts_arg_type = "Buffer")] key: Unknown<'_>,
         #[napi(ts_arg_type = "Buffer")] destination: Unknown<'_>,
     ) -> Result<Option<u32>> {
-        validate_private_buffer(destination)?;
-        // Finish borrowing the key before touching the destination. JS may pass overlapping views.
-        let mut db = self.inner()?;
-        let Some(value) = Self::read_value(&mut db, private_buffer(key)?)? else {
-            return Ok(None);
-        };
-        let mut destination = BufferSlice::from_unknown(destination)?;
-        if value.len() <= destination.len() {
-            destination[..value.len()].copy_from_slice(value);
-        }
-        Ok(Some(value.len() as u32))
+        self.db.get_into(key, destination)
     }
 
     /// Bounds always describe ascending key space, including during reverse scans.
     #[napi]
     pub fn range(&self, options: Object<'_>) -> Result<Vec<RangeRow>> {
-        let mut rows = Vec::new();
-        let mut bytes = 0;
-        let emit = |key: &[u8], value: &[u8]| -> io::Result<()> {
-            bytes += key.len() + value.len();
-            if bytes > MAX_RANGE_BYTES {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "range exceeds 64 MiB; reduce limit or narrow key bounds",
-                ));
-            }
-            rows.push(RangeRow {
-                key: key.to_vec().into(),
-                value: value.to_vec().into(),
-            });
-            Ok(())
-        };
-        self.visit_range(&options, emit)?;
-        Ok(rows)
+        self.db.range(&options)
     }
 
     /// Return a bounded page of length-prefixed binary keys and values in one Buffer.
     /// Each field starts with its four-byte unsigned big-endian length.
     #[napi]
     pub fn range_packed<'a>(&self, env: Env, options: Object<'a>) -> Result<BufferSlice<'a>> {
-        let mut page = Vec::new();
-        self.visit_range(&options, |key, value| {
-            packed::append_row(&mut page, key, value)
-        })?;
-        // A custom allocator can give reserve_exact more capacity than requested. Only the
-        // visible bytes should be retained if that excess would cross the page limit.
-        if page.capacity() > MAX_RANGE_BYTES {
-            page = page.into_boxed_slice().into_vec();
-        }
-        BufferSlice::from_data(&env, page)
+        self.db.range_packed(&env, &options)
     }
 
     #[napi]
@@ -371,10 +450,125 @@ impl LiveDatabase {
     /// Drop the exclusive directory lock. Repeated closes are harmless.
     #[napi]
     pub fn close(&self) -> Result<()> {
-        self.db
-            .try_borrow_mut()
-            .map_err(|_| Error::from_reason("Kasumi database is busy"))?
-            .take();
-        Ok(())
+        self.db.close()
+    }
+}
+
+/// The commit sequences a read-only handle's directory can be opened as of.
+#[napi(object, object_from_js = false, js_name = "SequenceBounds")]
+pub struct JsSequenceBounds {
+    /// The sequence the immutable levels hold: the lowest readable.
+    pub checkpoint: BigInt,
+    /// The last complete WAL frame: the highest readable.
+    pub last: BigInt,
+}
+
+fn read_only_options(options: Option<Object<'_>>) -> Result<ReadOnlyOptions> {
+    let Some(options) = options else {
+        return Ok(ReadOnlyOptions::default());
+    };
+    let through_sequence =
+        match options.get_named_property::<Option<Unknown<'_>>>("throughSequence")? {
+            None => None,
+            Some(value) => {
+                if value.get_type()? != ValueType::BigInt {
+                    return Err(invalid("throughSequence must be a bigint"));
+                }
+                // The type was checked above.
+                let (negative, sequence, lossless) = unsafe { value.cast::<BigInt>() }?.get_u64();
+                if negative || !lossless {
+                    return Err(invalid(
+                        "throughSequence must be a bigint from 0 through 2^64 - 1",
+                    ));
+                }
+                Some(sequence)
+            }
+        };
+    let allow_incomplete_tail: Option<bool> = options.get_named_property("allowIncompleteTail")?;
+    Ok(ReadOnlyOptions {
+        through_sequence,
+        allow_incomplete_tail: allow_incomplete_tail.unwrap_or(false),
+    })
+}
+
+/// A view of a stopped database, or of a copy of a running one, that never
+/// writes. It shares the directory lock with other readers and excludes a
+/// writer. Reads behave exactly as `LiveDatabase` reads do.
+#[napi]
+pub struct ReadOnlyLiveDatabase {
+    db: Slot<ReadOnlyLiveDb>,
+}
+
+#[napi]
+impl ReadOnlyLiveDatabase {
+    /// `throughSequence` (bigint) exposes the state after that commit;
+    /// `allowIncompleteTail` accepts a WAL that ends inside a frame and reads
+    /// the complete frames before it.
+    #[napi(factory)]
+    pub fn open(
+        path: String,
+        #[napi(ts_arg_type = "{ throughSequence?: bigint, allowIncompleteTail?: boolean }")]
+        options: Option<Object<'_>>,
+    ) -> Result<Self> {
+        let options = read_only_options(options)?;
+        Ok(Self {
+            db: Slot::new(
+                ReadOnlyLiveDb::open_with(path, options).map_err(|e| storage("open", e))?,
+            ),
+        })
+    }
+
+    /// The sequence this view holds, as a JavaScript `bigint`.
+    #[napi]
+    pub fn sequence(&self) -> Result<BigInt> {
+        Ok(self.db.inner()?.sequence().into())
+    }
+
+    /// The sequences this directory can be opened as of.
+    #[napi]
+    pub fn sequence_bounds(&self) -> Result<JsSequenceBounds> {
+        let bounds = self.db.inner()?.sequence_bounds();
+        Ok(JsSequenceBounds {
+            checkpoint: bounds.checkpoint.into(),
+            last: bounds.last.into(),
+        })
+    }
+
+    #[napi]
+    pub fn get<'a>(
+        &self,
+        env: Env,
+        #[napi(ts_arg_type = "Buffer")] key: Unknown<'a>,
+    ) -> Result<Option<BufferSlice<'a>>> {
+        self.db.get(&env, key)
+    }
+
+    /// Copy a present value into caller-owned storage when it fits.
+    /// Return its complete byte length, or null for a missing key. A short destination is unchanged.
+    #[napi]
+    pub fn get_into(
+        &self,
+        #[napi(ts_arg_type = "Buffer")] key: Unknown<'_>,
+        #[napi(ts_arg_type = "Buffer")] destination: Unknown<'_>,
+    ) -> Result<Option<u32>> {
+        self.db.get_into(key, destination)
+    }
+
+    /// Bounds always describe ascending key space, including during reverse scans.
+    #[napi]
+    pub fn range(&self, options: Object<'_>) -> Result<Vec<RangeRow>> {
+        self.db.range(&options)
+    }
+
+    /// Return a bounded page of length-prefixed binary keys and values in one Buffer.
+    #[napi]
+    pub fn range_packed<'a>(&self, env: Env, options: Object<'a>) -> Result<BufferSlice<'a>> {
+        self.db.range_packed(&env, &options)
+    }
+
+    /// Drop the shared directory lock. Repeated closes are harmless.
+    #[napi]
+    pub fn close(&self) -> Result<()> {
+        self.db.close()
     }
 }

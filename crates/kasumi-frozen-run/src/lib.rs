@@ -25,7 +25,7 @@ pub use codec::BlockCodec;
 #[cfg(unix)]
 pub use live::{
     LIVE_CHECKPOINT_BYTES, LIVE_DEFAULT_BUFFER_BYTES, LIVE_GROUP_MAX_BATCHES, LIVE_GROUP_MAX_BYTES,
-    LiveDb, LiveStats, ReadOnlyLiveDb,
+    LiveDb, LiveStats, ReadOnlyLiveDb, ReadOnlyOptions, SequenceBounds,
 };
 #[cfg(unix)]
 pub use live_wal::{MAX_WAL_BATCH_BYTES, MAX_WAL_BATCH_OPS, WalOp};

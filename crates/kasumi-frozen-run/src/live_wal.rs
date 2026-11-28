@@ -449,14 +449,20 @@ impl Wal {
         ))
     }
 
+    /// Visit every complete frame without repairing anything and return the
+    /// last complete sequence. The file may end inside a frame only when
+    /// `allow_incomplete_tail` is set; the bytes of that frame are then left
+    /// in place and ignored, as recovery would before truncating them. Bytes
+    /// that are not the start of the next frame fail either way.
     pub(crate) fn read_sealed(
         file: &File,
         base: u64,
         root: [u8; 32],
+        allow_incomplete_tail: bool,
         visit: impl FnMut(u64, &[WalOp<'_>]) -> io::Result<()>,
     ) -> io::Result<u64> {
         let (sequence, end, length, _) = read_frames(file, base, root, visit)?;
-        if end != length {
+        if end != length && !allow_incomplete_tail {
             return Err(invalid("incomplete WAL in read-only database"));
         }
         Ok(sequence)

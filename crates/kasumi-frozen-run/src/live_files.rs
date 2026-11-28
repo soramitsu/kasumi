@@ -1,14 +1,15 @@
-//! All database names are relative to the exclusively locked directory fd.
-//! Each generation file also carries the database incarnation in its name.
+//! All database names are relative to the locked directory fd: exclusively
+//! for the writer, shared for read-only handles. Each generation file also
+//! carries the database incarnation in its name.
 use crate::{BlockCodec, invalid, live_wal::sync_durable};
 use rustix::fs::{self, AtFlags, Dir, Mode, OFlags};
 use std::os::unix::fs::MetadataExt;
 use std::{
     collections::BTreeSet,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::File,
     io::{self, ErrorKind, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use uuid::Uuid;
 
@@ -31,7 +32,9 @@ pub(super) struct Files {
     directory: File,
 }
 impl Files {
-    pub(super) fn lock(path: &Path, create: bool) -> io::Result<(Self, u64)> {
+    /// The parent directory and final name of a database path. A path with no
+    /// final name of its own, such as `..`, is resolved first.
+    fn locate(path: &Path) -> io::Result<(PathBuf, OsString)> {
         let full = std::path::absolute(path)?;
         let full = if full.file_name().is_none() {
             full.canonicalize()?
@@ -44,19 +47,24 @@ impl Files {
                 "database cannot be the filesystem root",
             )
         })?;
-        let parent = File::open(
-            full.parent()
-                .ok_or_else(|| invalid("missing live parent"))?,
-        )?;
+        let parent = full
+            .parent()
+            .ok_or_else(|| invalid("missing live parent"))?;
+        Ok((parent.to_owned(), name.to_owned()))
+    }
+
+    pub(super) fn lock(path: &Path, create: bool) -> io::Result<(Self, u64)> {
+        let (parent, name) = Self::locate(path)?;
+        let parent = File::open(parent)?;
         if create {
-            match fs::mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
+            match fs::mkdirat(&parent, &name, Mode::from_raw_mode(0o700)) {
                 Ok(()) | Err(rustix::io::Errno::EXIST) => {}
                 Err(e) => return Err(e.into()),
             }
         }
         let directory = File::from(fs::openat(
             &parent,
-            name,
+            &name,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )?);
@@ -65,6 +73,32 @@ impl Files {
             parent.sync_all()?;
         }
         Ok((Self { directory }, u64::from(create)))
+    }
+
+    /// Open an existing database for a reader that changes nothing. Nothing is
+    /// created: the lock is an advisory `flock` on the directory's own
+    /// read-only descriptor, shared between readers. A writer holds that lock
+    /// exclusively, so a reader is refused while a writer is open and a
+    /// writer is refused while any reader is. The directory is opened by its
+    /// path, which needs search permission on the directories above it but
+    /// not read permission on its parent.
+    pub(super) fn lock_shared(path: &Path) -> io::Result<Self> {
+        let (parent, name) = Self::locate(path)?;
+        // Joining the name drops a trailing separator, which would otherwise
+        // let a final symlink be followed.
+        let directory = File::from(fs::open(
+            parent.join(name),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        match directory.try_lock_shared() {
+            Ok(()) => Ok(Self { directory }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::new(
+                ErrorKind::WouldBlock,
+                "live database is open for writing",
+            )),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
     }
 
     pub(super) fn sync(&self, count: &mut u64) -> io::Result<()> {

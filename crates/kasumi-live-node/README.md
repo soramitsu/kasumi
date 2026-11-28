@@ -1,6 +1,6 @@
 # Kasumi live database for Node.js
 
-The addon supports Linux and macOS and opens the native Kasumi live database on a local filesystem. One handle holds its exclusive writer lock. Each successful commit durably appends one ordered batch. Calls run synchronously, so an indexer can own the database from a dedicated Node.js worker.
+The addon supports Linux and macOS and opens the native Kasumi live database on a local filesystem. One `LiveDatabase` handle holds its exclusive writer lock; [`ReadOnlyLiveDatabase`](#reading-without-writing) handles read a stopped database or a copy of a running one. Each successful commit durably appends one ordered batch. Calls run synchronously, so an indexer can own the database from a dedicated Node.js worker.
 
 ## Build and load
 
@@ -65,3 +65,63 @@ A batch accepts up to 65,536 operations and 64 MiB of encoded data. Each key can
 For independent blocks already available together, `commitGroup([ops1, ops2, ...])` returns a `bigint[]` of consecutive sequences after a shared WAL flush. Each block retains its own atomic frame. A crash before acknowledgement may leave any complete prefix recoverable. Reopen and inspect `sequence()` before resuming intake. An empty group returns `[]`; empty blocks within a group advance the sequence.
 
 A group accepts up to 64 blocks. Multi-block groups share a 512 KiB budget counting 128 bytes per frame, 256 bytes per operation, and all key and value bytes. A single-block group accepts the ordinary batch limits. Checkpoints can require additional synchronization when a group reaches the checkpoint threshold.
+
+## Reading without writing
+
+`ReadOnlyLiveDatabase` reads a stopped database, or a copy of a running one,
+and never writes. It creates no file or lock file, and never initializes an
+interrupted creation, truncates a torn WAL frame, reclaims stale files or
+syncs anything. Its reads are the `LiveDatabase` reads: `get`, `getInto`,
+`range` and `rangePacked` take the same arguments, apply the same limits
+(4,096 rows and 64 MiB per page), bounds and reverse order, and throw the
+same errors.
+
+```js
+const { ReadOnlyLiveDatabase } = require('/absolute/path/to/kasumi_live_node.node');
+const db = ReadOnlyLiveDatabase.open('/absolute/path/to/database-copy', {
+  allowIncompleteTail: true,   // default false
+  throughSequence: 28288670n,  // default: the last complete frame
+});
+try {
+  const { checkpoint, last } = db.sequenceBounds(); // bigints
+  const sequence = db.sequence();                   // bigint
+  const page = db.rangePacked({ limit: 4096, reverse: true });
+} finally {
+  db.close();
+}
+```
+
+- `throughSequence` (a `bigint`) opens the database as it was after that
+  commit by replaying the WAL no further. It must lie between the checkpoint
+  sequence and the last complete frame, which `sequenceBounds()` reports.
+  Commits at or below the checkpoint are merged into immutable levels and
+  cannot be separated. A sequence outside that range throws, naming the
+  range. Later frames are still read and authenticated, so a damaged log
+  fails either way.
+- `allowIncompleteTail` accepts a WAL that ends inside a frame, as a copy
+  made while the writer was appending can, and reads the complete frames
+  before it: the state `LiveDatabase.open` would recover. The partial frame
+  stays in the file. Without the option such a WAL throws `incomplete WAL in
+  read-only database`. Bytes that do not begin the next frame throw either
+  way.
+- `sequence()` is the sequence the handle holds: `throughSequence`, or the
+  last complete frame.
+
+Opening takes a shared advisory `flock` on the database directory's
+read-only descriptor. A `LiveDatabase` holds that lock exclusively for its
+whole life, so `ReadOnlyLiveDatabase.open` throws `live database is open for
+writing` while a writer has the directory, and `LiveDatabase.open` or
+`create` throws while any read-only handle has it. Read-only handles do not
+exclude each other. `close()` releases the lock and can be repeated. The lock
+is advisory: a process that copies the files does not take it.
+
+The process needs no write permission anywhere. It needs search (`x`)
+permission on every directory above the database, read and search (`r-x`)
+permission on the database directory itself, and read permission on
+`MANIFEST`, the level files it selects and its WAL. It does not need read
+permission on the parent directory, so another user can read a database
+whose parent is a root-owned `0755` directory. A writer creates the database
+directory `0700` and its files `0600`, so another user can read it only after
+an operator grants that access, for example through a group. Each file must
+be a regular file with a single link. Reads may update access times as the
+mount's `atime` policy decides.

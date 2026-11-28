@@ -34,6 +34,10 @@ mod group;
 #[path = "live_bulk.rs"]
 mod bulk;
 
+#[path = "live_read_only.rs"]
+mod read_only;
+pub use read_only::{ReadOnlyLiveDb, ReadOnlyOptions, SequenceBounds};
+
 const MAGIC: &[u8; 8] = b"KSLIVE02";
 const BUDGET_MAGIC: &[u8; 8] = b"KSLIVE03";
 /// A budgeted manifest that also names a block codec other than LZ4.
@@ -228,17 +232,26 @@ fn op_charge(key: &[u8], value: Option<&[u8]>) -> u64 {
     256 + (key.len() + value.map_or(0, <[u8]>::len)) as u64
 }
 
+/// The conservative checkpoint charge of one batch. A positive frame charge
+/// also bounds recovery of empty batches. Repeated writes are charged in full
+/// even when their map storage can be reused.
+fn batch_charge(ops: &[WalOp<'_>]) -> u64 {
+    ops.iter().fold(FRAME_CHARGE, |charge, op| {
+        charge
+            + match *op {
+                WalOp::Put(key, value) => op_charge(key, Some(value)),
+                WalOp::Delete(key) => op_charge(key, None),
+            }
+    })
+}
+
 /// Apply one validated batch and return its conservative checkpoint charge.
 fn apply(delta: &mut Delta, ops: &[WalOp<'_>]) -> u64 {
-    // A positive frame charge also bounds recovery of empty batches. Repeated
-    // writes are charged in full even when their map storage can be reused.
-    let mut charge = FRAME_CHARGE;
     for &op in ops {
         let (key, value) = match op {
             WalOp::Put(key, value) => (key, Some(value)),
             WalOp::Delete(key) => (key, None),
         };
-        charge += op_charge(key, value);
         if let Some(current) = delta.get_mut(key) {
             if let Some(bytes) = value {
                 bytes.clone_into(current.get_or_insert_with(Vec::new));
@@ -249,7 +262,7 @@ fn apply(delta: &mut Delta, ops: &[WalOp<'_>]) -> u64 {
             delta.insert(key.to_vec(), value.map(<[u8]>::to_vec));
         }
     }
-    charge
+    batch_charge(ops)
 }
 
 fn open_levels(files: &Files, head: &Head) -> io::Result<Vec<Level>> {
@@ -275,83 +288,24 @@ fn open_levels(files: &Files, head: &Head) -> io::Result<Vec<Level>> {
         .collect()
 }
 
+/// Recovery admits a frame only while the tail before it is under the budget,
+/// so the final frame alone may cross the checkpoint boundary.
+fn admit_frame(head: &Head, pending: u64) -> io::Result<()> {
+    if pending >= head.budget.unwrap_or(LIVE_CHECKPOINT_BYTES) {
+        return Err(invalid("live WAL exceeds checkpoint interval"));
+    }
+    Ok(())
+}
+
 fn replay_delta(
     head: &Head,
     delta: &mut Delta,
     pending: &mut u64,
     ops: &[WalOp<'_>],
 ) -> io::Result<()> {
-    if *pending >= head.budget.unwrap_or(LIVE_CHECKPOINT_BYTES) {
-        return Err(invalid("live WAL exceeds checkpoint interval"));
-    }
+    admit_frame(head, *pending)?;
     *pending += apply(delta, ops);
     Ok(())
-}
-
-/// An immutable view of a stopped live database. Opening takes the directory
-/// lock, uses only read-only descriptors and rejects incomplete WAL tails.
-/// It never initializes, truncates, reclaims or syncs any file.
-pub struct ReadOnlyLiveDb {
-    levels: Vec<Level>,
-    delta: Delta,
-    sequence: u64,
-    _files: Files,
-}
-
-impl ReadOnlyLiveDb {
-    /// Authenticate the manifest, level indexes and complete WAL. Level pieces
-    /// are authenticated as they are read.
-    pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        let (files, _) = Files::lock(path.as_ref(), false)?;
-        let head = Head::read(&files)?;
-        let levels = open_levels(&files, &head)?;
-        let mut delta = Delta::new();
-        let mut pending = 0;
-        let sequence = Wal::read_sealed(
-            &files.read(&head.wal_name())?,
-            head.seq,
-            head.binding(),
-            |_, ops| replay_delta(&head, &mut delta, &mut pending, ops),
-        )?;
-        Ok(Self {
-            levels,
-            delta,
-            sequence,
-            _files: files,
-        })
-    }
-
-    /// Last complete sequence in the immutable database.
-    pub fn sequence(&self) -> u64 {
-        self.sequence
-    }
-
-    /// Read the current value of a binary key.
-    pub fn get(&mut self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
-        Ok(live_levels::get(&mut self.levels, &self.delta, key)?.map(<[u8]>::to_vec))
-    }
-
-    /// Export all current rows and verify every physical key in a filtered
-    /// level, including rows hidden by newer writes. Discard output on error.
-    pub fn visit_verified(
-        &mut self,
-        emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
-    ) -> io::Result<()> {
-        let mut levels: ArrayVec<_, MAX_LEVELS> = self.levels.iter_mut().collect();
-        live_levels::visit_verified(&mut levels, &self.delta, emit)
-    }
-
-    /// Visit current rows in ascending order between the given bounds.
-    pub fn visit_forward(
-        &mut self,
-        lower: Bound<&[u8]>,
-        upper: Bound<&[u8]>,
-        limit: usize,
-        emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
-    ) -> io::Result<usize> {
-        let mut levels: ArrayVec<_, MAX_LEVELS> = self.levels.iter_mut().collect();
-        live_levels::visit(&mut levels, &self.delta, lower, upper, limit, false, emit)
-    }
 }
 
 impl LiveDb {
