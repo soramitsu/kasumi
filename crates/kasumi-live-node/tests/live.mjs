@@ -647,7 +647,10 @@ test('copies taken while another process commits open through their last complet
     db.close();
   `, addon, path, '4000'], { stdio: ['ignore', 'pipe', 'inherit'] });
   const exited = new Promise((done) => child.on('exit', (code) => done(code)));
-  await new Promise((ready) => child.stdout.once('data', ready));
+  t.after(() => child.kill('SIGKILL'));
+  await Promise.race([new Promise((ready) => child.stdout.once('data', ready)), exited,
+    new Promise((_, fail) => setTimeout(() => fail(new Error('writer start took over 60 s')), 60_000).unref())]);
+  assert.equal(child.exitCode, null, 'the writer started');
   let copies = 0;
   let torn = 0;
   let running = true;
@@ -787,8 +790,9 @@ test('a writer and read-only handles in different processes exclude each other',
     };
   };
 
+  // Conflicting opens run in child processes with deadlines, so a lock that
+  // blocked instead of failing could not hang this process.
   let release = await hold('LiveDatabase');
-  assert.throws(() => ReadOnlyLiveDatabase.open(path), /live database is open for writing/);
   assert.match(attempt('ReadOnlyLiveDatabase'), /live database is open for writing/);
   await release();
   release = await hold('ReadOnlyLiveDatabase');

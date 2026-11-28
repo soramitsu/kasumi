@@ -291,11 +291,20 @@ fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
     // Three low bytes of the count already exceed the operation limit.
     let mut partial_count = header(1, 2, 2, false)[..12].to_vec();
     partial_count.extend_from_slice(&[0x01, 0x00, 0x01]);
+    // An empty batch cannot have a nonzero raw length, however it ends.
+    let mut empty_with_length = header(0, 0, 0, false)[..17].to_vec();
+    empty_with_length[16] = 1;
+    // With raw length two, a stored length ending in 3 can be neither the
+    // raw length nor a shorter packed one.
+    let mut stored_too_long = header(1, 2, 2, false)[..21].to_vec();
+    stored_too_long[20] = 3;
     for prefix in [
         too_many_ops,
         ops_beyond_length,
         unpacked_length_differs,
         partial_count,
+        empty_with_length,
+        stored_too_long,
     ] {
         assert_eq!(
             read(&with(&prefix), true).unwrap_err(),
@@ -328,6 +337,23 @@ fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
         read(&image, true).unwrap_err(),
         "WAL tail payload is not a valid batch"
     );
+    // No completion of `80 80` is a key length within the limit.
+    let head = header(1, 3, 3, false);
+    let image = with(&[&head[..], &[0x80, 0x80]].concat());
+    assert_eq!(
+        read(&image, true).unwrap_err(),
+        "WAL tail payload is not a valid batch"
+    );
+    // In a three-byte batch of one operation, `01` is a complete delete of the
+    // empty key that leaves two bytes over, and `09` a four-byte key that
+    // cannot fit.
+    for prefix in [[0x01], [0x09]] {
+        let image = with(&[&head[..], &prefix[..]].concat());
+        assert_eq!(
+            read(&image, true).unwrap_err(),
+            "WAL tail payload is not a valid batch"
+        );
+    }
     // A key length beyond the limit is refused before its bytes arrive.
     let head = header(1, 8000, 8000, false);
     let mut long_key = Vec::new();

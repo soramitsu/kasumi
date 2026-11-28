@@ -238,80 +238,152 @@ fn field_word(fields: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_le_bytes(bytes.try_into().unwrap()) as usize)
 }
 
-/// The least value a little-endian header word can take, given the low bytes
-/// of it that a prefix holds.
-fn least_word(fields: &[u8], at: usize) -> Option<usize> {
-    let present = fields.get(at..)?;
-    let present = &present[..present.len().min(4)];
-    if present.is_empty() {
-        return None;
+/// The values a header word can still take, given the low bytes of it that
+/// a prefix holds: `low` plus any multiple of `step`.
+#[derive(Clone, Copy)]
+struct Word {
+    low: u64,
+    step: u64,
+}
+
+impl Word {
+    fn of(fields: &[u8], at: usize) -> Self {
+        let present = fields.get(at..).unwrap_or_default();
+        let present = &present[..present.len().min(4)];
+        let mut word = [0; 4];
+        word[..present.len()].copy_from_slice(present);
+        Self {
+            low: u64::from(u32::from_le_bytes(word)),
+            step: 1 << (8 * present.len()),
+        }
     }
-    let mut word = [0; 4];
-    word[..present.len()].copy_from_slice(present);
-    Some(u32::from_le_bytes(word) as usize)
+
+    fn complete(self) -> bool {
+        self.step == 1 << 32
+    }
+
+    /// The largest value this word can take that is at most `limit`.
+    fn most(self, limit: u64) -> Option<u64> {
+        (self.low <= limit).then(|| self.low + (limit - self.low) / self.step * self.step)
+    }
+
+    /// Whether this word and `other` can hold one common value of at most
+    /// `limit`: their known low bytes agree and the larger fits.
+    fn meets(self, other: Word, limit: u64) -> bool {
+        let step = self.step.min(other.step);
+        self.low % step == other.low % step && self.low.max(other.low) <= limit
+    }
 }
 
-/// Whether a header prefix could begin a valid frame: the operation count and
-/// raw length cannot already exceed their limits, even in part, and fields
-/// that are complete are consistent.
+/// Whether a header prefix could begin a valid frame: every field, including
+/// one cut short, can still take a value that meets the frame bounds
+/// together with the others.
 fn plausible_fields(fields: &[u8]) -> bool {
-    let (count, raw) = (field_word(fields, 12), field_word(fields, 16));
-    least_word(fields, 12).is_none_or(|count| count <= MAX_WAL_BATCH_OPS)
-        && least_word(fields, 16).is_none_or(|raw| raw <= MAX_WAL_BATCH_BYTES)
-        && raw.is_none_or(|raw| {
-            let count = count.unwrap();
-            count <= raw && (count != 0 || raw == 0)
-        })
-        && (fields.len() < FIELDS || frame_bounds(fields).is_some())
+    if fields.len() >= FIELDS {
+        return frame_bounds(fields).is_some();
+    }
+    let count = Word::of(fields, 12);
+    let raw = Word::of(fields, 16);
+    let encoded = Word::of(fields, 20);
+    let (ops, bytes) = (MAX_WAL_BATCH_OPS as u64, MAX_WAL_BATCH_BYTES as u64);
+    let Some(raw_most) = raw.most(bytes) else {
+        return false;
+    };
+    if count.most(ops).is_none() || count.low > raw_most {
+        return false;
+    }
+    // An empty batch has an empty payload, and only an empty batch does.
+    let zero = Word {
+        low: 0,
+        step: 1 << 32,
+    };
+    if (count.complete() && count.low == 0 && !raw.meets(zero, 0))
+        || (raw.complete() && raw.low == 0 && !count.meets(zero, 0))
+    {
+        return false;
+    }
+    if fields.len() <= 20 {
+        return true;
+    }
+    // The stored length is the raw length when unpacked, or a shorter
+    // nonzero length when packed. The cut word's top flag bit is unknown.
+    let least_packed = if encoded.low == 0 {
+        encoded.step
+    } else {
+        encoded.low
+    };
+    encoded.meets(raw, bytes) || least_packed < raw_most
 }
 
-/// A varint prefix: its value, None when the input ends inside it, or an
-/// error when no further bytes could make it canonical.
-fn varint_prefix(input: &mut &[u8]) -> io::Result<Option<usize>> {
+/// A varint prefix: its value when complete, the least value any canonical
+/// completion can have when the input ends inside it, or an error when no
+/// further bytes could make it canonical.
+fn varint_prefix(input: &mut &[u8]) -> io::Result<Result<usize, usize>> {
     let mut probe = *input;
     match get_varint(&mut probe) {
         Ok(value) => {
             *input = probe;
-            Ok(Some(value))
+            Ok(Ok(value))
         }
-        Err(_) if input.len() < 5 && input.iter().all(|&byte| byte >= 128) => Ok(None),
+        Err(_) if input.len() < 5 && input.iter().all(|&byte| byte >= 128) => {
+            // A final byte after these must be nonzero.
+            let least = input
+                .iter()
+                .enumerate()
+                .fold(1 << (7 * input.len()), |least, (i, &byte)| {
+                    least | usize::from(byte & 127) << (7 * i)
+                });
+            Ok(Err(least))
+        }
         Err(error) => Err(error),
     }
 }
 
-/// Whether the present bytes of an unpacked payload could begin `count`
-/// operations of a raw batch: every length read so far is canonical and
-/// within the storage limits, and nothing follows the last operation.
-fn plausible_ops(mut raw: &[u8], count: usize) -> io::Result<()> {
+/// Whether the present bytes of an unpacked payload of `raw` bytes could
+/// begin its `count` operations: every length read so far, even cut short,
+/// is canonical and within the storage limits, every operation fits in the
+/// batch, and nothing follows the last one.
+fn plausible_ops(mut rest: &[u8], count: usize, raw: usize) -> io::Result<()> {
+    let beyond = || invalid("WAL operation beyond its batch");
+    let mut at = 0;
     for _ in 0..count {
-        let Some(code) = varint_prefix(&mut raw)? else {
-            return Ok(());
+        if at >= raw {
+            return Err(beyond());
+        }
+        let before = rest.len();
+        let code = match varint_prefix(&mut rest)? {
+            Ok(code) => code,
+            Err(least) if least >> 1 > MAX_KEY => {
+                return Err(invalid("WAL key exceeds storage limit"));
+            }
+            Err(_) => return Ok(()),
         };
         let key = code >> 1;
         if key > MAX_KEY {
             return Err(invalid("WAL key exceeds storage limit"));
         }
         let value = if code & 1 == 0 {
-            let Some(value) = varint_prefix(&mut raw)? else {
-                return Ok(());
-            };
-            if value > MAX_VALUE {
-                return Err(invalid("WAL value exceeds storage limit"));
+            match varint_prefix(&mut rest)? {
+                Ok(value) if value <= MAX_VALUE => value,
+                Err(least) if least <= MAX_VALUE => return Ok(()),
+                _ => return Err(invalid("WAL value exceeds storage limit")),
             }
-            value
         } else {
             0
         };
-        if raw.len() <= key + value {
+        at += before - rest.len() + key + value;
+        if at > raw {
+            return Err(beyond());
+        }
+        if rest.len() < key + value {
             return Ok(());
         }
-        raw = &raw[key + value..];
+        rest = &rest[key + value..];
     }
-    if raw.is_empty() {
-        Ok(())
-    } else {
-        Err(invalid("unexpected bytes after WAL operations"))
+    if at != raw {
+        return Err(invalid("unexpected bytes after WAL operations"));
     }
+    Ok(())
 }
 
 /// The frame that complete header fields describe, if they are within bounds.
@@ -429,8 +501,12 @@ fn read_frames(
                     io::ErrorKind::OutOfMemory => error,
                     _ => invalid("WAL tail payload is not a valid batch"),
                 };
-                stored.clear();
                 let have = present.min(frame.stored as u64) as usize;
+                // A packed prefix cannot be checked before it is complete.
+                if have < frame.stored && frame.compressed {
+                    break;
+                }
+                stored.clear();
                 reserve(&mut stored, have)?;
                 stored.resize(have, 0);
                 reader.read_exact(&mut stored)?;
@@ -444,9 +520,8 @@ fn read_frames(
                     expand(&frame, &stored, &mut decoded)
                         .and_then(|raw| decode_ops(raw, frame.count))
                         .map_err(damage)?;
-                } else if !frame.compressed {
-                    // A packed prefix cannot be checked before it is complete.
-                    plausible_ops(&stored, frame.count).map_err(damage)?;
+                } else {
+                    plausible_ops(&stored, frame.count, frame.raw).map_err(damage)?;
                 }
             }
             break;

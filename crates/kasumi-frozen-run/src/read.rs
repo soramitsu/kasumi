@@ -126,9 +126,19 @@ impl Decoded {
     }
 }
 
-/// The bytes the optional every-block table adds to each run's own struct.
-#[cfg(unix)]
-pub(crate) const RETENTION_TABLE_BYTES: usize = size_of::<Option<Box<[Option<Decoded>]>>>();
+/// What a reader keeps besides its 64 direct-mapped small blocks.
+enum Extra {
+    /// At most one decoded row larger than a block.
+    Oversized(Option<Decoded>),
+    /// One slot per block, oversized ones included, for a reader that keeps
+    /// every block it decodes. It replaces the direct-mapped slots too.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Every(Box<[Option<Decoded>]>),
+}
+
+// Retention must not grow a writer's runs: the table shares the oversized
+// slot's storage.
+const _: () = assert!(size_of::<Extra>() == size_of::<Option<Decoded>>());
 
 /// A verified sparse index and a bounded, per-reader cache of decoded blocks.
 /// Independent readers can open the same sealed file.
@@ -138,10 +148,7 @@ pub struct FrozenRun {
     directory: Vec<u8>,
     blocks: Vec<Block>,
     cache: [Option<Decoded>; 64],
-    oversized: Option<Decoded>,
-    /// One slot per block, oversized ones included, for a reader that keeps
-    /// every block it decodes. It replaces both bounded slots above.
-    every: Option<Box<[Option<Decoded>]>>,
+    extra: Extra,
 }
 
 impl FrozenRun {
@@ -275,8 +282,7 @@ impl FrozenRun {
             directory,
             blocks,
             cache: std::array::from_fn(|_| None),
-            oversized: None,
-            every: None,
+            extra: Extra::Oversized(None),
         })
     }
 
@@ -290,63 +296,67 @@ impl FrozenRun {
     /// `discard_decoded`, instead of a bounded direct-mapped set.
     #[cfg(unix)]
     pub(super) fn retain_every_block(&mut self) {
-        if self.every.is_some() {
+        let Extra::Oversized(oversized) = &mut self.extra else {
             return;
-        }
+        };
         let mut every: Box<[Option<Decoded>]> = (0..self.blocks.len()).map(|_| None).collect();
-        for decoded in self.cache.iter_mut().chain([&mut self.oversized]) {
+        for decoded in self.cache.iter_mut().chain([oversized]) {
             if let Some(decoded) = decoded.take() {
                 let id = decoded.id;
                 every[id] = Some(decoded);
             }
         }
-        self.every = Some(every);
+        self.extra = Extra::Every(every);
     }
 
     /// Heap bytes of the blocks kept by `retain_every_block` and their slots.
     #[cfg(unix)]
     pub(super) fn retained_heap_bytes(&self) -> usize {
-        self.every.as_ref().map_or(0, |every| {
-            every.len() * size_of::<Option<Decoded>>()
-                + every
-                    .iter()
-                    .flatten()
-                    .map(|d| d.bytes.capacity() + d.offsets.capacity() * size_of::<u32>())
-                    .sum::<usize>()
-        })
+        let Extra::Every(every) = &self.extra else {
+            return 0;
+        };
+        every.len() * size_of::<Option<Decoded>>()
+            + every
+                .iter()
+                .flatten()
+                .map(|d| d.bytes.capacity() + d.offsets.capacity() * size_of::<u32>())
+                .sum::<usize>()
     }
 
     #[cfg(unix)]
     pub(super) fn discard_decoded(&mut self) {
         self.cache.fill_with(|| None);
-        self.oversized = None;
-        if let Some(every) = &mut self.every {
-            every.fill_with(|| None);
+        match &mut self.extra {
+            Extra::Oversized(oversized) => *oversized = None,
+            Extra::Every(every) => every.fill_with(|| None),
         }
     }
 
     #[cfg(all(unix, test))]
     pub(super) fn has_decoded(&self) -> bool {
-        self.oversized.is_some()
-            || self.cache.iter().any(Option::is_some)
-            || self.every.iter().flatten().any(Option::is_some)
+        self.cache.iter().any(Option::is_some)
+            || match &self.extra {
+                Extra::Oversized(oversized) => oversized.is_some(),
+                Extra::Every(every) => every.iter().any(Option::is_some),
+            }
     }
 
     #[cfg(unix)]
     pub(crate) fn forget_oversized(&mut self) {
-        self.oversized = None;
+        // A retained run keeps its oversized blocks in their own slots.
+        if let Extra::Oversized(oversized) = &mut self.extra {
+            *oversized = None;
+        }
     }
 
     fn block(&mut self, id: usize) -> io::Result<&Decoded> {
         let block = &self.blocks[id];
         // An oversized single row cannot evict all the small lookup blocks or
         // multiply the cache bound by the maximum value size.
-        let slot = if let Some(every) = &mut self.every {
-            &mut every[id]
-        } else if block.raw as usize > BLOCK_TARGET {
-            &mut self.oversized
-        } else {
-            &mut self.cache[id % self.cache.len()]
+        let slot = match &mut self.extra {
+            Extra::Oversized(oversized) if block.raw as usize > BLOCK_TARGET => oversized,
+            Extra::Oversized(_) => &mut self.cache[id % self.cache.len()],
+            Extra::Every(every) => &mut every[id],
         };
         if slot.as_ref().is_none_or(|decoded| decoded.id != id) {
             *slot = None;

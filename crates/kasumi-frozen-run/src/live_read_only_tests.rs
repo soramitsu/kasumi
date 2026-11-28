@@ -1051,6 +1051,10 @@ fn a_retention_budget_bounds_the_heap_the_handle_allocates() {
         let (_, peak) = HEAP.with(Cell::get);
         let retained = ro.levels[0].retained();
         drop(ro);
+        eprintln!(
+            "cache {cache_bytes}: peak growth {} {retained:?}",
+            peak - opened
+        );
         ((peak - opened) as usize, retained)
     };
     // The bounded cache: a few recent pieces' indexes and blocks.
