@@ -401,9 +401,8 @@ fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
 
     // Genuine prefixes of a packed and of an unpacked frame are tolerated at
     // every length.
-    let noise: Vec<u8> = (0..400u32)
-        .map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8)
-        .collect();
+    // Digest output, which no compressor shortens.
+    let noise: Vec<u8> = (0..13u8).flat_map(|n| Sha256::digest([n])).collect();
     for ops in [
         // Lengths at varint boundaries, unpacked because the bytes do not compress.
         &[
@@ -424,6 +423,14 @@ fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
         full.append(ops).unwrap();
         let complete = std::fs::read(source.path()).unwrap();
         assert!(complete.starts_with(&kept));
+        // Whether the frame was stored packed, from its length field's top bit.
+        let encoded = &complete[kept.len() + 20..kept.len() + 24];
+        let packed = u32::from_le_bytes(encoded.try_into().unwrap()) & PACKED != 0;
+        assert_eq!(
+            packed,
+            ops.len() == 1,
+            "the boundary frame must stay unpacked"
+        );
         for cut in kept.len() + 1..complete.len() {
             assert_eq!(read(&complete[..cut], true), Ok(BASE + 1), "cut {cut}");
             assert_eq!(

@@ -349,7 +349,7 @@ fn value_fits(
     (lo, hi): (usize, usize),
     (low, modulus, least, min_len): (usize, usize, usize, usize),
 ) -> bool {
-    (min_len.max(1)..=5).any(|len| {
+    (min_len.max(1)..=varint_len(MAX_VALUE)).any(|len| {
         let encodable_lo = if len == 1 { 0 } else { 1 << (7 * (len - 1)) };
         let encodable_hi = (1usize << (7 * len)) - 1;
         let Some(hi) = hi.checked_sub(base + len) else {
@@ -389,7 +389,7 @@ fn plausible_ops(mut rest: &[u8], count: usize, raw: usize) -> io::Result<()> {
         let Some(hi) = remaining.checked_sub(after) else {
             return Err(beyond());
         };
-        let span = (remaining.saturating_sub(after * largest), hi);
+        let span = (remaining.saturating_sub(after.saturating_mul(largest)), hi);
         let fits = |size: usize| (span.0..=span.1).contains(&size);
         let code_bytes = rest.len();
         let code = match varint_prefix(&mut rest)? {
