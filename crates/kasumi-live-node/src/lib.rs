@@ -15,6 +15,7 @@ use std::io;
 use std::ops::Bound;
 
 const SMALL_READ_BYTES: usize = 4096;
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 const MAX_RANGE_ROWS: usize = 4096;
 mod packed;
 use packed::MAX_RANGE_BYTES;
@@ -491,9 +492,25 @@ fn read_only_options(options: Option<Unknown<'_>>) -> Result<ReadOnlyOptions> {
             }
         };
     let allow_incomplete_tail: Option<bool> = options.get_named_property("allowIncompleteTail")?;
+    let cache_bytes = match options.get_named_property::<Option<f64>>("cacheBytes")? {
+        None => 0,
+        Some(bytes)
+            if bytes.is_finite()
+                && bytes.fract() == 0.0
+                && (0.0..=MAX_SAFE_INTEGER).contains(&bytes) =>
+        {
+            bytes as usize
+        }
+        Some(_) => {
+            return Err(invalid(
+                "cacheBytes must be a non-negative integer byte count",
+            ));
+        }
+    };
     Ok(ReadOnlyOptions {
         through_sequence,
         allow_incomplete_tail: allow_incomplete_tail.unwrap_or(false),
+        cache_bytes,
     })
 }
 
@@ -509,11 +526,14 @@ pub struct ReadOnlyLiveDatabase {
 impl ReadOnlyLiveDatabase {
     /// `throughSequence` (bigint) exposes the state after that commit;
     /// `allowIncompleteTail` accepts a WAL that ends inside a frame and reads
-    /// the complete frames before it.
+    /// the complete frames before it; `cacheBytes` keeps that many bytes of
+    /// decoded blocks for repeated reads.
     #[napi(factory)]
     pub fn open(
         path: String,
-        #[napi(ts_arg_type = "{ throughSequence?: bigint, allowIncompleteTail?: boolean }")]
+        #[napi(
+            ts_arg_type = "{ throughSequence?: bigint, allowIncompleteTail?: boolean, cacheBytes?: number }"
+        )]
         options: Option<Unknown<'_>>,
     ) -> Result<Self> {
         let options = read_only_options(options)?;

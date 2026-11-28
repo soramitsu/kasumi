@@ -81,6 +81,7 @@ const { ReadOnlyLiveDatabase } = require('/absolute/path/to/kasumi_live_node.nod
 const db = ReadOnlyLiveDatabase.open('/absolute/path/to/database-copy', {
   allowIncompleteTail: true,   // default false
   throughSequence: 28288670n,  // default: the last complete frame
+  cacheBytes: 512 * 2 ** 20,   // default 0
 });
 try {
   const { checkpoint, last } = db.sequenceBounds(); // bigints
@@ -106,6 +107,14 @@ try {
   way, including checksum bytes of the cut frame that disagree with the part
   of the frame they cover. Writer recovery does not check those bytes; it
   discards the cut frame either way.
+- `cacheBytes` (a non-negative integer, default 0) keeps up to that many
+  bytes of authenticated piece indexes and decoded blocks for later reads,
+  shared among the levels by file size and released least recently used
+  first. Each level's active piece is held in addition. Without it the
+  handle keeps the writer's small cache, so most random point reads of a
+  large database read, authenticate and decompress a 32 KiB block again. A
+  read-only view never changes, so nothing in the cache is invalidated. It
+  changes no result.
 - `sequence()` is the sequence the handle holds: `throughSequence`, or the
   last complete frame.
 

@@ -787,3 +787,64 @@ test('a writer and read-only handles in different processes exclude each other',
   local.close();
   assert.equal(attempt('LiveDatabase'), 'opened');
 });
+
+test('a retention cache changes no result, whatever its size', (t) => {
+  const root = fixture(t);
+  mkdirSync(root);
+  const path = join(root, 'db');
+  const writer = LiveDatabase.create(path);
+  t.after(() => writer.close());
+  const rng = generator(0xcace);
+  const model = new Map();
+  // About 24 MiB in several pieces of one level, then a log tail over it.
+  for (let first = 0; first < 3000; first += 100) {
+    const batch = [];
+    for (let n = first; n < first + 100; n++) {
+      const value = Buffer.alloc(8000, n % 251);
+      rng.bytes(16).copy(value);
+      batch.push({ key: buf(`row/${String(n).padStart(6, '0')}`), value });
+    }
+    writer.commit(batch);
+    applyBatch(model, batch);
+  }
+  writer.checkpoint();
+  for (let n = 0; n < 40; n++) {
+    const batch = [];
+    for (let k = 0; k < 20; k++) {
+      const key = buf(`row/${String(rng.below(3100)).padStart(6, '0')}`);
+      batch.push(rng.below(3) === 0 ? { key } : { key, value: rng.bytes(rng.below(3000)) });
+    }
+    writer.commit(batch);
+    applyBatch(model, batch);
+  }
+  const copy = join(root, 'copy');
+  cpSync(path, copy, { recursive: true });
+  for (const cacheBytes of [-1, 1.5, NaN, Infinity, 2 ** 53, '1', 1n]) {
+    assert.throws(() => ReadOnlyLiveDatabase.open(copy, { cacheBytes }));
+  }
+  const readers = [0, 6 << 20, 2 ** 30].map((cacheBytes) => ReadOnlyLiveDatabase.open(copy, { cacheBytes }));
+  t.after(() => readers.forEach((reader) => reader.close()));
+  const sorted = sortedRows(model);
+  unchanged(root, () => {
+    for (let round = 0; round < 2; round++) {
+      for (let i = 0; i < 1500; i++) {
+        const key = buf(`row/${String(rng.below(3100)).padStart(6, '0')}`);
+        const wanted = writer.get(key);
+        assert.deepEqual(wanted, model.get(key.toString('hex'))?.value ?? null);
+        for (const reader of readers) assert.deepEqual(reader.get(key), wanted);
+      }
+      for (let i = 0; i < 60; i++) {
+        const options = {
+          limit: rng.below(300),
+          start: sorted[rng.below(sorted.length)].key,
+          reverse: rng.below(2) === 1,
+          endInclusive: true,
+          end: sorted[rng.below(sorted.length)].key,
+        };
+        const wanted = writer.rangePacked(options);
+        for (const reader of readers) assert.deepEqual(reader.rangePacked(options), wanted);
+      }
+      for (const reader of readers) assert.deepEqual(scanAll(reader), sorted);
+    }
+  });
+});

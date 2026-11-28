@@ -122,6 +122,9 @@ impl Decoded {
     }
 }
 
+/// Decoded-block slots a reader keeps unless told to keep every block.
+const CACHE_SLOTS: usize = 64;
+
 /// A verified sparse index and a bounded, per-reader cache of decoded blocks.
 /// Independent readers can open the same sealed file.
 pub struct FrozenRun {
@@ -129,7 +132,8 @@ pub struct FrozenRun {
     /// The authenticated directory. Block boundary keys borrow from it.
     directory: Vec<u8>,
     blocks: Vec<Block>,
-    cache: [Option<Decoded>; 64],
+    /// Direct-mapped by block number.
+    cache: Box<[Option<Decoded>]>,
     oversized: Option<Decoded>,
 }
 
@@ -263,7 +267,7 @@ impl FrozenRun {
             file,
             directory,
             blocks,
-            cache: std::array::from_fn(|_| None),
+            cache: (0..CACHE_SLOTS).map(|_| None).collect(),
             oversized: None,
         })
     }
@@ -272,6 +276,30 @@ impl FrozenRun {
     /// Heap capacity retained by the authenticated index once decoded rows have been released.
     pub(super) fn index_heap_bytes(&self) -> usize {
         self.blocks.capacity() * size_of::<Block>() + self.directory.capacity()
+    }
+
+    /// Give every block its own slot, so that a block once decoded stays
+    /// decoded until `discard_decoded`. Rows larger than a block still share
+    /// the one oversized slot.
+    #[cfg(unix)]
+    pub(super) fn retain_every_block(&mut self) {
+        if self.blocks.len() > self.cache.len() {
+            let mut cache: Box<[Option<Decoded>]> = (0..self.blocks.len()).map(|_| None).collect();
+            for decoded in self.cache.iter_mut().filter_map(Option::take) {
+                let id = decoded.id;
+                cache[id] = Some(decoded);
+            }
+            self.cache = cache;
+        }
+    }
+
+    /// Heap capacity held by decoded blocks and their slots.
+    #[cfg(unix)]
+    pub(super) fn decoded_heap_bytes(&self) -> usize {
+        let decoded = |d: &Decoded| d.bytes.capacity() + d.offsets.capacity() * size_of::<u32>();
+        self.cache.len() * size_of::<Option<Decoded>>()
+            + self.cache.iter().flatten().map(decoded).sum::<usize>()
+            + self.oversized.as_ref().map_or(0, decoded)
     }
 
     #[cfg(unix)]

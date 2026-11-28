@@ -147,10 +147,11 @@ initialize an interrupted database, reclaim stale files or apply a repair.
 The count, byte total, sequence and SHA-256 are printed to stderr. The Rust
 `ReadOnlyLiveDb` API also supports point reads and bounded forward and reverse
 scans. `ReadOnlyLiveDb::open_with(path, ReadOnlyOptions { through_sequence,
-allow_incomplete_tail })` reads the database as of an earlier commit, between
-the checkpoint sequence and the last complete WAL frame that
+allow_incomplete_tail, cache_bytes })` reads the database as of an earlier
+commit, between the checkpoint sequence and the last complete WAL frame that
 `sequence_bounds()` reports, or reads a copy whose WAL ends inside a frame as
-recovery would, without truncating it. A read-only open needs no write
+recovery would, without truncating it. `cache_bytes` lets the immutable view
+keep whole pieces, with every block decoded from them, for later reads. A read-only open needs no write
 permission and creates nothing; see the
 [Node binding](../kasumi-live-node/README.md#reading-without-writing) for the
 exact permissions.

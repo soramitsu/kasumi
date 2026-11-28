@@ -29,6 +29,13 @@ pub struct ReadOnlyOptions {
     /// the state a writer's recovery would keep. The partial frame stays on
     /// disk. A log that is damaged rather than cut short still fails.
     pub allow_incomplete_tail: bool,
+    /// Keep up to this many heap bytes of authenticated piece indexes and
+    /// decoded blocks for later reads, shared among the levels in proportion
+    /// to their file sizes, in addition to the one active piece of each
+    /// level. Pieces leave least recently used first. Zero, the default,
+    /// keeps the small bounded cache a writer uses, which re-reads and
+    /// re-authenticates a block for most random point reads.
+    pub cache_bytes: usize,
 }
 
 /// The commit sequences one database directory can be read as of.
@@ -84,7 +91,18 @@ impl ReadOnlyLiveDb {
     pub fn open_with(path: impl AsRef<Path>, options: ReadOnlyOptions) -> io::Result<Self> {
         let files = Files::lock_shared(path.as_ref())?;
         let head = Head::read(&files)?;
-        let levels = open_levels(&files, &head)?;
+        let mut levels = open_levels(&files, &head)?;
+        if options.cache_bytes != 0 {
+            let sizes = levels
+                .iter()
+                .map(Level::file_bytes)
+                .collect::<io::Result<Vec<_>>>()?;
+            let total = u128::from(sizes.iter().sum::<u64>().max(1));
+            for (level, size) in levels.iter_mut().zip(sizes) {
+                let share = options.cache_bytes as u128 * u128::from(size) / total;
+                level.retain_pieces(share as usize);
+            }
+        }
         let through = options.through_sequence.unwrap_or(u64::MAX);
         let mut delta = Delta::new();
         let mut pending = 0;

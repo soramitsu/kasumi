@@ -344,6 +344,7 @@ fn an_incomplete_tail_is_refused_by_default_and_read_as_recovery_would_keep_it()
             let beyond = ReadOnlyOptions {
                 through_sequence: Some(last),
                 allow_incomplete_tail: true,
+                ..ReadOnlyOptions::default()
             };
             let error = ReadOnlyLiveDb::open_with(&copy, beyond).err().unwrap();
             assert_eq!(error.kind(), ErrorKind::InvalidInput);
@@ -363,6 +364,7 @@ fn an_incomplete_tail_is_refused_by_default_and_read_as_recovery_would_keep_it()
                 ReadOnlyOptions {
                     through_sequence: Some(21),
                     allow_incomplete_tail: true,
+                    ..ReadOnlyOptions::default()
                 },
             )
             .unwrap();
@@ -529,6 +531,54 @@ fn reverse_and_forward_visits_match_the_writer_for_every_bound_combination() {
             &model,
         );
         drop(db);
+        // Without a cache and with two sizes of one. These levels are single
+        // pieces; the retention test below moves pieces in and out.
+        for cache_bytes in [0, 96 << 10, 64 << 20] {
+            let options = ReadOnlyOptions {
+                cache_bytes,
+                ..ReadOnlyOptions::default()
+            };
+            let reader = unchanged(dir.path(), || {
+                let mut ro = ReadOnlyLiveDb::open_with(&path, options).unwrap();
+                let scans = bounded_scans(
+                    &probes,
+                    |lower, upper, limit, reverse| {
+                        let mut out = Vec::new();
+                        let emit = |k: &[u8], v: &[u8]| {
+                            out.push((k.to_vec(), v.to_vec()));
+                            Ok(())
+                        };
+                        let count = if reverse {
+                            ro.visit_reverse(lower, upper, limit, emit).unwrap()
+                        } else {
+                            ro.visit_forward(lower, upper, limit, emit).unwrap()
+                        };
+                        assert_eq!(count, out.len());
+                        out
+                    },
+                    &model,
+                );
+                for round in 0..2 {
+                    for n in 0..170 {
+                        let wanted = model.get(&key(n));
+                        assert_eq!(ro.get(&key(n)).unwrap().as_ref(), wanted, "round {round}");
+                    }
+                }
+                for level in &ro.levels {
+                    match level.retained() {
+                        None => assert_eq!(cache_bytes, 0),
+                        Some((bytes, budget, _)) => {
+                            assert!(
+                                budget <= cache_bytes && bytes <= budget,
+                                "{bytes} > {budget}"
+                            )
+                        }
+                    }
+                }
+                scans
+            });
+            assert_eq!(reader, writer, "cache_bytes {cache_bytes}");
+        }
         let reader = unchanged(dir.path(), || {
             let mut ro = ReadOnlyLiveDb::open(&path).unwrap();
             bounded_scans(
@@ -764,4 +814,91 @@ fn a_read_only_open_needs_no_write_permission_and_never_creates_or_initializes()
         ReadOnlyLiveDb::open(&path).err().unwrap().kind(),
         ErrorKind::PermissionDenied
     );
+}
+
+#[test]
+fn a_retention_cache_returns_the_same_rows_and_stays_within_its_budget() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut db = LiveDb::create(&path).unwrap();
+    let mut rng = Rng(0xcac4e);
+    let mut model = Model::new();
+    // About 24 MiB in one checkpointed level of several pieces, then a log
+    // tail that shadows and deletes some of its rows.
+    for first in (0..3000u64).step_by(100) {
+        let batch: Batch = (first..first + 100)
+            .map(|n| {
+                let mut value = vec![(n % 251) as u8; 8000];
+                value[..16].copy_from_slice(&rng.next().to_le_bytes().repeat(2));
+                (format!("row/{n:06}").into_bytes(), Some(value))
+            })
+            .collect();
+        commit(&mut db, &batch);
+        apply(&mut model, &batch);
+    }
+    db.checkpoint().unwrap();
+    for _ in 0..40 {
+        let batch: Batch = (0..20)
+            .map(|_| {
+                let k = format!("row/{:06}", rng.below(3100)).into_bytes();
+                if rng.below(3) == 0 {
+                    (k, None)
+                } else {
+                    (k, Some(vec![1; 3000]))
+                }
+            })
+            .collect();
+        commit(&mut db, &batch);
+        apply(&mut model, &batch);
+    }
+    drop(db);
+    let wanted = model_rows(&model);
+    let keys: Vec<Vec<u8>> = (0..3100)
+        .map(|n| format!("row/{n:06}").into_bytes())
+        .collect();
+    for cache_bytes in [0, 6 << 20, 1 << 30] {
+        let options = ReadOnlyOptions {
+            cache_bytes,
+            ..ReadOnlyOptions::default()
+        };
+        unchanged(dir.path(), || {
+            let mut ro = ReadOnlyLiveDb::open_with(&path, options).unwrap();
+            for round in 0..2 {
+                let mut order = keys.clone();
+                for i in (1..order.len()).rev() {
+                    order.swap(i, rng.below(i as u64 + 1) as usize);
+                }
+                for key in &order {
+                    assert_eq!(
+                        ro.get(key).unwrap().as_ref(),
+                        model.get(key),
+                        "round {round}"
+                    );
+                }
+                assert_eq!(rows(&mut ro), wanted);
+                let mut reverse = Vec::new();
+                ro.visit_reverse(Unbounded, Unbounded, usize::MAX, |k, v| {
+                    reverse.push((k.to_vec(), v.to_vec()));
+                    Ok(())
+                })
+                .unwrap();
+                reverse.reverse();
+                assert_eq!(reverse, wanted);
+            }
+            let retained: Vec<_> = ro.levels.iter().map(|level| level.retained()).collect();
+            if cache_bytes == 0 {
+                assert!(retained.iter().all(Option::is_none));
+                return;
+            }
+            let (bytes, budget, pieces) = retained[retained.len() - 1].unwrap();
+            assert!(bytes <= budget && budget <= cache_bytes, "{retained:?}");
+            if cache_bytes == 6 << 20 {
+                // Some pieces had to leave; a few decoded pieces remain.
+                assert!((1..5).contains(&pieces), "{retained:?}");
+            } else {
+                // Every piece but the active one stays, fully decoded.
+                assert!(pieces >= 4 && bytes > 16 << 20, "{retained:?}");
+            }
+        });
+    }
 }

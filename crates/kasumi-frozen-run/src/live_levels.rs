@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{
     cmp::Ordering,
-    collections::VecDeque,
+    collections::{BTreeMap, HashMap, VecDeque},
     fs::File,
     io::{self, Seek},
     ops::Bound,
@@ -98,6 +98,66 @@ impl BranchMemo {
     }
 }
 
+/// A read-only handle's cache of whole pieces: each one's authenticated
+/// index and every block decoded from it while it was active. Pieces leave
+/// least recently active first once their heap bytes exceed the budget.
+/// Only the active piece decodes blocks, so a retained piece's size is fixed
+/// when it is set aside.
+struct Retained {
+    budget: usize,
+    bytes: usize,
+    clock: u64,
+    /// Keyed by the offset of the piece's rows, unique within a level file.
+    pieces: HashMap<u64, (Loaded, u64, usize)>,
+    /// Retained pieces by the time they were set aside.
+    order: BTreeMap<u64, u64>,
+}
+
+impl Retained {
+    fn take(&mut self, rows: &Link) -> Option<Loaded> {
+        let (piece, stamp, bytes) = self.pieces.remove(&rows.at)?;
+        self.order.remove(&stamp);
+        self.bytes -= bytes;
+        Some(piece)
+    }
+
+    fn keep(&mut self, mut piece: Loaded) {
+        piece.rows.forget_oversized();
+        if let Some(deletes) = &mut piece.deletes {
+            deletes.forget_oversized();
+        }
+        let bytes = piece_heap_bytes(&piece)
+            + piece.rows.decoded_heap_bytes()
+            + piece
+                .deletes
+                .as_ref()
+                .map_or(0, FrozenRun::decoded_heap_bytes);
+        self.clock += 1;
+        self.order.insert(self.clock, piece.descriptor.rows.at);
+        self.pieces
+            .insert(piece.descriptor.rows.at, (piece, self.clock, bytes));
+        self.bytes += bytes;
+        while self.bytes > self.budget
+            && let Some((_, at)) = self.order.pop_first()
+        {
+            let (_, _, bytes) = self.pieces.remove(&at).expect("retained piece");
+            self.bytes -= bytes;
+        }
+    }
+}
+
+/// Heap bytes of a piece's authenticated index, without decoded blocks.
+fn piece_heap_bytes(piece: &Loaded) -> usize {
+    size_of::<Loaded>()
+        + piece.rows.index_heap_bytes()
+        + piece
+            .deletes
+            .as_ref()
+            .map_or(0, FrozenRun::index_heap_bytes)
+        + piece.descriptor.first.capacity()
+        + piece.descriptor.last.capacity()
+}
+
 pub(super) struct Level {
     file: Arc<File>,
     root: Option<Link>,
@@ -105,6 +165,7 @@ pub(super) struct Level {
     only_piece: bool,
     recent_limit: usize,
     recent: VecDeque<Loaded>,
+    retained: Option<Retained>,
     membership: Option<BulkFilter>,
     memo: BranchMemo,
 }
@@ -138,6 +199,7 @@ impl Level {
             only_piece: false,
             recent_limit: if bulk { 3 } else { ORDINARY_RECENT },
             recent: VecDeque::new(),
+            retained: None,
             membership,
             memo: BranchMemo::default(),
         };
@@ -153,7 +215,45 @@ impl Level {
         self.recent_limit = DEEP_RECENT;
     }
 
+    /// Keep whole pieces with every block decoded from them, up to `budget`
+    /// heap bytes beyond the active piece, instead of the few recent indexes
+    /// a writer keeps. For an immutable view only: nothing invalidates them.
+    pub(super) fn retain_pieces(&mut self, budget: usize) {
+        if let Some(piece) = &mut self.loaded {
+            piece.rows.retain_every_block();
+            if let Some(deletes) = &mut piece.deletes {
+                deletes.retain_every_block();
+            }
+        }
+        self.recent.clear();
+        self.retained = Some(Retained {
+            budget,
+            bytes: 0,
+            clock: 0,
+            pieces: HashMap::new(),
+            order: BTreeMap::new(),
+        });
+    }
+
+    /// Retained heap bytes, the budget and the number of retained pieces.
+    #[cfg(test)]
+    pub(super) fn retained(&self) -> Option<(usize, usize, usize)> {
+        let retained = self.retained.as_ref()?;
+        Some((retained.bytes, retained.budget, retained.pieces.len()))
+    }
+
+    /// Bytes of the level file, which sizes its share of a retention budget.
+    pub(super) fn file_bytes(&self) -> io::Result<u64> {
+        Ok(self.file.metadata()?.len())
+    }
+
     fn activate(&mut self, piece: Loaded, demote: bool) {
+        if let Some(retained) = &mut self.retained {
+            if let Some(previous) = self.loaded.replace(piece) {
+                retained.keep(previous);
+            }
+            return;
+        }
         if let Some(mut previous) = self.loaded.replace(piece) {
             // Preserve the authenticated indexes and hot blocks when lookups alternate between
             // pieces. Drop oversized buffers before retaining a piece.
@@ -199,7 +299,12 @@ impl Level {
         {
             return Ok(());
         }
-        if let Some(position) = self
+        if let Some(retained) = &mut self.retained {
+            if let Some(piece) = retained.take(&descriptor.rows) {
+                self.activate(piece, false);
+                return Ok(());
+            }
+        } else if let Some(position) = self
             .recent
             .iter()
             .position(|s| s.descriptor.rows == descriptor.rows)
@@ -210,11 +315,17 @@ impl Level {
         let open = |link: Link| {
             FrozenRun::from_extent(self.file.clone(), link.at, link.at + link.len, link.root)
         };
-        let rows = open(descriptor.rows)?;
+        let mut rows = open(descriptor.rows)?;
         if rows.extent_bounds() != Some((descriptor.first.as_slice(), descriptor.last.as_slice())) {
             return Err(invalid("live piece key bounds differ"));
         }
-        let deletes = descriptor.deleted.map(open).transpose()?;
+        let mut deletes = descriptor.deleted.map(open).transpose()?;
+        if self.retained.is_some() {
+            rows.retain_every_block();
+            if let Some(deletes) = &mut deletes {
+                deletes.retain_every_block();
+            }
+        }
         self.activate(
             Loaded {
                 descriptor,
