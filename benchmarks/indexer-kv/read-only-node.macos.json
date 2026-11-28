@@ -1,0 +1,947 @@
+{
+  "script_sha256": "a1ade361afa7d6c55076a3bdf22eae50bca9060af0287938e1bf52e5e6e5f3b8",
+  "addon_sha256": "d7d943b0c6c24c4a09d9045b848d583057670ca226a7d01b02a641059b5e9413",
+  "rocksdb_js": "2.4.0",
+  "rocksdb": "11.1.2",
+  "node": "v26.13.1",
+  "platform": "darwin 27.2.0 arm64",
+  "cpu": "Apple M4 Max",
+  "cpus": 16,
+  "memory_bytes": 137438953472,
+  "points": 100000,
+  "scans_per_round": 2,
+  "page_rows": 4096,
+  "rocksdb_block_cache_mb": 512,
+  "kasumi_cache_mb": 512,
+  "started": "2026-11-28T04:52:49.850Z",
+  "build": {
+    "rows": 1200000,
+    "kasumi_build_ns": 142156833750,
+    "rocksdb_build_ns": 81890204458,
+    "logical_bytes": 619353575,
+    "state_sha256": "b70140995ec62ebeac959660922c075318a1d1fdf23069d113f10941535d11ef",
+    "kasumi_footprint": {
+      "allocated": 374984704,
+      "apparent": 374976230,
+      "files": 3
+    },
+    "rocksdb_footprint": {
+      "allocated": 616525824,
+      "apparent": 616488762,
+      "files": 17
+    }
+  },
+  "rounds": [
+    {
+      "order": [
+        "kasumi-readonly",
+        "kasumi-readonly-cache",
+        "kasumi-writable",
+        "rocksdb-readonly"
+      ],
+      "reports": [
+        {
+          "kind": "kasumi-readonly",
+          "pid": 86749,
+          "loadavg_start": [
+            290.6552734375,
+            322.45263671875,
+            385.3671875
+          ],
+          "cache_bytes": 0,
+          "open_ns": 20766000,
+          "first_scan_ns": 5551825916,
+          "scans": {
+            "packed": {
+              "samples_ns": [
+                8056212333,
+                5507124250
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 148953,
+              "best_rows_per_s": 217900,
+              "median_mib_per_s": 73.3
+            },
+            "rows_objects": {
+              "samples_ns": [
+                20541610083,
+                23991127917
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 50018,
+              "best_rows_per_s": 58418,
+              "median_mib_per_s": 24.6
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 198345,
+            "p50_ns": 48167,
+            "p95_ns": 136667,
+            "p99_ns": 2473833,
+            "max_ns": 239319792,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 5314041,
+          "max_rss_bytes": 4567777280,
+          "loadavg_end": [
+            290.80908203125,
+            316.77099609375,
+            377.01318359375
+          ]
+        },
+        {
+          "kind": "kasumi-readonly-cache",
+          "pid": 88767,
+          "loadavg_start": [
+            278.4599609375,
+            312.896484375,
+            374.5849609375
+          ],
+          "cache_bytes": 536870912,
+          "open_ns": 13506042,
+          "first_scan_ns": 6777352625,
+          "scans": {
+            "packed": {
+              "samples_ns": [
+                4572152125,
+                4865813708
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 246619,
+              "best_rows_per_s": 262458,
+              "median_mib_per_s": 121.4
+            },
+            "rows_objects": {
+              "samples_ns": [
+                17767494625,
+                20008171125
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 59975,
+              "best_rows_per_s": 67539,
+              "median_mib_per_s": 29.5
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 35095,
+            "p50_ns": 5834,
+            "p95_ns": 31625,
+            "p99_ns": 71959,
+            "max_ns": 110892417,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 18776709,
+          "max_rss_bytes": 4421910528,
+          "loadavg_end": [
+            237.10693359375,
+            295.8662109375,
+            364.0771484375
+          ]
+        },
+        {
+          "kind": "kasumi-writable",
+          "pid": 89864,
+          "loadavg_start": [
+            246.32421875,
+            295.89013671875,
+            363.28759765625
+          ],
+          "open_ns": 10479375,
+          "first_scan_ns": 4586142791,
+          "scans": {
+            "packed": {
+              "samples_ns": [
+                3874980291,
+                8620256417
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 139207,
+              "best_rows_per_s": 309679,
+              "median_mib_per_s": 68.5
+            },
+            "rows_objects": {
+              "samples_ns": [
+                19150368500,
+                9254767000
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 62662,
+              "best_rows_per_s": 129663,
+              "median_mib_per_s": 30.8
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 164780,
+            "p50_ns": 47000,
+            "p95_ns": 74792,
+            "p99_ns": 1139792,
+            "max_ns": 332087500,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 59375,
+          "max_rss_bytes": 2587394048,
+          "loadavg_end": [
+            251.134765625,
+            286.07080078125,
+            354.5498046875
+          ]
+        },
+        {
+          "kind": "rocksdb-readonly",
+          "pid": 91346,
+          "loadavg_start": [
+            254.40673828125,
+            286.1689453125,
+            354.18310546875
+          ],
+          "block_cache_mb": 512,
+          "open_ns": 142152208,
+          "first_scan_ns": 20840538750,
+          "scans": {
+            "rows_objects": {
+              "samples_ns": [
+                14576349000,
+                9393804167
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 82325,
+              "best_rows_per_s": 127744,
+              "median_mib_per_s": 40.5
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 8837,
+            "p50_ns": 4250,
+            "p95_ns": 9291,
+            "p99_ns": 19708,
+            "max_ns": 41477667,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 203459,
+          "max_rss_bytes": 521928704,
+          "loadavg_end": [
+            278.50927734375,
+            288.318359375,
+            351.4814453125
+          ]
+        }
+      ]
+    },
+    {
+      "order": [
+        "kasumi-readonly-cache",
+        "kasumi-writable",
+        "rocksdb-readonly",
+        "kasumi-readonly"
+      ],
+      "reports": [
+        {
+          "kind": "kasumi-readonly-cache",
+          "pid": 93472,
+          "loadavg_start": [
+            278.50927734375,
+            288.318359375,
+            351.4814453125
+          ],
+          "cache_bytes": 536870912,
+          "open_ns": 4933042,
+          "first_scan_ns": 3811201083,
+          "scans": {
+            "packed": {
+              "samples_ns": [
+                3846344416,
+                3020516708
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 311985,
+              "best_rows_per_s": 397283,
+              "median_mib_per_s": 153.6
+            },
+            "rows_objects": {
+              "samples_ns": [
+                10848768625,
+                14080804750
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 85222,
+              "best_rows_per_s": 110612,
+              "median_mib_per_s": 41.9
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 19471,
+            "p50_ns": 5291,
+            "p95_ns": 31000,
+            "p99_ns": 36458,
+            "max_ns": 114811042,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 9957459,
+          "max_rss_bytes": 5446533120,
+          "loadavg_end": [
+            294.51904296875,
+            291.072265625,
+            349.57958984375
+          ]
+        },
+        {
+          "kind": "kasumi-writable",
+          "pid": 94439,
+          "loadavg_start": [
+            297.03955078125,
+            291.65185546875,
+            349.44140625
+          ],
+          "open_ns": 11174750,
+          "first_scan_ns": 4143782209,
+          "scans": {
+            "packed": {
+              "samples_ns": [
+                4702857000,
+                4484049167
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 255164,
+              "best_rows_per_s": 267615,
+              "median_mib_per_s": 125.6
+            },
+            "rows_objects": {
+              "samples_ns": [
+                16742833334,
+                18004730084
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 66649,
+              "best_rows_per_s": 71672,
+              "median_mib_per_s": 32.8
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 369754,
+            "p50_ns": 48875,
+            "p95_ns": 106041,
+            "p99_ns": 3529375,
+            "max_ns": 295308833,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 58292,
+          "max_rss_bytes": 4874289152,
+          "loadavg_end": [
+            323.2529296875,
+            301.185546875,
+            347.27978515625
+          ]
+        },
+        {
+          "kind": "rocksdb-readonly",
+          "pid": 96763,
+          "loadavg_start": [
+            325.00830078125,
+            302.6728515625,
+            347.00537109375
+          ],
+          "block_cache_mb": 512,
+          "open_ns": 140295708,
+          "first_scan_ns": 50393359333,
+          "scans": {
+            "rows_objects": {
+              "samples_ns": [
+                27859230958,
+                35854002125
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 33469,
+              "best_rows_per_s": 43074,
+              "median_mib_per_s": 16.5
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 72557,
+            "p50_ns": 5375,
+            "p95_ns": 16792,
+            "p99_ns": 57375,
+            "max_ns": 416331042,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 288000,
+          "max_rss_bytes": 509411328,
+          "loadavg_end": [
+            341.50439453125,
+            314.3603515625,
+            345.236328125
+          ]
+        },
+        {
+          "kind": "kasumi-readonly",
+          "pid": 99666,
+          "loadavg_start": [
+            341.50439453125,
+            314.3603515625,
+            345.236328125
+          ],
+          "cache_bytes": 0,
+          "open_ns": 18112250,
+          "first_scan_ns": 16537116959,
+          "scans": {
+            "packed": {
+              "samples_ns": [
+                11247294541,
+                9087174458
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 106692,
+              "best_rows_per_s": 132054,
+              "median_mib_per_s": 52.5
+            },
+            "rows_objects": {
+              "samples_ns": [
+                38550807083,
+                37779032000
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 31128,
+              "best_rows_per_s": 31764,
+              "median_mib_per_s": 15.3
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 616658,
+            "p50_ns": 47334,
+            "p95_ns": 92417,
+            "p99_ns": 5421250,
+            "max_ns": 510135875,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 48834,
+          "max_rss_bytes": 4876255232,
+          "loadavg_end": [
+            431.22705078125,
+            366.1787109375,
+            360.43994140625
+          ]
+        }
+      ]
+    },
+    {
+      "order": [
+        "kasumi-writable",
+        "rocksdb-readonly",
+        "kasumi-readonly",
+        "kasumi-readonly-cache"
+      ],
+      "reports": [
+        {
+          "kind": "kasumi-writable",
+          "pid": 3913,
+          "loadavg_start": [
+            427.61669921875,
+            369.52783203125,
+            361.771484375
+          ],
+          "open_ns": 36667792,
+          "first_scan_ns": 20278361583,
+          "scans": {
+            "packed": {
+              "samples_ns": [
+                11475328667,
+                11912346459
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 100736,
+              "best_rows_per_s": 104572,
+              "median_mib_per_s": 49.6
+            },
+            "rows_objects": {
+              "samples_ns": [
+                37042428500,
+                25268243792
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 32395,
+              "best_rows_per_s": 47490,
+              "median_mib_per_s": 15.9
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 217426,
+            "p50_ns": 47625,
+            "p95_ns": 68083,
+            "p99_ns": 563583,
+            "max_ns": 293057417,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 54667,
+          "max_rss_bytes": 4873175040,
+          "loadavg_end": [
+            395.81396484375,
+            379.025390625,
+            366.8876953125
+          ]
+        },
+        {
+          "kind": "rocksdb-readonly",
+          "pid": 5762,
+          "loadavg_start": [
+            397.43017578125,
+            379.63916015625,
+            367.17529296875
+          ],
+          "block_cache_mb": 512,
+          "open_ns": 226626708,
+          "first_scan_ns": 36197269916,
+          "scans": {
+            "rows_objects": {
+              "samples_ns": [
+                21245557834,
+                12499727958
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 56482,
+              "best_rows_per_s": 96002,
+              "median_mib_per_s": 27.8
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 11297,
+            "p50_ns": 4041,
+            "p95_ns": 8542,
+            "p99_ns": 16417,
+            "max_ns": 107079625,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 200291,
+          "max_rss_bytes": 515604480,
+          "loadavg_end": [
+            388.2451171875,
+            381.994140625,
+            369.19677734375
+          ]
+        },
+        {
+          "kind": "kasumi-readonly",
+          "pid": 6833,
+          "loadavg_start": [
+            388.2451171875,
+            381.994140625,
+            369.19677734375
+          ],
+          "cache_bytes": 0,
+          "open_ns": 6349167,
+          "first_scan_ns": 3937124625,
+          "scans": {
+            "packed": {
+              "samples_ns": [
+                3666914167,
+                4535228167
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 264595,
+              "best_rows_per_s": 327251,
+              "median_mib_per_s": 130.2
+            },
+            "rows_objects": {
+              "samples_ns": [
+                11582608833,
+                9004199708
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 103604,
+              "best_rows_per_s": 133271,
+              "median_mib_per_s": 51
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 205904,
+            "p50_ns": 47125,
+            "p95_ns": 80291,
+            "p99_ns": 1639917,
+            "max_ns": 208901333,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 44084,
+          "max_rss_bytes": 4854906880,
+          "loadavg_end": [
+            362.69970703125,
+            376.32861328125,
+            367.91455078125
+          ]
+        },
+        {
+          "kind": "kasumi-readonly-cache",
+          "pid": 7978,
+          "loadavg_start": [
+            362.69970703125,
+            376.32861328125,
+            367.91455078125
+          ],
+          "cache_bytes": 536870912,
+          "open_ns": 4431666,
+          "first_scan_ns": 2014859541,
+          "scans": {
+            "packed": {
+              "samples_ns": [
+                1513717417,
+                3083670833
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 389147,
+              "best_rows_per_s": 792750,
+              "median_mib_per_s": 191.5
+            },
+            "rows_objects": {
+              "samples_ns": [
+                10680300167,
+                15348616875
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 78183,
+              "best_rows_per_s": 112356,
+              "median_mib_per_s": 38.5
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 41569,
+            "p50_ns": 6125,
+            "p95_ns": 31125,
+            "p99_ns": 65208,
+            "max_ns": 124768250,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 27213458,
+          "max_rss_bytes": 5449924608,
+          "loadavg_end": [
+            341.51123046875,
+            369.32177734375,
+            365.7421875
+          ]
+        }
+      ]
+    },
+    {
+      "order": [
+        "rocksdb-readonly",
+        "kasumi-readonly",
+        "kasumi-readonly-cache",
+        "kasumi-writable"
+      ],
+      "reports": [
+        {
+          "kind": "rocksdb-readonly",
+          "pid": 8591,
+          "loadavg_start": [
+            337.86669921875,
+            368.1044921875,
+            365.33349609375
+          ],
+          "block_cache_mb": 512,
+          "open_ns": 98668167,
+          "first_scan_ns": 25132267667,
+          "scans": {
+            "rows_objects": {
+              "samples_ns": [
+                32641776625,
+                23382787000
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 36763,
+              "best_rows_per_s": 51320,
+              "median_mib_per_s": 18.1
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 42565,
+            "p50_ns": 4917,
+            "p95_ns": 11708,
+            "p99_ns": 39917,
+            "max_ns": 84696208,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 194083,
+          "max_rss_bytes": 511836160,
+          "loadavg_end": [
+            511.755859375,
+            405.0205078125,
+            378.98779296875
+          ]
+        },
+        {
+          "kind": "kasumi-readonly",
+          "pid": 9528,
+          "loadavg_start": [
+            531.234375,
+            410.83056640625,
+            381.19091796875
+          ],
+          "cache_bytes": 0,
+          "open_ns": 21924375,
+          "first_scan_ns": 6997300792,
+          "scans": {
+            "packed": {
+              "samples_ns": [
+                5034222792,
+                6125029791
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 195917,
+              "best_rows_per_s": 238368,
+              "median_mib_per_s": 96.4
+            },
+            "rows_objects": {
+              "samples_ns": [
+                18317311875,
+                18066512583
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 65512,
+              "best_rows_per_s": 66421,
+              "median_mib_per_s": 32.2
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 155365,
+            "p50_ns": 48875,
+            "p95_ns": 107750,
+            "p99_ns": 1841375,
+            "max_ns": 117979125,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 49959,
+          "max_rss_bytes": 4852776960,
+          "loadavg_end": [
+            750.81787109375,
+            507.2412109375,
+            420.39306640625
+          ]
+        },
+        {
+          "kind": "kasumi-readonly-cache",
+          "pid": 10567,
+          "loadavg_start": [
+            750.81787109375,
+            507.2412109375,
+            420.39306640625
+          ],
+          "cache_bytes": 536870912,
+          "open_ns": 5163250,
+          "first_scan_ns": 3865192250,
+          "scans": {
+            "packed": {
+              "samples_ns": [
+                4699443875,
+                4163899792
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 255349,
+              "best_rows_per_s": 288191,
+              "median_mib_per_s": 125.7
+            },
+            "rows_objects": {
+              "samples_ns": [
+                15739452625,
+                25722598667
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 46652,
+              "best_rows_per_s": 76242,
+              "median_mib_per_s": 23
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 44521,
+            "p50_ns": 5542,
+            "p95_ns": 32084,
+            "p99_ns": 57583,
+            "max_ns": 63805333,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 48847417,
+          "max_rss_bytes": 5426872320,
+          "loadavg_end": [
+            814.2587890625,
+            572.255859375,
+            451.142578125
+          ]
+        },
+        {
+          "kind": "kasumi-writable",
+          "pid": 17228,
+          "loadavg_start": [
+            818.24169921875,
+            577.09912109375,
+            453.5615234375
+          ],
+          "open_ns": 134547625,
+          "first_scan_ns": 10347718542,
+          "scans": {
+            "packed": {
+              "samples_ns": [
+                5621716292,
+                7154730541
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 167721,
+              "best_rows_per_s": 213458,
+              "median_mib_per_s": 82.6
+            },
+            "rows_objects": {
+              "samples_ns": [
+                23721681292,
+                22427631541
+              ],
+              "rows": 1200000,
+              "bytes": 619353575,
+              "median_rows_per_s": 50587,
+              "best_rows_per_s": 53505,
+              "median_mib_per_s": 24.9
+            }
+          },
+          "points": {
+            "count": 100000,
+            "mean_ns": 259326,
+            "p50_ns": 49500,
+            "p95_ns": 106834,
+            "p99_ns": 2573500,
+            "max_ns": 254807375,
+            "value_checks": 928,
+            "absent_fraction": 0.1
+          },
+          "close_ns": 39375,
+          "max_rss_bytes": 4852383744,
+          "loadavg_end": [
+            720.79248046875,
+            617.22607421875,
+            483.9072265625
+          ]
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "kasumi-readonly": {
+      "open_ns": 20766000,
+      "scans": {
+        "packed": {
+          "median_rows_per_s": 195917,
+          "median_mib_per_s": 96.4
+        },
+        "rows_objects": {
+          "median_rows_per_s": 65512,
+          "median_mib_per_s": 32.2
+        }
+      },
+      "point_p50_ns": 48167,
+      "point_p95_ns": 107750,
+      "point_p99_ns": 2473833,
+      "point_mean_ns": 205904,
+      "max_rss_bytes": 4854906880
+    },
+    "kasumi-readonly-cache": {
+      "open_ns": 5163250,
+      "scans": {
+        "packed": {
+          "median_rows_per_s": 311985,
+          "median_mib_per_s": 153.6
+        },
+        "rows_objects": {
+          "median_rows_per_s": 78183,
+          "median_mib_per_s": 38.5
+        }
+      },
+      "point_p50_ns": 5834,
+      "point_p95_ns": 31625,
+      "point_p99_ns": 65208,
+      "point_mean_ns": 41569,
+      "max_rss_bytes": 5446533120
+    },
+    "kasumi-writable": {
+      "open_ns": 36667792,
+      "scans": {
+        "packed": {
+          "median_rows_per_s": 167721,
+          "median_mib_per_s": 82.6
+        },
+        "rows_objects": {
+          "median_rows_per_s": 62662,
+          "median_mib_per_s": 30.8
+        }
+      },
+      "point_p50_ns": 48875,
+      "point_p95_ns": 106041,
+      "point_p99_ns": 2573500,
+      "point_mean_ns": 259326,
+      "max_rss_bytes": 4873175040
+    },
+    "rocksdb-readonly": {
+      "open_ns": 142152208,
+      "scans": {
+        "rows_objects": {
+          "median_rows_per_s": 56482,
+          "median_mib_per_s": 27.8
+        }
+      },
+      "point_p50_ns": 4917,
+      "point_p95_ns": 11708,
+      "point_p99_ns": 39917,
+      "point_mean_ns": 42565,
+      "max_rss_bytes": 515604480
+    }
+  },
+  "finished": "2026-11-28T05:22:20.774Z"
+}

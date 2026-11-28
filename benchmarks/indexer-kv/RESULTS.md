@@ -205,3 +205,59 @@ The public indexer was left on RocksDB. A production archival tier would
 need an indexer-owned manifest binding trusted roots to finalized cutoffs,
 and a query path that merges archive and live records without gaps or
 duplicates. No production history was deleted or moved.
+
+## Read-only handles
+
+Measured on 27 November 2026 with [`read-only-node.mjs`](README.md#read-only-handles)
+on an Apple M4 Max (16 cores, 128 GiB) running macOS 27.2 and Node 26.13.1,
+against `@harperfast/rocksdb-js` 2.4.0 (RocksDB 11.1.2) as installed in the
+indexer. The host was shared and heavily loaded throughout: the one-minute
+load average was between 237 and 818 across the readers. Read the figures as
+relative, not as capacity numbers. Raw results, including every round, are in
+[`read-only-node.macos.json`](read-only-node.macos.json).
+
+Both engines held the same 1,200,000 generated rows (619,353,575 logical
+bytes), each fully compacted: Kasumi in 374,984,704 allocated bytes (LZ4
+blocks), RocksDB in 616,525,824 (the binding's default writes uncompressed
+SST blocks). Four rounds placed each handle kind in each position once; every
+reader was a fresh process that first verified the complete ordered state
+digest. The addon was built from `da47fd32` (SHA-256
+`d7d943b0c6c24c4a09d9045b848d583057670ca226a7d01b02a641059b5e9413`); later
+commits change only the read-only torn-tail validation on open, not reads.
+
+Medians across the four rounds:
+
+| Handle | Point read p50 | p95 | p99 | `rangePacked` full scan | `range` full scan | Open |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ReadOnlyLiveDatabase` | 48.2 µs | 107.8 µs | 2,474 µs | 196 k rows/s (96 MiB/s) | 66 k rows/s | 20.8 ms |
+| `ReadOnlyLiveDatabase`, `cacheBytes` 512 MiB | 5.8 µs | 31.6 µs | 65 µs | 312 k rows/s (154 MiB/s) | 78 k rows/s | 5.2 ms |
+| `LiveDatabase` (writable) | 48.9 µs | 106.0 µs | 2,574 µs | 168 k rows/s (83 MiB/s) | 63 k rows/s | 36.7 ms |
+| RocksDB `readOnly`, 512 MiB block cache | 4.9 µs | 11.7 µs | 40 µs | — | 56 k rows/s (`getRange`) | 142 ms |
+
+Point reads are 100,000 uniform lookups after a 20,000-lookup warm-up, 10% of
+them absent keys, timed one call at a time through the JavaScript API. Full
+scans read 4,096-row pages; RocksDB iterates `getRange()`, which has no packed
+form.
+
+Without a cache, a read-only or writable handle answers most uniform random
+point reads of a database this size by reading, authenticating (SHA-256) and
+decompressing a 32 KiB block and, often, a piece directory: profiling 300,000
+such reads showed SHA-256, `pread` and block decoding dominating. The
+`cacheBytes` option added in this change keeps whole pieces with every
+decoded block, which brings the median to within about 1 µs of RocksDB. What
+remains: Kasumi's p95 is about 2.7 times RocksDB's and its p99 about 1.6
+times. The cache evicts whole 4 MiB pieces, so a budget smaller than the
+decoded data (about 620 MB here) loses many blocks at once and the next read
+there pays the full block cost again; RocksDB evicts single blocks and keeps
+the remaining SST data in the OS cache uncompressed. A switch between
+retained pieces also costs a few ordered-map operations and an in-place swap
+of the 7.5 KiB piece structure. Scans are faster on Kasumi with or without
+the cache.
+
+Every Kasumi reader peaked at 4.3 to 5.4 GB of resident memory, against
+about 0.5 GB for RocksDB. The scans ran as one synchronous loop, and Node
+frees the addon's external page Buffers only after the event loop runs, so
+each scan held every page it had read. Yielding to the event loop every 16
+pages kept a scan of a 92 MiB database near 100 MiB instead of growing by
+each pass; see the [binding guide](../../crates/kasumi-live-node/README.md).
+This affects `LiveDatabase` equally and predates the read-only handle.
