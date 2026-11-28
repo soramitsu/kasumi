@@ -463,10 +463,16 @@ pub struct JsSequenceBounds {
     pub last: BigInt,
 }
 
-fn read_only_options(options: Option<Object<'_>>) -> Result<ReadOnlyOptions> {
+fn read_only_options(options: Option<Unknown<'_>>) -> Result<ReadOnlyOptions> {
+    // `undefined` and `null` arrive as None and select the defaults.
     let Some(options) = options else {
         return Ok(ReadOnlyOptions::default());
     };
+    if options.get_type()? != ValueType::Object {
+        return Err(invalid("read-only options must be an object"));
+    }
+    // The type was checked above.
+    let options = unsafe { options.cast::<Object<'_>>() }?;
     let through_sequence =
         match options.get_named_property::<Option<Unknown<'_>>>("throughSequence")? {
             None => None,
@@ -508,7 +514,7 @@ impl ReadOnlyLiveDatabase {
     pub fn open(
         path: String,
         #[napi(ts_arg_type = "{ throughSequence?: bigint, allowIncompleteTail?: boolean }")]
-        options: Option<Object<'_>>,
+        options: Option<Unknown<'_>>,
     ) -> Result<Self> {
         let options = read_only_options(options)?;
         Ok(Self {

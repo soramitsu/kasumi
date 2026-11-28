@@ -245,13 +245,16 @@ fn batch_charge(ops: &[WalOp<'_>]) -> u64 {
     })
 }
 
-/// Apply one validated batch and return its conservative checkpoint charge.
+/// Apply one validated batch and return its conservative checkpoint charge,
+/// `batch_charge(ops)`, computed in the same pass.
 fn apply(delta: &mut Delta, ops: &[WalOp<'_>]) -> u64 {
+    let mut charge = FRAME_CHARGE;
     for &op in ops {
         let (key, value) = match op {
             WalOp::Put(key, value) => (key, Some(value)),
             WalOp::Delete(key) => (key, None),
         };
+        charge += op_charge(key, value);
         if let Some(current) = delta.get_mut(key) {
             if let Some(bytes) = value {
                 bytes.clone_into(current.get_or_insert_with(Vec::new));
@@ -262,7 +265,7 @@ fn apply(delta: &mut Delta, ops: &[WalOp<'_>]) -> u64 {
             delta.insert(key.to_vec(), value.map(<[u8]>::to_vec));
         }
     }
-    batch_charge(ops)
+    charge
 }
 
 fn open_levels(files: &Files, head: &Head) -> io::Result<Vec<Level>> {

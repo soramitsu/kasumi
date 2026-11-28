@@ -540,6 +540,9 @@ test('read-only handles open as of any sequence from the checkpoint to the last 
       assert.throws(() => ReadOnlyLiveDatabase.open(path, { throughSequence }), pattern);
     }
     assert.throws(() => ReadOnlyLiveDatabase.open(path, { allowIncompleteTail: 'yes' }));
+    for (const options of [5n, 5, 'options', true]) {
+      assert.throws(() => ReadOnlyLiveDatabase.open(path, options), /read-only options must be an object/);
+    }
     for (const options of [undefined, null, {}, { allowIncompleteTail: true }, { throughSequence: undefined }]) {
       const view = ReadOnlyLiveDatabase.open(path, options);
       assert.equal(view.sequence(), 240n);
@@ -702,4 +705,85 @@ test('a writer excludes read-only handles and they exclude a writer, but not eac
     assert.equal(reopened.commit([{ key: buf('a') }]), 2n);
   } finally { reopened.close(); }
   assert.throws(() => ReadOnlyLiveDatabase.open(join(path, 'missing')), /No such file|not found/i);
+});
+
+test('full pages continue across page boundaries exactly as the writer pages do', (t) => {
+  const root = fixture(t);
+  mkdirSync(root);
+  const path = join(root, 'db');
+  const writer = LiveDatabase.create(path, 512 << 10);
+  t.after(() => writer.close());
+  const rng = generator(0x9a6e);
+  // 10,001 distinct small rows: two full pages and a remainder either way.
+  const rows = [];
+  for (let n = 0; n < 10_001; n++) rows.push({ key: buf(`page/${String(n).padStart(6, '0')}`), value: rng.bytes(rng.below(40)) });
+  for (let at = 0; at < rows.length; at += 1000) writer.commit(rows.slice(at, at + 1000));
+  writer.commit([{ key: rows[5000].key }]);
+  rows.splice(5000, 1);
+  const copy = join(root, 'copy');
+  cpSync(path, copy, { recursive: true });
+  const reader = ReadOnlyLiveDatabase.open(copy);
+  t.after(() => reader.close());
+  for (const reverse of [false, true]) {
+    const wanted = reverse ? [...rows].reverse() : rows;
+    for (const [name, page] of [['range', (db, o) => db.range(o)], ['rangePacked', (db, o) => db.rangePacked(o)]]) {
+      const seen = [];
+      let options = { limit: 4096, reverse };
+      for (let n = 0; ; n++) {
+        const mine = page(reader, options);
+        assert.deepEqual(mine, page(writer, options), `${name} page ${n} reverse ${reverse}`);
+        const decoded = name === 'range' ? mine : reader.range(options);
+        seen.push(...decoded);
+        if (decoded.length < 4096) break;
+        const last = decoded.at(-1).key;
+        options = reverse ? { limit: 4096, reverse, end: last } : { limit: 4096, reverse, start: last, startExclusive: true };
+      }
+      assert.equal(seen.length, rows.length);
+      assert.deepEqual(seen, wanted, `${name} reverse ${reverse}`);
+    }
+  }
+});
+
+test('a writer and read-only handles in different processes exclude each other', async (t) => {
+  const path = fixture(t);
+  const seed = LiveDatabase.create(path);
+  seed.commit([{ key: buf('a'), value: buf('1') }]);
+  seed.close();
+  // A child process tries one open and reports how it ended.
+  const attempt = (kind) => spawnSync(process.execPath, ['-e', `
+    const addon = require(process.argv[1]);
+    try { addon[process.argv[3]].open(process.argv[2]).close(); console.log('opened'); }
+    catch (error) { console.log(error.message); }
+  `, addon, path, kind], { timeout: 30_000, encoding: 'utf8' }).stdout.trim();
+  // A child process that holds a handle until its stdin closes.
+  const hold = async (kind) => {
+    const child = spawn(process.execPath, ['-e', `
+      const addon = require(process.argv[1]);
+      const db = addon[process.argv[3]].open(process.argv[2]);
+      console.log('held');
+      process.stdin.on('end', () => { db.close(); process.exit(0); });
+      process.stdin.resume();
+    `, addon, path, kind], { stdio: ['pipe', 'pipe', 'inherit'] });
+    await new Promise((ready) => child.stdout.once('data', ready));
+    return async () => {
+      const exited = new Promise((done) => child.on('exit', done));
+      child.stdin.end();
+      assert.equal(await exited, 0);
+    };
+  };
+
+  let release = await hold('LiveDatabase');
+  assert.throws(() => ReadOnlyLiveDatabase.open(path), /live database is open for writing/);
+  assert.match(attempt('ReadOnlyLiveDatabase'), /live database is open for writing/);
+  await release();
+  release = await hold('ReadOnlyLiveDatabase');
+  assert.notEqual(attempt('LiveDatabase'), 'opened');
+  assert.equal(attempt('ReadOnlyLiveDatabase'), 'opened');
+  const local = ReadOnlyLiveDatabase.open(path);
+  assert.deepEqual(local.get(buf('a')), buf('1'));
+  await release();
+  // The local reader still excludes a writer in another process.
+  assert.notEqual(attempt('LiveDatabase'), 'opened');
+  local.close();
+  assert.equal(attempt('LiveDatabase'), 'opened');
 });

@@ -1,7 +1,11 @@
-use super::super::{LIVE_CHECKPOINT_BYTES, LiveDb};
+use super::super::{Files, Head, LIVE_CHECKPOINT_BYTES, LiveDb};
 use super::{ReadOnlyLiveDb, ReadOnlyOptions, SequenceBounds};
-use crate::WalOp;
+use crate::{
+    WalOp,
+    live_wal::{SYNCS, Wal},
+};
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     fs,
     io::ErrorKind,
@@ -136,10 +140,13 @@ fn inventory(root: &Path) -> Inventory {
     out
 }
 
-/// Run `read` and require that the tree under `root` did not change at all.
+/// Run `read` and require that the tree under `root` did not change at all
+/// and that nothing on this thread asked for a file or directory sync.
 fn unchanged<T>(root: &Path, read: impl FnOnce() -> T) -> T {
     let before = inventory(root);
+    let syncs = SYNCS.with(Cell::get);
     let result = read();
+    assert_eq!(SYNCS.with(Cell::get), syncs, "a read-only operation synced");
     assert_eq!(
         inventory(root),
         before,
@@ -400,6 +407,20 @@ fn an_incomplete_tail_is_refused_by_default_and_read_as_recovery_would_keep_it()
     let mut bytes = full[..complete_end as usize + 12].to_vec();
     bytes[complete_end as usize + 4] ^= 1;
     fs::write(wal_path(&skipped), &bytes).unwrap();
+    // Checksum bytes that a torn frame already has must match what they
+    // cover: in a header cut inside its digest, and after a complete payload.
+    let mut torn_checksums = Vec::new();
+    for (cut, flip) in [
+        (complete_end + 30, complete_end + 26),
+        (full_end - 1, full_end - 3),
+    ] {
+        let copy = dir.path().join(format!("torn-checksum-{cut}"));
+        copy_dir(&source, &copy);
+        let mut bytes = full[..cut as usize].to_vec();
+        bytes[flip as usize] ^= 0x01;
+        fs::write(wal_path(&copy), &bytes).unwrap();
+        torn_checksums.push(copy);
+    }
     // A damaged complete frame before the end fails however it is opened.
     let damaged = dir.path().join("damaged");
     copy_dir(&source, &damaged);
@@ -410,6 +431,10 @@ fn an_incomplete_tail_is_refused_by_default_and_read_as_recovery_would_keep_it()
         for broken in [&foreign, &skipped] {
             let error = ReadOnlyLiveDb::open_with(broken, tolerant).err().unwrap();
             assert_eq!(error.to_string(), "unexpected bytes at WAL tail");
+        }
+        for broken in &torn_checksums {
+            let error = ReadOnlyLiveDb::open_with(broken, tolerant).err().unwrap();
+            assert_eq!(error.to_string(), "WAL tail checksum mismatch");
         }
         for options in [tolerant, through(20)] {
             let error = ReadOnlyLiveDb::open_with(&damaged, options).err().unwrap();
@@ -559,8 +584,88 @@ fn a_writer_excludes_readers_and_readers_exclude_a_writer_but_not_each_other() {
             ErrorKind::WouldBlock
         );
     });
+    // The sync counter the read-only checks rely on does see a writer.
+    let syncs = SYNCS.with(Cell::get);
     let mut db = LiveDb::open(&path).unwrap();
     assert_eq!(db.commit(&[WalOp::Delete(b"a")]).unwrap(), 2);
+    assert!(SYNCS.with(Cell::get) > syncs);
+}
+
+#[test]
+fn frames_after_the_requested_sequence_still_count_against_the_checkpoint_budget() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("db");
+    drop(LiveDb::create_with_buffer(&path, LIVE_CHECKPOINT_BYTES).unwrap());
+    let head = Head::read(&Files::lock_shared(&path).unwrap()).unwrap();
+    let wal = path.join(head.wal_name());
+    // Append past the budget directly; a writer would have flushed instead.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&wal)
+        .unwrap();
+    let mut log = Wal::open(file, head.seq, head.binding(), |_, _| Ok(())).unwrap();
+    let value = vec![7; 200_000];
+    let mut ends = Vec::new();
+    for _ in 0..4 {
+        log.append(&[WalOp::Put(b"k", &value)]).unwrap();
+        ends.push(log.len());
+    }
+    drop(log);
+    unchanged(dir.path(), || {
+        for options in [ReadOnlyOptions::default(), through(0), through(2)] {
+            let error = ReadOnlyLiveDb::open_with(&path, options).err().unwrap();
+            assert_eq!(error.to_string(), "live WAL exceeds checkpoint interval");
+        }
+    });
+    assert_eq!(
+        LiveDb::open(&path).err().unwrap().to_string(),
+        "live WAL exceeds checkpoint interval"
+    );
+    // Recovery admits the frame that first crosses the budget, so three
+    // frames are readable at every sequence.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&wal)
+        .unwrap()
+        .set_len(ends[2])
+        .unwrap();
+    unchanged(dir.path(), || {
+        for sequence in 0..=3 {
+            let mut view = ReadOnlyLiveDb::open_with(&path, through(sequence)).unwrap();
+            assert_eq!(
+                view.sequence_bounds(),
+                SequenceBounds {
+                    checkpoint: 0,
+                    last: 3
+                }
+            );
+            assert_eq!(
+                view.get(b"k").unwrap(),
+                (sequence > 0).then(|| value.clone())
+            );
+        }
+    });
+}
+
+#[test]
+fn the_replay_charge_is_the_charge_a_commit_applies() {
+    let mut rng = Rng(0xc4a6);
+    for _ in 0..200 {
+        let batch = random_batch(&mut rng, 50, 3000);
+        let ops: Vec<_> = batch
+            .iter()
+            .map(|(k, v)| match v {
+                Some(v) => WalOp::Put(k, v),
+                None => WalOp::Delete(k),
+            })
+            .collect();
+        let mut delta = super::super::Delta::new();
+        assert_eq!(
+            super::super::apply(&mut delta, &ops),
+            super::super::batch_charge(&ops)
+        );
+    }
 }
 
 /// Restore the modes a test removed so the temporary tree can be deleted.

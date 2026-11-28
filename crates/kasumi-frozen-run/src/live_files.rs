@@ -1,7 +1,10 @@
 //! All database names are relative to the locked directory fd: exclusively
 //! for the writer, shared for read-only handles. Each generation file also
 //! carries the database incarnation in its name.
-use crate::{BlockCodec, invalid, live_wal::sync_durable};
+use crate::{
+    BlockCodec, invalid,
+    live_wal::{note_sync, sync_durable},
+};
 use rustix::fs::{self, AtFlags, Dir, Mode, OFlags};
 use std::os::unix::fs::MetadataExt;
 use std::{
@@ -70,6 +73,7 @@ impl Files {
         )?);
         directory.try_lock()?;
         if create {
+            note_sync();
             parent.sync_all()?;
         }
         Ok((Self { directory }, u64::from(create)))
@@ -102,6 +106,7 @@ impl Files {
     }
 
     pub(super) fn sync(&self, count: &mut u64) -> io::Result<()> {
+        note_sync();
         self.directory.sync_all()?;
         *count = count.saturating_add(1);
         Ok(())

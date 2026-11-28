@@ -28,8 +28,23 @@ pub enum WalOp<'a> {
     Delete(&'a [u8]),
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// File and directory synchronizations this thread has requested, so a
+    /// test can require that an operation made none.
+    pub(crate) static SYNCS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one synchronization request for tests; nothing otherwise.
+#[inline]
+pub(crate) fn note_sync() {
+    #[cfg(test)]
+    SYNCS.with(|count| count.set(count.get() + 1));
+}
+
 /// Flush file data through the device's volatile write cache before acknowledgment.
 pub(crate) fn sync_durable(file: &File) -> io::Result<()> {
+    note_sync();
     #[cfg(target_vendor = "apple")]
     {
         use std::os::fd::AsRawFd;
@@ -243,10 +258,16 @@ fn frame_digest(prefix: &[u8], stored: &[u8]) -> [u8; DIGEST] {
     hasher.finalize()[..DIGEST].try_into().unwrap()
 }
 
+/// Visit every complete frame and return the last sequence, the end of the
+/// last complete frame, the file length and the last frame digest. A final
+/// frame cut short ends the scan. With `check_torn_tail`, the checksum bytes
+/// such a frame already has must also match what precedes them, so that only
+/// a prefix of a genuine frame is taken for a torn append.
 fn read_frames(
     file: &File,
     base: u64,
     root: [u8; 32],
+    check_torn_tail: bool,
     mut visit: impl FnMut(u64, &[WalOp<'_>]) -> io::Result<()>,
 ) -> io::Result<(u64, u64, u64, [u8; DIGEST])> {
     let length = file.metadata()?.len();
@@ -279,11 +300,31 @@ fn read_frames(
             {
                 return Err(invalid("unexpected bytes at WAL tail"));
             }
+            if check_torn_tail
+                && head_bytes > FIELDS
+                && header[FIELDS..head_bytes]
+                    != frame_digest(&previous, &header[..FIELDS])[..head_bytes - FIELDS]
+            {
+                return Err(invalid("WAL tail checksum mismatch"));
+            }
             break;
         }
         let frame = parse_header(&header, &previous, next)?;
         let frame_bytes = (HEADER + frame.stored + DIGEST) as u64;
         if remaining < frame_bytes {
+            // Only a frame whose payload is complete has checksum bytes to check.
+            let trailer = (remaining - HEADER as u64).saturating_sub(frame.stored as u64) as usize;
+            if check_torn_tail && trailer != 0 {
+                stored.clear();
+                reserve(&mut stored, frame.stored)?;
+                stored.resize(frame.stored, 0);
+                reader.read_exact(&mut stored)?;
+                let mut digest = [0; DIGEST];
+                reader.read_exact(&mut digest[..trailer])?;
+                if digest[..trailer] != frame_digest(&header, &stored)[..trailer] {
+                    return Err(invalid("WAL tail checksum mismatch"));
+                }
+            }
             break;
         }
         stored.clear();
@@ -428,7 +469,7 @@ impl Wal {
         root: [u8; 32],
         visit: impl FnMut(u64, &[WalOp<'_>]) -> io::Result<()>,
     ) -> io::Result<Self> {
-        let (sequence, end, length, previous) = read_frames(&file, base, root, visit)?;
+        let (sequence, end, length, previous) = read_frames(&file, base, root, false, visit)?;
         if end != length {
             file.set_len(end)?;
         }
@@ -453,7 +494,8 @@ impl Wal {
     /// last complete sequence. The file may end inside a frame only when
     /// `allow_incomplete_tail` is set; the bytes of that frame are then left
     /// in place and ignored, as recovery would before truncating them. Bytes
-    /// that are not the start of the next frame fail either way.
+    /// that cannot begin the next frame fail either way, including checksum
+    /// bytes that disagree with the part of the frame they cover.
     pub(crate) fn read_sealed(
         file: &File,
         base: u64,
@@ -461,7 +503,7 @@ impl Wal {
         allow_incomplete_tail: bool,
         visit: impl FnMut(u64, &[WalOp<'_>]) -> io::Result<()>,
     ) -> io::Result<u64> {
-        let (sequence, end, length, _) = read_frames(file, base, root, visit)?;
+        let (sequence, end, length, _) = read_frames(file, base, root, true, visit)?;
         if end != length && !allow_incomplete_tail {
             return Err(invalid("incomplete WAL in read-only database"));
         }

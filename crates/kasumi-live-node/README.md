@@ -102,8 +102,10 @@ try {
   made while the writer was appending can, and reads the complete frames
   before it: the state `LiveDatabase.open` would recover. The partial frame
   stays in the file. Without the option such a WAL throws `incomplete WAL in
-  read-only database`. Bytes that do not begin the next frame throw either
-  way.
+  read-only database`. Bytes that cannot begin the next frame throw either
+  way, including checksum bytes of the cut frame that disagree with the part
+  of the frame they cover. Writer recovery does not check those bytes; it
+  discards the cut frame either way.
 - `sequence()` is the sequence the handle holds: `throughSequence`, or the
   last complete frame.
 

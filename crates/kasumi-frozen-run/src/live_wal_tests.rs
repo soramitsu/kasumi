@@ -65,7 +65,7 @@ fn every_truncated_batch_exposes_only_its_complete_predecessors() {
     for cut in WAL_HEADER..=image.len() {
         std::fs::write(tmp.path(), &image[..cut]).unwrap();
         let mut observed = Vec::new();
-        let (seq, end, _, _) = read_frames(&writable(tmp.path()), BASE, ROOT, |seq, ops| {
+        let (seq, end, _, _) = read_frames(&writable(tmp.path()), BASE, ROOT, false, |seq, ops| {
             observed.push(seq);
             if seq == BASE + 1 {
                 assert_eq!(ops, &first);

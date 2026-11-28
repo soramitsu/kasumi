@@ -95,7 +95,7 @@ mod tests {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         for cut in WAL_HEADER..=expected.len() {
             fs::write(tmp.path(), &expected[..cut]).unwrap();
-            let (seq, end, _, _) = read_frames(tmp.as_file(), 0, root, |seq, ops| {
+            let (seq, end, _, _) = read_frames(tmp.as_file(), 0, root, false, |seq, ops| {
                 assert_eq!(ops, batches[(seq - 1) as usize]);
                 Ok(())
             })
