@@ -634,9 +634,10 @@ fn a_writer_excludes_readers_and_readers_exclude_a_writer_but_not_each_other() {
             ErrorKind::WouldBlock
         );
     });
-    // The sync counter the read-only checks rely on does see a writer.
-    let syncs = SYNCS.with(Cell::get);
+    // The sync counter the read-only checks rely on sees a commit's own
+    // synchronization, including a synchronized write on Linux.
     let mut db = LiveDb::open(&path).unwrap();
+    let syncs = SYNCS.with(Cell::get);
     assert_eq!(db.commit(&[WalOp::Delete(b"a")]).unwrap(), 2);
     assert!(SYNCS.with(Cell::get) > syncs);
 }
@@ -901,4 +902,62 @@ fn a_retention_cache_returns_the_same_rows_and_stays_within_its_budget() {
             }
         });
     }
+}
+
+#[test]
+fn warm_retained_pieces_are_read_again_without_index_or_block_reads() {
+    use super::super::Level;
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut db = LiveDb::create(&path).unwrap();
+    let mut model = Model::new();
+    // Rows above the 32 KiB block size each fill an oversized block of their
+    // own; the small rows share ordinary blocks. Together they span pieces.
+    let mut rng = Rng(0x0b16);
+    for first in (0..240u64).step_by(20) {
+        let batch: Batch = (first..first + 20)
+            .map(|n| {
+                let mut value = vec![(n % 7) as u8; 40_000];
+                value[..8].copy_from_slice(&rng.next().to_le_bytes());
+                (format!("big/{n:04}").into_bytes(), Some(value))
+            })
+            .chain((first * 12..first * 12 + 240).map(|n| {
+                (
+                    format!("small/{n:05}").into_bytes(),
+                    Some(vec![(n % 13) as u8; 500]),
+                )
+            }))
+            .collect();
+        commit(&mut db, &batch);
+        apply(&mut model, &batch);
+    }
+    db.checkpoint().unwrap();
+    drop(db);
+    let keys: Vec<Vec<u8>> = model.keys().cloned().collect();
+    let reads = |cache_bytes| {
+        let options = ReadOnlyOptions {
+            cache_bytes,
+            ..ReadOnlyOptions::default()
+        };
+        let mut ro = ReadOnlyLiveDb::open_with(&path, options).unwrap();
+        for key in &keys {
+            assert_eq!(ro.get(key).unwrap().as_ref(), model.get(key));
+        }
+        let before = Level::reads();
+        // Alternate between pieces, and between oversized and ordinary blocks.
+        for _ in 0..3 {
+            for key in keys.iter().step_by(37).chain(keys.iter().rev().step_by(53)) {
+                assert_eq!(ro.get(key).unwrap().as_ref(), model.get(key));
+            }
+        }
+        let after = Level::reads();
+        let (_, _, pieces) = ro.levels[0].retained().unwrap_or_default();
+        (after.0 - before.0, after.1 - before.1, pieces)
+    };
+    let (nodes, blocks, pieces) = reads(256 << 20);
+    assert!(pieces >= 2, "{pieces}");
+    assert_eq!((nodes, blocks), (0, 0));
+    // Without the cache the same reads decode blocks again.
+    let (_, blocks, _) = reads(0);
+    assert!(blocks > 0);
 }

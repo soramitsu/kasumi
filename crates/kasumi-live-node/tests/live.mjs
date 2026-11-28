@@ -732,10 +732,12 @@ test('full pages continue across page boundaries exactly as the writer pages do'
       for (let n = 0; ; n++) {
         const mine = page(reader, options);
         assert.deepEqual(mine, page(writer, options), `${name} page ${n} reverse ${reverse}`);
-        const decoded = name === 'range' ? mine : reader.range(options);
-        seen.push(...decoded);
-        if (decoded.length < 4096) break;
-        const last = decoded.at(-1).key;
+        // Each page is exactly the next 4,096 expected rows, in its own encoding.
+        const expected = wanted.slice(n * 4096, (n + 1) * 4096);
+        assert.deepEqual(mine, name === 'range' ? expected : pack(expected), `${name} page ${n}`);
+        seen.push(...expected);
+        if (expected.length < 4096) break;
+        const last = expected.at(-1).key;
         options = reverse ? { limit: 4096, reverse, end: last } : { limit: 4096, reverse, start: last, startExclusive: true };
       }
       assert.equal(seen.length, rows.length);
@@ -749,12 +751,20 @@ test('a writer and read-only handles in different processes exclude each other',
   const seed = LiveDatabase.create(path);
   seed.commit([{ key: buf('a'), value: buf('1') }]);
   seed.close();
-  // A child process tries one open and reports how it ended.
-  const attempt = (kind) => spawnSync(process.execPath, ['-e', `
-    const addon = require(process.argv[1]);
-    try { addon[process.argv[3]].open(process.argv[2]).close(); console.log('opened'); }
-    catch (error) { console.log(error.message); }
-  `, addon, path, kind], { timeout: 30_000, encoding: 'utf8' }).stdout.trim();
+  // A child process tries one open and reports how it ended. It must exit
+  // normally and promptly either way.
+  const attempt = (kind) => {
+    const child = spawnSync(process.execPath, ['-e', `
+      const addon = require(process.argv[1]);
+      try { addon[process.argv[3]].open(process.argv[2]).close(); console.log('opened'); }
+      catch (error) { console.log(error.message); }
+    `, addon, path, kind], { timeout: 30_000, encoding: 'utf8' });
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+    return child.stdout.trim();
+  };
+  const holders = [];
+  t.after(() => holders.forEach((child) => child.kill('SIGKILL')));
   // A child process that holds a handle until its stdin closes.
   const hold = async (kind) => {
     const child = spawn(process.execPath, ['-e', `
@@ -764,6 +774,7 @@ test('a writer and read-only handles in different processes exclude each other',
       process.stdin.on('end', () => { db.close(); process.exit(0); });
       process.stdin.resume();
     `, addon, path, kind], { stdio: ['pipe', 'pipe', 'inherit'] });
+    holders.push(child);
     await new Promise((ready) => child.stdout.once('data', ready));
     return async () => {
       const exited = new Promise((done) => child.on('exit', done));
@@ -777,13 +788,13 @@ test('a writer and read-only handles in different processes exclude each other',
   assert.match(attempt('ReadOnlyLiveDatabase'), /live database is open for writing/);
   await release();
   release = await hold('ReadOnlyLiveDatabase');
-  assert.notEqual(attempt('LiveDatabase'), 'opened');
+  assert.match(attempt('LiveDatabase'), /Kasumi open: .*(would block|temporarily unavailable)/i);
   assert.equal(attempt('ReadOnlyLiveDatabase'), 'opened');
   const local = ReadOnlyLiveDatabase.open(path);
   assert.deepEqual(local.get(buf('a')), buf('1'));
   await release();
   // The local reader still excludes a writer in another process.
-  assert.notEqual(attempt('LiveDatabase'), 'opened');
+  assert.match(attempt('LiveDatabase'), /Kasumi open: .*(would block|temporarily unavailable)/i);
   local.close();
   assert.equal(attempt('LiveDatabase'), 'opened');
 });

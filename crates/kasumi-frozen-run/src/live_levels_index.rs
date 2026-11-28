@@ -12,7 +12,7 @@ const FOOTER: usize = 8 + 48;
 const NODE_MAX: usize = 2 * MAX_KEY + 2 * 48 + 6;
 pub(super) const HEIGHT: usize = u64::BITS as usize;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Link {
     pub at: u64,
     pub len: u64,

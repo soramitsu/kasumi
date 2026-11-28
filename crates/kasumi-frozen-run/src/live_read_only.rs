@@ -29,12 +29,15 @@ pub struct ReadOnlyOptions {
     /// the state a writer's recovery would keep. The partial frame stays on
     /// disk. A log that is damaged rather than cut short still fails.
     pub allow_incomplete_tail: bool,
-    /// Keep up to this many heap bytes of authenticated piece indexes and
-    /// decoded blocks for later reads, shared among the levels in proportion
-    /// to their file sizes, in addition to the one active piece of each
-    /// level. Pieces leave least recently used first. Zero, the default,
-    /// keeps the small bounded cache a writer uses, which re-reads and
-    /// re-authenticates a block for most random point reads.
+    /// Keep up to this many heap bytes of whole pieces, each with its
+    /// authenticated index and every block decoded from it, oversized rows
+    /// included, for later reads. The budget is shared among the levels in
+    /// proportion to their file sizes; each level also holds the one piece it
+    /// is reading and sets it aside before opening another. Pieces leave
+    /// least recently used first, and one larger than its level's share is
+    /// not kept. Zero, the default, keeps the small bounded cache a writer
+    /// uses, which re-reads and re-authenticates a block for most random
+    /// point reads of a large database.
     pub cache_bytes: usize,
 }
 

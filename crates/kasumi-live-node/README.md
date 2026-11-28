@@ -104,17 +104,21 @@ try {
   before it: the state `LiveDatabase.open` would recover. The partial frame
   stays in the file. Without the option such a WAL throws `incomplete WAL in
   read-only database`. Bytes that cannot begin the next frame throw either
-  way, including checksum bytes of the cut frame that disagree with the part
-  of the frame they cover. Writer recovery does not check those bytes; it
-  discards the cut frame either way.
+  way. With the option the cut frame must also be able to become a valid
+  frame: header fields within bounds, checksum bytes that agree with what
+  they cover, and a payload that decodes once it is complete. Writer
+  recovery does not check those; it discards the cut frame either way.
 - `cacheBytes` (a non-negative integer, default 0) keeps up to that many
-  bytes of authenticated piece indexes and decoded blocks for later reads,
-  shared among the levels by file size and released least recently used
-  first. Each level's active piece is held in addition. Without it the
-  handle keeps the writer's small cache, so most random point reads of a
-  large database read, authenticate and decompress a 32 KiB block again. A
-  read-only view never changes, so nothing in the cache is invalidated. It
-  changes no result.
+  bytes of whole pieces (about 4 MiB of rows each) with their authenticated
+  index and every block decoded from them, including rows above the 32 KiB
+  block size, for later reads. The budget is shared among the levels by file
+  size; each level also holds the one piece it is reading, and sets it aside
+  before opening another. Pieces leave least recently used first, and a
+  piece larger than its level's share is not kept. Without it the handle
+  keeps the writer's small cache, so most random point reads of a large
+  database read, authenticate and decompress a 32 KiB block again. A
+  read-only view never changes, so nothing in the cache is invalidated, and
+  no result depends on its size.
 - `sequence()` is the sequence the handle holds: `throughSequence`, or the
   last complete frame.
 

@@ -262,3 +262,69 @@ fn varying_batches_write_only_their_exact_frame_and_reuse_initialized_compressio
     .unwrap();
     assert_eq!(count, 3);
 }
+
+#[test]
+fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
+    let (file, mut wal) = create();
+    wal.append(&[WalOp::Put(b"kept", b"value")]).unwrap();
+    let kept = std::fs::read(file.path()).unwrap();
+    drop(wal);
+    let previous: [u8; DIGEST] = kept[kept.len() - DIGEST..].try_into().unwrap();
+    let read = |image: &[u8], tolerant: bool| {
+        std::fs::write(file.path(), image).unwrap();
+        let result = Wal::read_sealed(&writable(file.path()), BASE, ROOT, tolerant, |_, _| Ok(()));
+        assert_eq!(std::fs::read(file.path()).unwrap(), image);
+        result.map_err(|e| e.to_string())
+    };
+    let with = |tail: &[u8]| [kept.as_slice(), tail].concat();
+    let header = |count, raw, stored, compressed| {
+        frame_header(&previous, BASE + 2, count, raw, stored, compressed)
+    };
+
+    // Header prefixes with a complete field that no frame may carry.
+    let mut too_many_ops = header(1, 2, 2, false)[..16].to_vec();
+    too_many_ops[12..16].copy_from_slice(&((MAX_WAL_BATCH_OPS + 1) as u32).to_le_bytes());
+    let mut ops_beyond_length = header(1, 2, 2, false)[..20].to_vec();
+    ops_beyond_length[12..16].copy_from_slice(&3u32.to_le_bytes());
+    let mut unpacked_length_differs = header(1, 2, 2, false)[..24].to_vec();
+    unpacked_length_differs[20..24].copy_from_slice(&5u32.to_le_bytes());
+    for prefix in [too_many_ops, ops_beyond_length, unpacked_length_differs] {
+        assert_eq!(
+            read(&with(&prefix), true).unwrap_err(),
+            "WAL tail fields out of bounds"
+        );
+        assert_eq!(
+            read(&with(&prefix), false).unwrap_err(),
+            "incomplete WAL in read-only database"
+        );
+    }
+
+    // An authenticated header whose complete payload does not decode, with no
+    // trailer or part of it, cannot become a valid frame.
+    let garbage = [0x81, 0];
+    let head = header(1, 2, 2, false);
+    let digest = frame_digest(&head, &garbage);
+    for trailer in [0, 5] {
+        let image = with(&[&head[..], &garbage, &digest[..trailer]].concat());
+        assert_eq!(
+            read(&image, true).unwrap_err(),
+            "WAL tail payload is not a valid batch"
+        );
+    }
+
+    // Genuine prefixes of a valid frame are tolerated at every length.
+    let ops = [WalOp::Put(b"torn", &[9; 300])];
+    let (source, mut full) = create();
+    full.append(&[WalOp::Put(b"kept", b"value")]).unwrap();
+    full.append(&ops).unwrap();
+    let complete = std::fs::read(source.path()).unwrap();
+    assert!(complete.starts_with(&kept));
+    for cut in kept.len() + 1..complete.len() {
+        assert_eq!(read(&complete[..cut], true), Ok(BASE + 1), "cut {cut}");
+        assert_eq!(
+            read(&complete[..cut], false).unwrap_err(),
+            "incomplete WAL in read-only database"
+        );
+    }
+    assert_eq!(read(&complete, true), Ok(BASE + 2));
+}

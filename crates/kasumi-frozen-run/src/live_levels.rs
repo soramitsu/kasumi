@@ -98,27 +98,67 @@ impl BranchMemo {
     }
 }
 
+/// Bytes charged for each retained piece's entries in the two ordered maps,
+/// beyond its copied first key. A B-tree node is at least half full.
+const RETAINED_ENTRY_BYTES: usize = 256;
+
 /// A read-only handle's cache of whole pieces: each one's authenticated
 /// index and every block decoded from it while it was active. Pieces leave
-/// least recently active first once their heap bytes exceed the budget.
-/// Only the active piece decodes blocks, so a retained piece's size is fixed
-/// when it is set aside.
+/// least recently active first so that their heap bytes, with the maps that
+/// find them, stay within the budget. Only the active piece decodes blocks,
+/// so a retained piece's size is fixed when it is set aside.
 struct Retained {
     budget: usize,
+    /// Charged bytes of the retained pieces and their ordered-map entries.
     bytes: usize,
     clock: u64,
-    /// Keyed by the offset of the piece's rows, unique within a level file.
-    pieces: HashMap<u64, (Loaded, u64, usize)>,
+    /// Keyed by the complete link of the piece's rows, as the bounded cache
+    /// compares pieces.
+    pieces: HashMap<Link, (Box<Loaded>, u64, usize)>,
     /// Retained pieces by the time they were set aside.
-    order: BTreeMap<u64, u64>,
+    order: BTreeMap<u64, Link>,
+    /// Retained pieces by first key, so a point read finds its piece without
+    /// reading the level's index again.
+    by_first: BTreeMap<Vec<u8>, Link>,
 }
 
 impl Retained {
+    fn new(budget: usize) -> Self {
+        Self {
+            budget,
+            bytes: 0,
+            clock: 0,
+            pieces: HashMap::new(),
+            order: BTreeMap::new(),
+            by_first: BTreeMap::new(),
+        }
+    }
+
+    /// Everything charged, including the hash table's spare capacity.
+    fn charged(&self) -> usize {
+        self.bytes + self.pieces.capacity() * (size_of::<(Link, (Box<Loaded>, u64, usize))>() + 1)
+    }
+
     fn take(&mut self, rows: &Link) -> Option<Loaded> {
-        let (piece, stamp, bytes) = self.pieces.remove(&rows.at)?;
+        let (piece, stamp, bytes) = self.pieces.remove(rows)?;
         self.order.remove(&stamp);
+        self.by_first.remove(&piece.descriptor.first);
         self.bytes -= bytes;
-        Some(piece)
+        Some(*piece)
+    }
+
+    /// The retained piece whose key range holds `key`.
+    fn take_containing(&mut self, key: &[u8]) -> Option<Loaded> {
+        let (_, rows) = self
+            .by_first
+            .range::<[u8], _>((Bound::Unbounded, Bound::Included(key)))
+            .next_back()?;
+        let rows = *rows;
+        let (piece, _, _) = self.pieces.get(&rows)?;
+        if piece.descriptor.last.as_slice() < key {
+            return None;
+        }
+        self.take(&rows)
     }
 
     fn keep(&mut self, mut piece: Loaded) {
@@ -127,21 +167,36 @@ impl Retained {
             deletes.forget_oversized();
         }
         let bytes = piece_heap_bytes(&piece)
-            + piece.rows.decoded_heap_bytes()
+            + piece.rows.retained_heap_bytes()
             + piece
                 .deletes
                 .as_ref()
-                .map_or(0, FrozenRun::decoded_heap_bytes);
+                .map_or(0, FrozenRun::retained_heap_bytes)
+            + RETAINED_ENTRY_BYTES
+            + piece.descriptor.first.len();
+        // A piece that could never fit would only displace the others.
+        if bytes > self.budget {
+            return;
+        }
+        let rows = piece.descriptor.rows;
         self.clock += 1;
-        self.order.insert(self.clock, piece.descriptor.rows.at);
+        self.order.insert(self.clock, rows);
+        self.by_first.insert(piece.descriptor.first.clone(), rows);
         self.pieces
-            .insert(piece.descriptor.rows.at, (piece, self.clock, bytes));
+            .insert(rows, (Box::new(piece), self.clock, bytes));
         self.bytes += bytes;
-        while self.bytes > self.budget
-            && let Some((_, at)) = self.order.pop_first()
+        // Least recently set aside first; this piece last, when even the
+        // table it needs does not fit beside it.
+        while self.charged() > self.budget
+            && let Some((_, rows)) = self.order.pop_first()
         {
-            let (_, _, bytes) = self.pieces.remove(&at).expect("retained piece");
-            self.bytes -= bytes;
+            let (piece, _, freed) = self.pieces.remove(&rows).expect("retained piece");
+            self.by_first.remove(&piece.descriptor.first);
+            self.bytes -= freed;
+        }
+        if self.pieces.is_empty() {
+            // Release the buckets of evicted pieces.
+            self.pieces = HashMap::new();
         }
     }
 }
@@ -226,20 +281,23 @@ impl Level {
             }
         }
         self.recent.clear();
-        self.retained = Some(Retained {
-            budget,
-            bytes: 0,
-            clock: 0,
-            pieces: HashMap::new(),
-            order: BTreeMap::new(),
-        });
+        self.retained = Some(Retained::new(budget));
     }
 
-    /// Retained heap bytes, the budget and the number of retained pieces.
+    /// Charged retained bytes, the budget and the number of retained pieces.
     #[cfg(test)]
     pub(super) fn retained(&self) -> Option<(usize, usize, usize)> {
         let retained = self.retained.as_ref()?;
-        Some((retained.bytes, retained.budget, retained.pieces.len()))
+        Some((retained.charged(), retained.budget, retained.pieces.len()))
+    }
+
+    /// Index nodes and blocks this thread has read from level files.
+    #[cfg(test)]
+    pub(super) fn reads() -> (usize, usize) {
+        (
+            index::NODE_READS.with(std::cell::Cell::get),
+            crate::read::BLOCK_LOADS.with(std::cell::Cell::get),
+        )
     }
 
     /// Bytes of the level file, which sizes its share of a retention budget.
@@ -303,6 +361,11 @@ impl Level {
             if let Some(piece) = retained.take(&descriptor.rows) {
                 self.activate(piece, false);
                 return Ok(());
+            }
+            // Set the active piece aside before opening another, so that the
+            // level holds its budget and one active piece at most.
+            if let Some(previous) = self.loaded.take() {
+                retained.keep(previous);
             }
         } else if let Some(position) = self
             .recent
@@ -415,7 +478,13 @@ impl Level {
             s.descriptor.first.as_slice() <= key && key <= s.descriptor.last.as_slice()
         };
         if !self.only_piece && !self.loaded.as_ref().is_some_and(contains) {
-            if let Some(position) = self.recent.iter().position(contains) {
+            let retained = self
+                .retained
+                .as_mut()
+                .map(|retained| retained.take_containing(key));
+            if let Some(Some(piece)) = retained {
+                self.activate(piece, false);
+            } else if let Some(position) = self.recent.iter().position(contains) {
                 self.reuse(position);
             } else {
                 self.descend(root, Bound::Included(key), false, None)?;

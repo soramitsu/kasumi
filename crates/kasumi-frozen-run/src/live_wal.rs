@@ -229,9 +229,32 @@ fn parse_header(bytes: &[u8; HEADER], previous: &[u8; DIGEST], sequence: u64) ->
     {
         return Err(invalid("WAL frame header checksum or sequence mismatch"));
     }
-    let count = u32::from_le_bytes(fields[12..16].try_into().unwrap()) as usize;
-    let raw = u32::from_le_bytes(fields[16..20].try_into().unwrap()) as usize;
-    let encoded = u32::from_le_bytes(fields[20..24].try_into().unwrap());
+    frame_bounds(fields).ok_or_else(|| invalid("invalid WAL frame bounds"))
+}
+
+/// The little-endian header word at `at`, if the prefix holds all of it.
+fn field_word(fields: &[u8], at: usize) -> Option<usize> {
+    let bytes = fields.get(at..at + 4)?;
+    Some(u32::from_le_bytes(bytes.try_into().unwrap()) as usize)
+}
+
+/// Whether a header prefix could begin a valid frame: each count, length
+/// and stored-length field it holds completely is within bounds.
+fn plausible_fields(fields: &[u8]) -> bool {
+    let (count, raw) = (field_word(fields, 12), field_word(fields, 16));
+    count.is_none_or(|count| count <= MAX_WAL_BATCH_OPS)
+        && raw.is_none_or(|raw| {
+            let count = count.unwrap();
+            raw <= MAX_WAL_BATCH_BYTES && count <= raw && (count != 0 || raw == 0)
+        })
+        && (fields.len() < FIELDS || frame_bounds(fields).is_some())
+}
+
+/// The frame that complete header fields describe, if they are within bounds.
+fn frame_bounds(fields: &[u8]) -> Option<Frame> {
+    let count = field_word(fields, 12)?;
+    let raw = field_word(fields, 16)?;
+    let encoded = field_word(fields, 20)? as u32;
     let stored = (encoded & !PACKED) as usize;
     let compressed = encoded & PACKED != 0;
     if raw > MAX_WAL_BATCH_BYTES
@@ -241,14 +264,30 @@ fn parse_header(bytes: &[u8; HEADER], previous: &[u8; DIGEST], sequence: u64) ->
         || (compressed && (stored == 0 || stored >= raw))
         || (!compressed && stored != raw)
     {
-        return Err(invalid("invalid WAL frame bounds"));
+        return None;
     }
-    Ok(Frame {
+    Some(Frame {
         count,
         raw,
         stored,
         compressed,
     })
+}
+
+/// Expand a stored payload into the raw batch encoding when it is packed.
+fn expand<'a>(frame: &Frame, stored: &'a [u8], decoded: &'a mut Vec<u8>) -> io::Result<&'a [u8]> {
+    if !frame.compressed {
+        return Ok(stored);
+    }
+    decoded.clear();
+    reserve(decoded, frame.raw)?;
+    decoded.resize(frame.raw, 0);
+    let size = block::decompress_into(stored, decoded)
+        .map_err(|_| invalid("invalid WAL compressed payload"))?;
+    if size != frame.raw {
+        return Err(invalid("WAL decompressed size mismatch"));
+    }
+    Ok(decoded.as_slice())
 }
 
 fn frame_digest(prefix: &[u8], stored: &[u8]) -> [u8; DIGEST] {
@@ -260,9 +299,11 @@ fn frame_digest(prefix: &[u8], stored: &[u8]) -> [u8; DIGEST] {
 
 /// Visit every complete frame and return the last sequence, the end of the
 /// last complete frame, the file length and the last frame digest. A final
-/// frame cut short ends the scan. With `check_torn_tail`, the checksum bytes
-/// such a frame already has must also match what precedes them, so that only
-/// a prefix of a genuine frame is taken for a torn append.
+/// frame cut short ends the scan. With `check_torn_tail`, what such a frame
+/// already has must also be able to begin a valid frame: header fields within
+/// bounds, checksum bytes that match what they cover, and a complete payload
+/// that decodes. Only a prefix of a genuine frame is then taken for a torn
+/// append.
 fn read_frames(
     file: &File,
     base: u64,
@@ -300,21 +341,27 @@ fn read_frames(
             {
                 return Err(invalid("unexpected bytes at WAL tail"));
             }
-            if check_torn_tail
-                && head_bytes > FIELDS
-                && header[FIELDS..head_bytes]
-                    != frame_digest(&previous, &header[..FIELDS])[..head_bytes - FIELDS]
-            {
-                return Err(invalid("WAL tail checksum mismatch"));
+            if check_torn_tail {
+                let fields = &header[..head_bytes.min(FIELDS)];
+                if !plausible_fields(fields) {
+                    return Err(invalid("WAL tail fields out of bounds"));
+                }
+                if head_bytes > FIELDS
+                    && header[FIELDS..head_bytes]
+                        != frame_digest(&previous, &header[..FIELDS])[..head_bytes - FIELDS]
+                {
+                    return Err(invalid("WAL tail checksum mismatch"));
+                }
             }
             break;
         }
         let frame = parse_header(&header, &previous, next)?;
         let frame_bytes = (HEADER + frame.stored + DIGEST) as u64;
         if remaining < frame_bytes {
-            // Only a frame whose payload is complete has checksum bytes to check.
-            let trailer = (remaining - HEADER as u64).saturating_sub(frame.stored as u64) as usize;
-            if check_torn_tail && trailer != 0 {
+            // Only a frame whose payload is complete has more to check.
+            let present = remaining - HEADER as u64;
+            if check_torn_tail && present >= frame.stored as u64 {
+                let trailer = (present - frame.stored as u64) as usize;
                 stored.clear();
                 reserve(&mut stored, frame.stored)?;
                 stored.resize(frame.stored, 0);
@@ -324,6 +371,9 @@ fn read_frames(
                 if digest[..trailer] != frame_digest(&header, &stored)[..trailer] {
                     return Err(invalid("WAL tail checksum mismatch"));
                 }
+                expand(&frame, &stored, &mut decoded)
+                    .and_then(|raw| decode_ops(raw, frame.count))
+                    .map_err(|_| invalid("WAL tail payload is not a valid batch"))?;
             }
             break;
         }
@@ -336,20 +386,7 @@ fn read_frames(
         if frame_digest(&header, &stored) != digest {
             return Err(invalid("WAL payload checksum mismatch"));
         }
-        let raw = if frame.compressed {
-            decoded.clear();
-            reserve(&mut decoded, frame.raw)?;
-            decoded.resize(frame.raw, 0);
-            let size = block::decompress_into(&stored, &mut decoded)
-                .map_err(|_| invalid("invalid WAL compressed payload"))?;
-            if size != frame.raw {
-                return Err(invalid("WAL decompressed size mismatch"));
-            }
-            decoded.as_slice()
-        } else {
-            stored.as_slice()
-        };
-        let ops = decode_ops(raw, frame.count)?;
+        let ops = decode_ops(expand(&frame, &stored, &mut decoded)?, frame.count)?;
         visit(next, &ops)?;
         previous = digest;
         sequence = next;
@@ -494,8 +531,10 @@ impl Wal {
     /// last complete sequence. The file may end inside a frame only when
     /// `allow_incomplete_tail` is set; the bytes of that frame are then left
     /// in place and ignored, as recovery would before truncating them. Bytes
-    /// that cannot begin the next frame fail either way, including checksum
-    /// bytes that disagree with the part of the frame they cover.
+    /// that cannot begin the next frame fail either way. A tolerated tail must
+    /// also be able to begin a valid frame: fields within bounds, checksum
+    /// bytes that agree with what they cover and, once its payload is
+    /// complete, a payload that decodes.
     pub(crate) fn read_sealed(
         file: &File,
         base: u64,
@@ -503,7 +542,8 @@ impl Wal {
         allow_incomplete_tail: bool,
         visit: impl FnMut(u64, &[WalOp<'_>]) -> io::Result<()>,
     ) -> io::Result<u64> {
-        let (sequence, end, length, _) = read_frames(file, base, root, true, visit)?;
+        let (sequence, end, length, _) =
+            read_frames(file, base, root, allow_incomplete_tail, visit)?;
         if end != length && !allow_incomplete_tail {
             return Err(invalid("incomplete WAL in read-only database"));
         }
