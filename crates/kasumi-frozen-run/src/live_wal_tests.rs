@@ -298,6 +298,9 @@ fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
     // raw length nor a shorter packed one.
     let mut stored_too_long = header(1, 2, 2, false)[..21].to_vec();
     stored_too_long[20] = 3;
+    // One operation cannot fill 64 MiB.
+    let mut one_op_too_long = header(1, 2, 2, false)[..20].to_vec();
+    one_op_too_long[16..20].copy_from_slice(&(MAX_WAL_BATCH_BYTES as u32).to_le_bytes());
     for prefix in [
         too_many_ops,
         ops_beyond_length,
@@ -305,6 +308,7 @@ fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
         partial_count,
         empty_with_length,
         stored_too_long,
+        one_op_too_long,
     ] {
         assert_eq!(
             read(&with(&prefix), true).unwrap_err(),
@@ -344,14 +348,25 @@ fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
         read(&image, true).unwrap_err(),
         "WAL tail payload is not a valid batch"
     );
-    // In a three-byte batch of one operation, `01` is a complete delete of the
-    // empty key that leaves two bytes over, and `09` a four-byte key that
-    // cannot fit.
-    for prefix in [[0x01], [0x09]] {
-        let image = with(&[&head[..], &prefix[..]].concat());
+    // Operations whose least size cannot fit their batch exactly, in (count,
+    // raw length, present bytes): a complete delete of the empty key with two
+    // bytes over; a four-byte key; a one-byte key that leaves a byte over; a
+    // first operation that leaves no byte for the second; a key of at least
+    // 64 bytes from an unfinished length; a value of at least 128 bytes.
+    for (count, raw, prefix) in [
+        (1, 3, &[0x01][..]),
+        (1, 3, &[0x09][..]),
+        (1, 3, &[0x03][..]),
+        (2, 3, &[0x05][..]),
+        (1, 2, &[0x81][..]),
+        (1, 3, &[0x00, 0x80][..]),
+    ] {
+        let head = header(count, raw, raw, false);
+        let image = with(&[&head[..], prefix].concat());
         assert_eq!(
             read(&image, true).unwrap_err(),
-            "WAL tail payload is not a valid batch"
+            "WAL tail payload is not a valid batch",
+            "{count} {raw} {prefix:?}"
         );
     }
     // A key length beyond the limit is refused before its bytes arrive.

@@ -60,6 +60,14 @@ Use `LiveDatabase.open(path)` to reopen an existing database. Both `sequence()` 
 
 For bulk iteration, `rangePacked(options)` applies the same bounds and returns one stable Buffer. Each row contains a four-byte unsigned big-endian key length, the key, a four-byte unsigned big-endian value length, and the value. An empty page has zero bytes. The 64 MiB limit includes the length fields. Returned point values and pages retain their contents across subsequent reads, commits and close.
 
+Pages from `rangePacked`, rows from `range` and values above 4 KiB from `get`
+are external Buffers. Node frees their memory only once the event loop runs
+after they become unreachable, so a long synchronous loop of scans holds every
+page it read: about the logical size of the rows scanned. A long scan should
+yield, for example `await new Promise((next) => setImmediate(next))` every 16
+pages, which bounds that memory to the pages read between yields. This
+applies to `LiveDatabase` and `ReadOnlyLiveDatabase` alike.
+
 A batch accepts up to 65,536 operations and 64 MiB of encoded data. Each key can occupy up to 4 KiB, each value up to 32 MiB. An error after a physical write may leave the complete batch recoverable. Close and reopen the database, then inspect the recovered sequence and data before retrying. Closing releases the lock and can be repeated.
 
 For independent blocks already available together, `commitGroup([ops1, ops2, ...])` returns a `bigint[]` of consecutive sequences after a shared WAL flush. Each block retains its own atomic frame. A crash before acknowledgement may leave any complete prefix recoverable. Reopen and inspect `sequence()` before resuming intake. An empty group returns `[]`; empty blocks within a group advance the sequence.

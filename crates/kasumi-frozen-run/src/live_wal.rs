@@ -280,7 +280,9 @@ impl Word {
 /// together with the others.
 fn plausible_fields(fields: &[u8]) -> bool {
     if fields.len() >= FIELDS {
-        return frame_bounds(fields).is_some();
+        // A batch also holds at most its operations at their largest.
+        return frame_bounds(fields)
+            .is_some_and(|frame| frame.raw as u64 <= frame.count as u64 * max_op_bytes());
     }
     let count = Word::of(fields, 12);
     let raw = Word::of(fields, 16);
@@ -290,6 +292,9 @@ fn plausible_fields(fields: &[u8]) -> bool {
         return false;
     };
     if count.most(ops).is_none() || count.low > raw_most {
+        return false;
+    }
+    if count.complete() && raw.low > count.low * max_op_bytes() {
         return false;
     }
     // An empty batch has an empty payload, and only an empty batch does.
@@ -315,9 +320,15 @@ fn plausible_fields(fields: &[u8]) -> bool {
     encoded.meets(raw, bytes) || least_packed < raw_most
 }
 
+/// The most bytes one operation can occupy: a put with both lengths at
+/// their limits.
+fn max_op_bytes() -> u64 {
+    (varint_len(MAX_KEY * 2) + MAX_KEY + varint_len(MAX_VALUE) + MAX_VALUE) as u64
+}
+
 /// A varint prefix: its value when complete, the least value any canonical
-/// completion can have when the input ends inside it, or an error when no
-/// further bytes could make it canonical.
+/// completion can have when the input ends inside it (zero when nothing of
+/// it is present), or an error when no further bytes could make it canonical.
 fn varint_prefix(input: &mut &[u8]) -> io::Result<Result<usize, usize>> {
     let mut probe = *input;
     match get_varint(&mut probe) {
@@ -325,6 +336,7 @@ fn varint_prefix(input: &mut &[u8]) -> io::Result<Result<usize, usize>> {
             *input = probe;
             Ok(Ok(value))
         }
+        Err(_) if input.is_empty() => Ok(Err(0)),
         Err(_) if input.len() < 5 && input.iter().all(|&byte| byte >= 128) => {
             // A final byte after these must be nonzero.
             let least = input
@@ -340,48 +352,69 @@ fn varint_prefix(input: &mut &[u8]) -> io::Result<Result<usize, usize>> {
 }
 
 /// Whether the present bytes of an unpacked payload of `raw` bytes could
-/// begin its `count` operations: every length read so far, even cut short,
-/// is canonical and within the storage limits, every operation fits in the
-/// batch, and nothing follows the last one.
+/// begin its `count` operations. Every length read so far, even cut short,
+/// must be canonical and within the storage limits, and the least size the
+/// operations can then have, with at least one byte for each that follows,
+/// must fit the batch exactly.
 fn plausible_ops(mut rest: &[u8], count: usize, raw: usize) -> io::Result<()> {
-    let beyond = || invalid("WAL operation beyond its batch");
+    let beyond = || invalid("WAL operations do not fit their batch");
+    let too_long = |what| match what {
+        "key" => invalid("WAL key exceeds storage limit"),
+        _ => invalid("WAL value exceeds storage limit"),
+    };
     let mut at = 0;
-    for _ in 0..count {
-        if at >= raw {
-            return Err(beyond());
-        }
-        let before = rest.len();
+    for done in 0..count {
+        let after = count - done - 1;
+        let present = rest.len();
         let code = match varint_prefix(&mut rest)? {
             Ok(code) => code,
-            Err(least) if least >> 1 > MAX_KEY => {
-                return Err(invalid("WAL key exceeds storage limit"));
+            Err(least) => {
+                // One more length byte at least, its key, and a value length
+                // when the low bit already marks a put.
+                let put = rest.first().is_some_and(|byte| byte & 1 == 0);
+                if least >> 1 > MAX_KEY {
+                    return Err(too_long("key"));
+                }
+                if at + present + 1 + (least >> 1) + usize::from(put) + after > raw {
+                    return Err(beyond());
+                }
+                return Ok(());
             }
-            Err(_) => return Ok(()),
         };
+        at += present - rest.len();
         let key = code >> 1;
         if key > MAX_KEY {
-            return Err(invalid("WAL key exceeds storage limit"));
+            return Err(too_long("key"));
         }
         let value = if code & 1 == 0 {
+            let present = rest.len();
             match varint_prefix(&mut rest)? {
-                Ok(value) if value <= MAX_VALUE => value,
-                Err(least) if least <= MAX_VALUE => return Ok(()),
-                _ => return Err(invalid("WAL value exceeds storage limit")),
+                Ok(value) if value > MAX_VALUE => return Err(too_long("value")),
+                Ok(value) => {
+                    at += present - rest.len();
+                    value
+                }
+                Err(least) if least > MAX_VALUE => return Err(too_long("value")),
+                Err(least) => {
+                    if at + present + 1 + key + least + after > raw {
+                        return Err(beyond());
+                    }
+                    return Ok(());
+                }
             }
         } else {
             0
         };
-        at += before - rest.len() + key + value;
-        if at > raw {
+        // The operation's size is now fixed; the last one ends the batch.
+        let end = at + key + value;
+        if end + after > raw || (after == 0 && end != raw) {
             return Err(beyond());
         }
         if rest.len() < key + value {
             return Ok(());
         }
         rest = &rest[key + value..];
-    }
-    if at != raw {
-        return Err(invalid("unexpected bytes after WAL operations"));
+        at = end;
     }
     Ok(())
 }

@@ -181,28 +181,30 @@ impl Retained {
         self.remove_stamp(stamp)
     }
 
-    /// Keep a piece that was just active. Older pieces leave first, and only
-    /// then are its box and map entries allocated.
-    #[inline(never)]
-    fn keep(&mut self, mut piece: Loaded) {
+    /// What keeping a piece charges, after its oversized slot is released.
+    fn charge(piece: &mut Loaded) -> usize {
         piece.rows.forget_oversized();
         if let Some(deletes) = &mut piece.deletes {
             deletes.forget_oversized();
         }
-        let bytes = piece_heap_bytes(&piece)
+        piece_heap_bytes(piece)
             + piece.rows.retained_heap_bytes()
             + piece
                 .deletes
                 .as_ref()
                 .map_or(0, FrozenRun::retained_heap_bytes)
             + RETAINED_ENTRY_BYTES
-            + 2 * piece.descriptor.first.len();
-        // A piece that could never fit is not kept, and displaces nothing.
+            + 2 * piece.descriptor.first.len()
+    }
+
+    /// Make room for a piece of `bytes`: older pieces leave first. False when
+    /// it could never fit, in which case nothing leaves.
+    fn admit(&mut self, first: &[u8], bytes: usize) -> bool {
         if bytes + RETAINED_ROOT_BYTES > self.budget {
-            return;
+            return false;
         }
         // A malformed level could repeat a first key; keep the newer piece.
-        if let Some(&(_, stamp, _)) = self.pieces.get(piece.descriptor.first.as_slice()) {
+        if let Some(&(_, stamp, _)) = self.pieces.get(first) {
             self.remove_stamp(stamp);
         }
         while self.bytes + bytes + RETAINED_ROOT_BYTES > self.budget
@@ -210,13 +212,36 @@ impl Retained {
         {
             self.remove_stamp(stamp);
         }
+        true
+    }
+
+    fn insert(&mut self, piece: Box<Loaded>, bytes: usize) {
         self.clock += 1;
         self.rooted = true;
         let first = piece.descriptor.first.clone();
         self.order.insert(self.clock, first.clone());
-        self.pieces
-            .insert(first, (Box::new(piece), self.clock, bytes));
+        self.pieces.insert(first, (piece, self.clock, bytes));
         self.bytes += bytes;
+    }
+
+    /// Keep a piece that was just active. Older pieces leave first, and only
+    /// then are its box and map entries allocated.
+    #[inline(never)]
+    fn keep(&mut self, mut piece: Loaded) {
+        let bytes = Self::charge(&mut piece);
+        if self.admit(&piece.descriptor.first, bytes) {
+            self.insert(Box::new(piece), bytes);
+        }
+    }
+
+    /// Keep a piece that was just active in the box another piece arrived
+    /// in, so a switch between retained pieces allocates no second box.
+    #[inline(never)]
+    fn keep_boxed(&mut self, mut piece: Box<Loaded>) {
+        let bytes = Self::charge(&mut piece);
+        if self.admit(&piece.descriptor.first, bytes) {
+            self.insert(piece, bytes);
+        }
     }
 }
 
@@ -294,6 +319,9 @@ impl Level {
     /// heap bytes beyond the active piece, instead of the few recent indexes
     /// a writer keeps. For an immutable view only: nothing invalidates them.
     pub(super) fn retain_pieces(&mut self, budget: usize) {
+        if budget == 0 {
+            return;
+        }
         if let Some(piece) = &mut self.loaded {
             piece.rows.retain_every_block();
             if let Some(deletes) = &mut piece.deletes {
@@ -328,10 +356,15 @@ impl Level {
     /// Make a retained piece active and set the active one aside.
     #[cold]
     #[inline(never)]
-    fn activate_retained(&mut self, piece: Box<Loaded>) {
-        if let Some(previous) = self.loaded.replace(*piece) {
-            let retained = self.retained.as_mut().expect("retention");
-            retained.keep(previous);
+    fn activate_retained(&mut self, mut piece: Box<Loaded>) {
+        match &mut self.loaded {
+            // Swap in place: the incoming box now holds the outgoing piece.
+            Some(active) => {
+                std::mem::swap(active, &mut *piece);
+                let retained = self.retained.as_mut().expect("retention");
+                retained.keep_boxed(piece);
+            }
+            None => self.loaded = Some(*piece),
         }
     }
 

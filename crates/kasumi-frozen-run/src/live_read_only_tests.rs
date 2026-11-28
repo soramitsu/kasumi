@@ -566,7 +566,9 @@ fn reverse_and_forward_visits_match_the_writer_for_every_bound_combination() {
                 }
                 for level in &ro.levels {
                     match level.retained() {
-                        None => assert_eq!(cache_bytes, 0),
+                        // No retention without a budget, or for a level
+                        // whose share rounds to nothing.
+                        None => {}
                         Some((bytes, budget, _)) => {
                             assert!(
                                 budget <= cache_bytes && bytes <= budget,
@@ -1051,16 +1053,13 @@ fn a_retention_budget_bounds_the_heap_the_handle_allocates() {
         let (_, peak) = HEAP.with(Cell::get);
         let retained = ro.levels[0].retained();
         drop(ro);
-        eprintln!(
-            "cache {cache_bytes}: peak growth {} {retained:?}",
-            peak - opened
-        );
         ((peak - opened) as usize, retained)
     };
     // The bounded cache: a few recent pieces' indexes and blocks.
     let (plain, _) = growth(0);
-    // One active piece, fully decoded, beside the cache, and the scan's pages.
-    let active = 6 << 20;
+    // One active piece of about 4 MiB of rows, fully decoded, beside the
+    // cache. Measured on arm64 macOS: 3.6 to 3.8 MiB above the budget.
+    let active = 9 << 19;
     for budget in [8 << 20, 20 << 20] {
         let (peak, retained) = growth(budget);
         let (charged, share, pieces) = retained.unwrap();
