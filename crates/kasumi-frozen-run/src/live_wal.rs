@@ -326,95 +326,124 @@ fn max_op_bytes() -> u64 {
     (varint_len(MAX_KEY * 2) + MAX_KEY + varint_len(MAX_VALUE) + MAX_VALUE) as u64
 }
 
-/// A varint prefix: its value when complete, the least value any canonical
-/// completion can have when the input ends inside it (zero when nothing of
-/// it is present), or an error when no further bytes could make it canonical.
-fn varint_prefix(input: &mut &[u8]) -> io::Result<Result<usize, usize>> {
+/// A varint prefix: its value when complete, None when the input ends inside
+/// it, or an error when no further bytes could make it canonical.
+fn varint_prefix(input: &mut &[u8]) -> io::Result<Option<usize>> {
     let mut probe = *input;
     match get_varint(&mut probe) {
         Ok(value) => {
             *input = probe;
-            Ok(Ok(value))
+            Ok(Some(value))
         }
-        Err(_) if input.is_empty() => Ok(Err(0)),
-        Err(_) if input.len() < 5 && input.iter().all(|&byte| byte >= 128) => {
-            // A final byte after these must be nonzero.
-            let least = input
-                .iter()
-                .enumerate()
-                .fold(1 << (7 * input.len()), |least, (i, &byte)| {
-                    least | usize::from(byte & 127) << (7 * i)
-                });
-            Ok(Err(least))
-        }
+        Err(_) if input.len() < 5 && input.iter().all(|&byte| byte >= 128) => Ok(None),
         Err(error) => Err(error),
     }
 }
 
+/// Whether a put whose code and key take `base` bytes can, with some value
+/// length, occupy between `lo` and `hi` bytes in all. The value length must
+/// be congruent to `low` modulo `modulus`, at least `least` and encoded in at
+/// least `min_len` bytes, as the present bytes of its length require.
+fn value_fits(
+    base: usize,
+    (lo, hi): (usize, usize),
+    (low, modulus, least, min_len): (usize, usize, usize, usize),
+) -> bool {
+    (min_len.max(1)..=5).any(|len| {
+        let encodable_lo = if len == 1 { 0 } else { 1 << (7 * (len - 1)) };
+        let encodable_hi = (1usize << (7 * len)) - 1;
+        let Some(hi) = hi.checked_sub(base + len) else {
+            return false;
+        };
+        let lo = encodable_lo.max(least).max(lo.saturating_sub(base + len));
+        let hi = encodable_hi.min(MAX_VALUE).min(hi);
+        lo <= hi && lo + (low + modulus - lo % modulus) % modulus <= hi
+    })
+}
+
+/// The values a cut varint can still complete to, given its present bytes
+/// (all with the continuation bit set): their low bits and the modulus and
+/// least value that fix them.
+fn completion(prefix: &[u8]) -> (usize, usize, usize) {
+    let low = prefix.iter().enumerate().fold(0, |low, (i, &byte)| {
+        low | usize::from(byte & 127) << (7 * i)
+    });
+    let modulus = 1 << (7 * prefix.len());
+    let least = if prefix.is_empty() { 0 } else { low + modulus };
+    (low, modulus, least)
+}
+
 /// Whether the present bytes of an unpacked payload of `raw` bytes could
-/// begin its `count` operations. Every length read so far, even cut short,
-/// must be canonical and within the storage limits, and the least size the
-/// operations can then have, with at least one byte for each that follows,
-/// must fit the batch exactly.
+/// begin its `count` operations. Every length read so far must be canonical
+/// and within the storage limits, and some completion of what is cut short
+/// must let the operations, each one byte to its largest, fill the batch
+/// exactly.
 fn plausible_ops(mut rest: &[u8], count: usize, raw: usize) -> io::Result<()> {
     let beyond = || invalid("WAL operations do not fit their batch");
-    let too_long = |what| match what {
-        "key" => invalid("WAL key exceeds storage limit"),
-        _ => invalid("WAL value exceeds storage limit"),
-    };
-    let mut at = 0;
+    let largest = max_op_bytes() as usize;
+    let mut start = 0;
     for done in 0..count {
         let after = count - done - 1;
-        let present = rest.len();
+        let remaining = raw.checked_sub(start).ok_or_else(beyond)?;
+        // The sizes this operation can have so that those after it fit.
+        let Some(hi) = remaining.checked_sub(after) else {
+            return Err(beyond());
+        };
+        let span = (remaining.saturating_sub(after * largest), hi);
+        let fits = |size: usize| (span.0..=span.1).contains(&size);
+        let code_bytes = rest.len();
         let code = match varint_prefix(&mut rest)? {
-            Ok(code) => code,
-            Err(least) => {
-                // One more length byte at least, its key, and a value length
-                // when the low bit already marks a put.
-                let put = rest.first().is_some_and(|byte| byte & 1 == 0);
-                if least >> 1 > MAX_KEY {
-                    return Err(too_long("key"));
-                }
-                if at + present + 1 + (least >> 1) + usize::from(put) + after > raw {
-                    return Err(beyond());
-                }
-                return Ok(());
+            Some(code) => code,
+            None => {
+                // Some key length and kind the present bytes allow must fit.
+                let (low, modulus, least) = completion(rest);
+                let mut codes = (least..=2 * MAX_KEY + 1)
+                    .skip((low + modulus - least % modulus) % modulus)
+                    .step_by(modulus);
+                let any = codes.any(|code| {
+                    let base = varint_len(code) + (code >> 1);
+                    if code & 1 == 1 {
+                        fits(base)
+                    } else {
+                        value_fits(base, span, (0, 1, 0, 1))
+                    }
+                });
+                return if any { Ok(()) } else { Err(beyond()) };
             }
         };
-        at += present - rest.len();
         let key = code >> 1;
         if key > MAX_KEY {
-            return Err(too_long("key"));
+            return Err(invalid("WAL key exceeds storage limit"));
         }
-        let value = if code & 1 == 0 {
-            let present = rest.len();
+        let code_len = code_bytes - rest.len();
+        let (value_len, value) = if code & 1 == 0 {
+            let value_bytes = rest.len();
             match varint_prefix(&mut rest)? {
-                Ok(value) if value > MAX_VALUE => return Err(too_long("value")),
-                Ok(value) => {
-                    at += present - rest.len();
-                    value
+                Some(value) if value > MAX_VALUE => {
+                    return Err(invalid("WAL value exceeds storage limit"));
                 }
-                Err(least) if least > MAX_VALUE => return Err(too_long("value")),
-                Err(least) => {
-                    if at + present + 1 + key + least + after > raw {
-                        return Err(beyond());
-                    }
-                    return Ok(());
+                Some(value) => (value_bytes - rest.len(), value),
+                None => {
+                    let (low, modulus, least) = completion(rest);
+                    let shape = (low, modulus, least, rest.len() + 1);
+                    return if least <= MAX_VALUE && value_fits(code_len + key, span, shape) {
+                        Ok(())
+                    } else {
+                        Err(beyond())
+                    };
                 }
             }
         } else {
-            0
+            (0, 0)
         };
-        // The operation's size is now fixed; the last one ends the batch.
-        let end = at + key + value;
-        if end + after > raw || (after == 0 && end != raw) {
+        if !fits(code_len + key + value_len + value) {
             return Err(beyond());
         }
         if rest.len() < key + value {
             return Ok(());
         }
         rest = &rest[key + value..];
-        at = end;
+        start += code_len + key + value_len + value;
     }
     Ok(())
 }
@@ -528,6 +557,9 @@ fn read_frames(
         let frame_bytes = (HEADER + frame.stored + DIGEST) as u64;
         if remaining < frame_bytes {
             let present = remaining - HEADER as u64;
+            if check_torn_tail && !plausible_fields(&header[..FIELDS]) {
+                return Err(invalid("WAL tail fields out of bounds"));
+            }
             if check_torn_tail {
                 // Allocation failure is reported as such, not as damage.
                 let damage = |error: io::Error| match error.kind() {

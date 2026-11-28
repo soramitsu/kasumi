@@ -298,7 +298,12 @@ fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
     // raw length nor a shorter packed one.
     let mut stored_too_long = header(1, 2, 2, false)[..21].to_vec();
     stored_too_long[20] = 3;
-    // One operation cannot fill 64 MiB.
+    // One operation cannot fill 64 MiB, whether the header is cut or whole.
+    let whole = header(1, MAX_WAL_BATCH_BYTES, MAX_WAL_BATCH_BYTES, false);
+    assert_eq!(
+        read(&with(&whole), true).unwrap_err(),
+        "WAL tail fields out of bounds"
+    );
     let mut one_op_too_long = header(1, 2, 2, false)[..20].to_vec();
     one_op_too_long[16..20].copy_from_slice(&(MAX_WAL_BATCH_BYTES as u32).to_le_bytes());
     for prefix in [
@@ -353,6 +358,19 @@ fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
     // bytes over; a four-byte key; a one-byte key that leaves a byte over; a
     // first operation that leaves no byte for the second; a key of at least
     // 64 bytes from an unfinished length; a value of at least 128 bytes.
+    // A delete's unfinished `81` key length completes to 129 or more: a
+    // 66-byte operation or one of 130 bytes and over, never 67. Two
+    // operations cannot leave the second more than the largest one can hold.
+    let largest = (varint_len(MAX_KEY * 2) + MAX_KEY + varint_len(MAX_VALUE) + MAX_VALUE) as u32;
+    // A put's `80` completes to a 64-byte key and any value, so 67 bytes
+    // (an empty value) is possible.
+    for (raw, prefix) in [(66, 0x81), (67, 0x80)] {
+        let head = header(1, raw, raw, false);
+        assert_eq!(
+            read(&with(&[&head[..], &[prefix]].concat()), true),
+            Ok(BASE + 1)
+        );
+    }
     for (count, raw, prefix) in [
         (1, 3, &[0x01][..]),
         (1, 3, &[0x09][..]),
@@ -360,6 +378,8 @@ fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
         (2, 3, &[0x05][..]),
         (1, 2, &[0x81][..]),
         (1, 3, &[0x00, 0x80][..]),
+        (1, 67, &[0x81][..]),
+        (2, largest as usize + 2, &[0x01][..]),
     ] {
         let head = header(count, raw, raw, false);
         let image = with(&[&head[..], prefix].concat());
@@ -381,7 +401,17 @@ fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
 
     // Genuine prefixes of a packed and of an unpacked frame are tolerated at
     // every length.
+    let noise: Vec<u8> = (0..400u32)
+        .map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
     for ops in [
+        // Lengths at varint boundaries, unpacked because the bytes do not compress.
+        &[
+            WalOp::Put(&noise[..64], &noise[64..191]),
+            WalOp::Delete(&noise[191..254]),
+            WalOp::Put(b"", &noise[254..382]),
+            WalOp::Put(&noise[382..383], b""),
+        ][..],
         &[WalOp::Put(b"torn", &[9; 300])][..],
         &[
             WalOp::Put(b"a", b"1"),

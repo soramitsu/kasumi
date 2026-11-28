@@ -65,8 +65,10 @@ are external Buffers. Node frees their memory only once the event loop runs
 after they become unreachable, so a long synchronous loop of scans holds every
 page it read: about the logical size of the rows scanned. A long scan should
 yield, for example `await new Promise((next) => setImmediate(next))` every 16
-pages, which bounds that memory to the pages read between yields. This
-applies to `LiveDatabase` and `ReadOnlyLiveDatabase` alike.
+pages, so that Node can release pages that are no longer referenced; a full
+scan of a 92 MiB database then stayed near 100 MiB instead of growing by the
+size of each pass. Node decides when it collects, so this is not a hard
+bound. This applies to `LiveDatabase` and `ReadOnlyLiveDatabase` alike.
 
 A batch accepts up to 65,536 operations and 64 MiB of encoded data. Each key can occupy up to 4 KiB, each value up to 32 MiB. An error after a physical write may leave the complete batch recoverable. Close and reopen the database, then inspect the recovered sequence and data before retrying. Closing releases the lock and can be repeated.
 

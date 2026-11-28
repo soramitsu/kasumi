@@ -533,7 +533,7 @@ fn reverse_and_forward_visits_match_the_writer_for_every_bound_combination() {
         drop(db);
         // Without a cache and with two sizes of one. These levels are single
         // pieces; the retention test below moves pieces in and out.
-        for cache_bytes in [0, 96 << 10, 64 << 20] {
+        for cache_bytes in [0, 1, 96 << 10, 64 << 20] {
             let options = ReadOnlyOptions {
                 cache_bytes,
                 ..ReadOnlyOptions::default()
@@ -567,9 +567,11 @@ fn reverse_and_forward_visits_match_the_writer_for_every_bound_combination() {
                 for level in &ro.levels {
                     match level.retained() {
                         // No retention without a budget, or for a level
-                        // whose share rounds to nothing.
-                        None => {}
+                        // whose share rounds to nothing, as every share of
+                        // one byte among several levels does.
+                        None => assert!(cache_bytes == 0 || (cache_bytes == 1 && shapes)),
                         Some((bytes, budget, _)) => {
+                            assert!(cache_bytes != 1 || !shapes);
                             assert!(
                                 budget <= cache_bytes && bytes <= budget,
                                 "{bytes} > {budget}"
