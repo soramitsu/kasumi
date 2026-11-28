@@ -33,6 +33,19 @@ std::thread_local! {
     /// File and directory synchronizations this thread has requested, so a
     /// test can require that an operation made none.
     pub(crate) static SYNCS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Make this thread's next unsynchronized WAL write fail, after the
+    /// writer has marked itself uncertain, as a device error would.
+    pub(crate) static FAIL_NEXT_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The test-injected write error, if one is due; never otherwise.
+#[inline]
+pub(crate) fn injected_write_failure() -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_NEXT_WRITE.take() {
+        return Err(io::Error::from_raw_os_error(libc::EIO));
+    }
+    Ok(())
 }
 
 /// Count one synchronization request for tests; nothing otherwise.
@@ -561,7 +574,8 @@ fn frame_digest(prefix: &[u8], stored: &[u8]) -> [u8; DIGEST] {
 /// frame cut short ends the scan. With `check_torn_tail`, what such a frame
 /// already has must also be able to begin a valid frame: header fields within
 /// bounds, checksum bytes that match what they cover, and a complete payload
-/// that decodes. Only a prefix of a genuine frame is then taken for a torn
+/// that decodes. An incomplete compressed payload cannot be checked and is
+/// skipped on its header alone. Only such prefixes are taken for a torn
 /// append.
 fn read_frames(
     file: &File,
@@ -876,7 +890,8 @@ impl Wal {
     /// that cannot begin the next frame fail either way. A tolerated tail must
     /// also be able to begin a valid frame: fields within bounds, checksum
     /// bytes that agree with what they cover and, once its payload is
-    /// complete, a payload that decodes.
+    /// complete, a payload that decodes. An incomplete compressed payload
+    /// cannot be checked before it is complete: only its header is.
     pub(crate) fn read_sealed(
         file: &File,
         base: u64,
@@ -913,6 +928,7 @@ impl Wal {
     /// durable later. A write failure still fences the writer.
     pub(crate) fn append_unsynced(&mut self, ops: &[WalOp<'_>]) -> io::Result<u64> {
         self.append_with(ops, |_, file, _, frame| {
+            injected_write_failure()?;
             file.write_all(frame)?;
             Ok(0)
         })

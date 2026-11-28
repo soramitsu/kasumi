@@ -1,6 +1,6 @@
-//! Interval durability: commits that do not wait for the device, a thread
-//! that makes them durable within the interval, and recovery that keeps the
-//! longest valid prefix of a WAL written that way.
+//! Writer options: interval durability, with commits that do not wait for
+//! the device and a thread that makes them durable; recovery that keeps the
+//! longest valid prefix of a damaged WAL; and a writer's point-read cache.
 use super::*;
 use crate::live_wal::SYNCS;
 use std::{
@@ -14,6 +14,14 @@ use tempfile::tempdir;
 fn interval(ms: u64) -> LiveOptions {
     LiveOptions {
         durability: Durability::Interval(Duration::from_millis(ms)),
+        ..LiveOptions::default()
+    }
+}
+
+fn valid_prefix(options: LiveOptions) -> LiveOptions {
+    LiveOptions {
+        recovery: Recovery::ValidPrefix,
+        ..options
     }
 }
 
@@ -100,7 +108,7 @@ fn interval_flushes_and_checkpoints_keep_every_row_across_reopen() {
 }
 
 #[test]
-fn interval_recovery_keeps_the_valid_prefix_of_a_damaged_wal_and_commit_recovery_refuses() {
+fn valid_prefix_recovery_keeps_the_valid_prefix_of_a_damaged_wal_and_strict_recovery_refuses() {
     let dir = tempdir().unwrap();
     let mut db = LiveDb::create(dir.path()).unwrap();
     // Where each frame ends.
@@ -135,14 +143,16 @@ fn interval_recovery_keeps_the_valid_prefix_of_a_damaged_wal_and_commit_recovery
         fs::write(&wal, &bytes).unwrap();
         assert!(
             LiveDb::open(dir.path()).is_err(),
-            "{name}: commit recovery opened"
+            "{name}: strict recovery opened"
         );
+        // Writing with interval durability does not imply discarding.
+        assert!(LiveDb::open_with(dir.path(), interval(1000)).is_err());
         assert_eq!(
             fs::read(&wal).unwrap(),
             bytes,
             "{name}: a refused open changed the WAL"
         );
-        let mut db = LiveDb::open_with(dir.path(), interval(1000)).unwrap();
+        let mut db = LiveDb::open_with(dir.path(), valid_prefix(interval(1000))).unwrap();
         assert_eq!(db.sequence(), 7, "{name}");
         assert_eq!(db.get(&6u32.to_be_bytes()).unwrap(), Some(vec![6; 300]));
         assert_eq!(db.get(&7u32.to_be_bytes()).unwrap(), None);
@@ -159,7 +169,7 @@ fn interval_recovery_keeps_the_valid_prefix_of_a_damaged_wal_and_commit_recovery
     file.write_all(&[0; 64]).unwrap();
     drop(file);
     assert!(LiveDb::open(dir.path()).is_err());
-    let db = LiveDb::open_with(dir.path(), interval(1000)).unwrap();
+    let db = LiveDb::open_with(dir.path(), valid_prefix(LiveOptions::default())).unwrap();
     assert_eq!(db.sequence(), 10);
     drop(db);
     assert_eq!(fs::read(&wal).unwrap(), original);
@@ -175,6 +185,7 @@ fn interval_options_are_bounded() {
     ] {
         let options = LiveOptions {
             durability: Durability::Interval(bad),
+            ..LiveOptions::default()
         };
         let error = LiveDb::create_with_options(
             dir.path(),
@@ -189,5 +200,162 @@ fn interval_options_are_bounded() {
             fs::read_dir(dir.path()).unwrap().next().is_none(),
             "a refused create wrote"
         );
+    }
+}
+
+#[test]
+fn a_writer_point_read_cache_returns_what_the_levels_return_across_flushes() {
+    let dir = tempdir().unwrap();
+    let path = dir.path();
+    let value = |n: u32, round: u32| vec![(n ^ round) as u8; 200 + (n % 7) as usize * 300];
+    let mut plain = LiveDb::create_with_buffer(path.join("plain"), LIVE_CHECKPOINT_BYTES).unwrap();
+    let mut cached = LiveDb::create_with_options(
+        path.join("cached"),
+        LIVE_CHECKPOINT_BYTES,
+        BlockCodec::Lz4,
+        LiveOptions {
+            cache_bytes: 1 << 20,
+            ..LiveOptions::default()
+        },
+    )
+    .unwrap();
+    let mut rng = 0x2545_f491_u32;
+    for round in 0..4u32 {
+        for db in [&mut plain, &mut cached] {
+            for n in 0..1500u32 {
+                let (key, owned) = (n.to_be_bytes(), value(n, round));
+                let op = if (n + round) % 11 == 0 {
+                    WalOp::Delete(&key)
+                } else {
+                    WalOp::Put(&key, &owned)
+                };
+                db.commit(&[op]).unwrap();
+            }
+            if round == 2 {
+                db.checkpoint().unwrap();
+            }
+        }
+        assert!(cached.stats().checkpoints > 0);
+        for _ in 0..3000 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            let key = (rng % 1600).to_be_bytes();
+            assert_eq!(cached.get(&key).unwrap(), plain.get(&key).unwrap());
+        }
+        assert!(cached.cache_bytes() > 0 && cached.cache_bytes() <= 1 << 20);
+    }
+    // Once their blocks are cached, reads of the levels read no file.
+    cached.checkpoint().unwrap();
+    for n in 0..64u32 {
+        cached.get(&n.to_be_bytes()).unwrap();
+    }
+    let warm = crate::read::BLOCK_READS.with(Cell::get);
+    for n in 0..64u32 {
+        assert_eq!(
+            cached.get(&n.to_be_bytes()).unwrap(),
+            plain.get(&n.to_be_bytes()).unwrap()
+        );
+    }
+    let plain_reads = crate::read::BLOCK_READS.with(Cell::get);
+    for n in 0..64u32 {
+        cached.get(&n.to_be_bytes()).unwrap();
+    }
+    assert_eq!(crate::read::BLOCK_READS.with(Cell::get), plain_reads);
+    assert!(plain_reads >= warm);
+}
+
+#[test]
+fn a_checkpoint_that_fails_with_a_warm_cache_leaves_exactly_the_acknowledged_state() {
+    // Before the manifest rename (the level file name is taken) and after the
+    // level splice, when the replaced WAL cannot be removed. Either way the
+    // fenced handle refuses reads, and a reopen, with or without a cache,
+    // returns every acknowledged commit and nothing older.
+    for cut in ["before rename", "after rename", "after splice"] {
+        let dir = tempdir().unwrap();
+        let options = LiveOptions {
+            cache_bytes: 4 << 20,
+            ..LiveOptions::default()
+        };
+        let mut db = LiveDb::create_with_options(
+            dir.path(),
+            LIVE_CHECKPOINT_BYTES,
+            BlockCodec::Lz4,
+            options,
+        )
+        .unwrap();
+        let mut model = std::collections::BTreeMap::new();
+        let value = |n: u32, round: u32| vec![(n * 7 + round) as u8; 300 + (n % 5) as usize * 200];
+        for n in 0..1200u32 {
+            let (key, owned) = (n.to_be_bytes(), value(n, 0));
+            db.commit(&[WalOp::Put(&key, &owned)]).unwrap();
+            model.insert(key.to_vec(), owned);
+        }
+        db.checkpoint().unwrap();
+        // Warm the cache on the published level.
+        for n in 0..1200u32 {
+            assert_eq!(
+                db.get(&n.to_be_bytes()).unwrap().as_deref(),
+                Some(&value(n, 0)[..])
+            );
+        }
+        // Warm: reading every key again reads no block from its file.
+        let reads = crate::read::BLOCK_READS.with(Cell::get);
+        for n in 0..1200u32 {
+            db.get(&n.to_be_bytes()).unwrap();
+        }
+        assert_eq!(
+            crate::read::BLOCK_READS.with(Cell::get),
+            reads,
+            "the cache is cold"
+        );
+        // Overwrite and delete rows the cache holds, then fail a checkpoint.
+        for n in (0..1200u32).step_by(3) {
+            let key = n.to_be_bytes();
+            if n % 2 == 0 {
+                db.commit(&[WalOp::Delete(&key)]).unwrap();
+                model.remove(&key[..]);
+            } else {
+                let owned = value(n, 1);
+                db.commit(&[WalOp::Put(&key, &owned)]).unwrap();
+                model.insert(key.to_vec(), owned);
+            }
+        }
+        let acknowledged = db.sequence();
+        if cut == "after splice" {
+            crate::live_files::FAIL_NEXT_REMOVE.set(true);
+        } else if cut == "after rename" {
+            crate::live_files::FAIL_AFTER_RENAME.set(true);
+        } else {
+            for tier in 0..4 {
+                let name = crate::live_files::Files::name(
+                    &db.head.id,
+                    &format!("run-{}-{tier}", db.sequence()),
+                );
+                fs::File::create(dir.path().join(name)).unwrap();
+            }
+        }
+        assert!(db.checkpoint().is_err(), "{cut}");
+        assert!(
+            !crate::live_files::FAIL_NEXT_REMOVE.get()
+                && !crate::live_files::FAIL_AFTER_RENAME.get()
+        );
+        assert!(
+            db.get(&0u32.to_be_bytes()).is_err(),
+            "a fenced writer served a read"
+        );
+        drop(db);
+        for options in [LiveOptions::default(), options] {
+            let mut reopened = LiveDb::open_with(dir.path(), options).unwrap();
+            assert_eq!(reopened.sequence(), acknowledged, "{cut}");
+            for n in 0..1200u32 {
+                let key = n.to_be_bytes();
+                assert_eq!(
+                    reopened.get(&key).unwrap().as_deref(),
+                    model.get(&key[..]).map(Vec::as_slice),
+                    "{cut}, key {n}"
+                );
+            }
+        }
     }
 }

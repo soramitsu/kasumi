@@ -68,7 +68,7 @@ freed.
 
 A batch accepts up to 65,536 operations and 64 MiB of encoded data. Each key can occupy up to 4 KiB, each value up to 32 MiB. An error after a physical write may leave the complete batch recoverable. Close and reopen the database, then inspect the recovered sequence and data before retrying. Closing releases the lock and can be repeated.
 
-For independent blocks already available together, `commitGroup([ops1, ops2, ...])` returns a `bigint[]` of consecutive sequences after a shared WAL flush. Each block retains its own atomic frame. A crash before acknowledgement may leave any complete prefix recoverable. Reopen and inspect `sequence()` before resuming intake. An empty group returns `[]`; empty blocks within a group advance the sequence.
+For independent blocks already available together, `commitGroup([ops1, ops2, ...])` returns a `bigint[]` of consecutive sequences. With per-commit durability one shared WAL flush covers the group before it returns; with interval durability the group is scheduled for the next synchronization like any commit. Each block retains its own atomic frame. A crash before acknowledgement may leave any complete prefix recoverable. Reopen and inspect `sequence()` before resuming intake. An empty group returns `[]`; empty blocks within a group advance the sequence.
 
 A group accepts up to 64 blocks. Multi-block groups share a 512 KiB budget counting 128 bytes per frame, 256 bytes per operation, and all key and value bytes. A single-block group accepts the ordinary batch limits. Checkpoints can require additional synchronization when a group reaches the checkpoint threshold.
 
@@ -83,32 +83,36 @@ cost about as much as a cached point read.
 By default each commit returns only after its WAL frame is durable against
 power loss: `F_FULLFSYNC` on macOS, `pwritev2(RWF_SYNC)` or `fsync` on Linux.
 A writer opened with `{ durability: "interval" }` instead returns once the
-frame is written, which a process crash does not lose, and a background
-thread makes it durable within `syncIntervalMs` (default 1000, at most
-600000):
+frame is written, which a process crash does not lose. A background thread
+targets a WAL sync start `syncIntervalMs` after the oldest outstanding write
+(default 1000 ms, range 1–600000 ms). Scheduling and an earlier sync still
+in progress can delay the start.
 
 ```js
 const options = { durability: 'interval', syncIntervalMs: 1000 };
 const db = LiveDatabase.open(path, options);   // or create(path, bytes, codec, options)
-db.commit(ops);                // returns before the device has the frame
-db.durableSequence();          // every commit through this one is durable
+db.commit(ops);                // returns the appended sequence
+db.durableSequence();          // last sequence confirmed durable
 db.sync();                     // make everything durable now; returns the sequence
 db.close();                    // syncs, then releases the lock
 ```
 
-This is the durability RocksDB gives with its default `sync=false` writes,
-except that the window is bounded. Flushes and checkpoints keep their files
-in order on the device but do not wait for its cache, and become durable
-with the next synchronization. A synchronization failure fences the handle,
-as a failed per-commit one does: reopen it. `close()` synchronizes first and
-returns that error after closing.
+On macOS, flushes and checkpoints order the new files and manifest on the
+device and become durable with the next full sync. A sync failure freezes
+the confirmed sequence and fences the handle. Reopen it to recover.
+`close()` synchronizes first (with either durability it reports a fenced
+handle) and returns that error after closing.
 
-After a power loss the WAL can end in frames that never reached the device.
-Open the database with `{ durability: "interval" }` again: recovery keeps the
-longest prefix of valid frames and discards the rest. A default open refuses
-such a WAL rather than discarding anything, and recovery cannot tell an
-unsynchronized tail from damage to earlier frames. The option belongs to the
-handle and is not stored in the database.
+After a power loss the WAL can end in frames that never reached the device,
+and a default open refuses it. Open with `{ recovery: "valid-prefix" }` to
+keep the longest prefix of valid frames and discard the rest; this also
+recovers an unacknowledged append torn inside its payload. Recovery cannot
+tell such a tail from damage to frames that were durable, so it is never
+implied by `durability`. Neither option is stored in the database.
+
+`{ cacheBytes }` gives a writer's point reads the cache described for
+[read-only handles](#reading-without-writing). A flush or checkpoint, which
+replaces the levels, empties it.
 
 ## Reading without writing
 
@@ -145,29 +149,27 @@ try {
   fails either way.
 - `allowIncompleteTail` accepts a WAL that ends inside a frame, as a copy
   made while the writer was appending can, and reads the complete frames
-  before it: the state `LiveDatabase.open` would recover. The partial frame
-  stays in the file. Without the option such a WAL throws `incomplete WAL in
-  read-only database`. Bytes that cannot begin the next frame throw either
-  way. With the option the cut frame must also be able to become a valid
-  frame: header fields within bounds as far as they go, checksum bytes that
-  agree with what they cover, an uncompressed payload whose operations are
-  valid as far as they go, and a payload that decodes once it is complete.
-  Writer recovery does not check those; it discards the cut frame either
-  way.
-- `cacheBytes` (a non-negative integer, default 0) gives point reads (`get`
-  and `getInto`) a cache of up to that many bytes: each level's piece table,
-  the block directories in use, the authenticated stored bytes of every block
-  read, and decoded copies of blocks read more than once. A block is read
-  from its file and authenticated once; later reads search it in memory
-  without hashing it again, and a block found decoded needs no file read, no
-  hashing and no allocation. Least recently used state leaves first, decoded
-  copies before stored blocks. A few block-sized working buffers, at most
-  256 KiB, come in addition. Scans keep using the handle's small bounded
-  cache. When a level's piece table would take more than half the budget,
-  reads use that bounded cache too. Without `cacheBytes`, most random point
-  reads of a large database read, authenticate and decompress a 32 KiB
-  block again. A read-only view never changes, so nothing in the cache is
-  invalidated, and no result depends on its size.
+  before it. The partial frame stays in the file. Without the option such a
+  WAL throws `incomplete WAL in read-only database`. The reader checks
+  available header fields and checksum bytes, and checks the operations in
+  an uncompressed prefix. It skips the bytes of an incomplete compressed
+  payload. It validates a complete payload even when the trailer is short.
+  A strict writer can truncate a recognizable short frame with a damaged
+  partial trailer. A complete corrupt frame requires explicit
+  `recovery: "valid-prefix"` to discard.
+- `cacheBytes` (a non-negative safe integer that fits the platform's address
+  size, default 0) budgets the piece tables, block directories, slot tables
+  and compressed blocks used by `get` and `getInto`. A block hit avoids file
+  I/O and authentication for that block. It decompresses the chunk containing
+  the key (typically about 2 KiB). A filtered bulk level also hashes the
+  lookup key, and an empty value can require a second lookup in a tombstone
+  run. A second-chance clock evicts blocks, then directories and their blocks.
+  The optional cache's working buffers come in addition to its budget; the
+  allocation test bounds the cache's peak at the budget plus 384 KiB. The ordinary level reader handles scans, blocks above 64 KiB,
+  and lookups whose metadata does not fit. Its own buffers, including space
+  for an oversized row, and the JavaScript result are separate. Budgets
+  below 64 KiB disable the optional cache. If the piece tables would exceed
+  half the budget, the handle releases the cache and uses the ordinary reader.
 - `sequence()` is the sequence the handle holds: `throughSequence`, or the
   last complete frame.
 

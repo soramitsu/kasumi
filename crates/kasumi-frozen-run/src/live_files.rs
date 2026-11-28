@@ -31,6 +31,15 @@ pub(super) struct Shape {
 }
 pub(super) type Bootstrap = ([u8; 16], Shape);
 
+#[cfg(test)]
+std::thread_local! {
+    /// Make this thread's next file removal fail, as a device error would.
+    pub(crate) static FAIL_NEXT_REMOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Make this thread's next manifest publication fail after its rename,
+    /// before the directory synchronization that would make it durable.
+    pub(crate) static FAIL_AFTER_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(super) struct Files {
     directory: File,
 }
@@ -268,9 +277,17 @@ impl Files {
         sync_to(&file, Reach::Handed)?;
         self.sync_to(syncs, barrier)?;
         fs::renameat(&self.directory, temp, &self.directory, MANIFEST)?;
+        #[cfg(test)]
+        if FAIL_AFTER_RENAME.take() {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
         self.sync_to(syncs, barrier)
     }
     pub(super) fn remove(&self, name: &str) -> io::Result<bool> {
+        #[cfg(test)]
+        if FAIL_NEXT_REMOVE.take() {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
         match self.read(name) {
             Ok(_) => {
                 fs::unlinkat(&self.directory, name, AtFlags::empty())?;

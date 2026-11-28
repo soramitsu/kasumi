@@ -187,11 +187,13 @@ of the sorted rows. Every read runs in a fresh process; the four handle kinds
 rotate through every position across four rounds. Each process opens its
 handle, makes one verified full scan (which also warms the OS page cache),
 times full scans, then times uniform point reads of present keys with 10%
-absent keys after a 20,000-read warm-up. Kasumi scans use 4,096-row pages,
+absent keys after a 300,000-read warm-up (`READ_ONLY_WARMUP`). Kasumi scans use 4,096-row pages,
 both `rangePacked` and `range`; RocksDB scans iterate `getRange()`. RocksDB
 uses the indexer's default 512 MiB block cache and the Kasumi cached handle a
 512 MiB `cacheBytes` budget (`ROCKS_BLOCK_CACHE_MB`, `KASUMI_CACHE_MB`).
 `READ_ONLY_POINTS` and `READ_ONLY_SCANS` set the number of timed reads and
-scans. The JSON records the script and addon hashes, the host, both
+scans. Set `KEEP_WORKDIR=1` to retain a fresh build. A later run with
+`READ_ONLY_REUSE=1` preserves the reused directory even if a reader fails.
+The JSON records the script and addon hashes, the host, both
 databases' footprints, every sample summary and the load average around each
 reader. Results are in [RESULTS.md](RESULTS.md#read-only-handles).

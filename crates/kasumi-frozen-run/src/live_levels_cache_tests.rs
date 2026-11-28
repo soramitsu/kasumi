@@ -1,0 +1,301 @@
+use super::*;
+use crate::{
+    BlockCodec,
+    live_levels::{node_reads, write_pieces},
+    read::DIRECTORY_OPENS,
+};
+use std::cell::Cell;
+
+fn level(data: &Delta, piece_target: usize) -> Level {
+    let mut file = tempfile::tempfile().unwrap();
+    let root = write_pieces(
+        &mut file,
+        data,
+        &mut [],
+        false,
+        piece_target,
+        BlockCodec::Lz4,
+    )
+    .unwrap();
+    Level::open(file, root, false).unwrap()
+}
+
+#[test]
+fn cache_table_admission_and_rejection_boundaries() {
+    let cold: Delta = (0..256u16)
+        .map(|n| (n.to_be_bytes().to_vec(), Some(vec![1])))
+        .collect();
+    let levels = [
+        level(&Delta::from([(b"warm".to_vec(), Some(vec![2]))]), 1),
+        level(&cold, 1),
+    ];
+    let delta = Delta::new();
+    for (budget, admitted) in [(MIN_BUDGET - 1, false), (MIN_BUDGET, true)] {
+        let mut cache = ReadCache::new(budget, levels.len());
+        assert_eq!(
+            cache.get(&levels, &delta, b"warm").unwrap(),
+            admitted.then_some(Some(&[2][..]))
+        );
+        if !admitted {
+            assert_eq!(cache.charged(), 0);
+        }
+    }
+    // One warm piece, then a cold level of singleton pieces. Include the
+    // outer array and both key copies in the two exact final tables.
+    let tables = levels.len() * size_of::<Option<Vec<Piece>>>()
+        + size_of::<Piece>()
+        + 2 * b"warm".len()
+        + cold.len() * (size_of::<Piece>() + 2 * size_of::<u16>());
+    for (budget, admitted) in [(2 * tables - 1, false), (2 * tables, true)] {
+        let mut cache = ReadCache::new(budget, levels.len());
+        assert_eq!(
+            cache.get(&levels, &delta, b"warm").unwrap(),
+            Some(Some(&[2][..]))
+        );
+        assert!(cache.blocks > 0 && cache.directories > 0);
+        assert_eq!(
+            cache.get(&levels, &delta, &0u16.to_be_bytes()).unwrap(),
+            admitted.then_some(Some(&[1][..]))
+        );
+        if admitted {
+            assert_eq!(cache.tables, tables);
+        } else {
+            assert_eq!(cache.charged(), 0);
+            assert!(cache.writer.is_none() && cache.scratch.capacity() == 0);
+            let before = node_reads();
+            assert_eq!(cache.get(&levels, &delta, b"warm").unwrap(), None);
+            assert_eq!(node_reads(), before);
+        }
+    }
+
+    // Long boundary keys make a directory exceed 16 KiB with few rows.
+    let data: Delta = (0..6u8)
+        .map(|n| (vec![n; 4000], Some(vec![n; 30_000])))
+        .collect();
+    let levels = [level(&data, usize::MAX)];
+    let parsed = &levels[0].loaded.as_ref().unwrap().rows;
+    let directory = size_of::<Directory>() + parsed.index_heap_bytes() + 6 * size_of::<u32>();
+    for (budget, admitted) in [(4 * directory - 1, false), (4 * directory, true)] {
+        let mut cache = ReadCache::new(budget, levels.len());
+        assert!(cache.load_table(0, &levels[0]).unwrap());
+        let before = DIRECTORY_OPENS.with(Cell::get);
+        for _ in 0..2 {
+            assert_eq!(
+                cache.load_directory(&levels[0], 0, 0, Run::Rows).unwrap(),
+                admitted
+            );
+        }
+        assert_eq!(DIRECTORY_OPENS.with(Cell::get), before + 1);
+        if admitted {
+            assert_eq!(cache.directories, directory);
+        } else {
+            cache.reset(1);
+            assert!(cache.load_table(0, &levels[0]).unwrap());
+            assert!(!cache.load_directory(&levels[0], 0, 0, Run::Rows).unwrap());
+            assert_eq!(DIRECTORY_OPENS.with(Cell::get), before + 2);
+        }
+    }
+
+    // Empty slots retain their backing allocations after blocks are evicted.
+    // Force that pressure independently of the platform's slot size: with
+    // nothing else evictable, directory admission releases the empty arrays
+    // and the directory fits on the first request.
+    let budget = 4 * directory;
+    let mut cache = ReadCache::new(budget, 1);
+    assert!(cache.load_table(0, &levels[0]).unwrap());
+    let capacity =
+        (budget - cache.tables - directory / 2) / (size_of::<Option<Slot>>() + size_of::<u32>());
+    cache.slots = Vec::with_capacity(capacity);
+    cache.free = Vec::with_capacity(capacity);
+    assert!(cache.charged() + directory > budget);
+    let before = DIRECTORY_OPENS.with(Cell::get);
+    assert!(cache.load_directory(&levels[0], 0, 0, Run::Rows).unwrap());
+    assert_eq!(DIRECTORY_OPENS.with(Cell::get), before + 1);
+    assert_eq!((cache.slots.capacity(), cache.free.capacity()), (0, 0));
+    assert_eq!(cache.directories, directory);
+    assert!(cache.charged() <= budget);
+}
+
+fn block_reads() -> usize {
+    crate::read::BLOCK_READS.with(Cell::get)
+}
+
+#[test]
+fn compressible_block_near_a_quarter_of_the_budget_is_kept() {
+    // One ordinary block of about 30 KiB that compresses well: its chunks
+    // fit a quarter of a 128 KiB budget although its decoded rows do not.
+    let data: Delta = (0..30u8)
+        .map(|n| (vec![b'k', n], Some(vec![n; 1000])))
+        .collect();
+    let levels = [level(&data, usize::MAX)];
+    let delta = Delta::new();
+    let mut cache = ReadCache::new(128 << 10, levels.len());
+    let before = block_reads();
+    assert_eq!(
+        cache.get(&levels, &delta, b"k\x07").unwrap(),
+        Some(Some(&[7; 1000][..]))
+    );
+    assert_eq!(block_reads(), before + 1);
+    assert!(cache.blocks > 0, "the block was not kept");
+    assert!(cache.charged() <= 128 << 10);
+    for n in [7u8, 0, 29, 15] {
+        assert_eq!(
+            cache.get(&levels, &delta, &[b'k', n]).unwrap(),
+            Some(Some(&vec![n; 1000][..]))
+        );
+    }
+    assert_eq!(cache.get(&levels, &delta, b"k\xff").unwrap(), Some(None));
+    assert_eq!(block_reads(), before + 1, "a kept block was read again");
+}
+
+#[test]
+fn a_block_larger_than_the_working_buffers_bypasses_the_cache() {
+    // A single row well above the working-buffer size must not be decoded
+    // into, or retained by, the optional cache, whatever its budget.
+    let big = vec![9u8; 4 * WORKING_BYTES];
+    let data: Delta = [
+        (b"a".to_vec(), Some(vec![1])),
+        (b"big".to_vec(), Some(big.clone())),
+    ]
+    .into_iter()
+    .collect();
+    let levels = [level(&data, usize::MAX)];
+    let delta = Delta::new();
+    let mut cache = ReadCache::new(64 << 20, levels.len());
+    // The ordinary reader answers it: the cache reports no decision.
+    assert_eq!(cache.get(&levels, &delta, b"big").unwrap(), None);
+    assert_eq!(cache.blocks, 0);
+    let charged = cache.charged();
+    for _ in 0..3 {
+        assert_eq!(cache.get(&levels, &delta, b"big").unwrap(), None);
+    }
+    assert_eq!(
+        cache.charged(),
+        charged,
+        "an oversized block changed the charge"
+    );
+    assert_eq!(cache.blocks, 0);
+    for buffer in [&cache.scratch, &cache.temp] {
+        assert!(
+            buffer.capacity() <= WORKING_BYTES,
+            "working buffer grew to {}",
+            buffer.capacity()
+        );
+    }
+}
+
+#[test]
+fn a_full_slot_table_reuses_one_slot_and_keeps_the_other_hot_blocks() {
+    // About eight ordinary blocks of incompressible rows, so each cached block
+    // is charged close to its stored size.
+    let mut state = 0x9e37_79b9_u32;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    let data: Delta = (0..256u32)
+        .map(|n| {
+            let value: Vec<u8> = (0..1000).map(|_| next() as u8).collect();
+            (format!("row-{n:04}").into_bytes(), Some(value))
+        })
+        .collect();
+    let levels = [level(&data, usize::MAX)];
+    let delta = Delta::new();
+    let value = |key: &[u8]| data[key].as_deref().unwrap().to_vec();
+
+    // With room to spare, find five keys in five different blocks and what
+    // each of those blocks is charged.
+    let mut cache = ReadCache::new(8 << 20, levels.len());
+    let mut found: Vec<(Vec<u8>, usize)> = Vec::new();
+    for key in data.keys() {
+        let (before, charged) = (block_reads(), cache.blocks);
+        cache.get(&levels, &delta, key).unwrap();
+        if block_reads() == before {
+            continue;
+        }
+        found.push((key.clone(), cache.blocks - charged));
+        if found.len() == 5 {
+            break;
+        }
+    }
+    assert_eq!(found.len(), 5);
+    // The largest block arrives last. The clock will take the first of the
+    // other four.
+    let largest = (0..5).max_by_key(|&i| found[i].1).unwrap();
+    let (last_key, fifth) = found.remove(largest);
+    let evicted = found[0].1;
+    let mut keys: Vec<Vec<u8>> = found.into_iter().map(|(key, _)| key).collect();
+    keys.push(last_key);
+    let mut cache = ReadCache::new(8 << 20, levels.len());
+    for key in &keys[..4] {
+        cache.get(&levels, &delta, key).unwrap();
+    }
+    let after_four = cache.charged();
+    assert_eq!(
+        cache.slots.len(),
+        cache.slots.capacity(),
+        "four blocks fill the first table"
+    );
+
+    // After one eviction there is room for the fifth block, but not for the
+    // fifth block and a larger slot table as well: charging the growth after
+    // a successful sweep would evict a second block and grow the table.
+    let growth = 4 * (size_of::<Option<Slot>>() + size_of::<u32>());
+    let budget = after_four - evicted + fifth + growth / 2;
+    assert!(
+        budget < after_four + fifth,
+        "the fifth block needs an eviction"
+    );
+    assert!(budget >= after_four, "the first four fit");
+    assert!(
+        fifth <= budget / LARGEST_SHARE && budget >= MIN_BUDGET,
+        "fixture keeps the block"
+    );
+    let mut cache = ReadCache::new(budget, levels.len());
+    for key in &keys[..4] {
+        assert_eq!(
+            cache.get(&levels, &delta, key).unwrap(),
+            Some(Some(&value(key)[..]))
+        );
+    }
+    assert_eq!(cache.charged(), after_four);
+    let capacity = cache.slots.capacity();
+
+    let before = block_reads();
+    assert_eq!(
+        cache.get(&levels, &delta, &keys[4]).unwrap(),
+        Some(Some(&value(&keys[4])[..]))
+    );
+    assert_eq!(block_reads(), before + 1);
+    assert_eq!(
+        cache.slots.capacity(),
+        capacity,
+        "the slot table did not grow"
+    );
+    assert_eq!(
+        cache.slots.iter().filter(|slot| slot.is_some()).count(),
+        4,
+        "one block left"
+    );
+    assert!(cache.charged() <= budget);
+    // The clock took the first block; the other three and the newcomer stay.
+    for key in keys[1..].iter() {
+        assert_eq!(
+            cache.get(&levels, &delta, key).unwrap(),
+            Some(Some(&value(key)[..]))
+        );
+    }
+    assert_eq!(
+        block_reads(),
+        before + 1,
+        "a block that stayed was read again"
+    );
+    // The evicted block is read again and returns its own rows.
+    assert_eq!(
+        cache.get(&levels, &delta, &keys[0]).unwrap(),
+        Some(Some(&value(&keys[0])[..]))
+    );
+    assert_eq!(block_reads(), before + 2);
+}

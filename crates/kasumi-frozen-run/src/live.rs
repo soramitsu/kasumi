@@ -3,7 +3,7 @@
 use crate::{
     BlockCodec, WalOp, invalid,
     live_files::{Files, MANIFEST, Shape},
-    live_levels::{self, Level},
+    live_levels::{self, Level, ReadCache},
     live_merge::Delta,
     live_wal::{Reach, Wal, sync_to, validate_wal_batch, wal_header},
 };
@@ -19,7 +19,7 @@ use std::{
 
 /// Minimum write-buffer budget, also used by legacy v2 databases.
 pub const LIVE_CHECKPOINT_BYTES: u64 = 512 << 10;
-/// Default buffer budget for new databases. Each acknowledgement still syncs the WAL.
+/// Default write-buffer budget for new databases.
 pub const LIVE_DEFAULT_BUFFER_BYTES: u64 = 4 << 20;
 pub(super) fn valid_budget(n: u64) -> bool {
     (LIVE_CHECKPOINT_BYTES..=16 << 20).contains(&n)
@@ -49,25 +49,43 @@ pub enum Durability {
     /// Before the commit returns. The default.
     #[default]
     Commit,
-    /// Within the interval after the commit returns. The frame is written
-    /// when the commit returns, so it survives the process; a background
-    /// thread makes it durable against power loss within the interval.
-    /// Flushes and checkpoints order their files on the device instead of
-    /// waiting for its cache, and become durable with the next
-    /// synchronization. `LiveDb::sync` makes everything durable at once.
+    /// Acknowledge once the frame is written to the WAL. A background thread
+    /// schedules synchronization from the oldest pending write. Writes arriving
+    /// during a sync may wait for the next one. [`LiveDb::durable_sequence`]
+    /// reports the confirmed prefix against power loss. Flushes and
+    /// checkpoints order their files on the device. [`LiveDb::sync`] waits
+    /// for a barrier covering all commits and checkpoints so far.
     ///
-    /// After a power loss, the WAL keeps the longest prefix of complete,
-    /// valid frames: recovery with this option discards any damaged frame
-    /// and everything after it, where recovery with `Commit` refuses to
-    /// open. It cannot tell an unsynchronized tail from damage to earlier
-    /// frames. Open such a database with this option again.
+    /// A power loss can leave the WAL ending in frames that never reached
+    /// the device. [`Recovery::ValidPrefix`] permits discarding a damaged
+    /// suffix when reopening. [`Recovery::Strict`] is the default.
     Interval(Duration),
 }
 
-/// How a writer is opened or created.
+/// What opening does with a WAL frame that is not valid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Recovery {
+    /// Refuse to open, unless only a final frame was cut short. The default.
+    #[default]
+    Strict,
+    /// Keep the longest prefix of complete, valid frames and truncate the
+    /// rest: what a power loss leaves of a WAL written with
+    /// [`Durability::Interval`], or of an append in flight. Recovery cannot
+    /// tell such a tail from damage to frames that were durable, so this
+    /// can discard acknowledged commits; choose it explicitly.
+    ValidPrefix,
+}
+
+/// How a writer is opened or created. None of it is persisted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LiveOptions {
     pub durability: Durability,
+    pub recovery: Recovery,
+    /// Bytes of authenticated level state kept for point reads, as
+    /// [`ReadOnlyOptions::cache_bytes`] keeps; 0 (the default) keeps none
+    /// beyond each level's few decoded blocks. A flush or checkpoint, which
+    /// replaces levels, empties it.
+    pub cache_bytes: usize,
 }
 
 impl LiveOptions {
@@ -272,6 +290,8 @@ pub struct LiveDb {
     fenced: bool,
     /// Present with interval durability.
     syncer: Option<sync::Syncer>,
+    /// Present with a point-read cache budget.
+    cache: Option<ReadCache>,
     // Release the directory lock after the WAL and all immutable readers close.
     files: Files,
 }
@@ -385,8 +405,8 @@ impl LiveDb {
         Self::create_with_options(path, budget, codec, LiveOptions::default())
     }
 
-    /// [`LiveDb::create_with_codec`] with a choice of durability, which
-    /// applies to this handle only and is not persisted.
+    /// [`LiveDb::create_with_codec`] with durability and a point-read cache
+    /// for this handle.
     pub fn create_with_options(
         path: impl AsRef<Path>,
         budget: u64,
@@ -472,6 +492,7 @@ impl LiveDb {
             directory_syncs: dir_syncs,
             fenced: false,
             syncer,
+            cache: (options.cache_bytes != 0).then(|| ReadCache::new(options.cache_bytes, 0)),
         })
     }
 
@@ -493,9 +514,8 @@ impl LiveDb {
         Self::open_with(path, LiveOptions::default())
     }
 
-    /// [`LiveDb::open`] with a choice of durability for this handle. With
-    /// interval durability, recovery also discards a damaged WAL tail; see
-    /// [`Durability::Interval`].
+    /// [`LiveDb::open`] with this handle's durability, WAL recovery policy
+    /// and point-read cache. Both durability modes default to strict recovery.
     pub fn open_with(path: impl AsRef<Path>, options: LiveOptions) -> io::Result<Self> {
         options.check()?;
         let (files, mut dir_syncs) = Files::lock(path.as_ref(), false)?;
@@ -515,7 +535,7 @@ impl LiveDb {
             files.writable(&head.wal_name())?,
             head.seq,
             head.binding(),
-            matches!(options.durability, Durability::Interval(_)),
+            options.recovery == Recovery::ValidPrefix,
             |_, ops| replay_delta(&head, &mut delta, &mut pending, ops),
         )?;
         // A previous process may have renamed the selector and exited before
@@ -527,6 +547,8 @@ impl LiveDb {
             files.sync(&mut dir_syncs)?;
         }
         let syncer = Self::syncer(options, &wal)?;
+        let cache =
+            (options.cache_bytes != 0).then(|| ReadCache::new(options.cache_bytes, levels.len()));
         Ok(Self {
             files,
             head,
@@ -541,6 +563,7 @@ impl LiveDb {
             directory_syncs: dir_syncs,
             fenced: false,
             syncer,
+            cache,
         })
     }
 
@@ -582,7 +605,8 @@ impl LiveDb {
             .map_or_else(|| self.sequence(), sync::Syncer::durable)
     }
 
-    /// Last recovered or acknowledged batch sequence.
+    /// Last recovered or appended batch sequence. Reopen after an uncertain
+    /// error to discover which batches survived.
     pub fn sequence(&self) -> u64 {
         self.wal.sequence()
     }
@@ -607,26 +631,31 @@ impl LiveDb {
         }
     }
 
-    /// Commit ordered mutations in one durable atomic batch. If an I/O
-    /// failure follows publication, reopen to discover the winning sequence.
+    /// Commit ordered mutations in one atomic batch with this handle's
+    /// [`Durability`]. After an uncertain I/O error, reopen to discover the
+    /// winning sequence.
     pub fn commit(&mut self, ops: &[WalOp<'_>]) -> io::Result<u64> {
         self.check()?;
         if self.checkpoint_due() {
             validate_wal_batch(ops)?;
             self.flush(false)?;
         }
-        let sequence = match &self.syncer {
-            None => self.wal.append(ops)?,
-            Some(syncer) => {
-                let sequence = self.wal.append_unsynced(ops)?;
+        let sequence = if self.syncer.is_none() {
+            self.wal.append(ops)?
+        } else {
+            // A write error fences the WAL, and stops interval durability.
+            let appended = self.wal.append_unsynced(ops);
+            let sequence = self.stop_counting_durable_after(appended)?;
+            if let Some(syncer) = &self.syncer {
                 syncer.wrote(sequence);
-                sequence
             }
+            sequence
         };
         self.pending += apply(&mut self.delta, ops);
         if self.checkpoint_due() {
             self.flush(false)?;
         }
+        self.check()?;
         Ok(sequence)
     }
 
@@ -652,6 +681,22 @@ impl LiveDb {
     }
 
     fn flush(&mut self, all: bool) -> io::Result<()> {
+        let result = self.flush_levels(all);
+        self.stop_counting_durable_after(result)
+    }
+
+    /// A failure that leaves the writer fenced also stops interval
+    /// durability: a background synchronization that completes afterwards
+    /// no longer advances the durable sequence, as after a failed one.
+    pub(super) fn stop_counting_durable_after<T>(&self, result: io::Result<T>) -> io::Result<T> {
+        let fenced = self.fenced || self.wal.is_fenced();
+        if let (Err(error), true, Some(syncer)) = (&result, fenced, &self.syncer) {
+            syncer.fail(error);
+        }
+        result
+    }
+
+    fn flush_levels(&mut self, all: bool) -> io::Result<()> {
         if self.sequence() == self.head.seq && (!all || self.levels.len() <= 1) {
             return Ok(());
         }
@@ -746,6 +791,9 @@ impl LiveDb {
             .saturating_add(self.wal.syncs());
         self.head = head;
         self.levels.splice(..take, [level]);
+        if let Some(cache) = &mut self.cache {
+            cache.reset(self.levels.len());
+        }
         self.wal = wal;
         self.delta.clear();
         self.pending = 0;
@@ -764,7 +812,7 @@ impl LiveDb {
         self.level_bytes_written = self.level_bytes_written.saturating_add(output_bytes);
         self.largest_flush_bytes = self.largest_flush_bytes.max(output_bytes);
         self.fenced = false;
-        Ok(())
+        self.check()
     }
 
     /// Read the newest live value of a binary key.
@@ -775,7 +823,17 @@ impl LiveDb {
     /// Borrow a value from the live delta or its verified level until the next database operation.
     pub fn get_ref(&mut self, key: &[u8]) -> io::Result<Option<&[u8]>> {
         self.check()?;
+        if let Some(cache) = &mut self.cache
+            && let Some(found) = cache.get(&self.levels, &self.delta, key)?
+        {
+            return Ok(found);
+        }
         live_levels::get(&mut self.levels, &self.delta, key)
+    }
+
+    /// Heap bytes the point-read cache holds, as it charges them.
+    pub fn cache_bytes(&self) -> usize {
+        self.cache.as_ref().map_or(0, ReadCache::charged)
     }
 
     /// Export all current rows and verify every physical key in a filtered
@@ -785,6 +843,9 @@ impl LiveDb {
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
         self.check()?;
+        if let Some(cache) = &mut self.cache {
+            cache.release();
+        }
         let mut levels: ArrayVec<_, MAX_LEVELS> = self.levels.iter_mut().collect();
         live_levels::visit_verified(&mut levels, &self.delta, emit)
     }
@@ -820,6 +881,9 @@ impl LiveDb {
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
         self.check()?;
+        if let Some(cache) = &mut self.cache {
+            cache.release();
+        }
         let mut levels: ArrayVec<_, MAX_LEVELS> = self.levels.iter_mut().collect();
         live_levels::visit(&mut levels, &self.delta, lower, upper, limit, reverse, emit)
     }

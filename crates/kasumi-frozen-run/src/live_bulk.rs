@@ -28,6 +28,15 @@ impl LiveDb {
         rows: impl IntoIterator<Item = io::Result<(Vec<u8>, Vec<u8>)>>,
         expected_filter_rows: Option<u64>,
     ) -> io::Result<u64> {
+        let result = self.load_bulk_level(rows, expected_filter_rows);
+        self.stop_counting_durable_after(result)
+    }
+
+    fn load_bulk_level(
+        &mut self,
+        rows: impl IntoIterator<Item = io::Result<(Vec<u8>, Vec<u8>)>>,
+        expected_filter_rows: Option<u64>,
+    ) -> io::Result<u64> {
         self.check()?;
         if self.sequence() != 0 {
             return Err(io::Error::new(

@@ -1,16 +1,17 @@
-//! A read-only handle's cache for point reads. Nothing in an immutable view
-//! changes, so authenticated state can be kept for as long as memory allows:
+//! A cache for point reads. Nothing in an immutable level changes, so
+//! authenticated state can be kept for as long as memory allows:
 //!
-//! - each level's piece table, read and authenticated once from its index;
+//! - each level's piece table, sized and populated from its authenticated index;
 //! - each piece's authenticated block directories, once they are needed;
 //! - each block read, authenticated and checked once, as its rows in
-//!   independently compressed chunks of about 4 KiB, so that a lookup
+//!   independently compressed chunks of about 2 KiB, so that a lookup
 //!   decompresses one chunk rather than the whole 32 KiB block. A cached
-//!   block is one allocation, released only when it leaves.
+//!   block uses two exact allocations, released when it leaves.
 //!
-//! Every byte the cache keeps is charged against one budget. Before anything
-//! is added, blocks leave least recently used first by a clock, then block
-//! directories. A lookup of a cached block reads no file and hashes nothing.
+//! Resident entries and slot tables share one budget. Bounded working
+//! buffers are reused between calls. A second-chance clock evicts blocks,
+//! then directories. A cached block skips file I/O and block authentication.
+//! A writer resets the cache whenever its levels change.
 use super::{
     Level,
     index::{self, HEIGHT, Leaf, Link, Node},
@@ -20,46 +21,35 @@ use crate::{
     live_merge::Delta,
     read::{ChunkWriter, Chunked, Decoded, RunIndex},
 };
-use std::{
-    collections::HashMap,
-    hash::{BuildHasherDefault, Hasher},
-    io,
-    ops::Range,
-};
+use std::{io, ops::Range};
 
-/// Heap bytes charged for a cached block beyond its own bytes: its slot, map
-/// entry and free-list room.
-const SLOT_BYTES: usize = size_of::<Option<Slot>>() + size_of::<(u64, u32)>() + 1 + 4;
 /// A block or directory larger than this share of the budget is not kept.
 const LARGEST_SHARE: usize = 4;
-/// A working buffer keeps at most this capacity from one read to the next:
-/// room for an ordinary block, prefix-coded or not.
+/// Maximum canonical block size decoded in the optional cache. Larger
+/// rows borrow directly from the ordinary level reader.
 const WORKING_BYTES: usize = 2 * BLOCK_TARGET;
-
-/// Mixes a packed block key into a well-spread hash.
-#[derive(Default)]
-struct KeyHasher(u64);
-
-impl Hasher for KeyHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.write_u64(u64::from(byte) ^ self.0.rotate_left(8));
-        }
-    }
-    fn write_u64(&mut self, n: u64) {
-        let n = (n ^ (n >> 31)).wrapping_mul(0x7fb5_d329_728e_a185);
-        self.0 = (n ^ (n >> 27)).wrapping_mul(0x81da_def4_bc2d_d44d) ^ (n >> 33);
-    }
-}
+/// A budget below this keeps nothing: reads use the levels' bounded caches.
+const MIN_BUDGET: usize = 64 << 10;
+/// Marks a block not cached in a run's slot table.
+const NONE: u32 = u32::MAX;
 
 /// Which run of a piece a block belongs to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Run {
     Rows = 0,
     Deletes = 1,
+}
+
+/// One run's authenticated directory and where each of its cached blocks is.
+struct Directory {
+    index: RunIndex,
+    slots: Box<[u32]>,
+}
+
+impl Directory {
+    fn heap_bytes(&self) -> usize {
+        size_of::<Self>() + self.index.heap_bytes() + self.slots.len() * size_of::<u32>()
+    }
 }
 
 /// One piece of a level: its authenticated bounds and run links, and its
@@ -69,13 +59,19 @@ struct Piece {
     last: Box<[u8]>,
     rows: Link,
     deleted: Option<Link>,
-    indexes: [Option<Box<RunIndex>>; 2],
+    directories: [Option<Box<Directory>>; 2],
+    /// A directory found too large for the budget, not read again.
+    refused: [bool; 2],
     referenced: bool,
 }
 
-/// A cached block, authenticated and checked when it was read.
+/// A cached block, authenticated and checked when it was read, and the run
+/// whose slot table names it.
 struct Slot {
-    key: u64,
+    level_at: usize,
+    at: usize,
+    run: Run,
+    id: usize,
     rows: Chunked,
     referenced: bool,
 }
@@ -84,8 +80,6 @@ struct Slot {
 enum Value {
     /// In the decode buffer, at a row position.
     Decoded(usize),
-    /// In a block too large to cache, decoded for this read only.
-    Spill(usize),
     /// In the chunk buffer, decompressed from a cached block.
     Chunk(Range<usize>),
 }
@@ -94,7 +88,7 @@ enum Value {
 enum Found {
     Row(Value),
     Absent,
-    /// The run's directory would not fit the budget.
+    /// Use the ordinary reader for a refused directory or oversized block.
     TooSmall,
 }
 
@@ -104,36 +98,33 @@ pub(crate) struct ReadCache {
     /// budget: reads then use the levels' bounded caches instead.
     usable: bool,
     tables: usize,
-    indexes: usize,
+    directories: usize,
     blocks: usize,
     levels: Vec<Option<Vec<Piece>>>,
-    map: HashMap<u64, u32, BuildHasherDefault<KeyHasher>>,
+    /// Cached blocks; `free` has room for every slot, so that eviction never
+    /// allocates.
     slots: Vec<Option<Slot>>,
     free: Vec<u32>,
     hand: usize,
     index_hand: (usize, usize),
-    /// Reused for blocks read from a file.
+    /// Stored block bytes, compression output, or a decompressed hot chunk.
     scratch: Vec<u8>,
     /// Reused for prefix-coded blocks before they are expanded.
     temp: Vec<u8>,
     /// Reused for decoding blocks.
     decoded: Decoded,
-    /// Reused for decompressing chunks.
-    chunk: Vec<u8>,
-    writer: ChunkWriter,
-    spill: Option<Decoded>,
+    writer: Option<ChunkWriter>,
 }
 
 impl ReadCache {
     pub(crate) fn new(budget: usize, levels: usize) -> Self {
-        Self {
+        let mut cache = Self {
             budget,
-            usable: true,
+            usable: false,
             tables: 0,
-            indexes: 0,
+            directories: 0,
             blocks: 0,
-            levels: (0..levels).map(|_| None).collect(),
-            map: HashMap::default(),
+            levels: Vec::new(),
             slots: Vec::new(),
             free: Vec::new(),
             hand: 0,
@@ -141,37 +132,44 @@ impl ReadCache {
             scratch: Vec::new(),
             temp: Vec::new(),
             decoded: Decoded::empty(),
-            chunk: Vec::new(),
-            writer: ChunkWriter::default(),
-            spill: None,
+            writer: None,
+        };
+        cache.reset(levels);
+        cache
+    }
+
+    /// Forget everything kept, for a new set of levels.
+    pub(crate) fn reset(&mut self, levels: usize) {
+        self.levels = Vec::new();
+        self.slots = Vec::new();
+        self.free = Vec::new();
+        (self.hand, self.index_hand) = (0, (0, 0));
+        (self.tables, self.directories, self.blocks) = (0, 0, 0);
+        self.release();
+        self.usable = self.budget >= MIN_BUDGET
+            && levels <= self.budget / 2 / size_of::<Option<Vec<Piece>>>();
+        if self.usable {
+            self.levels = (0..levels).map(|_| None).collect();
+            self.tables = self.levels.capacity() * size_of::<Option<Vec<Piece>>>();
         }
     }
 
-    /// Heap bytes the cache keeps, as it charges them. Its working buffers,
-    /// a few blocks' worth reused by every read, are not included; nor is a
-    /// block too large to keep, decoded for one read and released at the next.
+    /// Resident entries, including the outer level table and both slot arrays.
+    /// Reusable block working buffers are additional.
     pub(crate) fn charged(&self) -> usize {
         self.tables
-            + self.indexes
+            + self.directories
             + self.blocks
             + self.slots.capacity() * size_of::<Option<Slot>>()
-            + self.map.capacity() * (size_of::<(u64, u32)>() + 1)
             + self.free.capacity() * size_of::<u32>()
     }
 
-    /// Release working buffers that an oversized row enlarged.
-    fn trim_buffers(&mut self) {
-        for buffer in [&mut self.scratch, &mut self.temp, &mut self.chunk] {
-            if buffer.capacity() > WORKING_BYTES {
-                *buffer = Vec::new();
-            }
-        }
-        if self.decoded.heap_bytes() > 2 * WORKING_BYTES
-            || self.writer.heap_bytes() > 2 * WORKING_BYTES
-        {
-            self.decoded = Decoded::empty();
-            self.writer = ChunkWriter::default();
-        }
+    /// Drop block workspace before another kind of traversal uses its own.
+    pub(crate) fn release(&mut self) {
+        self.scratch = Vec::new();
+        self.temp = Vec::new();
+        self.decoded = Decoded::empty();
+        self.writer = None;
     }
 
     /// The value stored under `key`: the newest write in the replayed log,
@@ -187,8 +185,9 @@ impl ReadCache {
         if let Some(change) = delta.get(key) {
             return Ok(Some(change.as_deref()));
         }
-        self.spill = None;
-        self.trim_buffers();
+        if self.usable && self.levels.len() != levels.len() {
+            self.reset(levels.len());
+        }
         if !self.usable {
             return Ok(None);
         }
@@ -239,73 +238,58 @@ impl ReadCache {
     fn value(&self, value: &Value) -> &[u8] {
         match value {
             Value::Decoded(position) => self.decoded.value(*position),
-            Value::Spill(position) => self.spill.as_ref().expect("held block").value(*position),
-            Value::Chunk(range) => &self.chunk[range.clone()],
+            Value::Chunk(range) => &self.scratch[range.clone()],
         }
     }
 
     /// Read a level's piece table from its authenticated index, checking
-    /// every piece against the split keys above it. False when the tables
-    /// would take more than half the budget.
+    /// every piece against the split keys above it. False, and the cache
+    /// unusable, as soon as the tables would take more than half the budget.
     fn load_table(&mut self, level_at: usize, level: &Level) -> io::Result<bool> {
         if self.levels[level_at].is_some() {
             return Ok(true);
         }
-        let mut pieces: Vec<Piece> = Vec::new();
-        // A node to visit, the split keys bounding it and its depth.
-        type Visit = (Link, Option<Vec<u8>>, Option<Vec<u8>>, usize);
-        let mut stack: Vec<Visit> = vec![(level.root.unwrap(), None, None, 0)];
-        // The right child is pushed first so that pieces come out in order.
-        while let Some((link, low, high, depth)) = stack.pop() {
-            if depth > HEIGHT {
-                return Err(invalid("live level tree is too deep"));
+        // Tree walks may hold one split key per ancestor. Drop the block
+        // workspace first so these independent scratch peaks never overlap.
+        self.release();
+        let room = (self.budget / 2).saturating_sub(self.tables);
+        let root = level.root.unwrap();
+        let (mut bytes, mut count) = (0usize, 0);
+        let fits = walk_table(level, root, None, None, 0, &mut |leaf| {
+            let entry = size_of::<Piece>() + leaf.first.len() + leaf.last.len();
+            if entry > room - bytes {
+                return false;
             }
-            match index::read(&level.file, link)? {
-                Node::Branch { split, left, right } => {
-                    if low.as_ref().is_some_and(|low| *low > split)
-                        || high.as_ref().is_some_and(|high| *high <= split)
-                    {
-                        return Err(invalid("live level split out of order"));
-                    }
-                    stack.push((right, Some(split.clone()), high, depth + 1));
-                    stack.push((left, low, Some(split), depth + 1));
-                }
-                Node::Leaf(Leaf {
-                    first,
-                    last,
-                    rows,
-                    deleted,
-                }) => {
-                    if first > last
-                        || low.as_ref().is_some_and(|low| *low > first)
-                        || high.as_ref().is_some_and(|high| *high <= last)
-                        || pieces.last().is_some_and(|prior| *prior.last >= *first)
-                    {
-                        return Err(invalid("live level pieces out of order"));
-                    }
-                    pieces.push(Piece {
-                        first: first.into_boxed_slice(),
-                        last: last.into_boxed_slice(),
-                        rows,
-                        deleted,
-                        indexes: [None, None],
-                        referenced: false,
-                    });
-                }
-                Node::BulkRoot { .. } => return Err(invalid("nested bulk membership root")),
-            }
-        }
-        pieces.shrink_to_fit();
-        let bytes = pieces.capacity() * size_of::<Piece>()
-            + pieces
-                .iter()
-                .map(|piece| piece.first.len() + piece.last.len())
-                .sum::<usize>();
-        if self.tables + bytes > self.budget / 2 {
+            bytes += entry;
+            count += 1;
+            true
+        })?;
+        if !fits {
+            self.reset(0);
             self.usable = false;
             return Ok(false);
         }
-        self.make_room(bytes, None, None);
+        // Only empty slot arrays can prevent a half-budget table from
+        // fitting after all evictable blocks and directories have left.
+        if !self.make_room(bytes, None) {
+            debug_assert!(self.slots.iter().all(Option::is_none));
+            self.slots = Vec::new();
+            self.free = Vec::new();
+            self.hand = 0;
+        }
+        let mut pieces = Vec::with_capacity(count);
+        walk_table(level, root, None, None, 0, &mut |leaf| {
+            pieces.push(Piece {
+                first: leaf.first.into_boxed_slice(),
+                last: leaf.last.into_boxed_slice(),
+                rows: leaf.rows,
+                deleted: leaf.deleted,
+                directories: [None, None],
+                refused: [false; 2],
+                referenced: false,
+            });
+            true
+        })?;
         self.tables += bytes;
         self.levels[level_at] = Some(pieces);
         Ok(true)
@@ -320,12 +304,13 @@ impl ReadCache {
         run: Run,
         key: &[u8],
     ) -> io::Result<Found> {
-        if !self.load_index(level, level_at, at, run)? {
+        if !self.load_directory(level, level_at, at, run)? {
             return Ok(Found::TooSmall);
         }
         let piece = &mut self.levels[level_at].as_mut().unwrap()[at];
         piece.referenced = true;
-        let Some(id) = piece.indexes[run as usize].as_ref().unwrap().locate(key) else {
+        let directory = piece.directories[run as usize].as_ref().unwrap();
+        let Some(id) = directory.index.locate(key) else {
             return Ok(Found::Absent);
         };
         self.block(level_at, at, run, id, key)
@@ -333,8 +318,8 @@ impl ReadCache {
 
     /// Make sure one run's block directory is held, reading and
     /// authenticating it if not. False when it would take more than a
-    /// quarter of the budget.
-    fn load_index(
+    /// quarter of the budget, which is remembered.
+    fn load_directory(
         &mut self,
         level: &Level,
         level_at: usize,
@@ -342,8 +327,11 @@ impl ReadCache {
         run: Run,
     ) -> io::Result<bool> {
         let piece = &self.levels[level_at].as_ref().unwrap()[at];
-        if piece.indexes[run as usize].is_some() {
+        if piece.directories[run as usize].is_some() {
             return Ok(true);
+        }
+        if piece.refused[run as usize] {
+            return Ok(false);
         }
         let link = match run {
             Run::Rows => piece.rows,
@@ -351,24 +339,40 @@ impl ReadCache {
                 .deleted
                 .ok_or_else(|| invalid("missing tombstone run"))?,
         };
-        let index = RunIndex::open(level.file.clone(), link.at, link.at + link.len, link.root)?;
+        let mut oversized = false;
+        let index = RunIndex::open_if(
+            level.file.clone(),
+            link.at,
+            link.at + link.len,
+            link.root,
+            |heap, count| {
+                let bytes = size_of::<Directory>() + heap + count * size_of::<u32>();
+                oversized = bytes > self.budget / LARGEST_SHARE;
+                !oversized && self.make_room_for_directory(bytes, (level_at, at))
+            },
+        )?;
+        let piece = &mut self.levels[level_at].as_mut().unwrap()[at];
+        let Some(index) = index else {
+            piece.refused[run as usize] = oversized;
+            return Ok(false);
+        };
         if run == Run::Rows && index.bounds() != Some((&piece.first[..], &piece.last[..])) {
             return Err(invalid("live piece key bounds differ"));
         }
-        let bytes = size_of::<RunIndex>() + index.heap_bytes();
-        if bytes > self.budget / LARGEST_SHARE {
-            return Ok(false);
-        }
-        self.make_room(bytes, None, Some((level_at, at)));
-        let piece = &mut self.levels[level_at].as_mut().unwrap()[at];
-        piece.indexes[run as usize] = Some(Box::new(index));
-        self.indexes += bytes;
+        let directory = Directory {
+            slots: vec![NONE; index.block_count()].into(),
+            index,
+        };
+        // The box pointer is already in the piece table.
+        let bytes = directory.heap_bytes();
+        piece.directories[run as usize] = Some(Box::new(directory));
+        self.directories += bytes;
         Ok(true)
     }
 
     /// Look `row` up in block `id` of a piece's run. A cached block
     /// decompresses one chunk; a block not cached is read, authenticated,
-    /// decoded, checked and kept in chunks.
+    /// decoded, checked and kept in chunks if it fits.
     fn block(
         &mut self,
         level_at: usize,
@@ -377,48 +381,62 @@ impl ReadCache {
         id: usize,
         row: &[u8],
     ) -> io::Result<Found> {
-        let found = |position: Option<usize>, value: &dyn Fn(usize) -> Value| match position {
-            Some(position) => Found::Row(value(position)),
-            None => Found::Absent,
-        };
-        let key = (level_at as u64) << 58 | (run as u64) << 57 | (at as u64) << 20 | id as u64;
-        let index = self.levels[level_at].as_ref().unwrap()[at].indexes[run as usize]
+        let directory = self.levels[level_at].as_ref().unwrap()[at].directories[run as usize]
             .as_ref()
             .unwrap();
-        if let Some(&slot_at) = self.map.get(&key) {
+        let slot_at = directory.slots[id];
+        if slot_at != NONE {
             let slot = self.slots[slot_at as usize].as_mut().unwrap();
             slot.referenced = true;
-            return Ok(match slot.rows.find(row, &mut self.chunk)? {
+            return Ok(match slot.rows.find(row, &mut self.scratch)? {
                 Some(range) => Found::Row(Value::Chunk(range)),
                 None => Found::Absent,
             });
         }
-        index.read_block(id, &mut self.scratch)?;
-        index.decode_into(id, &self.scratch, &mut self.decoded, &mut self.temp)?;
-        let position = self.decoded.find(row);
-        // Chunks hold at most the rows and their first keys.
-        let rows = (2 * self.decoded.heap_bytes() + SLOT_BYTES <= self.budget / LARGEST_SHARE)
-            .then(|| Chunked::new(&self.decoded, &mut self.writer));
-        let Some(rows) = rows.filter(|rows| {
-            self.decoded.heap_bytes() + rows.heap_bytes() + SLOT_BYTES
-                <= self.budget / LARGEST_SHARE
-        }) else {
-            // Too large to keep; this read alone uses it.
-            self.spill = Some(std::mem::replace(&mut self.decoded, Decoded::empty()));
-            return Ok(found(position, &Value::Spill));
-        };
-        let bytes = rows.heap_bytes();
-        let need = bytes + SLOT_BYTES;
-        // Room for the slot table and map to grow, if they must.
-        let growth = if self.free.is_empty() && self.slots.len() == self.slots.capacity() {
-            self.slots.capacity().max(4) * size_of::<Option<Slot>>()
-                + self.map.capacity().max(4) * (size_of::<(u64, u32)>() + 1)
-        } else {
-            0
-        };
-        self.make_room(need + growth, None, Some((level_at, at)));
+        if directory.index.raw_bytes(id) > WORKING_BYTES {
+            return Ok(Found::TooSmall);
+        }
+        directory.index.read_block(id, &mut self.scratch)?;
+        directory
+            .index
+            .decode_into(id, &self.scratch, &mut self.decoded, &mut self.temp)?;
+        let found = self
+            .decoded
+            .find(row)
+            .map_or(Found::Absent, |i| Found::Row(Value::Decoded(i)));
+        let writer = self.writer.get_or_insert_with(ChunkWriter::default);
+        writer.prepare(&self.decoded, &mut self.scratch);
+        let bytes = writer.prepared_bytes();
+        if bytes > self.budget / LARGEST_SHARE {
+            return Ok(found);
+        }
+
+        // A full table needs either another allocation or one free slot.
+        // Once a sweep frees one, pay only for the incoming block.
+        let mut growth = 0;
+        if self.free.is_empty() && self.slots.len() == self.slots.capacity() {
+            growth = self.slots.capacity().max(4);
+            let extra = growth.saturating_mul(size_of::<Option<Slot>>() + size_of::<u32>());
+            if (bytes.saturating_add(extra) > self.budget.saturating_sub(self.charged())
+                || self.slots.len().saturating_add(growth) > NONE as usize)
+                && self.sweep()
+            {
+                growth = 0;
+            }
+        }
+        let extra = growth.saturating_mul(size_of::<Option<Slot>>() + size_of::<u32>());
+        if self.slots.len().saturating_add(growth) > NONE as usize
+            || !self.make_room(bytes.saturating_add(extra), Some((level_at, at)))
+        {
+            return Ok(found);
+        }
+        // The final exact allocations are made only after admission.
+        let rows = self.writer.as_ref().unwrap().finish();
         let slot = Slot {
-            key,
+            level_at,
+            at,
+            run,
+            id,
             rows,
             referenced: true,
         };
@@ -428,61 +446,89 @@ impl ReadCache {
                 free
             }
             None => {
+                if growth != 0 {
+                    self.slots.reserve_exact(growth);
+                    let capacity = self.slots.capacity();
+                    self.free.reserve_exact(capacity - self.free.len());
+                }
                 self.slots.push(Some(slot));
                 (self.slots.len() - 1) as u32
             }
         };
-        self.map.insert(key, slot_at);
+        self.levels[level_at].as_mut().unwrap()[at].directories[run as usize]
+            .as_mut()
+            .unwrap()
+            .slots[id] = slot_at;
         self.blocks += bytes;
-        Ok(found(position, &Value::Decoded))
+        Ok(found)
     }
 
-    /// Release cached state until `need` more bytes fit, keeping the block
-    /// `keep` and the piece in use.
-    fn make_room(&mut self, need: usize, keep: Option<u32>, piece: Option<(usize, usize)>) {
-        while self.charged() + need > self.budget {
-            if self.sweep(keep) || self.release_index(piece) {
-                continue;
+    /// Release cached state until `need` more bytes fit within the budget,
+    /// keeping the piece in use. False when they cannot.
+    fn make_room(&mut self, need: usize, piece: Option<(usize, usize)>) -> bool {
+        while need > self.budget.saturating_sub(self.charged()) {
+            if !self.sweep() && !self.release_directory(piece) {
+                return false;
             }
-            // Nothing evictable is left: give back the empty tables' room.
-            if keep.is_none() && self.map.is_empty() && self.slots.capacity() != 0 {
-                self.slots = Vec::new();
-                self.free = Vec::new();
-                self.map = HashMap::default();
-                continue;
-            }
-            return;
         }
+        true
+    }
+
+    /// `make_room` for a block directory. When nothing evictable is left but
+    /// the empty slot arrays keep their allocations, release those too: once
+    /// every slot is empty no directory names one.
+    fn make_room_for_directory(&mut self, need: usize, piece: (usize, usize)) -> bool {
+        if self.make_room(need, Some(piece)) {
+            return true;
+        }
+        if self.slots.iter().any(Option::is_some)
+            || (self.slots.capacity() == 0 && self.free.capacity() == 0)
+        {
+            return false;
+        }
+        self.slots = Vec::new();
+        self.free = Vec::new();
+        self.hand = 0;
+        need <= self.budget.saturating_sub(self.charged())
+    }
+
+    /// Drop the block in a slot and clear its run's entry for it.
+    fn evict(&mut self, at: usize) {
+        let slot = self.slots[at].take().unwrap();
+        if let Some(directory) = self.levels[slot.level_at].as_mut().unwrap()[slot.at].directories
+            [slot.run as usize]
+            .as_mut()
+        {
+            directory.slots[slot.id] = NONE;
+        }
+        self.blocks -= slot.rows.heap_bytes();
+        self.free.push(at as u32);
     }
 
     /// One step of a clock over cached blocks: drop the first block not used
     /// since the hand last passed it.
-    fn sweep(&mut self, keep: Option<u32>) -> bool {
+    fn sweep(&mut self) -> bool {
         let count = self.slots.len();
         // Two turns: the first may only clear reference marks.
         for _ in 0..2 * count {
             let at = self.hand % count;
             self.hand = at + 1;
-            if keep == Some(at as u32) {
-                continue;
-            }
             let Some(slot) = self.slots[at].as_mut() else {
                 continue;
             };
             if std::mem::take(&mut slot.referenced) {
                 continue;
             }
-            let slot = self.slots[at].take().unwrap();
-            self.map.remove(&slot.key);
-            self.blocks -= slot.rows.heap_bytes();
-            self.free.push(at as u32);
+            self.evict(at);
             return true;
         }
         false
     }
 
-    /// One step of a clock over block directories, never the piece in use.
-    fn release_index(&mut self, in_use: Option<(usize, usize)>) -> bool {
+    /// One step of a clock over block directories, never the piece in use:
+    /// drop the first directory not used since the hand last passed it,
+    /// with the blocks it names.
+    fn release_directory(&mut self, in_use: Option<(usize, usize)>) -> bool {
         let total: usize = self.levels.iter().flatten().map(Vec::len).sum();
         let mut steps = 0;
         while steps < 2 * total {
@@ -497,17 +543,66 @@ impl ReadCache {
             };
             self.index_hand = (level_at, at + 1);
             steps += 1;
-            if in_use == Some((level_at, at)) || piece.indexes.iter().all(Option::is_none) {
+            if in_use == Some((level_at, at)) || piece.directories.iter().all(Option::is_none) {
                 continue;
             }
             if std::mem::take(&mut piece.referenced) {
                 continue;
             }
-            for index in piece.indexes.iter_mut().filter_map(Option::take) {
-                self.indexes -= size_of::<RunIndex>() + index.heap_bytes();
+            for directory in piece.directories.iter_mut().filter_map(Option::take) {
+                for &slot_at in directory.slots.iter().filter(|&&slot| slot != NONE) {
+                    let slot = self.slots[slot_at as usize].take().unwrap();
+                    self.blocks -= slot.rows.heap_bytes();
+                    self.free.push(slot_at);
+                }
+                self.directories -= directory.heap_bytes();
             }
             return true;
         }
         false
     }
 }
+
+/// Visit leaves in order. Each split belongs to one stack frame and is
+/// borrowed by both children. Their disjoint bounds establish global order.
+/// At HEIGHT there are at most 64 ancestor keys (4 KiB each), plus one
+/// node's encoded and parsed fields (less than 17 KiB).
+fn walk_table(
+    level: &Level,
+    link: Link,
+    low: Option<&[u8]>,
+    high: Option<&[u8]>,
+    depth: usize,
+    visit: &mut impl FnMut(Leaf) -> bool,
+) -> io::Result<bool> {
+    if depth > HEIGHT {
+        return Err(invalid("live level tree is too deep"));
+    }
+    match index::read(&level.file, link)? {
+        Node::Leaf(leaf) => {
+            if leaf.first > leaf.last
+                || low.is_some_and(|key| key > leaf.first.as_slice())
+                || high.is_some_and(|key| key <= leaf.last.as_slice())
+            {
+                return Err(invalid("live level pieces out of order"));
+            }
+            Ok(visit(leaf))
+        }
+        Node::Branch { split, left, right } => {
+            if low.is_some_and(|key| key > split.as_slice())
+                || high.is_some_and(|key| key <= split.as_slice())
+            {
+                return Err(invalid("live level split out of order"));
+            }
+            Ok(
+                walk_table(level, left, low, Some(&split), depth + 1, visit)?
+                    && walk_table(level, right, Some(&split), high, depth + 1, visit)?,
+            )
+        }
+        Node::BulkRoot { .. } => Err(invalid("nested bulk membership root")),
+    }
+}
+
+#[cfg(test)]
+#[path = "live_levels_cache_tests.rs"]
+mod tests;

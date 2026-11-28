@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const addon = resolve(process.env.KASUMI_LIVE_ADDON ?? 'target/release/kasumi_live_node.node');
 const { LiveDatabase, ReadOnlyLiveDatabase } = createRequire(import.meta.url)(addon);
@@ -96,8 +97,9 @@ test('interval durability acknowledges before the device, survives SIGKILL and s
   const path = fixture(t);
   for (const options of [{ durability: 'fast' }, { durability: 'interval', syncIntervalMs: 0 },
     { durability: 'interval', syncIntervalMs: 600_001 }, { durability: 'interval', syncIntervalMs: 1.5 },
-    { syncIntervalMs: 10 }, 'interval']) {
-    assert.throws(() => LiveDatabase.create(path, undefined, undefined, options), /durability|syncIntervalMs|options/);
+    { syncIntervalMs: 10 }, 'interval', { recovery: 'lenient' }, { cacheBytes: -1 }]) {
+    assert.throws(() => LiveDatabase.create(path, undefined, undefined, options),
+      /durability|syncIntervalMs|options|recovery|cacheBytes/);
   }
   const worker = spawnSync(process.execPath, ['-e', `
     const { LiveDatabase } = require(process.argv[1]);
@@ -130,6 +132,210 @@ test('interval durability acknowledges before the device, survives SIGKILL and s
     assert.equal(reopened.sync(), 52n);
   } finally {
     reopened.close();
+  }
+});
+
+test('a writer point-read cache returns what an uncached writer returns across flushes', (t) => {
+  const plainPath = fixture(t), cachedPath = fixture(t);
+  const plain = LiveDatabase.create(plainPath, 512 * 1024);
+  const options = { cacheBytes: 1 << 20 };
+  let cached = LiveDatabase.create(cachedPath, 512 * 1024, undefined, options);
+  try {
+    for (let round = 0; round < 3; round++) {
+      if (round === 1) {
+        cached.close();
+        assert.throws(() => LiveDatabase.open(cachedPath, { cacheBytes: -1 }), /cacheBytes/);
+        cached = LiveDatabase.open(cachedPath, options);
+      }
+      for (const db of [plain, cached]) {
+        for (let n = 0; n < 1200; n++) {
+          const key = buf(`k${String(n).padStart(5, '0')}`);
+          db.commit([(n + round) % 9 === 0 ? { key } : { key, value: Buffer.alloc(100 + (n % 13) * 90, n ^ round) }]);
+        }
+        if (round === 1) db.checkpoint();
+      }
+      for (let n = 0; n < 1300; n += 7) {
+        const key = buf(`k${String(n).padStart(5, '0')}`);
+        assert.deepEqual(cached.get(key), plain.get(key));
+      }
+    }
+  } finally {
+    plain.close();
+    cached.close();
+  }
+});
+
+// Encode three real commits. The first is recoverable, the compressed second
+// frame is damaged in each copy, and the third is valid but depends on it.
+function recoveryFixture(t) {
+  const source = fixture(t);
+  const db = LiveDatabase.create(source);
+  try {
+    const wal = walName(source);
+    const path = join(source, wal);
+    db.commit([{ key: buf('kept'), value: buf('one') }]);
+    const prefix = readFileSync(path);
+    db.commit([{ key: buf('damaged'), value: Buffer.alloc(8192, 0xa1) }]);
+    const secondEnd = statSync(path).size;
+    db.commit([{ key: buf('later'), value: buf('three') }]);
+    const bytes = readFileSync(path);
+    return { prefix, secondEnd, bytes, copy(contents) {
+      const dir = fixture(t);
+      cpSync(source, dir, { recursive: true });
+      writeFileSync(join(dir, wal), contents);
+      return { dir, path: join(dir, wal) };
+    } };
+  } finally { db.close(); }
+}
+
+test('writer recovery under commit and interval durability keeps exactly the authorized prefix', (t) => {
+  const { prefix, secondEnd, bytes, copy } = recoveryFixture(t);
+  bytes[secondEnd - 1] ^= 1; // A wrong trailer byte on a complete frame.
+  const kept = { key: buf('kept'), value: buf('one') };
+  const appended = { key: buf('new'), value: buf('two') };
+  for (const durability of ['commit', 'interval']) {
+    for (const recovery of [undefined, 'strict', 'valid-prefix']) {
+      const { dir, path } = copy(bytes);
+      const options = recovery === undefined ? { durability } : { durability, recovery };
+      if (recovery !== 'valid-prefix') {
+        assert.throws(() => LiveDatabase.open(dir, options), /WAL payload checksum mismatch/);
+        assert.deepEqual(readFileSync(path), bytes);
+        continue;
+      }
+      const writer = LiveDatabase.open(dir, options);
+      try {
+        assert.deepEqual(readFileSync(path), prefix);
+        assert.equal(writer.sequence(), 1n);
+        assert.deepEqual(scanAll(writer), [kept]);
+        assert.equal(writer.commit([appended]), 2n);
+      } finally { writer.close(); }
+      const reopened = LiveDatabase.open(dir);
+      try {
+        assert.equal(reopened.sequence(), 2n);
+        assert.deepEqual(scanAll(reopened), [kept, appended]);
+      } finally { reopened.close(); }
+    }
+  }
+});
+
+test('short WAL trailers and incomplete compressed payloads follow their reader and writer policies', (t) => {
+  const { prefix, secondEnd, bytes, copy } = recoveryFixture(t);
+  const short = bytes.subarray(0, secondEnd - 1);
+  const wrongTrailer = Buffer.from(short);
+  wrongTrailer[wrongTrailer.length - 1] ^= 1;
+  // The stored length at frame offset 20 carries the compression flag. Cut
+  // one byte before the end of that payload, then damage the available bytes.
+  const lengthField = bytes.readUInt32LE(prefix.length + 20);
+  assert.ok(lengthField >= 0x80000000);
+  const payload = prefix.length + 40;
+  const stored = lengthField - 0x80000000;
+  assert.equal(payload + stored + 16, secondEnd);
+  const compressed = Buffer.from(bytes.subarray(0, payload + stored - 1));
+  compressed.fill(0, payload);
+  for (const contents of [short, wrongTrailer, compressed]) {
+    const { dir, path } = copy(contents);
+    unchanged(dir, () => {
+      assert.throws(() => ReadOnlyLiveDatabase.open(dir), /incomplete WAL/);
+      const tolerant = () => ReadOnlyLiveDatabase.open(dir, { allowIncompleteTail: true });
+      if (contents === wrongTrailer) {
+        assert.throws(tolerant, /WAL tail checksum mismatch/);
+      } else {
+        const reader = tolerant();
+        try {
+          assert.equal(reader.sequence(), 1n);
+          assert.deepEqual(scanAll(reader), [{ key: buf('kept'), value: buf('one') }]);
+        } finally { reader.close(); }
+      }
+    });
+    const writer = LiveDatabase.open(dir, { recovery: 'strict' });
+    try {
+      assert.equal(writer.sequence(), 1n);
+      assert.deepEqual(readFileSync(path), prefix);
+    } finally { writer.close(); }
+  }
+});
+
+test('close reports a fenced writer and releases its lock in both durability modes', (t) => {
+  for (const durability of ['commit', 'interval']) {
+    const dir = fixture(t);
+    const writer = LiveDatabase.create(dir, undefined, undefined, { durability });
+    const kept = { key: buf('kept'), value: buf('one') };
+    writer.commit([kept]);
+    assert.equal(writer.sync(), 1n);
+    // Occupy the next manifest's temporary name to fail checkpoint publication.
+    const next = walName(dir).replace(/-wal-0-0$/, '-head-next');
+    assert.ok(next.endsWith('-head-next'));
+    const obstruction = join(dir, next);
+    mkdirSync(obstruction);
+    try {
+      assert.throws(() => writer.checkpoint(), /Kasumi checkpoint: .*exist/i);
+      assert.throws(() => writer.close(), /Kasumi close: .*requires reopen/);
+      assert.throws(() => writer.get(kept.key), /closed/);
+      writer.close();
+    } finally { rmSync(obstruction, { recursive: true }); }
+    const reopened = LiveDatabase.open(dir);
+    try {
+      assert.equal(reopened.sequence(), 1n);
+      assert.deepEqual(reopened.get(kept.key), kept.value);
+    } finally { reopened.close(); }
+  }
+});
+
+test('direct read methods refuse foreign receivers and tolerate reentrant option getters', (t) => {
+  const path = fixture(t);
+  const db = LiveDatabase.create(path);
+  // A second copy of the addon wraps its own instances.
+  const copy = join(tmpdir(), `kasumi-copy-${process.pid}-${Date.now()}.node`);
+  copyFileSync(addon, copy);
+  t.after(() => rmSync(copy, { force: true }));
+  const other = createRequire(import.meta.url)(copy);
+  const otherPath = fixture(t);
+  const foreign = other.LiveDatabase.create(otherPath);
+  try {
+    db.commit([{ key: buf('a'), value: buf('1') }, { key: buf('b'), value: buf('2') }]);
+    for (const method of ['get', 'getInto', 'rangePacked']) {
+      const first = method === 'rangePacked' ? { limit: 1 } : buf('a');
+      assert.throws(() => LiveDatabase.prototype[method].call({}, first, Buffer.alloc(4)), /incompatible receiver/);
+      assert.throws(() => ReadOnlyLiveDatabase.prototype[method].call(db, first, Buffer.alloc(4)),
+        /incompatible receiver/);
+      assert.throws(() => LiveDatabase.prototype[method].call(foreign, first, Buffer.alloc(4)),
+        /another copy of the addon/);
+    }
+    // A getter that calls back into the same handle runs before it is borrowed.
+    let calls = 0;
+    const options = { get limit() { calls++; assert.equal(db.sequence(), 1n); assert.deepEqual(db.get(buf('a')), buf('1')); return 10; } };
+    const page = db.rangePacked(options);
+    assert.equal(calls, 1);
+    assert.equal(page.length, 2 * (8 + 2));
+  } finally {
+    foreign.close();
+    db.close();
+  }
+});
+
+test('close during object page construction leaves the handle open', (t) => {
+  const path = fixture(t);
+  const writer = LiveDatabase.create(path);
+  const row = { key: buf('k'), value: buf('v') };
+  writer.commit([row]);
+  for (const open of [() => writer, () => ReadOnlyLiveDatabase.open(path)]) {
+    const db = open();
+    try {
+      let message, page;
+      // Setting the key on a freshly created JS row can invoke an inherited setter.
+      Object.defineProperty(Object.prototype, 'key', {
+        configurable: true,
+        set(key) {
+          try { db.close(); } catch (error) { message = error.message; }
+          Object.defineProperty(this, 'key', { value: key, enumerable: true });
+        },
+      });
+      try { page = db.range({ limit: 1 }); }
+      finally { delete Object.prototype.key; }
+      assert.match(message, /busy/);
+      assert.deepEqual(page, [row]);
+      assert.deepEqual(db.get(row.key), row.value);
+    } finally { db.close(); }
   }
 });
 
@@ -368,6 +574,30 @@ function pack(rows) {
     return [length, field];
   })));
 }
+
+test('synchronous forward and reverse scans record peak RSS in fresh children', (t) => {
+  const dir = fixture(t);
+  const rows = Array.from({ length: 128 }, (_, i) => ({ key: buf([i]), value: Buffer.alloc(512, i) }));
+  const db = LiveDatabase.create(dir);
+  try { db.commit(rows); db.checkpoint(); } finally { db.close(); }
+  const child = fileURLToPath(new URL('./fixtures/scan-rss.cjs', import.meta.url));
+  const digest = (rows) => createHash('sha256').update(pack(rows)).digest('hex');
+  for (const reverse of [false, true]) {
+    const expected = reverse ? rows.slice().reverse() : rows;
+    for (const method of ['range', 'rangePacked']) {
+      const result = spawnSync(process.execPath, [child, addon, dir, method, String(reverse)], {
+        encoding: 'utf8', timeout: 30_000,
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      const { passes, afterClose, beforeKiB, afterKiB } = JSON.parse(result.stdout);
+      assert.deepEqual(passes, Array(3).fill(digest(expected)));
+      assert.equal(afterClose, digest(expected.slice(0, 1)));
+      assert.ok(beforeKiB > 0 && afterKiB >= beforeKiB);
+      t.diagnostic(`${method} reverse=${reverse}: peak RSS before/after scans ${beforeKiB}/${afterKiB} KiB`);
+    }
+  }
+});
 
 /** Every row, read in pages that resume after the last key. */
 function scanAll(db) {

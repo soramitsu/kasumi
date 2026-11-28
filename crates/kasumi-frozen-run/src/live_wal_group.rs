@@ -23,7 +23,10 @@ impl Wal {
         batches: &[&[WalOp<'_>]],
         sizes: &[usize],
     ) -> io::Result<()> {
-        self.append_group_with_sync(batches, sizes, |_| Ok(0))
+        self.append_group_with_sync(batches, sizes, |_| {
+            super::injected_write_failure()?;
+            Ok(0)
+        })
     }
 
     pub(super) fn append_group_with_sync(

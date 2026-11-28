@@ -1,11 +1,15 @@
 //! Interval durability: a commit returns once its frame is written to the
-//! WAL, and a background thread makes it durable within the interval. A
-//! failed synchronization fences the writer, as a failed per-commit one does.
-use crate::live_wal::{Reach, sync_to};
+//! WAL. The interval schedules a background sync of pending writes. Writes
+//! arriving during a sync may have to wait for the next one to start.
+//! A failed synchronization fences the writer, as a failed
+//! per-commit one does, and nothing counts as durable after it: one
+//! synchronization runs at a time, so a later one cannot succeed on data
+//! whose write-back an earlier one reported lost.
+use crate::live_wal::sync_durable;
 use std::{
     fs::File,
     io,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -26,15 +30,25 @@ struct State {
     since: Option<Instant>,
     /// Every sequence through this one is durable.
     durable: u64,
-    failed: Option<(io::ErrorKind, String)>,
     syncs: u64,
     stop: bool,
+    #[cfg(test)]
+    next_sync: Option<TestSync>,
 }
+
+#[cfg(test)]
+type TestSync = Box<dyn FnOnce(&File) -> io::Result<()> + Send>;
 
 struct Shared {
     state: Mutex<State>,
+    /// Set under the state lock, by a failed synchronization or by a
+    /// foreground failure that fenced the writer. Acknowledgments can check
+    /// it without taking that lock.
+    failed: OnceLock<(io::ErrorKind, String)>,
     wake: Condvar,
     interval: Duration,
+    /// Held for the whole of each synchronization, before `state`.
+    turn: Mutex<()>,
 }
 
 impl Shared {
@@ -42,23 +56,42 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Synchronize what the state names, without holding the lock while the
-    /// device works, and record the outcome.
-    fn sync(&self, mut state: MutexGuard<'_, State>) -> io::Result<u64> {
+    /// Make every write recorded so far durable, waiting for a
+    /// synchronization already running, and return the sequence through
+    /// which every commit is durable. The state lock is not held while the
+    /// device works.
+    fn sync(&self) -> io::Result<u64> {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.lock();
+        self.check()?;
+        if state.synced == state.writes {
+            return Ok(state.durable);
+        }
         let (file, writes, written) = (state.file.clone(), state.writes, state.written);
         state.since = None;
+        #[cfg(test)]
+        let next_sync = state.next_sync.take();
         drop(state);
-        let result = sync_to(&file, Reach::Durable);
+        #[cfg(test)]
+        let result = match next_sync {
+            Some(sync) => sync(&file),
+            None => sync_durable(&file),
+        };
+        #[cfg(not(test))]
+        let result = sync_durable(&file);
         let mut state = self.lock();
         match result {
+            // A foreground failure recorded while the device worked fenced
+            // the writer: this synchronization no longer counts.
+            Ok(()) if self.failed.get().is_some() => self.check().map(|()| state.durable),
             Ok(()) => {
                 state.syncs += 1;
-                state.synced = state.synced.max(writes);
-                state.durable = state.durable.max(written);
-                Ok(state.durable)
+                state.synced = writes;
+                state.durable = written;
+                Ok(written)
             }
             Err(error) => {
-                state.failed = Some((error.kind(), error.to_string()));
+                let _ = self.failed.set((error.kind(), error.to_string()));
                 Err(error)
             }
         }
@@ -67,7 +100,8 @@ impl Shared {
     fn run(&self) {
         let mut state = self.lock();
         loop {
-            while state.since.is_none() && !state.stop {
+            // After a failure nothing more is attempted.
+            while (state.since.is_none() || self.failed.get().is_some()) && !state.stop {
                 state = self
                     .wake
                     .wait(state)
@@ -92,10 +126,21 @@ impl Shared {
                 return;
             }
             if state.since.is_some() {
+                drop(state);
                 // The owner sees a failure at its next operation.
-                let _ = self.sync(state);
+                let _ = self.sync();
                 state = self.lock();
             }
+        }
+    }
+
+    fn check(&self) -> io::Result<()> {
+        match self.failed.get() {
+            Some((kind, message)) => Err(io::Error::new(
+                *kind,
+                format!("WAL synchronization failed: {message}"),
+            )),
+            None => Ok(()),
         }
     }
 }
@@ -116,12 +161,15 @@ impl Syncer {
                 written: durable,
                 since: None,
                 durable,
-                failed: None,
                 syncs: 0,
                 stop: false,
+                #[cfg(test)]
+                next_sync: None,
             }),
+            failed: OnceLock::new(),
             wake: Condvar::new(),
             interval,
+            turn: Mutex::new(()),
         });
         let worker = shared.clone();
         let thread = std::thread::Builder::new()
@@ -133,20 +181,24 @@ impl Syncer {
         })
     }
 
-    /// The error of a failed background synchronization, if one failed.
+    /// The error of a failed synchronization, if one failed.
     pub(crate) fn check(&self) -> io::Result<()> {
-        match &self.shared.lock().failed {
-            Some((kind, message)) => Err(io::Error::new(
-                *kind,
-                format!("background WAL synchronization failed: {message}"),
-            )),
-            None => Ok(()),
-        }
+        self.shared.check()
+    }
+
+    /// Record a foreground failure that fenced the writer, such as a failed
+    /// level or directory synchronization: nothing more counts as durable,
+    /// and no further synchronization is attempted.
+    pub(crate) fn fail(&self, error: &io::Error) {
+        // Under the state lock, so a synchronization finishing now either
+        // published before this or sees it before publishing.
+        let _state = self.shared.lock();
+        let _ = self.shared.failed.set((error.kind(), error.to_string()));
     }
 
     /// Record that frames through `sequence` were written to the current
     /// file, or that a level and manifest published through it were
-    /// synchronized only in order: either becomes durable within the interval.
+    /// synchronized only in order. Schedule a sync to cover these writes.
     pub(crate) fn wrote(&self, sequence: u64) {
         let mut state = self.shared.lock();
         state.writes += 1;
@@ -155,6 +207,11 @@ impl Syncer {
             state.since = Some(Instant::now());
             self.shared.wake.notify_one();
         }
+        #[cfg(test)]
+        {
+            drop(state);
+            race_tests::after_write();
+        }
     }
 
     /// Follow a new WAL generation.
@@ -162,16 +219,11 @@ impl Syncer {
         self.shared.lock().file = Arc::new(file);
     }
 
-    /// Make every write recorded so far durable now, even one that a
-    /// background synchronization in progress covers, and return the
-    /// sequence through which every commit is durable.
+    /// Make every write recorded so far durable now, after any background
+    /// synchronization in progress, and return the sequence through which
+    /// every commit is durable.
     pub(crate) fn sync(&self) -> io::Result<u64> {
-        self.check()?;
-        let state = self.shared.lock();
-        if state.synced == state.writes {
-            return Ok(state.durable);
-        }
-        self.shared.sync(state)
+        self.shared.sync()
     }
 
     pub(crate) fn interval(&self) -> Duration {
@@ -201,3 +253,7 @@ impl Drop for Syncer {
         let _ = self.sync();
     }
 }
+
+#[cfg(test)]
+#[path = "live_sync_race_tests.rs"]
+mod race_tests;

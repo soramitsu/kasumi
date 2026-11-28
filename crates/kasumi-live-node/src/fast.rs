@@ -5,15 +5,21 @@
 //! per-call borrow bookkeeping, which costs as much as the read itself.
 //!
 //! That bookkeeping keeps a `&mut T` from aliasing another reference to the
-//! same instance. No method of these classes takes `&mut self`: every one
-//! borrows the instance shared and takes its handle through a `RefCell`,
-//! which refuses a reentrant call as busy. A receiver is checked against the
-//! class's type tag before its wrapped pointer is used, as the generated glue
-//! checks it, and it stays reachable, so it cannot be finalized, while the
-//! call that names it runs.
+//! same instance. These callbacks read every JavaScript input first, which
+//! can run getters and so other methods of the same instance, and only then
+//! form a reference to it, which they drop before returning and while
+//! holding it run no JavaScript. No method of these classes takes `&mut
+//! self`, and each takes its handle through a `RefCell`.
+//!
+//! A receiver must carry the class's type tag, as the generated glue
+//! requires, and its first word must be this binary's [`owner`] address: the
+//! tag is the same in every build of one version of the addon, and a second
+//! copy loaded in the same process could wrap a different layout. The
+//! receiver stays reachable, so it cannot be finalized, while the call that
+//! names it runs.
 // Test builds of `napi-derive` register no module hook, so nothing calls these.
 #![cfg_attr(test, allow(dead_code))]
-use super::{LiveDatabase, ReadOnlyLiveDatabase, Reader, Slot};
+use super::{LiveDatabase, RangeRequest, ReadOnlyLiveDatabase, Reader, Slot};
 use napi::bindgen_prelude::{
     BufferSlice, FromNapiValue, JsObjectValue, Object, ToNapiValue, TypeTag,
 };
@@ -21,6 +27,14 @@ use napi::{Env, Error, JsError, JsValue, Result, Status, Unknown, check_status, 
 use std::{ffi::CStr, panic::AssertUnwindSafe, ptr};
 
 const MAX_ARGS: usize = 2;
+
+/// A byte whose address differs in every loaded copy of this binary.
+static OWNER: u8 = 0;
+
+/// The value an instance created by this binary keeps in its first word.
+pub(super) fn owner() -> usize {
+    std::ptr::addr_of!(OWNER) as usize
+}
 
 /// The receiver and the first two arguments; missing ones are `undefined`.
 struct Call {
@@ -70,8 +84,16 @@ unsafe fn receiver<'a, T: TypeTag>(env: sys::napi_env, this: sys::napi_value) ->
     if native.is_null() {
         return Err(Error::from_reason("Kasumi database is not initialized"));
     }
-    // The tag proves the object was wrapped for `T`, and the wrapper owns
-    // the allocation until the object is collected.
+    // The tag proves that some build of this class wrapped the object, so
+    // the allocation holds at least its first word, initialized. Only this
+    // binary writes its own address there.
+    if unsafe { native.cast::<usize>().read() } != owner() {
+        return Err(Error::new(
+            Status::InvalidArg,
+            "Kasumi method called on an instance from another copy of the addon",
+        ));
+    }
+    // The wrapper owns the allocation until the object is collected.
     Ok(unsafe { &*native.cast::<T>() })
 }
 
@@ -122,8 +144,8 @@ unsafe extern "C" fn get<T: Handle>(
 ) -> sys::napi_value {
     unsafe {
         run(env, info, |call| {
-            let handle = receiver::<T>(call.env, call.this)?;
             let key = Unknown::from_napi_value(call.env, call.args[0])?;
+            let handle = receiver::<T>(call.env, call.this)?;
             let value = handle.slot().get(&Env::from(call.env), key)?;
             match value {
                 Some(value) => <&BufferSlice<'_>>::to_napi_value(call.env, &value),
@@ -139,9 +161,9 @@ unsafe extern "C" fn get_into<T: Handle>(
 ) -> sys::napi_value {
     unsafe {
         run(env, info, |call| {
-            let handle = receiver::<T>(call.env, call.this)?;
             let key = Unknown::from_napi_value(call.env, call.args[0])?;
             let destination = Unknown::from_napi_value(call.env, call.args[1])?;
+            let handle = receiver::<T>(call.env, call.this)?;
             match handle.slot().get_into(key, destination)? {
                 Some(length) => u32::to_napi_value(call.env, length),
                 None => null(call.env),
@@ -156,9 +178,11 @@ unsafe extern "C" fn range_packed<T: Handle>(
 ) -> sys::napi_value {
     unsafe {
         run(env, info, |call| {
-            let handle = receiver::<T>(call.env, call.this)?;
             let options = Object::from_napi_value(call.env, call.args[0])?;
-            let page = handle.slot().range_packed(&Env::from(call.env), &options)?;
+            // Its getters run here, before the instance is borrowed.
+            let request = RangeRequest::parse(&options)?;
+            let handle = receiver::<T>(call.env, call.this)?;
+            let page = handle.slot().range_packed(&Env::from(call.env), &request)?;
             <&BufferSlice<'_>>::to_napi_value(call.env, &page)
         })
     }

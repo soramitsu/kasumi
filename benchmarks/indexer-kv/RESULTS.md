@@ -222,8 +222,9 @@ blocks), RocksDB in 616,525,824 (the binding's default writes uncompressed
 SST blocks). Four rounds placed each handle kind in each position once; every
 reader was a fresh process that first verified the complete ordered state
 digest. The addon was built from `da47fd32` (SHA-256
-`d7d943b0c6c24c4a09d9045b848d583057670ca226a7d01b02a641059b5e9413`); later
-commits change only the read-only torn-tail validation on open, not reads.
+`d7d943b0c6c24c4a09d9045b848d583057670ca226a7d01b02a641059b5e9413`).
+The chunked point-read cache and V8-owned output buffers were introduced after
+this measurement.
 
 Medians across the four rounds:
 
@@ -239,25 +240,16 @@ them absent keys, timed one call at a time through the JavaScript API. Full
 scans read 4,096-row pages; RocksDB iterates `getRange()`, which has no packed
 form.
 
-Without a cache, a read-only or writable handle answers most uniform random
-point reads of a database this size by reading, authenticating (SHA-256) and
-decompressing a 32 KiB block and, often, a piece directory: profiling 300,000
-such reads showed SHA-256, `pread` and block decoding dominating. The
-`cacheBytes` option added in this change keeps whole pieces with every
-decoded block, which brings the median to within about 1 µs of RocksDB. What
-remains: Kasumi's p95 is about 2.7 times RocksDB's and its p99 about 1.6
-times. The cache evicts whole 4 MiB pieces, so a budget smaller than the
-decoded data (about 620 MB here) loses many blocks at once and the next read
-there pays the full block cost again; RocksDB evicts single blocks and keeps
-the remaining SST data in the OS cache uncompressed. A switch between
-retained pieces also costs a few ordered-map operations and an in-place swap
-of the 7.5 KiB piece structure. Scans are faster on Kasumi with or without
-the cache.
+On this build, uncached random lookups often reread and authenticated a 32 KiB
+block and its piece directory. A profile of 300,000 such reads showed SHA-256,
+`pread` and decoding dominated. The optional cache then retained and evicted
+whole 4 MiB pieces. With a 512 MiB budget against about 620 MB of decoded
+data, losing one piece meant the next lookup there paid the full block cost.
+The cached median was within about 1 µs of RocksDB, with p95 and p99 about
+2.7 and 1.6 times RocksDB's, respectively.
 
-Every Kasumi reader peaked at 4.3 to 5.4 GB of resident memory, against
-about 0.5 GB for RocksDB. The scans ran as one synchronous loop, and Node
-frees the addon's external page Buffers only after the event loop runs, so
-each scan held every page it had read. Yielding to the event loop every 16
-pages kept a scan of a 92 MiB database near 100 MiB instead of growing by
-each pass; see the [binding guide](../../crates/kasumi-live-node/README.md).
-This affects `LiveDatabase` equally and predates the read-only handle.
+The Kasumi processes peaked at 4.3–5.4 GB RSS and RocksDB at about 0.5 GB.
+The lifetime peaks include both the synchronous scan loops and the later
+point-read fixtures. That addon returned external page buffers whose
+finalizers could be delayed until the loop yielded. These measurements
+predate the switch to V8-owned pages and do not isolate scan-only RSS.

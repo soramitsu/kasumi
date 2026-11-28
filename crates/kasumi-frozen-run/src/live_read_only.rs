@@ -31,14 +31,17 @@ pub struct ReadOnlyOptions {
     /// disk. A log that is damaged rather than cut short still fails.
     pub allow_incomplete_tail: bool,
     /// Give point reads a cache of up to this many heap bytes: each level's
-    /// piece table, the block directories of pieces in use, every block's
-    /// authenticated stored bytes and decoded copies of the hottest blocks.
-    /// A block once read and authenticated is never read or hashed again
-    /// while it stays cached; a point read that finds its block decoded
-    /// reads no file and allocates nothing. Least recently used state leaves
-    /// first. Zero, the default, keeps the small bounded cache a writer uses,
-    /// which re-reads and re-authenticates a block for most random point
-    /// reads of a large database. Scans always use that bounded cache.
+    /// piece table, the block directories of pieces in use, and every block
+    /// read, authenticated and checked once, kept as its rows in separately
+    /// LZ4-compressed chunks of about 2 KiB. A point read whose block is
+    /// cached reads no file, does not authenticate the block again and
+    /// decompresses one chunk into a reused buffer; a filtered bulk level
+    /// still hashes the lookup key. A second-chance clock evicts blocks
+    /// first, then directories with their blocks. A budget too small for the piece
+    /// tables, or below 64 KiB, keeps nothing. Zero, the default, keeps the
+    /// small bounded cache a writer uses, which re-reads and re-authenticates
+    /// a block for most random point reads of a large database. Scans always
+    /// use that bounded cache.
     pub cache_bytes: usize,
 }
 
@@ -91,8 +94,10 @@ impl ReadOnlyLiveDb {
         Self::open_with(path, ReadOnlyOptions::default())
     }
 
-    /// Open as `options` describe. The whole log is authenticated whichever
-    /// sequence is exposed.
+    /// Open as `options` describe. Every complete frame of the log is
+    /// authenticated whichever sequence is exposed; of a tolerated
+    /// incomplete final frame, only what can be checked is (an incomplete
+    /// compressed payload is not inspected).
     pub fn open_with(path: impl AsRef<Path>, options: ReadOnlyOptions) -> io::Result<Self> {
         let files = Files::lock_shared(path.as_ref())?;
         let head = Head::read(&files)?;
@@ -183,6 +188,9 @@ impl ReadOnlyLiveDb {
         &mut self,
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
+        if let Some(cache) = &mut self.cache {
+            cache.release();
+        }
         let mut levels: ArrayVec<_, MAX_LEVELS> = self.levels.iter_mut().collect();
         live_levels::visit_verified(&mut levels, &self.delta, emit)
     }
@@ -217,6 +225,9 @@ impl ReadOnlyLiveDb {
         reverse: bool,
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
+        if let Some(cache) = &mut self.cache {
+            cache.release();
+        }
         let mut levels: ArrayVec<_, MAX_LEVELS> = self.levels.iter_mut().collect();
         live_levels::visit(&mut levels, &self.delta, lower, upper, limit, reverse, emit)
     }

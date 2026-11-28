@@ -1,17 +1,19 @@
 // Read-only scan throughput and point-read latency: Kasumi's ReadOnlyLiveDatabase
-// without and with a retention cache, a writable LiveDatabase handle on the same
+// without and with its point-read cache, a writable LiveDatabase handle on the same
 // directory, and RocksDB opened read-only with the indexer's block cache.
 //
 // node read-only-node.mjs ADDON ROCKSDB_JS_PACKAGE WORKDIR [ROWS] [ROUNDS] > result.json
 //
-// Environment: READ_ONLY_POINTS (200000 timed point reads), READ_ONLY_SCANS (3 timed
+// Environment: READ_ONLY_POINTS (200000 timed point reads), READ_ONLY_WARMUP (300000
+// untimed point reads first), READ_ONLY_SCANS (3 timed
 // full scans per scan kind), ROCKS_BLOCK_CACHE_MB (512, the indexer's default) and
 // KASUMI_CACHE_MB (512, the read-only handle's cacheBytes). Use four rounds so that
 // every handle kind runs in every position.
 //
 // WORKDIR must not exist. The script builds both databases there from the same
 // generated rows, then runs every read in a fresh process per handle and round,
-// rotating the order. It removes WORKDIR at the end unless KEEP_WORKDIR=1.
+// rotating the order. It removes WORKDIR at the end unless KEEP_WORKDIR=1; with
+// READ_ONLY_REUSE=1 an existing build is read again and its directory is always preserved.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -25,6 +27,7 @@ const script = fileURLToPath(import.meta.url);
 const now = process.hrtime.bigint;
 const elapsed = (start) => Number(now() - start);
 const POINTS = Number(process.env.READ_ONLY_POINTS ?? 200_000);
+const WARMUP = Number(process.env.READ_ONLY_WARMUP ?? 300_000);
 const SCANS = Number(process.env.READ_ONLY_SCANS ?? 3);
 const ROCKS_CACHE_MB = Number(process.env.ROCKS_BLOCK_CACHE_MB ?? 512);
 const KASUMI_CACHE_MB = Number(process.env.KASUMI_CACHE_MB ?? 512);
@@ -280,7 +283,9 @@ function read(kind, addon, packageRoot, workdir, rows, expected) {
       keys.push(key);
       values.push(value);
     }
-    for (let n = 0; n < Math.min(20_000, POINTS); n++) get(keys[n]);
+    // A long warm-up: a read-only service serves for hours, so its steady
+    // state is what counts. The keys are drawn like the timed ones.
+    for (let n = 0; n < WARMUP; n++) get(row(pick() % rows).key);
     const samples = new Float64Array(POINTS);
     let checked = 0;
     for (let n = 0; n < POINTS; n++) {
@@ -316,7 +321,7 @@ if (phase === '--read') {
   const workdir = path.resolve(workdirArg);
   const rows = Number(rowsArg);
   const rounds = Number(roundsArg);
-  fs.mkdirSync(workdir, { mode: 0o700 });
+  const reuse = process.env.READ_ONLY_REUSE === '1' && fs.existsSync(path.join(workdir, 'build.json'));
   const { version, rocksdb } = rocks(packageRoot);
   const result = {
     script_sha256: createHash('sha256').update(fs.readFileSync(script)).digest('hex'),
@@ -324,12 +329,19 @@ if (phase === '--read') {
     rocksdb_js: version, rocksdb,
     node: process.version, platform: `${os.platform()} ${os.release()} ${os.arch()}`,
     cpu: os.cpus()[0]?.model, cpus: os.cpus().length, memory_bytes: os.totalmem(),
-    points: POINTS, scans_per_round: SCANS, page_rows: PAGE, rocksdb_block_cache_mb: ROCKS_CACHE_MB,
+    points: POINTS, warmup: WARMUP, scans_per_round: SCANS, page_rows: PAGE, rocksdb_block_cache_mb: ROCKS_CACHE_MB,
     kasumi_cache_mb: KASUMI_CACHE_MB,
     started: new Date().toISOString(),
   };
+  if (!reuse) fs.mkdirSync(workdir, { mode: 0o700 });
   try {
-    result.build = build(addon, packageRoot, workdir, rows);
+    if (reuse) {
+      result.build = JSON.parse(fs.readFileSync(path.join(workdir, 'build.json'), 'utf8'));
+      assert.equal(result.build.rows, rows);
+    } else {
+      result.build = build(addon, packageRoot, workdir, rows);
+      fs.writeFileSync(path.join(workdir, 'build.json'), JSON.stringify(result.build));
+    }
     const kinds = ['kasumi-readonly', 'kasumi-readonly-cache', 'kasumi-writable', 'rocksdb-readonly'];
     result.rounds = [];
     for (let round = 0; round < rounds; round++) {
@@ -364,7 +376,7 @@ if (phase === '--read') {
     }));
     result.finished = new Date().toISOString();
   } finally {
-    if (process.env.KEEP_WORKDIR !== '1') fs.rmSync(workdir, { recursive: true, force: true });
+    if (!reuse && process.env.KEEP_WORKDIR !== '1') fs.rmSync(workdir, { recursive: true, force: true });
   }
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }

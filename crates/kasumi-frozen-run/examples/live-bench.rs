@@ -180,7 +180,10 @@ mod bench {
             dir,
             LIVE_DEFAULT_BUFFER_BYTES,
             BlockCodec::Lz4,
-            LiveOptions { durability },
+            LiveOptions {
+                durability,
+                ..LiveOptions::default()
+            },
         )?;
         let mut samples = Vec::with_capacity(blocks as usize);
         let (all, cpu) = (Instant::now(), cpu_ns());
