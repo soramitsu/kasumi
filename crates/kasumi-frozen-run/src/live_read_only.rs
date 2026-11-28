@@ -5,6 +5,7 @@ use super::{
     Delta, Files, Head, Level, MAX_LEVELS, admit_frame, batch_charge, live_levels, open_levels,
     replay_delta,
 };
+use crate::live_levels::ReadCache;
 use crate::live_wal::Wal;
 use arrayvec::ArrayVec;
 use std::{
@@ -29,15 +30,15 @@ pub struct ReadOnlyOptions {
     /// the state a writer's recovery would keep. The partial frame stays on
     /// disk. A log that is damaged rather than cut short still fails.
     pub allow_incomplete_tail: bool,
-    /// Keep up to this many heap bytes of whole pieces, each with its
-    /// authenticated index and every block decoded from it, oversized rows
-    /// included, for later reads. The budget is shared among the levels in
-    /// proportion to their file sizes; each level also holds the one piece it
-    /// is reading and sets it aside before opening another. Pieces leave
-    /// least recently used first, and one larger than its level's share is
-    /// not kept. Zero, the default, keeps the small bounded cache a writer
-    /// uses, which re-reads and re-authenticates a block for most random
-    /// point reads of a large database.
+    /// Give point reads a cache of up to this many heap bytes: each level's
+    /// piece table, the block directories of pieces in use, every block's
+    /// authenticated stored bytes and decoded copies of the hottest blocks.
+    /// A block once read and authenticated is never read or hashed again
+    /// while it stays cached; a point read that finds its block decoded
+    /// reads no file and allocates nothing. Least recently used state leaves
+    /// first. Zero, the default, keeps the small bounded cache a writer uses,
+    /// which re-reads and re-authenticates a block for most random point
+    /// reads of a large database. Scans always use that bounded cache.
     pub cache_bytes: usize,
 }
 
@@ -71,6 +72,7 @@ pub struct SequenceBounds {
 pub struct ReadOnlyLiveDb {
     levels: Vec<Level>,
     delta: Delta,
+    cache: Option<ReadCache>,
     sequence: u64,
     bounds: SequenceBounds,
     // Release the shared directory lock after every file is closed.
@@ -94,18 +96,9 @@ impl ReadOnlyLiveDb {
     pub fn open_with(path: impl AsRef<Path>, options: ReadOnlyOptions) -> io::Result<Self> {
         let files = Files::lock_shared(path.as_ref())?;
         let head = Head::read(&files)?;
-        let mut levels = open_levels(&files, &head)?;
-        if options.cache_bytes != 0 {
-            let sizes = levels
-                .iter()
-                .map(Level::file_bytes)
-                .collect::<io::Result<Vec<_>>>()?;
-            let total = u128::from(sizes.iter().sum::<u64>().max(1));
-            for (level, size) in levels.iter_mut().zip(sizes) {
-                let share = options.cache_bytes as u128 * u128::from(size) / total;
-                level.retain_pieces(share as usize);
-            }
-        }
+        let levels = open_levels(&files, &head)?;
+        let cache =
+            (options.cache_bytes != 0).then(|| ReadCache::new(options.cache_bytes, levels.len()));
         let through = options.through_sequence.unwrap_or(u64::MAX);
         let mut delta = Delta::new();
         let mut pending = 0;
@@ -144,6 +137,7 @@ impl ReadOnlyLiveDb {
         Ok(Self {
             levels,
             delta,
+            cache,
             sequence: through.min(last),
             bounds,
             _files: files,
@@ -169,7 +163,18 @@ impl ReadOnlyLiveDb {
     /// Borrow a value from the replayed log or its verified level until the
     /// next operation.
     pub fn get_ref(&mut self, key: &[u8]) -> io::Result<Option<&[u8]>> {
+        if let Some(cache) = &mut self.cache
+            && let Some(found) = cache.get(&self.levels, &self.delta, key)?
+        {
+            return Ok(found);
+        }
         live_levels::get(&mut self.levels, &self.delta, key)
+    }
+
+    /// Heap bytes the point-read cache holds, as it charges them against
+    /// `cache_bytes`; zero without one.
+    pub fn cache_bytes(&self) -> usize {
+        self.cache.as_ref().map_or(0, ReadCache::charged)
     }
 
     /// Export all current rows and verify every physical key in a filtered

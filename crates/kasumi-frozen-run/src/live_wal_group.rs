@@ -13,14 +13,24 @@ impl Wal {
         batches: &[&[WalOp<'_>]],
         sizes: &[usize],
     ) -> io::Result<()> {
-        self.append_group_with_sync(batches, sizes, sync_durable)
+        self.append_group_with_sync(batches, sizes, |file| sync_durable(file).map(|()| 1))
+    }
+
+    /// [`Wal::append_group`] without synchronizing: the caller makes the
+    /// frames durable later.
+    pub(crate) fn append_group_unsynced(
+        &mut self,
+        batches: &[&[WalOp<'_>]],
+        sizes: &[usize],
+    ) -> io::Result<()> {
+        self.append_group_with_sync(batches, sizes, |_| Ok(0))
     }
 
     pub(super) fn append_group_with_sync(
         &mut self,
         batches: &[&[WalOp<'_>]],
         sizes: &[usize],
-        sync: impl FnOnce(&File) -> io::Result<()>,
+        sync: impl FnOnce(&File) -> io::Result<u64>,
     ) -> io::Result<()> {
         if self.fenced {
             return Err(io::Error::other("WAL writer requires recovery"));
@@ -49,8 +59,8 @@ impl Wal {
             .ok_or_else(|| io::Error::other("WAL file size exhausted"))?;
         self.fenced = true;
         self.file.write_all(&bytes)?;
-        sync(&self.file)?;
-        self.syncs = self.syncs.saturating_add(1);
+        let syncs = sync(&self.file)?;
+        self.syncs = self.syncs.saturating_add(syncs);
         self.previous = previous;
         self.end = end;
         self.sequence = last;

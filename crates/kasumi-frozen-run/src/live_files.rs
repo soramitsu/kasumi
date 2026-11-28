@@ -3,7 +3,7 @@
 //! carries the database incarnation in its name.
 use crate::{
     BlockCodec, invalid,
-    live_wal::{note_sync, sync_durable},
+    live_wal::{Reach, note_sync, sync_to},
 };
 use rustix::fs::{self, AtFlags, Dir, Mode, OFlags};
 use std::os::unix::fs::MetadataExt;
@@ -108,6 +108,13 @@ impl Files {
     pub(super) fn sync(&self, count: &mut u64) -> io::Result<()> {
         note_sync();
         self.directory.sync_all()?;
+        *count = count.saturating_add(1);
+        Ok(())
+    }
+
+    /// Synchronize the directory to `reach`.
+    pub(super) fn sync_to(&self, count: &mut u64, reach: Reach) -> io::Result<()> {
+        sync_to(&self.directory, reach)?;
         *count = count.saturating_add(1);
         Ok(())
     }
@@ -242,14 +249,26 @@ impl Files {
         }
         Ok(file)
     }
-    pub(super) fn publish(&self, id: &[u8; 16], bytes: &[u8], syncs: &mut u64) -> io::Result<()> {
+    /// Replace the manifest. Its new contents and the directory, with every
+    /// file created since the last synchronization, reach `barrier` before
+    /// the rename, and the rename reaches it before this returns. Files
+    /// written before were handed to the device: a durable barrier flushes
+    /// them with the device cache, and an ordered one keeps them before the
+    /// rename.
+    pub(super) fn publish(
+        &self,
+        id: &[u8; 16],
+        bytes: &[u8],
+        syncs: &mut u64,
+        barrier: Reach,
+    ) -> io::Result<()> {
         let temp = Self::name(id, "head-next");
         let mut file = self.fresh(&temp)?;
         file.write_all(bytes)?;
-        sync_durable(&file)?;
-        self.sync(syncs)?;
+        sync_to(&file, Reach::Handed)?;
+        self.sync_to(syncs, barrier)?;
         fs::renameat(&self.directory, temp, &self.directory, MANIFEST)?;
-        self.sync(syncs)
+        self.sync_to(syncs, barrier)
     }
     pub(super) fn remove(&self, name: &str) -> io::Result<bool> {
         match self.read(name) {

@@ -36,7 +36,7 @@ fn recovers_binary_puts_deletes_duplicates_and_empty_batches_in_order() {
     assert_eq!(wal.syncs(), 3);
     drop(wal);
     let mut seqs = Vec::new();
-    let mut wal = Wal::open(writable(file.path()), BASE, ROOT, |seq, ops| {
+    let mut wal = Wal::open(writable(file.path()), BASE, ROOT, false, |seq, ops| {
         seqs.push(seq);
         if seq == BASE + 1 {
             assert_eq!(ops, &first);
@@ -81,12 +81,12 @@ fn every_truncated_batch_exposes_only_its_complete_predecessors() {
         assert_eq!(end as usize, [WAL_HEADER, first_end, image.len()][expected]);
     }
     std::fs::write(tmp.path(), &image[..image.len() - 1]).unwrap();
-    let mut opened = Wal::open(writable(tmp.path()), BASE, ROOT, |_, _| Ok(())).unwrap();
+    let mut opened = Wal::open(writable(tmp.path()), BASE, ROOT, false, |_, _| Ok(())).unwrap();
     assert_eq!(opened.len() as usize, first_end);
     assert_eq!(opened.syncs(), 1);
     assert_eq!(std::fs::metadata(tmp.path()).unwrap().len(), opened.len());
     opened.append(&[WalOp::Put(b"replacement", b"")]).unwrap();
-    Wal::open(writable(tmp.path()), BASE, ROOT, |sequence, ops| {
+    Wal::open(writable(tmp.path()), BASE, ROOT, false, |sequence, ops| {
         if sequence == BASE + 2 {
             assert_eq!(ops, &[WalOp::Put(b"replacement", b"")]);
         }
@@ -106,7 +106,7 @@ fn every_single_byte_corruption_of_a_complete_file_fails_closed_without_truncati
         image[index] ^= 1;
         std::fs::write(tmp.path(), &image).unwrap();
         assert!(
-            Wal::open(writable(tmp.path()), BASE, ROOT, |_, _| Ok(())).is_err(),
+            Wal::open(writable(tmp.path()), BASE, ROOT, false, |_, _| Ok(())).is_err(),
             "byte {index}"
         );
         assert_eq!(
@@ -115,8 +115,17 @@ fn every_single_byte_corruption_of_a_complete_file_fails_closed_without_truncati
         );
         image[index] ^= 1;
     }
-    assert!(Wal::open(writable(source.path()), BASE + 1, ROOT, |_, _| Ok(())).is_err());
-    assert!(Wal::open(writable(source.path()), BASE, [7; 32], |_, _| Ok(())).is_err());
+    assert!(
+        Wal::open(
+            writable(source.path()),
+            BASE + 1,
+            ROOT,
+            false,
+            |_, _| Ok(())
+        )
+        .is_err()
+    );
+    assert!(Wal::open(writable(source.path()), BASE, [7; 32], false, |_, _| Ok(())).is_err());
     assert!(Wal::initialize(writable(source.path()), BASE, ROOT).is_err());
 }
 
@@ -154,7 +163,7 @@ fn invalid_operations_are_refused_before_effect_and_sync_failure_fences_the_writ
     assert_eq!(wal.sequence(), BASE);
     assert_eq!(wal.syncs(), 1);
     drop(wal);
-    let opened = Wal::open(writable(file.path()), BASE, ROOT, |_, ops| {
+    let opened = Wal::open(writable(file.path()), BASE, ROOT, false, |_, ops| {
         assert_eq!(ops, &[WalOp::Put(b"a", b"durability uncertain")]);
         Ok(())
     })
@@ -189,7 +198,7 @@ fn authenticated_invalid_encoding_is_rejected_before_callback_or_large_allocatio
         image.extend_from_slice(&digest);
         std::fs::write(file.path(), &image).unwrap();
         assert!(
-            Wal::open(writable(file.path()), BASE, ROOT, |_, _| panic!(
+            Wal::open(writable(file.path()), BASE, ROOT, false, |_, _| panic!(
                 "invalid batch reached visitor"
             ))
             .is_err()
@@ -219,9 +228,9 @@ fn transplanted_valid_frames_fail_for_a_different_generation_or_predecessor() {
         writer
             .write_all(&image[left_boundary..left_boundary + HEADER])
             .unwrap();
-        assert!(Wal::open(writable(target.path()), BASE, root, |_, _| Ok(())).is_err());
+        assert!(Wal::open(writable(target.path()), BASE, root, false, |_, _| Ok(())).is_err());
         writer.write_all(&image[left_boundary + HEADER..]).unwrap();
-        assert!(Wal::open(writable(target.path()), BASE, root, |_, _| Ok(())).is_err());
+        assert!(Wal::open(writable(target.path()), BASE, root, false, |_, _| Ok(())).is_err());
         assert_eq!(
             std::fs::metadata(target.path()).unwrap().len(),
             (before.len() + image.len() - left_boundary) as u64
@@ -253,7 +262,7 @@ fn varying_batches_write_only_their_exact_frame_and_reuse_initialized_compressio
     assert_eq!(wal.len(), std::fs::metadata(file.path()).unwrap().len());
     drop(wal);
     let mut count = 0;
-    Wal::open(writable(file.path()), BASE, ROOT, |_, ops| {
+    Wal::open(writable(file.path()), BASE, ROOT, false, |_, ops| {
         let want = if count == 0 { &large } else { &small };
         assert_eq!(ops, &[WalOp::Put(b"k", want)]);
         count += 1;

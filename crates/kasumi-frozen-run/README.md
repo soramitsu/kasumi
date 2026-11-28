@@ -3,7 +3,8 @@
 For a writable index, open `LiveDb` on its own local directory on Linux or
 macOS. It accepts ordered binary puts and deletes in one transaction. A
 successful `commit` returns its durable sequence. Writes use a checksummed,
-sequence-numbered WAL frame per batch and synchronize the file before return.
+sequence-numbered WAL frame per batch and synchronize the file before return,
+or within a bounded interval with [interval durability](#interval-durability).
 Reads combine the current write buffer and immutable levels, including
 replacements and deletes. The same engine is accessible through the
 [Node-API binding](../kasumi-live-node/README.md).
@@ -32,6 +33,34 @@ final append. After an uncertain I/O error, reopen and check the sequence and
 data before retrying. A valid database directory must be controlled by its
 owner, including its parent at creation. Copy logical rows to migrate between
 this format and other databases.
+
+On macOS, a flush hands the new level, WAL and manifest files to the device
+with `fsync`, then makes them all durable with one `F_FULLFSYNC` of the
+directory before the manifest is renamed into place, and the rename with
+another before retired files are unlinked. Linux synchronizes each with
+`fsync`, as before.
+
+## Interval durability
+
+`LiveDb::open_with(path, LiveOptions { durability })` and
+`LiveDb::create_with_options` choose when a commit becomes durable. The
+default, `Durability::Commit`, synchronizes each WAL frame before `commit`
+returns. `Durability::Interval(d)` (1 ms through 10 minutes) returns once the
+frame is written, so a process crash keeps it, and a background thread
+synchronizes the WAL at most `d` after the oldest unsynchronized commit. On
+macOS, flushes and checkpoints then order their files with `F_BARRIERFSYNC`
+instead of flushing the device cache, and become durable with the next
+synchronization. `sync()` makes everything durable at once and
+`durable_sequence()` reports how far durability has reached. A failed
+background synchronization fences the writer. Dropping the handle stops the
+thread and synchronizes what remains.
+
+After a power loss, a WAL written this way can end in frames that never
+reached the device. Reopen with `Durability::Interval`: recovery keeps the
+longest prefix of complete, valid frames and truncates the rest, where
+default recovery refuses to open. Recovery cannot tell an unsynchronized tail
+from damage to earlier frames. Nothing about the option is persisted; the
+on-disk format is unchanged.
 
 ## Smaller files with Zstandard blocks
 
@@ -150,8 +179,9 @@ scans. `ReadOnlyLiveDb::open_with(path, ReadOnlyOptions { through_sequence,
 allow_incomplete_tail, cache_bytes })` reads the database as of an earlier
 commit, between the checkpoint sequence and the last complete WAL frame that
 `sequence_bounds()` reports, or reads a copy whose WAL ends inside a frame as
-recovery would, without truncating it. `cache_bytes` lets the immutable view
-keep whole pieces, with every block decoded from them, for later reads. A read-only open needs no write
+recovery would, without truncating it. `cache_bytes` gives point reads a
+cache of authenticated piece tables, block directories, stored blocks and
+decoded blocks, so that a block is read and hashed once. A read-only open needs no write
 permission and creates nothing; see the
 [Node binding](../kasumi-live-node/README.md#reading-without-writing) for the
 exact permissions.

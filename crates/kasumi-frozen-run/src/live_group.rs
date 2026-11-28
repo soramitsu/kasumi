@@ -60,7 +60,13 @@ impl LiveDb {
         if self.checkpoint_due() || self.pending + before_last >= self.checkpoint_budget() {
             self.flush(false)?;
         }
-        self.wal.append_group(batches, &sizes)?;
+        match &self.syncer {
+            None => self.wal.append_group(batches, &sizes)?,
+            Some(syncer) => {
+                self.wal.append_group_unsynced(batches, &sizes)?;
+                syncer.wrote(self.sequence());
+            }
+        }
         for batch in batches {
             self.pending += apply(&mut self.delta, batch);
         }

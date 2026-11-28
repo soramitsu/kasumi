@@ -28,8 +28,16 @@ pub(super) fn encode(mut rows: &[u8]) -> io::Result<Vec<u8>> {
 
 /// Expand only local backreferences to the preceding reconstructed key.
 /// Reject every length before extending the bounded destination buffer.
-pub(super) fn decode(mut input: &[u8], raw_len: usize) -> io::Result<Vec<u8>> {
+pub(super) fn decode(input: &[u8], raw_len: usize) -> io::Result<Vec<u8>> {
     let mut rows = Vec::with_capacity(raw_len);
+    decode_into(input, raw_len, &mut rows)?;
+    Ok(rows)
+}
+
+/// [`decode`] into a caller's buffer, which it clears first.
+pub(super) fn decode_into(mut input: &[u8], raw_len: usize, rows: &mut Vec<u8>) -> io::Result<()> {
+    rows.clear();
+    rows.reserve(raw_len);
     let mut previous_key = 0..0;
     while !input.is_empty() {
         let shared = u16_from(&mut input)?;
@@ -57,5 +65,5 @@ pub(super) fn decode(mut input: &[u8], raw_len: usize) -> io::Result<Vec<u8>> {
     if rows.len() != raw_len {
         return Err(invalid("sorted-run prefix expanded length differs"));
     }
-    Ok(rows)
+    Ok(())
 }

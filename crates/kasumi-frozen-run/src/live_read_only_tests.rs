@@ -2,7 +2,9 @@ use super::super::{Files, Head, LIVE_CHECKPOINT_BYTES, LiveDb};
 use super::{ReadOnlyLiveDb, ReadOnlyOptions, SequenceBounds};
 use crate::{
     WalOp,
+    live_levels::node_reads,
     live_wal::{SYNCS, Wal},
+    read::BLOCK_READS,
 };
 use std::{
     cell::Cell,
@@ -531,8 +533,8 @@ fn reverse_and_forward_visits_match_the_writer_for_every_bound_combination() {
             &model,
         );
         drop(db);
-        // Without a cache and with two sizes of one. These levels are single
-        // pieces; the retention test below moves pieces in and out.
+        // Without a cache, with one too small to hold anything, one that
+        // keeps evicting and one that holds everything.
         for cache_bytes in [0, 1, 96 << 10, 64 << 20] {
             let options = ReadOnlyOptions {
                 cache_bytes,
@@ -564,21 +566,8 @@ fn reverse_and_forward_visits_match_the_writer_for_every_bound_combination() {
                         assert_eq!(ro.get(&key(n)).unwrap().as_ref(), wanted, "round {round}");
                     }
                 }
-                for level in &ro.levels {
-                    match level.retained() {
-                        // No retention without a budget, or for a level
-                        // whose share rounds to nothing, as every share of
-                        // one byte among several levels does.
-                        None => assert!(cache_bytes == 0 || (cache_bytes == 1 && shapes)),
-                        Some((bytes, budget, _)) => {
-                            assert!(cache_bytes != 1 || !shapes);
-                            assert!(
-                                budget <= cache_bytes && bytes <= budget,
-                                "{bytes} > {budget}"
-                            )
-                        }
-                    }
-                }
+                assert!(ro.cache_bytes() <= cache_bytes);
+                assert_eq!(ro.cache.is_some(), cache_bytes != 0);
                 scans
             });
             assert_eq!(reader, writer, "cache_bytes {cache_bytes}");
@@ -659,7 +648,7 @@ fn frames_after_the_requested_sequence_still_count_against_the_checkpoint_budget
         .write(true)
         .open(&wal)
         .unwrap();
-    let mut log = Wal::open(file, head.seq, head.binding(), |_, _| Ok(())).unwrap();
+    let mut log = Wal::open(file, head.seq, head.binding(), false, |_, _| Ok(())).unwrap();
     let value = vec![7; 200_000];
     let mut ends = Vec::new();
     for _ in 0..4 {
@@ -822,18 +811,20 @@ fn a_read_only_open_needs_no_write_permission_and_never_creates_or_initializes()
 }
 
 #[test]
-fn a_retention_cache_returns_the_same_rows_and_stays_within_its_budget() {
+fn a_point_read_cache_returns_the_same_rows_and_stays_within_its_budget() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("db");
     let mut db = LiveDb::create(&path).unwrap();
     let mut rng = Rng(0xcac4e);
     let mut model = Model::new();
-    // About 24 MiB in one checkpointed level of several pieces, then a log
-    // tail that shadows and deletes some of its rows.
+    // About 24 MiB in one checkpointed level of several pieces, with a few
+    // values above the 32 KiB block size, then a newer level and a log tail
+    // that shadow and delete some of its rows.
     for first in (0..3000u64).step_by(100) {
         let batch: Batch = (first..first + 100)
             .map(|n| {
-                let mut value = vec![(n % 251) as u8; 8000];
+                let size = if n % 97 == 0 { 40_000 } else { 8000 };
+                let mut value = vec![(n % 251) as u8; size];
                 value[..16].copy_from_slice(&rng.next().to_le_bytes().repeat(2));
                 (format!("row/{n:06}").into_bytes(), Some(value))
             })
@@ -842,26 +833,33 @@ fn a_retention_cache_returns_the_same_rows_and_stays_within_its_budget() {
         apply(&mut model, &batch);
     }
     db.checkpoint().unwrap();
-    for _ in 0..40 {
-        let batch: Batch = (0..20)
-            .map(|_| {
-                let k = format!("row/{:06}", rng.below(3100)).into_bytes();
-                if rng.below(3) == 0 {
-                    (k, None)
-                } else {
-                    (k, Some(vec![1; 3000]))
-                }
-            })
-            .collect();
-        commit(&mut db, &batch);
-        apply(&mut model, &batch);
+    for round in 0..2 {
+        for _ in 0..40 {
+            let batch: Batch = (0..20)
+                .map(|_| {
+                    let k = format!("row/{:06}", rng.below(3100)).into_bytes();
+                    if rng.below(3) == 0 {
+                        (k, None)
+                    } else {
+                        // An empty value must not read as a deletion.
+                        (k, Some(vec![1; rng.below(2) as usize * 3000]))
+                    }
+                })
+                .collect();
+            commit(&mut db, &batch);
+            apply(&mut model, &batch);
+        }
+        if round == 0 {
+            db.checkpoint().unwrap();
+            assert_eq!(db.stats().levels, 1);
+        }
     }
     drop(db);
     let wanted = model_rows(&model);
     let keys: Vec<Vec<u8>> = (0..3100)
         .map(|n| format!("row/{n:06}").into_bytes())
         .collect();
-    for cache_bytes in [0, 6 << 20, 1 << 30] {
+    for cache_bytes in [0, 1, 6 << 20, 1 << 30] {
         let options = ReadOnlyOptions {
             cache_bytes,
             ..ReadOnlyOptions::default()
@@ -879,6 +877,7 @@ fn a_retention_cache_returns_the_same_rows_and_stays_within_its_budget() {
                         model.get(key),
                         "round {round}"
                     );
+                    assert!(ro.cache_bytes() <= cache_bytes);
                 }
                 assert_eq!(rows(&mut ro), wanted);
                 let mut reverse = Vec::new();
@@ -890,27 +889,21 @@ fn a_retention_cache_returns_the_same_rows_and_stays_within_its_budget() {
                 reverse.reverse();
                 assert_eq!(reverse, wanted);
             }
-            let retained: Vec<_> = ro.levels.iter().map(|level| level.retained()).collect();
-            if cache_bytes == 0 {
-                assert!(retained.iter().all(Option::is_none));
-                return;
-            }
-            let (bytes, budget, pieces) = retained[retained.len() - 1].unwrap();
-            assert!(bytes <= budget && budget <= cache_bytes, "{retained:?}");
-            if cache_bytes == 6 << 20 {
-                // Some pieces had to leave; a few decoded pieces remain.
-                assert!((1..5).contains(&pieces), "{retained:?}");
-            } else {
-                // Every piece but the active one stays, fully decoded.
-                assert!(pieces >= 4 && bytes > 16 << 20, "{retained:?}");
+            if cache_bytes == 1 << 30 {
+                // Everything fits: a third pass reads and hashes no block.
+                let before = BLOCK_READS.with(Cell::get);
+                for key in &keys {
+                    assert_eq!(ro.get(key).unwrap().as_ref(), model.get(key));
+                }
+                assert_eq!(BLOCK_READS.with(Cell::get), before);
+                assert!(ro.cache_bytes() > 0);
             }
         });
     }
 }
 
 #[test]
-fn warm_retained_pieces_are_read_again_without_index_or_block_reads() {
-    use super::super::Level;
+fn warm_point_reads_read_no_index_node_and_no_block() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("db");
     let mut db = LiveDb::create(&path).unwrap();
@@ -947,22 +940,21 @@ fn warm_retained_pieces_are_read_again_without_index_or_block_reads() {
         for key in &keys {
             assert_eq!(ro.get(key).unwrap().as_ref(), model.get(key));
         }
-        let before = Level::reads();
+        let before = (node_reads(), BLOCK_READS.with(Cell::get));
         // Alternate between pieces, and between oversized and ordinary blocks.
         for _ in 0..3 {
             for key in keys.iter().step_by(37).chain(keys.iter().rev().step_by(53)) {
                 assert_eq!(ro.get(key).unwrap().as_ref(), model.get(key));
             }
         }
-        let after = Level::reads();
-        let (_, _, pieces) = ro.levels[0].retained().unwrap_or_default();
-        (after.0 - before.0, after.1 - before.1, pieces)
+        (
+            node_reads() - before.0,
+            BLOCK_READS.with(Cell::get) - before.1,
+        )
     };
-    let (nodes, blocks, pieces) = reads(256 << 20);
-    assert!(pieces >= 2, "{pieces}");
-    assert_eq!((nodes, blocks), (0, 0));
-    // Without the cache the same reads decode blocks again.
-    let (_, blocks, _) = reads(0);
+    assert_eq!(reads(256 << 20), (0, 0));
+    // Without the cache the same reads go back to the files.
+    let (_, blocks) = reads(0);
     assert!(blocks > 0);
 }
 
@@ -1005,7 +997,7 @@ unsafe impl std::alloc::GlobalAlloc for ThreadHeap {
 static THREAD_HEAP: ThreadHeap = ThreadHeap;
 
 #[test]
-fn a_retention_budget_bounds_the_heap_the_handle_allocates() {
+fn a_point_read_cache_bounds_the_heap_its_reads_allocate() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("db");
     let mut db = LiveDb::create(&path).unwrap();
@@ -1026,8 +1018,8 @@ fn a_retention_budget_bounds_the_heap_the_handle_allocates() {
     let keys: Vec<Vec<u8>> = (0..5000)
         .map(|n| format!("row/{n:06}").into_bytes())
         .collect();
-    // What a handle allocates beyond what it held when opened, at its peak:
-    // random reads over every piece, then a full scan.
+    // What random point reads over every piece allocate beyond what the
+    // handle held when opened, at their peak, and what the cache charges.
     let mut growth = |cache_bytes: usize| {
         let options = ReadOnlyOptions {
             cache_bytes,
@@ -1045,31 +1037,23 @@ fn a_retention_budget_bounds_the_heap_the_handle_allocates() {
                 assert!(ro.get_ref(key).unwrap().is_some(), "round {round}");
             }
         }
-        let mut rows = 0;
-        ro.visit_forward(Unbounded, Unbounded, usize::MAX, |_, _| {
-            rows += 1;
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(rows, keys.len());
-        let (_, peak) = HEAP.with(Cell::get);
-        let retained = ro.levels[0].retained();
+        let (live, peak) = HEAP.with(Cell::get);
+        let charged = ro.cache_bytes();
         drop(ro);
-        ((peak - opened) as usize, retained)
+        ((live - opened) as usize, (peak - opened) as usize, charged)
     };
-    // The bounded cache: a few recent pieces' indexes and blocks.
-    let (plain, _) = growth(0);
-    // One active piece of about 4 MiB of rows, fully decoded, beside the
-    // cache. Measured on arm64 macOS: 3.6 to 3.8 MiB above the budget.
-    let active = 9 << 19;
-    for budget in [8 << 20, 20 << 20] {
-        let (peak, retained) = growth(budget);
-        let (charged, share, pieces) = retained.unwrap();
-        assert!(charged <= share && share <= budget);
-        assert!(pieces >= 1);
+    for budget in [1 << 20, 8 << 20, 20 << 20, 64 << 20] {
+        let (live, peak, charged) = growth(budget);
+        assert!(charged <= budget, "budget {budget}: charged {charged}");
+        // What the cache charges is what it keeps; besides it are four
+        // working buffers of at most 64 KiB each.
         assert!(
-            peak <= budget + active,
-            "budget {budget}: peak growth {peak} (bounded cache {plain})"
+            live <= charged + (256 << 10),
+            "budget {budget}: {live} live, {charged} charged"
+        );
+        assert!(
+            peak <= budget + (384 << 10),
+            "budget {budget}: peak growth {peak}"
         );
     }
 }

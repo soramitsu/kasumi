@@ -44,13 +44,76 @@ pub(crate) fn note_sync() {
 
 /// Flush file data through the device's volatile write cache before acknowledgment.
 pub(crate) fn sync_durable(file: &File) -> io::Result<()> {
+    sync_to(file, Reach::Durable)
+}
+
+/// How far a synchronization carries a file's writes and metadata. Apple
+/// systems distinguish these; elsewhere every reach is `fsync`, which is
+/// durable on return.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// Through the device's volatile write cache: durable on return
+    /// (`F_FULLFSYNC`).
+    Durable,
+    /// To the device, ordered before every later write, possibly still in
+    /// its volatile cache (`F_BARRIERFSYNC`).
+    Ordered,
+    /// To the device only (`fsync`). A later `Durable` synchronization of
+    /// any file on the device, which flushes the whole cache, makes it
+    /// durable; nothing written before that may depend on it.
+    Handed,
+}
+
+/// Synchronize a file or directory to `reach`.
+pub(crate) fn sync_to(file: &File, reach: Reach) -> io::Result<()> {
     note_sync();
     #[cfg(target_vendor = "apple")]
     {
         use std::os::fd::AsRawFd;
+        let command = match reach {
+            Reach::Durable => libc::F_FULLFSYNC,
+            Reach::Ordered => libc::F_BARRIERFSYNC,
+            Reach::Handed => return file.sync_data_handed(),
+        };
         loop {
-            // F_FULLFSYNC has no argument and does not retain the borrowed fd.
-            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == 0 {
+            // The command has no argument and does not retain the borrowed fd.
+            if unsafe { libc::fcntl(file.as_raw_fd(), command) } == 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            match error.kind() {
+                io::ErrorKind::Interrupted => {}
+                // A file system without barriers flushes instead.
+                _ if command == libc::F_BARRIERFSYNC
+                    && matches!(error.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) =>
+                {
+                    return sync_to(file, Reach::Durable);
+                }
+                _ => return Err(error),
+            }
+        }
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let _ = reach;
+        file.sync_all()
+    }
+}
+
+/// `fsync` without the device cache flush that `File::sync_all` adds on
+/// Apple systems.
+#[cfg(target_vendor = "apple")]
+trait Handed {
+    fn sync_data_handed(&self) -> io::Result<()>;
+}
+
+#[cfg(target_vendor = "apple")]
+impl Handed for File {
+    fn sync_data_handed(&self) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        loop {
+            // The descriptor is borrowed for the call only.
+            if unsafe { libc::fsync(self.as_raw_fd()) } == 0 {
                 return Ok(());
             }
             let error = io::Error::last_os_error();
@@ -59,8 +122,6 @@ pub(crate) fn sync_durable(file: &File) -> io::Result<()> {
             }
         }
     }
-    #[cfg(not(target_vendor = "apple"))]
-    file.sync_all()
 }
 
 fn reserve<T>(buffer: &mut Vec<T>, additional: usize) -> io::Result<()> {
@@ -507,6 +568,20 @@ fn read_frames(
     base: u64,
     root: [u8; 32],
     check_torn_tail: bool,
+    visit: impl FnMut(u64, &[WalOp<'_>]) -> io::Result<()>,
+) -> io::Result<(u64, u64, u64, [u8; DIGEST])> {
+    read_frames_with(file, base, root, check_torn_tail, false, visit)
+}
+
+/// [`read_frames`], and with `discard_invalid` the scan also ends at the
+/// first frame that is not valid, wherever its damage lies: what a WAL
+/// written without per-commit synchronization can hold after a power loss.
+fn read_frames_with(
+    file: &File,
+    base: u64,
+    root: [u8; 32],
+    check_torn_tail: bool,
+    discard_invalid: bool,
     mut visit: impl FnMut(u64, &[WalOp<'_>]) -> io::Result<()>,
 ) -> io::Result<(u64, u64, u64, [u8; DIGEST])> {
     let length = file.metadata()?.len();
@@ -522,91 +597,128 @@ fn read_frames(
     let mut previous = generation_digest(&start);
     let mut stored = Vec::new();
     let mut decoded = Vec::new();
+    // Only damage ends a discarding scan; I/O and allocation errors do not.
+    let damaged = |error: &io::Error| discard_invalid && error.kind() == io::ErrorKind::InvalidData;
     while end < length {
         let next = sequence
             .checked_add(1)
             .ok_or_else(|| invalid("WAL sequence overflow"))?;
-        let remaining = length - end;
-        let head_bytes = remaining.min(HEADER as u64) as usize;
-        let mut header = [0; HEADER];
-        reader.read_exact(&mut header[..head_bytes])?;
-        if head_bytes < HEADER {
-            // A valid short write begins with the expected frame marker and sequence.
-            let marker = FRAME_MAGIC.len().min(head_bytes);
-            let seq_bytes = head_bytes.saturating_sub(marker).min(8);
-            if header[..marker] != FRAME_MAGIC[..marker]
-                || header[marker..marker + seq_bytes] != next.to_le_bytes()[..seq_bytes]
-            {
-                return Err(invalid("unexpected bytes at WAL tail"));
-            }
-            if check_torn_tail {
-                let fields = &header[..head_bytes.min(FIELDS)];
-                if !plausible_fields(fields) {
-                    return Err(invalid("WAL tail fields out of bounds"));
-                }
-                if head_bytes > FIELDS
-                    && header[FIELDS..head_bytes]
-                        != frame_digest(&previous, &header[..FIELDS])[..head_bytes - FIELDS]
-                {
-                    return Err(invalid("WAL tail checksum mismatch"));
-                }
-            }
-            break;
-        }
-        let frame = parse_header(&header, &previous, next)?;
-        let frame_bytes = (HEADER + frame.stored + DIGEST) as u64;
-        if remaining < frame_bytes {
-            let present = remaining - HEADER as u64;
-            if check_torn_tail && !plausible_fields(&header[..FIELDS]) {
-                return Err(invalid("WAL tail fields out of bounds"));
-            }
-            if check_torn_tail {
-                // Allocation failure is reported as such, not as damage.
-                let damage = |error: io::Error| match error.kind() {
-                    io::ErrorKind::OutOfMemory => error,
-                    _ => invalid("WAL tail payload is not a valid batch"),
-                };
-                let have = present.min(frame.stored as u64) as usize;
-                // A packed prefix cannot be checked before it is complete.
-                if have < frame.stored && frame.compressed {
-                    break;
-                }
-                stored.clear();
-                reserve(&mut stored, have)?;
-                stored.resize(have, 0);
-                reader.read_exact(&mut stored)?;
-                if have == frame.stored {
-                    let trailer = (present - frame.stored as u64) as usize;
-                    let mut digest = [0; DIGEST];
-                    reader.read_exact(&mut digest[..trailer])?;
-                    if digest[..trailer] != frame_digest(&header, &stored)[..trailer] {
-                        return Err(invalid("WAL tail checksum mismatch"));
-                    }
-                    expand(&frame, &stored, &mut decoded)
-                        .and_then(|raw| decode_ops(raw, frame.count))
-                        .map_err(damage)?;
-                } else {
-                    plausible_ops(&stored, frame.count, frame.raw).map_err(damage)?;
-                }
-            }
-            break;
-        }
-        stored.clear();
-        reserve(&mut stored, frame.stored)?;
-        stored.resize(frame.stored, 0);
-        reader.read_exact(&mut stored)?;
-        let mut digest = [0; DIGEST];
-        reader.read_exact(&mut digest)?;
-        if frame_digest(&header, &stored) != digest {
-            return Err(invalid("WAL payload checksum mismatch"));
-        }
-        let ops = decode_ops(expand(&frame, &stored, &mut decoded)?, frame.count)?;
+        let read = read_frame(
+            &mut reader,
+            length - end,
+            &previous,
+            next,
+            check_torn_tail,
+            &mut stored,
+            &mut decoded,
+        );
+        let (frame, frame_bytes, digest) = match read {
+            Ok(Some(frame)) => frame,
+            Ok(None) => break,
+            Err(error) if damaged(&error) => break,
+            Err(error) => return Err(error),
+        };
+        let ops = match expand(&frame, &stored, &mut decoded)
+            .and_then(|raw| decode_ops(raw, frame.count))
+        {
+            Ok(ops) => ops,
+            Err(error) if damaged(&error) => break,
+            Err(error) => return Err(error),
+        };
         visit(next, &ops)?;
         previous = digest;
         sequence = next;
         end += frame_bytes;
     }
     Ok((sequence, end, length, previous))
+}
+
+/// Read the frame at the reader's position, `remaining` bytes before the
+/// end of the file, into `stored`: its fields, length and digest once its
+/// checksums hold, or None for a final frame cut short.
+fn read_frame(
+    reader: &mut BufReader<&File>,
+    remaining: u64,
+    previous: &[u8; DIGEST],
+    next: u64,
+    check_torn_tail: bool,
+    stored: &mut Vec<u8>,
+    decoded: &mut Vec<u8>,
+) -> io::Result<Option<(Frame, u64, [u8; DIGEST])>> {
+    let head_bytes = remaining.min(HEADER as u64) as usize;
+    let mut header = [0; HEADER];
+    reader.read_exact(&mut header[..head_bytes])?;
+    if head_bytes < HEADER {
+        // A valid short write begins with the expected frame marker and sequence.
+        let marker = FRAME_MAGIC.len().min(head_bytes);
+        let seq_bytes = head_bytes.saturating_sub(marker).min(8);
+        if header[..marker] != FRAME_MAGIC[..marker]
+            || header[marker..marker + seq_bytes] != next.to_le_bytes()[..seq_bytes]
+        {
+            return Err(invalid("unexpected bytes at WAL tail"));
+        }
+        if check_torn_tail {
+            let fields = &header[..head_bytes.min(FIELDS)];
+            if !plausible_fields(fields) {
+                return Err(invalid("WAL tail fields out of bounds"));
+            }
+            if head_bytes > FIELDS
+                && header[FIELDS..head_bytes]
+                    != frame_digest(previous, &header[..FIELDS])[..head_bytes - FIELDS]
+            {
+                return Err(invalid("WAL tail checksum mismatch"));
+            }
+        }
+        return Ok(None);
+    }
+    let frame = parse_header(&header, previous, next)?;
+    let frame_bytes = (HEADER + frame.stored + DIGEST) as u64;
+    if remaining < frame_bytes {
+        let present = remaining - HEADER as u64;
+        if check_torn_tail && !plausible_fields(&header[..FIELDS]) {
+            return Err(invalid("WAL tail fields out of bounds"));
+        }
+        if check_torn_tail {
+            // Allocation failure is reported as such, not as damage.
+            let damage = |error: io::Error| match error.kind() {
+                io::ErrorKind::OutOfMemory => error,
+                _ => invalid("WAL tail payload is not a valid batch"),
+            };
+            let have = present.min(frame.stored as u64) as usize;
+            // A packed prefix cannot be checked before it is complete.
+            if have < frame.stored && frame.compressed {
+                return Ok(None);
+            }
+            stored.clear();
+            reserve(stored, have)?;
+            stored.resize(have, 0);
+            reader.read_exact(stored)?;
+            if have == frame.stored {
+                let trailer = (present - frame.stored as u64) as usize;
+                let mut digest = [0; DIGEST];
+                reader.read_exact(&mut digest[..trailer])?;
+                if digest[..trailer] != frame_digest(&header, stored)[..trailer] {
+                    return Err(invalid("WAL tail checksum mismatch"));
+                }
+                expand(&frame, stored, decoded)
+                    .and_then(|raw| decode_ops(raw, frame.count))
+                    .map_err(damage)?;
+            } else {
+                plausible_ops(stored, frame.count, frame.raw).map_err(damage)?;
+            }
+        }
+        return Ok(None);
+    }
+    stored.clear();
+    reserve(stored, frame.stored)?;
+    stored.resize(frame.stored, 0);
+    reader.read_exact(stored)?;
+    let mut digest = [0; DIGEST];
+    reader.read_exact(&mut digest)?;
+    if frame_digest(&header, stored) != digest {
+        return Err(invalid("WAL payload checksum mismatch"));
+    }
+    Ok(Some((frame, frame_bytes, digest)))
 }
 
 /// Reuse both encodings between commits. The compressed scratch remains
@@ -694,7 +806,17 @@ impl Wal {
         }
     }
 
-    pub(crate) fn initialize(mut file: File, base: u64, root: [u8; 32]) -> io::Result<Self> {
+    pub(crate) fn initialize(file: File, base: u64, root: [u8; 32]) -> io::Result<Self> {
+        Self::initialize_to(file, base, root, Reach::Durable)
+    }
+
+    /// [`Wal::initialize`], synchronizing the header only to `reach`.
+    pub(crate) fn initialize_to(
+        mut file: File,
+        base: u64,
+        root: [u8; 32],
+        reach: Reach,
+    ) -> io::Result<Self> {
         if file.metadata()?.len() != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -704,7 +826,7 @@ impl Wal {
         file.seek(SeekFrom::Start(0))?;
         let header = wal_header(base, root);
         file.write_all(&header)?;
-        sync_durable(&file)?;
+        sync_to(&file, reach)?;
         Ok(Self::new(
             file,
             WAL_HEADER as u64,
@@ -714,13 +836,19 @@ impl Wal {
         ))
     }
 
+    /// Recover the WAL: replay its complete frames and truncate what follows
+    /// them. A frame cut short may end it; with `discard_invalid`, so may any
+    /// frame that is not valid, as a WAL written without per-commit
+    /// synchronization can hold after a power loss.
     pub(crate) fn open(
         mut file: File,
         base: u64,
         root: [u8; 32],
+        discard_invalid: bool,
         visit: impl FnMut(u64, &[WalOp<'_>]) -> io::Result<()>,
     ) -> io::Result<Self> {
-        let (sequence, end, length, previous) = read_frames(&file, base, root, false, visit)?;
+        let (sequence, end, length, previous) =
+            read_frames_with(&file, base, root, false, discard_invalid, visit)?;
         if end != length {
             file.set_len(end)?;
         }
@@ -779,6 +907,20 @@ impl Wal {
 
     pub(crate) fn append(&mut self, ops: &[WalOp<'_>]) -> io::Result<u64> {
         self.append_with(ops, SerialWriter::write)
+    }
+
+    /// Append one frame without synchronizing it: the caller makes it
+    /// durable later. A write failure still fences the writer.
+    pub(crate) fn append_unsynced(&mut self, ops: &[WalOp<'_>]) -> io::Result<u64> {
+        self.append_with(ops, |_, file, _, frame| {
+            file.write_all(frame)?;
+            Ok(0)
+        })
+    }
+
+    /// A second descriptor for this WAL, for synchronizing it from elsewhere.
+    pub(crate) fn duplicate(&self) -> io::Result<File> {
+        self.file.try_clone()
     }
 
     fn append_with(
