@@ -288,7 +288,15 @@ fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
     ops_beyond_length[12..16].copy_from_slice(&3u32.to_le_bytes());
     let mut unpacked_length_differs = header(1, 2, 2, false)[..24].to_vec();
     unpacked_length_differs[20..24].copy_from_slice(&5u32.to_le_bytes());
-    for prefix in [too_many_ops, ops_beyond_length, unpacked_length_differs] {
+    // Three low bytes of the count already exceed the operation limit.
+    let mut partial_count = header(1, 2, 2, false)[..12].to_vec();
+    partial_count.extend_from_slice(&[0x01, 0x00, 0x01]);
+    for prefix in [
+        too_many_ops,
+        ops_beyond_length,
+        unpacked_length_differs,
+        partial_count,
+    ] {
         assert_eq!(
             read(&with(&prefix), true).unwrap_err(),
             "WAL tail fields out of bounds"
@@ -312,19 +320,46 @@ fn a_tolerated_torn_tail_must_be_able_to_begin_a_valid_frame() {
         );
     }
 
-    // Genuine prefixes of a valid frame are tolerated at every length.
-    let ops = [WalOp::Put(b"torn", &[9; 300])];
-    let (source, mut full) = create();
-    full.append(&[WalOp::Put(b"kept", b"value")]).unwrap();
-    full.append(&ops).unwrap();
-    let complete = std::fs::read(source.path()).unwrap();
-    assert!(complete.starts_with(&kept));
-    for cut in kept.len() + 1..complete.len() {
-        assert_eq!(read(&complete[..cut], true), Ok(BASE + 1), "cut {cut}");
-        assert_eq!(
-            read(&complete[..cut], false).unwrap_err(),
-            "incomplete WAL in read-only database"
-        );
+    // An unpacked payload cut short whose first length is already invalid:
+    // no later byte can make `80 00` a canonical varint.
+    let head = header(1, 3, 3, false);
+    let image = with(&[&head[..], &[0x80, 0x00]].concat());
+    assert_eq!(
+        read(&image, true).unwrap_err(),
+        "WAL tail payload is not a valid batch"
+    );
+    // A key length beyond the limit is refused before its bytes arrive.
+    let head = header(1, 8000, 8000, false);
+    let mut long_key = Vec::new();
+    put_varint(&mut long_key, (MAX_KEY + 1) * 2 + 1);
+    let image = with(&[&head[..], &long_key[..]].concat());
+    assert_eq!(
+        read(&image, true).unwrap_err(),
+        "WAL tail payload is not a valid batch"
+    );
+
+    // Genuine prefixes of a packed and of an unpacked frame are tolerated at
+    // every length.
+    for ops in [
+        &[WalOp::Put(b"torn", &[9; 300])][..],
+        &[
+            WalOp::Put(b"a", b"1"),
+            WalOp::Delete(b"bc"),
+            WalOp::Put(b"", b""),
+        ][..],
+    ] {
+        let (source, mut full) = create();
+        full.append(&[WalOp::Put(b"kept", b"value")]).unwrap();
+        full.append(ops).unwrap();
+        let complete = std::fs::read(source.path()).unwrap();
+        assert!(complete.starts_with(&kept));
+        for cut in kept.len() + 1..complete.len() {
+            assert_eq!(read(&complete[..cut], true), Ok(BASE + 1), "cut {cut}");
+            assert_eq!(
+                read(&complete[..cut], false).unwrap_err(),
+                "incomplete WAL in read-only database"
+            );
+        }
+        assert_eq!(read(&complete, true), Ok(BASE + 2));
     }
-    assert_eq!(read(&complete, true), Ok(BASE + 2));
 }

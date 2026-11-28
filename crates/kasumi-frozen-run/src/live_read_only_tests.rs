@@ -961,3 +961,110 @@ fn warm_retained_pieces_are_read_again_without_index_or_block_reads() {
     let (_, blocks, _) = reads(0);
     assert!(blocks > 0);
 }
+
+/// Counts the heap bytes each thread holds and the most it has held, so a test
+/// can bound what one handle allocates. Other threads' tests do not disturb it.
+struct ThreadHeap;
+
+std::thread_local! {
+    static HEAP: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
+}
+
+fn heap_change(delta: isize) {
+    let _ = HEAP.try_with(|heap| {
+        let (live, peak) = heap.get();
+        heap.set((live + delta, peak.max(live + delta)));
+    });
+}
+
+// SAFETY: every call is forwarded unchanged to the system allocator.
+unsafe impl std::alloc::GlobalAlloc for ThreadHeap {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        heap_change(layout.size() as isize);
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        heap_change(-(layout.size() as isize));
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        heap_change(layout.size() as isize);
+        unsafe { std::alloc::System.alloc_zeroed(layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        heap_change(size as isize - layout.size() as isize);
+        unsafe { std::alloc::System.realloc(ptr, layout, size) }
+    }
+}
+
+#[global_allocator]
+static THREAD_HEAP: ThreadHeap = ThreadHeap;
+
+#[test]
+fn a_retention_budget_bounds_the_heap_the_handle_allocates() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("db");
+    let mut db = LiveDb::create(&path).unwrap();
+    let mut rng = Rng(0x4ea9);
+    // About 40 MiB in one level of about ten 4 MiB pieces.
+    for first in (0..5000u64).step_by(100) {
+        let batch: Batch = (first..first + 100)
+            .map(|n| {
+                let mut value = vec![(n % 251) as u8; 8000];
+                value[..8].copy_from_slice(&rng.next().to_le_bytes());
+                (format!("row/{n:06}").into_bytes(), Some(value))
+            })
+            .collect();
+        commit(&mut db, &batch);
+    }
+    db.checkpoint().unwrap();
+    drop(db);
+    let keys: Vec<Vec<u8>> = (0..5000)
+        .map(|n| format!("row/{n:06}").into_bytes())
+        .collect();
+    // What a handle allocates beyond what it held when opened, at its peak:
+    // random reads over every piece, then a full scan.
+    let mut growth = |cache_bytes: usize| {
+        let options = ReadOnlyOptions {
+            cache_bytes,
+            ..ReadOnlyOptions::default()
+        };
+        let mut ro = ReadOnlyLiveDb::open_with(&path, options).unwrap();
+        let mut order = keys.clone();
+        let (opened, _) = HEAP.with(Cell::get);
+        HEAP.with(|heap| heap.set((opened, opened)));
+        for round in 0..3u64 {
+            for i in (1..order.len()).rev() {
+                order.swap(i, (rng.below(i as u64 + 1)) as usize);
+            }
+            for key in &order {
+                assert!(ro.get_ref(key).unwrap().is_some(), "round {round}");
+            }
+        }
+        let mut rows = 0;
+        ro.visit_forward(Unbounded, Unbounded, usize::MAX, |_, _| {
+            rows += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(rows, keys.len());
+        let (_, peak) = HEAP.with(Cell::get);
+        let retained = ro.levels[0].retained();
+        drop(ro);
+        ((peak - opened) as usize, retained)
+    };
+    // The bounded cache: a few recent pieces' indexes and blocks.
+    let (plain, _) = growth(0);
+    // One active piece, fully decoded, beside the cache, and the scan's pages.
+    let active = 6 << 20;
+    for budget in [8 << 20, 20 << 20] {
+        let (peak, retained) = growth(budget);
+        let (charged, share, pieces) = retained.unwrap();
+        assert!(charged <= share && share <= budget);
+        assert!(pieces >= 1);
+        assert!(
+            peak <= budget + active,
+            "budget {budget}: peak growth {peak} (bounded cache {plain})"
+        );
+    }
+}

@@ -765,6 +765,9 @@ test('a writer and read-only handles in different processes exclude each other',
   };
   const holders = [];
   t.after(() => holders.forEach((child) => child.kill('SIGKILL')));
+  const within = (promise, what) => Promise.race([promise, new Promise((_, fail) => {
+    setTimeout(() => fail(new Error(`${what} took over 30 s`)), 30_000).unref();
+  })]);
   // A child process that holds a handle until its stdin closes.
   const hold = async (kind) => {
     const child = spawn(process.execPath, ['-e', `
@@ -775,11 +778,12 @@ test('a writer and read-only handles in different processes exclude each other',
       process.stdin.resume();
     `, addon, path, kind], { stdio: ['pipe', 'pipe', 'inherit'] });
     holders.push(child);
-    await new Promise((ready) => child.stdout.once('data', ready));
+    const exited = new Promise((done) => child.on('exit', (code, signal) => done(signal ?? code)));
+    await within(Promise.race([new Promise((ready) => child.stdout.once('data', ready)), exited]), 'holder start');
+    assert.equal(child.exitCode, null, 'the holder opened its handle');
     return async () => {
-      const exited = new Promise((done) => child.on('exit', done));
       child.stdin.end();
-      assert.equal(await exited, 0);
+      assert.equal(await within(exited, 'holder exit'), 0);
     };
   };
 

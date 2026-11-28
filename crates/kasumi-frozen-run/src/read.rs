@@ -126,6 +126,10 @@ impl Decoded {
     }
 }
 
+/// The bytes the optional every-block table adds to each run's own struct.
+#[cfg(unix)]
+pub(crate) const RETENTION_TABLE_BYTES: usize = size_of::<Option<Box<[Option<Decoded>]>>>();
+
 /// A verified sparse index and a bounded, per-reader cache of decoded blocks.
 /// Independent readers can open the same sealed file.
 pub struct FrozenRun {

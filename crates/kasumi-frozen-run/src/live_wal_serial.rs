@@ -23,13 +23,13 @@ impl SerialWriter {
         #[cfg(target_os = "linux")]
         {
             use rustix::io::{ReadWriteFlags, pwritev2};
-            // A synchronized write is a durability request too.
-            super::note_sync();
             self.write_with(
                 file,
                 offset,
                 bytes,
                 |file, bytes| {
+                    // Each synchronized write attempt is a durability request.
+                    super::note_sync();
                     pwritev2(
                         file,
                         &[io::IoSlice::new(bytes)],

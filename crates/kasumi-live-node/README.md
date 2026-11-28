@@ -105,9 +105,11 @@ try {
   stays in the file. Without the option such a WAL throws `incomplete WAL in
   read-only database`. Bytes that cannot begin the next frame throw either
   way. With the option the cut frame must also be able to become a valid
-  frame: header fields within bounds, checksum bytes that agree with what
-  they cover, and a payload that decodes once it is complete. Writer
-  recovery does not check those; it discards the cut frame either way.
+  frame: header fields within bounds as far as they go, checksum bytes that
+  agree with what they cover, an uncompressed payload whose operations are
+  valid as far as they go, and a payload that decodes once it is complete.
+  Writer recovery does not check those; it discards the cut frame either
+  way.
 - `cacheBytes` (a non-negative integer, default 0) keeps up to that many
   bytes of whole pieces (about 4 MiB of rows each) with their authenticated
   index and every block decoded from them, including rows above the 32 KiB

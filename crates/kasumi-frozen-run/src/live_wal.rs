@@ -238,16 +238,80 @@ fn field_word(fields: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_le_bytes(bytes.try_into().unwrap()) as usize)
 }
 
-/// Whether a header prefix could begin a valid frame: each count, length
-/// and stored-length field it holds completely is within bounds.
+/// The least value a little-endian header word can take, given the low bytes
+/// of it that a prefix holds.
+fn least_word(fields: &[u8], at: usize) -> Option<usize> {
+    let present = fields.get(at..)?;
+    let present = &present[..present.len().min(4)];
+    if present.is_empty() {
+        return None;
+    }
+    let mut word = [0; 4];
+    word[..present.len()].copy_from_slice(present);
+    Some(u32::from_le_bytes(word) as usize)
+}
+
+/// Whether a header prefix could begin a valid frame: the operation count and
+/// raw length cannot already exceed their limits, even in part, and fields
+/// that are complete are consistent.
 fn plausible_fields(fields: &[u8]) -> bool {
     let (count, raw) = (field_word(fields, 12), field_word(fields, 16));
-    count.is_none_or(|count| count <= MAX_WAL_BATCH_OPS)
+    least_word(fields, 12).is_none_or(|count| count <= MAX_WAL_BATCH_OPS)
+        && least_word(fields, 16).is_none_or(|raw| raw <= MAX_WAL_BATCH_BYTES)
         && raw.is_none_or(|raw| {
             let count = count.unwrap();
-            raw <= MAX_WAL_BATCH_BYTES && count <= raw && (count != 0 || raw == 0)
+            count <= raw && (count != 0 || raw == 0)
         })
         && (fields.len() < FIELDS || frame_bounds(fields).is_some())
+}
+
+/// A varint prefix: its value, None when the input ends inside it, or an
+/// error when no further bytes could make it canonical.
+fn varint_prefix(input: &mut &[u8]) -> io::Result<Option<usize>> {
+    let mut probe = *input;
+    match get_varint(&mut probe) {
+        Ok(value) => {
+            *input = probe;
+            Ok(Some(value))
+        }
+        Err(_) if input.len() < 5 && input.iter().all(|&byte| byte >= 128) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the present bytes of an unpacked payload could begin `count`
+/// operations of a raw batch: every length read so far is canonical and
+/// within the storage limits, and nothing follows the last operation.
+fn plausible_ops(mut raw: &[u8], count: usize) -> io::Result<()> {
+    for _ in 0..count {
+        let Some(code) = varint_prefix(&mut raw)? else {
+            return Ok(());
+        };
+        let key = code >> 1;
+        if key > MAX_KEY {
+            return Err(invalid("WAL key exceeds storage limit"));
+        }
+        let value = if code & 1 == 0 {
+            let Some(value) = varint_prefix(&mut raw)? else {
+                return Ok(());
+            };
+            if value > MAX_VALUE {
+                return Err(invalid("WAL value exceeds storage limit"));
+            }
+            value
+        } else {
+            0
+        };
+        if raw.len() <= key + value {
+            return Ok(());
+        }
+        raw = &raw[key + value..];
+    }
+    if raw.is_empty() {
+        Ok(())
+    } else {
+        Err(invalid("unexpected bytes after WAL operations"))
+    }
 }
 
 /// The frame that complete header fields describe, if they are within bounds.
@@ -358,22 +422,32 @@ fn read_frames(
         let frame = parse_header(&header, &previous, next)?;
         let frame_bytes = (HEADER + frame.stored + DIGEST) as u64;
         if remaining < frame_bytes {
-            // Only a frame whose payload is complete has more to check.
             let present = remaining - HEADER as u64;
-            if check_torn_tail && present >= frame.stored as u64 {
-                let trailer = (present - frame.stored as u64) as usize;
+            if check_torn_tail {
+                // Allocation failure is reported as such, not as damage.
+                let damage = |error: io::Error| match error.kind() {
+                    io::ErrorKind::OutOfMemory => error,
+                    _ => invalid("WAL tail payload is not a valid batch"),
+                };
                 stored.clear();
-                reserve(&mut stored, frame.stored)?;
-                stored.resize(frame.stored, 0);
+                let have = present.min(frame.stored as u64) as usize;
+                reserve(&mut stored, have)?;
+                stored.resize(have, 0);
                 reader.read_exact(&mut stored)?;
-                let mut digest = [0; DIGEST];
-                reader.read_exact(&mut digest[..trailer])?;
-                if digest[..trailer] != frame_digest(&header, &stored)[..trailer] {
-                    return Err(invalid("WAL tail checksum mismatch"));
+                if have == frame.stored {
+                    let trailer = (present - frame.stored as u64) as usize;
+                    let mut digest = [0; DIGEST];
+                    reader.read_exact(&mut digest[..trailer])?;
+                    if digest[..trailer] != frame_digest(&header, &stored)[..trailer] {
+                        return Err(invalid("WAL tail checksum mismatch"));
+                    }
+                    expand(&frame, &stored, &mut decoded)
+                        .and_then(|raw| decode_ops(raw, frame.count))
+                        .map_err(damage)?;
+                } else if !frame.compressed {
+                    // A packed prefix cannot be checked before it is complete.
+                    plausible_ops(&stored, frame.count).map_err(damage)?;
                 }
-                expand(&frame, &stored, &mut decoded)
-                    .and_then(|raw| decode_ops(raw, frame.count))
-                    .map_err(|_| invalid("WAL tail payload is not a valid batch"))?;
             }
             break;
         }
