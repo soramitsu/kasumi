@@ -2,23 +2,25 @@
 #![cfg(unix)]
 
 use kasumi_frozen_run::{
-    LIVE_GROUP_MAX_BATCHES, LIVE_GROUP_MAX_BYTES, LiveDb, MAX_KEY, MAX_VALUE, MAX_WAL_BATCH_BYTES,
-    MAX_WAL_BATCH_OPS, ReadOnlyLiveDb, ReadOnlyOptions, WalOp,
+    Durability, LIVE_GROUP_MAX_BATCHES, LIVE_GROUP_MAX_BYTES, LiveDb, LiveOptions, MAX_KEY,
+    MAX_SYNC_INTERVAL, MAX_VALUE, MAX_WAL_BATCH_BYTES, MAX_WAL_BATCH_OPS, ReadOnlyLiveDb,
+    ReadOnlyOptions, WalOp,
 };
-use napi::bindgen_prelude::{
-    Array, BigInt, Buffer, BufferSlice, FromNapiValue, JsObjectValue, Object,
-};
+use napi::bindgen_prelude::{Array, BigInt, BufferSlice, FromNapiValue, JsObjectValue, Object};
 use napi::{Env, Error, JsValue, Result, Status, Unknown, ValueType};
 use napi_derive::napi;
 use std::cell::{RefCell, RefMut};
 use std::io;
 use std::ops::Bound;
+use std::time::Duration;
 
-const SMALL_READ_BYTES: usize = 4096;
+/// A reused page buffer keeps at most this much capacity between calls.
+const RETAINED_PAGE_BYTES: usize = 4 << 20;
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 const MAX_RANGE_ROWS: usize = 4096;
 mod packed;
 use packed::MAX_RANGE_BYTES;
+mod fast;
 
 fn invalid(message: impl Into<String>) -> Error {
     Error::new(Status::InvalidArg, message.into())
@@ -68,12 +70,6 @@ fn key_within_limit(key: &[u8]) -> Result<()> {
         return Err(invalid("key exceeds the Kasumi byte limit"));
     }
     Ok(())
-}
-
-#[napi(object, object_from_js = false)]
-pub struct RangeRow {
-    pub key: Buffer,
-    pub value: Buffer,
 }
 
 fn bound_from(key: Option<&[u8]>, inclusive: bool) -> Bound<&[u8]> {
@@ -184,16 +180,28 @@ reader!(ReadOnlyLiveDb);
 
 /// One open handle, or none after close. Calls are synchronous; a call that
 /// re-enters the same handle from a JavaScript getter is refused as busy.
-struct Slot<T>(RefCell<Option<T>>);
+///
+/// Every Buffer a read returns is a copy that V8 owns, so the garbage
+/// collector frees it as soon as it is unreachable. A Buffer that wrapped
+/// native memory would be freed only by a finalizer that Node runs after the
+/// event loop turns, and a long synchronous scan would hold every page.
+struct Slot<T> {
+    db: RefCell<Option<T>>,
+    /// Rows of the current range call, reused across calls.
+    page: RefCell<Vec<u8>>,
+}
 
 impl<T> Slot<T> {
     fn new(db: T) -> Self {
-        Self(RefCell::new(Some(db)))
+        Self {
+            db: RefCell::new(Some(db)),
+            page: RefCell::new(Vec::new()),
+        }
     }
 
     fn inner(&self) -> Result<RefMut<'_, T>> {
         let handle = self
-            .0
+            .db
             .try_borrow_mut()
             .map_err(|_| Error::from_reason("Kasumi database is busy"))?;
         RefMut::filter_map(handle, |slot| slot.as_mut())
@@ -202,7 +210,7 @@ impl<T> Slot<T> {
 
     /// Drop the handle and its directory lock. Repeated closes are harmless.
     fn close(&self) -> Result<()> {
-        self.0
+        self.db
             .try_borrow_mut()
             .map_err(|_| Error::from_reason("Kasumi database is busy"))?
             .take();
@@ -219,13 +227,7 @@ impl<T: Reader> Slot<T> {
     fn get<'a>(&self, env: &Env, key: Unknown<'a>) -> Result<Option<BufferSlice<'a>>> {
         let mut db = self.inner()?;
         Self::read_value(&mut db, private_buffer(key)?)?
-            .map(|bytes| {
-                if bytes.len() <= SMALL_READ_BYTES {
-                    BufferSlice::copy_from(env, bytes)
-                } else {
-                    BufferSlice::from_data(env, bytes.to_vec())
-                }
-            })
+            .map(|bytes| BufferSlice::copy_from(env, bytes))
             .transpose()
     }
 
@@ -270,10 +272,31 @@ impl<T: Reader> Slot<T> {
             .map_err(|e| storage("range", e))
     }
 
-    fn range(&self, options: &Object<'_>) -> Result<Vec<RangeRow>> {
-        let mut rows = Vec::new();
+    /// Collect a range into the reused page buffer and hand it to `finish`,
+    /// then release the buffer's excess capacity.
+    fn with_page<R>(
+        &self,
+        options: &Object<'_>,
+        mut append: impl FnMut(&mut Vec<u8>, &[u8], &[u8]) -> io::Result<()>,
+        finish: impl FnOnce(&[u8]) -> Result<R>,
+    ) -> Result<R> {
+        let mut page = self
+            .page
+            .try_borrow_mut()
+            .map_err(|_| Error::from_reason("Kasumi database is busy"))?;
+        page.clear();
+        let visited = self.visit_range(options, |key, value| append(&mut page, key, value));
+        let result = visited.and_then(|_| finish(&page));
+        page.clear();
+        if page.capacity() > RETAINED_PAGE_BYTES {
+            *page = Vec::new();
+        }
+        result
+    }
+
+    fn range<'a>(&self, env: &Env, options: &Object<'_>) -> Result<Array<'a>> {
         let mut bytes = 0;
-        let emit = |key: &[u8], value: &[u8]| -> io::Result<()> {
+        let append = |page: &mut Vec<u8>, key: &[u8], value: &[u8]| -> io::Result<()> {
             bytes += key.len() + value.len();
             if bytes > MAX_RANGE_BYTES {
                 return Err(io::Error::new(
@@ -281,32 +304,73 @@ impl<T: Reader> Slot<T> {
                     "range exceeds 64 MiB; reduce limit or narrow key bounds",
                 ));
             }
-            rows.push(RangeRow {
-                key: key.to_vec().into(),
-                value: value.to_vec().into(),
-            });
+            page.try_reserve(8 + key.len() + value.len())
+                .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+            for field in [key, value] {
+                page.extend_from_slice(&(field.len() as u32).to_be_bytes());
+                page.extend_from_slice(field);
+            }
             Ok(())
         };
-        self.visit_range(options, emit)?;
-        Ok(rows)
+        self.with_page(options, append, |page| {
+            let mut rows = Vec::new();
+            for (key, value) in packed::rows(page) {
+                let mut row = Object::new(env)?;
+                row.set_named_property("key", &BufferSlice::copy_from(env, key)?)?;
+                row.set_named_property("value", &BufferSlice::copy_from(env, value)?)?;
+                rows.push(row);
+            }
+            Array::from_vec(env, rows)
+        })
     }
 
     fn range_packed<'a>(&self, env: &Env, options: &Object<'a>) -> Result<BufferSlice<'a>> {
-        let mut page = Vec::new();
-        self.visit_range(options, |key, value| {
-            packed::append_row(&mut page, key, value)
-        })?;
-        // A custom allocator can give reserve_exact more capacity than requested. Only the
-        // visible bytes should be retained if that excess would cross the page limit.
-        if page.capacity() > MAX_RANGE_BYTES {
-            page = page.into_boxed_slice().into_vec();
-        }
-        BufferSlice::from_data(env, page)
+        self.with_page(options, packed::append_row, |page| {
+            BufferSlice::copy_from(env, page)
+        })
     }
 }
 
+/// The writer options object: `durability` is "commit" (the default) or
+/// "interval", and `syncIntervalMs` bounds how long an acknowledged commit
+/// may wait to become durable under "interval" (default 1000).
+fn live_options(options: Option<Unknown<'_>>) -> Result<LiveOptions> {
+    let Some(options) = options else {
+        return Ok(LiveOptions::default());
+    };
+    if options.get_type()? != ValueType::Object {
+        return Err(invalid("writer options must be an object"));
+    }
+    // The type was checked above.
+    let options = unsafe { options.cast::<Object<'_>>() }?;
+    let durability: Option<String> = options.get_named_property("durability")?;
+    let interval: Option<f64> = options.get_named_property("syncIntervalMs")?;
+    let durability = match (durability.as_deref(), interval) {
+        (None | Some("commit"), None) => Durability::Commit,
+        (Some("interval"), interval) => {
+            let ms = interval.unwrap_or(1000.0);
+            if !ms.is_finite()
+                || ms.fract() != 0.0
+                || !(1.0..=MAX_SYNC_INTERVAL.as_millis() as f64).contains(&ms)
+            {
+                return Err(invalid(
+                    "syncIntervalMs must be an integer from 1 through 600000",
+                ));
+            }
+            Durability::Interval(Duration::from_millis(ms as u64))
+        }
+        (None | Some("commit"), Some(_)) => {
+            return Err(invalid("syncIntervalMs requires durability \"interval\""));
+        }
+        (Some(_), _) => {
+            return Err(invalid("durability must be \"commit\" or \"interval\""));
+        }
+    };
+    Ok(LiveOptions { durability })
+}
+
 /// Synchronous operations can be run on the indexer's dedicated worker thread.
-#[napi]
+#[napi(type_tag = "7d8f2f2e-5c3a-4f0e-9b61-3e0b8c1a7a52")]
 pub struct LiveDatabase {
     db: Slot<LiveDb>,
 }
@@ -320,13 +384,17 @@ impl LiveDatabase {
 #[napi]
 impl LiveDatabase {
     /// `block_codec` is "lz4" (the default) or "zstd". It is persisted with
-    /// the database, like the write buffer.
+    /// the database, like the write buffer. `options` choose this handle's
+    /// durability, as for `open`.
     #[napi(factory)]
     pub fn create(
         path: String,
         write_buffer_bytes: Option<f64>,
         block_codec: Option<String>,
+        #[napi(ts_arg_type = "{ durability?: 'commit' | 'interval', syncIntervalMs?: number }")]
+        options: Option<Unknown<'_>>,
     ) -> Result<Self> {
+        let options = live_options(options)?;
         let budget =
             write_buffer_bytes.unwrap_or(kasumi_frozen_run::LIVE_DEFAULT_BUFFER_BYTES as f64);
         if !budget.is_finite() || budget.fract() != 0.0 || budget < 0.0 {
@@ -339,7 +407,7 @@ impl LiveDatabase {
         };
         Ok(Self {
             db: Slot::new(
-                LiveDb::create_with_codec(path, budget as u64, codec)
+                LiveDb::create_with_options(path, budget as u64, codec, options)
                     .map_err(|e| storage("create", e))?,
             ),
         })
@@ -355,11 +423,37 @@ impl LiveDatabase {
         .into())
     }
 
+    /// With `{ durability: "interval", syncIntervalMs }`, a commit returns
+    /// once its WAL frame is written, and becomes durable against power loss
+    /// within the interval; `sync()` makes every commit durable at once. A
+    /// database written that way must be reopened that way after a power
+    /// loss: recovery then keeps the longest valid prefix of the WAL.
     #[napi(factory)]
-    pub fn open(path: String) -> Result<Self> {
+    pub fn open(
+        path: String,
+        #[napi(ts_arg_type = "{ durability?: 'commit' | 'interval', syncIntervalMs?: number }")]
+        options: Option<Unknown<'_>>,
+    ) -> Result<Self> {
+        let options = live_options(options)?;
         Ok(Self {
-            db: Slot::new(LiveDb::open(path).map_err(|e| storage("open", e))?),
+            db: Slot::new(LiveDb::open_with(path, options).map_err(|e| storage("open", e))?),
         })
+    }
+
+    /// Make every acknowledged commit durable now and return the last
+    /// sequence. A failure fences the handle until it is reopened.
+    #[napi]
+    pub fn sync(&self) -> Result<BigInt> {
+        self.inner()?
+            .sync()
+            .map(BigInt::from)
+            .map_err(|e| storage("sync", e))
+    }
+
+    /// Every commit through this sequence is durable against power loss.
+    #[napi]
+    pub fn durable_sequence(&self) -> Result<BigInt> {
+        Ok(self.inner()?.durable_sequence().into())
     }
 
     /// Return the full 64-bit sequence without converting through a JavaScript number.
@@ -429,9 +523,9 @@ impl LiveDatabase {
     }
 
     /// Bounds always describe ascending key space, including during reverse scans.
-    #[napi]
-    pub fn range(&self, options: Object<'_>) -> Result<Vec<RangeRow>> {
-        self.db.range(&options)
+    #[napi(ts_return_type = "Array<{ key: Buffer; value: Buffer }>")]
+    pub fn range<'a>(&self, env: Env, options: Object<'_>) -> Result<Array<'a>> {
+        self.db.range(&env, &options)
     }
 
     /// Return a bounded page of length-prefixed binary keys and values in one Buffer.
@@ -448,10 +542,19 @@ impl LiveDatabase {
             .map_err(|e| storage("checkpoint", e))
     }
 
-    /// Drop the exclusive directory lock. Repeated closes are harmless.
+    /// Make every acknowledged commit durable, then drop the exclusive
+    /// directory lock. The handle closes even when that synchronization
+    /// fails, and the error is returned. Repeated closes are harmless.
     #[napi]
     pub fn close(&self) -> Result<()> {
-        self.db.close()
+        let synced = match self.db.inner() {
+            Ok(mut db) if db.durability() != Durability::Commit => {
+                db.sync().map(drop).map_err(|e| storage("close", e))
+            }
+            _ => Ok(()),
+        };
+        self.db.close()?;
+        synced
     }
 }
 
@@ -517,7 +620,7 @@ fn read_only_options(options: Option<Unknown<'_>>) -> Result<ReadOnlyOptions> {
 /// A view of a stopped database, or of a copy of a running one, that never
 /// writes. It shares the directory lock with other readers and excludes a
 /// writer. Reads behave exactly as `LiveDatabase` reads do.
-#[napi]
+#[napi(type_tag = "b4e3c9d0-2a71-4f58-8e16-91c5d2f0a3b7")]
 pub struct ReadOnlyLiveDatabase {
     db: Slot<ReadOnlyLiveDb>,
 }
@@ -581,9 +684,9 @@ impl ReadOnlyLiveDatabase {
     }
 
     /// Bounds always describe ascending key space, including during reverse scans.
-    #[napi]
-    pub fn range(&self, options: Object<'_>) -> Result<Vec<RangeRow>> {
-        self.db.range(&options)
+    #[napi(ts_return_type = "Array<{ key: Buffer; value: Buffer }>")]
+    pub fn range<'a>(&self, env: Env, options: Object<'_>) -> Result<Array<'a>> {
+        self.db.range(&env, &options)
     }
 
     /// Return a bounded page of length-prefixed binary keys and values in one Buffer.

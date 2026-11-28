@@ -92,6 +92,47 @@ test('acknowledged WAL survives SIGKILL without an orderly close or checkpoint',
   }
 });
 
+test('interval durability acknowledges before the device, survives SIGKILL and syncs on demand', (t) => {
+  const path = fixture(t);
+  for (const options of [{ durability: 'fast' }, { durability: 'interval', syncIntervalMs: 0 },
+    { durability: 'interval', syncIntervalMs: 600_001 }, { durability: 'interval', syncIntervalMs: 1.5 },
+    { syncIntervalMs: 10 }, 'interval']) {
+    assert.throws(() => LiveDatabase.create(path, undefined, undefined, options), /durability|syncIntervalMs|options/);
+  }
+  const worker = spawnSync(process.execPath, ['-e', `
+    const { LiveDatabase } = require(process.argv[1]);
+    const db = LiveDatabase.create(process.argv[2], undefined, undefined, { durability: 'interval', syncIntervalMs: 600000 });
+    for (let i = 1; i <= 50; i++) {
+      if (db.commit([{ key: Buffer.from([i]), value: Buffer.alloc(i, i) }]) !== BigInt(i)) process.exit(91);
+    }
+    if (db.durableSequence() !== 0n) process.exit(92);
+    process.kill(process.pid, 'SIGKILL');
+  `, addon, path], { timeout: 30_000, encoding: 'utf8' });
+  assert.ifError(worker.error);
+  assert.equal(worker.signal, 'SIGKILL', worker.stderr);
+  // The process died, the operating system kept every written frame.
+  const db = LiveDatabase.open(path, { durability: 'interval', syncIntervalMs: 600_000 });
+  try {
+    assert.equal(db.sequence(), 50n);
+    assert.deepEqual(db.get(buf([50])), Buffer.alloc(50, 50));
+    assert.equal(db.commit([{ key: buf('more'), value: buf('x') }]), 51n);
+    assert.equal(db.durableSequence() < 51n, true);
+    assert.equal(db.sync(), 51n);
+    assert.equal(db.durableSequence(), 51n);
+    db.commit([{ key: buf('last'), value: buf('y') }]);
+  } finally {
+    db.close();
+  }
+  const reopened = LiveDatabase.open(path);
+  try {
+    assert.equal(reopened.sequence(), 52n);
+    assert.equal(reopened.durableSequence(), 52n);
+    assert.equal(reopened.sync(), 52n);
+  } finally {
+    reopened.close();
+  }
+});
+
 test('large eager ranges fail before returning a partial page, then bounded reads succeed', (t) => {
   const db = LiveDatabase.create(fixture(t));
   t.after(() => db.close());

@@ -1,10 +1,10 @@
 # Kasumi live database for Node.js
 
-The addon supports Linux and macOS and opens the native Kasumi live database on a local filesystem. One `LiveDatabase` handle holds its exclusive writer lock; [`ReadOnlyLiveDatabase`](#reading-without-writing) handles read a stopped database or a copy of a running one. Each successful commit durably appends one ordered batch. Calls run synchronously, so an indexer can own the database from a dedicated Node.js worker.
+The addon supports Linux and macOS and opens the native Kasumi live database on a local filesystem. One `LiveDatabase` handle holds its exclusive writer lock; [`ReadOnlyLiveDatabase`](#reading-without-writing) handles read a stopped database or a copy of a running one. Each successful commit durably appends one ordered batch, unless the writer was opened with [interval durability](#interval-durability). Calls run synchronously, so an indexer can own the database from a dedicated Node.js worker.
 
 ## Build and load
 
-From the Kasumi workspace root, build the native library for the same operating system and architecture as Node.js. The binding uses Node-API level 6.
+From the Kasumi workspace root, build the native library for the same operating system and architecture as Node.js. The binding uses Node-API level 8 (Node.js 12.22, 14.17, 15.12, 16 and later).
 
 ```sh
 cargo build --locked --release -p kasumi-live-node
@@ -60,21 +60,55 @@ Use `LiveDatabase.open(path)` to reopen an existing database. Both `sequence()` 
 
 For bulk iteration, `rangePacked(options)` applies the same bounds and returns one stable Buffer. Each row contains a four-byte unsigned big-endian key length, the key, a four-byte unsigned big-endian value length, and the value. An empty page has zero bytes. The 64 MiB limit includes the length fields. Returned point values and pages retain their contents across subsequent reads, commits and close.
 
-Pages from `rangePacked`, rows from `range` and values above 4 KiB from `get`
-are external Buffers. Node frees their memory only once the event loop runs
-after they become unreachable, so a long synchronous loop of scans holds every
-page it read: about the logical size of the rows scanned. A long scan should
-yield, for example `await new Promise((next) => setImmediate(next))` every 16
-pages, so that Node can release pages that are no longer referenced; a full
-scan of a 92 MiB database then stayed near 100 MiB instead of growing by the
-size of each pass. Node decides when it collects, so this is not a hard
-bound. This applies to `LiveDatabase` and `ReadOnlyLiveDatabase` alike.
+Every Buffer a read returns, from `get`, `range` or `rangePacked`, is a copy
+that V8 owns, so the garbage collector reclaims it as soon as it is
+unreachable. A long synchronous loop of scans therefore holds only the pages
+it still references; it need not yield to the event loop for memory to be
+freed.
 
 A batch accepts up to 65,536 operations and 64 MiB of encoded data. Each key can occupy up to 4 KiB, each value up to 32 MiB. An error after a physical write may leave the complete batch recoverable. Close and reopen the database, then inspect the recovered sequence and data before retrying. Closing releases the lock and can be repeated.
 
 For independent blocks already available together, `commitGroup([ops1, ops2, ...])` returns a `bigint[]` of consecutive sequences after a shared WAL flush. Each block retains its own atomic frame. A crash before acknowledgement may leave any complete prefix recoverable. Reopen and inspect `sequence()` before resuming intake. An empty group returns `[]`; empty blocks within a group advance the sequence.
 
 A group accepts up to 64 blocks. Multi-block groups share a 512 KiB budget counting 128 bytes per frame, 256 bytes per operation, and all key and value bytes. A single-block group accepts the ordinary batch limits. Checkpoints can require additional synchronization when a group reaches the checkpoint threshold.
+
+`get`, `getInto` and `rangePacked` are installed as direct Node-API functions
+on both classes' prototypes. They take and return exactly what the declared
+methods do, and they check that the receiver is an instance of the class,
+but they skip the per-call borrow bookkeeping of the generated glue, which
+cost about as much as a cached point read.
+
+## Interval durability
+
+By default each commit returns only after its WAL frame is durable against
+power loss: `F_FULLFSYNC` on macOS, `pwritev2(RWF_SYNC)` or `fsync` on Linux.
+A writer opened with `{ durability: "interval" }` instead returns once the
+frame is written, which a process crash does not lose, and a background
+thread makes it durable within `syncIntervalMs` (default 1000, at most
+600000):
+
+```js
+const options = { durability: 'interval', syncIntervalMs: 1000 };
+const db = LiveDatabase.open(path, options);   // or create(path, bytes, codec, options)
+db.commit(ops);                // returns before the device has the frame
+db.durableSequence();          // every commit through this one is durable
+db.sync();                     // make everything durable now; returns the sequence
+db.close();                    // syncs, then releases the lock
+```
+
+This is the durability RocksDB gives with its default `sync=false` writes,
+except that the window is bounded. Flushes and checkpoints keep their files
+in order on the device but do not wait for its cache, and become durable
+with the next synchronization. A synchronization failure fences the handle,
+as a failed per-commit one does: reopen it. `close()` synchronizes first and
+returns that error after closing.
+
+After a power loss the WAL can end in frames that never reached the device.
+Open the database with `{ durability: "interval" }` again: recovery keeps the
+longest prefix of valid frames and discards the rest. A default open refuses
+such a WAL rather than discarding anything, and recovery cannot tell an
+unsynchronized tail from damage to earlier frames. The option belongs to the
+handle and is not stored in the database.
 
 ## Reading without writing
 
@@ -120,17 +154,20 @@ try {
   valid as far as they go, and a payload that decodes once it is complete.
   Writer recovery does not check those; it discards the cut frame either
   way.
-- `cacheBytes` (a non-negative integer, default 0) keeps up to that many
-  bytes of whole pieces (about 4 MiB of rows each) with their authenticated
-  index and every block decoded from them, including rows above the 32 KiB
-  block size, for later reads. The budget is shared among the levels by file
-  size; each level also holds the one piece it is reading, and sets it aside
-  before opening another. Pieces leave least recently used first, and a
-  piece larger than its level's share is not kept. Without it the handle
-  keeps the writer's small cache, so most random point reads of a large
-  database read, authenticate and decompress a 32 KiB block again. A
-  read-only view never changes, so nothing in the cache is invalidated, and
-  no result depends on its size.
+- `cacheBytes` (a non-negative integer, default 0) gives point reads (`get`
+  and `getInto`) a cache of up to that many bytes: each level's piece table,
+  the block directories in use, the authenticated stored bytes of every block
+  read, and decoded copies of blocks read more than once. A block is read
+  from its file and authenticated once; later reads search it in memory
+  without hashing it again, and a block found decoded needs no file read, no
+  hashing and no allocation. Least recently used state leaves first, decoded
+  copies before stored blocks. A few block-sized working buffers, at most
+  256 KiB, come in addition. Scans keep using the handle's small bounded
+  cache. When a level's piece table would take more than half the budget,
+  reads use that bounded cache too. Without `cacheBytes`, most random point
+  reads of a large database read, authenticate and decompress a 32 KiB
+  block again. A read-only view never changes, so nothing in the cache is
+  invalidated, and no result depends on its size.
 - `sequence()` is the sequence the handle holds: `throughSequence`, or the
   last complete frame.
 
