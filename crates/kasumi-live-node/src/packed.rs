@@ -28,3 +28,17 @@ pub(super) fn append_row(page: &mut Vec<u8>, key: &[u8], value: &[u8]) -> io::Re
     }
     Ok(())
 }
+
+/// The rows of a page that `append_row` wrote, in order.
+pub(super) fn rows(mut page: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let mut field = || {
+            let (length, rest) = page.split_first_chunk::<4>()?;
+            let length = u32::from_be_bytes(*length) as usize;
+            let bytes = rest.get(..length)?;
+            page = &rest[length..];
+            Some(bytes)
+        };
+        Some((field()?, field()?))
+    })
+}

@@ -28,6 +28,8 @@ impl SerialWriter {
                 offset,
                 bytes,
                 |file, bytes| {
+                    // Each synchronized write attempt is a durability request.
+                    super::note_sync();
                     pwritev2(
                         file,
                         &[io::IoSlice::new(bytes)],

@@ -31,20 +31,53 @@ impl Block {
     }
 }
 
-struct Decoded {
+/// One verified, decoded block: its canonical rows and where each begins.
+pub(crate) struct Decoded {
     id: usize,
     bytes: Vec<u8>,
-    // Larger blocks have exactly one row, at offset zero.
-    offsets: Box<[u16]>,
+    // Larger blocks have exactly one row, at offset zero. A reused working
+    // block keeps the capacity; a cached block keeps only what it holds.
+    offsets: Vec<u16>,
 }
 const _: () = assert!(BLOCK_TARGET <= u16::MAX as usize);
 
 #[cfg(test)]
 std::thread_local! {
     pub(super) static ROW_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Run directories whose footer this thread attempted to read.
+    pub(crate) static DIRECTORY_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Blocks this thread read from a file and authenticated.
+    pub(crate) static BLOCK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Read a block's stored bytes and check them against its directory digest.
+fn read_verified(file: &File, block: &Block, packed: &mut Vec<u8>) -> io::Result<()> {
+    #[cfg(test)]
+    BLOCK_READS.with(|count| count.set(count.get() + 1));
+    packed.clear();
+    packed.resize(block.packed as usize, 0);
+    read_exact_at(file, packed, block.offset)?;
+    if <[u8; 32]>::from(Sha256::digest(&packed[..])) != block.digest {
+        return Err(invalid("sorted-run block digest differs"));
+    }
+    Ok(())
 }
 
 impl Decoded {
+    /// The position of the row stored under exactly `key` in this block.
+    #[cfg(unix)]
+    pub(crate) fn find(&self, key: &[u8]) -> Option<usize> {
+        self.offsets
+            .binary_search_by(|&offset| self.row(offset).0.cmp(key))
+            .ok()
+    }
+
+    /// The value of the row at a position `find` returned.
+    #[cfg(unix)]
+    pub(crate) fn value(&self, position: usize) -> &[u8] {
+        self.row(self.offsets[position]).1
+    }
+
     fn row(&self, offset: u16) -> (&[u8], &[u8]) {
         #[cfg(test)]
         ROW_PROBES.with(|count| count.set(count.get() + 1));
@@ -59,16 +92,19 @@ impl Decoded {
     }
 
     fn load(file: &File, id: usize, block: &Block, directory: &[u8]) -> io::Result<Self> {
+        let mut packed = Vec::new();
+        read_verified(file, block, &mut packed)?;
+        Self::decode(id, block, directory, packed)
+    }
+
+    /// Decode a block's authenticated stored bytes and check every row
+    /// boundary, the key order and the directory's first and last keys.
+    fn decode(id: usize, block: &Block, directory: &[u8], packed: Vec<u8>) -> io::Result<Self> {
         let (raw, first, last) = (
             block.raw as usize,
             block.first(directory),
             block.last(directory),
         );
-        let mut packed = vec![0; block.packed as usize];
-        read_exact_at(file, &mut packed, block.offset)?;
-        if <[u8; 32]>::from(Sha256::digest(&packed)) != block.digest {
-            return Err(invalid("sorted-run block digest differs"));
-        }
         let prefixed = block.prefix_len != 0;
         let stored_len = if prefixed {
             block.prefix_len as usize
@@ -99,13 +135,56 @@ impl Decoded {
             Self::index_plain(&bytes, first, last, &mut offsets)?;
             bytes
         };
-        Ok(Self {
-            id,
-            bytes,
-            offsets: offsets.into_boxed_slice(),
-        })
+        // The worst-case row count sized the buffer; a cached block keeps only
+        // the offsets of the rows it actually holds.
+        offsets.shrink_to_fit();
+        Ok(Self { id, bytes, offsets })
     }
 
+    /// A block with no rows, whose buffers `decode_again` can fill.
+    #[cfg(unix)]
+    pub(crate) fn empty() -> Self {
+        Self {
+            id: usize::MAX,
+            bytes: Vec::new(),
+            offsets: Vec::new(),
+        }
+    }
+
+    /// [`Decoded::decode`] into this block's existing buffers, with `temp`
+    /// holding a prefix-coded block before it is expanded. Discard the block
+    /// after an error.
+    #[cfg(unix)]
+    fn decode_again(
+        &mut self,
+        id: usize,
+        block: &Block,
+        directory: &[u8],
+        packed: &[u8],
+        temp: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        let (raw, first, last) = (
+            block.raw as usize,
+            block.first(directory),
+            block.last(directory),
+        );
+        self.offsets.clear();
+        if block.prefix_len != 0 {
+            expand_stored(block, packed, temp)?;
+            self.bytes.clear();
+            self.bytes.reserve_exact(raw);
+            prefix::decode_into(temp, raw, first, last, &mut self.bytes, &mut self.offsets)?;
+        } else {
+            expand_stored(block, packed, &mut self.bytes)?;
+            Self::index_plain(&self.bytes, first, last, &mut self.offsets)?;
+        }
+        self.id = id;
+        Ok(())
+    }
+
+    /// Record where each canonical row of a decoded block begins, checking
+    /// every row boundary and limit, the key order and the directory's first
+    /// and last keys.
     fn index_plain(
         bytes: &[u8],
         first: &[u8],
@@ -136,6 +215,34 @@ impl Decoded {
         }
         Ok(())
     }
+}
+
+/// Decompress a block's authenticated stored bytes into `out`, reusing its
+/// buffer: canonical rows, or prefix-coded rows when the block has them.
+#[cfg(unix)]
+fn expand_stored(block: &Block, packed: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
+    let stored_len = if block.prefix_len != 0 {
+        block.prefix_len as usize
+    } else {
+        block.raw as usize
+    };
+    if block.zstd {
+        // The replacement owns its output. Release the old allocation before
+        // constructing it, including when this buffer held a larger block.
+        *out = Vec::new();
+        *out = codec::zstd_expand(packed, stored_len)?;
+        return Ok(());
+    }
+    // Every byte up to the length is overwritten, so the old contents need
+    // not be cleared.
+    out.reserve_exact(stored_len.saturating_sub(out.len()));
+    out.resize(stored_len, 0);
+    let size =
+        lz4_flex::block::decompress_into(packed, out).map_err(|_| invalid("invalid LZ4 block"))?;
+    if size != stored_len {
+        return Err(invalid("sorted-run decoded length differs"));
+    }
+    Ok(())
 }
 
 /// A verified sparse index and a bounded, per-reader cache of decoded blocks.
@@ -173,6 +280,55 @@ impl FrozenRun {
         end: u64,
         expected_root: [u8; 32],
     ) -> io::Result<Self> {
+        let RunIndex {
+            file,
+            directory,
+            blocks,
+        } = RunIndex::open(file, start, end, expected_root)?;
+        Ok(Self {
+            file,
+            directory,
+            blocks,
+            cache: std::array::from_fn(|_| None),
+            oversized: None,
+        })
+    }
+}
+
+/// A run's authenticated directory without any decoded blocks, for a reader
+/// that keeps blocks in a cache of its own.
+pub(crate) struct RunIndex {
+    file: Arc<File>,
+    /// The authenticated directory. Block boundary keys borrow from it.
+    directory: Vec<u8>,
+    blocks: Vec<Block>,
+}
+
+impl RunIndex {
+    /// Verify a run's directory against its trusted digest; see
+    /// [`FrozenRun::from_extent`].
+    pub(crate) fn open(
+        file: Arc<File>,
+        start: u64,
+        end: u64,
+        expected_root: [u8; 32],
+    ) -> io::Result<Self> {
+        Self::open_if(file, start, end, expected_root, |_, _| true)?
+            .ok_or_else(|| invalid("unexpected directory rejection"))
+    }
+
+    /// Offer the raw directory size before reading it, then the combined
+    /// raw and parsed sizes with the authenticated block count. The caller
+    /// can reserve room for all associated metadata before it is allocated.
+    pub(crate) fn open_if(
+        file: Arc<File>,
+        start: u64,
+        end: u64,
+        expected_root: [u8; 32],
+        mut admit: impl FnMut(usize, usize) -> bool,
+    ) -> io::Result<Option<Self>> {
+        #[cfg(test)]
+        DIRECTORY_OPENS.with(|count| count.set(count.get() + 1));
         if end.checked_sub(start).is_none_or(|n| n < 16) {
             return Err(invalid("missing sorted-run footer"));
         }
@@ -191,6 +347,9 @@ impl FrozenRun {
             return Err(invalid("invalid sorted-run footer"));
         }
         let payload_end = end - 16 - size;
+        if !admit(size as usize, 0) {
+            return Ok(None);
+        }
         let mut directory = vec![0; size as usize];
         read_exact_at(&file, &mut directory, payload_end)?;
         if <[u8; 32]>::from(Sha256::digest(&directory)) != expected_root {
@@ -203,6 +362,9 @@ impl FrozenRun {
         let count = u32_from(&mut input)?;
         if count > MAX_BLOCKS || count > input.len() / DIRECTORY_ENTRY_HEADER {
             return Err(invalid("invalid sorted-run block count"));
+        }
+        if !admit(directory.capacity() + count * size_of::<Block>(), count) {
+            return Ok(None);
         }
         let mut blocks: Vec<Block> = Vec::with_capacity(count);
         let mut offset = start;
@@ -278,15 +440,77 @@ impl FrozenRun {
         if !input.is_empty() || offset != payload_end {
             return Err(invalid("sorted-run extent differs"));
         }
-        Ok(Self {
+        Ok(Some(Self {
             file,
             directory,
             blocks,
-            cache: std::array::from_fn(|_| None),
-            oversized: None,
-        })
+        }))
     }
 
+    /// Canonical size from the authenticated directory, before any block I/O.
+    #[cfg(unix)]
+    pub(crate) fn raw_bytes(&self, id: usize) -> usize {
+        self.blocks[id].raw as usize
+    }
+
+    /// How many blocks the run has.
+    #[cfg(unix)]
+    pub(crate) fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// The block whose key range could hold `key`, if any.
+    #[cfg(unix)]
+    pub(crate) fn locate(&self, key: &[u8]) -> Option<usize> {
+        let directory = self.directory.as_slice();
+        let id = self
+            .blocks
+            .partition_point(|block| block.last(directory) < key);
+        self.blocks
+            .get(id)
+            .is_some_and(|block| block.first(directory) <= key)
+            .then_some(id)
+    }
+
+    /// Read block `id`'s stored bytes into `packed` and authenticate them.
+    #[cfg(unix)]
+    pub(crate) fn read_block(&self, id: usize, packed: &mut Vec<u8>) -> io::Result<()> {
+        let len = self.blocks[id].packed as usize;
+        packed.reserve_exact(len.saturating_sub(packed.len()));
+        read_verified(&self.file, &self.blocks[id], packed)
+    }
+
+    /// Decode block `id` into an existing block's buffers, from stored bytes
+    /// that `read_block` authenticated, checking every row as
+    /// [`FrozenRun`] does.
+    #[cfg(unix)]
+    pub(crate) fn decode_into(
+        &self,
+        id: usize,
+        packed: &[u8],
+        target: &mut Decoded,
+        temp: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        target.decode_again(id, &self.blocks[id], &self.directory, packed, temp)
+    }
+
+    /// The first and last keys of the run.
+    #[cfg(unix)]
+    pub(crate) fn bounds(&self) -> Option<(&[u8], &[u8])> {
+        Some((
+            self.blocks.first()?.first(&self.directory),
+            self.blocks.last()?.last(&self.directory),
+        ))
+    }
+
+    /// Heap bytes of the authenticated directory and its parsed entries.
+    #[cfg(unix)]
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.blocks.capacity() * size_of::<Block>() + self.directory.capacity()
+    }
+}
+
+impl FrozenRun {
     #[cfg(unix)]
     /// Heap capacity retained by the authenticated index once decoded rows have been released.
     pub(super) fn index_heap_bytes(&self) -> usize {
@@ -442,6 +666,12 @@ impl FrozenRun {
         Ok(seen)
     }
 }
+
+#[cfg(unix)]
+#[path = "read_chunked.rs"]
+mod chunked;
+#[cfg(unix)]
+pub(crate) use chunked::{ChunkWriter, Chunked};
 
 #[cfg(unix)]
 #[path = "live_levels_cursor.rs"]

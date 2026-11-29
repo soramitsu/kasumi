@@ -1,12 +1,13 @@
-use super::{FRAME_CHARGE, LIVE_GROUP_MAX_BATCHES, LIVE_GROUP_MAX_BYTES, LiveDb, apply, op_charge};
+use super::{LIVE_GROUP_MAX_BATCHES, LIVE_GROUP_MAX_BYTES, LiveDb, apply, batch_charge};
 use crate::{WalOp, live_wal::validate_wal_batch};
 use arrayvec::ArrayVec;
 use std::io;
 
 impl LiveDb {
     /// Commit independent, already available batches in order. Each batch keeps
-    /// its own sequence and atomic WAL frame. Success acknowledges every returned
-    /// sequence after one shared WAL synchronization. After an uncertain error
+    /// its own sequence and atomic WAL frame. With per-commit durability one
+    /// shared WAL synchronization covers the group before acknowledgment.
+    /// Interval durability schedules the group for synchronization. After an uncertain error
     /// or interruption, reopen and inspect the recovered sequence. A complete
     /// prefix of unacknowledged batches may be present.
     ///
@@ -45,13 +46,7 @@ impl LiveDb {
         for batch in batches {
             sizes.push(validate_wal_batch(batch)?);
             before_last = charge;
-            charge += FRAME_CHARGE;
-            for &op in *batch {
-                charge += match op {
-                    WalOp::Put(key, value) => op_charge(key, Some(value)),
-                    WalOp::Delete(key) => op_charge(key, None),
-                };
-            }
+            charge += batch_charge(batch);
             if charge > LIVE_GROUP_MAX_BYTES {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -66,13 +61,23 @@ impl LiveDb {
         if self.checkpoint_due() || self.pending + before_last >= self.checkpoint_budget() {
             self.flush(false)?;
         }
-        self.wal.append_group(batches, &sizes)?;
+        if self.syncer.is_none() {
+            self.wal.append_group(batches, &sizes)?;
+        } else {
+            // A write error fences the WAL, and stops interval durability.
+            let appended = self.wal.append_group_unsynced(batches, &sizes);
+            self.stop_counting_durable_after(appended)?;
+            if let Some(syncer) = &self.syncer {
+                syncer.wrote(self.sequence());
+            }
+        }
         for batch in batches {
             self.pending += apply(&mut self.delta, batch);
         }
         if self.checkpoint_due() {
             self.flush(false)?;
         }
+        self.check()?;
         Ok(sequences)
     }
 }

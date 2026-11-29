@@ -18,6 +18,16 @@ use std::{
 mod index;
 use index::{Leaf, Link, Node};
 
+#[path = "live_levels_cache.rs"]
+mod cache;
+pub(crate) use cache::ReadCache;
+
+/// Index nodes this thread has read from level files.
+#[cfg(test)]
+pub(crate) fn node_reads() -> usize {
+    index::NODE_READS.with(std::cell::Cell::get)
+}
+
 const PIECE_TARGET: usize = 4 << 20;
 const ORDINARY_RECENT: usize = 2;
 const DEEP_RECENT: usize = 7;

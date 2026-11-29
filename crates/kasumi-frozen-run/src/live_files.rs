@@ -1,14 +1,18 @@
-//! All database names are relative to the exclusively locked directory fd.
-//! Each generation file also carries the database incarnation in its name.
-use crate::{BlockCodec, invalid, live_wal::sync_durable};
+//! All database names are relative to the locked directory fd: exclusively
+//! for the writer, shared for read-only handles. Each generation file also
+//! carries the database incarnation in its name.
+use crate::{
+    BlockCodec, invalid,
+    live_wal::{Reach, note_sync, sync_to},
+};
 use rustix::fs::{self, AtFlags, Dir, Mode, OFlags};
 use std::os::unix::fs::MetadataExt;
 use std::{
     collections::BTreeSet,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::File,
     io::{self, ErrorKind, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use uuid::Uuid;
 
@@ -27,11 +31,22 @@ pub(super) struct Shape {
 }
 pub(super) type Bootstrap = ([u8; 16], Shape);
 
+#[cfg(test)]
+std::thread_local! {
+    /// Make this thread's next file removal fail, as a device error would.
+    pub(crate) static FAIL_NEXT_REMOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Make this thread's next manifest publication fail after its rename,
+    /// before the directory synchronization that would make it durable.
+    pub(crate) static FAIL_AFTER_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(super) struct Files {
     directory: File,
 }
 impl Files {
-    pub(super) fn lock(path: &Path, create: bool) -> io::Result<(Self, u64)> {
+    /// The parent directory and final name of a database path. A path with no
+    /// final name of its own, such as `..`, is resolved first.
+    fn locate(path: &Path) -> io::Result<(PathBuf, OsString)> {
         let full = std::path::absolute(path)?;
         let full = if full.file_name().is_none() {
             full.canonicalize()?
@@ -44,31 +59,71 @@ impl Files {
                 "database cannot be the filesystem root",
             )
         })?;
-        let parent = File::open(
-            full.parent()
-                .ok_or_else(|| invalid("missing live parent"))?,
-        )?;
+        let parent = full
+            .parent()
+            .ok_or_else(|| invalid("missing live parent"))?;
+        Ok((parent.to_owned(), name.to_owned()))
+    }
+
+    pub(super) fn lock(path: &Path, create: bool) -> io::Result<(Self, u64)> {
+        let (parent, name) = Self::locate(path)?;
+        let parent = File::open(parent)?;
         if create {
-            match fs::mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
+            match fs::mkdirat(&parent, &name, Mode::from_raw_mode(0o700)) {
                 Ok(()) | Err(rustix::io::Errno::EXIST) => {}
                 Err(e) => return Err(e.into()),
             }
         }
         let directory = File::from(fs::openat(
             &parent,
-            name,
+            &name,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )?);
         directory.try_lock()?;
         if create {
+            note_sync();
             parent.sync_all()?;
         }
         Ok((Self { directory }, u64::from(create)))
     }
 
+    /// Open an existing database for a reader that changes nothing. Nothing is
+    /// created: the lock is an advisory `flock` on the directory's own
+    /// read-only descriptor, shared between readers. A writer holds that lock
+    /// exclusively, so a reader is refused while a writer is open and a
+    /// writer is refused while any reader is. The directory is opened by its
+    /// path, which needs search permission on the directories above it but
+    /// not read permission on its parent.
+    pub(super) fn lock_shared(path: &Path) -> io::Result<Self> {
+        let (parent, name) = Self::locate(path)?;
+        // Joining the name drops a trailing separator, which would otherwise
+        // let a final symlink be followed.
+        let directory = File::from(fs::open(
+            parent.join(name),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        match directory.try_lock_shared() {
+            Ok(()) => Ok(Self { directory }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::new(
+                ErrorKind::WouldBlock,
+                "live database is open for writing",
+            )),
+            Err(std::fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
+
     pub(super) fn sync(&self, count: &mut u64) -> io::Result<()> {
+        note_sync();
         self.directory.sync_all()?;
+        *count = count.saturating_add(1);
+        Ok(())
+    }
+
+    /// Synchronize the directory to `reach`.
+    pub(super) fn sync_to(&self, count: &mut u64, reach: Reach) -> io::Result<()> {
+        sync_to(&self.directory, reach)?;
         *count = count.saturating_add(1);
         Ok(())
     }
@@ -203,16 +258,36 @@ impl Files {
         }
         Ok(file)
     }
-    pub(super) fn publish(&self, id: &[u8; 16], bytes: &[u8], syncs: &mut u64) -> io::Result<()> {
+    /// Replace the manifest. Its new contents and the directory, with every
+    /// file created since the last synchronization, reach `barrier` before
+    /// the rename, and the rename reaches it before this returns. Files
+    /// written before were handed to the device: a durable barrier flushes
+    /// them with the device cache, and an ordered one keeps them before the
+    /// rename.
+    pub(super) fn publish(
+        &self,
+        id: &[u8; 16],
+        bytes: &[u8],
+        syncs: &mut u64,
+        barrier: Reach,
+    ) -> io::Result<()> {
         let temp = Self::name(id, "head-next");
         let mut file = self.fresh(&temp)?;
         file.write_all(bytes)?;
-        sync_durable(&file)?;
-        self.sync(syncs)?;
+        sync_to(&file, Reach::Handed)?;
+        self.sync_to(syncs, barrier)?;
         fs::renameat(&self.directory, temp, &self.directory, MANIFEST)?;
-        self.sync(syncs)
+        #[cfg(test)]
+        if FAIL_AFTER_RENAME.take() {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        self.sync_to(syncs, barrier)
     }
     pub(super) fn remove(&self, name: &str) -> io::Result<bool> {
+        #[cfg(test)]
+        if FAIL_NEXT_REMOVE.take() {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
         match self.read(name) {
             Ok(_) => {
                 fs::unlinkat(&self.directory, name, AtFlags::empty())?;
