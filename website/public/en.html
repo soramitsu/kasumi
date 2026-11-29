@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title data-i18n="meta.title">Kasumi — A self-hosted document database</title>
-<meta name="description" data-i18n-attr="content:meta.desc" content="Kasumi is an open-source document database with atomic writes, safe retries, and encrypted storage per tenant. Use it from Rust, gRPC, or MCP.">
+<title data-i18n="meta.title">Kasumi — A transactional key-value database</title>
+<meta name="description" data-i18n-attr="content:meta.desc" content="Kasumi is a transactional key-value database written in Rust. Its document query language supports nested filters, grouped aggregates, and ranked full-text search.">
 <meta name="theme-color" content="#E3232C">
 <link rel="canonical" href="https://kasumi.soramitsu.co.jp/en">
 <link rel="alternate" hreflang="en" href="https://kasumi.soramitsu.co.jp/en">
@@ -12,8 +12,8 @@
 <link rel="alternate" hreflang="x-default" href="https://kasumi.soramitsu.co.jp/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Kasumi">
-<meta property="og:title" data-i18n-attr="content:meta.title" content="Kasumi — A self-hosted document database">
-<meta property="og:description" data-i18n-attr="content:meta.ogDesc" content="Commit related changes together and retry a write with the same key. Embed Kasumi in Rust or run it on your own servers.">
+<meta property="og:title" data-i18n-attr="content:meta.title" content="Kasumi — A transactional key-value database">
+<meta property="og:description" data-i18n-attr="content:meta.ogDesc" content="Commit changes across keys in one transaction. Query documents with nested filters, grouped aggregates, and ranked full-text search.">
 <meta property="og:locale" data-i18n-attr="content:meta.locale" content="en_US">
 <meta property="og:url" content="https://kasumi.soramitsu.co.jp/en">
 <meta property="og:image" content="https://kasumi.soramitsu.co.jp/assets/brand/kasumi-logo-with-katakana.png">
@@ -114,8 +114,8 @@
 
     <div class="hero__content wrap">
       <p class="eyebrow hero__eyebrow" data-i18n="hero.eyebrow">Open source · Apache-2.0 · Self-hosted</p>
-      <h1 class="hero__title" id="hero-title" data-i18n="hero.title">A document database with atomic writes and safe retries.</h1>
-      <p class="hero__sub" data-i18n="hero.sub">Run Kasumi inside your Rust application, on a single server, or across a cluster. Each tenant gets its own credentials and encrypted storage.</p>
+      <h1 class="hero__title" id="hero-title" data-i18n="hero.title">A transactional key-value database with a document query language.</h1>
+      <p class="hero__sub" data-i18n="hero.sub">Read by key or commit changes across keys in one batch. Query documents with nested filters, grouped aggregates, and full-text search in English and Japanese.</p>
       <div class="hero__cta">
         <a class="btn btn--primary" href="https://github.com/soramitsu/kasumi#quickstart-run-a-local-standalone-database" rel="noopener">
           <span data-i18n="hero.cta.start">Get started</span>
@@ -136,7 +136,7 @@
   </div>
   <div class="wrap">
     <header class="section__head reveal">
-      <p class="kicker" data-i18n="why.kicker">Why Kasumi</p>
+      <p class="kicker" data-i18n="why.kicker">Document API</p>
       <h2 id="why-title" data-i18n="why.title">Commit a checkout in one batch</h2>
       <p class="lede" data-i18n="why.lede">Create an order, reserve the stock, and clear the cart. Even if the changes span three collections, Kasumi commits them together and saves one receipt.</p>
     </header>
@@ -263,9 +263,9 @@
 <section class="section queries" id="queries" aria-labelledby="queries-title">
   <div class="wrap">
     <header class="section__head reveal">
-      <p class="kicker" data-i18n="q.kicker">Querying</p>
-      <h2 id="queries-title" data-i18n="q.title">Use the same queries from Rust, gRPC, and MCP</h2>
-      <p class="lede" data-i18n="q.lede">Use JSON Pointer paths to name fields. This query finds open invoices, sorts them by amount, and returns just the amount and customer name.</p>
+      <p class="kicker" data-i18n="q.kicker">Document query language</p>
+      <h2 id="queries-title" data-i18n="q.title">Which five regions brought in the most revenue?</h2>
+      <p class="lede" data-i18n="q.lede">Group paid invoices by region, add up the amounts, and return the five highest totals with their invoice counts. Run the same query from Rust, gRPC, or MCP.</p>
     </header>
 
     <div class="queries__grid">
@@ -282,28 +282,29 @@
 }</code></pre>
         </figure>
         <figure class="code code--night codestack__front">
-          <figcaption class="code__bar"><span class="code__dots" aria-hidden="true"></span><span class="code__name" data-i18n="q.code1">Query</span></figcaption>
+          <figcaption class="code__bar"><span class="code__dots" aria-hidden="true"></span><span class="code__name" data-i18n="q.code1">Top five regions by revenue</span></figcaption>
           <pre class="code__body"><code>{
   <span class="t-p">"collection"</span>: <span class="t-s">"invoices"</span>,
-  <span class="t-p">"filter"</span>: {
-    <span class="t-p">"/status"</span>: <span class="t-s">"open"</span>,
-    <span class="t-p">"/amount"</span>: {<span class="t-p">"gte"</span>: <span class="t-n">10</span>, <span class="t-p">"lt"</span>: <span class="t-n">100</span>}
+  <span class="t-p">"filter"</span>: {<span class="t-p">"/status"</span>: <span class="t-s">"paid"</span>},
+  <span class="t-p">"group_by"</span>: [<span class="t-s">"/region"</span>],
+  <span class="t-p">"aggregate"</span>: {
+    <span class="t-p">"invoices"</span>: {<span class="t-p">"count"</span>: <span class="t-s">"*"</span>},
+    <span class="t-p">"revenue"</span>: {<span class="t-p">"sum"</span>: <span class="t-s">"/amount"</span>}
   },
-  <span class="t-p">"sort"</span>: [<span class="t-s">"-/amount"</span>],
-  <span class="t-p">"select"</span>: [<span class="t-s">"/amount"</span>, <span class="t-s">"/customer/name"</span>],
-  <span class="t-p">"limit"</span>: <span class="t-n">20</span>
+  <span class="t-p">"sort"</span>: [<span class="t-s">"-/values/revenue"</span>, <span class="t-s">"/group/region"</span>],
+  <span class="t-p">"limit"</span>: <span class="t-n">5</span>
 }</code></pre>
         </figure>
       </div>
 
       <ul class="facts" role="list">
         <li class="fact reveal">
-          <h3 data-i18n="q.1.title">Declared indexes</h3>
-          <p data-i18n="q.1.body">Declare indexes on the fields you filter, sort, or group by. Kasumi preserves field types and compares JSON numbers exactly.</p>
+          <h3 data-i18n="q.1.title">Filters, sorting, and field selection</h3>
+          <p data-i18n="q.1.body">Combine conditions with <code>and</code>, <code>or</code>, and <code>not</code>. Filter on indexed fields, sort by several keys, and select nested fields such as <code>/customer/name</code>.</p>
         </li>
         <li class="fact reveal">
-          <h3><code>INDEX_REQUIRED</code></h3>
-          <p data-i18n="q.2.body">A filter on an unindexed field returns <code>INDEX_REQUIRED</code>. To scan that field, set <code>allow_scan</code> to true. The tenant’s scan limits still apply.</p>
+          <h3 data-i18n="q.2.title">Grouped aggregates</h3>
+          <p data-i18n="q.2.body">Compute counts, sums, minima, maxima, and averages per group. Numeric sums are exact, and you choose how many decimal places to keep for an average.</p>
         </li>
         <li class="fact reveal">
           <h3 data-i18n="q.3.title">Seek paging</h3>
@@ -311,7 +312,7 @@
         </li>
         <li class="fact reveal">
           <h3 data-i18n="q.4.title">English and Japanese full-text search</h3>
-          <p data-i18n="q.4.body">Choose an analyzer for each text index, including English stemming or Japanese morphological analysis. Combine full-text search with filters, sorting, paging, and named aggregates.</p>
+          <p data-i18n="q.4.body">Search for a phrase, a prefix, or a fuzzy match. Results rank by relevance by default, with stemming for English and morphological analysis for Japanese.</p>
         </li>
       </ul>
     </div>
