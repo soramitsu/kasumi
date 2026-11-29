@@ -218,6 +218,199 @@ fn bench_query_planner_and_materialization() {
 
 #[test]
 #[ignore = "release-mode measurement"]
+fn bench_grouped_counts() {
+    let small = collections(120);
+    let indexes = QueryIndexes::build_fixture(&small).unwrap();
+    println!("BENCH corpus: {DOCUMENTS} documents, ~200-byte bodies, grouped counts");
+    let count = |filter: Value, field: &str, sort: &str, limit: Option<usize>| {
+        let mut query = json!({
+            "collection": "invoices",
+            "filter": filter,
+            "group_by": [field],
+            "aggregate": {"n": {"count": "*"}},
+            "sort": [sort],
+        });
+        if let Some(limit) = limit {
+            query["limit"] = json!(limit);
+        }
+        query
+    };
+    let all = json!({});
+    for (name, query) in [
+        // 50 regions of 1,000 documents.
+        (
+            "top 5 regions by count",
+            count(all.clone(), "/region", "-/values/n", Some(5)),
+        ),
+        (
+            "count by region, all groups",
+            count(all.clone(), "/region", "/group/region", None),
+        ),
+        (
+            "last 5 regions by key",
+            count(all.clone(), "/region", "-/group/region", Some(5)),
+        ),
+        // 10,000 distinct amounts of 5 documents.
+        (
+            "top 5 amounts by count",
+            count(all.clone(), "/amount", "-/values/n", Some(5)),
+        ),
+        // 10,000 candidates, 40,000 candidates, 1,000 and about 50.
+        (
+            "status=open: top 5 regions",
+            count(json!({"/status":"open"}), "/region", "-/values/n", Some(5)),
+        ),
+        (
+            "status!=open: top 5 regions",
+            count(
+                json!({"/status":{"ne":"open"}}),
+                "/region",
+                "-/values/n",
+                Some(5),
+            ),
+        ),
+        (
+            "region=r7: count by status",
+            count(json!({"/region":"r7"}), "/status", "-/values/n", None),
+        ),
+        (
+            "1000<=amount<1010: by region",
+            count(
+                json!({"/amount":{"gte":1000,"lt":1010}}),
+                "/region",
+                "-/values/n",
+                Some(5),
+            ),
+        ),
+    ] {
+        measure(name, &indexes, &small, query);
+    }
+}
+
+/// A grouped report as the query returns it, or, where the query cannot sort
+/// or limit groups (before 2026-11-28), every group sorted and cut by the
+/// caller the way an application would: numbers as `f64`, then strings.
+fn measure_report(
+    name: &str,
+    indexes: &QueryIndexes,
+    collections: &BTreeMap<String, CollectionState>,
+    query: Value,
+) {
+    let request: QueryRequest = serde_json::from_value(query).unwrap();
+    let limits = Limits::default();
+    let ranked_by_query = !matches!(
+        indexes.execute_fixture(collections, &request, &limits),
+        Err(error) if error.code == ErrorCode::InvalidArgument
+    );
+    let mut unsorted = request.clone();
+    unsorted.sort.clear();
+    unsorted.limit = None;
+    let order = |groups: &mut Vec<Value>| {
+        let key = |group: &Value, path: &str| group.pointer(path).cloned().unwrap_or(Value::Null);
+        groups.sort_by(|left, right| {
+            for sort in &request.sort {
+                let (a, b) = (key(left, &sort.field), key(right, &sort.field));
+                let ordering = match (a.as_f64(), b.as_f64()) {
+                    (Some(a), Some(b)) => a.total_cmp(&b),
+                    _ => a.to_string().cmp(&b.to_string()),
+                };
+                let ordering = if sort.direction == Direction::Desc {
+                    ordering.reverse()
+                } else {
+                    ordering
+                };
+                if !ordering.is_eq() {
+                    return ordering;
+                }
+            }
+            std::cmp::Ordering::Equal
+        });
+        groups.truncate(request.limit.unwrap_or(usize::MAX));
+    };
+    let (ms, outcome) = time(
+        || {
+            if ranked_by_query {
+                indexes
+                    .execute_fixture(collections, &request, &limits)
+                    .map(|response| response.aggregates)
+            } else {
+                indexes
+                    .execute_fixture(collections, &unsorted, &limits)
+                    .map(|response| {
+                        let mut groups = response.aggregates;
+                        order(&mut groups);
+                        groups
+                    })
+            }
+        },
+        |groups| {
+            format!(
+                "groups={} first={} last={}",
+                groups.len(),
+                groups.first().map(Value::to_string).unwrap_or_default(),
+                groups.last().map(Value::to_string).unwrap_or_default()
+            )
+        },
+    );
+    let by = if ranked_by_query { "query" } else { "caller" };
+    println!("BENCH {name:<40} {ms:>9.3} ms  ranked by {by:<6} {outcome}");
+}
+
+#[test]
+#[ignore = "release-mode measurement"]
+fn bench_grouped_reports() {
+    let small = collections(120);
+    let indexes = QueryIndexes::build_fixture(&small).unwrap();
+    println!("BENCH corpus: {DOCUMENTS} documents, ~200-byte bodies, 50 regions, grouped reports");
+    let report = |filter: Value, aggregate: Value, sort: Value, limit: Option<usize>| {
+        let mut query = json!({
+            "collection": "invoices",
+            "filter": filter,
+            "group_by": ["/region"],
+            "aggregate": aggregate,
+            "sort": sort,
+        });
+        if let Some(limit) = limit {
+            query["limit"] = json!(limit);
+        }
+        query
+    };
+    let revenue = json!({"invoices": {"count": "*"}, "revenue": {"sum": "/amount"}});
+    let top = json!(["-/values/revenue", "/group/region"]);
+    for (name, query) in [
+        (
+            "paid (10k): top 5 regions by revenue",
+            report(
+                json!({"/status": "paid"}),
+                revenue.clone(),
+                top.clone(),
+                Some(5),
+            ),
+        ),
+        (
+            "all (50k): top 5 regions by revenue",
+            report(json!({}), revenue.clone(), top.clone(), Some(5)),
+        ),
+        (
+            "all (50k): revenue by region, all groups",
+            report(json!({}), revenue.clone(), json!([]), None),
+        ),
+        (
+            "all (50k): top 5 regions by mean",
+            report(
+                json!({}),
+                json!({"mean": {"avg": "/amount", "scale": 2}}),
+                json!(["-/values/mean", "/group/region"]),
+                Some(5),
+            ),
+        ),
+    ] {
+        measure_report(name, &indexes, &small, query);
+    }
+}
+
+#[test]
+#[ignore = "release-mode measurement"]
 fn bench_per_row_costs() {
     let small = collections(120);
     let documents = &small["invoices"].documents;

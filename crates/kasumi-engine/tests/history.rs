@@ -1644,3 +1644,326 @@ async fn stalled_archive_point_reads_expire_and_release_their_query_workers() {
     audit.shutdown().await.unwrap();
     node.shutdown().await.unwrap();
 }
+
+/// One grouped report over the same invoices, in a collection with declared
+/// indexes (indexed groups and index-only counts) and in one without any
+/// (scanned groups read from stored documents), before and after archival
+/// moves every body to cold history, and after a hot write joins them.
+#[tokio::test]
+async fn grouped_reports_rank_alike_for_indexed_scanned_and_archived_invoices() {
+    let root = kasumi_store::test_utils::private_tempdir().unwrap();
+    let physical = common::PhysicalFixture::new(&root.path().join("node.kv"), Default::default());
+    let destination = Arc::new(
+        kasumi_store::FilesystemBackupDestination::new_fixture(
+            root.path().join("history-objects"),
+            16 << 20,
+            physical.storage.admission.memory().clone(),
+        )
+        .unwrap(),
+    );
+    let (db, audit, node) = open(
+        &physical,
+        &root.path().join("node.kv"),
+        Limits::default(),
+        true,
+    )
+    .await;
+    db.install_archive_destination("cold".into(), destination.clone())
+        .unwrap();
+    for (name, indexed) in [("invoices", true), ("ledger", false)] {
+        let indexes: Vec<IndexDefinition> = if indexed {
+            [
+                ("/status", ScalarType::String),
+                ("/region", ScalarType::String),
+                ("/amount", ScalarType::Number),
+            ]
+            .map(|(path, kind)| IndexDefinition {
+                name: path[1..].into(),
+                fields: vec![IndexField {
+                    path: path.into(),
+                    kind,
+                }],
+                unique: false,
+                text: None,
+            })
+            .into()
+        } else {
+            vec![]
+        };
+        report_collection(&db, name, indexes).await;
+    }
+    // Floating-point sums would rank alpha above beta (2^53 + 1 rounds to
+    // 2^53) and gamma above delta (0.1 + 0.2 + 100 > 100.3). Equal totals rank
+    // by region, which puts north, tied with coast, sixth. Absent and null
+    // regions are two groups; null and absent amounts add nothing.
+    let invoices = [
+        json!({"region":"beta","status":"paid","amount":9007199254740993u64}),
+        json!({"region":"alpha","status":"paid","amount":9007199254740992u64}),
+        json!({"region":"alpha","status":"open","amount":5}),
+        json!({"region":"gamma","status":"paid","amount":0.1}),
+        json!({"region":"gamma","status":"paid","amount":0.2}),
+        json!({"region":"gamma","status":"paid","amount":100}),
+        json!({"region":"delta","status":"paid","amount":100.3}),
+        json!({"region":"coast","status":"paid","amount":50}),
+        json!({"region":"coast","status":"paid","amount":50.25}),
+        json!({"region":"north","status":"paid","amount":100.25}),
+        json!({"region":"north","status":"paid","amount":null}),
+        json!({"region":"north","status":"paid"}),
+        json!({"status":"paid","amount":40}),
+        json!({"region":null,"status":"paid","amount":40}),
+        json!({"region":"west","status":"open","amount":1000000}),
+    ];
+    let put = |key: &str, first: usize, bodies: &[serde_json::Value]| MutationBatch {
+        idempotency_key: key.into(),
+        read_set: vec![],
+        operations: ["invoices", "ledger"]
+            .into_iter()
+            .flat_map(|collection| {
+                bodies
+                    .iter()
+                    .enumerate()
+                    .map(move |(n, body)| Mutation::Put {
+                        collection: collection.into(),
+                        id: format!("i{:02}", first + n),
+                        expected: Precondition::Absent,
+                        body: body.clone(),
+                    })
+            })
+            .collect(),
+    };
+    let cutoff = resolved!(db, db.mutate(context(), put("report-seed", 0, &invoices)))
+        .unwrap()
+        .revision;
+
+    let query = |collection: &str, value: serde_json::Value| {
+        let mut value = value;
+        value["collection"] = json!(collection);
+        // The unindexed copy is read by scanning its stored documents.
+        if collection == "ledger" {
+            value["allow_scan"] = json!(true);
+        }
+        serde_json::from_value::<QueryRequest>(value).unwrap()
+    };
+    let revenue = json!({
+        "filter": {"/status": "paid"},
+        "group_by": ["/region"],
+        "aggregate": {"invoices": {"count": "*"}, "revenue": {"sum": "/amount"}},
+        "sort": ["-/values/revenue", "/group/region"],
+        "limit": 5
+    });
+    let mut every_region = revenue.clone();
+    every_region.as_object_mut().unwrap().remove("limit");
+    let busiest = json!({
+        "filter": {"/status": "paid"},
+        "group_by": ["/region"],
+        "aggregate": {"invoices": {"count": "*"}},
+        "sort": ["-/values/invoices", "/group/region"],
+        "limit": 3
+    });
+    let busiest_overall = json!({
+        "group_by": ["/region"],
+        "aggregate": {"invoices": {"count": "*"}},
+        "sort": ["-/values/invoices", "/group/region"],
+        "limit": 3
+    });
+    let last_regions = json!({
+        "filter": {"/status": "paid"},
+        "group_by": ["/region"],
+        "aggregate": {"revenue": {"sum": "/amount"}},
+        "sort": ["-/group/region"],
+        "limit": 2
+    });
+    let group = |region: Option<serde_json::Value>, values: serde_json::Value| match region {
+        Some(region) => json!({"group": {"region": region}, "values": values}),
+        None => json!({"group": {}, "values": values}),
+    };
+    let rev = |region: &str, invoices: u64, revenue: serde_json::Value| {
+        group(
+            Some(json!(region)),
+            json!({"invoices": invoices, "revenue": revenue}),
+        )
+    };
+    let mut ranked = vec![
+        rev("beta", 1, json!(9007199254740993u64)),
+        rev("alpha", 1, json!(9007199254740992u64)),
+        rev("delta", 1, json!(100.3)),
+        rev("gamma", 3, json!(100.3)),
+        rev("coast", 2, json!(100.25)),
+        rev("north", 3, json!(100.25)),
+        group(None, json!({"invoices": 1, "revenue": 40})),
+        group(Some(json!(null)), json!({"invoices": 1, "revenue": 40})),
+    ];
+    let count =
+        |region: &str, invoices: u64| group(Some(json!(region)), json!({"invoices": invoices}));
+    let expectations = |ranked: &[serde_json::Value], north: u64| {
+        vec![
+            (revenue.clone(), ranked[..5].to_vec()),
+            (every_region.clone(), ranked.to_vec()),
+            (
+                busiest.clone(),
+                if north > 3 {
+                    vec![count("north", north), count("gamma", 3), count("coast", 2)]
+                } else {
+                    vec![count("gamma", 3), count("north", 3), count("coast", 2)]
+                },
+            ),
+            (
+                busiest_overall.clone(),
+                if north > 3 {
+                    vec![count("north", north), count("gamma", 3), count("alpha", 2)]
+                } else {
+                    vec![count("gamma", 3), count("north", 3), count("alpha", 2)]
+                },
+            ),
+            (
+                last_regions.clone(),
+                vec![
+                    ranked
+                        .iter()
+                        .find(|entry| entry["group"]["region"] == "north")
+                        .map(|entry| {
+                            group(
+                                Some(json!("north")),
+                                json!({"revenue": entry["values"]["revenue"]}),
+                            )
+                        })
+                        .unwrap(),
+                    group(Some(json!("gamma")), json!({"revenue": 100.3})),
+                ],
+            ),
+        ]
+    };
+    let check = |stage: &'static str,
+                 expected: Vec<(serde_json::Value, Vec<serde_json::Value>)>| {
+        let db = db.clone();
+        async move {
+            for collection in ["invoices", "ledger"] {
+                let requests: Vec<QueryRequest> = expected
+                    .iter()
+                    .map(|(request, _)| query(collection, request.clone()))
+                    .collect();
+                for (request, (_, groups)) in requests.iter().zip(&expected) {
+                    let response = resolved!(db, db.query(&context(), request.clone())).unwrap();
+                    assert_eq!(
+                        &response.aggregates, groups,
+                        "{stage} {collection} query {request:?}"
+                    );
+                    assert!(response.rows.is_empty() && response.cursor.is_none());
+                }
+                let snapshot = resolved!(
+                    db,
+                    db.read_snapshot(
+                        &context(),
+                        ReadSnapshotRequest {
+                            documents: vec![],
+                            queries: requests.clone(),
+                            time_bounds: None,
+                        },
+                    )
+                )
+                .unwrap();
+                for (result, (_, groups)) in snapshot.queries.iter().zip(&expected) {
+                    assert_eq!(&result.aggregates, groups, "{stage} {collection} snapshot");
+                }
+            }
+        }
+    };
+    check("resident", expectations(&ranked, 3)).await;
+
+    for collection in ["invoices", "ledger"] {
+        resolved!(
+            db,
+            db.archive_history(
+                context(),
+                ArchiveHistory {
+                    archive_id: format!("report-{collection}"),
+                    collection: collection.into(),
+                    cutoff_revision: cutoff,
+                    destination: "cold".into(),
+                },
+            )
+        )
+        .unwrap();
+    }
+    let state = db.engine().generation().unwrap();
+    for collection in ["invoices", "ledger"] {
+        assert_eq!(state.state.collections[collection].documents.len(), 0);
+        assert_eq!(
+            state.state.collections[collection].archived_documents.len(),
+            invoices.len()
+        );
+    }
+    drop(state);
+    check("archived", expectations(&ranked, 3)).await;
+
+    // A hot invoice ties north with delta and gamma, so coast drops out.
+    resolved!(
+        db,
+        db.mutate(
+            context(),
+            put(
+                "report-hot",
+                invoices.len(),
+                &[json!({"region":"north","status":"paid","amount":0.05})]
+            )
+        )
+    )
+    .unwrap();
+    ranked[5] = rev("north", 4, json!(100.3));
+    ranked[2..6].sort_by_key(|entry| {
+        (
+            entry["values"]["revenue"] != json!(100.3),
+            entry["group"]["region"].as_str().unwrap().to_owned(),
+        )
+    });
+    assert_eq!(
+        ranked[..6]
+            .iter()
+            .map(|entry| entry["group"]["region"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["beta", "alpha", "delta", "gamma", "north", "coast"]
+    );
+    check("archived with hot", expectations(&ranked, 4)).await;
+
+    db.shutdown().await.unwrap();
+    audit.shutdown().await.unwrap();
+    node.shutdown().await.unwrap();
+}
+
+/// An append-only archivable collection with these indexes. As in
+/// `collection`, an uncertain creation is resolved by its applied effect.
+async fn report_collection(db: &Database, name: &str, indexes: Vec<IndexDefinition>) {
+    let created = db
+        .administer(
+            context(),
+            Operation::CreateCollection(CollectionDefinition {
+                name: name.into(),
+                write_mode: CollectionWriteMode::AppendOnly,
+                retention_class: CollectionRetentionClass::ArchivableHistory,
+                schema: json!({"type":"object"}),
+                indexes,
+                strict_read_audit: false,
+            }),
+        )
+        .await;
+    match created {
+        Ok(_) => {}
+        Err(error) if error.code == ErrorCode::UnknownOutcome => {
+            tokio::time::timeout(RESOLUTION_WINDOW, async {
+                while !db
+                    .engine()
+                    .generation()
+                    .unwrap()
+                    .state
+                    .collections
+                    .contains_key(name)
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("uncertain collection {name} never applied: {error:?}"));
+        }
+        Err(error) => panic!("collection {name} rejected: {error:?}"),
+    }
+}

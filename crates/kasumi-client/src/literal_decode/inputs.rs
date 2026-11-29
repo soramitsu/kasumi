@@ -171,7 +171,9 @@ pub(super) fn query(raw: &RawValue, call: &Call) -> Result<QueryRequest, ClientE
         allow_scan: object.optional("allow_scan")?,
     };
     object.finish()?;
-    if !value.is_aggregate() && (value.page_size() == 0 || value.page_size() > call.limits.max_rows)
+    if value
+        .result_limit()
+        .is_some_and(|limit| limit == 0 || limit > call.limits.max_rows)
     {
         return Err(invalid("query limit exceeds admitted row work"));
     }

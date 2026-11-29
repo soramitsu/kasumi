@@ -35,7 +35,10 @@ pub use ordered_tuple::{
 mod page;
 use page::PageWriter;
 pub use page::{PageBound, copy_page, copy_page_from_source, copy_page_with_reader};
+mod exact;
 mod field_postings;
+mod group_counts;
+mod groups;
 mod scalar;
 pub use field_postings::{FieldPostingRow, FieldPredicate, FieldValue};
 mod search;
@@ -62,6 +65,8 @@ use bigdecimal::{BigDecimal, Signed, Zero, num_bigint::BigInt};
 use kasumi_types::*;
 use serde_json::{Map, Value};
 
+use exact::Exact;
+use groups::{Directed, GroupOrder, GroupSort};
 use scalar::{Scalar, exhausted, invalid, numeric_value, scalar};
 use search::TextSnapshot;
 use select::Selection;
@@ -871,11 +876,19 @@ impl QueryIndexes {
             )?,
             allocation::vec_bytes::<Option<ScalarType>>(request.aggregate.len())?,
         )?)?;
-        let sort_kinds = request
-            .sort
-            .iter()
-            .map(|sort| scalar_kind(&sort.field))
-            .collect::<Result<Vec<_>>>()?;
+        let group_order = request
+            .is_aggregate()
+            .then(|| GroupOrder::new(request))
+            .transpose()?;
+        let sort_kinds = if group_order.is_some() {
+            Vec::new()
+        } else {
+            request
+                .sort
+                .iter()
+                .map(|sort| scalar_kind(&sort.field))
+                .collect::<Result<Vec<_>>>()?
+        };
         let group_kinds = request
             .group_by
             .iter()
@@ -1003,10 +1016,12 @@ impl QueryIndexes {
                 memory,
             )?,
         };
-        if request.is_aggregate() {
+        if let Some(order) = group_order {
             let (response, retained) = aggregate(
                 source,
                 request,
+                &order,
+                structured,
                 &candidates,
                 &group_kinds,
                 &aggregate_kinds,
@@ -1363,22 +1378,24 @@ fn check_shape(request: &QueryRequest, limits: &Limits) -> Result<()> {
         ));
     }
     if request.is_aggregate() {
-        if !request.sort.is_empty() || !request.select.is_empty() || request.limit.is_some() {
+        if !request.select.is_empty() {
             return Err(invalid(
-                "aggregate queries return groups, not rows; remove sort, select and limit",
+                "aggregate queries return groups, not rows; remove select",
             ));
         }
-    } else {
-        if !request.group_by.is_empty() {
-            return Err(invalid("group_by requires an aggregate"));
-        }
-        let limit = request.page_size();
-        if limit == 0 || limit > limits.max_page_size {
-            return Err(invalid(format!(
-                "limit must be between 1 and {}",
-                limits.max_page_size
-            )));
-        }
+    } else if !request.group_by.is_empty() {
+        return Err(invalid("group_by requires an aggregate"));
+    }
+    // Rows per page, or the groups an aggregate query returns at most: every
+    // group when an aggregate query sets no limit.
+    if request
+        .result_limit()
+        .is_some_and(|limit| limit == 0 || limit > limits.max_page_size)
+    {
+        return Err(invalid(format!(
+            "limit must be between 1 and {}",
+            limits.max_page_size
+        )));
     }
     if let Some(search) = &request.search
         && search.distance.is_some()
@@ -1390,11 +1407,16 @@ fn check_shape(request: &QueryRequest, limits: &Limits) -> Result<()> {
 }
 
 /// Aggregate queries return only their groups: no row is copied, and counts
-/// of matching documents do not read document bodies at all.
+/// of matching documents do not read document bodies at all, nor do counts
+/// grouped by one indexed field when its postings are cheaper to intersect
+/// ([`group_counts`]). `sort` orders the returned entries and `limit` keeps
+/// the first of them ([`groups`]).
 #[allow(clippy::too_many_arguments)]
 fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
     source: &S,
     request: &QueryRequest,
+    order: &GroupOrder,
+    structured: &Structured,
     candidates: &IdSet,
     group_kinds: &[Option<ScalarType>],
     aggregate_kinds: &[Option<ScalarType>],
@@ -1403,12 +1425,24 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
     memory: &mut QueryMemory<W>,
 ) -> ReadResult<(QueryResponse, u64), S::Failure> {
     let aggregates: Vec<&Aggregation> = request.aggregate.values().collect();
-    let mut groups: BTreeMap<Vec<Scalar>, Vec<Accumulator>> = BTreeMap::new();
+    // The map holds groups in their result order when only group fields are
+    // sorted, and a limit then bounds the groups kept while reading. Otherwise
+    // it holds them in ascending group key order, the order of their ties.
+    let by_key = order.by_key();
+    let mut admission = GroupAdmission {
+        // A group-ordered limit holds only the groups it can still return.
+        keep: order.limit.filter(|_| by_key),
+        // Only unbounded queries return every key. With a limit even a group
+        // currently in first place may later fall outside the response.
+        check_returned: order.limit.is_none(),
+        returned: 0,
+    };
+    let mut groups: BTreeMap<Vec<Directed>, Vec<Accumulator>> = BTreeMap::new();
     if request.group_by.is_empty() {
         if limits.max_query_groups == 0 {
             return Err(exhausted("query group budget exceeded").into());
         }
-        groups.insert(Vec::new(), vec![Accumulator::default(); aggregates.len()]);
+        groups.insert(Vec::new(), Accumulator::group(&aggregates));
     }
     let documents_only = request.group_by.is_empty()
         && aggregates.iter().all(|aggregate| {
@@ -1417,38 +1451,57 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
     if documents_only {
         let matched = u64::try_from(candidates.len()).map_err(|_| exhausted("count overflow"))?;
         for accumulator in groups.values_mut().flatten() {
-            accumulator.count = matched;
+            *accumulator = Accumulator::Count(matched);
         }
+    } else if let Some(counts) =
+        group_counts::plan(structured, request, candidates, cancellation, memory)?
+    {
+        counts.collect(
+            &mut groups,
+            &mut admission,
+            order.layout[0].1,
+            &aggregates,
+            candidates,
+            limits,
+            cancellation,
+            memory,
+        )?;
     } else {
         let iterator_bytes = workspace::imbl_iterator_bytes()?;
         memory.reserve(iterator_bytes)?;
-        // A new group keeps its key: admit that copy before the map takes it.
-        // Every group returns its key, so grouping stops as soon as the keys'
-        // strings alone cannot fit in the response.
-        let mut returned = 0usize;
         for id in candidates {
             cancellation.check()?;
             document_source::with_live(source, id, None, cancellation, |document| {
-                let key = request
-                    .group_by
+                let key = order
+                    .layout
                     .iter()
-                    .zip(group_kinds)
-                    .map(|(path, kind)| scalar(allocation::pointer(&document.body, path), *kind))
+                    .map(|&(position, descending)| {
+                        let value = scalar(
+                            allocation::pointer(&document.body, &request.group_by[position]),
+                            group_kinds[position],
+                        )?;
+                        Ok(Directed { value, descending })
+                    })
                     .collect::<Result<Vec<_>>>()?;
-                if !groups.contains_key(&key) {
-                    if groups.len() >= limits.max_query_groups {
-                        return Err(exhausted("query group budget exceeded"));
+                let Some(values) =
+                    admission.admit(&mut groups, key, &aggregates, limits, memory)?
+                else {
+                    // The document's group can no longer be returned, so it
+                    // adds nothing. A numeric input that no declared index
+                    // has checked must still be a number, as without a limit.
+                    for (aggregate, kind) in aggregates.iter().zip(aggregate_kinds) {
+                        if aggregate.function != AggregateFunction::Count && kind.is_none() {
+                            Exact::input(
+                                aggregate
+                                    .field
+                                    .as_deref()
+                                    .and_then(|path| allocation::pointer(&document.body, path)),
+                                None,
+                            )?;
+                        }
                     }
-                    let (bytes, strings) = group_key_bytes(&key, key.capacity())?;
-                    returned = returned.saturating_add(strings);
-                    if returned > limits.max_result_bytes {
-                        return Err(exhausted("query result byte budget exceeded"));
-                    }
-                    memory.reserve(bytes)?;
-                }
-                let values = groups
-                    .entry(key)
-                    .or_insert_with(|| vec![Accumulator::default(); aggregates.len()]);
+                    return Ok(());
+                };
                 for ((accumulator, aggregate), kind) in
                     values.iter_mut().zip(&aggregates).zip(aggregate_kinds)
                 {
@@ -1466,13 +1519,26 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
         }
         memory.release(iterator_bytes)?;
     }
-    let mut output = Vec::with_capacity(groups.len());
+    let mut output = Vec::with_capacity(order.limit.unwrap_or(usize::MAX).min(groups.len()));
+    // The whole response stays within the byte limit, as a row page does:
+    // the envelope at the largest revision, then the groups it returns.
+    let envelope = page::encoded_len(&QueryResponse {
+        revision: u64::MAX,
+        rows: Vec::new(),
+        aggregates: Vec::new(),
+        cursor: None,
+    })?;
+    if envelope > limits.max_result_bytes {
+        return Err(exhausted("query result byte budget exceeded").into());
+    }
     let mut budget = ResultBudget::new(limits.max_result_bytes);
-    for (keys, accumulators) in groups {
+    budget.bytes = envelope;
+    let mut emit = |mut key: Vec<Directed>, accumulators: Vec<Accumulator>| -> Result<()> {
         cancellation.check()?;
         let mut group = Map::new();
-        for ((path, key), kind) in request.group_by.iter().zip(keys).zip(group_kinds) {
-            if let Some(value) = group_value(key, *kind)? {
+        for (position, (path, kind)) in request.group_by.iter().zip(group_kinds).enumerate() {
+            let part = std::mem::replace(&mut key[order.slot[position]].value, Scalar::Missing);
+            if let Some(value) = group_value(part, *kind)? {
                 Selection::insert(&mut group, path, value)?;
             }
         }
@@ -1488,13 +1554,30 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
         let entry = serde_json::json!({"group": group, "values": values});
         budget.account(&entry)?;
         output.push(entry);
+        Ok(())
+    };
+    if by_key {
+        for (key, accumulators) in groups.into_iter().take(order.limit.unwrap_or(usize::MAX)) {
+            emit(key, accumulators)?;
+        }
+    } else {
+        let (mut entries, chosen, admitted) =
+            rank_groups(groups, &aggregates, order, cancellation, memory)?;
+        for &index in &chosen {
+            let (key, accumulators) = std::mem::take(&mut entries[index]);
+            emit(key, accumulators)?;
+        }
+        drop((entries, chosen));
+        memory.release(admitted)?;
     }
     let retained = if output.is_empty() {
         0
     } else {
+        // The envelope's empty `[]` is the array counted here.
         let mut bytes = ResultBudget::new(limits.max_result_bytes);
+        bytes.bytes = envelope - 2;
         bytes.account(&output)?;
-        workspace::product(workspace::bytes(bytes.bytes)?, 3)?
+        workspace::product(workspace::bytes(bytes.bytes - (envelope - 2))?, 3)?
     };
     cancellation.check()?;
     Ok((
@@ -1506,6 +1589,181 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
         },
         retained,
     ))
+}
+
+/// Admission of new groups into an aggregate query's map: a group-ordered
+/// limit's eviction, the group budget, the response bytes of returned keys
+/// and their memory. Groups read from documents and groups counted from
+/// postings pass the same checks.
+struct GroupAdmission {
+    /// Groups a group-ordered limit keeps while reading.
+    keep: Option<usize>,
+    /// Charge each new key's strings to the response: only an unbounded query
+    /// returns every group it holds.
+    check_returned: bool,
+    returned: usize,
+}
+
+impl GroupAdmission {
+    /// Whether a group-ordered limit holds all the groups it can return.
+    fn full(&self, groups: &BTreeMap<Vec<Directed>, Vec<Accumulator>>) -> bool {
+        self.keep.is_some_and(|keep| groups.len() >= keep)
+    }
+
+    /// The accumulators of `key`'s group, admitting a new group, or `None`
+    /// when a full map ranks `key` after all of its groups.
+    fn admit<'g, W: QueryWorkspace>(
+        &mut self,
+        groups: &'g mut BTreeMap<Vec<Directed>, Vec<Accumulator>>,
+        key: Vec<Directed>,
+        aggregates: &[&Aggregation],
+        limits: &Limits,
+        memory: &mut QueryMemory<W>,
+    ) -> Result<Option<&'g mut Vec<Accumulator>>> {
+        if !groups.contains_key(&key) {
+            // A full map takes a new group only in place of its worst,
+            // which then can never rank among the kept groups again.
+            let worst = match groups.last_key_value() {
+                Some((worst, _)) if self.full(groups) => {
+                    if key > *worst {
+                        return Ok(None);
+                    }
+                    Some(group_key_bytes(worst, worst.capacity())?)
+                }
+                _ => None,
+            };
+            if worst.is_none() && groups.len() >= limits.max_query_groups {
+                return Err(exhausted("query group budget exceeded"));
+            }
+            let (bytes, strings) = group_key_bytes(&key, key.capacity())?;
+            if self.check_returned {
+                self.returned = self.returned.saturating_add(strings);
+                if self.returned > limits.max_result_bytes {
+                    return Err(exhausted("query result byte budget exceeded"));
+                }
+            }
+            memory.reserve(bytes)?;
+            if let Some((bytes, _)) = worst {
+                drop(groups.pop_last());
+                memory.release(bytes)?;
+            }
+        }
+        Ok(Some(
+            groups
+                .entry(key)
+                .or_insert_with(|| Accumulator::group(aggregates)),
+        ))
+    }
+}
+
+/// A group's key, in its map layout, and its accumulators.
+type GroupEntry = (Vec<Directed>, Vec<Accumulator>);
+
+/// Order groups by aggregate values: every group in ascending key order, the
+/// positions of those it returns in result order, and the bytes admitted for
+/// both vectors and the averages. Only averages that are sort keys are
+/// computed for every group; the other values are compared where they
+/// accumulated, and the groups that are not returned are never finished.
+fn rank_groups<W: QueryWorkspace>(
+    groups: BTreeMap<Vec<Directed>, Vec<Accumulator>>,
+    aggregates: &[&Aggregation],
+    order: &GroupOrder,
+    cancellation: &QueryCancellation,
+    memory: &mut QueryMemory<W>,
+) -> Result<(Vec<GroupEntry>, Vec<usize>, u64)> {
+    let count = groups.len();
+    // Averages compare as returned, rounded at their scale; each is computed
+    // once per group.
+    let mut averaged: Vec<usize> = Vec::new();
+    for (key, _) in &order.keys {
+        if let GroupSort::Value(index) = *key
+            && aggregates[index].function == AggregateFunction::Avg
+            && !averaged.contains(&index)
+        {
+            averaged.push(index);
+        }
+    }
+    let averages_len = count
+        .checked_mul(averaged.len())
+        .ok_or_else(|| exhausted("query group budget exceeded"))?;
+    let mut admitted = allocation::add(
+        allocation::add(
+            allocation::vec_bytes::<GroupEntry>(count)?,
+            allocation::vec_bytes::<usize>(count)?,
+        )?,
+        allocation::vec_bytes::<Option<BigDecimal>>(averages_len)?,
+    )?;
+    // Scale alignment during decimal comparisons can allocate as well as
+    // rounding an average. Keep scratch admitted through the sort.
+    let scratch = scalar::PROVISIONAL_DECIMAL_SCRATCH_BYTES;
+    memory.reserve(allocation::add(admitted, scratch)?)?;
+    let mut entries: Vec<GroupEntry> = Vec::with_capacity(count);
+    for entry in groups {
+        cancellation.check()?;
+        entries.push(entry);
+    }
+    let mut averages: Vec<Option<BigDecimal>> = Vec::with_capacity(averages_len);
+    for (_, accumulators) in &entries {
+        cancellation.check()?;
+        for &index in &averaged {
+            let scale = aggregates[index].scale.expect("validated average scale");
+            // An average keeps one digit per place of its scale: admit its
+            // coefficient before computing it.
+            let bytes = accumulators[index].average_bytes(scale);
+            memory.reserve(bytes)?;
+            admitted = allocation::add(admitted, bytes)?;
+            averages.push(accumulators[index].average(scale));
+        }
+    }
+    let mut chosen: Vec<usize> = Vec::with_capacity(count);
+    for position in 0..count {
+        cancellation.check()?;
+        chosen.push(position);
+    }
+    let returned = order.limit.unwrap_or(count).min(count);
+    cancellation::smallest(&mut chosen, returned, cancellation, |&left, &right| {
+        for &(key, descending) in &order.keys {
+            let ordering = match key {
+                GroupSort::Group(position) => {
+                    let slot = order.slot[position];
+                    entries[left].0[slot]
+                        .value
+                        .cmp(&entries[right].0[slot].value)
+                }
+                GroupSort::Value(index) => {
+                    let (a, b) = (&entries[left].1[index], &entries[right].1[index]);
+                    match aggregates[index].function {
+                        AggregateFunction::Count
+                        | AggregateFunction::Sum
+                        | AggregateFunction::Min
+                        | AggregateFunction::Max => a.compare(b),
+                        AggregateFunction::Avg => {
+                            let column = averaged
+                                .iter()
+                                .position(|averaged| *averaged == index)
+                                .expect("every averaged sort key is computed");
+                            let at = |group: usize| &averages[group * averaged.len() + column];
+                            at(left).cmp(at(right))
+                        }
+                    }
+                }
+            };
+            let ordering = if descending {
+                ordering.reverse()
+            } else {
+                ordering
+            };
+            if !ordering.is_eq() {
+                return ordering;
+            }
+        }
+        // Positions follow ascending group key order.
+        left.cmp(&right)
+    })?;
+    chosen.truncate(returned);
+    drop(averages);
+    memory.release(scratch)?;
+    Ok((entries, chosen, admitted))
 }
 
 struct PreparedIndexCollection<'a, R: CollectionRecords, D: DocumentChanges> {
@@ -1566,69 +1824,120 @@ impl BorrowedRow<'_> {
     }
 }
 
-#[derive(Clone, Default)]
-struct Accumulator {
-    count: u64,
-    sum: BigDecimal,
-    min: Option<BigDecimal>,
-    max: Option<BigDecimal>,
+/// What one aggregate keeps for one group: a count; the count and exact sum
+/// of its numeric inputs, for sum and avg; or its extreme input so far, for
+/// min and max. Each aggregate updates only what it returns, and short inputs
+/// never allocate ([`exact`]).
+#[derive(Clone, Debug)]
+enum Accumulator {
+    Count(u64),
+    Sum { count: u64, sum: Exact },
+    Extreme(Option<Exact>),
 }
 
+// The workspace estimate allows 96 bytes for each aggregate of a group.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Accumulator>() <= 96);
+
 impl Accumulator {
+    /// A new group's accumulators, one for each aggregate in order.
+    fn group(aggregates: &[&Aggregation]) -> Vec<Self> {
+        aggregates
+            .iter()
+            .map(|aggregate| match aggregate.function {
+                AggregateFunction::Count => Self::Count(0),
+                AggregateFunction::Sum | AggregateFunction::Avg => Self::Sum {
+                    count: 0,
+                    sum: Exact::default(),
+                },
+                AggregateFunction::Min | AggregateFunction::Max => Self::Extreme(None),
+            })
+            .collect()
+    }
+
     fn add(
         &mut self,
         aggregate: &Aggregation,
         value: Option<&Value>,
         kind: Option<ScalarType>,
     ) -> Result<()> {
-        if aggregate.function == AggregateFunction::Count {
+        if let Self::Count(count) = self {
             if aggregate.field.is_none() || value.is_some_and(|value| !value.is_null()) {
-                self.count += 1;
+                *count += 1;
             }
             return Ok(());
         }
-        match scalar(value, kind)? {
-            Scalar::Missing | Scalar::Null => {}
-            Scalar::Number(value) => {
-                self.count += 1;
-                self.sum += &value;
-                if self.min.as_ref().is_none_or(|current| value < *current) {
-                    self.min = Some(value.clone());
-                }
-                if self.max.as_ref().is_none_or(|current| value > *current) {
-                    self.max = Some(value);
+        let Some(input) = Exact::input(value, kind)? else {
+            return Ok(());
+        };
+        match self {
+            Self::Sum { count, sum } => {
+                *count += 1;
+                sum.add(&input);
+            }
+            Self::Extreme(extreme) => {
+                let better = extreme.as_ref().is_none_or(|current| {
+                    if aggregate.function == AggregateFunction::Min {
+                        input < *current
+                    } else {
+                        input > *current
+                    }
+                });
+                if better {
+                    *extreme = Some(input);
                 }
             }
-            _ => return Err(invalid("numeric aggregate encountered a nonnumeric value")),
+            Self::Count(_) => {}
         }
         Ok(())
+    }
+
+    /// Order by the value a count, sum, min or max returns; an absent min or
+    /// max (null) comes first. Averages are rounded before they compare, see
+    /// [`Self::average`]. Every group keeps the same kind for one aggregate.
+    fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Count(left), Self::Count(right)) => left.cmp(right),
+            (Self::Sum { sum: left, .. }, Self::Sum { sum: right, .. }) => left.cmp(right),
+            (Self::Extreme(left), Self::Extreme(right)) => left.cmp(right),
+            _ => std::cmp::Ordering::Equal,
+        }
+    }
+
+    /// The half-even average at `scale` places, or `None` without input.
+    fn average(&self, scale: i64) -> Option<BigDecimal> {
+        match self {
+            Self::Sum { count, sum } => sum.average(*count, scale),
+            _ => None,
+        }
+    }
+
+    /// Heap bytes that [`Self::average`] at `scale` places retains at most.
+    fn average_bytes(&self, scale: i64) -> u64 {
+        match self {
+            Self::Sum { sum, .. } => sum.average_bytes(scale),
+            _ => 0,
+        }
     }
 
     /// Results keep the field's declared type: decimal fields produce decimal
     /// strings and number fields exact JSON numbers. Counts are integers.
     fn finish(self, aggregate: &Aggregation, kind: Option<ScalarType>) -> Result<Value> {
-        let value = |number: &BigDecimal| numeric_value(number, kind);
-        Ok(match aggregate.function {
-            AggregateFunction::Count => Value::from(self.count),
-            AggregateFunction::Sum => value(&self.sum)?,
-            AggregateFunction::Min => self
-                .min
+        let value = |number: &Exact| numeric_value(&number.decimal(), kind);
+        Ok(match self {
+            Self::Count(count) => Value::from(count),
+            Self::Sum { .. } if aggregate.function == AggregateFunction::Avg => {
+                match self.average(aggregate.scale.expect("validated average scale")) {
+                    Some(average) => numeric_value(&average, kind)?,
+                    None => Value::Null,
+                }
+            }
+            Self::Sum { sum, .. } => value(&sum)?,
+            Self::Extreme(extreme) => extreme
                 .as_ref()
                 .map(value)
                 .transpose()?
                 .unwrap_or(Value::Null),
-            AggregateFunction::Max => self
-                .max
-                .as_ref()
-                .map(value)
-                .transpose()?
-                .unwrap_or(Value::Null),
-            AggregateFunction::Avg if self.count == 0 => Value::Null,
-            AggregateFunction::Avg => value(&exact_average(
-                &self.sum,
-                self.count,
-                aggregate.scale.expect("validated average scale"),
-            ))?,
         })
     }
 }
@@ -1655,11 +1964,11 @@ fn exact_average(sum: &BigDecimal, count: u64, scale: i64) -> BigDecimal {
 
 /// Backing retained by a new group's key of `capacity` slots, and the response
 /// bytes its strings take at the least: each is returned as a quoted string.
-fn group_key_bytes(key: &[Scalar], capacity: usize) -> Result<(u64, usize)> {
-    let mut bytes = allocation::vec_bytes::<Scalar>(capacity)?;
+fn group_key_bytes(key: &[Directed], capacity: usize) -> Result<(u64, usize)> {
+    let mut bytes = allocation::vec_bytes::<Directed>(capacity)?;
     let mut returned = 0usize;
     for part in key {
-        match part {
+        match &part.value {
             Scalar::String(text) => {
                 bytes = allocation::add(bytes, allocation::string_clone_bytes(text)?)?;
                 returned = returned.saturating_add(text.len()).saturating_add(2);

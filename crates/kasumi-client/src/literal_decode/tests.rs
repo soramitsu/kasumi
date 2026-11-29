@@ -102,6 +102,47 @@ fn ordinary_query_preserves_literal_keys_numbers_and_original_page_revision() {
     );
 }
 #[test]
+fn grouped_query_admits_only_the_requested_number_of_results() {
+    let mut options = read_options();
+    options.limits.max_rows = 2;
+    let call = options.admit().unwrap();
+    let query = QueryRequest::new("invoices")
+        .group_by(["/region"])
+        .aggregate("n", Aggregation::count())
+        .sort_desc("/values/n");
+    let groups = proto::QueryResponse {
+        revision: 4,
+        rows: vec![],
+        aggregates_json: vec![
+            raw(&json!({"group":{"region":"eu"},"values":{"n":3}})),
+            raw(&json!({"group":{"region":"jp"},"values":{"n":1}})),
+        ],
+        cursor: None,
+    }
+    .encode_to_vec();
+    for limit in [None, Some(1), Some(2), Some(3), Some(0)] {
+        let query = QueryRequest {
+            limit,
+            ..query.clone()
+        };
+        let literal = serde_json::value::to_raw_value(&query).unwrap();
+        let admissible = matches!(limit, None | Some(1 | 2));
+        // A zero limit reaches the server, which refuses it as an invalid
+        // argument; only more groups than this client admits stop here.
+        assert_eq!(
+            prepare_query(&query, None, &call).is_ok(),
+            admissible || limit == Some(0)
+        );
+        assert_eq!(inputs::query(&literal, &call).is_ok(), admissible);
+        if admissible {
+            assert_eq!(
+                wire::query(&groups, &query, None, &call).is_ok(),
+                limit != Some(1)
+            );
+        }
+    }
+}
+#[test]
 fn query_budget_is_aggregate_across_rows_and_ignored_wire_is_rejected() {
     let mut options = read_options();
     let expected = json!({"x":"data"});
@@ -764,6 +805,7 @@ async fn literal_query_decoder_accepts_exactly_what_typed_decoding_accepts() {
         r#"{"collection":"docs","filter":{"or":[{"/a":null},{"/b":{"in":[1,"x",true]}}],"not":{"/tags":{"contains":"t"}},"and":[{"/c":{"exists":false}}]}}"#,
         r#"{"collection":"docs","filter":{"/x":{"eq":{"$serde_json::private::Number":"7"}}}}"#,
         r#"{"collection":"docs","search":{"index":"body","query":"東京"},"group_by":["/s"],"aggregate":{"n":{"count":"*"},"m":{"avg":"/v","scale":2}}}"#,
+        r#"{"collection":"docs","group_by":["/s"],"aggregate":{"n":{"count":"*"}},"sort":["-/values/n","/group/s"],"limit":5}"#,
         r#"{"collection":"docs","limit":null,"cursor":null}"#,
         r#"{"collection":"docs","filter":{"/s":"x"},"sort":["-/at"],"paging":"seek","cursor":"7b7d"}"#,
         r#"{"collection":"docs","paging":"snapshot"}"#,

@@ -195,6 +195,10 @@ pub(super) fn query(
     let mut revision = None;
     let mut rows = 0usize;
     let mut aggregates = 0usize;
+    let result_limit = request
+        .result_limit()
+        .unwrap_or(call.limits.max_rows)
+        .min(call.limits.max_rows);
     let mut cursor = None;
     let mut budget = TokenBudget::default();
     while let Some((key, value)) = fields.next()? {
@@ -206,7 +210,7 @@ pub(super) fn query(
                 if request.is_aggregate() {
                     return Err(invalid("aggregate query returned rows"));
                 }
-                if rows > request.page_size().min(call.limits.max_rows) {
+                if rows > result_limit {
                     return Err(exhausted());
                 }
                 let value = row(value, call)?;
@@ -218,7 +222,7 @@ pub(super) fn query(
                 if !request.is_aggregate() {
                     return Err(invalid("row query returned aggregates"));
                 }
-                if aggregates > call.limits.max_rows {
+                if aggregates > result_limit {
                     return Err(exhausted());
                 }
                 tokens::admit_with(value, call, &mut budget)?;

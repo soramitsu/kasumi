@@ -356,6 +356,22 @@ async fn native_sdk_query_feed_schema_preserve_literal_values_and_admission() {
     drop(shared_result);
     drained(&resources).await;
 
+    let grouped = aggregate
+        .group_by(["/n"])
+        .sort_asc("/values/$serde_json::private::Number")
+        .limit(1);
+    let groups = data.query(bearer, &grouped, &options()).await.unwrap();
+    assert!(groups.rows.is_empty() && groups.cursor.is_none());
+    assert_eq!(
+        groups.aggregates,
+        [json!({
+            "group":{"n":9},
+            "values":{"$serde_json::private::Number":1, "$serde_json::private::RawValue":1}
+        })]
+    );
+    drop(groups);
+    drained(&resources).await;
+
     let feed_request = ReadChangeFeed {
         collections: BTreeSet::from(["literal".into()]),
         start: ChangeFeedStart::Beginning,

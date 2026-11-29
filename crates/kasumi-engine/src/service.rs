@@ -2984,10 +2984,16 @@ impl Database {
             );
         }
         for query in &request.queries {
-            if query.page_size() == 0 || query.page_size() > state.limits.max_page_size {
+            if query
+                .result_limit()
+                .is_some_and(|limit| limit == 0 || limit > state.limits.max_page_size)
+            {
                 return Err(Error::new(
                     ErrorCode::InvalidArgument,
-                    "snapshot query row limit outside bounds",
+                    format!(
+                        "snapshot query limit must be between 1 and {}",
+                        state.limits.max_page_size
+                    ),
                 ));
             }
         }
@@ -3573,10 +3579,13 @@ impl Database {
         let request = &input.request;
         let digest = query_digest(request)?;
         let term = self.group.current_term();
-        if request.page_size() == 0 || request.page_size() > state.limits.max_page_size {
+        if request
+            .result_limit()
+            .is_some_and(|limit| limit == 0 || limit > state.limits.max_page_size)
+        {
             return Err(Error::new(
                 ErrorCode::InvalidArgument,
-                "page limit outside allowed range",
+                format!("limit must be between 1 and {}", state.limits.max_page_size),
             ));
         }
         let strict = state.policy.strict_read_audit

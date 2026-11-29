@@ -1182,7 +1182,7 @@ fn tools() -> &'static Vec<Tool> {
             "properties":{"and":filters,"or":filters,"not":filter_ref},
             "additionalProperties":false
         });
-        let sort = json!({"type":"string","pattern":"^-?/","maxLength":1025,"description":"JSON Pointer, prefixed with - for descending order, e.g. -/amount"});
+        let sort = json!({"type":"string","pattern":"^-?/","maxLength":1031,"description":"Prefix a JSON Pointer with - for descending order. Sort rows by document fields (e.g. -/amount) and groups by group fields (e.g. /group/region) or named aggregates (e.g. -/values/revenue)."});
         let count = json!({"type":"string","maxLength":1024,"description":"* counts matching documents; a JSON Pointer counts non-null values","anyOf":[{"const":"*"},{"pattern":"^/"}]});
         let mut aggregates = vec![object(json!({"count":count}),json!(["count"]))];
         for function in ["sum","min","max"] {
@@ -1200,7 +1200,7 @@ fn tools() -> &'static Vec<Tool> {
             "select":{"type":"array","items":pointer,"maxItems":64,"description":"Return only these fields, keeping their nesting"},
             "group_by":{"type":"array","items":pointer,"maxItems":8},
             "aggregate":aggregate,
-            "limit":{"type":"integer","minimum":1,"maximum":1000,"default":100},
+            "limit":{"type":"integer","minimum":1,"maximum":1000,"description":"Maximum rows per page or groups in the aggregate result. Omit for the default page size of 100 rows or to return all groups within query limits."},
             "cursor":{"type":"string","description":"From the previous page; resubmit the otherwise identical query"},
             "paging":{"enum":["snapshot","seek"],"default":"snapshot","description":"snapshot: every page reads the first page's snapshot; cursors expire after about a minute and results are size-bounded. seek: walk a unique index without limits; the filter fixes its leading fields with equality (plus one range on the next field) and sort lists the rest"},
             "allow_scan":{"type":"boolean","default":false,"description":"Permit fields without a declared index; scans are bounded and slower"}

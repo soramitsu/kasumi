@@ -56,8 +56,11 @@ pub(crate) fn prepare_query(
     call: &Call,
 ) -> Result<Arc<Prepared>, ClientError> {
     let input = snapshot_decode::encode(request, call)?;
-    if !request.is_aggregate()
-        && (request.page_size() == 0 || request.page_size() > call.limits.max_rows)
+    // More rows or groups than this client admits exhaust its budget. A zero
+    // limit is the server's to refuse as an invalid argument.
+    if request
+        .result_limit()
+        .is_some_and(|limit| limit > call.limits.max_rows)
     {
         return Err(exhausted());
     }

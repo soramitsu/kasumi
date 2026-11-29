@@ -90,10 +90,10 @@ Filters nest at most 16 levels and hold at most 256 conditions.
 
 ### Indexes and scans
 
-Filtering, sorting or grouping on a field needs a declared index on it. A
-query on an undeclared field fails with `INDEX_REQUIRED` unless it sets
-`"allow_scan": true`. Scans read documents and stay bounded by the tenant's
-candidate limit, so declare indexes for anything on a hot path.
+Filtering, sorting, grouping or aggregating on a document field needs a
+declared index. A query on an undeclared field fails with `INDEX_REQUIRED`
+unless it sets `"allow_scan": true`. Scans read documents and stay bounded by
+the tenant's candidate limit, so declare indexes for anything on a hot path.
 
 The planner evaluates the conditions of a filter cheapest first. It uses index
 cardinalities (an equality on a rare value runs before a broad range), walks
@@ -103,15 +103,16 @@ in your JSON does not affect performance.
 
 ## Sorting
 
-`sort` lists up to 8 keys: a JSON Pointer, prefixed with `-` for descending.
-Ties fall back to document ID order.
+`sort` lists up to 8 JSON Pointers in priority order. Prefix a pointer with
+`-` for descending order. Row queries use document IDs to break ties.
+[Aggregate queries](#aggregates) sort the returned groups.
 
 ```json
 "sort": ["-/amount", "/created_at"]
 ```
 
 Values order as: absent, null, booleans, numbers, strings. Array fields cannot
-be sort keys. A search query without `sort` is ordered by relevance.
+be sort keys. Search results without `sort` return rows in relevance order.
 
 ## Selecting fields
 
@@ -130,8 +131,9 @@ a struct of the same shape.
 
 ## Pages
 
-`limit` (default 100, at most the tenant's `max_page_size`, 1000 by default)
-caps rows per page. A page also stays within the tenant's `max_result_bytes`
+For row queries, `limit` caps rows per page. The default is 100. An explicit
+limit can go up to the tenant's `max_page_size` (1000 by default).
+A page also stays within the tenant's `max_result_bytes`
 (8 MiB by default); a page of large documents may hold fewer rows, and then
 returns a cursor. If a single row together with the required cursor exceeds
 the byte limit, the query fails with `RESOURCE_EXHAUSTED`; select fewer fields
@@ -208,7 +210,8 @@ read resident documents only; they do not walk archived history.
 
 ## Aggregates
 
-A query with `aggregate` returns groups instead of rows. Name each aggregate:
+A query with `aggregate` returns one entry per group. This query ranks
+regions by revenue from paid invoices and returns the top five.
 
 ```json
 {
@@ -221,7 +224,9 @@ A query with `aggregate` returns groups instead of rows. Name each aggregate:
     "revenue": {"sum": "/amount"},
     "largest": {"max": "/amount"},
     "mean": {"avg": "/amount", "scale": 2}
-  }
+  },
+  "sort": ["-/values/revenue", "/group/region"],
+  "limit": 5
 }
 ```
 
@@ -230,16 +235,40 @@ QueryRequest::new("invoices")
     .filter(Filter::new().eq("/status", "paid"))
     .group_by(["/region"])
     .aggregate("invoices", Aggregation::count())
+    .aggregate("with_due_date", Aggregation::count_of("/due_at"))
     .aggregate("revenue", Aggregation::sum("/amount"))
+    .aggregate("largest", Aggregation::max("/amount"))
     .aggregate("mean", Aggregation::avg("/amount", 2))
+    .sort_desc("/values/revenue")
+    .sort_asc("/group/region")
+    .limit(5)
 ```
 
-The response's `aggregates` holds one entry per group, ordered by group key:
+Each entry in the response's `aggregates` array has this shape.
 
 ```json
-{"group": {"region": "eu"}, "values": {"invoices": 12, "revenue": 4310.75, "mean": 359.23}}
+{"group": {"region": "eu"}, "values": {"invoices": 12, "with_due_date": 9, "revenue": 4310.75, "largest": 650, "mean": 359.23}}
 ```
 
+- Sort by a named aggregate with `/values/<name>`, or by a grouping field with
+  `/group` followed by its original JSON Pointer. Here `-/values/revenue` sorts
+  the highest total first and `/group/region` orders equal totals by region.
+  Escape `/` and `~` in aggregate names as `~1` and `~0`.
+- With no `sort`, groups appear in ascending `group_by` order. The same group
+  key breaks any ties left by an explicit sort.
+- Values sort as they are returned: numbers and decimal strings numerically
+  and exactly, averages after rounding at their `scale`, and a `null` `min`,
+  `max` or `avg` before any number. Group fields sort as scalars do: absent,
+  null, booleans, numbers, then strings.
+- `limit` caps the number of groups returned after sorting. Each regional
+  total above includes every paid invoice in that region. An explicit limit
+  must be between 1 and the tenant's `max_page_size`. Omit it to return all
+  groups in one response, subject to the group and result-byte budgets. The
+  native SDK decoders, and `kasumictl` with them, also refuse more groups than
+  their `max_rows` decode limit (1,000 by default) with `RESOURCE_EXHAUSTED`;
+  set a `limit` to read the top groups of a larger result. A limited response
+  does not say whether more groups exist; ask for one more group than you
+  show to find out.
 - `{"count": "*"}` counts matching documents; `{"count": "/f"}` counts
   documents where `/f` is present and not null.
 - `sum`, `min`, `max` and `avg` need a numeric field and skip absent or null
@@ -249,11 +278,23 @@ The response's `aggregates` holds one entry per group, ordered by group key:
 - An empty group sums to `0`; its `min`, `max` and `avg` are `null`.
 - `group_by` keys are scalar fields; a missing key is omitted from `group`,
   which keeps it distinct from an explicit `null`.
-- `sort`, `select` and `limit` do not apply to aggregate queries and are
-  rejected. Groups are bounded by `max_query_groups` (10,000 by default).
+- `select` is available only for row queries. The tenant's `max_query_groups`
+  bounds the number of groups Kasumi can hold during aggregation (10,000 by
+  default). A `limit` with a `sort` on group fields only holds just the groups
+  it can return. Ranking by a value holds every matching group until the end,
+  so ranking by revenue counts every matching region toward that budget, even
+  when the query returns only five. The whole response stays within
+  `max_result_bytes`, as a row page does.
 
 Counting matching documents (`{"count": "*"}` without `group_by`) under an
 indexed filter reads no documents at all: it is answered from the indexes.
+Counts grouped by one indexed field (a single `group_by` field with a declared
+index and only `{"count": "*"}` aggregates) are answered from that field's
+index too: always without a filter, and under a filter whenever intersecting
+the index costs less than reading the matching documents. In a collection with
+[archived history](history.md), queries still load their matching archived
+bodies first, so an unavailable archive returns `UNAVAILABLE` for counts as
+for every other query.
 
 ## Full-text search
 

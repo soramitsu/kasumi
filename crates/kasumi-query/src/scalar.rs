@@ -97,6 +97,15 @@ pub(crate) fn decimal(text: &str) -> Result<BigDecimal> {
 /// that `normalized` makes. Other text, including a `+` sign, an exponent or
 /// digit separators, returns `None` for the general parser and its limits.
 fn short_decimal(text: &str) -> Option<BigDecimal> {
+    let (coefficient, scale) = short_parts(text)?;
+    Some(BigDecimal::new(BigInt::from(coefficient), scale))
+}
+
+/// The normalized coefficient and scale `short_decimal` builds its value
+/// from, without allocating: zero is `(0, 0)`, and otherwise the coefficient
+/// has no trailing zero, is below 10^18 in magnitude, and the scale is
+/// between -17 and 17.
+pub(crate) fn short_parts(text: &str) -> Option<(i64, i64)> {
     let (negative, unsigned) = match text.as_bytes() {
         [b'-', rest @ ..] => (true, rest),
         bytes => (false, bytes),
@@ -125,7 +134,7 @@ fn short_decimal(text: &str) -> Option<BigDecimal> {
         return None;
     }
     if coefficient == 0 {
-        return Some(BigDecimal::new(BigInt::from(0), 0));
+        return Some((0, 0));
     }
     while coefficient % 10 == 0 {
         coefficient /= 10;
@@ -134,7 +143,7 @@ fn short_decimal(text: &str) -> Option<BigDecimal> {
     if negative {
         coefficient = -coefficient;
     }
-    Some(BigDecimal::new(BigInt::from(coefficient), scale))
+    Some((coefficient, scale))
 }
 
 fn parse_decimal(text: &str) -> Result<BigDecimal> {

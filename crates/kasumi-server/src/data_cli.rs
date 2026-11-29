@@ -54,7 +54,9 @@ Options, in any order before the command, checked before connecting:
     --expect-principal <principal> --expect-family-id <uuid>   (all four together)
   --timeout-ms <milliseconds>   (default 30000, from process start; per request in a session)
 JSON arguments are inline, @path to read a file, or - for standard input (once).
-Sort fields are JSON Pointers; prefix with - to sort descending (e.g. -/amount).
+Prefix a sort field with - for descending order (e.g. -/amount). In aggregate
+queries, sort by group fields (e.g. /group/region) or named aggregates
+(e.g. -/values/revenue). The limit caps the number of groups returned.
 Every command prints one JSON document and exits with its error class status.";
 
 /// Reads larger than one request are refused before parsing.
