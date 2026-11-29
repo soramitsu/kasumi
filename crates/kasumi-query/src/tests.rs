@@ -251,6 +251,70 @@ fn missing_null_empty_array_and_select_remain_distinct() {
 }
 
 #[test]
+fn restricted_absence_posting_distinguishes_null_and_empty_arrays_within_candidate_budget() {
+    use crate::source_test_utils::{ResidentSource, query_memory};
+    let collections = collection(
+        definition(&[
+            ("/selected", ScalarType::Boolean),
+            ("/tags", ScalarType::StringArray),
+        ]),
+        vec![
+            json!({"selected":true}),
+            json!({"selected":true, "tags":null}),
+            json!({"selected":true, "tags":[]}),
+            json!({"selected":false}),
+            json!({"selected":false}),
+            json!({"selected":false}),
+        ],
+    );
+    let indexes = QueryIndexes::build_fixture(&collections).unwrap();
+    let limits = Limits {
+        max_query_candidates: 3,
+        ..Limits::default()
+    };
+    let execute =
+        |filter| indexes.execute_fixture(&collections, &request().filter(filter), &limits);
+    assert_eq!(
+        execute(Filter::new().missing("/tags")).unwrap_err().code,
+        ErrorCode::ResourceExhausted
+    );
+    assert_eq!(
+        ids(execute(Filter::new().eq("/selected", true).missing("/tags")).unwrap()),
+        ["000"]
+    );
+    assert_eq!(
+        ids(execute(Filter::new().eq("/selected", false).missing("/tags")).unwrap()),
+        ["003", "004", "005"]
+    );
+    // A directory or search source can supply IDs outside the resident index.
+    let source = ResidentSource {
+        collection: &collections["docs"],
+        indexes: &indexes,
+    };
+    let restricted: structured::IdSet = ["000", "001", "external"]
+        .map(Arc::from)
+        .into_iter()
+        .collect();
+    let query = request().filter(Filter::new().missing("/tags"));
+    let matches = indexes.collections["docs"]
+        .fallback_candidates(
+            &source,
+            &structured::plan(&query.filter).unwrap(),
+            Some(&restricted),
+            false,
+            false,
+            3,
+            &QueryCancellation::default(),
+            &mut query_memory(),
+        )
+        .unwrap();
+    assert_eq!(
+        matches.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+        ["000", "external"]
+    );
+}
+
+#[test]
 fn groups_distinguish_absent_and_null_and_skip_empty_numeric_inputs() {
     let collections = collection(
         definition(&[("/group", ScalarType::String), ("/n", ScalarType::Number)]),
@@ -644,30 +708,36 @@ fn average_bytes_bound_every_average_coefficient() {
 fn aggregate_responses_fit_the_result_byte_limit_with_their_envelope() {
     let collections = collection(
         definition(&[("/k", ScalarType::String)]),
-        vec![json!({"k":"a"}), json!({"k":"b"})],
+        vec![json!({"k":"a"}), json!({"k":"b\"c"}), json!({"k":"d\\e"})],
     );
     let indexes = QueryIndexes::build_fixture(&collections).unwrap();
     let query = request()
         .group_by(["/k"])
         .aggregate("n", Aggregation::count())
-        .limit(1);
-    let response = run(&collections, &query).unwrap();
-    // The largest revision is the envelope the limit has to hold.
-    let whole = serde_json::to_vec(&QueryResponse {
-        revision: u64::MAX,
-        ..response.clone()
-    })
-    .unwrap()
-    .len();
-    for (max_result_bytes, fits) in [(whole, true), (whole - 1, false)] {
-        let limits = Limits {
-            max_result_bytes,
-            ..Limits::default()
-        };
-        let result = indexes.execute_fixture(&collections, &query, &limits);
-        match fits {
-            true => assert_eq!(result.unwrap().aggregates, response.aggregates),
-            false => assert_eq!(result.unwrap_err().code, ErrorCode::ResourceExhausted),
+        .sort_desc("/values/n");
+    for groups in [1, 3] {
+        let query = query.clone().limit(groups);
+        let response = indexes
+            .execute_fixture(&collections, &query, &Limits::default())
+            .unwrap();
+        assert_eq!(response.aggregates.len(), groups);
+        // Include the largest revision, escaped strings and inter-group commas.
+        let whole = serde_json::to_vec(&QueryResponse {
+            revision: u64::MAX,
+            ..response.clone()
+        })
+        .unwrap()
+        .len();
+        for (max_result_bytes, fits) in [(whole, true), (whole - 1, false)] {
+            let limits = Limits {
+                max_result_bytes,
+                ..Limits::default()
+            };
+            let result = indexes.execute_fixture(&collections, &query, &limits);
+            match fits {
+                true => assert_eq!(result.unwrap().aggregates, response.aggregates),
+                false => assert_eq!(result.unwrap_err().code, ErrorCode::ResourceExhausted),
+            }
         }
     }
 }
@@ -2555,6 +2625,7 @@ fn selective_equality_checks_range_survivors_and_preserves_index_only_planning()
             &source,
             &filter,
             &tree.ids,
+            true,
             false,
             true,
             10,
@@ -2596,6 +2667,7 @@ fn selective_equality_checks_range_survivors_and_preserves_index_only_planning()
             &corrupt_source,
             &filter,
             &tree.ids,
+            true,
             false,
             true,
             10,

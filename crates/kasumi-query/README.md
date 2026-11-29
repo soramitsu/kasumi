@@ -9,10 +9,11 @@ tenant engine owns authorization, revision assignment, and snapshot pagination.
 
 The query language is specified in [docs/query-language.md](../../docs/query-language.md).
 Field paths are JSON Pointers. Declared indexes maintain ordered scalar postings
-and a separate presence set. Filters consult those postings. Document fields
-used in filters, sorts, grouping or aggregates need a declared index unless
-the query sets `allow_scan: true`. A collection-wide query walks the resident
-ID set and remains candidate-budget limited.
+and a separate presence set. On a resident collection, `exists: false` reads
+the posting for absent fields directly. Nulls and empty arrays are present.
+Document fields used in filters, sorts, grouping or aggregates need a declared
+index unless the query sets `allow_scan: true`. A collection-wide query walks
+the resident ID set and remains candidate-budget limited.
 
 Filters normalize to one test per operator, and a field's lower and upper bounds
 form a single range walked once in index order. Conjuncts run cheapest first:
@@ -56,8 +57,23 @@ fields; count is a JSON integer. Empty sum is zero; empty min/max/average are
 null. Average requires scale 0–1000 and uses integer arithmetic for one final
 half-even rounding. Values sort as returned: numerically, averages after their
 rounding, null first. Group cardinality and serialized result bytes are explicitly
-bounded by tenant limits; a group-ordered limit holds only the groups it can
-return, while a value-ordered one holds every group until it ranks them.
+bounded by tenant limits. A group-ordered limit holds only the groups it can
+return. Value-ordered queries count every matching group toward the group
+budget. When the index proves those groups fit, a limited count-ranked query
+can keep just the best groups encountered so far.
+
+For selective grouped counts with few distinct group values, the planner can
+look up each matching ID in the group postings. It can also build a temporary
+hash set of matching IDs and scan the group postings once. It uses posting
+sizes to compare these costs with ordered intersections and document reads.
+For a narrow equality or range on a resident scalar index, several matches can
+share one filter value. After reading the first document's group, Kasumi can
+count subsequent IDs from that filter value by checking the group's posting.
+It reads another document whenever an ID belongs to a different group. If
+none of the first eight documents identifies the group of a subsequent ID,
+the remaining reads proceed in document ID order.
+When the filter requires a particular value for the group field itself, the
+only possible group's count is the number of matching IDs.
 
 `execute_page` copies only the first page: at most `limit` rows and
 `max_result_bytes`. A row that cannot fit alone returns `RESOURCE_EXHAUSTED`;

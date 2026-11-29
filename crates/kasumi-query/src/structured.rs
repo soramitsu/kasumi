@@ -115,6 +115,19 @@ impl<'a> IntoIterator for &'a Posting {
     }
 }
 
+/// A narrow scalar filter partitions its matches into disjoint value postings.
+/// Buffer their references on the stack so walking their IDs later requires
+/// just one tree iterator, the same workspace as walking the candidate set.
+const MAX_FILTER_POSTINGS: usize = 128;
+pub(crate) struct GroupPostings<'a>(std::array::IntoIter<Option<&'a Posting>, MAX_FILTER_POSTINGS>);
+
+impl<'a> Iterator for GroupPostings<'a> {
+    type Item = &'a Posting;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().flatten()
+    }
+}
+
 /// Sharing lasts only for the current document. Correlated fields can grow
 /// or shrink the same immutable ID root even when their scalar keys differ.
 struct DocumentPostings<'a> {
@@ -439,6 +452,74 @@ fn old_owner_mismatch() -> Error {
 }
 
 impl Structured {
+    /// Recover the filter's value order when repeated values can save record
+    /// reads during grouping. The caller has already applied this single leaf
+    /// to the complete resident universe and checked the candidate budget.
+    pub(crate) fn group_postings<'a, W: crate::QueryWorkspace>(
+        &'a self,
+        node: &Node<'_>,
+        matches: usize,
+        cancellation: &QueryCancellation,
+        memory: &mut crate::QueryMemory<W>,
+    ) -> Result<Option<GroupPostings<'a>>> {
+        let Node::Leaf { path, test } = node else {
+            return Ok(None);
+        };
+        let Some(field) = self.fields.get(*path) else {
+            return Ok(None);
+        };
+        if matches < 2
+            || matches > self.ids.len() / 2
+            || field.entries.len() == self.ids.len()
+            || matches!(
+                field.kind,
+                ScalarType::StringArray | ScalarType::NumberArray
+            )
+        {
+            return Ok(None);
+        }
+        let mut postings = [None; MAX_FILTER_POSTINGS];
+        match test {
+            Test::Eq(value) => {
+                let key = scalar(Some(value), Some(field.kind))?;
+                postings[0] = field.entries.get(&key).filter(|p| p.len() == matches);
+                if postings[0].is_none() {
+                    return Ok(None);
+                }
+            }
+            Test::Range { lower, upper } => {
+                let range = index_range(*lower, *upper, Some(field.kind))?;
+                if empty_range(&range) {
+                    return Ok(None);
+                }
+                let iterator = crate::workspace::imbl_iterator_bytes()?;
+                memory.reserve(iterator)?;
+                let mut rows = 0;
+                let mut count = 0;
+                for (key, posting) in field.entries.range(range) {
+                    cancellation.check()?;
+                    if matches!(key, Scalar::Missing | Scalar::Null) {
+                        continue;
+                    }
+                    if count == postings.len() {
+                        break;
+                    }
+                    postings[count] = Some(posting);
+                    count += 1;
+                    rows += posting.len();
+                }
+                memory.release(iterator)?;
+                // Disjointness makes rows an exact count. A run of singletons
+                // has no following IDs on which to reuse the first group.
+                if rows != matches || count > matches / 2 {
+                    return Ok(None);
+                }
+            }
+            _ => return Ok(None),
+        }
+        Ok(Some(GroupPostings(postings.into_iter())))
+    }
+
     pub fn update<D: DocumentChanges + ?Sized>(&self, changes: &D) -> ReadResult<Self, D::Failure> {
         let mut next = self.clone();
         next.unique = self.unique_delta(changes, |id, is_new| {
@@ -790,6 +871,20 @@ pub(crate) enum Node<'a> {
     And(Vec<Node<'a>>),
     Or(Vec<Node<'a>>),
     Not(Box<Node<'a>>),
+}
+
+impl<'a> Node<'a> {
+    /// Equality on a conjunct fixes this field for every surviving document.
+    pub(crate) fn fixed_value(&self, field: &str) -> Option<&'a Value> {
+        match self {
+            Self::Leaf {
+                path,
+                test: Test::Eq(value),
+            } if *path == field => Some(value),
+            Self::And(children) => children.iter().find_map(|child| child.fixed_value(field)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1259,7 +1354,13 @@ impl Structured {
     /// Upper bound on matching IDs, read from index cardinalities without
     /// touching documents. `None` means the node needs document scans or a
     /// complement over its input; such nodes are evaluated last.
-    fn estimate(&self, node: &Node<'_>, universe: usize, budget: usize) -> Result<Option<usize>> {
+    fn estimate(
+        &self,
+        node: &Node<'_>,
+        universe: usize,
+        budget: usize,
+        resident_universe: bool,
+    ) -> Result<Option<usize>> {
         Ok(match node {
             Node::All => Some(universe),
             // A complement depends on its input, except that of every document.
@@ -1267,7 +1368,9 @@ impl Structured {
             Node::And(children) => {
                 let mut best = None;
                 for child in children {
-                    if let Some(estimate) = self.estimate(child, universe, budget)? {
+                    if let Some(estimate) =
+                        self.estimate(child, universe, budget, resident_universe)?
+                    {
                         best = Some(best.map_or(estimate, |best: usize| best.min(estimate)));
                     }
                 }
@@ -1276,7 +1379,7 @@ impl Structured {
             Node::Or(children) => {
                 let mut total = 0usize;
                 for child in children {
-                    match self.estimate(child, universe, budget)? {
+                    match self.estimate(child, universe, budget, resident_universe)? {
                         Some(estimate) => total = total.saturating_add(estimate),
                         None => return Ok(None),
                     }
@@ -1300,6 +1403,11 @@ impl Structured {
                         ids(value).map(|count| total.saturating_add(count))
                     })?,
                     Test::Exists(true) => index.present.len(),
+                    Test::Exists(false) if resident_universe => index
+                        .entries
+                        .get(&Scalar::Missing)
+                        .map_or(0, Posting::len)
+                        .min(universe),
                     Test::Exists(false) => universe.saturating_sub(index.present.len()),
                     Test::Range { lower, upper } => {
                         let range = index_range(*lower, *upper, kind)?;
@@ -1323,7 +1431,12 @@ impl Structured {
 
     /// Conjuncts run from the most selective indexed test to scans and
     /// complements, each over the survivors of the previous ones.
-    fn conjunct_order(&self, children: &[Node<'_>], universe: usize) -> Result<Vec<usize>> {
+    fn conjunct_order(
+        &self,
+        children: &[Node<'_>],
+        universe: usize,
+        resident_universe: bool,
+    ) -> Result<Vec<usize>> {
         let mut ranked = Vec::with_capacity(children.len());
         let mut budget = universe;
         // Exact posting sizes first, so range walks stop at the best of them.
@@ -1341,7 +1454,7 @@ impl Structured {
                 if range(child) != pass {
                     continue;
                 }
-                let estimate = self.estimate(child, universe, budget)?;
+                let estimate = self.estimate(child, universe, budget, resident_universe)?;
                 if let Some(estimate) = estimate {
                     budget = budget.min(estimate);
                 }
@@ -1386,7 +1499,9 @@ impl Structured {
                 Node::And(children) if !children.is_empty() => {
                     let mut survivors = None;
                     let mut survivor_bytes = 0;
-                    for i in self.conjunct_order(children, restrict.unwrap_or(&self.ids).len())? {
+                    for i in
+                        self.conjunct_order(children, restrict.unwrap_or(&self.ids).len(), false)?
+                    {
                         let before = memory.live_bytes();
                         let input = survivors.as_ref().or(restrict);
                         let Some(next) = self.stored_candidates(
@@ -1537,6 +1652,7 @@ impl Structured {
         source: &S,
         node: &Node<'_>,
         universe: &IdSet,
+        resident_universe: bool,
         allow_scan: bool,
         allow_index_reads: bool,
         cap: usize,
@@ -1568,12 +1684,13 @@ impl Structured {
             }
             Node::And(children) => {
                 let mut survivors: Option<IdSet> = None;
-                for position in self.conjunct_order(children, universe.len())? {
+                for position in self.conjunct_order(children, universe.len(), resident_universe)? {
                     let input = survivors.as_ref().unwrap_or(universe);
                     let next = self.candidates(
                         source,
                         &children[position],
                         input,
+                        resident_universe,
                         allow_scan,
                         allow_index_reads,
                         cap,
@@ -1594,6 +1711,7 @@ impl Structured {
                         source,
                         child,
                         universe,
+                        resident_universe,
                         allow_scan,
                         allow_index_reads,
                         cap,
@@ -1618,6 +1736,7 @@ impl Structured {
                     source,
                     child,
                     universe,
+                    resident_universe,
                     allow_scan,
                     allow_index_reads,
                     cap,
@@ -1638,7 +1757,7 @@ impl Structured {
                     && !universe.ptr_eq(&self.ids)
                     && universe.len().saturating_mul(8) < self.ids.len()
                     && self
-                        .estimate(node, self.ids.len(), universe.len())?
+                        .estimate(node, self.ids.len(), universe.len(), resident_universe)?
                         .is_some_and(|size| size > universe.len())
                 {
                     let prepared = PreparedTest::new(test, kind)?;
@@ -1671,6 +1790,7 @@ impl Structured {
                         test,
                         universe,
                         universe.ptr_eq(&self.ids),
+                        resident_universe,
                         cap,
                         cancellation,
                     )?),
@@ -1754,6 +1874,7 @@ impl crate::CollectionIndexes {
             source,
             filter,
             universe,
+            universe.ptr_eq(&self.structured.ids) && !universe.is_empty(),
             allow_scan,
             allow_index_reads,
             cap,
@@ -1807,6 +1928,7 @@ impl FieldIndex {
         test: &Test<'_>,
         universe: &IdSet,
         whole: bool,
+        resident_universe: bool,
         cap: usize,
         cancellation: &QueryCancellation,
     ) -> Result<IdSet> {
@@ -1860,11 +1982,17 @@ impl FieldIndex {
         };
         match test {
             Test::Exists(true) => add(&Posting::Many(self.present.clone()))?,
-            Test::Exists(false) if whole => {
-                candidates = complement(universe, &self.present, cancellation)?;
-                check_size(candidates.len(), cap)?;
+            Test::Exists(false) if resident_universe => {
+                // Only an absent field contributes to this posting. Null and
+                // empty arrays are present. Every resident survivor belongs
+                // to exactly one of presence and absence.
+                if let Some(missing) = self.entries.get(&Scalar::Missing) {
+                    add(missing)?;
+                }
             }
             Test::Exists(false) => {
+                // A source can supply IDs outside the resident index. Preserve
+                // presence testing within that independently selected universe.
                 for id in universe {
                     cancellation.check()?;
                     if !self.present.contains(id) {

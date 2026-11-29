@@ -35,6 +35,7 @@ struct LoanSource {
     primary_ids: Option<Vec<String>>,
     fail_primary: bool,
     expected: RefCell<Vec<Option<u64>>>,
+    loan_ids: Option<RefCell<Vec<String>>>,
 }
 impl LoanSource {
     fn new() -> Self {
@@ -88,6 +89,7 @@ impl LoanSource {
             primary_ids: None,
             fail_primary: false,
             expected: RefCell::new(vec![]),
+            loan_ids: None,
         }
     }
     fn query(&self) -> QueryRequest {
@@ -105,6 +107,159 @@ impl LoanSource {
         }
     }
 }
+
+fn grouped_count_fixture() -> (LoanSource, QueryRequest) {
+    use serde_json::json;
+
+    let mut source = LoanSource::new();
+    source.definition.indexes = serde_json::from_value(json!([
+        {"name":"bucket","fields":[{"path":"/bucket","kind":"number"}]},
+        {"name":"group","fields":[{"path":"/group","kind":"number"}]},
+    ]))
+    .unwrap();
+    // Buckets zero and three are uniform. Bucket one changes group twice. Most later
+    // groups are distinct, making a scan of the grouping dictionary costly.
+    source.encoded = (0..256)
+        .map(|i| {
+            let group = match i {
+                0..4 => 0,
+                4 | 5 | 7 | 10 => 1,
+                6 => 2,
+                12..16 => 3,
+                _ => i,
+            };
+            let id = format!("d{i:03}");
+            // Buckets four through seven interleave in document ID order.
+            let bucket = if (16..32).contains(&i) {
+                4 + i % 4
+            } else {
+                i / 4
+            };
+            let mut body = json!({"bucket":bucket});
+            if i != 9 {
+                body["group"] = if i == 8 { Value::Null } else { json!(group) };
+            }
+            let doc = json!({"id":id,"version":7,"body":body});
+            (id, doc.to_string())
+        })
+        .collect();
+    source.indexes = QueryIndexes::build([document_source::BoundSource::new(&source)]).unwrap();
+    let request = QueryRequest::new("docs")
+        .group_by(["/group"])
+        .aggregate("n", Aggregation::count())
+        .aggregate("rows", Aggregation::count())
+        .sort_desc("/values/n");
+    (source, request)
+}
+
+fn counted_query(
+    source: &LoanSource,
+    request: &QueryRequest,
+    limits: &Limits,
+) -> ReadResult<QueryResponse, Marker> {
+    source.calls.set(0);
+    source
+        .indexes
+        .execute(source, request, limits, &mut query_memory())
+}
+
+#[test]
+fn grouped_counts_read_seeds_and_verify_the_remaining_filter_posting() {
+    let (mut source, request) = grouped_count_fixture();
+    let equal = request.clone().filter(Filter::new().eq("/bucket", 0));
+    let range = request
+        .clone()
+        .filter(Filter::new().gte("/bucket", 0).lt("/bucket", 2));
+    // All four groups in bucket two differ. Probing resumes in bucket three
+    // and its four IDs need only one document read.
+    let recovered = request.filter(Filter::new().gte("/bucket", 2).lt("/bucket", 4));
+    let limits = Limits::default();
+    for (request, seeds, documents) in [(&equal, 1, 4), (&range, 4, 8), (&recovered, 5, 8)] {
+        let actual = counted_query(&source, request, &limits).unwrap();
+        assert_eq!(source.calls.get(), seeds);
+        group_counts::FORCE.set(Some(group_counts::Force::Documents));
+        let oracle = counted_query(&source, request, &limits);
+        group_counts::FORCE.set(None);
+        assert_eq!(actual, oracle.unwrap());
+        assert_eq!(source.calls.get(), documents);
+    }
+    let tight = Limits {
+        max_query_groups: 2,
+        ..limits.clone()
+    };
+    assert!(matches!(
+        counted_query(&source, &range.clone().limit(1), &tight),
+        Err(ReadFailure::Query(error)) if error.message == "query group budget exceeded"
+    ));
+
+    source.fail_at = 2;
+    assert!(matches!(
+        counted_query(&source, &range, &limits),
+        Err(ReadFailure::Source(marker)) if Arc::ptr_eq(&source.failure, &marker.0)
+    ));
+}
+
+#[test]
+fn grouped_counts_resume_mixed_buckets_in_id_order_without_repeating_loans() {
+    let (mut source, request) = grouped_count_fixture();
+    source.loan_ids = Some(RefCell::default());
+    let request = request.filter(Filter::new().gte("/bucket", 4).lt("/bucket", 8));
+    let limits = Limits::default();
+    let actual = counted_query(&source, &request, &limits).unwrap();
+    let expected = [
+        16, 20, 24, 28, 17, 21, 25, 29, 18, 19, 22, 23, 26, 27, 30, 31,
+    ]
+    .map(|i| format!("d{i:03}"));
+    assert_eq!(*source.loan_ids.as_ref().unwrap().borrow(), expected);
+    group_counts::FORCE.set(Some(group_counts::Force::Documents));
+    let oracle = counted_query(&source, &request, &limits);
+    group_counts::FORCE.set(None);
+    assert_eq!(actual, oracle.unwrap());
+
+    source.fail_at = 9;
+    assert!(matches!(
+        counted_query(&source, &request, &limits),
+        Err(ReadFailure::Source(marker)) if Arc::ptr_eq(&source.failure, &marker.0)
+    ));
+}
+
+#[test]
+fn grouped_counts_with_a_fixed_indexed_key_use_the_filtered_cardinality() {
+    use serde_json::json;
+
+    let (source, request) = grouped_count_fixture();
+    let limits = Limits::default();
+    for (value, bucket, count) in [(json!(1), 1, 3), (Value::Null, 2, 1), (json!(0), 1, 0)] {
+        let filter = Filter::new()
+            .eq("/group", value.clone())
+            .eq("/bucket", bucket);
+        let query = request.clone().filter(filter);
+        let response = counted_query(&source, &query, &limits).unwrap();
+        assert_eq!(source.calls.get(), 0);
+        let expected = if count == 0 {
+            vec![]
+        } else {
+            vec![json!({"group":{"group":value},"values":{"n":count,"rows":count}})]
+        };
+        assert_eq!(response.aggregates, expected);
+        group_counts::FORCE.set(Some(group_counts::Force::Documents));
+        let oracle = counted_query(&source, &query, &limits);
+        group_counts::FORCE.set(None);
+        assert_eq!(response, oracle.unwrap());
+        assert_eq!(source.calls.get(), count);
+    }
+    let tight = Limits {
+        max_query_groups: 0,
+        ..limits
+    };
+    let query = request.filter(Filter::new().eq("/group", 0));
+    assert!(matches!(
+        counted_query(&source, &query, &tight),
+        Err(ReadFailure::Query(error)) if error.message == "query group budget exceeded"
+    ));
+    assert_eq!(source.calls.get(), 0);
+}
+
 #[test]
 fn unfiltered_candidate_ids_use_only_bounded_selected_headers() {
     let mut source = LoanSource::new();
@@ -595,6 +750,9 @@ impl DocumentSource for LoanSource {
         let call = self.calls.get() + 1;
         self.calls.set(call);
         self.expected.borrow_mut().push(expected_version);
+        if let Some(ids) = &self.loan_ids {
+            ids.borrow_mut().push(id.to_owned());
+        }
         if call == self.fail_at {
             return Err(ReadFailure::Source(Marker(self.failure.clone())));
         }
@@ -1132,6 +1290,7 @@ fn scan_boolean_subtree_borrows_each_body_once_and_prepares_constants_once() {
             &source,
             &node,
             &structured.ids,
+            true,
             true,
             true,
             100,

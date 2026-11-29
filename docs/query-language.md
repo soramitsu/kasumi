@@ -279,11 +279,10 @@ Each entry in the response's `aggregates` array has this shape.
 - `group_by` keys are scalar fields; a missing key is omitted from `group`,
   which keeps it distinct from an explicit `null`.
 - `select` is available only for row queries. The tenant's `max_query_groups`
-  bounds the number of groups Kasumi can hold during aggregation (10,000 by
-  default). A `limit` with a `sort` on group fields only holds just the groups
-  it can return. Ranking by a value holds every matching group until the end,
-  so ranking by revenue counts every matching region toward that budget, even
-  when the query returns only five. The whole response stays within
+  defaults to 10,000. A `limit` with a `sort` on group fields only needs room
+  for the groups it can return. When sorting by an aggregate value, every
+  matching group counts toward the budget, even when the query returns only
+  five. The whole response stays within
   `max_result_bytes`, as a row page does.
 
 Counting matching documents (`{"count": "*"}` without `group_by`) under an
@@ -291,7 +290,16 @@ indexed filter reads no documents at all: it is answered from the indexes.
 Counts grouped by one indexed field (a single `group_by` field with a declared
 index and only `{"count": "*"}` aggregates) are answered from that field's
 index too: always without a filter, and under a filter whenever intersecting
-the index costs less than reading the matching documents. In a collection with
+the index costs less than reading the matching documents. For selective
+filters, Kasumi can probe a small set of group values for each matching ID
+or hash the matching IDs once and count them across the group postings. When
+several documents match the same value of a narrow equality or range filter,
+Kasumi can read one document's group and check subsequent IDs against that
+group's index. An equality requirement on the group field itself fixes the
+group for every match. An indexed `exists: false` filter on resident data can
+read the IDs of documents missing that field directly. For a limited report
+ordered by count, Kasumi can keep just the best groups and skip intersections
+whose counts cannot improve the result. In a collection with
 [archived history](history.md), queries still load their matching archived
 bodies first, so an unavailable archive returns `UNAVAILABLE` for counts as
 for every other query.

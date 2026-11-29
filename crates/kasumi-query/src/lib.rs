@@ -1003,6 +1003,13 @@ impl QueryIndexes {
         } else {
             None
         };
+        // Only a filter evaluated over the complete resident collection can
+        // replay its own postings as the exact stream of matching IDs.
+        let resident_filter =
+            (text_ids.is_none() && disk_ids.is_none() && indexes.logical_ids.is_none())
+                .then_some(&filter);
+        #[cfg(test)]
+        let resident_filter = resident_filter.filter(|_| group_counts::FORCE.get().is_none());
         let candidates = match disk_ids {
             Some(ids) => ids,
             None => indexes.fallback_candidates(
@@ -1023,6 +1030,7 @@ impl QueryIndexes {
                 &order,
                 structured,
                 &candidates,
+                resident_filter,
                 &group_kinds,
                 &aggregate_kinds,
                 limits,
@@ -1418,6 +1426,7 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
     order: &GroupOrder,
     structured: &Structured,
     candidates: &IdSet,
+    resident_filter: Option<&structured::Node<'_>>,
     group_kinds: &[Option<ScalarType>],
     aggregate_kinds: &[Option<ScalarType>],
     limits: &Limits,
@@ -1444,28 +1453,63 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
         }
         groups.insert(Vec::new(), Accumulator::group(&aggregates));
     }
-    let documents_only = request.group_by.is_empty()
-        && aggregates.iter().all(|aggregate| {
-            aggregate.function == AggregateFunction::Count && aggregate.field.is_none()
-        });
-    if documents_only {
+    let counts_rows = aggregates.iter().all(|aggregate| {
+        aggregate.function == AggregateFunction::Count && aggregate.field.is_none()
+    });
+    let fixed_group = match (resident_filter, request.group_by.as_slice()) {
+        (Some(filter), [path]) if counts_rows && group_kinds[0].is_some() => {
+            filter.fixed_value(path)
+        }
+        _ => None,
+    };
+    if counts_rows && (request.group_by.is_empty() || fixed_group.is_some()) {
         let matched = u64::try_from(candidates.len()).map_err(|_| exhausted("count overflow"))?;
+        if let Some(value) = fixed_group
+            && matched != 0
+        {
+            let key = vec![Directed {
+                value: scalar(Some(value), group_kinds[0])?,
+                descending: order.layout[0].1,
+            }];
+            admission.admit(&mut groups, key, &aggregates, limits, memory)?;
+        }
         for accumulator in groups.values_mut().flatten() {
             *accumulator = Accumulator::Count(matched);
         }
     } else if let Some(counts) =
         group_counts::plan(structured, request, candidates, cancellation, memory)?
     {
-        counts.collect(
-            &mut groups,
-            &mut admission,
-            order.layout[0].1,
+        groups = counts.collect(
+            admission,
+            order,
             &aggregates,
             candidates,
             limits,
             cancellation,
             memory,
         )?;
+    } else if let Some(filter) = resident_filter
+        && admission.keep.is_none()
+        && let Some(field) = group_counts::count_field(structured, request)
+        && let Some(postings) =
+            structured.group_postings(filter, candidates.len(), cancellation, memory)?
+    {
+        let iterator = workspace::imbl_iterator_bytes()?;
+        memory.reserve(iterator)?;
+        groups = group_counts::collect_runs(
+            source,
+            field,
+            &request.group_by[0],
+            postings,
+            candidates,
+            order.layout[0].1,
+            &aggregates,
+            limits,
+            &mut admission,
+            cancellation,
+            memory,
+        )?;
+        memory.release(iterator)?;
     } else {
         let iterator_bytes = workspace::imbl_iterator_bytes()?;
         memory.reserve(iterator_bytes)?;
@@ -1551,12 +1595,18 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
         {
             values.insert(alias.clone(), accumulator.finish(aggregate, *kind)?);
         }
-        let entry = serde_json::json!({"group": group, "values": values});
+        let entry = Value::Object(Map::from_iter([
+            ("group".into(), Value::Object(group)),
+            ("values".into(), Value::Object(values)),
+        ]));
+        // The envelope already includes the brackets. Charge the comma before
+        // each entry after the first and serialize each entry just once.
+        budget.bytes = budget.bytes.saturating_add(usize::from(!output.is_empty()));
         budget.account(&entry)?;
         output.push(entry);
         Ok(())
     };
-    if by_key {
+    if by_key || groups.len() <= 1 {
         for (key, accumulators) in groups.into_iter().take(order.limit.unwrap_or(usize::MAX)) {
             emit(key, accumulators)?;
         }
@@ -1573,11 +1623,8 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
     let retained = if output.is_empty() {
         0
     } else {
-        // The envelope's empty `[]` is the array counted here.
-        let mut bytes = ResultBudget::new(limits.max_result_bytes);
-        bytes.bytes = envelope - 2;
-        bytes.account(&output)?;
-        workspace::product(workspace::bytes(bytes.bytes - (envelope - 2))?, 3)?
+        let array_bytes = budget.bytes - (envelope - 2);
+        workspace::product(workspace::bytes(array_bytes)?, 3)?
     };
     cancellation.check()?;
     Ok((
