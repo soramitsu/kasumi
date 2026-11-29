@@ -36,15 +36,84 @@ struct Decoded {
     bytes: Vec<u8>,
     // Larger blocks have exactly one row, at offset zero.
     offsets: Box<[u16]>,
+    // Every eighth key contributes four bytes, only after repeated point reads.
+    heads: Box<[u32]>,
+    shared: u16,
+    point_reads: u8,
 }
 const _: () = assert!(BLOCK_TARGET <= u16::MAX as usize);
+const HEAD_STRIDE: usize = 8;
+const INDEX_AFTER_READS: u8 = 4;
+const CACHE_SETS: usize = 32;
+const _: () = assert!(CACHE_SETS == u32::BITS as usize);
+
+// Zero padding preserves lexical order. Equal heads still need a key comparison.
+fn key_head(suffix: &[u8]) -> u32 {
+    let bytes = match suffix {
+        [a, b, c, d, ..] => [*a, *b, *c, *d],
+        [a, b, c] => [*a, *b, *c, 0],
+        [a, b] => [*a, *b, 0, 0],
+        [a] => [*a, 0, 0, 0],
+        [] => [0; 4],
+    };
+    u32::from_be_bytes(bytes)
+}
 
 #[cfg(test)]
 std::thread_local! {
     pub(super) static ROW_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static BLOCK_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Decoded {
+    fn key(&self, offset: u16) -> &[u8] {
+        let record = &self.bytes[offset as usize..];
+        let len = u16::from_le_bytes(record[..2].try_into().unwrap()) as usize;
+        &record[ROW_HEADER..ROW_HEADER + len]
+    }
+
+    fn build_heads(&mut self) {
+        let first = self.key(self.offsets[0]);
+        let last = self.key(*self.offsets.last().unwrap());
+        let shared = first.iter().zip(last).take_while(|(a, b)| a == b).count();
+        self.shared = shared as u16;
+        self.heads = self
+            .offsets
+            .chunks_exact(HEAD_STRIDE)
+            .map(|group| key_head(&self.key(group[HEAD_STRIDE - 1])[shared..]))
+            .collect();
+    }
+
+    fn lookup(&mut self, key: &[u8]) -> Option<&[u8]> {
+        if self.point_reads < INDEX_AFTER_READS && self.offsets.len() >= 2 * HEAD_STRIDE {
+            self.point_reads += 1;
+            if self.point_reads == INDEX_AFTER_READS {
+                self.build_heads();
+            }
+        }
+        // Directory routing guarantees first <= key <= last, so the query
+        // shares the block's common prefix even for an unsuccessful lookup.
+        let skip = self.shared as usize;
+        let suffix = &key[skip..];
+        let mut offsets = &*self.offsets;
+        if !self.heads.is_empty() {
+            let head = key_head(suffix);
+            let low = self.heads.partition_point(|&h| h < head);
+            // A repeated head may span several groups and the start of the next.
+            let high = if self.heads.get(low) == Some(&head) {
+                low + self.heads[low..].partition_point(|&h| h == head)
+            } else {
+                low
+            };
+            let start = low * HEAD_STRIDE;
+            offsets = &offsets[start..((high + 1) * HEAD_STRIDE).min(offsets.len())];
+        }
+        let index = offsets
+            .binary_search_by(|&offset| self.key(offset)[skip..].cmp(suffix))
+            .ok()?;
+        Some(self.row(offsets[index]).1)
+    }
+
     fn row(&self, offset: u16) -> (&[u8], &[u8]) {
         #[cfg(test)]
         ROW_PROBES.with(|count| count.set(count.get() + 1));
@@ -59,6 +128,8 @@ impl Decoded {
     }
 
     fn load(file: &File, id: usize, block: &Block, directory: &[u8]) -> io::Result<Self> {
+        #[cfg(test)]
+        BLOCK_LOADS.with(|count| count.set(count.get() + 1));
         let (raw, first, last) = (
             block.raw as usize,
             block.first(directory),
@@ -103,6 +174,9 @@ impl Decoded {
             id,
             bytes,
             offsets: offsets.into_boxed_slice(),
+            heads: Box::default(),
+            shared: 0,
+            point_reads: 0,
         })
     }
 
@@ -145,7 +219,9 @@ pub struct FrozenRun {
     /// The authenticated directory. Block boundary keys borrow from it.
     directory: Vec<u8>,
     blocks: Vec<Block>,
-    cache: [Option<Decoded>; 64],
+    cache: [Option<Decoded>; 2 * CACHE_SETS],
+    // One bit per set, set when its second slot was used more recently.
+    recent: u32,
     oversized: Option<Decoded>,
 }
 
@@ -283,6 +359,7 @@ impl FrozenRun {
             directory,
             blocks,
             cache: std::array::from_fn(|_| None),
+            recent: 0,
             oversized: None,
         })
     }
@@ -296,6 +373,7 @@ impl FrozenRun {
     #[cfg(unix)]
     pub(super) fn discard_decoded(&mut self) {
         self.cache.fill_with(|| None);
+        self.recent = 0;
         self.oversized = None;
     }
 
@@ -309,20 +387,33 @@ impl FrozenRun {
         self.oversized = None;
     }
 
-    fn block(&mut self, id: usize) -> io::Result<&Decoded> {
+    fn block(&mut self, id: usize) -> io::Result<&mut Decoded> {
         let block = &self.blocks[id];
         // An oversized single row cannot evict all the small lookup blocks or
         // multiply the cache bound by the maximum value size.
-        let slot = if block.raw as usize > BLOCK_TARGET {
-            &mut self.oversized
+        let (slot, flip) = if block.raw as usize > BLOCK_TARGET {
+            (&mut self.oversized, 0)
         } else {
-            &mut self.cache[id % self.cache.len()]
+            let set = id % CACHE_SETS;
+            let mask = 1 << set;
+            let recent = if self.recent & mask == 0 {
+                set
+            } else {
+                set + CACHE_SETS
+            };
+            if self.cache[recent].as_ref().is_some_and(|d| d.id == id) {
+                (&mut self.cache[recent], 0)
+            } else {
+                // The other slot either holds this block or is the LRU victim.
+                (&mut self.cache[recent ^ CACHE_SETS], mask)
+            }
         };
         if slot.as_ref().is_none_or(|decoded| decoded.id != id) {
             *slot = None;
             *slot = Some(Decoded::load(&self.file, id, block, &self.directory)?);
         }
-        Ok(slot.as_ref().unwrap())
+        self.recent ^= flip;
+        Ok(slot.as_mut().unwrap())
     }
 
     /// Read an exact binary key, including an empty key or value.
@@ -343,11 +434,7 @@ impl FrozenRun {
         {
             return Ok(None);
         }
-        let block = self.block(id)?;
-        let index = block
-            .offsets
-            .binary_search_by(|&offset| block.row(offset).0.cmp(key));
-        Ok(index.ok().map(|i| block.row(block.offsets[i]).1))
+        Ok(self.block(id)?.lookup(key))
     }
 
     /// Visit up to `limit` authenticated rows in ascending order. Empty or

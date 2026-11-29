@@ -125,7 +125,7 @@ pub(crate) fn capture<T, E: From<anyhow::Error>>(
 }
 
 #[cfg(test)]
-pub(crate) use tests::{checkpoint, failure_checkpoint, install, pause_failure};
+pub(crate) use tests::{PausePoint, checkpoint, failure_checkpoint, install, pause_failure};
 
 #[cfg(test)]
 mod tests {
@@ -230,11 +230,16 @@ mod tests {
         entered: Notify,
         release: Notify,
     }
-    fn failure_pauses() -> &'static Mutex<BTreeMap<uuid::Uuid, Arc<FailurePause>>> {
-        static PAUSES: OnceLock<Mutex<BTreeMap<uuid::Uuid, Arc<FailurePause>>>> = OnceLock::new();
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub(crate) enum PausePoint {
+        Failure(uuid::Uuid),
+        ServingTasksJoined(uuid::Uuid),
+    }
+    fn failure_pauses() -> &'static Mutex<BTreeMap<PausePoint, Arc<FailurePause>>> {
+        static PAUSES: OnceLock<Mutex<BTreeMap<PausePoint, Arc<FailurePause>>>> = OnceLock::new();
         PAUSES.get_or_init(Default::default)
     }
-    pub(crate) struct FailurePauseGuard(uuid::Uuid, Arc<FailurePause>);
+    pub(crate) struct FailurePauseGuard(PausePoint, Arc<FailurePause>);
     impl FailurePauseGuard {
         pub(crate) async fn entered(&self) {
             self.1.entered.notified().await;
@@ -250,21 +255,29 @@ mod tests {
         }
     }
     pub(crate) fn pause_failure(id: uuid::Uuid) -> FailurePauseGuard {
-        let pause = Arc::new(FailurePause::default());
-        assert!(
-            failure_pauses()
-                .lock()
-                .unwrap()
-                .insert(id, pause.clone())
-                .is_none()
-        );
-        FailurePauseGuard(id, pause)
+        PausePoint::Failure(id).pause()
     }
     pub(crate) async fn failure_checkpoint(id: uuid::Uuid) {
-        let pause = failure_pauses().lock().unwrap().remove(&id);
-        if let Some(pause) = pause {
-            pause.entered.notify_one();
-            pause.release.notified().await;
+        PausePoint::Failure(id).checkpoint().await;
+    }
+    impl PausePoint {
+        pub(crate) fn pause(self) -> FailurePauseGuard {
+            let pause = Arc::new(FailurePause::default());
+            assert!(
+                failure_pauses()
+                    .lock()
+                    .unwrap()
+                    .insert(self, pause.clone())
+                    .is_none()
+            );
+            FailurePauseGuard(self, pause)
+        }
+        pub(crate) async fn checkpoint(self) {
+            let pause = failure_pauses().lock().unwrap().remove(&self);
+            if let Some(pause) = pause {
+                pause.entered.notify_one();
+                pause.release.notified().await;
+            }
         }
     }
     #[tokio::test]

@@ -212,6 +212,56 @@ fn lz4_expansion_bound_accepts_dense_blocks_and_checks_directory_lengths_at_open
 }
 
 #[test]
+fn repeated_point_reads_match_binary_keys_with_colliding_heads_and_partial_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    // The entire block shares this prefix. The short suffixes collide after
+    // zero padding, and each long run of equal four-byte heads spans groups.
+    let prefix = b"namespace\0";
+    let mut model = BTreeMap::new();
+    for n in 0..=4 {
+        let mut key = prefix.to_vec();
+        key.resize(key.len() + n, 0);
+        model.insert(key, vec![n as u8]);
+    }
+    for first in [0, 1, 127, 255] {
+        for tail in (0..64).step_by(2) {
+            let mut key = prefix.to_vec();
+            key.extend_from_slice(&[first, 0, 0, 0, tail]);
+            model.insert(key, vec![first, tail]);
+        }
+    }
+    let path = dir.path().join("run");
+    let root = seal(&path, &model).unwrap();
+    let mut run = FrozenRun::open(path, root).unwrap();
+    for _ in 0..2 {
+        for (key, value) in model.iter().rev() {
+            assert_eq!(run.get_ref(key).unwrap(), Some(value.as_slice()));
+            let mut probe = key.clone();
+            probe.push(0);
+            assert_eq!(
+                run.get_ref(&probe).unwrap(),
+                model.get(&probe).map(Vec::as_slice)
+            );
+        }
+    }
+}
+
+#[test]
+fn colliding_point_reads_keep_two_blocks_and_evict_the_least_recent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("run");
+    // The two record headers make two of these rows too large for one block.
+    let value = vec![42; BLOCK_TARGET / 2];
+    let root = seal(&path, (0..=64u8).map(|i| ([i], &value))).unwrap();
+    let mut run = FrozenRun::open(path, root).unwrap();
+    read::BLOCK_LOADS.with(|loads| loads.set(0));
+    for (id, expected_loads) in [(0, 1), (64, 2), (0, 2), (32, 3), (0, 3), (64, 4)] {
+        assert_eq!(run.get_ref(&[id]).unwrap(), Some(value.as_slice()));
+        assert_eq!(read::BLOCK_LOADS.with(|loads| loads.get()), expected_loads);
+    }
+}
+
+#[test]
 fn mid_block_seek_is_logarithmic_and_interior_blocks_only_probe_returned_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("run");

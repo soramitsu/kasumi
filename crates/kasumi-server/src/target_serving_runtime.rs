@@ -4,15 +4,6 @@ use super::*;
 use crate::{api::DatabaseRegistry, serving_runtime::RuntimeLease};
 use std::{ops::Bound, time::Duration};
 
-// This only shortens use of the original Control phase. A stalled drain still
-// loses application storage authority at the committed credential expiry.
-const PHASE_DRAIN_RESERVE_MS: u64 = 10_000;
-
-fn phase_close_due(original_expires_at_ms: u64, now_ms: u64, idle: bool) -> bool {
-    idle && now_ms < original_expires_at_ms
-        && original_expires_at_ms - now_ms <= PHASE_DRAIN_RESERVE_MS
-}
-
 impl Generation {
     pub(super) fn begin_serving_node_acquisition(&mut self) -> Result<()> {
         ensure!(self.node.is_none(), "target serving node still owned");
@@ -110,32 +101,13 @@ impl TargetRecoveryRuntime {
             {
                 continue;
             }
-            let closing_early = generation.phase.as_ref().is_some_and(|phase| {
-                phase
-                    .scope()
-                    .invocation()
-                    .gate()
-                    .admission_time_ms()
-                    .is_ok_and(|now_ms| {
-                        phase_close_due(
-                            phase.original_expires_at_ms(),
-                            now_ms,
-                            phase.scope().is_idle(),
-                        )
-                    })
-            });
-            if generation
-                .phase
-                .as_ref()
-                .is_some_and(|phase| phase.is_reusable())
-                && !closing_early
-            {
-                continue;
-            }
-            if closing_early {
-                // No accepted operation or response owns the phase slot. Fence
-                // new admission before the first await in the owned drain.
-                generation.phase.as_ref().unwrap().seal_admission();
+            if let Some(phase) = &generation.phase {
+                if phase.is_reusable() && matches!(phase.idle_drain_due(), Ok(false)) {
+                    continue;
+                }
+                // Fence admission before the first await and keep the current
+                // grants through the replica's Raft and storage drain.
+                phase.seal_admission();
             }
             if generation
                 .close(&self.cluster, &self.registry)
@@ -408,25 +380,6 @@ impl TargetRecoveryRuntime {
     }
 }
 
-#[cfg(test)]
-mod proactive_close_tests {
-    use super::*;
-
-    #[test]
-    fn idle_phase_closes_inside_original_cap_without_extending_it() {
-        let cap = 60_000;
-        assert!(!phase_close_due(
-            cap,
-            cap - PHASE_DRAIN_RESERVE_MS - 1,
-            true
-        ));
-        assert!(!phase_close_due(cap, cap - PHASE_DRAIN_RESERVE_MS, false));
-        assert!(phase_close_due(cap, cap - PHASE_DRAIN_RESERVE_MS, true));
-        assert!(phase_close_due(cap, cap - 1, true));
-        assert!(!phase_close_due(cap, cap, true));
-        assert!(!phase_close_due(cap, cap + 1, true));
-    }
-}
 /// Remove only the exact owned data handle. Independent source recovery keeps
 /// a closed installed route, never an expired warm application Database Arc.
 pub(super) fn detach_owned_data(

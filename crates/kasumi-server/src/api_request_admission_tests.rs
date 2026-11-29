@@ -1,17 +1,17 @@
-/// A request body that records whether it was read, sends `first` if given,
+/// A request body that counts polls, sends `first` if given,
 /// and then never finishes.
 struct StalledBody {
-    polled: Arc<std::sync::atomic::AtomicBool>,
+    polls: tokio::sync::watch::Sender<usize>,
     first: Option<axum::body::Bytes>,
 }
 impl StalledBody {
-    fn body(first: Option<Vec<u8>>) -> (Body, Arc<std::sync::atomic::AtomicBool>) {
-        let polled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    fn body(first: Option<Vec<u8>>) -> (Body, tokio::sync::watch::Receiver<usize>) {
+        let (polls, count) = tokio::sync::watch::channel(0);
         let body = Body::new(Self {
-            polled: polled.clone(),
+            polls,
             first: first.map(Into::into),
         });
-        (body, polled)
+        (body, count)
     }
 }
 impl hyper::body::Body for StalledBody {
@@ -22,7 +22,7 @@ impl hyper::body::Body for StalledBody {
         _: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<std::result::Result<hyper::body::Frame<Self::Data>, Self::Error>>>
     {
-        self.polled.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.polls.send_modify(|count| *count += 1);
         match self.first.take() {
             Some(first) => std::task::Poll::Ready(Some(Ok(hyper::body::Frame::data(first)))),
             None => std::task::Poll::Pending,
@@ -101,7 +101,7 @@ async fn native_bearer_is_verified_before_any_body_byte_is_read() {
     .expect("an invalid bearer is refused without waiting for its body")
     .unwrap();
     assert_eq!(grpc_code(&response), Some(Code::Unauthenticated));
-    assert!(!polled.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(*polled.borrow(), 0);
     // A verified bearer reaches its handler, which reuses the verified context.
     let token = fixture.token("person", "tenant-a", "kasumi:read");
     let (status, response) = grpc_post(
@@ -159,7 +159,7 @@ async fn a_recovery_presentation_is_verified_before_its_body_and_never_as_a_bear
         .expect("a refused recovery does not wait for its body")
         .unwrap();
         assert_eq!(grpc_code(&response), Some(Code::Unauthenticated));
-        assert!(!polled.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(*polled.borrow(), 0);
     }
     fixture.close().await;
 }
@@ -224,35 +224,36 @@ async fn a_connection_durably_records_a_tokens_first_success_and_counts_the_rest
 async fn native_message_is_charged_from_its_prefix_before_its_body_arrives() {
     let fixture = Fixture::new().await;
     let admission = fixture.physical.admission.clone();
-    let router = admitted_native(&fixture, std::time::Duration::from_secs(60));
+    let read_timeout = std::time::Duration::from_secs(60);
+    let router = admitted_native(&fixture, read_timeout);
     let token = fixture.token("person", "tenant-a", "kasumi:read kasumi:write");
-    let baseline = admission.snapshot().reserved_bytes;
     // Only the prefix of a 1 MiB message arrives.
     let declared = 1 << 20;
     let charge = crate::request_admission::wire_quote(declared + 5);
-    let (body, _) = StalledBody::body(Some(grpc_prefix(declared)));
+    let (body, mut polls) = StalledBody::body(Some(grpc_prefix(declared)));
     let pending = tokio::spawn(
         router
             .clone()
             .oneshot(grpc_request("Mutate", Some(&token), body)),
     );
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while admission.snapshot().reserved_bytes < baseline + charge {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("encoded storage is charged from the prefix before collecting the mutation");
-    // A cancelled request releases its charge.
+    // The second poll asks for the missing payload after the middleware has
+    // processed the prefix and grown this request's ordinary-operation grant.
+    tokio::time::timeout(read_timeout, polls.wait_for(|count| *count >= 2))
+        .await
+        .expect("request must poll the body within its read budget")
+        .expect("request must reach its payload");
+    let quiescent = fixture.audit.quiescent_jobs_for_test().await;
+    let request_bytes = || {
+        admission
+            .snapshot()
+            .resident_reserved_bytes_by_origin
+            .ordinary_operation
+    };
+    let held = request_bytes();
     pending.abort();
     assert!(pending.await.unwrap_err().is_cancelled());
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while admission.snapshot().reserved_bytes >= baseline + charge {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("the cancelled request's charge is released");
+    assert_eq!(held.checked_sub(request_bytes()), Some(charge));
+    drop(quiescent);
     fixture.close().await;
 }
 
@@ -414,11 +415,11 @@ async fn mcp_body_is_charged_only_after_authentication_and_before_reading() {
     let (anonymous, polled) = declared(None);
     let response = router.clone().oneshot(anonymous).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert!(!polled.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(*polled.borrow(), 0);
     let (oversized, polled) = declared(Some(&token));
     let response = router.clone().oneshot(oversized).await.unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert!(!polled.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(*polled.borrow(), 0);
     let body = axum::body::to_bytes(response.into_body(), 1 << 10)
         .await
         .unwrap();
