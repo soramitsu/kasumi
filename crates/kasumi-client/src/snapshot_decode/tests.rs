@@ -362,6 +362,76 @@ fn transport_error_retains_code_without_peer_message_details_or_metadata() {
 }
 
 #[test]
+fn snapshot_groups_follow_the_query_limit_and_the_client_budget() {
+    let mut options = options();
+    options.limits.max_rows = 2;
+    let call = options.admit().unwrap();
+    let mut reply = response(&call);
+    reply["collection_epochs"] = json!({"docs":4});
+    reply["queries"] = json!([{"revision":4,"rows":[],"cursor":null,"aggregates":[
+        {"group":{"region":"eu"},"values":{"n":3}},
+        {"group":{"region":"jp"},"values":{"n":1}}
+    ]}]);
+    let bytes = serde_json::to_vec(&reply).unwrap();
+    for limit in [None, Some(1), Some(2), Some(3)] {
+        let mut query = kasumi_types::QueryRequest::new("docs")
+            .group_by(["/region"])
+            .aggregate("n", kasumi_types::Aggregation::count())
+            .sort_desc("/values/n");
+        query.limit = limit;
+        let input = ReadSnapshotRequest {
+            documents: vec![],
+            queries: vec![query],
+            time_bounds: None,
+        };
+        let expected = Expected::read(&input, &call);
+        if limit == Some(3) {
+            assert!(expected.is_err());
+        } else {
+            let decoded = expected.unwrap().decode(&bytes, &call);
+            assert_eq!(decoded.is_ok(), limit != Some(1));
+        }
+    }
+}
+
+#[test]
+fn snapshot_groups_beyond_the_client_budget_are_its_refusal_not_corruption() {
+    let mut options = options();
+    options.limits.max_rows = 2;
+    let call = options.admit().unwrap();
+    let mut reply = response(&call);
+    reply["collection_epochs"] = json!({"docs":4});
+    reply["queries"] = json!([{"revision":4,"rows":[],"cursor":null,"aggregates":[
+        {"group":{"region":"eu"},"values":{"n":3}},
+        {"group":{"region":"jp"},"values":{"n":2}},
+        {"group":{"region":"us"},"values":{"n":1}}
+    ]}]);
+    let bytes = serde_json::to_vec(&reply).unwrap();
+    for (limit, code) in [
+        // Without a limit the server may return every group: three exceed
+        // this client's budget of two, as an ordinary query reports it.
+        (None, tonic::Code::ResourceExhausted),
+        // Three groups for a limit of two break the server's contract.
+        (Some(2), tonic::Code::DataLoss),
+    ] {
+        let mut query = kasumi_types::QueryRequest::new("docs")
+            .group_by(["/region"])
+            .aggregate("n", kasumi_types::Aggregation::count())
+            .sort_desc("/values/n");
+        query.limit = limit;
+        let input = ReadSnapshotRequest {
+            documents: vec![],
+            queries: vec![query],
+            time_bounds: None,
+        };
+        let Err(error) = Expected::read(&input, &call).unwrap().decode(&bytes, &call) else {
+            panic!("{limit:?}: three groups decoded");
+        };
+        assert_eq!(error.grpc_code(), code, "{limit:?}: {error}");
+    }
+}
+
+#[test]
 fn query_rows_cannot_advance_beyond_their_collection_epoch() {
     let options = options();
     let call = options.admit().unwrap();

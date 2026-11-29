@@ -545,6 +545,7 @@ mod tests {
     include!("api_data_cli_tests.rs");
     include!("rpc_seek_paging_tests.rs");
     include!("api_request_admission_tests.rs");
+    include!("api_reporting_tests.rs");
     use super::*;
     use crate::{
         auth::{AuthConfig, Authenticator},

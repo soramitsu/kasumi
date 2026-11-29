@@ -6903,17 +6903,16 @@ mod lifecycle_tests {
             mock.await.unwrap().unwrap();
             return;
         }
-        let (leader, source_election_timers) = if canonical
-            && !fenced_source
-            && !protected_prepare_only
-            && !initial_start_only
-        {
-            let elected = quorum_ready_leader(&databases, "select filesystem backup producer").await;
-            let timers = recovery_fixture::SourceElectionTimers::hold_followers(&databases, elected);
-            (elected, Some(timers))
-        } else {
-            (leader, None)
-        };
+        let (leader, source_election_timers) =
+            if canonical && !fenced_source && !protected_prepare_only && !initial_start_only {
+                let elected =
+                    quorum_ready_leader(&databases, "select filesystem backup producer").await;
+                let timers =
+                    recovery_fixture::SourceElectionTimers::hold_followers(&databases, elected);
+                (elected, Some(timers))
+            } else {
+                (leader, None)
+            };
         fixture_stage!("suspending source database");
         fixture_operation(|| {
             databases[leader].administer(context.clone(), Operation::Suspend(true))
@@ -6923,8 +6922,11 @@ mod lifecycle_tests {
         fixture_stage!("source suspend accepted");
         fixture_stage!("starting backup");
         if source_election_timers.is_some() {
-            quorum_ready_leader(std::slice::from_ref(&databases[leader]), "source backup producer")
-                .await;
+            quorum_ready_leader(
+                std::slice::from_ref(&databases[leader]),
+                "source backup producer",
+            )
+            .await;
         }
         let backup_id = uuid::Uuid::new_v4();
         let backup = managers[leader]
@@ -7352,7 +7354,8 @@ mod lifecycle_tests {
             assert_eq!(
                 issue.component(),
                 "abandoned target call",
-                "target drain issue: {:#}",
+                "target {index} drain issue instance {}: {:#}",
+                issue.instance(),
                 issue.error()
             );
             issue

@@ -26,16 +26,19 @@ pub(super) fn encode(mut rows: &[u8]) -> io::Result<Vec<u8>> {
     Ok(encoded)
 }
 
-/// Expand, verify and index a prefix-coded block in one pass.
-pub(super) fn decode(
+/// Expand, verify and index a prefix-coded block into the caller's buffers.
+pub(super) fn decode_into(
     mut input: &[u8],
     raw_len: usize,
     first: &[u8],
     last: &[u8],
+    rows: &mut Vec<u8>,
     offsets: &mut Vec<u16>,
-) -> io::Result<Vec<u8>> {
+) -> io::Result<()> {
     debug_assert!(raw_len <= BLOCK_TARGET);
-    let mut rows = Vec::with_capacity(raw_len);
+    rows.clear();
+    rows.reserve_exact(raw_len);
+    offsets.clear();
     let mut previous_key = 0..0;
     while !input.is_empty() {
         let shared = u16_from(&mut input)?;
@@ -77,5 +80,5 @@ pub(super) fn decode(
     if offsets.is_empty() || &rows[previous_key] != last {
         return Err(invalid("sorted-run last boundary differs"));
     }
-    Ok(rows)
+    Ok(())
 }

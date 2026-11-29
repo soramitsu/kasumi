@@ -2,8 +2,10 @@
 
 For a writable index, open `LiveDb` on its own local directory on Linux or
 macOS. It accepts ordered binary puts and deletes in one transaction. A
-successful `commit` returns its durable sequence. Writes use a checksummed,
-sequence-numbered WAL frame per batch and synchronize the file before return.
+successful `commit` returns its sequence. Each batch has a checksummed WAL
+frame. The default writer synchronizes the file before returning.
+[Interval durability](#interval-durability) schedules synchronization in the
+background.
 Reads combine the current write buffer and immutable levels, including
 replacements and deletes. The same engine is accessible through the
 [Node-API binding](../kasumi-live-node/README.md).
@@ -39,6 +41,36 @@ final append. After an uncertain I/O error, reopen and check the sequence and
 data before retrying. A valid database directory must be controlled by its
 owner, including its parent at creation. Copy logical rows to migrate between
 this format and other databases.
+
+On macOS, a flush hands the new level, WAL and manifest files to the device
+with `fsync`, then makes them all durable with one `F_FULLFSYNC` of the
+directory before the manifest is renamed into place, and the rename with
+another before retired files are unlinked. Linux synchronizes each with
+`fsync`, as before.
+
+## Interval durability
+
+`LiveDb::open_with(path, LiveOptions { durability, recovery, cache_bytes })`
+and `LiveDb::create_with_options` choose when a commit becomes durable. The
+default, `Durability::Commit`, synchronizes each WAL frame before `commit`
+returns. `Durability::Interval(d)` (1 ms through 10 minutes) returns once the
+frame is written, so a process crash keeps it. The worker targets a sync start
+`d` after the oldest outstanding write. Scheduling or an earlier sync still
+in progress can delay that start. `durable_sequence()` reports the last
+confirmed sequence. A sync failure freezes that watermark and fences the writer.
+On macOS, flushes and checkpoints then order their files with
+`F_BARRIERFSYNC` instead of flushing the device cache, and become durable
+with the next synchronization. `sync()` makes everything durable at once.
+Dropping the handle stops the thread and synchronizes what remains.
+
+After a power loss, a WAL written this way can end in frames that never
+reached the device, and default recovery (`Recovery::Strict`) refuses to
+open it. Reopen with `Recovery::ValidPrefix`: recovery keeps the longest
+prefix of complete, valid frames and truncates the rest. The same option
+recovers a WAL whose final append, never acknowledged, was torn inside its
+payload. Recovery cannot tell such a tail from damage to frames that were
+durable, so it is never chosen implicitly. Nothing about these options is
+persisted; the on-disk format is unchanged.
 
 ## Smaller files with Zstandard blocks
 
@@ -161,14 +193,32 @@ cursor switches pieces. The on-disk format is unchanged.
 
 To stream the complete current rows from a sealed live database, run
 `kasumi-live-transfer export-read-only DIRECTORY > rows.raw`. The reader takes
-the directory lock to exclude writers. It opens the manifest, levels and WAL
-read-only, validates complete WAL frames, and rejects a torn tail. Level
+a shared lock on the directory, which excludes a writer but not other readers.
+It opens the manifest, levels and WAL read-only, validates complete WAL
+frames, and rejects a torn tail. Level
 indexes are checked on open and level pieces are authenticated as visited.
 The transfer format requires at least one row, so exporting an empty database
 fails without producing a partial stream. It does not
 initialize an interrupted database, reclaim stale files or apply a repair.
 The count, byte total, sequence and SHA-256 are printed to stderr. The Rust
-`ReadOnlyLiveDb` API also supports point reads and bounded forward scans.
+`ReadOnlyLiveDb` API also supports point reads and bounded forward and reverse
+scans. `ReadOnlyLiveDb::open_with(path, ReadOnlyOptions { through_sequence,
+allow_incomplete_tail, cache_bytes })` reads the database as of an earlier
+commit, between the checkpoint sequence and the last complete WAL frame that
+`sequence_bounds()` reports. With `allow_incomplete_tail`, a reader can ignore a final cut
+frame while preserving its bytes. It validates the available header and
+checksum fields and checks a partial uncompressed payload. An incomplete
+compressed payload is skipped without inspecting its contents. A complete
+payload is always checked, even if its trailer is short.
+
+`cache_bytes` gives point reads a cache of authenticated piece tables, block
+directories and verified blocks kept in compressed chunks. A hit avoids
+rereading and authenticating that block. Eviction uses a second-chance clock.
+`LiveOptions::cache_bytes` gives a writer the same cache, emptied whenever a
+flush or checkpoint replaces its levels. A read-only open needs no write
+permission and creates nothing; see the
+[Node binding](../kasumi-live-node/README.md#reading-without-writing) for the
+exact permissions.
 
 For an opt-in filtered import, run `kasumi-live-transfer import-filtered NEW_DIRECTORY EXPECTED_ROWS`
 with the same sorted stream on stdin. Use its exact row count. The importer checks the trailer,

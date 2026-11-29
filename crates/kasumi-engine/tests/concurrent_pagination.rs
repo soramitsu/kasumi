@@ -355,6 +355,7 @@ async fn large_documents_page_by_bytes_instead_of_failing_and_count_reads_nothin
     // Ten 20 KiB documents exceed one 64 KiB page several times over.
     let limits = Limits {
         max_result_bytes: 64 << 10,
+        max_page_size: 10,
         ..Limits::default()
     };
     let database = open_fixture(
@@ -389,12 +390,12 @@ async fn large_documents_page_by_bytes_instead_of_failing_and_count_reads_nothin
         batch = batch.insert(
             "docs",
             format!("{ordinal:02}"),
-            json!({"ordinal": ordinal, "payload": "x".repeat(20 << 10)}),
+            json!({"ordinal": ordinal, "region": ordinal % 6, "payload": "x".repeat(20 << 10)}),
         );
     }
     database.mutate(identity("owner"), batch).await.unwrap();
 
-    let mut query = QueryRequest::new("docs").limit(100);
+    let mut query = QueryRequest::new("docs").limit(10);
     let mut seen = Vec::new();
     let mut pages = 0;
     loop {
@@ -430,6 +431,39 @@ async fn large_documents_page_by_bytes_instead_of_failing_and_count_reads_nothin
         count.aggregates,
         [json!({"group": {}, "values": {"n": 10}})]
     );
+    let ranked = QueryRequest::new("docs")
+        .allow_scan()
+        .group_by(["/region"])
+        .aggregate("revenue", Aggregation::sum("/ordinal"))
+        .sort_desc("/values/revenue")
+        .limit(5);
+    let top = database
+        .query(&identity("owner"), ranked.clone())
+        .await
+        .unwrap();
+    let expected = [(3, 12), (2, 10), (1, 8), (0, 6), (5, 5)]
+        .map(|(region, revenue)| json!({"group":{"region":region},"values":{"revenue":revenue}}));
+    assert_eq!(top.aggregates, expected);
+    assert!(top.rows.is_empty() && top.cursor.is_none());
+    drop(top);
+    let snapshot = database
+        .read_snapshot(
+            &identity("owner"),
+            ReadSnapshotRequest {
+                documents: vec![],
+                queries: vec![
+                    QueryRequest::new("docs").aggregate("n", Aggregation::count()),
+                    ranked,
+                ],
+                time_bounds: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(snapshot.queries[0].aggregates, count.aggregates);
+    assert_eq!(snapshot.queries[1].aggregates, expected);
+    drop(snapshot);
+    drop(count);
     database.shutdown().await.unwrap();
     audit.shutdown().await.unwrap();
 }

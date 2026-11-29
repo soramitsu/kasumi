@@ -46,7 +46,7 @@ fn collection(
         })
         .collect();
     BTreeMap::from([(
-        "docs".into(),
+        definition.name.clone(),
         CollectionState {
             archived_documents: Default::default(),
             archived_document_bytes: 0,
@@ -255,11 +255,12 @@ fn groups_distinguish_absent_and_null_and_skip_empty_numeric_inputs() {
     let collections = collection(
         definition(&[("/group", ScalarType::String), ("/n", ScalarType::Number)]),
         vec![
-            json!({"n":3}),
+            json!({"n":4}),
             json!({"group":null,"n":null}),
             json!({"group":"a","n":4}),
             json!({"group":"a","n":5}),
             json!({"group":"a"}),
+            json!({"group":"b","n":-1}),
         ],
     );
     let query = request()
@@ -275,11 +276,16 @@ fn groups_distinguish_absent_and_null_and_skip_empty_numeric_inputs() {
     assert_eq!(
         result.aggregates,
         vec![
-            json!({"group":{},"values":{"rows":1,"numbers":1,"sum":3,"min":3,"max":3,"avg":3}}),
+            json!({"group":{},"values":{"rows":1,"numbers":1,"sum":4,"min":4,"max":4,"avg":4}}),
             json!({"group":{"group":null},"values":{"rows":1,"numbers":0,"sum":0,"min":null,"max":null,"avg":null}}),
             json!({"group":{"group":"a"},"values":{"rows":3,"numbers":2,"sum":9,"min":4,"max":5,"avg":4}}),
+            json!({"group":{"group":"b"},"values":{"rows":1,"numbers":1,"sum":-1,"min":-1,"max":-1,"avg":-1}}),
         ]
     );
+    // The 4.5 mean ties with 4 at scale zero, and null ranks below -1.
+    let sorted = run(&collections, &query.sort_desc("/values/avg")).unwrap();
+    let [missing, null, a, b]: [_; 4] = result.aggregates.try_into().unwrap();
+    assert_eq!(sorted.aggregates, [missing, a, b, null]);
 }
 
 #[test]
@@ -334,10 +340,17 @@ fn aggregate_validation_and_empty_collection_are_data_independent() {
         run(&collections, &query).unwrap().aggregates,
         vec![json!({"group":{},"values":{"sum":0,"count":0}})]
     );
-    // Aggregates return groups only; row options are rejected, not ignored.
+    let sorted = query.clone().sort_desc("/values/count").limit(5);
+    assert_eq!(
+        run(&collections, &sorted).unwrap(),
+        run(&collections, &query).unwrap()
+    );
     for invalid in [
-        query.clone().limit(5),
+        query.clone().limit(0),
+        query.clone().limit(Limits::default().max_page_size + 1),
         query.clone().sort_asc("/n"),
+        query.clone().sort_asc("/group/n"),
+        query.clone().sort_asc("/values/unknown"),
         query.clone().select(["/n"]),
         request().group_by(["/n"]),
     ] {
@@ -345,6 +358,431 @@ fn aggregate_validation_and_empty_collection_are_data_independent() {
             run(&collections, &invalid).unwrap_err().code,
             ErrorCode::InvalidArgument
         );
+    }
+}
+
+#[test]
+fn top_five_regions_by_revenue_from_paid_invoices() {
+    let mut invoices = definition(&[
+        ("/status", ScalarType::String),
+        ("/region", ScalarType::String),
+        ("/amount", ScalarType::Number),
+    ]);
+    invoices.name = "invoices".into();
+    let collections = collection(
+        invoices,
+        vec![
+            json!({"region":"west", "amount":20, "status":"paid"}),
+            json!({"region":"south", "amount":50, "status":"paid"}),
+            json!({"region":"north", "amount":45, "status":"paid"}),
+            json!({"region":"east", "amount":90, "status":"paid"}),
+            json!({"region":"coast", "amount":20, "status":"paid"}),
+            json!({"region":"central", "amount":65, "status":"paid"}),
+            json!({"region":"north", "amount":30, "status":"paid"}),
+            json!({"region":"west", "amount":1000, "status":"open"}),
+        ],
+    );
+    let query = serde_json::from_value(json!({
+        "collection": "invoices",
+        "filter": {"/status": "paid"},
+        "group_by": ["/region"],
+        "aggregate": {"invoices": {"count": "*"}, "revenue": {"sum": "/amount"}},
+        "sort": ["-/values/revenue", "/group/region"],
+        "limit": 5
+    }))
+    .unwrap();
+    let result = run(&collections, &query).unwrap();
+    assert_eq!(
+        result.aggregates,
+        [
+            json!({"group":{"region":"east"}, "values":{"invoices":1,"revenue":90}}),
+            json!({"group":{"region":"north"}, "values":{"invoices":2,"revenue":75}}),
+            json!({"group":{"region":"central"}, "values":{"invoices":1,"revenue":65}}),
+            json!({"group":{"region":"south"}, "values":{"invoices":1,"revenue":50}}),
+            json!({"group":{"region":"coast"}, "values":{"invoices":1,"revenue":20}}),
+        ]
+    );
+    assert!(result.rows.is_empty() && result.cursor.is_none());
+}
+
+#[test]
+fn aggregate_value_sort_orders_decimal_totals_numerically_and_breaks_ties_by_group() {
+    let collections = collection(
+        definition(&[
+            ("/region", ScalarType::String),
+            ("/price", ScalarType::Decimal),
+        ]),
+        vec![
+            json!({"region":"west", "price":"9"}),
+            json!({"region":"south", "price":"10"}),
+            json!({"region":"east", "price":"3.25"}),
+            json!({"region":"east", "price":"6.75"}),
+        ],
+    );
+    let totals = request()
+        .group_by(["/region"])
+        .aggregate("revenue", Aggregation::sum("/price"));
+    let east = json!({"group":{"region":"east"}, "values":{"revenue":"10"}});
+    let south = json!({"group":{"region":"south"}, "values":{"revenue":"10"}});
+    let west = json!({"group":{"region":"west"}, "values":{"revenue":"9"}});
+    let by_revenue = totals.clone().sort_desc("/values/revenue");
+    assert_eq!(
+        run(&collections, &by_revenue).unwrap().aggregates,
+        vec![east.clone(), south.clone(), west.clone()]
+    );
+    let top = run(
+        &collections,
+        &by_revenue.sort_desc("/group/region").limit(1),
+    )
+    .unwrap();
+    assert_eq!(top.aggregates, vec![south.clone()]);
+    assert!(top.rows.is_empty() && top.cursor.is_none());
+
+    // An omitted limit still returns every group, even with a small page limit.
+    let limits = Limits {
+        max_page_size: 1,
+        ..Limits::default()
+    };
+    let indexes = QueryIndexes::build_fixture(&collections).unwrap();
+    let all = indexes
+        .execute_fixture(&collections, &totals, &limits)
+        .unwrap();
+    assert_eq!(all.aggregates, vec![east, south, west]);
+}
+
+#[test]
+fn aggregate_limit_charges_response_bytes_only_for_returned_groups() {
+    let collections = collection(
+        definition(&[("/region", ScalarType::String)]),
+        vec![
+            json!({"region":"z".repeat(1024)}),
+            json!({"region":"a"}),
+            json!({"region":"a"}),
+        ],
+    );
+    let indexes = QueryIndexes::build_fixture(&collections).unwrap();
+    let by_region = request()
+        .group_by(["/region"])
+        .aggregate("n", Aggregation::count());
+    let limits = Limits {
+        max_result_bytes: 128,
+        ..Limits::default()
+    };
+    for sorted in [
+        by_region.clone().sort_asc("/group/region"),
+        by_region.clone().sort_desc("/values/n"),
+    ] {
+        let response = indexes
+            .execute_fixture(&collections, &sorted.limit(1), &limits)
+            .unwrap();
+        assert_eq!(
+            response.aggregates,
+            vec![json!({"group":{"region":"a"}, "values":{"n":2}})]
+        );
+    }
+    let oversized = by_region.sort_desc("/group/region").limit(1);
+    assert_eq!(
+        indexes
+            .execute_fixture(&collections, &oversized, &limits)
+            .unwrap_err()
+            .code,
+        ErrorCode::ResourceExhausted
+    );
+}
+
+#[test]
+fn group_limit_preserves_numeric_validation_for_scanned_fields() {
+    let collections = collection(
+        definition(&[("/region", ScalarType::String)]),
+        vec![
+            json!({"region":"a","amount":1}),
+            json!({"region":"z","amount":"unknown"}),
+        ],
+    );
+    let query = request()
+        .allow_scan()
+        .group_by(["/region"])
+        .aggregate("revenue", Aggregation::sum("/amount"))
+        .limit(1);
+    assert_eq!(
+        run(&collections, &query).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+}
+
+#[test]
+fn group_ordered_limits_hold_only_returned_groups_for_scanned_inputs_too() {
+    let collections = collection(
+        definition(&[("/region", ScalarType::String)]),
+        vec![
+            json!({"region":"z","amount":1}),
+            json!({"region":"a","amount":2}),
+            json!({"region":"m","amount":"3"}),
+            json!({"region":"a","amount":4}),
+        ],
+    );
+    let indexes = QueryIndexes::build_fixture(&collections).unwrap();
+    let limits = Limits {
+        max_query_groups: 1,
+        ..Limits::default()
+    };
+    let first = request()
+        .allow_scan()
+        .filter(Filter::new().ne("/region", "m"))
+        .group_by(["/region"])
+        .aggregate("revenue", Aggregation::sum("/amount"))
+        .limit(1);
+    // The unindexed amounts are scanned, and one group is held at a time.
+    assert_eq!(
+        indexes
+            .execute_fixture(&collections, &first, &limits)
+            .unwrap()
+            .aggregates,
+        [json!({"group":{"region":"a"},"values":{"revenue":6}})]
+    );
+    // A discarded group's text amount still fails the query.
+    let mut every = first.clone();
+    every.filter = Filter::new();
+    assert_eq!(
+        indexes
+            .execute_fixture(&collections, &every, &limits)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+    // Value-ordered limits still hold every group to rank them.
+    assert_eq!(
+        indexes
+            .execute_fixture(&collections, &first.sort_desc("/values/revenue"), &limits)
+            .unwrap_err()
+            .code,
+        ErrorCode::ResourceExhausted
+    );
+}
+
+#[test]
+fn ranked_averages_admit_their_coefficients_at_every_scale() {
+    use crate::source_test_utils::{ResidentSource, query_memory};
+    let collections = collection(
+        definition(&[
+            ("/region", ScalarType::String),
+            ("/price", ScalarType::Decimal),
+        ]),
+        (0..8)
+            .map(|i| json!({"region": format!("r{i}"), "price": "1e1000"}))
+            .chain((0..8).map(|i| json!({"region": format!("r{i}"), "price": "2"})))
+            .collect(),
+    );
+    let indexes = QueryIndexes::build_fixture(&collections).unwrap();
+    let source = ResidentSource {
+        collection: &collections["docs"],
+        indexes: &indexes,
+    };
+    let peak = |scale: i64| {
+        let query = request()
+            .group_by(["/region"])
+            .aggregate("mean", Aggregation::avg("/price", scale))
+            .sort_desc("/values/mean")
+            .limit(1);
+        let mut memory = query_memory();
+        let response = indexes
+            .execute(&source, &query, &Limits::default(), &mut memory)
+            .map_err(ReadFailure::into_query_error)
+            .unwrap();
+        assert_eq!(response.aggregates.len(), 1);
+        memory.peak_bytes()
+    };
+    // Each of the eight averages at 1,000 places holds a coefficient of
+    // about 2,000 digits, over 800 bytes, where scale 0 is charged the
+    // decimal key allowance of 256 bytes. The scale-0 peak comes before the
+    // ranking, so the difference shows only part of the larger charge.
+    let (wide, narrow) = (peak(1000), peak(0));
+    assert!(wide >= narrow + 8 * 300, "{wide} {narrow}");
+}
+
+#[test]
+fn average_bytes_bound_every_average_coefficient() {
+    use crate::exact::Exact;
+    use std::str::FromStr;
+    let sums = [
+        "0",
+        "7",
+        "-7",
+        "123456789012345678",
+        "1e1000",
+        "-1e-1000",
+        "2.5",
+        "1e-17",
+        "99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+    ];
+    for text in sums {
+        for small in [true, false] {
+            let sum = match crate::scalar::short_parts(text) {
+                Some((coefficient, scale)) if small => Exact::Small {
+                    coefficient: coefficient.into(),
+                    scale,
+                },
+                _ => Exact::Big(BigDecimal::from_str(text).unwrap()),
+            };
+            for count in [1u64, 3, 7, 1_000_000] {
+                for scale in [0i64, 1, 2, 17, 18, 100, 500, 1000] {
+                    let average = sum.average(count, scale).unwrap();
+                    let (coefficient, _) = average.as_bigint_and_scale();
+                    // num-bigint keeps 64-bit limbs.
+                    let held = coefficient.bits().div_ceil(64) * 8;
+                    assert!(
+                        sum.average_bytes(scale) >= held,
+                        "{text} / {count} at {scale}: {held} bytes"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn aggregate_responses_fit_the_result_byte_limit_with_their_envelope() {
+    let collections = collection(
+        definition(&[("/k", ScalarType::String)]),
+        vec![json!({"k":"a"}), json!({"k":"b"})],
+    );
+    let indexes = QueryIndexes::build_fixture(&collections).unwrap();
+    let query = request()
+        .group_by(["/k"])
+        .aggregate("n", Aggregation::count())
+        .limit(1);
+    let response = run(&collections, &query).unwrap();
+    // The largest revision is the envelope the limit has to hold.
+    let whole = serde_json::to_vec(&QueryResponse {
+        revision: u64::MAX,
+        ..response.clone()
+    })
+    .unwrap()
+    .len();
+    for (max_result_bytes, fits) in [(whole, true), (whole - 1, false)] {
+        let limits = Limits {
+            max_result_bytes,
+            ..Limits::default()
+        };
+        let result = indexes.execute_fixture(&collections, &query, &limits);
+        match fits {
+            true => assert_eq!(result.unwrap().aggregates, response.aggregates),
+            false => assert_eq!(result.unwrap_err().code, ErrorCode::ResourceExhausted),
+        }
+    }
+}
+
+#[test]
+fn grouped_reports_stop_when_cancelled_and_fit_exactly_their_admitted_workspace() {
+    use crate::source_test_utils::ResidentSource;
+    struct Capped(u64);
+    impl QueryWorkspace for Capped {
+        fn ensure_peak(&mut self, total: u64) -> Result<()> {
+            if total > self.0 {
+                return Err(Error::new(
+                    ErrorCode::ResourceExhausted,
+                    "capped fixture workspace",
+                ));
+            }
+            Ok(())
+        }
+    }
+    let collections = collection(
+        definition(&[
+            ("/region", ScalarType::String),
+            ("/amount", ScalarType::Number),
+        ]),
+        (0..600)
+            .map(|i| json!({"region": format!("r{:02}", i % 60), "amount": (i * 37) % 101, "cost": i % 7}))
+            .collect(),
+    );
+    let indexes = QueryIndexes::build_fixture(&collections).unwrap();
+    let source = ResidentSource {
+        collection: &collections["docs"],
+        indexes: &indexes,
+    };
+    let by_region = || request().group_by(["/region"]);
+    let reports = [
+        // Ranked by an exact sum: every group is held, five are finished.
+        by_region()
+            .aggregate("revenue", Aggregation::sum("/amount"))
+            .aggregate("mean", Aggregation::avg("/amount", 2))
+            .sort_desc("/values/revenue")
+            .sort_asc("/group/region")
+            .limit(5),
+        // Ranked by rounded averages.
+        by_region()
+            .aggregate("mean", Aggregation::avg("/amount", 1))
+            .sort_desc("/values/mean")
+            .limit(5),
+        // A group-ordered limit evicts groups while reading.
+        by_region()
+            .aggregate("revenue", Aggregation::sum("/amount"))
+            .sort_desc("/group/region")
+            .limit(5),
+        // Scanned untyped inputs are validated in every group.
+        by_region()
+            .allow_scan()
+            .aggregate("cost", Aggregation::sum("/cost"))
+            .sort_desc("/values/cost")
+            .limit(5),
+        // Counts from the region postings.
+        by_region()
+            .aggregate("n", Aggregation::count())
+            .sort_desc("/group/region")
+            .limit(5),
+    ];
+    for report in reports {
+        let expected = indexes
+            .execute_fixture(&collections, &report, &Limits::default())
+            .unwrap();
+        assert_eq!(expected.aggregates.len(), 5, "{report:?}");
+        // Every cancellation point fails the query; past the last one it
+        // completes with the same groups.
+        let mut checkpoints = 0;
+        loop {
+            let cancellation = QueryCancellation::after_checks(checkpoints);
+            match indexes.execute_with_cancellation_fixture(
+                &collections,
+                &report,
+                &Limits::default(),
+                &cancellation,
+            ) {
+                Ok(response) => {
+                    assert_eq!(response.aggregates, expected.aggregates, "{report:?}");
+                    break;
+                }
+                Err(error) => {
+                    assert_eq!(error.code, ErrorCode::ResourceExhausted, "{error:?}");
+                    assert!(cancellation.is_cancelled());
+                }
+            }
+            checkpoints += 7;
+            assert!(checkpoints < 100_000, "{report:?} never completed");
+        }
+        // The query fits a workspace of exactly its admitted peak and fails
+        // closed, with a budget error, below it.
+        let mut memory = QueryMemory::new(Capped(u64::MAX), 0).unwrap();
+        let response = indexes
+            .execute(&source, &report, &Limits::default(), &mut memory)
+            .map_err(ReadFailure::into_query_error)
+            .unwrap();
+        assert_eq!(response.aggregates, expected.aggregates);
+        let peak = memory.peak_bytes();
+        drop((response, memory));
+        for cap in [0, peak / 2, peak - 1, peak] {
+            let mut memory = QueryMemory::new(Capped(cap), 0).unwrap();
+            let result = indexes
+                .execute(&source, &report, &Limits::default(), &mut memory)
+                .map_err(ReadFailure::into_query_error);
+            if cap == peak {
+                assert_eq!(result.unwrap().aggregates, expected.aggregates);
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(error.code, ErrorCode::ResourceExhausted, "{error:?}");
+                assert_eq!(error.message, "capped fixture workspace", "{report:?}");
+            }
+        }
     }
 }
 
@@ -1118,15 +1556,13 @@ fn generation_validators_survive_cache_eviction_without_recompiling_or_retaining
     // compiled validator must remain owned only by its live generations.
     let mut previous = BTreeMap::new();
     for n in 0..70 {
-        let name = format!("collection_{n:03}");
         let mut definition = definition(&[("/n", ScalarType::Number)]);
-        definition.name = name.clone();
+        definition.name = format!("collection_{n:03}");
         definition.schema = json!({
             "type":"object", "required":["n"],
             "properties":{"n":{"const":n}}
         });
-        let mut value = collection(definition, vec![json!({"n":n})]);
-        previous.insert(name, value.remove("docs").unwrap());
+        previous.extend(collection(definition, vec![json!({"n":n})]));
     }
     let indexes = QueryIndexes::build_fixture(&previous).unwrap();
     let validators: Vec<_> = indexes

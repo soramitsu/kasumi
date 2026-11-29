@@ -9,9 +9,10 @@ tenant engine owns authorization, revision assignment, and snapshot pagination.
 
 The query language is specified in [docs/query-language.md](../../docs/query-language.md).
 Field paths are JSON Pointers. Declared indexes maintain ordered scalar postings
-and a separate presence set. Filters actually consult those postings; undeclared
-filter/sort/group/aggregate paths require `allow_scan: true`. A collection-wide
-query walks the resident ID set and remains candidate-budget limited.
+and a separate presence set. Filters consult those postings. Document fields
+used in filters, sorts, grouping or aggregates need a declared index unless
+the query sets `allow_scan: true`. A collection-wide query walks the resident
+ID set and remains candidate-budget limited.
 
 Filters normalize to one test per operator, and a field's lower and upper bounds
 form a single range walked once in index order. Conjuncts run cheapest first:
@@ -27,7 +28,7 @@ A scanned value that is not a comparable scalar does not match.
 Scalars sort as absent, null, Boolean, number, then string. Declared scalar types
 do not coerce: `number` is an exact JSON number; `decimal` is an exact decimal
 string. Numeric input is limited to 100 digits, 256 bytes, and exponent ±1000.
-Array values cannot be used as sort or group keys. Stable ID order breaks ties;
+Array values cannot be used as sort or group keys. Stable ID order breaks row ties;
 text search defaults to descending BM25 score unless explicit field sorting is used.
 
 `select` returns the selected members in their original nesting, omitting absent
@@ -39,15 +40,24 @@ loan computes its sort keys and copies its (selected) body.
 Aggregate queries return only groups, never rows. Every entry is
 `{"group": {...}, "values": {"alias": value}}` with group keys in their original
 nesting; missing group keys are omitted and therefore remain distinct from
-explicit null. `count` of `*` counts rows (from the candidate set alone, without
-reading documents, when there is no grouping); `count` of a field counts
+explicit null. To return the five highest totals, name the sum `revenue` and
+set `"sort": ["-/values/revenue"], "limit": 5`. Group fields also work as
+sort keys, such as `/group/region`. Ascending group-key order breaks ties and
+is the default order. Omitting `limit` returns all groups.
+
+`count` of `*` counts rows (from the candidate set alone, without
+reading documents, when there is no grouping, and from the group field's
+postings when every aggregate counts rows grouped by one indexed scalar field
+and that costs less than reading the candidates); `count` of a field counts
 non-null present values. `sum`, `min`, `max`, and `avg` require numeric values
 and skip absent/null inputs. Results keep the field's declared type: exact JSON
 numbers for `number` (and scanned) fields, decimal strings for `decimal`
 fields; count is a JSON integer. Empty sum is zero; empty min/max/average are
 null. Average requires scale 0–1000 and uses integer arithmetic for one final
-half-even rounding. Group cardinality and serialized result bytes are explicitly
-bounded by tenant limits.
+half-even rounding. Values sort as returned: numerically, averages after their
+rounding, null first. Group cardinality and serialized result bytes are explicitly
+bounded by tenant limits; a group-ordered limit holds only the groups it can
+return, while a value-ordered one holds every group until it ranks them.
 
 `execute_page` copies only the first page: at most `limit` rows and
 `max_result_bytes`. A row that cannot fit alone returns `RESOURCE_EXHAUSTED`;

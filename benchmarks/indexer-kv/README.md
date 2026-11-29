@@ -162,3 +162,38 @@ It compresses canonical rows only and counts no directories or indexes. The
 blocks of a real import, which also prefix-codes keys, are usually a little
 smaller than its figure.
 
+
+## Read-only handles
+
+`read-only-node.mjs` compares point reads and full scans through Kasumi's
+`ReadOnlyLiveDatabase` (with and without its `cacheBytes` retention cache), a
+writable `LiveDatabase` handle on the same directory, and the indexer's
+`@harperfast/rocksdb-js` opened with `readOnly: true`:
+
+```sh
+node benchmarks/indexer-kv/read-only-node.mjs \
+  "$PWD/target/release/kasumi_live_node.node" \
+  /path/to/polkaswap-indexer/node_modules/@harperfast/rocksdb-js \
+  /tmp/read-only-bench 1200000 4 > read-only-node.json
+```
+
+The script generates the same indexer-shaped rows for both engines: 60%
+documents with 100–1,500-byte values, about 40% of each value repeated field
+structure, and 40% index entries with values of at most 16 bytes. Row *i* is
+a pure function of *i*. It writes Kasumi in 2,048-row commits followed by a
+checkpoint, and RocksDB in 1,024-row transactions followed by a flush and a
+full compaction, then checks both against an independently computed digest
+of the sorted rows. Every read runs in a fresh process; the four handle kinds
+rotate through every position across four rounds. Each process opens its
+handle, makes one verified full scan (which also warms the OS page cache),
+times full scans, then times uniform point reads of present keys with 10%
+absent keys after a 300,000-read warm-up (`READ_ONLY_WARMUP`). Kasumi scans use 4,096-row pages,
+both `rangePacked` and `range`; RocksDB scans iterate `getRange()`. RocksDB
+uses the indexer's default 512 MiB block cache and the Kasumi cached handle a
+512 MiB `cacheBytes` budget (`ROCKS_BLOCK_CACHE_MB`, `KASUMI_CACHE_MB`).
+`READ_ONLY_POINTS` and `READ_ONLY_SCANS` set the number of timed reads and
+scans. Set `KEEP_WORKDIR=1` to retain a fresh build. A later run with
+`READ_ONLY_REUSE=1` preserves the reused directory even if a reader fails.
+The JSON records the script and addon hashes, the host, both
+databases' footprints, every sample summary and the load average around each
+reader. Results are in [RESULTS.md](RESULTS.md#read-only-handles).

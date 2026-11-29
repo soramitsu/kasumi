@@ -444,6 +444,24 @@ impl Fixture {
         }
     }
     fn owned_response_router(&self, body: Body, mutation_dispatched: bool) -> Router {
+        self.response_router(body, mutation_dispatched, None)
+    }
+    /// `owned_response_router` whose `gate` observes the retained response
+    /// fence's own workspace allocation by slot and generation.
+    fn observed_response_router(
+        &self,
+        body: Body,
+        mutation_dispatched: bool,
+        gate: Arc<ReleaseGate>,
+    ) -> Router {
+        self.response_router(body, mutation_dispatched, Some(gate))
+    }
+    fn response_router(
+        &self,
+        body: Body,
+        mutation_dispatched: bool,
+        gate: Option<Arc<ReleaseGate>>,
+    ) -> Router {
         let body = Arc::new(Mutex::new(Some(body)));
         let database = self.database.clone();
         Router::new()
@@ -453,12 +471,14 @@ impl Fixture {
                     move |axum::Extension(invocation): axum::Extension<Verified>| {
                         let body = body.lock().unwrap().take().unwrap();
                         let database = database.clone();
+                        let gate = gate.clone();
                         async move {
-                            invocation
-                                .retain_response_fence(
-                                    database.owned_response_fence(&invocation.context).unwrap(),
-                                )
-                                .unwrap();
+                            let fence = database.owned_response_fence(&invocation.context).unwrap();
+                            if let Some(gate) = gate {
+                                gate.observe_workspace(Some(&fence));
+                                assert!(gate.workspace_bytes().is_some_and(|bytes| bytes > 0));
+                            }
+                            invocation.retain_response_fence(fence).unwrap();
                             invocation
                                 .mutation_dispatched
                                 .store(mutation_dispatched, Ordering::Release);
@@ -1024,7 +1044,27 @@ impl hyper::body::Body for DeclaredBody {
 async fn terminal_body_limits_errors_and_length_mismatches_are_enforced_before_release() {
     let fixture = Fixture::new().await;
     let issued = fixture.issue();
-    let baseline = fixture.admission.snapshot().reserved_bytes;
+    // Node-wide totals cannot isolate these responses: each request's own
+    // credential read can retire native readers that earlier operations
+    // released, and storage and audit work share the same ledger, so the
+    // total moves while a response is refused. Observe each response fence's
+    // own workspace by slot and generation instead. Audit maintenance is
+    // paused only so that no operation slot it holds is counted below.
+    let quiescent = fixture.security.quiescent_jobs_for_test().await;
+    let refused = async |body: Body, dispatched: bool| {
+        let gate = ReleaseGate::new();
+        let response = fixture
+            .observed_response_router(body, dispatched, gate.clone())
+            .oneshot(request(&issued.token, "tools/list", json!({})))
+            .await
+            .unwrap();
+        let outcome = decoded(response).await;
+        // Refused before release: the fence's own workspace is gone, and no
+        // operation slot remains.
+        assert_eq!(gate.workspace_bytes(), None);
+        assert_eq!(fixture.admission.snapshot().inflight_operations, 0);
+        outcome
+    };
     for (body, code) in [
         (
             DeclaredBody {
@@ -1051,52 +1091,39 @@ async fn terminal_body_limits_errors_and_length_mismatches_are_enforced_before_r
             "UNAVAILABLE",
         ),
     ] {
-        let response = fixture
-            .owned_response_router(Body::new(body), false)
-            .oneshot(request(&issued.token, "tools/list", json!({})))
-            .await
-            .unwrap();
-        let (status, body) = decoded(response).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body, json!({"error":code}));
-        assert_eq!(fixture.admission.snapshot().reserved_bytes, baseline);
+        assert_eq!(
+            refused(Body::new(body), false).await,
+            (StatusCode::SERVICE_UNAVAILABLE, json!({"error":code}))
+        );
     }
     // Refuse an oversized declared body without polling/allocating it.
-    let response = fixture
-        .owned_response_router(
-            Body::new(UnpolledStream(Some(MAX_RESPONSE_BYTES as u64 + 1))),
-            false,
-        )
-        .oneshot(request(&issued.token, "tools/list", json!({})))
-        .await
-        .unwrap();
     assert_eq!(
-        decoded(response).await,
+        refused(
+            Body::new(UnpolledStream(Some(MAX_RESPONSE_BYTES as u64 + 1))),
+            false
+        )
+        .await,
         (
             StatusCode::SERVICE_UNAVAILABLE,
             json!({"error":"RESOURCE_EXHAUSTED"})
         )
     );
     // Once a mutation is dispatched, even body failure must retain uncertainty.
-    let response = fixture
-        .owned_response_router(
+    assert_eq!(
+        refused(
             Body::new(DeclaredBody {
                 declared: 1,
                 frame: Some(Err(std::io::Error::other("injected response body failure"))),
             }),
-            true,
+            true
         )
-        .oneshot(request(&issued.token, "tools/list", json!({})))
-        .await
-        .unwrap();
-    assert_eq!(
-        decoded(response).await,
+        .await,
         (
             StatusCode::SERVICE_UNAVAILABLE,
             json!({"error":"UNKNOWN_OUTCOME"})
         )
     );
-    assert_eq!(fixture.admission.snapshot().reserved_bytes, baseline);
+    drop(quiescent);
     fixture.close().await;
 }
 

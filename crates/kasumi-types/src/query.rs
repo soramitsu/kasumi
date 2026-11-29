@@ -741,9 +741,12 @@ pub struct QueryRequest {
     pub filter: Filter,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<TextSearch>,
+    /// Row queries sort by document fields. Aggregate queries sort by returned
+    /// fields such as `/values/revenue` and `/group/region`, breaking ties by group key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sort: Vec<Sort>,
-    /// Returned fields, keeping their nesting. Empty returns whole documents.
+    /// Returned row fields, keeping their nesting. Empty returns whole documents.
+    /// Aggregate queries require an empty selection.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub select: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -754,7 +757,8 @@ pub struct QueryRequest {
         deserialize_with = "unique_aggregates"
     )]
     pub aggregate: BTreeMap<String, Aggregation>,
-    /// Maximum rows per page; defaults to `DEFAULT_LIMIT`.
+    /// Maximum rows per page, or maximum groups returned after sorting.
+    /// When omitted, row pages use `DEFAULT_LIMIT` and aggregates return all groups.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -877,9 +881,21 @@ impl QueryRequest {
         self
     }
 
+    /// Row page size, including the default when the request omits `limit`.
     pub fn page_size(&self) -> usize {
         self.limit.unwrap_or(Self::DEFAULT_LIMIT)
     }
+
+    /// Effective row-page or aggregate result limit. An aggregate query without
+    /// an explicit limit returns all groups within the tenant's group budget.
+    pub fn result_limit(&self) -> Option<usize> {
+        if self.is_aggregate() {
+            self.limit
+        } else {
+            Some(self.page_size())
+        }
+    }
+
     pub fn is_aggregate(&self) -> bool {
         !self.aggregate.is_empty()
     }

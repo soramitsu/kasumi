@@ -254,10 +254,10 @@ fn colliding_point_reads_keep_two_blocks_and_evict_the_least_recent() {
     let value = vec![42; BLOCK_TARGET / 2];
     let root = seal(&path, (0..=64u8).map(|i| ([i], &value))).unwrap();
     let mut run = FrozenRun::open(path, root).unwrap();
-    read::BLOCK_LOADS.with(|loads| loads.set(0));
+    read::BLOCK_READS.with(|loads| loads.set(0));
     for (id, expected_loads) in [(0, 1), (64, 2), (0, 2), (32, 3), (0, 3), (64, 4)] {
         assert_eq!(run.get_ref(&[id]).unwrap(), Some(value.as_slice()));
-        assert_eq!(read::BLOCK_LOADS.with(|loads| loads.get()), expected_loads);
+        assert_eq!(read::BLOCK_READS.with(|loads| loads.get()), expected_loads);
     }
 }
 
@@ -399,14 +399,24 @@ fn prefix_order_and_row_offsets_match_full_keys_for_every_legal_shared_length() 
                     plain.push(42);
                 }
                 let mut offsets = Vec::new();
-                let decoded = prefix::decode(&input, plain.len(), first, last, &mut offsets);
+                let mut rows = Vec::new();
+                let decoded =
+                    prefix::decode_into(&input, plain.len(), first, last, &mut rows, &mut offsets);
                 if first < last {
-                    assert_eq!(decoded.unwrap(), plain);
+                    decoded.unwrap();
+                    assert_eq!(rows, plain);
                     assert_eq!(offsets, [0, (ROW_HEADER + first.len() + 1) as u16]);
                     for (start, end) in [(last, last), (first, first)] {
                         assert!(
-                            prefix::decode(&input, plain.len(), start, end, &mut Vec::new())
-                                .is_err()
+                            prefix::decode_into(
+                                &input,
+                                plain.len(),
+                                start,
+                                end,
+                                &mut rows,
+                                &mut offsets
+                            )
+                            .is_err()
                         );
                     }
                 } else {

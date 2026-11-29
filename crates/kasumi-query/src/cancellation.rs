@@ -75,48 +75,6 @@ pub(crate) fn sort<T>(
     token: &QueryCancellation,
     compare: impl Fn(&T, &T) -> std::cmp::Ordering,
 ) -> Result<()> {
-    fn sift<T>(
-        items: &mut [T],
-        root: usize,
-        end: usize,
-        token: &QueryCancellation,
-        compare: &impl Fn(&T, &T) -> std::cmp::Ordering,
-    ) -> Result<()> {
-        let mut node = root;
-        while let Some(left) = node
-            .checked_mul(2)
-            .and_then(|x| x.checked_add(1))
-            .filter(|x| *x < end)
-        {
-            let right = left + 1;
-            node = if right < end {
-                token.check()?;
-                if compare(&items[left], &items[right]).is_lt() {
-                    right
-                } else {
-                    left
-                }
-            } else {
-                left
-            };
-        }
-        // The deepest node on that path whose item is greater than the
-        // root's: sifting down would stop there, as no item below it is.
-        while node > root {
-            token.check()?;
-            if compare(&items[root], &items[node]).is_lt() {
-                break;
-            }
-            node = (node - 1) / 2;
-        }
-        // The root's item moves to that node, and each item on the path
-        // above it moves up one level.
-        while node > root {
-            items.swap(root, node);
-            node = (node - 1) / 2;
-        }
-        Ok(())
-    }
     token.check()?;
     for root in (0..items.len() / 2).rev() {
         sift(items, root, items.len(), token, &compare)?;
@@ -127,6 +85,82 @@ pub(crate) fn sort<T>(
         sift(items, 0, end, token, &compare)?;
     }
     token.check()
+}
+
+/// Move the `count` smallest items to the front of `items`, in sorted order;
+/// the rest follow in no particular order. A partial heapsort: one heap of
+/// every item under the reversed order, from which the smallest is taken
+/// `count` times. That compares about 2n + count log2 n times, against
+/// about n log2 n for sorting everything, with the same cancellation checks.
+pub(crate) fn smallest<T>(
+    items: &mut [T],
+    count: usize,
+    token: &QueryCancellation,
+    compare: impl Fn(&T, &T) -> std::cmp::Ordering,
+) -> Result<()> {
+    let len = items.len();
+    if count >= len {
+        return sort(items, token, compare);
+    }
+    let reversed = |left: &T, right: &T| compare(right, left);
+    token.check()?;
+    for root in (0..len / 2).rev() {
+        sift(items, root, len, token, &reversed)?;
+    }
+    // Each round moves the smallest remaining item to the end of the heap.
+    for end in (len - count..len).rev() {
+        token.check()?;
+        items.swap(0, end);
+        sift(items, 0, end, token, &reversed)?;
+    }
+    items[len - count..].reverse();
+    items.rotate_right(count);
+    token.check()
+}
+
+/// Restore the heap order of `items[root..end]` under `compare`, whose
+/// greatest item is at the root, after the root's item changed.
+fn sift<T>(
+    items: &mut [T],
+    root: usize,
+    end: usize,
+    token: &QueryCancellation,
+    compare: &impl Fn(&T, &T) -> std::cmp::Ordering,
+) -> Result<()> {
+    let mut node = root;
+    while let Some(left) = node
+        .checked_mul(2)
+        .and_then(|x| x.checked_add(1))
+        .filter(|x| *x < end)
+    {
+        let right = left + 1;
+        node = if right < end {
+            token.check()?;
+            if compare(&items[left], &items[right]).is_lt() {
+                right
+            } else {
+                left
+            }
+        } else {
+            left
+        };
+    }
+    // The deepest node on that path whose item is greater than the
+    // root's: sifting down would stop there, as no item below it is.
+    while node > root {
+        token.check()?;
+        if compare(&items[root], &items[node]).is_lt() {
+            break;
+        }
+        node = (node - 1) / 2;
+    }
+    // The root's item moves to that node, and each item on the path
+    // above it moves up one level.
+    while node > root {
+        items.swap(root, node);
+        node = (node - 1) / 2;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -167,6 +201,21 @@ mod tests {
                 state % range
             })
             .collect()
+    }
+
+    #[test]
+    fn partial_sort_matches_the_first_k_for_every_cutoff() {
+        let token = QueryCancellation::default();
+        for len in 0..32 {
+            let unsorted = values(len, 11, 0x2545_f491_4f6c_dd1d);
+            let mut expected = unsorted.clone();
+            expected.sort_unstable();
+            for count in 0..=len {
+                let mut data = unsorted.clone();
+                smallest(&mut data, count, &token, Ord::cmp).unwrap();
+                assert_eq!(data[..count], expected[..count]);
+            }
+        }
     }
 
     #[test]

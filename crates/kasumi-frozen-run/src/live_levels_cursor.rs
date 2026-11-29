@@ -32,11 +32,13 @@ impl RunCursor {
         upper: Bound<&[u8]>,
         reverse: bool,
     ) -> Self {
-        let directory = run.directory.as_slice();
+        let directory = run.index.directory.as_slice();
         let start = run
+            .index
             .blocks
             .partition_point(|b| below(b.last(directory), lower));
         let stop = run
+            .index
             .blocks
             .partition_point(|b| !above(b.first(directory), upper));
         Self {
@@ -69,8 +71,8 @@ impl RunCursor {
             };
             let Some(block) = block else { return Ok(None) };
             self.block = block;
-            let cut_low = below(run.blocks[block].first(&run.directory), lower);
-            let cut_high = above(run.blocks[block].last(&run.directory), upper);
+            let cut_low = below(run.index.blocks[block].first(&run.index.directory), lower);
+            let cut_high = above(run.index.blocks[block].last(&run.index.directory), upper);
             let decoded = run.block(block)?;
             let lo = if cut_low {
                 decoded
@@ -97,9 +99,6 @@ impl FrozenRun {
     }
 
     pub(crate) fn extent_bounds(&self) -> Option<(&[u8], &[u8])> {
-        Some((
-            self.blocks.first()?.first(&self.directory),
-            self.blocks.last()?.last(&self.directory),
-        ))
+        self.index.bounds()
     }
 }

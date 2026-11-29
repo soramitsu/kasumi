@@ -7,6 +7,7 @@ use serde::{
 };
 use serde_json::value::RawValue;
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     fmt,
 };
@@ -30,8 +31,11 @@ pub(crate) enum Expected {
 }
 pub(crate) struct QueryBound {
     collection: String,
-    limit: usize,
-    aggregates: bool,
+    row_limit: usize,
+    group_limit: Option<usize>,
+    /// The query sets no limit, so `group_limit` is this client's `max_rows`
+    /// budget rather than a bound the server has to keep.
+    groups_by_budget: bool,
 }
 impl Expected {
     pub(super) fn read(request: &ReadSnapshotRequest, call: &Call) -> Result<Self, ClientError> {
@@ -41,10 +45,13 @@ impl Expected {
             .checked_add(request.queries.len())
             .ok_or_else(exhausted)?
             > call.limits.max_rows
-            || request
-                .queries
-                .iter()
-                .any(|query| query.page_size() > call.limits.max_rows || query.cursor.is_some())
+            || request.queries.iter().any(|query| {
+                // As in ordinary queries, a zero limit is the server's to refuse.
+                query.cursor.is_some()
+                    || query
+                        .result_limit()
+                        .is_some_and(|limit| limit > call.limits.max_rows)
+            })
         {
             return Err(exhausted());
         }
@@ -66,12 +73,15 @@ impl Expected {
                 .map(|query| QueryBound {
                     collection: query.collection.clone(),
                     // Aggregate queries return groups and never rows.
-                    limit: if query.is_aggregate() {
+                    row_limit: if query.is_aggregate() {
                         0
                     } else {
                         query.page_size()
                     },
-                    aggregates: query.is_aggregate(),
+                    group_limit: query
+                        .is_aggregate()
+                        .then(|| query.limit.unwrap_or(call.limits.max_rows)),
+                    groups_by_budget: query.is_aggregate() && query.limit.is_none(),
                 })
                 .collect(),
             lease: None,
@@ -166,9 +176,16 @@ impl Expected {
                         .get(&expected.collection)
                         .copied()
                         .ok_or_else(|| invalid("snapshot query collection epoch is missing"))?;
-                    let rows = array(query.rows, expected.limit)?;
-                    let aggregates = array(query.aggregates, call.limits.max_rows)?;
-                    if !expected.aggregates && !aggregates.is_empty() {
+                    let rows = array(query.rows, expected.row_limit)?;
+                    // More groups than an explicit limit is an invalid reply;
+                    // more than this client's budget is that budget's refusal,
+                    // as in ordinary query decoding.
+                    let aggregates = array_or(
+                        query.aggregates,
+                        expected.group_limit.unwrap_or(call.limits.max_rows),
+                        expected.groups_by_budget.then_some(exhausted),
+                    )?;
+                    if expected.group_limit.is_none() && !aggregates.is_empty() {
                         return Err(invalid("unexpected snapshot aggregates"));
                     }
                     let mut ids = BTreeSet::new();
@@ -259,7 +276,7 @@ impl Expected {
                 {
                     let query: Query<'_> = serde_json::from_str(raw.get())?;
                     let mut rows = Vec::new();
-                    for raw in array(query.rows, bound.limit)? {
+                    for raw in array(query.rows, bound.row_limit)? {
                         call.check()?;
                         let row: Row<'_> = serde_json::from_str(raw.get())?;
                         rows.push(kasumi_types::QueryRow {
@@ -270,7 +287,7 @@ impl Expected {
                         });
                     }
                     let mut aggregates = Vec::new();
-                    for raw in array(query.aggregates, call.limits.max_rows)? {
+                    for raw in array(query.aggregates, bound.group_limit.unwrap_or(0))? {
                         aggregates.push(super::tokens::literal(raw.get().as_bytes(), call)?);
                     }
                     results.push(kasumi_types::QueryResponse {
@@ -395,15 +412,26 @@ struct ScanOuter<'a> {
 
 // Check the bound before next_element invokes a row's Deserialize implementation.
 fn array(raw: &RawValue, maximum: usize) -> Result<Vec<&RawValue>, ClientError> {
-    struct Array(usize);
-    struct Element(bool);
-    impl<'de> DeserializeSeed<'de> for Element {
+    array_or(raw, maximum, None)
+}
+
+/// [`array`], except that an array longer than `maximum` returns `excess()`
+/// instead of the malformed-reply error.
+fn array_or(
+    raw: &RawValue,
+    maximum: usize,
+    excess: Option<fn() -> ClientError>,
+) -> Result<Vec<&RawValue>, ClientError> {
+    struct Array<'c>(usize, &'c Cell<bool>);
+    struct Element<'c>(bool, &'c Cell<bool>);
+    impl<'de> DeserializeSeed<'de> for Element<'_> {
         type Value = &'de RawValue;
         fn deserialize<D: serde::Deserializer<'de>>(
             self,
             deserializer: D,
         ) -> Result<Self::Value, D::Error> {
             if !self.0 {
+                self.1.set(true);
                 return Err(serde::de::Error::custom(
                     "snapshot array exceeds expected count",
                 ));
@@ -411,21 +439,30 @@ fn array(raw: &RawValue, maximum: usize) -> Result<Vec<&RawValue>, ClientError> 
             Deserialize::deserialize(deserializer)
         }
     }
-    impl<'de> Visitor<'de> for Array {
+    impl<'de> Visitor<'de> for Array<'_> {
         type Value = Vec<&'de RawValue>;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str("a bounded snapshot array")
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Self::Value, A::Error> {
             let mut result = Vec::new();
-            while let Some(value) = sequence.next_element_seed(Element(result.len() < self.0))? {
+            while let Some(value) =
+                sequence.next_element_seed(Element(result.len() < self.0, self.1))?
+            {
                 result.push(value);
             }
             Ok(result)
         }
     }
+    let exceeded = Cell::new(false);
     let mut decoder = serde_json::Deserializer::from_str(raw.get());
-    let result = serde::Deserializer::deserialize_seq(&mut decoder, Array(maximum))?;
+    let result = serde::Deserializer::deserialize_seq(&mut decoder, Array(maximum, &exceeded));
+    if let (Err(_), Some(excess)) = (&result, excess)
+        && exceeded.get()
+    {
+        return Err(excess());
+    }
+    let result = result?;
     decoder.end()?;
     Ok(result)
 }
