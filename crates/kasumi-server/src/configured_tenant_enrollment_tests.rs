@@ -720,9 +720,9 @@ async fn local_topology_failure_adapters_preserve_validation_and_decode_fallback
         // Mutation audit work may populate the native cache. Quiesce it before
         // the load. The local topology load performs no audit or maintenance
         // admission, but may update native cache stats. Node-wide totals do
-        // not isolate its grant: its own native read first retires readers
-        // that earlier operations released, and the database monitor can
-        // retire replaced roots meanwhile. So observe the failure's grant by
+        // not isolate its grant: the load's own synchronous native read first
+        // retires readers that earlier operations released, and storage
+        // threads share the same ledger. So observe the failure's grant by
         // slot and generation.
         let quiescent = audit.quiescent_jobs_for_test().await;
         let baseline = physical.admission.snapshot();

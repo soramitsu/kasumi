@@ -276,6 +276,8 @@ async fn native_message_is_charged_from_its_prefix_before_its_body_arrives() {
             ),
         }
     };
+    // A body still arriving holds its grant without an operation slot.
+    assert_eq!(workspace(), Some((charge, true)));
     // A cancelled request releases its own charge at once.
     drop(pending);
     assert_eq!(

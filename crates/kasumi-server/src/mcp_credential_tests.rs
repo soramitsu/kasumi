@@ -1024,7 +1024,13 @@ impl hyper::body::Body for DeclaredBody {
 async fn terminal_body_limits_errors_and_length_mismatches_are_enforced_before_release() {
     let fixture = Fixture::new().await;
     let issued = fixture.issue();
-    let baseline = fixture.admission.snapshot().reserved_bytes;
+    // Node-wide totals do not isolate these responses' fences: each request's
+    // own credential read can first retire native readers that earlier
+    // operations released, and audit maintenance can release its reader
+    // meanwhile. As in the terminal body test, pause only that maintenance
+    // reader and exclude the native cache's exact charge.
+    let quiescent = fixture.security.quiescent_jobs_for_test().await;
+    let baseline = mcp_non_cache_reserved(&fixture);
     for (body, code) in [
         (
             DeclaredBody {
@@ -1059,7 +1065,8 @@ async fn terminal_body_limits_errors_and_length_mismatches_are_enforced_before_r
         let (status, body) = decoded(response).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body, json!({"error":code}));
-        assert_eq!(fixture.admission.snapshot().reserved_bytes, baseline);
+        assert_eq!(mcp_non_cache_reserved(&fixture), baseline);
+        assert_eq!(fixture.admission.snapshot().inflight_operations, 0);
     }
     // Refuse an oversized declared body without polling/allocating it.
     let response = fixture
@@ -1096,7 +1103,8 @@ async fn terminal_body_limits_errors_and_length_mismatches_are_enforced_before_r
             json!({"error":"UNKNOWN_OUTCOME"})
         )
     );
-    assert_eq!(fixture.admission.snapshot().reserved_bytes, baseline);
+    assert_eq!(mcp_non_cache_reserved(&fixture), baseline);
+    drop(quiescent);
     fixture.close().await;
 }
 
