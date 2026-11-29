@@ -43,6 +43,11 @@ kasumi-transport = { path = "crates/kasumi-transport" }
 lto = "thin"
 codegen-units = 1
 
+# The pinned toolchain's LLVM stripper can misalign the Mach-O string table.
+# Keep the linker's output loadable by Node on macOS (rust-lang/rust#157750).
+[profile.release.package.kasumi-live-node]
+strip = "none"
+
 # Only `cargo test` uses this profile; `cargo build` stays unoptimized, and
 # debug assertions and overflow checks stay on. Tests drive crypto, codecs and
 # multi-node Raft fixtures under production deadlines (10 s writes, 5 min

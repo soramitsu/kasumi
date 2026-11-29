@@ -78,8 +78,8 @@ struct Slot {
 
 /// Where the value a read found is held.
 enum Value {
-    /// In the decode buffer, at a row position.
-    Decoded(usize),
+    /// In the decode buffer, at a row's byte offset.
+    Decoded(u16),
     /// In the chunk buffer, decompressed from a cached block.
     Chunk(Range<usize>),
 }
@@ -237,7 +237,7 @@ impl ReadCache {
 
     fn value(&self, value: &Value) -> &[u8] {
         match value {
-            Value::Decoded(position) => self.decoded.value(*position),
+            Value::Decoded(offset) => self.decoded.value(*offset),
             Value::Chunk(range) => &self.scratch[range.clone()],
         }
     }

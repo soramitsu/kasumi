@@ -1301,6 +1301,12 @@ impl crate::serving_owner::Owner for NodeServing {
             // The runtime owns the physical databases. Listener tasks must
             // actually drain before those databases may release their files.
             if retained.is_none() {
+                #[cfg(test)]
+                crate::startup_preparation::PausePoint::ServingTasksJoined(
+                    self.runtime.config.database_id,
+                )
+                .checkpoint()
+                .await;
                 crate::runtime_drain::observe(
                     &mut self.report,
                     &mut retained,
@@ -6897,6 +6903,16 @@ mod lifecycle_tests {
             mock.await.unwrap().unwrap();
             return;
         }
+        let (leader, source_election_timers) =
+            if canonical && !fenced_source && !protected_prepare_only && !initial_start_only {
+                let elected =
+                    quorum_ready_leader(&databases, "select filesystem backup producer").await;
+                let timers =
+                    recovery_fixture::SourceElectionTimers::hold_followers(&databases, elected);
+                (elected, Some(timers))
+            } else {
+                (leader, None)
+            };
         fixture_stage!("suspending source database");
         fixture_operation(|| {
             databases[leader].administer(context.clone(), Operation::Suspend(true))
@@ -6905,6 +6921,13 @@ mod lifecycle_tests {
         .unwrap();
         fixture_stage!("source suspend accepted");
         fixture_stage!("starting backup");
+        if source_election_timers.is_some() {
+            quorum_ready_leader(
+                std::slice::from_ref(&databases[leader]),
+                "source backup producer",
+            )
+            .await;
+        }
         let backup_id = uuid::Uuid::new_v4();
         let backup = managers[leader]
             .execute_for_test(
@@ -7181,6 +7204,7 @@ mod lifecycle_tests {
                 recovery.recover(&cluster_networks, restart_initial_inspection.is_some())
             })
             .await;
+            drop(source_election_timers);
             fixture_stage!("recovery completed");
             fixture_operation(|| recovery.assert_protected_status(&configurations)).await;
             // Keep the exact pre-activation database selection and request clock.
@@ -7303,7 +7327,8 @@ mod lifecycle_tests {
         }
         drop(restored);
         drop(restored_databases);
-        let target_drain_failures = fixture_operation(|| recovery.drain_targets()).await;
+        let target_drain_failures =
+            fixture_operation(|| recovery.drain_serving_targets(&managers, &stops)).await;
         // The terminal three-node recovery has already proved every voter
         // confirmed and the restored document is readable. A final
         // confirmation may still leave one timed-out call response in local
@@ -7358,9 +7383,6 @@ mod lifecycle_tests {
                         other => panic!("unexpected joined target call error: {other:?}"),
                     }
                 });
-        }
-        for stop in &stops {
-            stop.send_replace(true);
         }
         for (index, task) in tasks.into_iter().enumerate() {
             let draining = std::time::Instant::now();
@@ -7700,10 +7722,13 @@ mod lifecycle_tests {
         })
         .await
         .unwrap();
-        fixture_operation(|| recovery.close_targets()).await;
-        for stop in &second_stops {
-            stop.send_replace(true);
-        }
+        let failures =
+            fixture_operation(|| recovery.drain_serving_targets(&second_managers, &second_stops))
+                .await;
+        assert!(
+            failures.is_empty(),
+            "restarted target drains failed: {failures:?}"
+        );
         for task in second_tasks {
             tokio::time::timeout(fixture_node_drain_timeout(), task)
                 .await

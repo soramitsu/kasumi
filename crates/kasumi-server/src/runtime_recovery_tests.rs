@@ -18,6 +18,36 @@ use kasumi_types::*;
 
 const OPERATOR: &str = "operator";
 
+// Each source voter owns a separate filesystem archive. Keep the elected
+// producer available to verify its archive through planned retirement.
+pub(super) struct SourceElectionTimers(Vec<kasumi_raft::Raft>);
+impl SourceElectionTimers {
+    pub(super) fn hold_followers(
+        databases: &[Arc<kasumi_engine::Database>],
+        leader: usize,
+    ) -> Self {
+        let followers = Self(
+            databases
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != leader)
+                .map(|(_, database)| database.raft_group().raft().clone())
+                .collect(),
+        );
+        for voter in &followers.0 {
+            voter.runtime_config().elect(false);
+        }
+        followers
+    }
+}
+impl Drop for SourceElectionTimers {
+    fn drop(&mut self) {
+        for voter in &self.0 {
+            voter.runtime_config().elect(true);
+        }
+    }
+}
+
 // Bounded test diagnostics retain semantic counters and error classes only.
 // They neither renew a dispatch nor retain a database, task or credential.
 fn recovery_step_error(error: &kasumi_client::ClientError) -> String {
@@ -2150,9 +2180,7 @@ impl Fixture {
             for _ in 0..64 {
                 let before = self.status(&mut control, "initial Start progress").await;
                 if let Some(phase_id) = before.pending_phase {
-                    let phase = control.read_phase(&RecoveryPhaseRequest {
-                        operation_id: request.operation_id, phase_id,
-                    }, Duration::from_secs(5)).await.unwrap();
+                    let phase = self.inspection_phase(&mut control, phase_id).await;
                     if let RecoveryDispatch::Target { node_id, request: original } = &phase.input
                         && matches!(original.step, TargetRuntimeStep::Start(TargetReplicaInput::Quorum(_))) {
                         let receiver = self.targets.iter().find(|target| target.node_id() == *node_id).unwrap();
@@ -2160,9 +2188,7 @@ impl Fixture {
                         assert!(self.step(&mut control).await.is_err(), "fixture must lose the real first Start reply");
                         assert!(!receiver.test_initial_reply_loss_pending(),
                             "fixture must consume the successful Start reply, not merely observe an unrelated error");
-                        let marked = control.read_phase(&RecoveryPhaseRequest {
-                            operation_id: request.operation_id, phase_id,
-                        }, Duration::from_secs(5)).await.unwrap();
+                        let marked = self.inspection_phase(&mut control, phase_id).await;
                         assert!(marked.outcome.is_none());
                         let attempt = marked.effect_attempts.get(&RecoveryEffect::TargetCommand).unwrap();
                         let identity = TargetInitialDispatchIdentity {
@@ -2225,9 +2251,7 @@ impl Fixture {
                             assert!(!error.unresolved_custody(), "status-only rejection owns no native failure");
                             drop(error);
                         }).await;
-                        let resolved = control.read_phase(&RecoveryPhaseRequest {
-                            operation_id: request.operation_id, phase_id,
-                        }, Duration::from_secs(5)).await.unwrap();
+                        let resolved = self.inspection_phase(&mut control, phase_id).await;
                         assert_eq!(resolved.effect_attempts, marked.effect_attempts);
                         assert!(matches!(resolved.outcome, Some(RecoveryDispatchOutcome::Target(ref response))
                             if matches!(response.outcome, TargetRuntimeOutcome::Started { .. })));
@@ -2269,11 +2293,30 @@ impl Fixture {
         &self,
         expected: &kasumi_raft::CommittedInitializationAssociation,
     ) {
-        for target in &self.targets {
+        let verify = async |target: &Arc<TargetRecoveryRuntime>| {
             let database = target
                 .test_owned_database("acme", self.target)
                 .await
                 .unwrap();
+            let raft = database.raft_group().raft();
+            let report = |stage| {
+                let metrics = raft.metrics();
+                let metrics = metrics.borrow();
+                let running = metrics.running_state.clone().map_or_else(
+                    |error| kasumi_raft::raft_failure_class(&error.into()).unwrap_or("unknown"),
+                    |()| "running",
+                );
+                eprintln!(
+                    "initialization retention node={} stage={stage} expected={} applied={:?} snapshot={:?} purged={:?} raft={running} application_key_lease={:?} custody_key_lease={:?}",
+                    target.node_id(),
+                    expected.position.index,
+                    metrics.last_applied,
+                    metrics.snapshot,
+                    metrics.purged,
+                    database.stores().application().key_lease_failure_class(),
+                    database.stores().custody().store().key_lease_failure_class(),
+                );
+            };
             tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
                     if kasumi_raft::read_initialization_association(database.stores())
@@ -2287,18 +2330,14 @@ impl Fixture {
                 }
             })
             .await
+            .inspect_err(|_| report("association"))
             .expect("original association did not apply on installed target");
-            database
-                .raft_group()
-                .raft()
-                .trigger()
+            raft.trigger()
                 .snapshot()
                 .await
+                .inspect_err(|_| report("snapshot trigger"))
                 .unwrap();
-            database
-                .raft_group()
-                .raft()
-                .wait(Some(Duration::from_secs(15)))
+            raft.wait(Some(Duration::from_secs(15)))
                 .metrics(
                     |metrics| {
                         metrics
@@ -2308,18 +2347,14 @@ impl Fixture {
                     "initial cause snapshot coverage",
                 )
                 .await
+                .inspect_err(|_| report("snapshot coverage"))
                 .unwrap();
-            database
-                .raft_group()
-                .raft()
-                .trigger()
+            raft.trigger()
                 .purge_log(expected.position.index)
                 .await
+                .inspect_err(|_| report("purge trigger"))
                 .unwrap();
-            database
-                .raft_group()
-                .raft()
-                .wait(Some(Duration::from_secs(15)))
+            raft.wait(Some(Duration::from_secs(15)))
                 .metrics(
                     |metrics| {
                         metrics
@@ -2329,6 +2364,7 @@ impl Fixture {
                     "initial cause purge coverage",
                 )
                 .await
+                .inspect_err(|_| report("purge coverage"))
                 .unwrap();
             assert_eq!(
                 kasumi_raft::read_initialization_association(database.stores())
@@ -2349,7 +2385,15 @@ impl Fixture {
                     .unwrap()
                     .is_none()
             );
-        }
+        };
+        let [first, second, third] = self.targets.as_slice() else {
+            panic!("initialization requires three original target voters");
+        };
+        tokio::join!(
+            fixture_operation(|| verify(first)),
+            fixture_operation(|| verify(second)),
+            fixture_operation(|| verify(third)),
+        );
         eprintln!(
             "all three actual target snapshots retain exact committed cause after its Raft log headers are purged"
         );
@@ -2362,16 +2406,7 @@ impl Fixture {
         for _ in 0..16 {
             let before = self.status(control, "Initialize progress").await;
             if let Some(phase_id) = before.pending_phase {
-                let phase = control
-                    .read_phase(
-                        &RecoveryPhaseRequest {
-                            operation_id: operation,
-                            phase_id,
-                        },
-                        Duration::from_secs(5),
-                    )
-                    .await
-                    .unwrap();
+                let phase = self.inspection_phase(control, phase_id).await;
                 if let RecoveryDispatch::Target { node_id, request } = &phase.input
                     && matches!(request.step, TargetRuntimeStep::Initialize(_))
                 {
@@ -2406,16 +2441,7 @@ impl Fixture {
                         !receiver.test_initial_reply_loss_pending(),
                         "fixture must consume the successful Initialize reply, not merely observe an unrelated error"
                     );
-                    let marked = control
-                        .read_phase(
-                            &RecoveryPhaseRequest {
-                                operation_id: operation,
-                                phase_id,
-                            },
-                            Duration::from_secs(5),
-                        )
-                        .await
-                        .unwrap();
+                    let marked = self.inspection_phase(control, phase_id).await;
                     assert!(marked.outcome.is_none());
                     let attempt = marked
                         .effect_attempts
@@ -2557,16 +2583,7 @@ impl Fixture {
                         );
                         drop(error);
                     }).await;
-                    let resolved = control
-                        .read_phase(
-                            &RecoveryPhaseRequest {
-                                operation_id: operation,
-                                phase_id,
-                            },
-                            Duration::from_secs(5),
-                        )
-                        .await
-                        .unwrap();
+                    let resolved = self.inspection_phase(control, phase_id).await;
                     assert_eq!(resolved.effect_attempts, marked.effect_attempts);
                     assert!(
                         matches!(resolved.outcome, Some(RecoveryDispatchOutcome::Target(ref response))
@@ -2775,7 +2792,7 @@ impl Fixture {
             .await
             .unwrap_or_else(|error| {
                 panic!(
-                    "Control initial-inspection phase read failed: {}; phase={phase_id}; {}",
+                    "Control recovery phase read failed: {}; phase={phase_id}; {}",
                     recovery_step_error(&error),
                     self.control_failure_context()
                 )
@@ -2853,6 +2870,29 @@ impl Fixture {
         drop(survivors);
         drop(controls);
     }
+    async fn assert_source_backup_leader(&self) {
+        let request = self.request.as_ref().unwrap();
+        let RecoverySourceMode::Planned {
+            source_backup_destination,
+            ..
+        } = &request.source_mode else {
+            panic!("expected planned source retirement");
+        };
+        let binding = self.source_destinations[source_backup_destination]
+            .verified_namespace_binding()
+            .await
+            .unwrap();
+        let BackupNamespaceBinding::Filesystem { origin_node_id, .. } = binding else {
+            panic!("expected enrolled filesystem backup destination");
+        };
+        let source = self.source_observer.upgrade().unwrap();
+        assert_eq!(origin_node_id, source.raft_group().node_id());
+        quorum_ready_leader(
+            std::slice::from_ref(&source),
+            "source backup owner before retirement",
+        )
+        .await;
+    }
     pub async fn recover(
         &self,
         networks: &[Arc<ClusterNetwork>],
@@ -2906,6 +2946,7 @@ impl Fixture {
         let mut dispatches = std::collections::VecDeque::with_capacity(8);
         let mut last_pending = None;
         let mut last_step = String::from("not dispatched");
+        let mut retirement_prepared = false;
         let mut steps = 0_u64;
         let mut stalled = false;
         let recovering = std::time::Instant::now();
@@ -2949,7 +2990,11 @@ impl Fixture {
         // This fixture completes several bounded target phases, including a
         // real backup restore. Allow the native storage path to finish them
         // while retaining a finite success deadline.
-        let completed = tokio::time::timeout(Duration::from_secs(600), async {
+        // Some continuations must wait for a signed dispatch to expire before
+        // they can resolve it. Keep the same overall allowance in phase windows
+        // when the restart fixture uses a longer original dispatch lifetime.
+        let recovery_budget = Duration::from_millis(request.phase_timeout_ms) * 5;
+        let completed = tokio::time::timeout(recovery_budget, async {
             loop {
                 let context = format!("stage=progress materialized_one={observed_one_materialization} isolated={isolated} restored={restored} steps={steps}; last_step={last_step}; last_eight_heads={progress:?}");
                 let before = self.status(&mut client, &context).await;
@@ -3127,6 +3172,14 @@ impl Fixture {
                     Some((short, _)) => short,
                     None => &mut client,
                 };
+                // Each source owns a different filesystem archive. The sole
+                // RetireSource RPC must verify the checkpoint on its producer.
+                if before.phase == RecoveryPhase::RetireSource
+                    && before.pending_phase.is_some() && !retirement_prepared
+                {
+                    retirement_prepared = true;
+                    self.assert_source_backup_leader().await;
+                }
                 last_step = match self.step(stepping).await {
                     Ok(record) => recovery_progress(&record),
                     Err(error) => recovery_step_error(&error),
@@ -3139,7 +3192,7 @@ impl Fixture {
         })
         .await;
         if let Err(error) = completed {
-            // The original 600-second success deadline has already failed.
+            // The recovery deadline has already failed.
             // A bounded immutable point read diagnoses that failed attempt;
             // its result can never change failure into success.
             let pending = if let Some(phase_id) = last_pending {
@@ -3177,7 +3230,7 @@ impl Fixture {
                 "no pending phase in last observed head".into()
             };
             panic!(
-                "recovery success deadline elapsed: {error:?}; materialized_one={observed_one_materialization} isolated={isolated} restored={restored} steps={steps}; last_step={last_step}; pending={pending}; last_eight_heads={progress:?}; last_eight_dispatches={dispatches:?}; {}",
+                "recovery success deadline {recovery_budget:?} elapsed: {error:?}; materialized_one={observed_one_materialization} isolated={isolated} restored={restored} steps={steps}; last_step={last_step}; pending={pending}; last_eight_heads={progress:?}; last_eight_dispatches={dispatches:?}; {}",
                 self.control_failure_context()
             );
         }
@@ -3526,9 +3579,43 @@ impl Fixture {
         }
         databases
     }
-    /// Return exact shutdown diagnostics after attempting every target. A
-    /// retained target stays owned so a caller cannot mistake it for a drain.
-    pub async fn drain_targets(&mut self) -> Vec<(usize, kasumi_types::drain::DrainFailure)> {
+    async fn shutdown_target_owners(
+        &self,
+        managers: Option<&[Arc<crate::administration::Administration>]>,
+    ) -> Vec<(usize, kasumi_types::drain::DrainFailure)> {
+        // Once listeners close, all voters can start draining their Raft owners.
+        // Waiting for one voter first leaves its siblings running without peers.
+        let mut drains = JoinSet::new();
+        for (index, target) in self.targets.iter().enumerate() {
+            let manager = managers.map(|managers| {
+                let manager = &managers[index];
+                assert_eq!(
+                    manager.config.replication.as_ref().unwrap().node_id,
+                    target.node_id()
+                );
+                Arc::clone(manager)
+            });
+            let target = Arc::clone(target);
+            drains.spawn(async move {
+                let result = crate::target_runtime::shutdown_target(
+                    &mut Some(target),
+                    manager.as_ref().map(|manager| &manager.readiness.probe),
+                )
+                .await;
+                (index, result)
+            });
+        }
+        let mut failures = Vec::new();
+        for (index, outcome) in drains.join_all().await {
+            if let Err(failure) = outcome {
+                trace_target_drain_custody(&self.targets[index]);
+                failures.push((index, failure));
+            }
+        }
+        failures.sort_unstable_by_key(|(index, _)| *index);
+        failures
+    }
+    async fn stop_target_listeners(&mut self) {
         for stop in &self.target_stops {
             stop.send_replace(true);
         }
@@ -3540,13 +3627,46 @@ impl Fixture {
                 .unwrap();
         }
         self.target_stops.clear();
-        let mut failures = Vec::new();
-        for (index, target) in self.targets.iter().enumerate() {
-            if let Err(failure) = target.shutdown().await {
-                trace_target_drain_custody(target);
-                failures.push((index, failure));
-            }
+    }
+    pub async fn drain_serving_targets(
+        &mut self,
+        managers: &[Arc<crate::administration::Administration>],
+        stops: &[watch::Sender<bool>],
+    ) -> Vec<(usize, kasumi_types::drain::DrainFailure)> {
+        assert_eq!(managers.len(), self.targets.len());
+        assert_eq!(stops.len(), managers.len());
+        self.stop_target_listeners().await;
+        // These targets publish into the nodes' real registries. As in
+        // NodeServing::close, fence management and join readiness before
+        // retiring the target's physical generation against its probe slot.
+        let pauses: Vec<_> = managers
+            .iter()
+            .map(|manager| {
+                crate::startup_preparation::PausePoint::ServingTasksJoined(
+                    manager.config.database_id,
+                )
+                .pause()
+            })
+            .collect();
+        for stop in stops {
+            stop.send_replace(true);
         }
+        tokio::time::timeout(fixture_node_drain_timeout(), async {
+            for pause in &pauses {
+                pause.entered().await;
+            }
+        })
+        .await
+        .expect("serving tasks must join before target retirement");
+        self.drain_targets(Some(managers)).await
+    }
+    /// Return exact shutdown diagnostics after attempting every target. A
+    /// retained target stays owned so a caller cannot mistake it for a drain.
+    async fn drain_targets(
+        &mut self,
+        managers: Option<&[Arc<crate::administration::Administration>]>,
+    ) -> Vec<(usize, kasumi_types::drain::DrainFailure)> {
+        let failures = self.shutdown_target_owners(managers).await;
         if failures.iter().any(|(_, failure)| {
             failure.completion() == kasumi_types::drain::DrainCompletion::Retained
         }) {
@@ -3566,7 +3686,8 @@ impl Fixture {
         failures
     }
     pub async fn close_targets(&mut self) {
-        let failures = self.drain_targets().await;
+        self.stop_target_listeners().await;
+        let failures = self.drain_targets(None).await;
         assert!(failures.is_empty(), "target drains failed: {failures:?}");
     }
     pub async fn reopen_targets(&mut self, handles: &[Handles]) {
@@ -3617,6 +3738,58 @@ impl Fixture {
 }
 
 impl Fixture {
+    async fn drive_to_original_initialize(
+        &self,
+        control: &mut kasumi_client::KasumiRecoveryPool,
+    ) -> (Uuid, u64) {
+        let mut head = self
+            .start_and_observe(control, self.request.as_ref().unwrap())
+            .await;
+        // Preparation spans separate durable phases. Bound a stalled phase
+        // while allowing each newly committed dispatch its own setup time.
+        let stall_budget = Duration::from_secs(180);
+        let mut deadline = tokio::time::Instant::now() + stall_budget;
+        let mut last_error = None;
+        for _ in 0..80 {
+            if head.phase == RecoveryPhase::Initialize
+                && let Some(id) = head.pending_phase
+            {
+                let phase = self.inspection_phase(control, id).await;
+                if let RecoveryDispatch::Target { node_id, request } = &phase.input
+                    && matches!(request.step, TargetRuntimeStep::Initialize(_))
+                {
+                    return (id, *node_id);
+                }
+            }
+            let progress = (head.next_phase_sequence, head.pending_phase);
+            // Resume carries the committed head. Read it again only when the
+            // reply is ambiguous and retain the cause for a stalled dispatch.
+            head = tokio::time::timeout_at(deadline, async {
+                match self.step(control).await {
+                    Ok(head) => head,
+                    Err(error) => {
+                        let detail = recovery_step_error(&error);
+                        let head = self.status(control, &detail).await;
+                        last_error = Some(detail);
+                        head
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!("original Initialize setup stalled at {progress:?}: {last_error:?}")
+            });
+            if (head.next_phase_sequence, head.pending_phase) != progress {
+                deadline = tokio::time::Instant::now() + stall_budget;
+                last_error = None;
+            }
+        }
+        panic!(
+            "original Initialize setup exhausted its steps at {:?}: {last_error:?}",
+            head.pending_phase
+        );
+    }
+
     /// Actual owner shutdown and reopen, followed by real original dispatch
     /// expiry. This is restart evidence, not an operating-system crash test.
     pub async fn assert_expired_initialize_after_target_restart(
@@ -3625,114 +3798,70 @@ impl Fixture {
         observer_node: u64,
     ) {
         let original_unavailable = observer_node != 1;
+        // The first Start child must stay authorized through the other two
+        // Starts, Initialize, and snapshot retention. The fixture drives these
+        // in separate one-minute Resume calls, then waits for actual expiry.
+        self.request.as_mut().unwrap().phase_timeout_ms = 240_000;
         let mut control = self.client().await;
-        let _ = control
-            .start(self.request.as_ref().unwrap(), Duration::from_secs(5))
-            .await;
+        let (phase_id, node_id) =
+            fixture_operation(|| self.drive_to_original_initialize(&mut control)).await;
         let (marked, original_prebinds, old_children, original_history, original_association) =
-            tokio::time::timeout(
-                Duration::from_secs(180),
-                fixture_operation(|| async {
-                    for _ in 0..80 {
-                        let record = self
-                            .status(&mut control, "restart Initialize progress")
-                            .await;
-                        if let Some(phase_id) = record.pending_phase {
-                            let phase = self.inspection_phase(&mut control, phase_id).await;
-                            if let RecoveryDispatch::Target { node_id, request } = &phase.input
-                                && matches!(request.step, TargetRuntimeStep::Initialize(_))
-                            {
-                                let mut prebinds = Vec::new();
-                                let mut children = Vec::new();
-                                for target in &self.targets {
-                                    let db = target
-                                        .test_owned_database("acme", self.target)
-                                        .await
-                                        .unwrap();
-                                    let bytes = db
-                                        .stores()
-                                        .custody()
-                                        .store()
-                                        .get_bounded(
-                                            kasumi_raft::TARGET_PREBIND_NAMESPACE,
-                                            kasumi_raft::TARGET_PREBIND_KEY,
-                                            256 << 10,
-                                        )
-                                        .unwrap()
-                                        .unwrap();
-                                    prebinds.push(
-                                        serde_json::from_slice::<
-                                            kasumi_raft::TargetFirstMembershipPrebind,
-                                        >(&bytes)
-                                        .unwrap(),
-                                    );
-                                    children.push(Arc::downgrade(&db));
-                                }
-                                let receiver = &self.targets[*node_id as usize - 1];
-                                receiver.test_lose_next_initialize_reply();
-                                assert!(self.step(&mut control).await.is_err());
-                                assert!(
-                                    !receiver.test_initial_reply_loss_pending(),
-                                    "must discard actual successful Initialize reply"
-                                );
-                                let marked = self.inspection_phase(&mut control, phase_id).await;
-                                let db = receiver
-                                    .test_owned_database("acme", self.target)
-                                    .await
-                                    .unwrap();
-                                let history = kasumi_raft::read_target_first_membership_history(
-                                    db.stores(),
-                                    &prebinds[*node_id as usize - 1],
-                                )
-                                .unwrap();
-                                let fact = (
-                                    history.first_fact_sha256().to_owned(),
-                                    history.first_log_id().index,
-                                );
-                                assert!(marked.outcome.is_none());
-                                let committed =
-                                    kasumi_raft::read_initialization_association(db.stores())
-                                        .unwrap()
-                                        .unwrap();
-                                assert_eq!(committed.signed.association.initialize, marked);
-                                // Every remaining original member must retain the same actual
-                                // committed cause before the designated node goes away.
-                                for target in &self.targets {
-                                    let child = target
-                                        .test_owned_database("acme", self.target)
-                                        .await
-                                        .unwrap();
-                                    tokio::time::timeout(Duration::from_secs(10), async {
-                                        loop {
-                                            if kasumi_raft::read_initialization_association(
-                                                child.stores(),
-                                            )
-                                            .unwrap()
-                                            .as_ref()
-                                                == Some(&committed)
-                                            {
-                                                break;
-                                            }
-                                            tokio::time::sleep(Duration::from_millis(25)).await;
-                                        }
-                                    })
-                                    .await
-                                    .unwrap();
-                                }
-                                fixture_operation(|| {
-                                    self.assert_initialization_snapshot_retention(&committed)
-                                })
-                                .await;
-                                return (marked, prebinds, children, fact, committed);
-                            }
-                        }
-                        let _ = self.step(&mut control).await;
-                    }
-                    panic!("restart fixture did not reach original Initialize");
-                }),
-            )
-            .await
-            .expect("original Initialize deadline elapsed");
+            fixture_operation(|| async {
+                let mut prebinds = Vec::new();
+                let mut children = Vec::new();
+                for target in &self.targets {
+                    let db = target
+                        .test_owned_database("acme", self.target)
+                        .await
+                        .unwrap();
+                    let bytes = db
+                        .stores()
+                        .custody()
+                        .store()
+                        .get_bounded(
+                            kasumi_raft::TARGET_PREBIND_NAMESPACE,
+                            kasumi_raft::TARGET_PREBIND_KEY,
+                            256 << 10,
+                        )
+                        .unwrap()
+                        .unwrap();
+                    prebinds.push(
+                        serde_json::from_slice::<kasumi_raft::TargetFirstMembershipPrebind>(&bytes)
+                            .unwrap(),
+                    );
+                    children.push(Arc::downgrade(&db));
+                }
+                let receiver = &self.targets[node_id as usize - 1];
+                receiver.test_lose_next_initialize_reply();
+                assert!(self.step(&mut control).await.is_err());
+                assert!(
+                    !receiver.test_initial_reply_loss_pending(),
+                    "must discard actual successful Initialize reply"
+                );
+                let marked = self.inspection_phase(&mut control, phase_id).await;
+                let db = receiver
+                    .test_owned_database("acme", self.target)
+                    .await
+                    .unwrap();
+                let history = kasumi_raft::read_target_first_membership_history(
+                    db.stores(),
+                    &prebinds[node_id as usize - 1],
+                )
+                .unwrap();
+                let fact = (
+                    history.first_fact_sha256().to_owned(),
+                    history.first_log_id().index,
+                );
+                assert!(marked.outcome.is_none());
+                let committed = kasumi_raft::read_initialization_association(db.stores())
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(committed.signed.association.initialize, marked);
+                fixture_operation(|| self.assert_initialization_snapshot_retention(&committed))
+                    .await;
+                (marked, prebinds, children, fact, committed)
+            })
+            .await;
         let RecoveryDispatch::Target {
             node_id,
             request: original,
@@ -3779,9 +3908,11 @@ impl Fixture {
                 "sealed admission cannot reuse a phase whose capabilities remain live"
             );
         }
-        for target in &self.targets {
-            target.shutdown().await.unwrap();
-        }
+        let failures = self.shutdown_target_owners(None).await;
+        assert!(
+            failures.is_empty(),
+            "original target drains failed: {failures:?}"
+        );
         let closed_targets = std::mem::take(&mut self.targets);
         assert!(
             old_children.iter().all(|child| child.upgrade().is_none()),

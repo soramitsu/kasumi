@@ -26,20 +26,7 @@ pub(super) fn encode(mut rows: &[u8]) -> io::Result<Vec<u8>> {
     Ok(encoded)
 }
 
-/// Expand, verify and index a prefix-coded block in one pass.
-pub(super) fn decode(
-    input: &[u8],
-    raw_len: usize,
-    first: &[u8],
-    last: &[u8],
-    offsets: &mut Vec<u16>,
-) -> io::Result<Vec<u8>> {
-    let mut rows = Vec::with_capacity(raw_len);
-    decode_into(input, raw_len, first, last, &mut rows, offsets)?;
-    Ok(rows)
-}
-
-/// [`decode`] into a caller's buffers, which it clears first.
+/// Expand, verify and index a prefix-coded block into the caller's buffers.
 pub(super) fn decode_into(
     mut input: &[u8],
     raw_len: usize,
@@ -50,7 +37,7 @@ pub(super) fn decode_into(
 ) -> io::Result<()> {
     debug_assert!(raw_len <= BLOCK_TARGET);
     rows.clear();
-    rows.reserve(raw_len);
+    rows.reserve_exact(raw_len);
     offsets.clear();
     let mut previous_key = 0..0;
     while !input.is_empty() {

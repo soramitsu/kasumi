@@ -13,7 +13,8 @@ use kasumi_engine::{
     TargetOperationScope, TargetRequestAdmission,
 };
 use kasumi_serving::{
-    AuthorityTrust, ControlTrust, LifecycleBoot, LifecycleGate, NodeIdentity, VerifiedControlIntent,
+    AuthorityTrust, ControlTrust, LeaseDiscovery, LifecycleBoot, LifecycleGate, NodeIdentity,
+    VerifiedControlIntent,
 };
 use kasumi_types::{
     Action, LifecyclePhase, RecoveryPhaseRequest, RequestContext, TargetInitialDispatchIdentity,
@@ -31,6 +32,17 @@ use std::{
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+fn phase_drain_due(
+    credential_remaining: Duration,
+    grant_remaining: Duration,
+    lifetime: Duration,
+) -> bool {
+    const RESERVE: Duration = Duration::from_secs(10);
+    // A healthy grant normally renews after a third of its lifetime. Keep
+    // the final quarter for drain if renewal stops before the credential ends.
+    credential_remaining <= RESERVE || grant_remaining <= RESERVE.min(lifetime / 4)
+}
 
 fn phase_observation_error(error: kasumi_client::ClientError) -> anyhow::Error {
     if error.is_inactive_target_callback() {
@@ -185,6 +197,24 @@ impl RuntimeTargetPhase {
                 .as_ref()
                 .is_none_or(|serving| serving.gate().check().is_ok())
             && !self.admission_sealed.load(Ordering::Acquire)
+    }
+    /// Called under the generation lock. Leave an idle replica time to join
+    /// Raft while both of its storage capabilities are still live.
+    pub(crate) fn idle_drain_due(&self) -> Result<bool> {
+        if !self.scope.is_idle() {
+            return Ok(false);
+        }
+        let gate = self.scope.invocation().gate();
+        let now = gate.admission_time_ms()?;
+        let credential_remaining =
+            Duration::from_millis(self.original_expires_at_ms().saturating_sub(now));
+        let lifecycle_remaining = gate.remaining()?;
+        let remaining = match &self.serving {
+            Some(serving) => lifecycle_remaining.min(serving.gate().remaining()?),
+            None => lifecycle_remaining,
+        };
+        let lifetime = Duration::from_millis(self.boot.authority().manifest().max_lease_ms);
+        Ok(phase_drain_due(credential_remaining, remaining, lifetime))
     }
     pub(crate) async fn drain_detached(&self) {
         self.scope.drain_detached().await;
@@ -414,10 +444,6 @@ impl RuntimeTargetPhase {
             trust.manifest() == &authority.manifest,
             "installed live phase verifier differs"
         );
-        let path = authority.bearer_files[&partition].clone();
-        let source = credential.clone();
-        let mut issuer =
-            KasumiAuthorityPool::new(connections, trust.clone(), Arc::new(move || source(&path)))?;
         let accepted = kasumi_serving::LifecycleAuthorityRequest::AcceptIntent(Box::new(
             original.signed().clone(),
         ));
@@ -427,9 +453,8 @@ impl RuntimeTargetPhase {
             .context("installed issuer control-admission credential missing")?;
         let path = admin_env.clone();
         let source = credential.clone();
-        let mut issuer_admin = issuer
-            .clone()
-            .with_credential(Arc::new(move || source(&path)));
+        let mut issuer_admin =
+            KasumiAuthorityPool::new(connections, trust.clone(), Arc::new(move || source(&path)))?;
         // Give the original one-shot issuer effect more time to resolve through
         // its exact receipt. The enclosing admission still enforces the original
         // target deadline and credential lifetime; this does not replay an effect.
@@ -444,7 +469,13 @@ impl RuntimeTargetPhase {
             })
             .await?;
         diagnostic.stage = "acquire_lifecycle_grant";
-        let boot = LifecycleBoot::new(trust.clone(), node)?;
+        // The receipt identified a responsive installed issuer. Keep its TLS
+        // connection and select the node credential for every grant request.
+        let node_bearer = authority.bearer_files[&partition].clone();
+        let mut issuer = issuer_admin
+            .clone()
+            .with_credential(Arc::new(move || credential(&node_bearer)));
+        let boot = LifecycleBoot::new(trust.clone(), node.clone())?;
         // Anchored before credential acquisition and dispatch; retries construct
         // distinct attempts, never reset the deadline of an earlier response.
         let attempt = boot.begin(&original)?;
@@ -454,7 +485,9 @@ impl RuntimeTargetPhase {
                     issuer
                         .acquire_lifecycle(
                             &attempt,
-                            Duration::from_millis(authority.manifest.max_lease_ms.min(5000)),
+                            admission
+                                .remaining_response()?
+                                .min(Duration::from_millis(authority.manifest.max_lease_ms)),
                         )
                         .await?,
                 )
@@ -470,14 +503,20 @@ impl RuntimeTargetPhase {
             let purpose = purpose.context("issuer phase has no application role")?;
             Some(
                 admission
-                    .run(RuntimeLease::acquire(
-                        authority,
+                    .run(RuntimeLease::acquire_for_phase(
+                        issuer.clone(),
                         trust,
-                        credential.clone(),
-                        &intent.request.tenant,
-                        intent.request.target_incarnation,
-                        node_id,
-                        purpose,
+                        LeaseDiscovery {
+                            tenant: intent.request.tenant.clone(),
+                            incarnation: intent.request.target_incarnation,
+                            purpose,
+                            node,
+                        },
+                        || {
+                            Ok(admission
+                                .remaining_response()?
+                                .min(scope.invocation().gate().remaining()?))
+                        },
                     ))
                     .await?,
             )
@@ -844,4 +883,25 @@ pub(crate) async fn observe_initial_inspection_from_control(
     }
     admission.check()?;
     Ok(verified)
+}
+
+#[cfg(test)]
+mod proactive_close_tests {
+    use super::*;
+
+    #[test]
+    fn idle_phase_drains_before_the_first_authority_expires() {
+        let credential = Duration::from_secs(240);
+        let lease = Duration::from_secs(60);
+        let reserve = Duration::from_secs(10);
+        let tick = Duration::from_millis(1);
+        assert!(!phase_drain_due(credential, reserve + tick, lease));
+        assert!(phase_drain_due(credential, reserve, lease));
+        assert!(phase_drain_due(reserve, lease, lease));
+
+        let short = Duration::from_millis(100);
+        assert!(!phase_drain_due(credential, short, short));
+        assert!(!phase_drain_due(credential, short / 4 + tick, short));
+        assert!(phase_drain_due(credential, short / 4, short));
+    }
 }

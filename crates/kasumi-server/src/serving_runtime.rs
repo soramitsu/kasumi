@@ -287,13 +287,38 @@ impl RuntimeLease {
             })
             .collect::<Result<_>>()?;
         let path = config.bearer_files[&partition].clone();
-        let mut client = KasumiAuthorityPool::new(
+        let client = KasumiAuthorityPool::new(
             connections,
             trust.clone(),
             Arc::new(move || credential(&path)),
         )?;
+        Self::acquire_grant(client, trust, discovery, || Ok(Duration::from_secs(5))).await
+    }
+
+    /// The target has already authenticated this issuer with its installed node
+    /// identity. Reuse that channel for discovery, acquisition and renewal.
+    pub(crate) async fn acquire_for_phase(
+        client: KasumiAuthorityPool,
+        trust: AuthorityTrust,
+        discovery: LeaseDiscovery,
+        remaining: impl Fn() -> Result<Duration>,
+    ) -> Result<Arc<Self>> {
+        let (runtime, _) = Self::acquire_grant(client, trust, discovery, &remaining).await?;
+        remaining()?;
+        Self::start_renewal(&runtime)?;
+        Ok(runtime)
+    }
+
+    async fn acquire_grant(
+        mut client: KasumiAuthorityPool,
+        trust: AuthorityTrust,
+        discovery: LeaseDiscovery,
+        remaining: impl Fn() -> Result<Duration>,
+    ) -> Result<(Arc<Self>, VerifiedLease)> {
+        let purpose = discovery.purpose;
+        let max_lease = Duration::from_millis(trust.manifest().max_lease_ms);
         let observation = client
-            .discover_state_before_deadline(&discovery, Duration::from_secs(5))
+            .discover_state_before_deadline(&discovery, remaining()?)
             .await?
             .ok_or_else(lease_acquisition_deadline)?;
         let kasumi_serving::LeaseDiscoveryObservation::Serving(identity) = observation else {
@@ -313,10 +338,7 @@ impl RuntimeLease {
         // redirect/retry can re-anchor this exact request's local authority.
         let attempt = boot.begin_acquisition()?;
         let lease = client
-            .acquire_lease_before_deadline(
-                &attempt,
-                Duration::from_millis(config.manifest.max_lease_ms.min(5000)),
-            )
+            .acquire_lease_before_deadline(&attempt, remaining()?.min(max_lease))
             .await?
             .ok_or_else(lease_acquisition_deadline)?;
         let gate = ServingGate::new(lease.clone())?;

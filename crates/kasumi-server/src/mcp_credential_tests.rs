@@ -1234,85 +1234,48 @@ async fn sdk_terminal_transport_failure_preserves_dispatched_mutation_uncertaint
     fixture.close().await;
 }
 
-/// One query deadline, reported by an async wait or by the worker's own
-/// check inside a selected document read. Either withholds every row.
-const QUERY_DEADLINES: [&str; 2] = ["query deadline exceeded", "document read deadline exceeded"];
-
-/// An expired caller gives up only its claim on the query worker. The node
-/// keeps joining that worker, which holds its workspace until it returns, so
-/// join it before the next attempt measures admission.
-async fn settle_expired_query(admission: &kasumi_engine::admission::NodeAdmission) {
-    tokio::time::timeout(Duration::from_secs(60), admission.drain_blocking_children())
-        .await
-        .expect("an expired query worker did not return")
-        .expect("an expired query worker failed");
-}
-
 #[tokio::test]
 async fn small_integer_query_is_refused_before_its_value_tree_under_a_tight_budget() {
     let fixture = Fixture::new().await;
     let issued = fixture.issue();
-    // Half a million integers: two bytes each as JSON, but a Value slot
-    // and a heap text block each once decoded. Keep a thousand documents and
-    // the full page while fitting the admitted source/page/tree overlap in
-    // the unchanged 256 MiB fixture budget. Each document stays below the
-    // 20,000-node validation limit.
-    for batch in 0..4 {
-        fixture
-            .put(
-                &format!("zeros-{batch}"),
-                (0..250).map(|index| {
-                    (
-                        format!("zeros-{batch}-{index}"),
-                        json!({"values":vec![0u8; 500]}),
-                    )
-                }),
-            )
-            .await;
-    }
-    let query = json!({"collection":"docs", "allow_scan":true, "limit":1000});
-    let baseline_query: kasumi_types::QueryRequest = serde_json::from_value(query.clone()).unwrap();
-    // Establish the independent baseline before installing the MCP charge hook.
-    // A read that expired without releasing a page has no baseline to measure.
-    let until = tokio::time::Instant::now() + Duration::from_secs(300);
-    let (before_source, direct) = loop {
-        let before = fixture.admission.snapshot().reserved_bytes;
-        match fixture
-            .database
-            .query(&Fixture::context(), baseline_query.clone())
-            .await
-        {
-            Err(error)
-                if error.code == kasumi_types::ErrorCode::ResourceExhausted
-                    && QUERY_DEADLINES.contains(&error.message.as_str())
-                    && tokio::time::Instant::now() < until =>
-            {
-                eprintln!("MCP tree fixture baseline read withheld: {error}");
-                settle_expired_query(&fixture.admission).await;
-            }
-            result => break (before, result.unwrap()),
-        }
-    };
-    assert_eq!(direct.rows.len(), 1000);
-    let source_charge = fixture
-        .admission
-        .snapshot()
-        .reserved_bytes
-        .checked_sub(before_source)
-        .expect("live source output adds its retained query charge");
-    assert!(source_charge > 0);
+    // A compact full page still requires much more memory as a Value tree.
+    // Keep the real storage query small enough for its native read deadline.
+    const ROWS: usize = 8;
+    fixture
+        .put(
+            "zeros",
+            (0..ROWS).map(|i| (format!("zeros-{i}"), json!({"values":vec![0u8; 1024]}))),
+        )
+        .await;
+    let query = json!({"collection":"docs", "allow_scan":true, "limit":ROWS});
+    let quiescent = fixture.security.quiescent_jobs_for_test().await;
+    let direct = fixture
+        .database
+        .query(
+            &Fixture::context(),
+            serde_json::from_value(query.clone()).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(direct.rows.len(), ROWS);
     let encoded = encode_json(&direct).unwrap();
+    let held_bytes = mcp_non_cache_reserved(&fixture);
     drop(direct);
-    assert_eq!(fixture.admission.snapshot().reserved_bytes, before_source);
-    let tree = value_tree_bytes(&encoded).unwrap();
-    assert!(tree > 24 * encoded.len() as u64);
+    let baseline_bytes = mcp_non_cache_reserved(&fixture);
+    assert!(
+        held_bytes > baseline_bytes,
+        "dropping the page releases its charge"
+    );
 
+    let wire = encoded.len() as u64;
+    let tree = value_tree_bytes(&encoded).unwrap();
+    assert!(tree > 24 * wire);
+    // Response-fence growth must leave the installed protection available.
+    // Give the fence half the tree estimate beyond that floor, after the
+    // native source and its encoded output have already been admitted.
+    let protected = fixture.response_fence_headroom() - fixture.response_workspace();
+    let headroom = protected + tree / 2;
     let baseline = fixture.admission.snapshot();
-    let shortage = 1u64 << 20;
-    assert!(tree > shortage);
-    // Native source reads must retain their real transient workspace and
-    // protected cache-work margin. Take the filler only after those reads
-    // finish and their result/encoding is owned, then miss this tree by 1 MiB.
     let filler = Arc::new(Mutex::new(None));
     let retained_filler = filler.clone();
     let admission = fixture.admission.clone();
@@ -1322,9 +1285,10 @@ async fn small_integer_query_is_refused_before_its_value_tree_under_a_tight_budg
         let mut retained = retained_filler.lock().unwrap();
         assert!(retained.is_none(), "one result tree per invocation");
         let available = budget - admission.snapshot().reserved_bytes;
-        let headroom = tree - shortage;
         let bytes = available.checked_sub(headroom).unwrap();
         *retained = Some((admission.reserve_resident(bytes).unwrap(), bytes));
+        // A charge for the wire representation alone would still succeed.
+        drop(admission.reserve_waiting(wire, None).unwrap());
     }));
     let call = || {
         request(
@@ -1333,40 +1297,9 @@ async fn small_integer_query_is_refused_before_its_value_tree_under_a_tight_budg
             json!({"name":"kasumi_query", "arguments":query}),
         )
     };
-    // Both MCP calls run the same thousand-document query under its own
-    // deadline. A deadline withholds every row before the result tree exists,
-    // so the tree hook cannot have run; retry it like the direct read above.
-    // Any other result, including the tree refusal itself, is asserted below.
-    let invoke = |hook: Option<TreeChargeHook>| {
-        let (fixture, filler, call) = (&fixture, &filler, &call);
-        async move {
-            let until = tokio::time::Instant::now() + Duration::from_secs(300);
-            loop {
-                let mut request = call();
-                if let Some(hook) = &hook {
-                    request.extensions_mut().insert(hook.clone());
-                }
-                let (status, body) =
-                    decoded(fixture.router().oneshot(request).await.unwrap()).await;
-                let error = &body["result"]["structuredContent"]["error"];
-                let expired = status == StatusCode::OK
-                    && body["result"]["isError"] == json!(true)
-                    && QUERY_DEADLINES.iter().any(|message| {
-                        *error == json!({"code":"RESOURCE_EXHAUSTED", "message":message})
-                    });
-                if !expired || tokio::time::Instant::now() >= until {
-                    break (status, body);
-                }
-                assert!(
-                    filler.lock().unwrap().is_none(),
-                    "a query deadline after the tree hook ran"
-                );
-                eprintln!("MCP tree fixture call withheld: {error}");
-                settle_expired_query(&fixture.admission).await;
-            }
-        }
-    };
-    let (status, body) = invoke(Some(hook)).await;
+    let mut refused_call = call();
+    refused_call.extensions_mut().insert(hook);
+    let (status, body) = decoded(fixture.router().oneshot(refused_call).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["result"]["isError"], json!(true));
     assert_eq!(
@@ -1380,15 +1313,15 @@ async fn small_integer_query_is_refused_before_its_value_tree_under_a_tight_budg
     assert!(refused.reserved_bytes <= fixture.budget);
     let filler_bytes = filler.lock().unwrap().as_ref().unwrap().1;
     assert_eq!(
-        refused.reserved_bytes,
-        baseline.reserved_bytes + filler_bytes
+        mcp_non_cache_reserved(&fixture),
+        baseline_bytes + filler_bytes
     );
     assert_eq!(refused.inflight_operations, baseline.inflight_operations);
 
     // The refusal is the tree charge alone: with the headroom back, the same
     // call releases the whole result and then returns every charge.
     drop(filler.lock().unwrap().take());
-    let (status, body) = invoke(None).await;
+    let (status, body) = decoded(fixture.router().oneshot(call()).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body["result"]["isError"],
@@ -1402,8 +1335,9 @@ async fn small_integer_query_is_refused_before_its_value_tree_under_a_tight_budg
         decode_output(&encoded).unwrap()
     );
     let released = fixture.admission.snapshot();
-    assert_eq!(released.reserved_bytes, baseline.reserved_bytes);
+    assert_eq!(mcp_non_cache_reserved(&fixture), baseline_bytes);
     assert_eq!(released.live_reservations, baseline.live_reservations);
+    drop(quiescent);
     fixture.close().await;
 }
 

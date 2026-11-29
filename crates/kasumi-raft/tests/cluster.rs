@@ -14,6 +14,9 @@ use tempfile::TempDir;
 
 const GROUP: &str = "tenant-a";
 const WAIT: Duration = Duration::from_secs(10);
+/// One-shot setup conditions (an election, the first commit) on a loaded host.
+/// These are fixture budgets; nothing below measures how fast they happen.
+const SETUP_WAIT: Duration = Duration::from_secs(60);
 
 fn cluster_config() -> kasumi_raft::Config {
     kasumi_raft::Config {
@@ -112,7 +115,7 @@ impl Cluster {
     }
 
     async fn leader(&self, excluded: &[u64]) -> FixtureResult<u64> {
-        tokio::time::timeout(WAIT, async {
+        tokio::time::timeout(SETUP_WAIT, async {
             loop {
                 for (&id, node) in &self.nodes {
                     if excluded.contains(&id) {
@@ -132,7 +135,14 @@ impl Cluster {
             }
         })
         .await
-        .context("no quorum-backed leader elected")
+        .with_context(|| {
+            let metrics: Vec<_> = self
+                .nodes
+                .values()
+                .map(|node| node.group.raft().metrics().borrow().clone())
+                .collect();
+            format!("no quorum-backed leader elected; excluded={excluded:?}, metrics={metrics:?}")
+        })
         .map_err(Into::into)
     }
 
@@ -599,10 +609,6 @@ async fn acknowledged_one_voter_write_survives_sigkill_without_graceful_shutdown
     recovered.shutdown().await?;
     Ok(())
 }
-
-/// One-shot setup conditions (an election, the first commit) on a loaded host.
-/// These are fixture budgets; nothing below measures how fast they happen.
-const SETUP_WAIT: Duration = Duration::from_secs(60);
 
 /// Catch-up in two-entry batches costs one fsynced round trip per batch, so its
 /// total time scales with host load. Fail when this replica makes no log or
