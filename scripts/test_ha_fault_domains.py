@@ -797,6 +797,24 @@ class HaFaultTests(FaultFixture):
         with self.assertRaisesRegex(ValueError, "appeared on the recovered quorum"):
             self.run_faults("faults-late-write")
 
+    def test_failed_replacement_retains_the_load_and_action_logs(self):
+        original = driver.Live.json
+
+        def stop_at_change(driver, label, *args, **kwargs):
+            if label == "replace-change":
+                raise RuntimeError("interrupted membership change")
+            return original(driver, label, *args, **kwargs)
+
+        with patch.object(driver.Live, "json", stop_at_change):
+            with self.assertRaisesRegex(RuntimeError, "interrupted membership change"):
+                self.run_faults("faults-partial-load")
+        custody = self.root / "runs/faults-partial-load"
+        report = owned.read(custody / "report.json")
+        self.assertEqual(report["status"], "failed")
+        self.assertIn("interrupted membership change", report["details"]["scenario_error"])
+        for key in ("load", "ledger"):
+            self.assertGreater(owned.check_ref(custody, report["details"][key]).stat().st_size, 0)
+
     def test_unrelated_error_cannot_establish_lease_expiry(self):
         self.behave(outage_code="UNAUTHENTICATED")
         with self.assertRaisesRegex(ValueError, "lacks the native serving refusal"):

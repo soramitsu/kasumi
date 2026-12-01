@@ -804,15 +804,22 @@ def execute(run, parameters, topology_path, plan_path):
     try:
         with ha_peer_links.Links(ctx.peer_routes) as ctx.links:
             facts = script(d, ctx, load)
+    except BaseException as error:
+        details["scenario_error"] = repr(error)
+        raise
     finally:
-        if not load.rows.closed:
-            if load.thread is not None:
-                load.stop()
-            else:
-                load.rows.close()
-        d.close()
+        try:
+            if not load.rows.closed:
+                if load.thread is not None:
+                    load.stop()
+                else:
+                    load.rows.close()
+        finally:
+            if load.rows.closed:
+                details["load"] = owned.ref(run.output, load.path)
+            d.close()
     run.report["topology"] = members(ctx, facts)
-    details.update(facts=facts, load=owned.ref(run.output, load.path))
+    details["facts"] = facts
     run.save()
     verdict(run.output, run.report, ctx, facts)
     run.passed(details)
