@@ -552,6 +552,112 @@ fn explicit_retirement_does_not_retry_real_retained_payloads() {
     assert_eq!(memory.snapshot().live_reservations, 0);
 }
 
+/// A state another thread only inspects is not custody: explicit completion
+/// drives the owner again instead of reporting it retained.
+#[test]
+fn explicit_retirement_waits_for_a_contended_drive() {
+    struct Inspected(Arc<AtomicUsize>);
+    impl StoragePayload for Inspected {
+        const KIND: StorageOwnerKind = StorageOwnerKind::Reader;
+        fn drive(&self) -> bool {
+            self.drive_observed() == StorageDrive::Settled
+        }
+        fn drive_observed(&self) -> StorageDrive {
+            if self.0.fetch_add(1, Ordering::AcqRel) < 2 {
+                StorageDrive::Contended
+            } else {
+                StorageDrive::Settled
+            }
+        }
+    }
+    let memory = fixture_memory(1);
+    let drives = Arc::new(AtomicUsize::new(0));
+    let owner = memory
+        .storage_census()
+        .register(memory.clone(), 0, || Inspected(drives.clone()))
+        .unwrap();
+    let id = owner.id();
+    let progress = owner.retire_progress();
+    assert_eq!(progress, StorageRetirementProgress::InProgress);
+    assert_eq!(drives.load(Ordering::Acquire), 1);
+    let mut waits = 0;
+    assert_eq!(
+        memory.storage_census().complete_owner_until(
+            id,
+            progress,
+            std::time::Instant::now() + crate::NATIVE_READ_TIMEOUT,
+            StorageCompletionGoal::ReaderRetirement,
+            || waits += 1,
+        ),
+        StorageCensusDisposition::Retired
+    );
+    assert_eq!((waits, drives.load(Ordering::Acquire)), (2, 3));
+    assert_eq!(memory.storage_census().snapshot().readers, 0);
+    assert_eq!(memory.snapshot().live_reservations, 0);
+}
+
+/// A drainer that drove the owner before its last facade released it leaves a
+/// refusal behind when it loses the metadata lock. The retirement that follows
+/// the release reads its own drive, not that one.
+#[test]
+fn retirement_after_release_ignores_an_earlier_drainers_refusal() {
+    struct HeldUntilReleased {
+        released: Arc<AtomicBool>,
+        entered: std::sync::mpsc::Sender<()>,
+        resume: Mutex<std::sync::mpsc::Receiver<()>>,
+        drives: Arc<AtomicUsize>,
+    }
+    impl StoragePayload for HeldUntilReleased {
+        const KIND: StorageOwnerKind = StorageOwnerKind::Reader;
+        fn drive(&self) -> bool {
+            let settled = self.released.load(Ordering::Acquire);
+            if self.drives.fetch_add(1, Ordering::AcqRel) == 0 {
+                self.entered.send(()).unwrap();
+                self.resume.lock().unwrap().recv().unwrap();
+            }
+            settled
+        }
+    }
+    let memory = fixture_memory(1);
+    let (entered, observed) = std::sync::mpsc::channel();
+    let (resume, receiver) = std::sync::mpsc::channel();
+    let released = Arc::new(AtomicBool::new(false));
+    let drives = Arc::new(AtomicUsize::new(0));
+    let owner = memory
+        .storage_census()
+        .register(memory.clone(), 0, || HeldUntilReleased {
+            released: released.clone(),
+            entered,
+            resume: Mutex::new(receiver),
+            drives: drives.clone(),
+        })
+        .unwrap();
+    let id = owner.id();
+    let worker_memory = memory.clone();
+    let worker = std::thread::spawn(move || worker_memory.storage_census().drain_owner(id));
+    observed
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    // The drainer has already seen the owner held; it loses the metadata lock
+    // and leaves that result in the slot.
+    memory
+        .storage_census()
+        .with_owner_metadata_held_for_test(id, || {
+            resume.send(()).unwrap();
+            assert_eq!(worker.join().unwrap(), StorageCensusDisposition::Retained);
+        });
+    assert_eq!(
+        memory.storage_census().slots[id.index]
+            .pending
+            .load(Ordering::Acquire),
+        DRIVE_BUSY
+    );
+    released.store(true, Ordering::Release);
+    assert_eq!(owner.retire_progress(), StorageRetirementProgress::Retired);
+    assert_eq!(drives.load(Ordering::Acquire), 2);
+    assert_eq!(memory.snapshot().live_reservations, 0);
+}
+
 #[test]
 fn explicit_retirement_distinguishes_poisoned_metadata_from_contention() {
     let memory = fixture_memory(1);

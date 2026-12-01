@@ -130,11 +130,16 @@ impl LocalErrorClass {
                 ..Self::source("database")
             };
         }
-        Self::source(if error.is::<kasumi_store::NodeScopedWriteFailure>() {
+        // A wrapper that keeps the original whole, such as a selected source's
+        // recorded failure, still names it in its chain.
+        fn caused_by<T: std::error::Error + 'static>(error: &anyhow::Error) -> bool {
+            error.chain().any(|cause| cause.is::<T>())
+        }
+        Self::source(if caused_by::<kasumi_store::NodeScopedWriteFailure>(error) {
             "native_write"
-        } else if error.is::<kasumi_store::NodeScopedReadFailure>() {
+        } else if caused_by::<kasumi_store::NodeScopedReadFailure>(error) {
             "native_read"
-        } else if error.is::<kasumi_store::NodeScopedReadRetirement>() {
+        } else if caused_by::<kasumi_store::NodeScopedReadRetirement>(error) {
             "native_read_retirement"
         } else if error.is::<kasumi_store::PointRetirementFailure>() {
             "point_retirement"

@@ -506,8 +506,16 @@ impl crate::storage_census::NativeStartupChild for ReaderRequest {
 impl StoragePayload for ReaderRequest {
     const KIND: StorageOwnerKind = StorageOwnerKind::Reader;
     fn drive(&self) -> bool {
+        self.drive_observed() == StorageDrive::Settled
+    }
+    fn drive_observed(&self) -> StorageDrive {
+        #[cfg(test)]
+        retirement_tests::observe_drive();
+        // Every admission sweeps the released readers and inspects each one's
+        // state for an instant. Losing to that inspection says nothing about
+        // this reader; it must never look like retained native custody.
         let Some(mut state) = self.state.try_lock() else {
-            return false;
+            return StorageDrive::Contended;
         };
         if self.facades.load(Ordering::Acquire) != 0
             && !matches!(
@@ -515,7 +523,7 @@ impl StoragePayload for ReaderRequest {
                 NodeReadPhase::Finished | NodeReadPhase::Cancelled
             )
         {
-            return false;
+            return StorageDrive::Held;
         }
         let phase = self.finish_observed(&mut state);
         if self.auto_retire_routine_failure.load(Ordering::Acquire) {
@@ -527,8 +535,13 @@ impl StoragePayload for ReaderRequest {
                     .store(false, Ordering::Release);
             }
         }
-        matches!(phase, NodeReadPhase::Finished | NodeReadPhase::Cancelled)
+        if matches!(phase, NodeReadPhase::Finished | NodeReadPhase::Cancelled)
             && (state.outcomes_released || !state.has_failures())
+        {
+            StorageDrive::Settled
+        } else {
+            StorageDrive::Held
+        }
     }
 }
 
@@ -1437,6 +1450,18 @@ mod retirement_tests {
             const { std::cell::RefCell::new(None) };
     }
 
+    std::thread_local! {
+        static BEFORE_DRIVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn observe_drive() {
+        let observer = BEFORE_DRIVE.with(|slot| slot.borrow_mut().take());
+        if let Some(observer) = observer {
+            observer();
+        }
+    }
+
     pub(super) fn observe_initial_retirement_busy() {
         let observer = INITIAL_RETIREMENT_BUSY.with(|slot| slot.borrow_mut().take());
         if let Some(observer) = observer {
@@ -1501,6 +1526,84 @@ mod retirement_tests {
         ));
         assert!(!native.retains_transaction());
         assert!(!native.retains_database());
+    }
+
+    /// The released-reader sweep inspects a finished reader's state while the
+    /// reader's own retirement drives it. That inspection must delay a clean
+    /// close by at most its scope budget, never turn it into retained custody.
+    #[test]
+    fn finished_reader_retirement_waits_for_another_threads_inspection_during_its_drive() {
+        let directory = private_tempdir().unwrap();
+        let path = directory.path().join("reader-drive-contention.kv");
+        let memory = TestDiskMemory::new(256 << 20, 4096);
+        let opening = ready_retirement_opening(&path, &memory);
+        let reader = opening.queue_read().unwrap();
+        assert_eq!(reader.begin(), NodeReadPhase::Active);
+        assert_eq!(reader.finish(), NodeReadPhase::Finished);
+        let report = reader.admitted_report();
+        assert_native_read_disposed(&report);
+        let (held, holding) = std::sync::mpsc::sync_channel(0);
+        let (start, started) = std::sync::mpsc::sync_channel(0);
+        let (end, ended) = std::sync::mpsc::sync_channel::<()>(0);
+        let inspected = report.clone();
+        let inspector = std::thread::spawn(move || {
+            started.recv().unwrap();
+            let state = inspected.lock();
+            held.send(()).unwrap();
+            ended.recv().unwrap();
+            drop(state);
+        });
+        BEFORE_DRIVE.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                start.send(()).unwrap();
+                holding.recv().unwrap();
+                // The first drive loses to the inspection, and the inspection
+                // ends while the retirement waits.
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    end.send(()).unwrap();
+                });
+            }));
+        });
+        assert_eq!(
+            reader.retire_until(std::time::Instant::now() + crate::NATIVE_READ_TIMEOUT),
+            StorageCensusDisposition::Retired
+        );
+        inspector.join().unwrap();
+        assert_eq!(memory.storage_census().snapshot().readers, 0);
+        drop(report);
+        assert_eq!(opening.close().unwrap(), DatabaseOpenSettlement::Closed);
+        assert_eq!(opening.retire(), StorageCensusDisposition::Retired);
+    }
+
+    /// Many readers open, close and sweep one opening at once. Every close is
+    /// clean, so every one retires within its scope budget.
+    #[test]
+    fn concurrent_clean_readers_always_retire() {
+        let directory = private_tempdir().unwrap();
+        let path = directory.path().join("concurrent-clean-readers.kv");
+        let memory = TestDiskMemory::new(256 << 20, 4096);
+        let opening = ready_retirement_opening(&path, &memory);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..2_000 {
+                        let reader = opening.queue_read().unwrap();
+                        assert_eq!(reader.begin(), NodeReadPhase::Active);
+                        assert_eq!(reader.finish(), NodeReadPhase::Finished);
+                        assert_eq!(
+                            reader.retire_until(
+                                std::time::Instant::now() + std::time::Duration::from_secs(60)
+                            ),
+                            StorageCensusDisposition::Retired
+                        );
+                    }
+                });
+            }
+        });
+        assert_eq!(memory.storage_census().snapshot().readers, 0);
+        assert_eq!(opening.close().unwrap(), DatabaseOpenSettlement::Closed);
+        assert_eq!(opening.retire(), StorageCensusDisposition::Retired);
     }
 
     #[test]
