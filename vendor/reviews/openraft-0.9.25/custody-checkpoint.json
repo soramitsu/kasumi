@@ -216,6 +216,17 @@
       ],
       "predecessor_source_inventory_sha256": "37d479a2488bb479b4e411d0d820ee1f67f20fc578e5e62a3b5aba931947b508",
       "status": "Native Linux ARM64 observed voter 0 at index 213 while waiting for index 209. A two-second delay before observation reproduced the same failure on native macOS ARM64. The corrected delayed case and all 41 membership tests passed on macOS ARM64. Native Linux ARM64 also reproduced the delayed failure and passed the corrected delayed case and all 41 membership tests."
+    },
+    {
+      "change": "Disable automatic elections in the manual log-purge fixture while automatic heartbeats are disabled. Its fixed snapshot and purge IDs refer to term 1 on node 0.",
+      "development_log_sha256": {
+        "original_linux_suite": "c26f30b5c41ae8c06e0bd7778aca6cdf8d77276dc1a2901719b5edd5c595f05c"
+      },
+      "files": [
+        "tests/tests/client_api/t12_trigger_purge_log.rs"
+      ],
+      "predecessor_source_inventory_sha256": "9966a8fa9b7b3dfcfc7881af46066aab673d75f195ea1864ef9a74b62fcf5989",
+      "status": "The b94980a3 Linux ARM64 release run observed node 0 in term 3 with an applied index of 27 while waiting for index 25. Native replay of the corrected fixture is pending."
     }
   ],
   "qualification": "focused independent graceful-drain review and recorded development tests only; complete fork review and final qualification pending",
@@ -229,7 +240,7 @@
     "24-hour soak"
   ],
   "review_status": "focused graceful-drain delta reviewed and focused regressions passed; focused step-down replication-retirement delta reviewed (KASUMI-STEP-DOWN-REVIEW.md); complete current fork review and conformance pending",
-  "source_bytes": 2724980,
+  "source_bytes": 2725109,
   "source_change_hash_method": "SHA256 of canonical JSON inventory records for source_change_paths; sorted keys, compact separators",
   "source_change_paths": [
     "openraft/src/core/mod.rs",
@@ -257,5 +268,5 @@
   "source_change_sha256": "f617983815010f6a9268df313975baeb07bba414c97c8f05c388d5deb493a808",
   "source_files": 607,
   "source_inventory": "source-inventory.json",
-  "source_inventory_sha256": "9966a8fa9b7b3dfcfc7881af46066aab673d75f195ea1864ef9a74b62fcf5989"
+  "source_inventory_sha256": "aed401446eb9edcdf0fa7f4bb74bd92b2b57f18eada72f7a3713e4c30e6214a7"
 }

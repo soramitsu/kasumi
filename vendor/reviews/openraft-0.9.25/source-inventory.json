@@ -3114,10 +3114,10 @@
     "sha256": "6c3f2481e927d0841e653dd0cfbebcd797e0e9069406b0b10104eec281e82df7"
   },
   {
-    "bytes": 2823,
+    "bytes": 2952,
     "mode": "0o644",
     "path": "tests/tests/client_api/t12_trigger_purge_log.rs",
-    "sha256": "219147cca5b976fbca1d1e6559adf7d5f7d6460472b99b23b1ae1ff7e2c8386d"
+    "sha256": "ea3b68e3e554ea661b5eccc042cbdb9cec7affad90e47ca5de56514e476b79f8"
   },
   {
     "bytes": 1437,
