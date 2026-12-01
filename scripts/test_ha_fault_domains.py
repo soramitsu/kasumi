@@ -531,7 +531,9 @@ class FaultFixture(test_domain_runs.DomainFixture):
             return str(path)
 
         def member(node_id, leaf, tenant="unit", kind=resource):
-            return {"tenant": tenant, "resource": kind, "administrative_members": {
+            return {"tenant": tenant, "resource": kind,
+                    "native_endpoint": f"https://127.0.0.1:{23000 + node_id}",
+                    "native_certificate_pin": leaf, "administrative_members": {
                 str(node_id): {"endpoint": f"https://127.0.0.1:{21000 + node_id}",
                                "certificate_pins": [leaf]}}}
 
@@ -546,7 +548,8 @@ class FaultFixture(test_domain_runs.DomainFixture):
         self.plan_path = installed / "ha-faults-plan.json"
         self.plan = {
             "schema": faults.PLAN_SCHEMA, "collection": "faults",
-            "data_profile": profile("data", {"tenant": "unit", "resource": resource}),
+            "data_profile": profile("data", {**member(1, self.leaves[1]), "principal": "writer",
+                                             "family_id": "workload-family", "bearer_file": "/workload/token"}),
             "members": {str(n): profile(f"member-{n}", member(n, self.leaves[n]))
                         for n in (1, 2, 3, 10)},
             "control_members": {str(n): profile(f"control-{n}", member(n, self.leaves[n],
@@ -586,7 +589,8 @@ class FaultFixture(test_domain_runs.DomainFixture):
                                                "tls": {"certificate": str(home / "leaf.pem")}}},
                   "admin": {"tls": {"certificate": str(home / "admin.pem"),
                                     "private_key": str(home / "admin-key.pem")}},
-                  "native": {"tls": {"certificate": str(home / "admin.pem"),
+                  "native": {"listen": f"127.0.0.1:{23000 + node_id}",
+                             "tls": {"certificate": str(home / "admin.pem"),
                                      "private_key": str(home / "admin-key.pem")}}}
         if role == "data":
             config["tenants"] = [{"tenant": "unit",
@@ -663,6 +667,18 @@ class HaFaultTests(FaultFixture):
                          acceptance.SCENARIOS["ha-faults"])
         # Each majority write and read must address its observed surviving leader.
         actions = [json.loads(line) for line in (custody / driver.LEDGER).read_bytes().splitlines()]
+        leader_sample, = (item for item in report["processes"] if item["id"].endswith("-replace-leader"))
+        leader = owned.read(owned.check_ref(custody, leader_sample["log"]))["leader"]
+        route = owned.read(Path(self.plan["members"][str(leader)]))
+        workload = owned.read(Path(self.plan["data_profile"]))
+        expected = dict(workload, native_endpoint=route["native_endpoint"],
+                        native_certificate_pin=route["native_certificate_pin"])
+        profile_path = custody / "requests/replacement-load-profile.json"
+        self.assertEqual(owned.read(profile_path), expected)
+        self.assertNotEqual(report["details"]["facts"]["removed"], leader)
+        client, = (item for item in report["processes"] if item["id"] == report["details"]["facts"]["client"])
+        self.assertEqual(owned.read(owned.check_ref(custody, client["receipt"]))["command"][1:],
+                         ["--profile", str(profile_path), "session"])
         for observation, probe in (("leader-loss-elected", "leader-loss-write"),
                                    ("partition-majority", "partition-write"),
                                    ("outage-view", "outage-before"),
@@ -841,6 +857,38 @@ class HaFaultTests(FaultFixture):
         outcome = owned.read(self.root / "runs/faults-staged/outcome.json")
         self.assertEqual((outcome["status"], outcome["dispatch_started"]), ("failed", False))
 
+
+    def test_replacement_load_uses_the_rotated_native_pin_and_original_writer(self):
+        self.plan["trust_rotation"]["listener"] = "native"
+        self.plan_path.write_text(json.dumps(self.plan))
+        original = owned.read(Path(self.plan["data_profile"]))
+        original["native_certificate_pin"] = self.leaves[2]
+        Path(self.plan["data_profile"]).write_text(json.dumps(original))
+        admitted = topology.inspect(self.topology, os.environ)
+        inputs = faults.retained_inputs(lambda _, p: owned.read(Path(p)),
+                                        lambda _, p: topology.certificate(p)["leaf_sha256"],
+                                        lambda *_: None, self.plan_path, admitted)
+        ctx = faults.Context(inputs, admitted, {}, "rotation", self.PARAMETERS)
+        for leader in (2, 3):
+            route = inputs["profiles"]["members"][str(leader)]
+            pin = (inputs["leaves"]["new"] if leader == 2 else route["native_certificate_pin"])
+            self.assertEqual(ctx.replacement_load_profile(leader),
+                             dict(original, native_endpoint=route["native_endpoint"],
+                                  native_certificate_pin=pin))
+
+    def test_replacement_rejects_another_voters_native_endpoint_and_a_missing_pin(self):
+        path = Path(self.plan["members"]["1"])
+        original = owned.read(path)
+        other = owned.read(Path(self.plan["members"]["3"]))
+        for field, value in (("native_endpoint", other["native_endpoint"]),
+                             ("native_certificate_pin", "")):
+            with self.subTest(field=field):
+                path.write_text(json.dumps({**original, field: value}))
+                attempt = "wrong-" + field.replace("_", "-")
+                with self.assertRaisesRegex(ValueError, "installed native listener"):
+                    self.run_faults(attempt)
+                outcome = owned.read(self.root / "runs" / attempt / "outcome.json")
+                self.assertEqual((outcome["status"], outcome["dispatch_started"]), ("failed", False))
 
     def test_learner_requires_pinned_transport_and_control_approval_before_dispatch(self):
         configs = {row["id"]: Path(row["config"]) for row in owned.read(self.topology)["nodes"]}

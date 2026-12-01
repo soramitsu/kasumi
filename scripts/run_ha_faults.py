@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import threading
 import time
+from urllib.parse import urlsplit
 
 if __name__ == "__main__":
     _scripts = Path(__file__).resolve(strict=True).parent
@@ -233,6 +234,7 @@ class Context:
         self.controls = sorted(node["node_id"] for node in self.nodes if node["role"] == "control")
         self.authorities = [node for node in self.nodes if node["role"] == "authority"]
         data = profiles["data"]
+        self.profiles = profiles
         self.tenant = data["tenant"]
         self.incarnation = data["resource"]["incarnation"]
         self.spare = spare_member(plan["spare"], inputs["spare_config"], configs, self.nodes, self.voters,
@@ -247,6 +249,15 @@ class Context:
                     and profile.get("tenant") == self.tenant
                     and profile.get("resource") == data["resource"],
                     "member profile does not select exactly its own data member")
+        for node in self.nodes:
+            if node["role"] == "data":
+                route = profiles["members"][str(node["node_id"])]
+                endpoint = urlsplit(route["native_endpoint"])
+                _, port = ha_peer_links.socket_address(configs[node["id"]]["native"]["listen"])
+                require(endpoint.scheme == "https" and endpoint.hostname
+                        and (endpoint.port or 443) == port
+                        and re.fullmatch(r"[0-9a-fA-F]{64}", route["native_certificate_pin"]),
+                        "member profile does not address its installed native listener")
         for node, profile in profiles["control_members"].items():
             bound = profile.get("administrative_members")
             require(isinstance(bound, dict) and list(bound) == [node]
@@ -287,6 +298,19 @@ class Context:
 
     def control_member(self, node_id):
         return self.plan["control_members"][str(node_id)]
+
+    def replacement_load_profile(self, leader):
+        """Keep the workload identity and use the surviving leader's native TLS route."""
+        route = self.profiles["members"][str(leader)]
+        if (self.plan["trust_rotation"]["listener"] == "native"
+                and self.rotation["member"]["node_id"] == leader):
+            # Rotation replaced the listener's leaf in place. Its address is
+            # still the one admitted from this voter's installed configuration.
+            pin = self.profiles["new_trust"]["native_certificate_pin"]
+        else:
+            pin = route["native_certificate_pin"]
+        return {**self.profiles["data"], "native_endpoint": route["native_endpoint"],
+                "native_certificate_pin": pin}
 
 
 # ---- The scenario script: one code path for the run and its replay. ----
@@ -552,7 +576,8 @@ def replacement(d, ctx, load):
     change = d.request("replace-voter", {"operation": "change_membership", "voters": voters})
     publish = d.request("publish-voters", {"operation": "publish_data_membership", "tenant": ctx.tenant,
                         "incarnation": ctx.incarnation, "previous_voters": ctx.voters, "voters": voters})
-    client = d.spawn_client("load", ctx.ctl(ctx.plan["data_profile"], "session"))
+    workload = d.request("replacement-load-profile", ctx.replacement_load_profile(leader))
+    client = d.spawn_client("load", ctx.ctl(workload, "session"))
     load.start(client)
     d.pause(ctx.load_seconds)
     window = [d.clock()]
