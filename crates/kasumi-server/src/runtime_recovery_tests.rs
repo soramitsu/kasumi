@@ -162,7 +162,10 @@ fn recovery_step_error(error: &kasumi_client::ClientError) -> String {
         ClientError::Json(_) => "json".into(),
         ClientError::Authorization => "authorization".into(),
         ClientError::RequestTooLarge => "request too large".into(),
-        _ => "other".into(),
+        ClientError::LocalDeadline(deadline) => {
+            format!("{:?}: {}", error.grpc_code(), deadline.reason())
+        }
+        _ => format!("{:?} database={:?}", error.grpc_code(), error.code()),
     }
 }
 // Failure-only borrowed metadata; emit no original error text or credentials.
