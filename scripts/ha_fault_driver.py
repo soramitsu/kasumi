@@ -59,6 +59,21 @@ def file_identity(path):
             "mode": stat.S_IMODE(status.st_mode)}
 
 
+def check_attempt_exit(step, record):
+    """Only an observed child exit can stand for a Kasumi command response."""
+    require(record.get("timed_out") is False, f"owned attempt {step} timed out")
+    require(record.get("received_signals") == [], f"owned attempt {step} was interrupted")
+    require(record.get("error") is None, f"owned attempt {step} has a supervisor error")
+    cleanup = record.get("cleanup") or {}
+    require(cleanup.get("before") == [], f"owned attempt {step} left a process for cleanup")
+    require(cleanup.get("drained") is True and cleanup.get("after") == []
+            and cleanup.get("errors") == [] and record.get("outputs_stable") is True,
+            f"owned attempt {step} did not drain with stable output")
+    require(type(record.get("exit_code")) is int
+            and record["exit_code"] == record.get("process_exit_code") == cleanup.get("process_returncode"),
+            f"owned attempt {step} did not report its original child exit")
+
+
 class Driver:
     """Composite steps built only from primitive, journaled actions."""
 
@@ -168,6 +183,7 @@ class Live(Driver):
         self.details["attempts"].append(item)
         self.run.save()
         self._row("attempt", step=step, argv=argv, exit_code=record["exit_code"])
+        check_attempt_exit(step, record)
         return record["exit_code"], owned.check_ref(self.run.output, item["stdout"]).read_bytes()
 
     def last_attempt_stderr(self):
@@ -363,6 +379,7 @@ class Live(Driver):
         self._row("faulted", step=step, argv=argv, name=name, process=record["id"], delay=delay,
                   exit_code=receipt["exit_code"], scenarios=list(scenarios),
                   observation_sha256=hashlib.sha256(observation).hexdigest())
+        check_attempt_exit(step, receipt)
         return {"exit_code": receipt["exit_code"], "started": started, "finished": finished,
                 "client_live": fault_client_live(record["fault"], step, receipt),
                 "process": record["id"], "fault_elapsed": record["fault"]["elapsed_seconds"],
@@ -543,7 +560,6 @@ class Replay(Driver):
         stdout = owned.check_ref(self.local, item["stdout"])
         stderr = owned.check_ref(self.local, item["stderr"])
         owned.check_ref(self.local, item["executable"])
-        cleanup = record.get("cleanup") or {}
         require(receipt_path == self.local / step / "process.json"
                 and stdout == self.local / step / "stdout.log"
                 and stderr == self.local / step / "stderr.log"
@@ -553,14 +569,9 @@ class Replay(Driver):
                 and record.get("executable") == {"path": argv[0],
                                                  "sha256": self.binaries[self._executable(argv)]}
                 and item["executable"]["sha256"] == record["executable"]["sha256"]
-                and record.get("timeout_seconds") == timeout and record.get("timed_out") is False
-                and record.get("error") is None and record.get("received_signals") == []
-                and record.get("outputs_stable") is True and type(record.get("exit_code")) is int
-                and record["exit_code"] == record.get("process_exit_code")
-                == cleanup.get("process_returncode")
-                and cleanup.get("drained") is True and cleanup.get("after") == []
-                and cleanup.get("errors") == [],
+                and record.get("timeout_seconds") == timeout,
                 "owned attempt differs from its original receipt: " + step)
+        check_attempt_exit(step, record)
         self.used.add(step)
         return record, stdout.read_bytes()
 

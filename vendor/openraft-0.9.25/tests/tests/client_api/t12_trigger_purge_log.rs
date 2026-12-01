@@ -15,6 +15,8 @@ async fn trigger_purge_log() -> anyhow::Result<()> {
     let config = Arc::new(
         Config {
             enable_heartbeat: false,
+            // Snapshot and purge IDs below refer to the original leader and its exact indexes.
+            enable_elect: false,
             // Disable building snapshot by policy.
             snapshot_policy: SnapshotPolicy::Never,
             // Disable auto purge by policy.

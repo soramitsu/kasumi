@@ -4121,9 +4121,9 @@
           "sha256": "6c3f2481e927d0841e653dd0cfbebcd797e0e9069406b0b10104eec281e82df7"
         },
         "tests/tests/client_api/t12_trigger_purge_log.rs": {
-          "bytes": 2823,
+          "bytes": 2952,
           "mode": "0o644",
-          "sha256": "219147cca5b976fbca1d1e6559adf7d5f7d6460472b99b23b1ae1ff7e2c8386d"
+          "sha256": "ea3b68e3e554ea661b5eccc042cbdb9cec7affad90e47ca5de56514e476b79f8"
         },
         "tests/tests/client_api/t13_begin_receiving_snapshot.rs": {
           "bytes": 1437,
@@ -4578,10 +4578,10 @@
       "path": "vendor/openraft-0.9.25",
       "review": {
         "inventory_path": "vendor/reviews/openraft-0.9.25/source-inventory.json",
-        "inventory_sha256": "9966a8fa9b7b3dfcfc7881af46066aab673d75f195ea1864ef9a74b62fcf5989",
+        "inventory_sha256": "aed401446eb9edcdf0fa7f4bb74bd92b2b57f18eada72f7a3713e4c30e6214a7",
         "kind": "openraft-checkpoint",
         "path": "vendor/reviews/openraft-0.9.25/custody-checkpoint.json",
-        "sha256": "59bf0b0a503afec52f9af4d333caa2f5376a4b91f0a0c30792ecb03c544009ef"
+        "sha256": "1b0abd14fea62eacaaa4c64c4f199dc1e351e738801bdc61ae779bfe8f7c0a80"
       }
     }
   ],
@@ -4592,14 +4592,14 @@
       "sha256": "9faaf0d56323f390400f25658825da2a1f120622ae0722a1fdbe320626eb2f54"
     },
     "reviews/openraft-0.9.25/custody-checkpoint.json": {
-      "bytes": 14334,
+      "bytes": 15054,
       "mode": "0o644",
-      "sha256": "59bf0b0a503afec52f9af4d333caa2f5376a4b91f0a0c30792ecb03c544009ef"
+      "sha256": "1b0abd14fea62eacaaa4c64c4f199dc1e351e738801bdc61ae779bfe8f7c0a80"
     },
     "reviews/openraft-0.9.25/source-inventory.json": {
       "bytes": 112133,
       "mode": "0o644",
-      "sha256": "9966a8fa9b7b3dfcfc7881af46066aab673d75f195ea1864ef9a74b62fcf5989"
+      "sha256": "aed401446eb9edcdf0fa7f4bb74bd92b2b57f18eada72f7a3713e4c30e6214a7"
     },
     "rmcp-terminal-ownership.md": {
       "bytes": 6471,
