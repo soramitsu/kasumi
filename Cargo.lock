@@ -1882,6 +1882,7 @@ name = "kasumi-query"
 version = "0.1.0"
 dependencies = [
  "bigdecimal",
+ "equivalent",
  "imbl",
  "jsonschema",
  "kasumi-types",

@@ -27,7 +27,7 @@
 //! reads still hydrate a query's archived candidates from cold history before
 //! it runs, so an unavailable archive fails these counts as it fails others.
 use crate::groups::{Directed, GroupOrder, GroupSort};
-use crate::scalar::{Scalar, exhausted};
+use crate::scalar::{Scalar, exhausted, scalar};
 use crate::structured::{FieldIndex, IdSet, Posting, Structured};
 use crate::workspace;
 use crate::{Accumulator, GroupAdmission, QueryCancellation, QueryMemory, QueryWorkspace};
@@ -37,8 +37,11 @@ use kasumi_types::{
 use std::collections::{BTreeMap, BinaryHeap, HashSet};
 
 mod classify;
+pub(super) const MAX_CLASSIFIED_VALUES: usize = classify::MAX_VALUES;
+mod packed;
+use packed::PackedSet;
 mod runs;
-pub(super) use runs::collect_runs;
+pub(super) use runs::{OrderedRunIds, collect_runs};
 
 /// Steps a document read costs beyond finding it among `U` documents:
 /// lending and checking the record, extracting and copying the group key,
@@ -77,6 +80,31 @@ pub(crate) fn intersect(p: usize, n: usize) -> (Intersect, usize) {
     best
 }
 
+/// Visit matching owners drawn from the left set, in document order. The
+/// caller admits both tree cursors before starting the merge.
+pub(crate) fn visit_intersection(
+    left: &IdSet,
+    right: &IdSet,
+    cancellation: &QueryCancellation,
+    mut visit: impl FnMut(&std::sync::Arc<str>) -> Result<()>,
+) -> Result<()> {
+    let (mut left, mut right) = (left.iter(), right.iter());
+    let (mut a, mut b) = (left.next(), right.next());
+    while let (Some(x), Some(y)) = (a, b) {
+        cancellation.check()?;
+        match x.cmp(y) {
+            std::cmp::Ordering::Less => a = left.next(),
+            std::cmp::Ordering::Greater => b = right.next(),
+            std::cmp::Ordering::Equal => {
+                visit(x)?;
+                a = left.next();
+                b = right.next();
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Comparisons to find one ID among `n`: `ceil(log2(n + 1))`.
 fn bits(n: usize) -> usize {
     (usize::BITS - n.leading_zeros()) as usize
@@ -102,6 +130,14 @@ enum Filtered<'a> {
     Ordered,
     ByValue([usize; classify::MAX_VALUES]),
     Hashed { ids: HashSet<&'a str>, bytes: u64 },
+    Packed(PackedSet),
+}
+
+fn hash_bytes(n: usize) -> Result<Option<u64>> {
+    let Some(buckets) = n.checked_mul(2).and_then(usize::checked_next_power_of_two) else {
+        return Ok(None);
+    };
+    crate::allocation::vec_bytes::<(&str, u8)>(buckets.max(8)).map(Some)
 }
 
 /// Borrow the selected IDs once for repeated probes across disjoint postings.
@@ -112,14 +148,9 @@ fn hash_candidates<'a, W: QueryWorkspace>(
     cancellation: &QueryCancellation,
     memory: &mut QueryMemory<W>,
 ) -> Result<Option<Filtered<'a>>> {
-    let Some(buckets) = candidates
-        .len()
-        .checked_mul(2)
-        .and_then(usize::checked_next_power_of_two)
-    else {
+    let Some(bytes) = hash_bytes(candidates.len())? else {
         return Ok(None);
     };
-    let bytes = crate::allocation::vec_bytes::<(&str, u8)>(buckets.max(8))?;
     let iterator = workspace::imbl_iterator_bytes()?;
     if let Err(error) = memory.reserve(crate::allocation::add(bytes, iterator)?) {
         cancellation.check()?;
@@ -177,12 +208,199 @@ pub(super) fn count_field<'a>(
     .then_some(field)
 }
 
+fn ranks_counts(request: &QueryRequest) -> bool {
+    request.limit.is_none()
+        || request
+            .sort
+            .first()
+            .is_some_and(|key| key.field.starts_with("/values/"))
+}
+
+fn hash_steps(values: usize, n: usize, universe: usize) -> usize {
+    values.saturating_add(n.saturating_add(universe).saturating_mul(4))
+}
+
+fn packed_size(values: usize, n: usize, universe: usize) -> bool {
+    n >= 1024 && n >= universe.div_ceil(8) && (3..=256).contains(&values)
+}
+
+fn ordered_upper(values: usize, n: usize, universe: usize) -> usize {
+    // The postings hold `universe` IDs in all, so probing every one of them
+    // or merging every posting bounds the cost from above.
+    values.saturating_add(
+        universe
+            .saturating_mul(bits(n))
+            .min(universe.saturating_add(values.saturating_mul(n))),
+    )
+}
+
+fn classify_within(
+    values: usize,
+    n: usize,
+    universe: usize,
+    cutoff: usize,
+    packed: impl FnOnce() -> bool,
+) -> bool {
+    classify::cost(values, n, universe).is_some_and(|cost| {
+        // The dictionary setup retains its full cost when probes fit in words.
+        cost <= cutoff || (values + (cost - values).div_ceil(2) <= cutoff && packed())
+    })
+}
+
+fn ordered_within<W: QueryWorkspace>(
+    field: &FieldIndex,
+    n: usize,
+    universe: usize,
+    upper: usize,
+    cutoff: usize,
+    cancellation: &QueryCancellation,
+    memory: &mut QueryMemory<W>,
+) -> Result<bool> {
+    let values = field.entries.len();
+    // Each nonempty posting costs at least bits(n), even a singleton. When
+    // the bounds straddle the decision, inspect posting lengths up to the
+    // cutoff. Skew can make ordered intersections much cheaper than the upper
+    // bound for equally sized postings suggests.
+    let lower = values.saturating_add(values.saturating_mul(bits(n)).max(n.min(universe)));
+    if lower > cutoff {
+        return Ok(false);
+    }
+    if upper <= cutoff {
+        return Ok(true);
+    }
+    let iterator = workspace::imbl_iterator_bytes()?;
+    memory.reserve(iterator)?;
+    let mut cost = values;
+    for posting in field.entries.values() {
+        cancellation.check()?;
+        cost = cost.saturating_add(intersect(posting.len(), n).1);
+        if cost > cutoff {
+            break;
+        }
+    }
+    memory.release(iterator)?;
+    Ok(cost <= cutoff)
+}
+
+/// This page is sparse enough to rule out packed candidate membership.
+pub(crate) fn prefer_sparse_runs<W: QueryWorkspace>(
+    field: &FieldIndex,
+    n: usize,
+    universe: usize,
+    cancellation: &QueryCancellation,
+    memory: &mut QueryMemory<W>,
+) -> Result<bool> {
+    #[cfg(test)]
+    if FORCE.get().is_some() {
+        return Ok(false);
+    }
+    let values = field.entries.len();
+    let budget = document_cost(n, universe);
+    let hash_cost = hash_steps(values, n, universe);
+    if values <= classify::MAX_VALUES || hash_cost <= budget {
+        return Ok(false);
+    }
+    Ok(!ordered_within(
+        field,
+        n,
+        universe,
+        ordered_upper(values, n, universe),
+        budget,
+        cancellation,
+        memory,
+    )?)
+}
+
+/// A certified scalar range supplies each selected ID once. Populate the hash
+/// directly while visiting these postings, then release it before admitting
+/// any output groups.
+#[inline(never)]
+pub(super) fn range_hash_counts<'a, W: QueryWorkspace>(
+    request: &QueryRequest,
+    field: &'a FieldIndex,
+    postings: &crate::structured::GroupPostings<'_>,
+    matched: usize,
+    universe: usize,
+    cancellation: &QueryCancellation,
+    memory: &mut QueryMemory<W>,
+) -> Result<Option<KnownCounts<'a>>> {
+    let values = field.entries.len();
+    let cost = hash_steps(values, matched, universe);
+    if values > crate::joint_counts::MAX_ROWS
+        || !ranks_counts(request)
+        || cost > document_cost(matched, universe)
+    {
+        return Ok(None);
+    }
+    let Some(bytes) = hash_bytes(matched)? else {
+        return Ok(None);
+    };
+    memory.scope(|memory| {
+        // The ordinary posting planner prefers ordered intersections when
+        // their total cost fits below the hash, including skewed dictionaries.
+        match ordered_within(
+            field,
+            matched,
+            universe,
+            ordered_upper(values, matched, universe),
+            cost,
+            cancellation,
+            memory,
+        ) {
+            Ok(false) => (),
+            Ok(true) => return Ok((None, 0)),
+            Err(error) => {
+                cancellation.check()?;
+                return if error.code == ErrorCode::ResourceExhausted {
+                    Ok((None, 0))
+                } else {
+                    Err(error)
+                };
+            }
+        }
+        // The dictionary page or group iterator can coexist with a posting cursor.
+        let cursor = workspace::imbl_iterator_bytes()?;
+        let required = crate::allocation::add(bytes, crate::allocation::add(cursor, cursor)?)?;
+        if let Err(error) = memory.reserve(required) {
+            cancellation.check()?;
+            return if error.code == ErrorCode::ResourceExhausted {
+                Ok((None, 0))
+            } else {
+                Err(error)
+            };
+        }
+        let mut ids = HashSet::with_capacity(matched);
+        for posting in postings.clone() {
+            for id in posting {
+                cancellation.check()?;
+                ids.insert(id.as_ref());
+            }
+        }
+        let mut bins = [0; crate::joint_counts::MAX_ROWS];
+        for (bin, group) in bins.iter_mut().zip(field.entries.values()) {
+            for id in group {
+                cancellation.check()?;
+                *bin += usize::from(ids.contains(id.as_ref()));
+            }
+        }
+        Ok((
+            Some(KnownCounts {
+                field,
+                matched,
+                bins,
+            }),
+            0,
+        ))
+    })
+}
+
 /// Postings answer a single-field grouped row count when intersecting them
 /// costs less than reading the candidates. `None` keeps the document path.
 pub(crate) fn plan<'a, W: QueryWorkspace>(
     structured: &'a Structured,
     request: &QueryRequest,
     candidates: &'a IdSet,
+    resident_candidates: bool,
     cancellation: &QueryCancellation,
     memory: &mut QueryMemory<W>,
 ) -> Result<Option<PostingCounts<'a>>> {
@@ -225,51 +443,38 @@ pub(crate) fn plan<'a, W: QueryWorkspace>(
     let universe = structured.ids.len();
     let budget = document_cost(n, universe);
     let values = field.entries.len();
-    // The postings hold `universe` IDs in all, so probing every one of them
-    // or merging every posting bounds the cost from above.
-    let upper = values.saturating_add(
-        universe
-            .saturating_mul(bits(n))
-            .min(universe.saturating_add(values.saturating_mul(n))),
-    );
-    // Each nonempty posting costs at least bits(n), even a singleton. When
-    // the bounds straddle the decision, inspect posting lengths up to the
-    // cutoff. Skew can make ordered intersections much cheaper than the upper
-    // bound for equally sized postings suggests.
-    let lower = values.saturating_add(values.saturating_mul(bits(n)).max(n.min(universe)));
-    let ordered_within = |cutoff: usize, memory: &mut QueryMemory<W>| -> Result<bool> {
-        if lower > cutoff {
-            return Ok(false);
-        }
-        if upper <= cutoff {
-            return Ok(true);
-        }
-        let iterator = workspace::imbl_iterator_bytes()?;
-        memory.reserve(iterator)?;
-        let mut cost = values;
-        for posting in field.entries.values() {
-            cancellation.check()?;
-            cost = cost.saturating_add(intersect(posting.len(), n).1);
-            if cost > cutoff {
-                break;
-            }
-        }
-        memory.release(iterator)?;
-        Ok(cost <= cutoff)
-    };
+    // A broad scan visits at most eight posting IDs per candidate overall.
+    // Require 1,024 candidates and three groups to amortize construction.
+    // Large dictionaries can often skip most groups when ranking a limit.
+    if resident_candidates
+        && packed_size(values, n, universe)
+        && ranks_counts(request)
+        && let Some(set) = PackedSet::build(candidates, &structured.ids, cancellation, memory)?
+    {
+        return Ok(Some(PostingCounts {
+            filtered: Filtered::Packed(set),
+            ..counts
+        }));
+    }
+    let upper = ordered_upper(values, n, universe);
     // A limit in dictionary order may finish in its first postings, before
     // constructing a membership table or classifying all IDs could pay off.
-    let ranks_counts = request.limit.is_none()
-        || request
-            .sort
-            .first()
-            .is_some_and(|key| key.field.starts_with("/values/"));
-    if ranks_counts && n <= universe / 2 {
-        if classify::cost(values, n, universe).is_some_and(|cost| cost <= budget && cost < upper) {
-            let iterator = workspace::imbl_iterator_bytes()?;
-            memory.reserve(iterator)?;
-            let bins = classify::counts(field, candidates, cancellation)?;
-            memory.release(iterator)?;
+    if ranks_counts(request) && n <= universe / 2 {
+        let cutoff = budget.min(upper.saturating_sub(1));
+        if classify_within(values, n, universe, cutoff, || {
+            classify::likely_packed_ids(candidates, &structured.ids)
+        }) {
+            let bins = memory.scope(|memory| {
+                memory.reserve(workspace::imbl_iterator_bytes()?)?;
+                classify::counts(
+                    field,
+                    candidates,
+                    resident_candidates.then_some(universe),
+                    cancellation,
+                    memory,
+                )
+                .map(|bins| (bins, 0))
+            })?;
             return Ok(Some(PostingCounts {
                 filtered: Filtered::ByValue(bins),
                 ..counts
@@ -277,9 +482,9 @@ pub(crate) fn plan<'a, W: QueryWorkspace>(
         }
         // A scalar dictionary contains U IDs altogether. Charge four comparison
         // steps per hash insertion or probe, including touching the ID bytes.
-        let hash_cost = values.saturating_add(n.saturating_add(universe).saturating_mul(4));
+        let hash_cost = hash_steps(values, n, universe);
         if hash_cost <= budget {
-            if ordered_within(hash_cost, memory)? {
+            if ordered_within(field, n, universe, upper, hash_cost, cancellation, memory)? {
                 return Ok(Some(counts));
             }
             if let Some(filtered) = hash_candidates(candidates, cancellation, memory)? {
@@ -287,20 +492,255 @@ pub(crate) fn plan<'a, W: QueryWorkspace>(
             }
         }
     }
-    Ok(ordered_within(budget, memory)?.then_some(counts))
+    Ok(ordered_within(field, n, universe, upper, budget, cancellation, memory)?.then_some(counts))
 }
 
-type Groups = BTreeMap<Vec<Directed>, Vec<Accumulator>>;
+pub(super) type Groups = BTreeMap<Vec<Directed>, Vec<Accumulator>>;
+
+pub(super) struct KnownCounts<'a> {
+    pub field: &'a FieldIndex,
+    pub matched: usize,
+    pub bins: [usize; crate::joint_counts::MAX_ROWS],
+}
+
+pub(super) enum SelectedCounts<'a> {
+    Ready(KnownCounts<'a>),
+    AfterPostingPlan(KnownCounts<'a>),
+}
+
+impl KnownCounts<'_> {
+    pub(super) fn collect<W: QueryWorkspace>(
+        &self,
+        admission: GroupAdmission,
+        order: &GroupOrder,
+        aggregates: &[&Aggregation],
+        limits: &Limits,
+        cancellation: &QueryCancellation,
+        memory: &mut QueryMemory<W>,
+    ) -> Result<Groups> {
+        collect_known(
+            || self.field.entries.iter(),
+            |ordinal, _| self.bins[ordinal],
+            self.matched,
+            self.field.entries.len(),
+            admission,
+            order,
+            aggregates,
+            limits,
+            cancellation,
+            memory,
+        )
+    }
+}
+
+/// Use exact joint counts when the filter and grouping share a table.
+/// Otherwise an indexed scalar IN can classify its disjoint postings directly.
+pub(super) fn selected_counts<'a, W: QueryWorkspace>(
+    structured: &'a Structured,
+    filter: &crate::structured::Node<'_>,
+    request: &QueryRequest,
+    cap: usize,
+    cancellation: &QueryCancellation,
+    memory: &mut QueryMemory<W>,
+) -> Result<Option<SelectedCounts<'a>>> {
+    let mut deferred = None;
+    if let Some(table) = &structured.joint
+        && let Some(counts) =
+            table.counts(structured, filter, &request.group_by, cap, cancellation)?
+    {
+        if posting_only_counts(request, &counts, structured.ids.len()) {
+            return Ok(Some(SelectedCounts::Ready(counts)));
+        }
+        deferred = Some(SelectedCounts::AfterPostingPlan(counts));
+    }
+    if let crate::structured::Node::Leaf {
+        path,
+        test: crate::structured::Test::In(operands),
+    } = filter
+        && let Some(counts) = classify_in(
+            structured,
+            path,
+            operands,
+            request,
+            cap,
+            cancellation,
+            memory,
+        )?
+    {
+        return Ok(Some(SelectedCounts::Ready(counts)));
+    }
+    Ok(deferred)
+}
+
+// A cheap mixed-group plan can read the group key from the selected source.
+// Use joint counts only where the posting planner can answer from the indexes.
+// The upper bounds avoid allocating a candidate set to establish eligibility.
+fn posting_only_counts(request: &QueryRequest, counts: &KnownCounts<'_>, universe: usize) -> bool {
+    let n = counts.matched;
+    let values = counts.field.entries.len();
+    if n == 0 || n == universe {
+        return true;
+    }
+    let budget = document_cost(n, universe);
+    let upper = ordered_upper(values, n, universe);
+    if upper <= budget {
+        return true;
+    }
+    // Packed and hashed membership depend on ID shape or workspace admission.
+    // Let the actual planner choose the source of group values in those cases.
+    ranks_counts(request)
+        && n <= universe / 2
+        && classify::cost(values, n, universe)
+            .is_some_and(|cost| cost <= budget.min(upper.saturating_sub(1)))
+}
+
+fn classify_in<'a, W: QueryWorkspace>(
+    structured: &'a Structured,
+    path: &str,
+    operands: &[serde_json::Value],
+    request: &QueryRequest,
+    cap: usize,
+    cancellation: &QueryCancellation,
+    memory: &mut QueryMemory<W>,
+) -> Result<Option<KnownCounts<'a>>> {
+    const MAX_POSTINGS: usize = 8;
+    if !(2..=MAX_POSTINGS).contains(&operands.len()) || !ranks_counts(request) {
+        return Ok(None);
+    }
+    let Some(field) = count_field(structured, request) else {
+        return Ok(None);
+    };
+    let Some(filter) = structured.fields.get(path) else {
+        return Ok(None);
+    };
+    let values = field.entries.len();
+    if !(1..=classify::MAX_VALUES).contains(&values)
+        || matches!(
+            filter.kind,
+            ScalarType::StringArray | ScalarType::NumberArray
+        )
+        || structured.ids.is_empty()
+    {
+        return Ok(None);
+    }
+
+    let mut postings: [Option<&Posting>; MAX_POSTINGS] = [None; MAX_POSTINGS];
+    let mut distinct = 0;
+    let mut matched = 0usize;
+    for operand in operands {
+        cancellation.check()?;
+        let key = scalar(Some(operand), Some(filter.kind))?;
+        if let Some(posting) = filter.entries.get(&key)
+            && !postings[..distinct]
+                .iter()
+                .flatten()
+                .any(|&prev| std::ptr::eq(prev, posting))
+        {
+            postings[distinct] = Some(posting);
+            distinct += 1;
+            matched = matched.saturating_add(posting.len());
+        }
+    }
+    if distinct < 2 || matched > structured.ids.len() / 2 {
+        return Ok(None);
+    }
+    crate::structured::check_size(matched, cap)?;
+    let selected = &postings[..distinct];
+    let universe = structured.ids.len();
+    let cutoff = document_cost(matched, universe)
+        .min(ordered_upper(values, matched, universe).saturating_sub(1))
+        .saturating_sub((distinct - 1) * values);
+    if !classify_within(values, matched, universe, cutoff, || {
+        selected.iter().flatten().all(|posting| match posting {
+            Posting::Many(ids) => classify::likely_packed_ids(ids, &structured.ids),
+            Posting::One(_) => false,
+        })
+    }) {
+        return Ok(None);
+    }
+
+    let bins = memory.scope(|memory| {
+        memory.reserve(workspace::imbl_iterator_bytes()?)?;
+        if let [Some(Posting::Many(left)), Some(Posting::Many(right))] = selected
+            && let Some(bins) =
+                classify::pair_counts(field, left, right, universe, cancellation, memory)?
+        {
+            return Ok((bins, 0));
+        }
+        let mut bins = [0; classify::MAX_VALUES];
+        for posting in selected.iter().flatten() {
+            cancellation.check()?;
+            match posting {
+                Posting::Many(ids) => {
+                    let partial =
+                        classify::counts(field, ids, Some(universe), cancellation, memory)?;
+                    for (bin, count) in bins.iter_mut().zip(partial) {
+                        *bin += count;
+                    }
+                }
+                Posting::One(id) => {
+                    if let Some(i) = field.entries.values().position(|group| group.contains(id)) {
+                        bins[i] += 1;
+                    }
+                }
+            }
+        }
+        Ok((bins, 0))
+    })?;
+    let mut output = [0; crate::joint_counts::MAX_ROWS];
+    output[..bins.len()].copy_from_slice(&bins);
+    Ok(Some(KnownCounts {
+        field,
+        matched,
+        bins: output,
+    }))
+}
+
+/// Emit known counts in dictionary order after checking the candidate budget.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn collect_known<
+    'a,
+    W: QueryWorkspace,
+    I: DoubleEndedIterator<Item = (&'a Scalar, &'a Posting)>,
+>(
+    entries: impl FnOnce() -> I,
+    count: impl Fn(usize, &Posting) -> usize,
+    matched: usize,
+    values: usize,
+    mut admission: GroupAdmission,
+    order: &GroupOrder,
+    aggregates: &[&Aggregation],
+    limits: &Limits,
+    cancellation: &QueryCancellation,
+    memory: &mut QueryMemory<W>,
+) -> Result<Groups> {
+    let iterator_bytes = workspace::imbl_iterator_bytes()?;
+    memory.reserve(iterator_bytes)?;
+    let mut groups = Groups::new();
+    let mut fill = Fill {
+        count: |ordinal, posting: &Posting| Ok(count(ordinal, posting)),
+        matched,
+        groups: &mut groups,
+        admission: &mut admission,
+        descending: order.layout[0].1,
+        aggregates,
+        limits,
+        cancellation,
+        memory,
+    };
+    fill.collect(entries(), values, order, iterator_bytes)?;
+    Ok(groups)
+}
 
 /// Forward only the growth of a trial's peak. A workspace capacity denial
 /// permits a cheaper retry; the query's own group and result limits do not.
-struct HashWorkspace<'a, W: QueryWorkspace> {
+struct TableWorkspace<'a, W: QueryWorkspace> {
     outer: &'a mut QueryMemory<W>,
     peak: u64,
     refused: bool,
 }
 
-impl<W: QueryWorkspace> QueryWorkspace for HashWorkspace<'_, W> {
+impl<W: QueryWorkspace> QueryWorkspace for TableWorkspace<'_, W> {
     fn ensure_peak(&mut self, total: u64) -> Result<()> {
         self.outer.reserve(total - self.peak).inspect_err(|error| {
             self.refused = error.code == ErrorCode::ResourceExhausted;
@@ -311,6 +751,25 @@ impl<W: QueryWorkspace> QueryWorkspace for HashWorkspace<'_, W> {
 }
 
 impl PostingCounts<'_> {
+    fn membership_bytes(&self) -> Option<u64> {
+        match &self.filtered {
+            Filtered::Hashed { bytes, .. } => Some(*bytes),
+            Filtered::Packed(set) => Some(set.bytes),
+            _ => None,
+        }
+    }
+
+    // Source and workspace selection have committed to a posting plan.
+    // Drop its scratch before emitting counts already held by the generation.
+    pub(super) fn release<W: QueryWorkspace>(self, memory: &mut QueryMemory<W>) -> Result<()> {
+        let bytes = self.membership_bytes();
+        drop(self);
+        if let Some(bytes) = bytes {
+            memory.release(bytes)?;
+        }
+        Ok(())
+    }
+
     /// Collect the groups needed for the response, each count set to the
     /// cardinality of the intersection with its posting.
     #[allow(clippy::too_many_arguments)]
@@ -324,10 +783,11 @@ impl PostingCounts<'_> {
         cancellation: &QueryCancellation,
         memory: &mut QueryMemory<W>,
     ) -> Result<Groups> {
-        if let Filtered::Hashed { bytes, .. } = self.filtered {
+        let temporary = self.membership_bytes();
+        if let Some(bytes) = temporary {
             let returned = admission.returned;
             let trial = memory.scope(|outer| {
-                let mut inner = QueryMemory::empty(HashWorkspace {
+                let mut inner = QueryMemory::empty(TableWorkspace {
                     outer,
                     peak: 0,
                     refused: false,
@@ -384,24 +844,50 @@ impl PostingCounts<'_> {
         // hash probes, or both posting and candidates for an ordered merge.
         let iterators = match self.filtered {
             Filtered::ByValue(_) => 1,
-            Filtered::Hashed { .. } => 2,
+            Filtered::Hashed { .. } | Filtered::Packed(_) => 2,
             Filtered::Ordered => 3,
         };
         let iterator_bytes = workspace::product(workspace::imbl_iterator_bytes()?, iterators)?;
         memory.reserve(iterator_bytes)?;
         let mut groups = Groups::new();
         let mut fill = Fill {
-            counts: self,
+            count: |ordinal, posting: &Posting| {
+                self.count(ordinal, posting, candidates, cancellation)
+            },
+            matched: candidates.len(),
             groups: &mut groups,
             admission,
             descending: order.layout[0].1,
             aggregates,
-            candidates,
             limits,
             cancellation,
             memory,
         };
-        fill.collect(order, iterator_bytes)?;
+        let values = self.field.entries.len();
+        if self.whole
+            && values <= limits.max_query_groups
+            && let Some(rank) = CountRank::from_order(order, values)
+        {
+            if let Some(prefix) = rank.whole_prefix(self.field, candidates.len(), cancellation)? {
+                let entries = self.field.entries.iter().enumerate();
+                fill.top_counts(
+                    rank.tie_order(entries).take(prefix),
+                    rank.limit,
+                    rank.descending,
+                    iterator_bytes,
+                )?;
+                return Ok(groups);
+            }
+            if !rank.descending {
+                fill.whole_lowest(
+                    rank.tie_order(self.field.entries.iter()),
+                    rank.limit,
+                    iterator_bytes,
+                )?;
+                return Ok(groups);
+            }
+        }
+        fill.collect(self.field.entries.iter(), values, order, iterator_bytes)?;
         Ok(groups)
     }
 
@@ -413,21 +899,33 @@ impl PostingCounts<'_> {
         candidates: &IdSet,
         cancellation: &QueryCancellation,
     ) -> Result<usize> {
-        if let Filtered::ByValue(bins) = &self.filtered {
-            return Ok(bins[ordinal]);
-        }
-        if let Filtered::Hashed { ids, .. } = &self.filtered {
-            if matches!(posting, Posting::Many(posted) if posted.ptr_eq(candidates)) {
-                return Ok(candidates.len());
+        match &self.filtered {
+            Filtered::ByValue(bins) => Ok(bins[ordinal]),
+            Filtered::Hashed { ids, .. } => {
+                Self::count_members(posting, candidates, cancellation, |id| ids.contains(id))
             }
-            let mut count = 0;
-            for id in posting {
-                cancellation.check()?;
-                count += usize::from(ids.contains(id.as_ref()));
+            Filtered::Packed(set) => {
+                Self::count_members(posting, candidates, cancellation, |id| set.contains(id))
             }
-            return Ok(count);
+            Filtered::Ordered => self.ordered_count(posting, candidates, cancellation),
         }
-        self.ordered_count(posting, candidates, cancellation)
+    }
+
+    fn count_members(
+        posting: &Posting,
+        candidates: &IdSet,
+        cancellation: &QueryCancellation,
+        contains: impl Fn(&str) -> bool,
+    ) -> Result<usize> {
+        if matches!(posting, Posting::Many(posted) if posted.ptr_eq(candidates)) {
+            return Ok(candidates.len());
+        }
+        let mut count = 0;
+        for id in posting {
+            cancellation.check()?;
+            count += usize::from(contains(id));
+        }
+        Ok(count)
     }
 
     fn ordered_count(
@@ -461,65 +959,139 @@ impl PostingCounts<'_> {
                 }
             }
             Intersect::Merge => {
-                let (mut left, mut right) = (ids.iter(), candidates.iter());
-                let (mut a, mut b) = (left.next(), right.next());
-                while let (Some(x), Some(y)) = (a, b) {
-                    cancellation.check()?;
-                    match x.cmp(y) {
-                        std::cmp::Ordering::Less => a = left.next(),
-                        std::cmp::Ordering::Greater => b = right.next(),
-                        std::cmp::Ordering::Equal => {
-                            count += 1;
-                            a = left.next();
-                            b = right.next();
-                        }
-                    }
-                }
+                visit_intersection(ids, candidates, cancellation, |_| {
+                    count += 1;
+                    Ok(())
+                })?;
             }
         }
         Ok(count)
     }
 }
 
+/// Ranking for document-count aliases of one group field. Value sorts after
+/// the first count compare equal, so the first group sort determines ties.
+#[derive(Clone, Copy)]
+struct CountRank {
+    limit: usize,
+    descending: bool,
+    reverse_ties: bool,
+}
+
+impl CountRank {
+    fn tie_order<T>(
+        self,
+        mut entries: impl DoubleEndedIterator<Item = T>,
+    ) -> impl Iterator<Item = T> {
+        std::iter::from_fn(move || {
+            if self.reverse_ties {
+                entries.next_back()
+            } else {
+                entries.next()
+            }
+        })
+    }
+
+    fn whole_prefix(
+        self,
+        field: &FieldIndex,
+        matched: usize,
+        cancellation: &QueryCancellation,
+    ) -> Result<Option<usize>> {
+        let bounds = field.whole_count_bounds(matched);
+        if bounds.start() == bounds.end() {
+            return Ok(Some(self.limit));
+        }
+
+        // Only the first K postings are needed for uniform counts. With
+        // unequal counts, look for K extrema near the front in tie order.
+        // Bound the extra dictionary work if the probe misses a late winner.
+        let probe = (field.entries.len() / 32).min(64);
+        if probe < self.limit {
+            return Ok(None);
+        }
+        let best = if self.descending {
+            *bounds.end()
+        } else {
+            *bounds.start()
+        };
+        let mut winners = 0;
+        for (offset, (_, posting)) in self.tie_order(field.entries.iter()).take(probe).enumerate() {
+            cancellation.check()?;
+            if posting.len() == best {
+                winners += 1;
+                if winners == self.limit {
+                    return Ok(Some(offset + 1));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn from_order(order: &GroupOrder, possible: usize) -> Option<Self> {
+        let limit = order.limit.filter(|&limit| limit < possible)?;
+        let &(GroupSort::Value(_), descending) = order.keys.first()? else {
+            return None;
+        };
+        let reverse_ties = order
+            .keys
+            .iter()
+            .find_map(|(key, descending)| matches!(key, GroupSort::Group(_)).then_some(*descending))
+            .unwrap_or(false);
+        Some(Self {
+            limit,
+            descending,
+            reverse_ties,
+        })
+    }
+}
+
 /// One pass over the values of a group field, in map order.
-struct Fill<'f, 'a, W: QueryWorkspace> {
-    counts: &'f PostingCounts<'a>,
+struct Fill<'f, C, W: QueryWorkspace> {
+    count: C,
+    matched: usize,
     groups: &'f mut BTreeMap<Vec<Directed>, Vec<Accumulator>>,
     admission: &'f mut GroupAdmission,
     descending: bool,
     aggregates: &'f [&'f Aggregation],
-    candidates: &'f IdSet,
     limits: &'f Limits,
     cancellation: &'f QueryCancellation,
     memory: &'f mut QueryMemory<W>,
 }
 
-impl<W: QueryWorkspace> Fill<'_, '_, W> {
-    fn collect(&mut self, order: &GroupOrder, iterator_bytes: u64) -> Result<()> {
-        let entries = self.counts.field.entries.iter().enumerate();
+impl<C: Fn(usize, &Posting) -> Result<usize>, W: QueryWorkspace> Fill<'_, C, W> {
+    fn collect<'e>(
+        &mut self,
+        entries: impl DoubleEndedIterator<Item = (&'e Scalar, &'e Posting)>,
+        values: usize,
+        order: &GroupOrder,
+        iterator_bytes: u64,
+    ) -> Result<()> {
         // Disjoint postings yield at most one group per value and per candidate.
         // Only prune once this proves that every matching group fits the budget.
-        let possible = self.counts.field.entries.len().min(self.candidates.len());
-        if let (Some(limit), Some(&(GroupSort::Value(_), descending))) =
-            (order.limit, order.keys.first())
-            && limit < possible
-            && possible <= self.limits.max_query_groups
+        let possible = values.min(self.matched);
+        if possible <= self.limits.max_query_groups
+            && let Some(rank) = CountRank::from_order(order, possible)
         {
-            // All aggregate aliases count the same rows. The first group sort
-            // breaks count ties; without one the smaller group key wins.
-            let reverse_ties = order.keys.iter().find_map(|(key, desc)| match key {
-                GroupSort::Group(_) => Some(*desc),
-                GroupSort::Value(_) => None,
-            });
-            if reverse_ties == Some(true) {
-                return self.top_counts(entries.rev(), limit, descending, iterator_bytes);
+            if rank.reverse_ties {
+                return self.top_counts(
+                    (0..values).rev().zip(entries.rev()),
+                    rank.limit,
+                    rank.descending,
+                    iterator_bytes,
+                );
             }
-            return self.top_counts(entries, limit, descending, iterator_bytes);
+            return self.top_counts(
+                entries.enumerate(),
+                rank.limit,
+                rank.descending,
+                iterator_bytes,
+            );
         }
         if self.descending {
-            self.scan(entries.rev())?;
+            self.scan((0..values).rev().zip(entries.rev()))?;
         } else {
-            self.scan(entries)?;
+            self.scan(entries.enumerate())?;
         }
         self.memory.release(iterator_bytes)
     }
@@ -535,14 +1107,51 @@ impl<W: QueryWorkspace> Fill<'_, '_, W> {
             if self.admission.full(self.groups) {
                 break;
             }
-            let count = self
-                .counts
-                .count(ordinal, posting, self.candidates, self.cancellation)?;
+            let count = (self.count)(ordinal, posting)?;
             if count > 0 {
                 self.insert(value, count)?;
             }
         }
         Ok(())
+    }
+
+    /// Every posting in a full scalar partition contributes its exact,
+    /// nonzero count. In tie order an equal count cannot displace a winner.
+    fn whole_lowest<'e>(
+        &mut self,
+        entries: impl Iterator<Item = (&'e Scalar, &'e Posting)>,
+        limit: usize,
+        iterator_bytes: u64,
+    ) -> Result<()> {
+        type Entry<'a> = (usize, usize, &'a Scalar);
+        let bytes = crate::allocation::vec_bytes::<Entry>(limit)?;
+        self.memory.reserve(bytes)?;
+        let mut winners = BinaryHeap::with_capacity(limit);
+        let mut entries = entries.enumerate();
+        for (tie, (key, posting)) in entries.by_ref().take(limit) {
+            self.cancellation.check()?;
+            winners.push((posting.len(), tie, key));
+        }
+        // Read the worst count once between replacements. Most postings can be
+        // rejected without touching the heap or enumerating candidate IDs.
+        let mut cutoff = winners.peek().expect("nonempty rank").0;
+        for (tie, (key, posting)) in entries {
+            if cutoff == 1 {
+                break;
+            }
+            self.cancellation.check()?;
+            let count = posting.len();
+            if count < cutoff {
+                *winners.peek_mut().expect("nonempty rank") = (count, tie, key);
+                cutoff = winners.peek().expect("nonempty rank").0;
+            }
+        }
+        self.memory.release(iterator_bytes)?;
+        for (count, _, key) in winners {
+            self.cancellation.check()?;
+            self.insert(key, count)?;
+        }
+        self.memory.release(bytes)
     }
 
     /// Scan in tie order so later groups must strictly beat the cutoff count.
@@ -560,7 +1169,7 @@ impl<W: QueryWorkspace> Fill<'_, '_, W> {
         type Entry<'a> = (usize, usize, &'a Scalar);
         let mut winners: BinaryHeap<Entry> = BinaryHeap::new();
         let (mut slots, mut bytes) = (0usize, 0);
-        let mut remaining = self.candidates.len();
+        let mut remaining = self.matched;
         for (tie, (ordinal, (value, posting))) in entries.enumerate() {
             self.cancellation.check()?;
             if remaining == 0 {
@@ -578,9 +1187,7 @@ impl<W: QueryWorkspace> Fill<'_, '_, W> {
                     continue;
                 }
             }
-            let count = self
-                .counts
-                .count(ordinal, posting, self.candidates, self.cancellation)?;
+            let count = (self.count)(ordinal, posting)?;
             remaining -= count;
             if count == 0 {
                 continue;

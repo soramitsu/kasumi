@@ -32,6 +32,7 @@ struct LoanSource {
     failure: Arc<()>,
     archived: bool,
     field_postings: Vec<Vec<&'static str>>,
+    check_posting: fn(usize, FieldPredicate<'_>),
     primary_ids: Option<Vec<String>>,
     fail_primary: bool,
     expected: RefCell<Vec<Option<u64>>>,
@@ -86,6 +87,9 @@ impl LoanSource {
             failure: Arc::new(()),
             archived: false,
             field_postings: Vec::new(),
+            check_posting: |_, predicate| {
+                assert!(matches!(predicate, FieldPredicate::Exists(true)))
+            },
             primary_ids: None,
             fail_primary: false,
             expected: RefCell::new(vec![]),
@@ -200,6 +204,355 @@ fn grouped_counts_read_seeds_and_verify_the_remaining_filter_posting() {
 }
 
 #[test]
+fn grouped_narrow_range_keeps_fractional_keys_and_endpoint_inclusion() {
+    let (mut source, request) = grouped_count_fixture();
+    let mut row: Value = serde_json::from_str(&source.encoded["d004"]).unwrap();
+    row["body"]["bucket"] = serde_json::json!(0.5);
+    source.encoded.insert("d004".into(), row.to_string());
+    source.indexes = QueryIndexes::build([document_source::BoundSource::new(&source)]).unwrap();
+    for (filter, rows) in [
+        (Filter::new().gte("/bucket", 0).lt("/bucket", 1), 5),
+        (Filter::new().gt("/bucket", 0).lt("/bucket", 1), 1),
+        (Filter::new().gt("/bucket", 0).lte("/bucket", 1), 4),
+        (Filter::new().gte("/bucket", 1).lt("/bucket", 2), 3),
+        (Filter::new().gt("/bucket", 1).lt("/bucket", 2), 0),
+        (Filter::new().gte("/bucket", 0).lt("/bucket", 5), 20),
+    ] {
+        let query = request.clone().filter(filter).limit(5);
+        let limits = Limits {
+            max_query_candidates: rows,
+            ..Limits::default()
+        };
+        let actual = counted_query(&source, &query, &limits).unwrap();
+        group_counts::FORCE.set(Some(group_counts::Force::Documents));
+        let oracle = counted_query(&source, &query, &limits);
+        group_counts::FORCE.set(None);
+        assert_eq!(actual, oracle.unwrap());
+        assert_eq!(source.calls.get(), rows);
+    }
+}
+
+#[test]
+fn grouped_range_runs_preserve_cap_precedence_and_seed_loan_order() {
+    let (mut source, request) = grouped_count_fixture();
+    source.loan_ids = Some(RefCell::default());
+    let query = request
+        .clone()
+        .filter(Filter::new().gte("/bucket", 0).lt("/bucket", 2));
+    let mut limits = Limits {
+        max_query_candidates: 7,
+        ..Limits::default()
+    };
+    source.fail_at = 2;
+    assert!(matches!(
+        counted_query(&source, &query, &limits),
+        Err(ReadFailure::Query(error)) if error.message == "query candidate budget exceeded"
+    ));
+    assert_eq!(source.calls.get(), 0);
+
+    limits.max_query_candidates = 8;
+    assert!(matches!(
+        counted_query(&source, &query, &limits),
+        Err(ReadFailure::Source(marker)) if Arc::ptr_eq(&source.failure, &marker.0)
+    ));
+    assert_eq!(
+        source.loan_ids.as_ref().unwrap().borrow().as_slice(),
+        ["d000", "d004"]
+    );
+
+    source.fail_at = usize::MAX;
+    let one = request.filter(Filter::new().gte("/bucket", 0).lt("/bucket", 1));
+    // Each range should stay on its filter posting, even a one-key range.
+    for (request, cap, expected_groups, expected_loans) in [
+        (&query, 8, 3, &["d000", "d004", "d006", "d007"][..]),
+        (&one, 4, 1, &["d000"][..]),
+    ] {
+        source.loan_ids.as_ref().unwrap().borrow_mut().clear();
+        let filter = structured::plan(&request.filter).unwrap();
+        let order = GroupOrder::new(request).unwrap();
+        let aggregates: Vec<_> = request.aggregate.values().collect();
+        let groups = collect_groups(
+            &source,
+            request,
+            &order,
+            &source.indexes.collections["docs"].structured,
+            |_| panic!("clustered scalar range requested the candidate union"),
+            0,
+            Some(&filter),
+            &aggregates,
+            &[Some(ScalarType::Number)],
+            &[None, None],
+            &Limits {
+                max_query_candidates: cap,
+                ..limits.clone()
+            },
+            &QueryCancellation::default(),
+            &mut query_memory(),
+        )
+        .unwrap();
+        assert_eq!(groups.len(), expected_groups);
+        assert_eq!(
+            source.loan_ids.as_ref().unwrap().borrow().as_slice(),
+            expected_loans
+        );
+    }
+    let single = counted_query(&source, &one, &limits).unwrap();
+    assert_eq!(
+        single.aggregates,
+        [serde_json::json!({"group":{"group":0},"values":{"n":4,"rows":4}})]
+    );
+    source.loan_ids.as_ref().unwrap().borrow_mut().clear();
+    source.archived = true;
+    assert!(matches!(
+        counted_query(&source, &query, &limits),
+        Err(ReadFailure::Query(error)) if error.code == ErrorCode::Unavailable
+    ));
+    assert_eq!(
+        source.loan_ids.as_ref().unwrap().borrow().as_slice(),
+        ["d000"]
+    );
+}
+
+#[test]
+fn mixed_resident_range_borrows_the_page_only_with_candidate_storage() {
+    let (mut source, request) = grouped_count_fixture();
+    source.loan_ids = Some(RefCell::default());
+    let query = request.filter(Filter::new().gte("/bucket", 4).lt("/bucket", 8));
+    let tree = &source.indexes.collections["docs"].structured;
+    let filter = structured::plan(&query.filter).unwrap();
+    let order = GroupOrder::new(&query).unwrap();
+    let aggregates: Vec<_> = query.aggregate.values().collect();
+    let token = QueryCancellation::default();
+    let limits = Limits {
+        max_query_candidates: 16,
+        ..Limits::default()
+    };
+    let result = collect_groups(
+        &source,
+        &query,
+        &order,
+        tree,
+        |memory| {
+            assert_eq!(
+                source.loan_ids.as_ref().unwrap().borrow().as_slice(),
+                [
+                    "d016", "d020", "d024", "d028", "d017", "d021", "d025", "d029",
+                ]
+            );
+            let memory_before = (memory.live_bytes(), memory.peak_bytes());
+            let ids = tree.candidates(
+                &source, &filter, &tree.ids, true, false, false, 16, &token, memory,
+            )?;
+            assert_eq!((memory.live_bytes(), memory.peak_bytes()), memory_before);
+            Ok(ids)
+        },
+        0,
+        Some(&filter),
+        &aggregates,
+        &[Some(ScalarType::Number)],
+        &[None, None],
+        &limits,
+        &token,
+        &mut query_memory(),
+    )
+    .unwrap();
+    assert_eq!(result.len(), 16);
+    assert_eq!(source.calls.get(), 16);
+    let expected = source.loan_ids.as_ref().unwrap().borrow().clone();
+    let mut memory = query_memory();
+    let prepaid = workspace::candidate_storage(&limits).unwrap();
+    memory.reserve(prepaid).unwrap();
+    source.loan_ids.as_ref().unwrap().borrow_mut().clear();
+    let sorted = collect_groups(
+        &source,
+        &query,
+        &order,
+        tree,
+        |_| panic!("prepaid mixed page unexpectedly requested the union"),
+        prepaid,
+        Some(&filter),
+        &aggregates,
+        &[Some(ScalarType::Number)],
+        &[None, None],
+        &limits,
+        &token,
+        &mut memory,
+    )
+    .unwrap();
+    assert_eq!(result.len(), sorted.len());
+    assert_eq!(expected, *source.loan_ids.as_ref().unwrap().borrow());
+}
+
+#[test]
+fn grouped_counts_classify_disjoint_in_postings_without_building_the_union() {
+    use serde_json::json;
+
+    let (mut source, request) = grouped_count_fixture();
+    source.encoded = (0..48 * 64)
+        .map(|i| {
+            let bucket = i % 48;
+            let rank = i / 48;
+            let group = if rank < 13 + bucket {
+                1
+            } else if rank < 45 {
+                2
+            } else {
+                3
+            };
+            let id = format!("d{i:09}");
+            let row = json!({"id":id,"version":7,"body":{"bucket":bucket,"group":group}});
+            (id, row.to_string())
+        })
+        .collect();
+    source.indexes = QueryIndexes::build([document_source::BoundSource::new(&source)]).unwrap();
+    // Exercise disjoint-posting classification without the resident pair summary.
+    Arc::make_mut(source.indexes.collections.get_mut("docs").unwrap())
+        .structured
+        .joint = None;
+    let request = request
+        .filter(Filter::new().is_in("/bucket", [json!(3), json!(1), json!(1.0), json!(999)]));
+    let limits = Limits {
+        max_query_candidates: 128,
+        ..Limits::default()
+    };
+
+    let actual = counted_query(&source, &request, &limits).unwrap();
+    assert_eq!(source.calls.get(), 0);
+    let expected = [(2, 60), (3, 38), (1, 30)]
+        .map(|(g, n)| json!({"group":{"group":g},"values":{"n":n,"rows":n}}));
+    assert_eq!(actual.aggregates.as_slice(), &expected);
+    group_counts::FORCE.set(Some(group_counts::Force::Documents));
+    let oracle = counted_query(&source, &request, &limits);
+    group_counts::FORCE.set(None);
+    assert_eq!(actual, oracle.unwrap());
+    assert_eq!(source.calls.get(), 128);
+
+    // The ordinary grouped-postings plan also avoids body loans. Verify at
+    // the common executor entry that this IN path skips the union itself.
+    let filter = structured::plan(&request.filter).unwrap();
+    let order = GroupOrder::new(&request).unwrap();
+    let aggregates: Vec<_> = request.aggregate.values().collect();
+    let groups = collect_groups(
+        &source,
+        &request,
+        &order,
+        &source.indexes.collections["docs"].structured,
+        |_| panic!("disjoint scalar IN requested the candidate union"),
+        0,
+        Some(&filter),
+        &aggregates,
+        &[Some(ScalarType::Number)],
+        &[None, None],
+        &limits,
+        &QueryCancellation::default(),
+        &mut query_memory(),
+    )
+    .unwrap();
+    assert_eq!(groups.len(), 3);
+
+    let under = Limits {
+        max_query_candidates: 127,
+        ..limits.clone()
+    };
+    assert!(matches!(
+        counted_query(&source, &request, &under),
+        Err(ReadFailure::Query(error)) if error.message == "query candidate budget exceeded"
+    ));
+    assert_eq!(source.calls.get(), 0);
+
+    let mut memory = query_memory();
+    let cancelled = source.indexes.execute_with_cancellation(
+        &source,
+        &request,
+        &limits,
+        &QueryCancellation::after_checks(32),
+        &mut memory,
+    );
+    assert!(
+        matches!(cancelled, Err(ReadFailure::Query(error)) if error.message == "query work cancelled")
+    );
+    assert_eq!(memory.live_bytes(), 0);
+    assert_eq!(source.calls.get(), 0);
+}
+
+#[test]
+fn grouped_counts_replay_two_full_posting_pages_and_a_partial_page() {
+    use serde_json::json;
+
+    let (mut source, request) = grouped_count_fixture();
+    source.encoded = (0..5120)
+        .map(|i| {
+            let id = format!("d{i:04}");
+            let bucket = i / 2;
+            let row = json!({"id":id,"version":7,"body":{"bucket":bucket,"group":bucket}});
+            (id, row.to_string())
+        })
+        .collect();
+    source.indexes = QueryIndexes::build([document_source::BoundSource::new(&source)]).unwrap();
+    let request = request.filter(Filter::new().gte("/bucket", 19).lt("/bucket", 276));
+    let limits = Limits {
+        max_query_candidates: 514,
+        ..Limits::default()
+    };
+    let actual = counted_query(&source, &request, &limits).unwrap();
+    assert_eq!(actual.aggregates.len(), 257);
+    assert_eq!(source.calls.get(), 257);
+    group_counts::FORCE.set(Some(group_counts::Force::Documents));
+    let oracle = counted_query(&source, &request, &limits);
+    group_counts::FORCE.set(None);
+    assert_eq!(actual, oracle.unwrap());
+    assert_eq!(source.calls.get(), 514);
+
+    // The third page ends after one posting. The scalar range certifies all
+    // 514 IDs without constructing its union, including that final pair.
+    let filter = structured::plan(&request.filter).unwrap();
+    let order = GroupOrder::new(&request).unwrap();
+    let aggregates: Vec<_> = request.aggregate.values().collect();
+    let groups = collect_groups(
+        &source,
+        &request,
+        &order,
+        &source.indexes.collections["docs"].structured,
+        |_| panic!("multi-page scalar range requested the candidate union"),
+        0,
+        Some(&filter),
+        &aggregates,
+        &[Some(ScalarType::Number)],
+        &[None, None],
+        &limits,
+        &QueryCancellation::default(),
+        &mut query_memory(),
+    )
+    .unwrap();
+    assert_eq!(groups.len(), 257);
+
+    let tight = Limits {
+        max_query_candidates: 513,
+        ..limits
+    };
+    assert!(matches!(
+        counted_query(&source, &request, &tight),
+        Err(ReadFailure::Query(error)) if error.message == "query candidate budget exceeded"
+    ));
+    assert_eq!(source.calls.get(), 0);
+
+    // Cancel during the coverage check, after it has passed the first page.
+    let mut memory = query_memory();
+    let error = source.indexes.collections["docs"]
+        .structured
+        .group_postings(
+            &filter,
+            514,
+            &QueryCancellation::after_checks(192),
+            &mut memory,
+        )
+        .err()
+        .unwrap();
+    assert_eq!(error.message, "query work cancelled");
+    assert_eq!(memory.live_bytes(), 0);
+}
+
+#[test]
 fn grouped_counts_resume_mixed_buckets_in_id_order_without_repeating_loans() {
     let (mut source, request) = grouped_count_fixture();
     source.loan_ids = Some(RefCell::default());
@@ -291,11 +644,41 @@ fn unfiltered_candidate_ids_use_only_bounded_selected_headers() {
 }
 
 #[test]
+fn stored_range_and_missing_are_authoritative_for_their_selected_generation() {
+    let (mut source, _) = grouped_count_fixture();
+    source.field_postings = vec![
+        vec!["external-a", "external-b", "external-c"],
+        vec!["external-b", "external-c", "external-d"],
+    ];
+    source.check_posting = |field, predicate| {
+        assert!(matches!(
+            (field, predicate),
+            (0, FieldPredicate::Range { .. }) | (1, FieldPredicate::Exists(false))
+        ))
+    };
+    let query = QueryRequest::new("docs")
+        .filter(
+            Filter::new()
+                .gte("/bucket", 0)
+                .lt("/bucket", 1)
+                .missing("/group"),
+        )
+        .aggregate("n", Aggregation::count());
+    let response = counted_query(&source, &query, &Limits::default()).unwrap();
+    assert_eq!(
+        response.aggregates,
+        [serde_json::json!({"group":{},"values":{"n":2}})]
+    );
+    assert_eq!(source.calls.get(), 0);
+}
+
+#[test]
 fn compound_postings_use_selected_ids_and_release_partial_results() {
     let mut source = LoanSource::new();
     source.field_postings = vec![vec!["a", "b"], vec!["b", "c", "d", "e"], vec!["b", "f"]];
     // Only the field layout is resident. No resident posting contains these IDs.
     let index = structured::Structured {
+        joint: None,
         fields: ["/a", "/b", "/c", "/unavailable"]
             .into_iter()
             .map(|path| {
@@ -304,6 +687,8 @@ fn compound_postings_use_selected_ids_and_release_partial_results() {
                     structured::FieldIndex {
                         kind: ScalarType::String,
                         share_strings: false,
+                        max_posting_len: 1,
+                        equal_pairs: 0,
                         entries: Default::default(),
                         present: Default::default(),
                     },
@@ -726,7 +1111,7 @@ impl DocumentSource for LoanSource {
         let Some(posting) = self.field_postings.get(field) else {
             return Ok(false);
         };
-        assert!(matches!(predicate, FieldPredicate::Exists(true)));
+        (self.check_posting)(field, predicate);
         for id in posting {
             cancellation.check()?;
             lend(id)?;
@@ -1295,6 +1680,7 @@ fn scan_boolean_subtree_borrows_each_body_once_and_prepares_constants_once() {
             true,
             100,
             &QueryCancellation::default(),
+            &mut crate::source_test_utils::query_memory(),
         )
         .unwrap();
     assert_eq!(

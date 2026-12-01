@@ -25,6 +25,19 @@ pub(crate) fn encoded_len(value: &impl serde::Serialize) -> Result<usize> {
     Ok(budget.bytes)
 }
 
+/// Every page and grouped result charges this same maximum-revision envelope.
+pub(crate) fn envelope_bytes() -> Result<usize> {
+    static BYTES: std::sync::LazyLock<Result<usize>> = std::sync::LazyLock::new(|| {
+        encoded_len(&QueryResponse {
+            revision: u64::MAX,
+            rows: Vec::new(),
+            aggregates: Vec::new(),
+            cursor: None,
+        })
+    });
+    BYTES.clone()
+}
+
 /// Copies rows into one page until either bound is reached. Every row clone is
 /// admitted before allocation; the row vector is sized once up front.
 pub(crate) struct PageWriter<'a> {
@@ -46,12 +59,7 @@ impl<'a> PageWriter<'a> {
         available: usize,
         memory: &mut QueryMemory<W>,
     ) -> Result<Self> {
-        let envelope = encoded_len(&QueryResponse {
-            revision: u64::MAX,
-            rows: Vec::new(),
-            aggregates: Vec::new(),
-            cursor: None,
-        })?;
+        let envelope = envelope_bytes()?;
         if envelope > bound.bytes {
             return Err(crate::exhausted(
                 "query page envelope exceeds its byte limit",

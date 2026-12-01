@@ -172,6 +172,7 @@ impl QueryIndexes {
                 schema_sha256: index.schema_sha256,
                 definition_sha256: index.definition_sha256,
                 structured: crate::Structured {
+                    joint: None,
                     fields: BTreeMap::new(),
                     ids: index.structured.ids.clone(),
                     unique: BTreeMap::new(),

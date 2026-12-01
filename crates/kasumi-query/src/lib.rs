@@ -39,6 +39,7 @@ mod exact;
 mod field_postings;
 mod group_counts;
 mod groups;
+mod joint_counts;
 mod scalar;
 pub use field_postings::{FieldPostingRow, FieldPredicate, FieldValue};
 mod search;
@@ -853,7 +854,7 @@ impl QueryIndexes {
         let selection = (!request.select.is_empty())
             .then(|| Selection::new(&request.select, "select"))
             .transpose()?;
-        Selection::new(&request.group_by, "group_by")?;
+        Selection::validate_groups(&request.group_by)?;
         // Recursive planner/group/search work remains provisional. The concrete
         // metadata, selected rows and output copies below have separate claims.
         memory.reserve(query_workspace_estimate(limits, request)?)?;
@@ -1010,8 +1011,8 @@ impl QueryIndexes {
                 .then_some(&filter);
         #[cfg(test)]
         let resident_filter = resident_filter.filter(|_| group_counts::FORCE.get().is_none());
-        let candidates = match disk_ids {
-            Some(ids) => ids,
+        let candidate_ids = |memory: &mut QueryMemory<W>| match disk_ids {
+            Some(ids) => Ok(ids),
             None => indexes.fallback_candidates(
                 source,
                 &filter,
@@ -1021,16 +1022,30 @@ impl QueryIndexes {
                 limits.max_query_candidates,
                 cancellation,
                 memory,
-            )?,
+            ),
         };
         if let Some(order) = group_order {
-            let (response, retained) = aggregate(
+            let aggregates: Vec<_> = request.aggregate.values().collect();
+            let groups = collect_groups(
                 source,
                 request,
                 &order,
                 structured,
-                &candidates,
+                candidate_ids,
+                workspace::candidate_storage(limits)?,
                 resident_filter,
+                &aggregates,
+                &group_kinds,
+                &aggregate_kinds,
+                limits,
+                cancellation,
+                memory,
+            )?;
+            let (response, retained) = finish_groups(
+                groups,
+                request,
+                &order,
+                &aggregates,
                 &group_kinds,
                 &aggregate_kinds,
                 limits,
@@ -1041,6 +1056,7 @@ impl QueryIndexes {
             return Ok(((response, kept), allocation::add(retained, kept_bytes)?));
         }
 
+        let candidates = candidate_ids(memory)?;
         let mut page = PageWriter::new(selection.as_ref(), bound, candidates.len(), memory)?;
         let iterator_bytes = workspace::imbl_iterator_bytes()?;
         memory.reserve(iterator_bytes)?;
@@ -1420,20 +1436,21 @@ fn check_shape(request: &QueryRequest, limits: &Limits) -> Result<()> {
 /// ([`group_counts`]). `sort` orders the returned entries and `limit` keeps
 /// the first of them ([`groups`]).
 #[allow(clippy::too_many_arguments)]
-fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
+fn collect_groups<S: DocumentSource + ?Sized, W: QueryWorkspace>(
     source: &S,
     request: &QueryRequest,
     order: &GroupOrder,
     structured: &Structured,
-    candidates: &IdSet,
+    candidate_ids: impl FnOnce(&mut QueryMemory<W>) -> ReadResult<IdSet, S::Failure>,
+    prepaid_candidate_bytes: u64,
     resident_filter: Option<&structured::Node<'_>>,
+    aggregates: &[&Aggregation],
     group_kinds: &[Option<ScalarType>],
     aggregate_kinds: &[Option<ScalarType>],
     limits: &Limits,
     cancellation: &QueryCancellation,
     memory: &mut QueryMemory<W>,
-) -> ReadResult<(QueryResponse, u64), S::Failure> {
-    let aggregates: Vec<&Aggregation> = request.aggregate.values().collect();
+) -> ReadResult<group_counts::Groups, S::Failure> {
     // The map holds groups in their result order when only group fields are
     // sorted, and a limit then bounds the groups kept while reading. Otherwise
     // it holds them in ascending group key order, the order of their ties.
@@ -1446,13 +1463,16 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
         check_returned: order.limit.is_none(),
         returned: 0,
     };
-    let mut groups: BTreeMap<Vec<Directed>, Vec<Accumulator>> = BTreeMap::new();
-    if request.group_by.is_empty() {
-        if limits.max_query_groups == 0 {
-            return Err(exhausted("query group budget exceeded").into());
+    let initial_groups = || -> Result<group_counts::Groups> {
+        let mut groups = BTreeMap::new();
+        if request.group_by.is_empty() {
+            if limits.max_query_groups == 0 {
+                return Err(exhausted("query group budget exceeded"));
+            }
+            groups.insert(Vec::new(), Accumulator::group(aggregates));
         }
-        groups.insert(Vec::new(), Accumulator::group(&aggregates));
-    }
+        Ok(groups)
+    };
     let counts_rows = aggregates.iter().all(|aggregate| {
         aggregate.function == AggregateFunction::Count && aggregate.field.is_none()
     });
@@ -1462,8 +1482,34 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
         }
         _ => None,
     };
+    let range = match resident_filter {
+        Some(filter) if counts_rows => structured.count_range(filter, &request.group_by)?,
+        _ => None,
+    };
+    if let Some(range) = &range
+        && !request.group_by.is_empty()
+    {
+        let (matched, values) = range.cardinality(limits.max_query_candidates, cancellation)?;
+        return Ok(group_counts::collect_known(
+            || range.entries(),
+            |_, posting| posting.len(),
+            matched,
+            values,
+            admission,
+            order,
+            aggregates,
+            limits,
+            cancellation,
+            memory,
+        )?);
+    }
     if counts_rows && (request.group_by.is_empty() || fixed_group.is_some()) {
-        let matched = u64::try_from(candidates.len()).map_err(|_| exhausted("count overflow"))?;
+        let count = match range {
+            Some(range) => range.row_count(limits.max_query_candidates, cancellation)?,
+            None => candidate_ids(memory)?.len(),
+        };
+        let matched = u64::try_from(count).map_err(|_| exhausted("count overflow"))?;
+        let mut groups = initial_groups()?;
         if let Some(value) = fixed_group
             && matched != 0
         {
@@ -1471,18 +1517,138 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
                 value: scalar(Some(value), group_kinds[0])?,
                 descending: order.layout[0].1,
             }];
-            admission.admit(&mut groups, key, &aggregates, limits, memory)?;
+            admission.admit(&mut groups, key, aggregates, limits, memory)?;
         }
         for accumulator in groups.values_mut().flatten() {
             *accumulator = Accumulator::Count(matched);
         }
-    } else if let Some(counts) =
-        group_counts::plan(structured, request, candidates, cancellation, memory)?
+        return Ok(groups);
+    }
+    let selected = match resident_filter {
+        Some(filter) if counts_rows => group_counts::selected_counts(
+            structured,
+            filter,
+            request,
+            limits.max_query_candidates,
+            cancellation,
+            memory,
+        )?,
+        _ => None,
+    };
+    let deferred = match selected {
+        Some(group_counts::SelectedCounts::Ready(counts)) => {
+            return Ok(counts.collect(
+                admission,
+                order,
+                aggregates,
+                limits,
+                cancellation,
+                memory,
+            )?);
+        }
+        Some(group_counts::SelectedCounts::AfterPostingPlan(counts)) => Some(counts),
+        None => None,
+    };
+    if let Some(
+        filter @ structured::Node::Leaf {
+            test: structured::Test::Range { .. },
+            ..
+        },
+    ) = resident_filter
+        && admission.keep.is_none()
+        && let Some(field) = group_counts::count_field(structured, request)
+        && field.entries.len() > group_counts::MAX_CLASSIFIED_VALUES
+        && let Some((matched, postings)) = structured.sparse_run_postings(
+            filter,
+            limits.max_query_candidates,
+            cancellation,
+            memory,
+        )?
     {
+        if matched >= 1024
+            && let Some(counts) = group_counts::range_hash_counts(
+                request,
+                field,
+                &postings,
+                matched,
+                structured.ids.len(),
+                cancellation,
+                memory,
+            )?
+        {
+            return Ok(counts.collect(
+                admission,
+                order,
+                aggregates,
+                limits,
+                cancellation,
+                memory,
+            )?);
+        }
+        if group_counts::prefer_sparse_runs(
+            field,
+            matched,
+            structured.ids.len(),
+            cancellation,
+            memory,
+        )? {
+            let iterator = workspace::imbl_iterator_bytes()?;
+            memory.reserve(iterator)?;
+            let page = postings.clone();
+            let groups = group_counts::collect_runs(
+                source,
+                field,
+                &request.group_by[0],
+                postings,
+                matched,
+                |memory| {
+                    if let Some(ids) = group_counts::OrderedRunIds::from_page(
+                        page,
+                        matched,
+                        prepaid_candidate_bytes,
+                        cancellation,
+                    )? {
+                        return Ok(ids);
+                    }
+                    candidate_ids(memory).map(group_counts::OrderedRunIds::Set)
+                },
+                order,
+                aggregates,
+                limits,
+                &mut admission,
+                cancellation,
+                memory,
+            )?;
+            memory.release(iterator)?;
+            return Ok(groups);
+        }
+    }
+    let ids = candidate_ids(memory)?;
+    let candidates = &ids;
+    let mut groups = initial_groups()?;
+    if let Some(counts) = group_counts::plan(
+        structured,
+        request,
+        candidates,
+        resident_filter.is_some(),
+        cancellation,
+        memory,
+    )? {
+        if let Some(known) = deferred {
+            counts.release(memory)?;
+            return Ok(known.collect(
+                admission,
+                order,
+                aggregates,
+                limits,
+                cancellation,
+                memory,
+            )?);
+        }
         groups = counts.collect(
             admission,
             order,
-            &aggregates,
+            aggregates,
             candidates,
             limits,
             cancellation,
@@ -1501,9 +1667,10 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
             field,
             &request.group_by[0],
             postings,
-            candidates,
-            order.layout[0].1,
-            &aggregates,
+            candidates.len(),
+            |_| Ok(group_counts::OrderedRunIds::Set(candidates.clone())),
+            order,
+            aggregates,
             limits,
             &mut admission,
             cancellation,
@@ -1527,8 +1694,7 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
                         Ok(Directed { value, descending })
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let Some(values) =
-                    admission.admit(&mut groups, key, &aggregates, limits, memory)?
+                let Some(values) = admission.admit(&mut groups, key, aggregates, limits, memory)?
                 else {
                     // The document's group can no longer be returned, so it
                     // adds nothing. A numeric input that no declared index
@@ -1547,7 +1713,7 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
                     return Ok(());
                 };
                 for ((accumulator, aggregate), kind) in
-                    values.iter_mut().zip(&aggregates).zip(aggregate_kinds)
+                    values.iter_mut().zip(aggregates).zip(aggregate_kinds)
                 {
                     accumulator.add(
                         aggregate,
@@ -1563,56 +1729,105 @@ fn aggregate<S: DocumentSource + ?Sized, W: QueryWorkspace>(
         }
         memory.release(iterator_bytes)?;
     }
+    Ok(groups)
+}
+
+/// Rank and encode the selected groups under the response byte budget.
+#[allow(clippy::too_many_arguments)]
+fn finish_groups<W: QueryWorkspace>(
+    groups: group_counts::Groups,
+    request: &QueryRequest,
+    order: &GroupOrder,
+    aggregates: &[&Aggregation],
+    group_kinds: &[Option<ScalarType>],
+    aggregate_kinds: &[Option<ScalarType>],
+    limits: &Limits,
+    cancellation: &QueryCancellation,
+    memory: &mut QueryMemory<W>,
+) -> Result<(QueryResponse, u64)> {
     let mut output = Vec::with_capacity(order.limit.unwrap_or(usize::MAX).min(groups.len()));
     // The whole response stays within the byte limit, as a row page does:
     // the envelope at the largest revision, then the groups it returns.
-    let envelope = page::encoded_len(&QueryResponse {
-        revision: u64::MAX,
-        rows: Vec::new(),
-        aggregates: Vec::new(),
-        cursor: None,
-    })?;
+    let envelope = page::envelope_bytes()?;
     if envelope > limits.max_result_bytes {
-        return Err(exhausted("query result byte budget exceeded").into());
+        return Err(exhausted("query result byte budget exceeded"));
     }
     let mut budget = ResultBudget::new(limits.max_result_bytes);
     budget.bytes = envelope;
-    let mut emit = |mut key: Vec<Directed>, accumulators: Vec<Accumulator>| -> Result<()> {
+    // For a flat grouped count, only the scalar and count digits vary.
+    // Charge the escaped names directly even when the filter selects one group.
+    let flat_count = match (request.group_by.as_slice(), aggregates) {
+        ([path], [aggregate])
+            if !groups.is_empty()
+                && aggregate.function == AggregateFunction::Count
+                && !path[1..].contains(['/', '~']) =>
+        {
+            let name = &path[1..];
+            let alias = request.aggregate.keys().next().expect("one count");
+            let member = page::encoded_len(&name)? + 1;
+            // Both inner objects include braces. The count member adds its colon.
+            let fixed = br#"{"group":{},"values":{}}"#.len() + page::encoded_len(alias)? + 1;
+            Some((name, alias, member, fixed))
+        }
+        _ => None,
+    };
+    let mut emit = |mut key: Vec<Directed>, mut accumulators: Vec<Accumulator>| -> Result<()> {
         cancellation.check()?;
         let mut group = Map::new();
-        for (position, (path, kind)) in request.group_by.iter().zip(group_kinds).enumerate() {
-            let part = std::mem::replace(&mut key[order.slot[position]].value, Scalar::Missing);
-            if let Some(value) = group_value(part, *kind)? {
-                Selection::insert(&mut group, path, value)?;
-            }
-        }
         let mut values = Map::new();
-        for (((alias, aggregate), accumulator), kind) in request
-            .aggregate
-            .iter()
-            .zip(accumulators)
-            .zip(aggregate_kinds)
-        {
-            values.insert(alias.clone(), accumulator.finish(aggregate, *kind)?);
+        let comma = usize::from(!output.is_empty());
+        if let Some((name, alias, member, fixed)) = flat_count {
+            let part = group_value(key.pop().expect("one group field").value, group_kinds[0])?;
+            let Some(Accumulator::Count(count)) = accumulators.pop() else {
+                unreachable!("one count accumulator");
+            };
+            let number = serde_json::Number::from(count);
+            let member = if part.is_some() { member } else { 0 };
+            let bytes = fixed + comma + member + number.as_str().len();
+            budget.bytes = budget.bytes.saturating_add(bytes);
+            if budget.bytes > budget.max {
+                return Err(exhausted("query result byte budget exceeded"));
+            }
+            if let Some(value) = part {
+                budget.account(&value)?;
+                group.insert(name.to_owned(), value);
+            }
+            values.insert(alias.clone(), Value::Number(number));
+        } else {
+            for (position, (path, kind)) in request.group_by.iter().zip(group_kinds).enumerate() {
+                let part = std::mem::replace(&mut key[order.slot[position]].value, Scalar::Missing);
+                if let Some(value) = group_value(part, *kind)? {
+                    Selection::insert(&mut group, path, value)?;
+                }
+            }
+            for (((alias, aggregate), accumulator), kind) in request
+                .aggregate
+                .iter()
+                .zip(accumulators)
+                .zip(aggregate_kinds)
+            {
+                values.insert(alias.clone(), accumulator.finish(aggregate, *kind)?);
+            }
+            // The group and values maps supply their own braces. Only the outer
+            // keys, punctuation, and the separator between entries are fixed.
+            let framing = br#"{"group":,"values":}"#.len() + comma;
+            budget.bytes = budget.bytes.saturating_add(framing);
+            budget.account(&group)?;
+            budget.account(&values)?;
         }
-        let entry = Value::Object(Map::from_iter([
-            ("group".into(), Value::Object(group)),
-            ("values".into(), Value::Object(values)),
-        ]));
-        // The envelope already includes the brackets. Charge the comma before
-        // each entry after the first and serialize each entry just once.
-        budget.bytes = budget.bytes.saturating_add(usize::from(!output.is_empty()));
-        budget.account(&entry)?;
-        output.push(entry);
+        let mut entry = Map::new();
+        entry.insert("group".into(), Value::Object(group));
+        entry.insert("values".into(), Value::Object(values));
+        output.push(Value::Object(entry));
         Ok(())
     };
-    if by_key || groups.len() <= 1 {
+    if order.by_key() || groups.len() <= 1 {
         for (key, accumulators) in groups.into_iter().take(order.limit.unwrap_or(usize::MAX)) {
             emit(key, accumulators)?;
         }
     } else {
         let (mut entries, chosen, admitted) =
-            rank_groups(groups, &aggregates, order, cancellation, memory)?;
+            rank_groups(groups, aggregates, order, cancellation, memory)?;
         for &index in &chosen {
             let (key, accumulators) = std::mem::take(&mut entries[index]);
             emit(key, accumulators)?;

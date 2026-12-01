@@ -174,6 +174,430 @@ fn indexed_boolean_filters_match_independent_reference_evaluator() {
 }
 
 #[test]
+fn range_posting_intersections_preserve_budgets_scope_and_owners() {
+    let collection = collection(
+        definition(&[
+            ("/amount", ScalarType::Number),
+            ("/paid", ScalarType::Boolean),
+            ("/opt", ScalarType::Boolean),
+            ("/rare", ScalarType::Boolean),
+            ("/tags", ScalarType::StringArray),
+            ("/region", ScalarType::Number),
+        ]),
+        (0..128)
+            .map(|i| {
+                let paid = i >= 32 && i % 32 < 16;
+                let mut record = json!({"amount":i%32,"paid":paid,"region":i%2, "rare":i%16==2,
+                "tags": if paid {vec!["p","p"]} else {vec!["x"]}});
+                if !paid {
+                    record["opt"] = if i < 32 { Value::Null } else { json!(true) };
+                }
+                record
+            })
+            .collect(),
+    );
+    let mut indexes = QueryIndexes::build_fixture(&collection).unwrap();
+    // Reopened field indexes can have different allocations for the same ID.
+    let local = Arc::make_mut(indexes.collections.get_mut("docs").unwrap());
+    for (field, key) in [
+        ("/paid", Scalar::Boolean(true)),
+        ("/rare", Scalar::Boolean(true)),
+        ("/opt", Scalar::Missing),
+    ] {
+        let posting = local
+            .structured
+            .fields
+            .get_mut(field)
+            .unwrap()
+            .entries
+            .get_mut(&key)
+            .unwrap();
+        *posting = structured::Posting::Many(
+            posting
+                .iter()
+                .map(|id| Arc::<str>::from(id.as_ref()))
+                .collect(),
+        );
+    }
+
+    let bounds = |lo| Filter::new().gte("/amount", lo).lt("/amount", lo + 2);
+    let limits = Limits {
+        max_query_candidates: 8,
+        ..Limits::default()
+    };
+    let tight = Limits {
+        max_query_candidates: 7,
+        ..limits.clone()
+    };
+    for lo in [2, 16] {
+        for filter in [
+            bounds(lo).eq("/paid", true),
+            bounds(lo).missing("/opt"),
+            bounds(lo).contains("/tags", "p"),
+        ] {
+            let query = request()
+                .filter(filter)
+                .group_by(["/region"])
+                .aggregate("n", Aggregation::count());
+            let result = indexes
+                .execute_fixture(&collection, &query, &limits)
+                .unwrap();
+            let expected = if lo == 2 {
+                vec![
+                    json!({"group":{"region":0},"values":{"n":3}}),
+                    json!({"group":{"region":1},"values":{"n":3}}),
+                ]
+            } else {
+                vec![]
+            };
+            assert_eq!(result.aggregates, expected);
+            let error = indexes
+                .execute_fixture(&collection, &query, &tight)
+                .unwrap_err();
+            assert_eq!(error.message, "query candidate budget exceeded");
+        }
+    }
+    let source = crate::source_test_utils::ResidentSource {
+        collection: &collection["docs"],
+        indexes: &indexes,
+    };
+    let tree = &indexes.collections["docs"].structured;
+    let evaluate = |filter: Filter, universe: &IdSet| {
+        let filter = structured::plan(&filter).unwrap();
+        tree.candidates(
+            &source,
+            &filter,
+            universe,
+            true,
+            false,
+            false,
+            8,
+            &QueryCancellation::default(),
+            &mut crate::source_test_utils::query_memory(),
+        )
+        .unwrap()
+    };
+    let restricted = ["002", "034", "035", "036"]
+        .map(Arc::<str>::from)
+        .into_iter()
+        .collect();
+    assert_eq!(
+        evaluate(bounds(2).missing("/opt"), &restricted),
+        ["034", "035"].map(Arc::<str>::from).into_iter().collect()
+    );
+    // The range supplies the owners when its intersection probes a larger
+    // posting. At equal sizes the ordinary planner returns the other owners.
+    let larger = evaluate(bounds(2).eq("/paid", true), &tree.ids);
+    assert!(
+        larger
+            .iter()
+            .all(|id| Arc::ptr_eq(id, tree.ids.get(id).unwrap()))
+    );
+    let tied = evaluate(bounds(2).eq("/rare", true), &tree.ids);
+    let structured::Posting::Many(rare) = &tree.fields["/rare"].entries[&Scalar::Boolean(true)]
+    else {
+        unreachable!()
+    };
+    assert_eq!(tied.len(), 4);
+    assert!(tied.iter().all(|id| Arc::ptr_eq(id, rare.get(id).unwrap())));
+}
+
+fn decimal_range_fixture() -> BTreeMap<String, CollectionState> {
+    collection(
+        definition(&[("/d", ScalarType::Decimal)]),
+        vec![
+            json!({}),
+            json!({"d":null}),
+            json!({"d":"-2"}),
+            json!({"d":"1.0"}),
+            json!({"d":"1.00"}),
+            json!({"d":"1.0001"}),
+            json!({"d":"3"}),
+        ],
+    )
+}
+
+#[test]
+fn range_row_counts_preserve_decimal_bounds_and_query_budgets() {
+    let collections = decimal_range_fixture();
+    let indexes = QueryIndexes::build_fixture(&collections).unwrap();
+    let counts = request()
+        .aggregate("n", Aggregation::count())
+        .aggregate("rows", Aggregation::count());
+    for (filter, expected) in [
+        (Filter::new().gte("/d", "-2"), 5),
+        (Filter::new().lte("/d", "3"), 5),
+        (Filter::new().gt("/d", "-2"), 4),
+        (Filter::new().lt("/d", "3"), 4),
+        (Filter::new().lte("/d", "1.000"), 3),
+        (Filter::new().gt("/d", "1"), 2),
+        (Filter::new().gte("/d", "1").lte("/d", "1.00"), 2),
+        (Filter::new().gt("/d", "1").lt("/d", "3"), 1),
+        (Filter::new().gte("/d", "1").lt("/d", "1.00"), 0),
+        (Filter::new().gte("/d", "3").lte("/d", "-2"), 0),
+    ] {
+        let query = counts.clone().filter(filter);
+        let limits = Limits {
+            max_query_candidates: expected,
+            ..Limits::default()
+        };
+        let response = indexes
+            .execute_fixture(&collections, &query, &limits)
+            .unwrap();
+        assert_eq!(
+            response.aggregates,
+            vec![json!({"group":{},"values":{"n":expected,"rows":expected}})]
+        );
+        if expected > 0 {
+            let tight = Limits {
+                max_query_candidates: expected - 1,
+                ..limits
+            };
+            let error = indexes
+                .execute_fixture(&collections, &query, &tight)
+                .unwrap_err();
+            assert_eq!(error.message, "query candidate budget exceeded");
+        }
+    }
+    // Even an empty range returns one aggregate group with both zero counts.
+    let empty = counts.filter(Filter::new().gt("/d", "4"));
+    for limits in [
+        Limits {
+            max_query_groups: 0,
+            ..Limits::default()
+        },
+        Limits {
+            max_result_bytes: 1,
+            ..Limits::default()
+        },
+    ] {
+        assert_eq!(
+            indexes
+                .execute_fixture(&collections, &empty, &limits)
+                .unwrap_err()
+                .code,
+            ErrorCode::ResourceExhausted
+        );
+    }
+}
+
+#[test]
+fn range_row_counts_check_partial_batches_and_candidate_limits() {
+    let collections = collection(
+        definition(&[("/n", ScalarType::Number)]),
+        (0..192).map(|i| json!({"n": i % 64})).collect(),
+    );
+    let indexes = QueryIndexes::build_fixture(&collections).unwrap();
+    let tree = &indexes.collections["docs"].structured;
+    for values in [1, 31, 32, 33, 63] {
+        let filter = Filter::new().gte("/n", 0).lt("/n", values);
+        let node = structured::plan(&filter).unwrap();
+        let range = tree.count_range(&node, &[]).unwrap().unwrap();
+        let rows = 3 * values;
+        assert_eq!(
+            range
+                .row_count(rows, &QueryCancellation::default())
+                .unwrap(),
+            rows
+        );
+        assert_eq!(
+            range
+                .row_count(rows - 1, &QueryCancellation::default())
+                .unwrap_err()
+                .message,
+            "query candidate budget exceeded"
+        );
+        // Cancellation during the last chunk precedes its candidate-cap check.
+        let checks = 1 + (values - 1) / 32;
+        assert_eq!(
+            range
+                .row_count(rows - 1, &QueryCancellation::after_checks(checks))
+                .unwrap_err()
+                .message,
+            "query work cancelled"
+        );
+    }
+}
+
+#[test]
+fn nearly_complete_one_sided_counts_exclude_null_and_missing() {
+    let mut rows: Vec<_> = (0..192).map(|i| json!({"n": i % 64})).collect();
+    rows.extend([json!({"n": null}), json!({})]);
+    let collections = collection(definition(&[("/n", ScalarType::Number)]), rows);
+    let indexes = QueryIndexes::build_fixture(&collections).unwrap();
+    let tree = &indexes.collections["docs"].structured;
+    for value in -1..=64 {
+        for filter in [
+            Filter::new().lt("/n", value),
+            Filter::new().lte("/n", value),
+            Filter::new().gt("/n", value),
+            Filter::new().gte("/n", value),
+        ] {
+            let node = structured::plan(&filter).unwrap();
+            let range = tree.count_range(&node, &[]).unwrap().unwrap();
+            let token = QueryCancellation::default();
+            let expected = range.cardinality(usize::MAX, &token).unwrap().0;
+            assert_eq!(range.row_count(expected, &token).unwrap(), expected);
+            if expected > 0 {
+                let error = range.row_count(expected - 1, &token).unwrap_err();
+                assert_eq!(error.message, "query candidate budget exceeded");
+            }
+            if expected > 96 {
+                assert_eq!(
+                    range
+                        .row_count(96, &QueryCancellation::after_checks(2))
+                        .unwrap_err()
+                        .message,
+                    "query work cancelled"
+                );
+            }
+            assert_eq!(
+                range
+                    .row_count(0, &QueryCancellation::after_checks(1))
+                    .unwrap_err()
+                    .message,
+                "query work cancelled"
+            );
+        }
+    }
+}
+
+#[test]
+fn range_row_counts_grouped_by_the_filtered_decimal_preserve_ranking_and_limits() {
+    let collections = decimal_range_fixture();
+    let indexes = QueryIndexes::build_fixture(&collections).unwrap();
+    let query = request()
+        .filter(Filter::new().gte("/d", "-2").lt("/d", "3"))
+        .group_by(["/d"])
+        .aggregate("n", Aggregation::count())
+        .aggregate("rows", Aggregation::count());
+    let row = |key, count| json!({"group":{"d":key},"values":{"n":count,"rows":count}});
+    let execute = |request: &_, limits: &_| indexes.execute_fixture(&collections, request, limits);
+    for (sorted, expected) in [
+        (
+            query.clone(),
+            vec![row("-2", 1), row("1", 2), row("1.0001", 1)],
+        ),
+        (
+            query.clone().sort_desc("/group/d").limit(2),
+            vec![row("1.0001", 1), row("1", 2)],
+        ),
+        (
+            query
+                .clone()
+                .sort_desc("/values/n")
+                .sort_desc("/group/d")
+                .limit(2),
+            vec![row("1", 2), row("1.0001", 1)],
+        ),
+        (
+            query.clone().sort_asc("/values/rows").limit(2),
+            vec![row("-2", 1), row("1.0001", 1)],
+        ),
+    ] {
+        assert_eq!(
+            execute(&sorted, &Limits::default()).unwrap().aggregates,
+            expected
+        );
+    }
+    let ranked = query.clone().sort_desc("/values/n").limit(1);
+    let limits = Limits {
+        max_query_candidates: 4,
+        max_query_groups: 1,
+        ..Limits::default()
+    };
+    assert_eq!(
+        execute(&ranked, &limits).unwrap_err().message,
+        "query group budget exceeded"
+    );
+    let first = query.clone().sort_asc("/group/d").limit(1);
+    assert_eq!(execute(&first, &limits).unwrap().aggregates, [row("-2", 1)]);
+    let fewer = Limits {
+        max_query_candidates: 3,
+        ..limits
+    };
+    for report in [ranked, first] {
+        assert_eq!(
+            execute(&report, &fewer).unwrap_err().message,
+            "query candidate budget exceeded"
+        );
+    }
+    let empty = query.filter(Filter::new().gt("/d", "3"));
+    assert!(
+        execute(
+            &empty,
+            &Limits {
+                max_query_groups: 0,
+                ..fewer
+            }
+        )
+        .unwrap()
+        .aggregates
+        .is_empty()
+    );
+}
+
+#[test]
+fn range_row_counts_respect_search_and_overlapping_filter_matches() {
+    let mut def = definition(&[
+        ("/n", ScalarType::Number),
+        ("/tags", ScalarType::StringArray),
+        ("/text", ScalarType::String),
+    ]);
+    def.indexes[2].text = Some(TextIndex {
+        analyzer: Analyzer::EnglishV1,
+    });
+    def.indexes[2].name = "text".into();
+    let collections = collection(
+        def,
+        vec![
+            json!({"n":0,"tags":["x","x"],"text":"apple"}),
+            json!({"n":1,"tags":["x","y"],"text":"apple"}),
+            json!({"n":2,"tags":["y"],"text":"pear"}),
+            json!({"n":3,"tags":[],"text":"apple"}),
+        ],
+    );
+    let indexes = QueryIndexes::build_fixture(&collections).unwrap();
+    let counts = request().aggregate("n", Aggregation::count());
+    let range = Filter::new().gte("/n", 1).lt("/n", 3);
+    let contains = Filter::new().contains("/tags", "x");
+    for (query, expected) in [
+        (counts.clone().filter(contains.clone()), 2),
+        (
+            counts.clone().filter(range.clone().and(contains.clone())),
+            1,
+        ),
+        (
+            counts.clone().filter(Filter::or([range.clone(), contains])),
+            3,
+        ),
+        (
+            counts
+                .clone()
+                .filter(range)
+                .search(TextSearch::new("text", "apple")),
+            1,
+        ),
+    ] {
+        assert_eq!(
+            indexes
+                .execute_fixture(&collections, &query, &Limits::default())
+                .unwrap()
+                .aggregates,
+            vec![json!({"group":{},"values":{"n":expected}})]
+        );
+    }
+    let array_range = counts.filter(Filter::new().gte("/tags", "x"));
+    assert_eq!(
+        indexes
+            .execute_fixture(&collections, &array_range, &Limits::default())
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+}
+
+#[test]
 fn decimal_sort_range_and_sum_preserve_more_than_f64_precision() {
     let collections = collection(
         definition(&[("/n", ScalarType::Number), ("/d", ScalarType::Decimal)]),
@@ -706,17 +1130,42 @@ fn average_bytes_bound_every_average_coefficient() {
 
 #[test]
 fn aggregate_responses_fit_the_result_byte_limit_with_their_envelope() {
+    let alias = "n\"雪\\";
+    let path = "/k\"名";
+    let nested = "/a~1b/~0名";
+    let mut rows = vec![json!({"k\"名": "雪\"\\\t\u{0001}", "a/b": {"~名": "水"}}); 12];
+    rows.extend([
+        json!({"k\"名": "d\\e", "a/b": {"~名": null}}),
+        json!({"k\"名": null}),
+        json!({}),
+    ]);
     let collections = collection(
-        definition(&[("/k", ScalarType::String)]),
-        vec![json!({"k":"a"}), json!({"k":"b\"c"}), json!({"k":"d\\e"})],
+        definition(&[(path, ScalarType::String), (nested, ScalarType::String)]),
+        rows,
     );
     let indexes = QueryIndexes::build_fixture(&collections).unwrap();
     let query = request()
-        .group_by(["/k"])
-        .aggregate("n", Aggregation::count())
-        .sort_desc("/values/n");
-    for groups in [1, 3] {
-        let query = query.clone().limit(groups);
+        .group_by([path])
+        .aggregate(alias, Aggregation::count())
+        .sort_desc(format!("/values/{alias}"));
+    for (query, groups) in [
+        (query.clone().limit(1), 1),
+        (query.clone(), 4),
+        (query.clone().filter(Filter::new().eq(nested, "水")), 1),
+        (query.clone().filter(Filter::new().missing(path)), 1),
+        (
+            query
+                .clone()
+                .aggregate(alias, Aggregation::count_of(nested)),
+            4,
+        ),
+        (
+            query
+                .group_by([nested])
+                .aggregate("列\"\\", Aggregation::count()),
+            4,
+        ),
+    ] {
         let response = indexes
             .execute_fixture(&collections, &query, &Limits::default())
             .unwrap();
@@ -2374,6 +2823,45 @@ fn negations_are_bounded_by_their_complement_not_the_collection() {
 }
 
 #[test]
+fn resident_or_applies_candidate_limit_to_distinct_ids() {
+    let collections = collection(
+        definition(&[("/tags", ScalarType::StringArray)]),
+        vec![
+            json!({"tags":["small", "large"]}),
+            json!({"tags":["small"]}),
+            json!({"tags":["large"]}),
+            json!({"tags":["large"]}),
+            json!({"tags":["large"]}),
+            json!({"tags":[]}),
+        ],
+    );
+    let indexes = QueryIndexes::build_fixture(&collections).unwrap();
+    let execute = |tags: &[&str], cap| {
+        let filter = Filter::or(tags.iter().map(|tag| Filter::new().contains("/tags", *tag)));
+        let limits = Limits {
+            max_query_candidates: cap,
+            ..Limits::default()
+        };
+        indexes.execute_fixture(&collections, &request().filter(filter), &limits)
+    };
+    assert!(ids(execute(&["absent", "absent"], 0).unwrap()).is_empty());
+    for tags in [
+        ["absent", "small", "small", "large"],
+        ["large", "large", "absent", "small"],
+    ] {
+        assert_eq!(
+            ids(execute(&tags, 5).unwrap()),
+            ["000", "001", "002", "003", "004"]
+        );
+        // Each posting fits four slots, their union requires five.
+        assert_eq!(
+            execute(&tags, 4).unwrap_err().code,
+            ErrorCode::ResourceExhausted
+        );
+    }
+}
+
+#[test]
 fn repeated_membership_values_charge_their_posting_once() {
     // Three of eight documents match, against a four-candidate budget.
     let collections = collection(
@@ -2630,6 +3118,7 @@ fn selective_equality_checks_range_survivors_and_preserves_index_only_planning()
             true,
             10,
             &QueryCancellation::default(),
+            &mut crate::source_test_utils::query_memory(),
         )
         .unwrap();
     assert_eq!(
@@ -2672,6 +3161,7 @@ fn selective_equality_checks_range_survivors_and_preserves_index_only_planning()
             true,
             10,
             &QueryCancellation::default(),
+            &mut crate::source_test_utils::query_memory(),
         )
         .unwrap_err()
         .into_query_error()

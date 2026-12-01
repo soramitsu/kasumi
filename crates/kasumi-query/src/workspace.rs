@@ -166,6 +166,11 @@ fn sum(left: u64, right: u64) -> Result<u64> {
     left.checked_add(right).ok_or_else(overflow)
 }
 
+/// Candidate storage within the query's initial planner allowance.
+pub(crate) fn candidate_storage(limits: &Limits) -> Result<u64> {
+    product(bytes(limits.max_query_candidates)?, 128)
+}
+
 /// Initial allowance for the still-provisional recursive planner, group and
 /// search work. Selected rows, ID/string-sort copies and row JSON clones have
 /// separate allocation claims; they must not be counted a second time here.
@@ -177,7 +182,7 @@ pub fn query_workspace_estimate(limits: &Limits, request: &QueryRequest) -> Resu
     if request.cursor.is_some() || request.paging == kasumi_types::Paging::Seek {
         return product(bytes(limits.max_result_bytes)?, 2);
     }
-    let candidates = product(bytes(limits.max_query_candidates)?, 128)?;
+    let candidates = candidate_storage(limits)?;
     if !request.is_aggregate() {
         return Ok(candidates);
     }

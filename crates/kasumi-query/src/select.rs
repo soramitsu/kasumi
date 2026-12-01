@@ -14,17 +14,24 @@ pub(crate) struct Selection {
     leaf: bool,
 }
 
-fn tokens(path: &str) -> Result<Vec<String>> {
+fn validate_field(path: &str) -> Result<()> {
     validate_pointer(path)?;
     if path.is_empty() {
         return Err(invalid(
             "select names fields; omit select to return whole documents",
         ));
     }
-    Ok(path[1..]
-        .split('/')
-        .map(|token| token.replace("~1", "/").replace("~0", "~"))
-        .collect())
+    Ok(())
+}
+
+fn tokens(path: &str) -> impl DoubleEndedIterator<Item = String> + '_ {
+    path[1..].split('/').map(|token| {
+        if token.as_bytes().contains(&b'~') {
+            token.replace("~1", "/").replace("~0", "~")
+        } else {
+            token.to_owned()
+        }
+    })
 }
 
 impl Selection {
@@ -33,8 +40,9 @@ impl Selection {
     pub(crate) fn new(paths: &[String], what: &str) -> Result<Self> {
         let mut root = Selection::default();
         for path in paths {
+            validate_field(path)?;
             let mut node = &mut root;
-            for token in tokens(path)? {
+            for token in tokens(path) {
                 if node.leaf {
                     return Err(invalid(format!("{what} paths overlap at {path}")));
                 }
@@ -46,6 +54,16 @@ impl Selection {
             node.leaf = true;
         }
         Ok(root)
+    }
+
+    /// A single group field only needs JSON Pointer validation. Multiple
+    /// fields also need the ordinary selection tree's overlap check.
+    pub(crate) fn validate_groups(paths: &[String]) -> Result<()> {
+        match paths {
+            [] => Ok(()),
+            [path] => validate_field(path),
+            _ => Self::new(paths, "group_by").map(drop),
+        }
     }
 
     fn present(&self, value: &Value) -> bool {
@@ -109,21 +127,22 @@ impl Selection {
         }
     }
 
-    /// Insert `value` at `path` (a member of this selection) into `output`.
+    /// Insert `value` at a validated group path, giving the decoded tokens
+    /// directly to the output object's maps.
     pub(crate) fn insert(output: &mut Map<String, Value>, path: &str, value: Value) -> Result<()> {
-        let tokens = tokens(path)?;
-        let (last, parents) = tokens.split_last().expect("nonempty pointer");
+        let mut tokens = tokens(path);
+        let last = tokens.next_back().expect("validated nonempty pointer");
         let mut target = output;
-        for token in parents {
+        for token in tokens {
             target = match target
-                .entry(token.clone())
+                .entry(token)
                 .or_insert_with(|| Value::Object(Map::new()))
             {
                 Value::Object(members) => members,
                 _ => return Err(invalid("group paths overlap")),
             };
         }
-        target.insert(last.clone(), value);
+        target.insert(last, value);
         Ok(())
     }
 }
@@ -200,6 +219,31 @@ mod tests {
                 >= allocation::json_clone_bytes(&projected).unwrap()
         );
         assert_eq!(select(&["/x"]).unwrap().project(&json!(5)), json!({}));
+    }
+
+    #[test]
+    fn grouped_paths_preserve_pointer_ancestry_and_exact_member_names() {
+        let pointers = [
+            "", "/", "//", "/a", "/aa", "/a/b", "/a~1b", "/a~1b/b", "/~01", "/~0", "/東京",
+            "/bad~2",
+        ];
+        for left in pointers {
+            for right in pointers {
+                let paths = [left.to_owned(), right.to_owned()];
+                let expected = Selection::new(&paths, "group_by").map(drop);
+                assert_eq!(Selection::validate_groups(&paths), expected, "{paths:?}");
+            }
+        }
+        let paths = ["/a~1b/~0key", "/a~1b/~01", "//東京", "/aa"].map(str::to_owned);
+        Selection::validate_groups(&paths).unwrap();
+        let mut result = Map::new();
+        for (index, path) in paths.iter().enumerate() {
+            Selection::insert(&mut result, path, json!(index)).unwrap();
+        }
+        assert_eq!(
+            Value::Object(result),
+            json!({"a/b":{"~key":0, "~1":1}, "":{"東京":2}, "aa":3})
+        );
     }
 
     #[test]

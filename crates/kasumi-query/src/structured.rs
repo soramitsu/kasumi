@@ -115,16 +115,54 @@ impl<'a> IntoIterator for &'a Posting {
     }
 }
 
-/// A narrow scalar filter partitions its matches into disjoint value postings.
-/// Buffer their references on the stack so walking their IDs later requires
-/// just one tree iterator, the same workspace as walking the candidate set.
-const MAX_FILTER_POSTINGS: usize = 128;
-pub(crate) struct GroupPostings<'a>(std::array::IntoIter<Option<&'a Posting>, MAX_FILTER_POSTINGS>);
+/// Borrow one page of disjoint filter postings at a time. A range cursor
+/// is dropped before an ID iterator opens, so grouping needs one iterator
+/// reservation regardless of the number of selected values.
+const POSTINGS_PER_PAGE: usize = 128;
+
+#[derive(Clone)]
+#[allow(clippy::large_enum_variant)] // Keep the admitted page on the stack.
+pub(crate) enum GroupPostings<'a> {
+    Single(Option<&'a Posting>),
+    Page(PostingPage<'a>),
+}
+
+#[derive(Clone)]
+pub(crate) struct PostingPage<'a> {
+    page: std::array::IntoIter<Option<&'a Posting>, POSTINGS_PER_PAGE>,
+    // Resume strictly after a checked dictionary key, up to the last match.
+    tail: Option<(&'a FieldIndex, &'a Scalar, &'a Scalar)>,
+}
+
+impl<'a> PostingPage<'a> {
+    #[inline(never)]
+    fn refill(&mut self) -> Option<&'a Posting> {
+        let (field, after, last) = self.tail.take()?;
+        let mut page = [None; POSTINGS_PER_PAGE];
+        let bounds = (Bound::Excluded(after), Bound::Included(last));
+        for (i, (key, posting)) in field
+            .entries
+            .range::<_, Scalar>(bounds)
+            .take(page.len())
+            .enumerate()
+        {
+            page[i] = Some(posting);
+            if i + 1 == page.len() && key < last {
+                self.tail = Some((field, key, last));
+            }
+        }
+        self.page = page.into_iter();
+        self.page.next().flatten()
+    }
+}
 
 impl<'a> Iterator for GroupPostings<'a> {
     type Item = &'a Posting;
     fn next(&mut self) -> Option<Self::Item> {
-        self.0.next().flatten()
+        match self {
+            Self::Single(posting) => posting.take(),
+            Self::Page(page) => page.page.next().unwrap_or_else(|| page.refill()),
+        }
     }
 }
 
@@ -216,11 +254,43 @@ impl<'a> DocumentPostings<'a> {
 pub(crate) struct FieldIndex {
     pub kind: ScalarType,
     pub(crate) share_strings: bool,
+    /// Upper bound for every posting length. Removing IDs may leave it high.
+    pub(crate) max_posting_len: usize,
+    /// Number of unordered document pairs with the same scalar value.
+    pub(crate) equal_pairs: u128,
     pub entries: OrdMap<Scalar, Posting>,
     pub present: IdSet,
 }
 
+/// A posting of n owners contains n * (n-1) / 2 unordered pairs.
+pub(crate) fn posting_pairs(n: usize) -> u128 {
+    n as u128 * n.saturating_sub(1) as u128 / 2
+}
+
 impl FieldIndex {
+    /// For a full scalar partition with D values and N rows, the other
+    /// D-1 groups hold at most (D-1) * max rows. If the peak is stale,
+    /// the minimum possible pair count still certifies a balanced partition:
+    /// moving a row from a larger group to a smaller one strictly reduces
+    /// the number of equal pairs whenever their sizes differ by at least two.
+    pub(crate) fn whole_count_bounds(&self, rows: usize) -> std::ops::RangeInclusive<usize> {
+        let values = self.entries.len();
+        let max = self.max_posting_len;
+        let min = rows.saturating_sub(values.saturating_sub(1).saturating_mul(max));
+        if min != max && values != 0 {
+            let size = rows / values;
+            let extra = rows % values;
+            if self.equal_pairs == values as u128 * posting_pairs(size) + (extra * size) as u128 {
+                return size..=size + usize::from(extra != 0);
+            }
+        }
+        min.max(1)..=max
+    }
+
+    fn scalar_postings(&self) -> bool {
+        !matches!(self.kind, ScalarType::StringArray | ScalarType::NumberArray)
+    }
+
     fn share_complete_posting(&mut self, ids: &IdSet) {
         if self.entries.len() != 1 {
             return;
@@ -266,30 +336,42 @@ impl FieldIndex {
             .next()
             .expect("single field posting");
         self.entries = OrdMap::unit(key, Posting::from_set(ids));
+        self.max_posting_len = ids.len();
+        if self.scalar_postings() {
+            self.equal_pairs = posting_pairs(ids.len());
+        }
     }
 
     fn insert(&mut self, key: Scalar, row: &mut DocumentPostings<'_>) {
-        if !self.share_strings {
+        let scalar = self.scalar_postings();
+        let posting = if !self.share_strings {
             match self.entries.entry(key) {
-                imbl::ordmap::Entry::Occupied(mut entry) => row.change(entry.get_mut(), true),
+                imbl::ordmap::Entry::Occupied(entry) => entry.into_mut(),
                 imbl::ordmap::Entry::Vacant(entry) => {
                     entry.insert(row.singleton());
+                    return;
                 }
             }
+        } else if let Some(posting) = self.entries.get_mut(&key) {
+            posting
+        } else {
+            // Preserve the stored field key when other indexes share its string.
+            let key = match key {
+                Scalar::String(IndexString::Owned(text)) => {
+                    Scalar::String(IndexString::Shared(text.into()))
+                }
+                key => key,
+            };
+            self.entries.insert(key, row.singleton());
             return;
-        }
-        // Preserve the stored field key when other indexes share its string.
-        if let Some(ids) = self.entries.get_mut(&key) {
-            row.change(ids, true);
-            return;
-        }
-        let key = match key {
-            Scalar::String(IndexString::Owned(text)) => {
-                Scalar::String(IndexString::Shared(text.into()))
-            }
-            key => key,
         };
-        self.entries.insert(key, row.singleton());
+        let before = posting.len();
+        row.change(posting, true);
+        let after = posting.len();
+        self.max_posting_len = self.max_posting_len.max(after);
+        if scalar && after > before {
+            self.equal_pairs += before as u128;
+        }
     }
 }
 
@@ -300,6 +382,7 @@ struct BuildingField {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Structured {
+    pub(crate) joint: Option<Arc<crate::joint_counts::JointCounts>>,
     pub fields: BTreeMap<String, FieldIndex>,
     pub ids: IdSet,
     pub(crate) unique: BTreeMap<String, UniqueIndex>,
@@ -452,6 +535,203 @@ fn old_owner_mismatch() -> Error {
 }
 
 impl Structured {
+    /// Only an unrestricted count or a count grouped by this same field
+    /// can use the posting lengths directly.
+    pub(crate) fn count_range(
+        &self,
+        node: &Node<'_>,
+        groups: &[String],
+    ) -> Result<Option<ScalarRange<'_>>> {
+        let Node::Leaf {
+            path,
+            test: Test::Range { lower, upper },
+        } = node
+        else {
+            return Ok(None);
+        };
+        if !groups.is_empty() && !matches!(groups, [group] if group == path) {
+            return Ok(None);
+        }
+        let Some(field) = self.fields.get(*path) else {
+            return Ok(None);
+        };
+        // A seek projection can retain postings after releasing its ID root.
+        if self.ids.is_empty()
+            || matches!(
+                field.kind,
+                ScalarType::StringArray | ScalarType::NumberArray
+            )
+        {
+            return Ok(None);
+        }
+        ScalarRange::new(field, *lower, *upper).map(Some)
+    }
+
+    /// Certify the selected scalar postings before borrowing any documents.
+    /// Retain the first page and the dictionary keys needed to resume it.
+    pub(crate) fn sparse_run_postings<'a, W: crate::QueryWorkspace>(
+        &'a self,
+        filter: &Node<'_>,
+        cap: usize,
+        cancellation: &QueryCancellation,
+        memory: &mut crate::QueryMemory<W>,
+    ) -> Result<Option<(usize, GroupPostings<'a>)>> {
+        let Some(range) = self.count_range(filter, &[])? else {
+            return Ok(None);
+        };
+        if range.field.entries.len() == self.ids.len() {
+            return Ok(None);
+        }
+        memory.scope(|memory| {
+            if let Err(error) = memory.reserve(crate::workspace::imbl_iterator_bytes()?) {
+                cancellation.check()?;
+                return if error.code == kasumi_types::ErrorCode::ResourceExhausted {
+                    Ok((None, 0))
+                } else {
+                    Err(error)
+                };
+            }
+            let Some((lower, upper)) = range.bounds.as_ref() else {
+                return Ok((None, 0));
+            };
+            // Seek only the lower endpoint first. The next distinct key proves
+            // whether a short interval is complete, including fractional keys.
+            // For larger intervals, resume a bounded walk after this prefix.
+            let prefix = {
+                let mut entries = range
+                    .field
+                    .entries
+                    .range::<_, Scalar>((lower.as_ref(), Bound::Unbounded))
+                    .take_while(|(key, _)| (Bound::Unbounded, upper.as_ref()).contains(key))
+                    .fuse();
+                std::array::from_fn::<_, 4, _>(|_| entries.next())
+            };
+            let cutoff = self.ids.len().div_ceil(8);
+            if prefix[1].is_none() {
+                let Some((_, posting)) = prefix[0] else {
+                    return Ok((None, 0));
+                };
+                cancellation.check()?;
+                let rows = posting.len();
+                check_size(rows, cap)?;
+                let single = (rows >= 2 && rows < cutoff)
+                    .then_some((rows, GroupPostings::Single(Some(posting))));
+                return Ok((single, 0));
+            }
+            let mut page = [None; POSTINGS_PER_PAGE];
+            let mut rows = 0;
+            let mut values = 0;
+            let mut sparse = |posting: &Posting| -> Result<bool> {
+                cancellation.check()?;
+                rows += posting.len();
+                check_size(rows, cap)?;
+                values += 1;
+                Ok(rows < cutoff)
+            };
+            let tail = prefix.last().copied().flatten().map(|(last, _)| {
+                range
+                    .field
+                    .entries
+                    .range::<_, Scalar>((Bound::Excluded(last), upper.as_ref()))
+            });
+            let mut entries = prefix
+                .into_iter()
+                .flatten()
+                .chain(tail.into_iter().flatten());
+            let mut after = None;
+            for (slot, (key, posting)) in page.iter_mut().zip(&mut entries) {
+                if !sparse(posting)? {
+                    return Ok((None, 0));
+                }
+                *slot = Some(posting);
+                after = Some(key);
+            }
+            let mut last = None;
+            for (key, posting) in entries {
+                if !sparse(posting)? {
+                    return Ok((None, 0));
+                }
+                last = Some(key);
+            }
+            if values == 0 || values > rows / 2 {
+                return Ok((None, 0));
+            }
+            Ok((
+                Some((
+                    rows,
+                    GroupPostings::Page(PostingPage {
+                        page: page.into_iter(),
+                        tail: after
+                            .zip(last)
+                            .map(|(after, last)| (range.field, after, last)),
+                    }),
+                )),
+                0,
+            ))
+        })
+    }
+
+    /// When the normal resident AND plan would probe a larger posting from
+    /// a scalar range, probe it directly from the range's disjoint postings.
+    /// Only the surviving range owners need to enter the candidate set.
+    fn intersect_range_posting(
+        &self,
+        first: &Node<'_>,
+        second: &Node<'_>,
+        cap: usize,
+        cancellation: &QueryCancellation,
+    ) -> Result<Option<IdSet>> {
+        let (
+            Node::Leaf {
+                test: Test::Range { .. },
+                ..
+            },
+            Node::Leaf { path, test },
+        ) = (first, second)
+        else {
+            return Ok(None);
+        };
+        if !matches!(test, Test::Eq(_) | Test::Contains(_) | Test::Exists(false)) {
+            return Ok(None);
+        }
+        let Some(field) = self.fields.get(*path) else {
+            return Ok(None);
+        };
+        let Some(range) = self.count_range(first, &[])? else {
+            return Ok(None);
+        };
+        // Charge every match of the first conjunct before consulting the
+        // second, including when the intersection will be empty.
+        let (matches, _) = range.cardinality(cap, cancellation)?;
+        let mut result = IdSet::new();
+        if matches != 0 {
+            let key = match test {
+                Test::Eq(value) | Test::Contains(value) => scalar(Some(value), Some(field.kind))?,
+                Test::Exists(false) => Scalar::Missing,
+                _ => unreachable!("checked single-posting predicate"),
+            };
+            if let Some(other) = field.entries.get(&key) {
+                // At a tie or when smaller, the other posting supplies its
+                // own Arc owners. A sorted merge can also beat repeated probes.
+                if other.len() <= matches
+                    || crate::group_counts::intersect(matches, other.len()).0
+                        == crate::group_counts::Intersect::Merge
+                {
+                    return Ok(None);
+                }
+                for (_, posting) in range.entries() {
+                    for id in posting {
+                        cancellation.check()?;
+                        if other.contains(id) {
+                            result.insert(id.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Some(result))
+    }
+
     /// Recover the filter's value order when repeated values can save record
     /// reads during grouping. The caller has already applied this single leaf
     /// to the complete resident universe and checked the candidate budget.
@@ -478,46 +758,59 @@ impl Structured {
         {
             return Ok(None);
         }
-        let mut postings = [None; MAX_FILTER_POSTINGS];
+        let mut postings = [None; POSTINGS_PER_PAGE];
+        let mut tail = None;
         match test {
             Test::Eq(value) => {
                 let key = scalar(Some(value), Some(field.kind))?;
-                postings[0] = field.entries.get(&key).filter(|p| p.len() == matches);
-                if postings[0].is_none() {
-                    return Ok(None);
-                }
+                return Ok(field
+                    .entries
+                    .get(&key)
+                    .filter(|p| p.len() == matches)
+                    .map(|posting| GroupPostings::Single(Some(posting))));
             }
             Test::Range { lower, upper } => {
                 let range = index_range(*lower, *upper, Some(field.kind))?;
                 if empty_range(&range) {
                     return Ok(None);
                 }
-                let iterator = crate::workspace::imbl_iterator_bytes()?;
-                memory.reserve(iterator)?;
-                let mut rows = 0;
-                let mut count = 0;
-                for (key, posting) in field.entries.range(range) {
-                    cancellation.check()?;
-                    if matches!(key, Scalar::Missing | Scalar::Null) {
-                        continue;
+                let covered = memory.scope(|memory| -> Result<_> {
+                    memory.reserve(crate::workspace::imbl_iterator_bytes()?)?;
+                    let mut rows = 0;
+                    let mut count = 0;
+                    let mut after_page = None;
+                    let mut last = None;
+                    for (key, posting) in field.entries.range(range) {
+                        cancellation.check()?;
+                        if matches!(key, Scalar::Missing | Scalar::Null) {
+                            continue;
+                        }
+                        count += 1;
+                        // A singleton contributes no following ID to probe.
+                        if count > matches / 2 {
+                            return Ok((false, 0));
+                        }
+                        if let Some(slot) = postings.get_mut(count - 1) {
+                            *slot = Some(posting);
+                            after_page = Some(key);
+                        } else {
+                            last = Some(key);
+                        }
+                        rows += posting.len();
                     }
-                    if count == postings.len() {
-                        break;
-                    }
-                    postings[count] = Some(posting);
-                    count += 1;
-                    rows += posting.len();
-                }
-                memory.release(iterator)?;
-                // Disjointness makes rows an exact count. A run of singletons
-                // has no following IDs on which to reuse the first group.
-                if rows != matches || count > matches / 2 {
+                    tail = after_page.zip(last).map(|(after, end)| (field, after, end));
+                    Ok((rows == matches, 0))
+                })?;
+                if !covered {
                     return Ok(None);
                 }
             }
             _ => return Ok(None),
         }
-        Ok(Some(GroupPostings(postings.into_iter())))
+        Ok(Some(GroupPostings::Page(PostingPage {
+            page: postings.into_iter(),
+            tail,
+        })))
     }
 
     pub fn update<D: DocumentChanges + ?Sized>(&self, changes: &D) -> ReadResult<Self, D::Failure> {
@@ -525,6 +818,7 @@ impl Structured {
         next.unique = self.unique_delta(changes, |id, is_new| {
             logical_owner(&mut next.ids, id, is_new)
         })?;
+        let mut changed_rows = 0;
         changes.visit_changes(|delta| {
             let previous = delta.old;
             let current = delta.new;
@@ -538,13 +832,27 @@ impl Structured {
                 logical_owner(&mut next.ids, id, previous.is_none())
             };
             let mut changed_shared_text = false;
+            changed_rows += 1;
+            let (row_pos, col_pos) = next
+                .joint
+                .as_ref()
+                .map_or((usize::MAX, usize::MAX), |t| t.positions);
+            let mut axes = [(None, None); 2];
+            let mut changed_joint = previous.is_none() || current.is_none();
             let mut postings = DocumentPostings::new(&owner, next.fields.len());
-            for (path, index) in &mut next.fields {
+            for (position, (path, index)) in next.fields.iter_mut().enumerate() {
                 let old_value = previous.and_then(|record| record_value(record, path));
                 let new_value = current.and_then(|record| record_value(record, path));
+                if position == row_pos {
+                    axes[0] = (old_value, new_value);
+                }
+                if position == col_pos {
+                    axes[1] = (old_value, new_value);
+                }
                 if previous.is_some() && current.is_some() && old_value == new_value {
                     continue;
                 }
+                changed_joint |= position == row_pos || position == col_pos;
                 match (old_value.is_some(), new_value.is_some()) {
                     (false, true) => {
                         postings.change_set(&mut index.present, true);
@@ -555,12 +863,18 @@ impl Structured {
                     _ => {}
                 }
                 if previous.is_some() {
+                    let scalar = index.scalar_postings();
                     for key in indexed_values(old_value, index.kind)? {
                         if let imbl::ordmap::Entry::Occupied(mut entry) = index.entries.entry(key) {
                             if entry.get().len() == 1 && entry.get().contains(id) {
                                 postings.singleton.get_or_insert(entry.remove());
                             } else {
+                                let before = entry.get().len();
                                 postings.change(entry.get_mut(), false);
+                                let after = entry.get().len();
+                                if scalar && after < before {
+                                    index.equal_pairs -= after as u128;
+                                }
                             }
                         }
                     }
@@ -572,6 +886,13 @@ impl Structured {
                         index.insert(key, &mut postings);
                     }
                 }
+            }
+            if changed_joint && next.joint.is_some() {
+                crate::joint_counts::JointCounts::update(
+                    &mut next.joint,
+                    previous.map(|_| (axes[0].0, axes[1].0)),
+                    current.map(|_| (axes[0].1, axes[1].1)),
+                )?;
             }
             if changed_shared_text && let Some(record) = current {
                 for index in next.unique.values_mut() {
@@ -592,6 +913,20 @@ impl Structured {
             if postings_changed {
                 field.share_complete_posting(&next.ids);
             }
+        }
+        if let Some(table) = next.joint.as_mut().and_then(Arc::get_mut)
+            && !table.bind_order(&next.fields)
+        {
+            next.joint = None;
+        }
+        if next.joint.is_none()
+            && crate::joint_counts::JointCounts::should_build(
+                self.ids.len(),
+                next.ids.len(),
+                changed_rows,
+            )
+        {
+            next.joint = crate::joint_counts::JointCounts::build(&next);
         }
         Ok(next)
     }
@@ -713,6 +1048,8 @@ impl Structured {
                     .or_insert_with(|| FieldIndex {
                         kind: field.kind,
                         share_strings: false,
+                        max_posting_len: 1,
+                        equal_pairs: 0,
                         entries: OrdMap::new(),
                         present: IdSet::new(),
                     });
@@ -723,6 +1060,7 @@ impl Structured {
         Self {
             ids: IdSet::new(),
             unique: Self::empty_unique(definition),
+            joint: None,
             fields,
         }
     }
@@ -781,6 +1119,7 @@ impl Structured {
                 field.share_complete_posting(&self.ids);
             }
         }
+        self.joint = crate::joint_counts::JointCounts::build(self);
         Ok(())
     }
 
@@ -1647,7 +1986,7 @@ impl Structured {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn candidates<S: DocumentSource + ?Sized>(
+    pub(crate) fn candidates<S: DocumentSource + ?Sized, W: crate::QueryWorkspace>(
         &self,
         source: &S,
         node: &Node<'_>,
@@ -1657,6 +1996,7 @@ impl Structured {
         allow_index_reads: bool,
         cap: usize,
         cancellation: &QueryCancellation,
+        memory: &mut crate::QueryMemory<W>,
     ) -> ReadResult<IdSet, S::Failure> {
         cancellation.check()?;
         if allow_scan
@@ -1683,8 +2023,21 @@ impl Structured {
                 Ok(universe.clone())
             }
             Node::And(children) => {
+                let order = self.conjunct_order(children, universe.len(), resident_universe)?;
+                if let [first, second] = order.as_slice()
+                    && resident_universe
+                    && universe.ptr_eq(&self.ids)
+                    && let Some(ids) = self.intersect_range_posting(
+                        &children[*first],
+                        &children[*second],
+                        cap,
+                        cancellation,
+                    )?
+                {
+                    return Ok(ids);
+                }
                 let mut survivors: Option<IdSet> = None;
-                for position in self.conjunct_order(children, universe.len(), resident_universe)? {
+                for position in order {
                     let input = survivors.as_ref().unwrap_or(universe);
                     let next = self.candidates(
                         source,
@@ -1695,6 +2048,7 @@ impl Structured {
                         allow_index_reads,
                         cap,
                         cancellation,
+                        memory,
                     )?;
                     let empty = next.is_empty();
                     survivors = Some(next);
@@ -1707,7 +2061,7 @@ impl Structured {
             Node::Or(children) => {
                 let mut candidates = IdSet::new();
                 for child in children {
-                    for id in self.candidates(
+                    let mut other = self.candidates(
                         source,
                         child,
                         universe,
@@ -1716,9 +2070,18 @@ impl Structured {
                         allow_index_reads,
                         cap,
                         cancellation,
-                    )? {
-                        cancellation.check()?;
-                        candidates.insert(id);
+                        memory,
+                    )?;
+                    // Share the larger root and insert only the smaller side.
+                    // An initial posting or a repeated root needs no ID walk.
+                    if candidates.len() < other.len() {
+                        std::mem::swap(&mut candidates, &mut other);
+                    }
+                    if !other.is_empty() && !candidates.ptr_eq(&other) {
+                        for id in &other {
+                            cancellation.check()?;
+                            candidates.insert(Arc::clone(id));
+                        }
                     }
                     check_size(candidates.len(), cap)?;
                 }
@@ -1741,6 +2104,7 @@ impl Structured {
                     allow_index_reads,
                     cap,
                     cancellation,
+                    memory,
                 )?;
                 check_size(universe.len().saturating_sub(excluded.len()), cap)?;
                 Ok(complement(universe, &excluded, cancellation)?)
@@ -1793,6 +2157,7 @@ impl Structured {
                         resident_universe,
                         cap,
                         cancellation,
+                        memory,
                     )?),
                     None => {
                         check_size(universe.len(), cap)?;
@@ -1879,6 +2244,7 @@ impl crate::CollectionIndexes {
             allow_index_reads,
             cap,
             cancellation,
+            memory,
         )
     }
 }
@@ -1920,10 +2286,143 @@ fn complement(
     Ok(candidates)
 }
 
+/// Validated scalar ranges start after null and missing, including when the
+/// request omits its lower bound. Every matching document owns one value.
+pub(crate) struct ScalarRange<'a> {
+    field: &'a FieldIndex,
+    bounds: Option<(Bound<Scalar>, Bound<Scalar>)>,
+}
+
+impl<'a> ScalarRange<'a> {
+    fn new(field: &'a FieldIndex, lower: Bound<&Value>, upper: Bound<&Value>) -> Result<Self> {
+        let bounds = index_range(lower, upper, Some(field.kind))?;
+        Ok(Self {
+            field,
+            bounds: (!empty_range(&bounds)).then_some(bounds),
+        })
+    }
+
+    pub(crate) fn entries(&self) -> impl DoubleEndedIterator<Item = (&'a Scalar, &'a Posting)> {
+        self.bounds.as_ref().into_iter().flat_map(|(lower, upper)| {
+            self.field
+                .entries
+                .range::<_, Scalar>((lower.as_ref(), upper.as_ref()))
+        })
+    }
+
+    /// A whole-collection range charges each visited value. Within a subset
+    /// only surviving IDs count toward the candidate budget.
+    fn visit(
+        &self,
+        visit_cap: Option<usize>,
+        cancellation: &QueryCancellation,
+        mut visit: impl FnMut(&Posting) -> Result<()>,
+    ) -> Result<()> {
+        for (visited, (_, posting)) in self.entries().enumerate() {
+            cancellation.check()?;
+            if let Some(cap) = visit_cap {
+                check_size(visited + 1, cap)?;
+            }
+            visit(posting)?;
+        }
+        Ok(())
+    }
+
+    /// An unrestricted scalar field's presence counts every indexed value,
+    /// including null. A one-sided count can subtract a short excluded tail.
+    pub(crate) fn row_count(&self, cap: usize, cancellation: &QueryCancellation) -> Result<usize> {
+        cancellation.check()?;
+        let Some(bounds) = &self.bounds else {
+            return Ok(0);
+        };
+        const BATCH: usize = 32;
+        let entries = &self.field.entries;
+        let (lower, upper) = (bounds.0.as_ref(), bounds.1.as_ref());
+        let mut postings = entries.range::<_, Scalar>((lower, upper));
+        let mut rows = 0;
+        let mut try_tail =
+            matches!(upper, Bound::Unbounded) || matches!(lower, Bound::Excluded(Scalar::Null));
+        loop {
+            // Count a batch before attempting the complementary interval.
+            // Selective queries can finish using only the requested range.
+            let mut last = None;
+            for _ in 0..BATCH {
+                let Some((key, posting)) = postings.next() else {
+                    cancellation.check()?;
+                    check_size(rows, cap)?;
+                    return Ok(rows);
+                };
+                rows += posting.len();
+                last = Some(key);
+            }
+            cancellation.check()?;
+            check_size(rows, cap)?;
+            if try_tail {
+                try_tail = false;
+                // Keep one cursor live at a time. If both sides are long,
+                // resume strictly after the last value counted in this batch.
+                drop(postings);
+                let outside = if matches!(upper, Bound::Unbounded) {
+                    Self::excluded_tail(entries.iter(), bounds)
+                } else {
+                    Self::excluded_tail(entries.iter().rev(), bounds)
+                };
+                if let Some(outside) = outside {
+                    let null = entries.get(&Scalar::Null).map_or(0, Posting::len);
+                    let count = self.field.present.len() - null - outside;
+                    cancellation.check()?;
+                    check_size(count, cap)?;
+                    return Ok(count);
+                }
+                postings = entries
+                    .range::<_, Scalar>((Bound::Excluded(last.expect("one full batch")), upper));
+            }
+        }
+    }
+
+    // Probe at most eight keys after seeing 32 matching keys. Presence minus
+    // null already excludes null and missing rows from the range's domain.
+    fn excluded_tail(
+        mut edge: impl Iterator<Item = (&'a Scalar, &'a Posting)>,
+        bounds: &(Bound<Scalar>, Bound<Scalar>),
+    ) -> Option<usize> {
+        let mut rows = 0;
+        for _ in 0..8 {
+            let Some((key, posting)) = edge.next() else {
+                return Some(rows);
+            };
+            if key > &Scalar::Null {
+                if bounds.contains(key) {
+                    return Some(rows);
+                }
+                rows += posting.len();
+            }
+        }
+        None
+    }
+
+    /// Distinct scalar postings partition their rows. Sum their sizes and
+    /// count the selected values before admitting any aggregate groups.
+    pub(crate) fn cardinality(
+        &self,
+        cap: usize,
+        cancellation: &QueryCancellation,
+    ) -> Result<(usize, usize)> {
+        let (mut rows, mut values) = (0usize, 0);
+        self.visit(Some(cap), cancellation, |posting| {
+            rows += posting.len();
+            values += 1;
+            check_size(rows, cap)
+        })?;
+        Ok((rows, values))
+    }
+}
+
 impl FieldIndex {
     /// `whole` means `universe` is the collection's complete ID set, so every
     /// index entry is already a subset of it and can be shared in O(1).
-    fn candidates(
+    #[allow(clippy::too_many_arguments)]
+    fn candidates<W: crate::QueryWorkspace>(
         &self,
         test: &Test<'_>,
         universe: &IdSet,
@@ -1931,6 +2430,7 @@ impl FieldIndex {
         resident_universe: bool,
         cap: usize,
         cancellation: &QueryCancellation,
+        memory: &mut crate::QueryMemory<W>,
     ) -> Result<IdSet> {
         let kind = Some(self.kind);
         let mut candidates = IdSet::new();
@@ -1971,11 +2471,40 @@ impl FieldIndex {
             } else {
                 (universe, ids)
             };
+            let mut insert = |id: &Arc<str>| {
+                candidates.insert(Arc::clone(id));
+                check_size(candidates.len(), cap)
+            };
+            if crate::group_counts::intersect(shorter.len(), longer.len()).0
+                == crate::group_counts::Intersect::Merge
+            {
+                let merged = memory.scope(|memory| -> Result<_> {
+                    // Probing already has one cursor in the recursive planner
+                    // budget. A merge adds a second one. Keep the one-cursor
+                    // plan when workspace cannot admit the additional walk.
+                    if let Err(error) = memory.reserve(crate::workspace::imbl_iterator_bytes()?) {
+                        if error.code == ErrorCode::ResourceExhausted {
+                            cancellation.check()?;
+                            return Ok((false, 0));
+                        }
+                        return Err(error);
+                    }
+                    crate::group_counts::visit_intersection(
+                        shorter,
+                        longer,
+                        cancellation,
+                        &mut insert,
+                    )?;
+                    Ok((true, 0))
+                })?;
+                if merged {
+                    return Ok(());
+                }
+            }
             for id in shorter {
                 cancellation.check()?;
                 if longer.contains(id) {
-                    candidates.insert(id.clone());
-                    check_size(candidates.len(), cap)?;
+                    insert(id)?;
                 }
             }
             Ok(())
@@ -2022,22 +2551,78 @@ impl FieldIndex {
                 }
             }
             Test::Range { lower, upper } => {
-                let range = index_range(*lower, *upper, kind)?;
-                if !empty_range(&range) {
-                    for (visited, (key, ids)) in self.entries.range(range).enumerate() {
-                        cancellation.check()?;
-                        // Survivors of an earlier conjunct already passed the
-                        // candidate budget, and only they can be added here.
-                        if whole {
-                            check_size(visited + 1, cap)?;
-                        }
-                        if !matches!(key, Scalar::Missing | Scalar::Null) {
-                            add(ids)?;
-                        }
-                    }
-                }
+                ScalarRange::new(self, *lower, *upper)?.visit(
+                    whole.then_some(cap),
+                    cancellation,
+                    add,
+                )?;
             }
         }
         Ok(candidates)
+    }
+}
+
+#[cfg(test)]
+mod intersection_tests {
+    use super::*;
+    use crate::{QueryMemory, QueryWorkspace};
+
+    struct CursorSpace(bool);
+
+    impl QueryWorkspace for CursorSpace {
+        fn ensure_peak(&mut self, _: u64) -> Result<()> {
+            if self.0 {
+                Ok(())
+            } else {
+                Err(exhausted("no space for a second cursor"))
+            }
+        }
+    }
+
+    #[test]
+    fn intersections_preserve_owners_and_caps_with_one_or_two_cursors() {
+        let ids =
+            |first, end| -> IdSet { (first..end).map(|i| Arc::from(format!("{i:03}"))).collect() };
+        let posted = ids(0, 64);
+        let index = FieldIndex {
+            kind: ScalarType::Boolean,
+            share_strings: false,
+            max_posting_len: 1,
+            equal_pairs: 0,
+            entries: OrdMap::new(),
+            present: posted.clone(),
+        };
+        for universe in [ids(32, 96), ids(32, 80)] {
+            let owners = if universe.len() == posted.len() {
+                &posted
+            } else {
+                &universe
+            };
+            for allow_cursor in [true, false] {
+                let mut memory = QueryMemory::empty(CursorSpace(allow_cursor));
+                let mut collect = |cap| {
+                    index.candidates(
+                        &Test::Exists(true),
+                        &universe,
+                        false,
+                        true,
+                        cap,
+                        &QueryCancellation::default(),
+                        &mut memory,
+                    )
+                };
+                let matches = collect(32).unwrap();
+                assert_eq!(matches.len(), 32);
+                for id in &matches {
+                    assert!(Arc::ptr_eq(id, owners.get(id).unwrap()));
+                }
+                assert_eq!(
+                    collect(31).unwrap_err().message,
+                    "query candidate budget exceeded"
+                );
+                assert_eq!(memory.peak_bytes() > 0, allow_cursor);
+                assert_eq!(memory.live_bytes(), 0);
+            }
+        }
     }
 }
