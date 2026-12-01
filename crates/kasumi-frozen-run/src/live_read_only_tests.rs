@@ -903,6 +903,48 @@ fn a_point_read_cache_returns_the_same_rows_and_stays_within_its_budget() {
 }
 
 #[test]
+fn overlong_exact_keys_leave_writer_and_read_only_caches_cold() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("db");
+    let longest = vec![b'a'; crate::MAX_KEY];
+    let overlong = vec![b'a'; crate::MAX_KEY + 1];
+    let mut db = LiveDb::create(&path).unwrap();
+    db.commit(&[WalOp::Put(&longest, b"hit"), WalOp::Put(b"z", b"end")])
+        .unwrap();
+    db.checkpoint().unwrap();
+    drop(db);
+
+    let cache_bytes = 1 << 20;
+    let reads = || (node_reads(), BLOCK_READS.with(Cell::get));
+    let mut writer = LiveDb::open_with(
+        &path,
+        crate::LiveOptions {
+            cache_bytes,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let before = (reads(), writer.cache_bytes());
+    assert_eq!(writer.get_ref(&overlong).unwrap(), None);
+    assert_eq!((reads(), writer.cache_bytes()), before);
+    assert_eq!(writer.get_ref(&longest).unwrap(), Some(&b"hit"[..]));
+    drop(writer);
+
+    let mut reader = ReadOnlyLiveDb::open_with(
+        &path,
+        ReadOnlyOptions {
+            cache_bytes,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let before = (reads(), reader.cache_bytes());
+    assert_eq!(reader.get_ref(&overlong).unwrap(), None);
+    assert_eq!((reads(), reader.cache_bytes()), before);
+    assert_eq!(reader.get_ref(&longest).unwrap(), Some(&b"hit"[..]));
+}
+
+#[test]
 fn warm_point_reads_read_no_index_node_and_no_block() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("db");

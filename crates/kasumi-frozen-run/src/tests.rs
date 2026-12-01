@@ -79,6 +79,29 @@ fn binary_rows_reopen_and_seek_in_both_directions() {
 }
 
 #[test]
+fn overlong_exact_key_skips_the_block_and_remains_a_valid_range_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("run");
+    let longest = vec![b'a'; MAX_KEY];
+    let root = seal(&path, [(longest.as_slice(), &b"hit"[..]), (b"z", b"end")]).unwrap();
+    let mut run = FrozenRun::open(&path, root).unwrap();
+    let overlong = vec![b'a'; MAX_KEY + 1];
+
+    // The probe falls strictly between two keys in the same cold block.
+    let reads = read::BLOCK_READS.with(std::cell::Cell::get);
+    assert_eq!(run.get_ref(&overlong).unwrap(), None);
+    assert_eq!(read::BLOCK_READS.with(std::cell::Cell::get), reads);
+    assert_eq!(run.get_ref(&longest).unwrap(), Some(&b"hit"[..]));
+    let count = run
+        .visit_forward(Included(&overlong), Unbounded, 2, |key, _| {
+            assert_eq!(key, b"z");
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[test]
 fn failed_seals_leave_no_target_and_completed_names_are_never_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("run");
@@ -257,6 +280,7 @@ fn colliding_point_reads_keep_two_blocks_and_evict_the_least_recent() {
     read::BLOCK_READS.with(|loads| loads.set(0));
     for (id, expected_loads) in [(0, 1), (64, 2), (0, 2), (32, 3), (0, 3), (64, 4)] {
         assert_eq!(run.get_ref(&[id]).unwrap(), Some(value.as_slice()));
+        assert_eq!(run.get_ref(&[id, 0]).unwrap(), None);
         assert_eq!(read::BLOCK_READS.with(|loads| loads.get()), expected_loads);
     }
 }

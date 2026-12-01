@@ -168,6 +168,9 @@ impl ReadOnlyLiveDb {
     /// Borrow a value from the replayed log or its verified level until the
     /// next operation.
     pub fn get_ref(&mut self, key: &[u8]) -> io::Result<Option<&[u8]>> {
+        if key.len() > crate::MAX_KEY {
+            return Ok(None);
+        }
         if let Some(cache) = &mut self.cache
             && let Some(found) = cache.get(&self.levels, &self.delta, key)?
         {

@@ -117,10 +117,17 @@ impl Decoded {
 
     /// The byte offset of an exact key routed into this block by its directory.
     pub(crate) fn find(&mut self, key: &[u8]) -> Option<u16> {
-        if self.point_reads < INDEX_AFTER_READS && self.offsets.len() >= 2 * HEAD_STRIDE {
-            self.point_reads += 1;
-            if self.point_reads == INDEX_AFTER_READS {
-                self.build_heads();
+        if self.point_reads < INDEX_AFTER_READS {
+            // Routing put the key between the verified first and last keys.
+            // In a one-row block both bounds are the row at byte zero.
+            if self.offsets.len() == 1 {
+                return Some(0);
+            }
+            if self.offsets.len() >= 2 * HEAD_STRIDE {
+                self.point_reads += 1;
+                if self.point_reads == INDEX_AFTER_READS {
+                    self.build_heads();
+                }
             }
         }
         // Directory routing guarantees first <= key <= last, so the query
@@ -583,6 +590,9 @@ impl FrozenRun {
 
     /// Borrow an exact value from its verified block until the next reader operation.
     pub fn get_ref(&mut self, key: &[u8]) -> io::Result<Option<&[u8]>> {
+        if key.len() > MAX_KEY {
+            return Ok(None);
+        }
         let Some(id) = self.index.locate(key) else {
             return Ok(None);
         };

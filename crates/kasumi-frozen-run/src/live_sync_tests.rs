@@ -344,6 +344,7 @@ fn a_checkpoint_that_fails_with_a_warm_cache_leaves_exactly_the_acknowledged_sta
             db.get(&0u32.to_be_bytes()).is_err(),
             "a fenced writer served a read"
         );
+        assert!(db.get_ref(&[0; crate::MAX_KEY + 1]).is_err());
         drop(db);
         for options in [LiveOptions::default(), options] {
             let mut reopened = LiveDb::open_with(dir.path(), options).unwrap();

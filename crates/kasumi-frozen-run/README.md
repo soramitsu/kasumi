@@ -144,7 +144,10 @@ The writer streams into a private temporary file in the destination directory. I
 
 Version 2 tries two LZ4 representations per multirow block: canonical length-prefixed rows, and rows with each key encoded as its shared prefix length with the preceding key plus its new suffix. The writer selects the smaller physical representation, including its metadata. The reader still opens version 1 files. Prefix history starts empty in every block and is checked and expanded back to complete rows before caching. A canonical block typically contains at most 32 KiB. A single larger row gets its own block. Keys may be up to 4 KiB, and values up to 32 MiB. The authenticated directory binds each compressed block's digest, encoded and decoded byte lengths, and first and last key. Opening verifies the directory, its strictly disjoint ascending bounds and the exact file extents. The directory is limited to 64 MiB encoded and 262,144 blocks. The retained index contains one descriptor and its two keys per block. Owners can shard datasets that exceed these limits.
 
-Point lookups binary-search the directory. On the fourth point read in a
+Exact lookups longer than 4 KiB return a miss before hashing the key or reading
+a block. Range scans accept longer bounds. For keys up to 4 KiB, point lookups
+binary-search the directory. A verified one-row block has identical first and
+last keys, so routing establishes an exact match. On the fourth point read in a
 decoded block with at least 16 rows, the reader samples every eighth key. It
 skips the prefix shared by the block's first and last keys and stores four
 leading suffix bytes per sample. These sorted samples narrow the binary search
