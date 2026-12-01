@@ -7,7 +7,7 @@ use crate::{
     StorageOwnerId,
     node_file::segment_group::{GroupFailedWitness, NodeSegmentGroup},
     private_files::{DirectoryIdentity, FileIdentity},
-    storage_census::{StorageOwnerKind, StoragePayload, StorageRegistration},
+    storage_census::{StorageDrive, StorageOwnerKind, StoragePayload, StorageRegistration},
 };
 use kasumi_kv::{
     DatabaseOpenMode, DatabaseOpenSettlement, RetainedDatabaseOpening, RetainedWriteTransaction,

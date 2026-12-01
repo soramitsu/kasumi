@@ -90,6 +90,10 @@ struct LocalErrorClass {
     source: &'static str,
     io: Option<std::io::ErrorKind>,
     database: Option<kasumi_types::ErrorCode>,
+    // As in `ErrorClass`: a label the source owns names the failed check, and
+    // an owned message, which can contain row material, is only fingerprinted.
+    source_label: Option<&'static str>,
+    owned_message_sha256: Option<[u8; 32]>,
 }
 
 impl LocalErrorClass {
@@ -98,10 +102,22 @@ impl LocalErrorClass {
             source,
             io: None,
             database: None,
+            source_label: None,
+            owned_message_sha256: None,
         }
     }
 
     fn operation(error: &anyhow::Error) -> Self {
+        Self {
+            source_label: error.downcast_ref::<&'static str>().copied(),
+            owned_message_sha256: error
+                .downcast_ref::<String>()
+                .map(|text| Sha256::digest(text.as_bytes()).into()),
+            ..Self::kind(error)
+        }
+    }
+
+    fn kind(error: &anyhow::Error) -> Self {
         if let Some(io) = error.downcast_ref::<std::io::Error>() {
             return Self {
                 io: Some(io.kind()),
@@ -114,11 +130,16 @@ impl LocalErrorClass {
                 ..Self::source("database")
             };
         }
-        Self::source(if error.is::<kasumi_store::NodeScopedWriteFailure>() {
+        // A wrapper that keeps the original whole, such as a selected source's
+        // recorded failure, still names it in its chain.
+        fn caused_by<T: std::error::Error + 'static>(error: &anyhow::Error) -> bool {
+            error.chain().any(|cause| cause.is::<T>())
+        }
+        Self::source(if caused_by::<kasumi_store::NodeScopedWriteFailure>(error) {
             "native_write"
-        } else if error.is::<kasumi_store::NodeScopedReadFailure>() {
+        } else if caused_by::<kasumi_store::NodeScopedReadFailure>(error) {
             "native_read"
-        } else if error.is::<kasumi_store::NodeScopedReadRetirement>() {
+        } else if caused_by::<kasumi_store::NodeScopedReadRetirement>(error) {
             "native_read_retirement"
         } else if error.is::<kasumi_store::PointRetirementFailure>() {
             "point_retirement"
@@ -257,17 +278,31 @@ mod tests {
     impl std::error::Error for Opaque {}
 
     #[test]
-    fn local_storage_classes_never_render_the_original_or_private_context() {
+    fn local_storage_classes_keep_source_labels_and_never_render_the_original() {
         let error =
             anyhow::Error::from(std::io::Error::new(std::io::ErrorKind::InvalidData, Opaque))
-                .context("private row");
+                .context("fixed storage source label");
         assert_eq!(
             LocalErrorClass::operation(&error),
             LocalErrorClass {
                 io: Some(std::io::ErrorKind::InvalidData),
+                source_label: Some("fixed storage source label"),
                 ..LocalErrorClass::source("io")
             }
         );
+        // The check an `ensure!` with a literal names is that label; a
+        // formatted message can hold row material and is fingerprinted.
+        assert_eq!(
+            LocalErrorClass::operation(&anyhow::anyhow!("snapshot archive head differs")),
+            LocalErrorClass {
+                source_label: Some("snapshot archive head differs"),
+                ..LocalErrorClass::source("unclassified")
+            }
+        );
+        let private = anyhow::Error::msg(String::from("private row 7"));
+        let class = LocalErrorClass::operation(&private);
+        assert!(class.owned_message_sha256.is_some() && class.source_label.is_none());
+        assert!(!format!("{class:?}").contains("private row"));
         let unknown = kasumi_store::ScratchOperationFailure::from(anyhow::Error::new(Opaque));
         assert_eq!(
             LocalErrorClass::scratch(&unknown),

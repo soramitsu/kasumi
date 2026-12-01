@@ -81,6 +81,7 @@ pub enum StorageCensusDisposition {
 }
 /// Internal progress of one exact generation. Generic drain remains nonblocking;
 /// only explicit synchronous completion may wait for the two transient states.
+/// `InProgress` also covers a drive that lost only an observation lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StorageRetirementProgress {
     MetadataBusy,
@@ -131,9 +132,29 @@ pub struct StorageCensusSnapshot {
 pub(crate) trait StoragePayload: Send + Sync + 'static {
     const KIND: StorageOwnerKind;
     fn drive(&self) -> bool;
+    /// `drive` that tells a held owner from one it could not observe. An owner
+    /// whose state another thread only inspects, such as the released-reader
+    /// sweep, reports `Contended` for that.
+    fn drive_observed(&self) -> StorageDrive {
+        if self.drive() {
+            StorageDrive::Settled
+        } else {
+            StorageDrive::Held
+        }
+    }
+}
+/// What one nonblocking drive learned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StorageDrive {
+    /// The actual resources are positively disposed.
+    Settled,
+    /// The owner, or an outcome it still has to report, holds them.
+    Held,
+    /// Another thread briefly held the owner's state, so nothing is known.
+    Contended,
 }
 trait ErasedPayload: Any + Send + Sync {
-    fn drive(&self) -> bool;
+    fn drive(&self) -> StorageDrive;
     fn try_dispose(self: Arc<Self>) -> Disposal;
 }
 enum Disposal {
@@ -142,8 +163,8 @@ enum Disposal {
     Panicked(Panic),
 }
 impl<T: StoragePayload> ErasedPayload for T {
-    fn drive(&self) -> bool {
-        StoragePayload::drive(self)
+    fn drive(&self) -> StorageDrive {
+        StoragePayload::drive_observed(self)
     }
     fn try_dispose(self: Arc<Self>) -> Disposal {
         match Arc::try_unwrap(self) {
@@ -195,6 +216,7 @@ const PANICKED: u8 = 3;
 const PAYLOAD_DISPOSED: u8 = 4;
 const LEASE_RETIRED: u8 = 5;
 const UNEXPECTED_SHARED: u8 = 6;
+const DRIVE_CONTENDED: u8 = 7;
 const OUTPUT_PENDING: u8 = 1;
 const OUTPUT_ENTERED: u8 = 2;
 const OUTPUT_DISPOSED: u8 = 3;
@@ -1104,8 +1126,11 @@ impl StorageCensus {
             // exact child lease before considering parent disposal.
             self.drain_disposed_children(id);
         }
-        // At most drive, payload disposal and lease retirement run in one pass.
-        for _ in 0..4 {
+        // Whether the drive result read below is this call's own.
+        let mut drove = false;
+        // At most one other drainer's result, this call's drive, payload
+        // disposal, lease retirement and the vacancy run in one pass.
+        for _ in 0..5 {
             let mut metadata = match slot.metadata.try_lock() {
                 Ok(metadata) => metadata,
                 Err(std::sync::TryLockError::WouldBlock) => {
@@ -1147,8 +1172,18 @@ impl StorageCensus {
                         }
                         slot.pending.store(NONE, Ordering::Release);
                         *servicing = false;
-                        if pending == DRIVE_BUSY {
-                            return StorageRetirementProgress::Retained;
+                        match pending {
+                            DRIVE_BUSY if drove => {
+                                return StorageRetirementProgress::Retained;
+                            }
+                            DRIVE_CONTENDED if drove => {
+                                return StorageRetirementProgress::InProgress;
+                            }
+                            // Another drainer's drive can predate the release
+                            // this caller just made. Its refusal says nothing
+                            // about the owner now; drive it once here.
+                            DRIVE_BUSY | DRIVE_CONTENDED => continue,
+                            _ => {}
                         }
                         assert_eq!(pending, DRIVE_SETTLED);
                         // Payload disposal can drop its last parent Arc. Keep
@@ -1188,6 +1223,7 @@ impl StorageCensus {
                         }
                     } else {
                         *servicing = true;
+                        drove = true;
                         let temporary = owner.clone();
                         drop(metadata);
                         let result = catch_unwind(AssertUnwindSafe(|| temporary.drive()));
@@ -1195,8 +1231,15 @@ impl StorageCensus {
                         // catch and temporary drop; a drive panic cannot erase it.
                         drop(temporary);
                         match result {
-                            Ok(true) => slot.pending.store(DRIVE_SETTLED, Ordering::Release),
-                            Ok(false) => slot.pending.store(DRIVE_BUSY, Ordering::Release),
+                            Ok(StorageDrive::Settled) => {
+                                slot.pending.store(DRIVE_SETTLED, Ordering::Release)
+                            }
+                            Ok(StorageDrive::Held) => {
+                                slot.pending.store(DRIVE_BUSY, Ordering::Release)
+                            }
+                            Ok(StorageDrive::Contended) => {
+                                slot.pending.store(DRIVE_CONTENDED, Ordering::Release)
+                            }
                             Err(payload) => Self::record_panic(
                                 slot,
                                 id,
