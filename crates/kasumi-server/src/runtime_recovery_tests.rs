@@ -18,19 +18,18 @@ use kasumi_types::*;
 
 const OPERATOR: &str = "operator";
 
-// Each source voter owns a separate filesystem archive. Keep the elected
-// producer available to verify its archive through planned retirement.
-pub(super) struct SourceElectionTimers(Vec<kasumi_raft::Raft>);
-impl SourceElectionTimers {
+// Followers still vote and replicate while their automatic campaigns are held.
+pub(super) struct FollowerElectionTimers(Vec<kasumi_raft::Raft>);
+impl FollowerElectionTimers {
     pub(super) fn hold_followers(
         databases: &[Arc<kasumi_engine::Database>],
-        leader: usize,
+        candidate: usize,
     ) -> Self {
         let followers = Self(
             databases
                 .iter()
                 .enumerate()
-                .filter(|(index, _)| *index != leader)
+                .filter(|(index, _)| *index != candidate)
                 .map(|(_, database)| database.raft_group().raft().clone())
                 .collect(),
         );
@@ -40,12 +39,111 @@ impl SourceElectionTimers {
         followers
     }
 }
-impl Drop for SourceElectionTimers {
+impl Drop for FollowerElectionTimers {
     fn drop(&mut self) {
         for voter in &self.0 {
             voter.runtime_config().elect(true);
         }
     }
+}
+
+struct IsolatedGroup<'a> {
+    network: &'a ClusterNetwork,
+    group: &'a str,
+}
+
+impl<'a> IsolatedGroup<'a> {
+    fn new(network: &'a ClusterNetwork, group: &'a str) -> Self {
+        network.set_test_group_isolated(group, true).unwrap();
+        Self { network, group }
+    }
+}
+
+impl Drop for IsolatedGroup<'_> {
+    fn drop(&mut self) {
+        self.network
+            .set_test_group_isolated(self.group, false)
+            .unwrap();
+    }
+}
+
+pub(super) async fn elect_control_member_for_local_preparation(
+    controls: &[Arc<kasumi_engine::Database>],
+    handles: &[Handles],
+    index: usize,
+) {
+    assert_eq!(controls.len(), 3);
+    assert_eq!(handles.len(), controls.len());
+    let incumbent = quorum_ready_leader(controls, "Control before local preparation").await;
+    if incumbent == index {
+        return;
+    }
+    let _timers = FollowerElectionTimers::hold_followers(controls, index);
+    let desired = controls[index].raft_group();
+    let id = desired.node_id();
+    let old = &controls[incumbent];
+    let timeout = Some(Duration::from_secs(20));
+    let group = format!(
+        "{CONTROL_TENANT}/{}",
+        old.engine().generation().unwrap().incarnation()
+    );
+    // Keep the third voter from receiving a suffix that the intended
+    // candidate could miss between catching up and isolating the incumbent.
+    let third = (0..controls.len())
+        .find(|&i| i != index && i != incumbent)
+        .unwrap();
+    let third_isolated = IsolatedGroup::new(&handles[third].cluster, &group);
+    quorum_ready_leader(
+        std::slice::from_ref(old),
+        "incumbent and candidate form a quorum",
+    )
+    .await;
+    let old_raft = old.raft_group().raft();
+    let prior_term = old_raft
+        .wait(timeout)
+        .metrics(
+            |m| {
+                m.current_leader == Some(m.id)
+                    && m.replication
+                        .as_ref()
+                        .and_then(|r| r.get(&id))
+                        .and_then(Option::as_ref)
+                        .is_some_and(|matched| Some(matched.index) == m.last_log_index)
+            },
+            "designated Control voter caught up",
+        )
+        .await
+        .unwrap()
+        .current_term;
+    // The incumbent's lease can now expire on both connected voters. Only
+    // the intended candidate has its ordinary election timer enabled.
+    let isolated = IsolatedGroup::new(&handles[incumbent].cluster, &group);
+    drop(third_isolated);
+    desired
+        .raft()
+        .wait(timeout)
+        .metrics(
+            |m| m.current_term > prior_term && m.current_leader == Some(id),
+            "designated Control voter elected",
+        )
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "Control voter {id} election failed: {error}\n{}",
+                replica_diagnostics(controls)
+            )
+        });
+    drop(isolated);
+    old_raft
+        .wait(timeout)
+        .current_leader(id, "incumbent observed replacement")
+        .await
+        .unwrap();
+    quorum_ready_leader(
+        std::slice::from_ref(&controls[index]),
+        "local preparation after rejoin",
+    )
+    .await;
 }
 
 // Bounded test diagnostics retain semantic counters and error classes only.
@@ -2826,9 +2924,7 @@ impl Fixture {
         let leader =
             quorum_ready_leader(&controls, "Control before installed-member failover").await;
         let group = format!("__kasumi_control/{}", self.root.control_incarnation);
-        networks[leader]
-            .set_test_group_isolated(&group, true)
-            .unwrap();
+        let isolated = IsolatedGroup::new(&networks[leader], &group);
         // OpenRaft waits for the old leader lease and its randomized election
         // timeout. Require an actual, linearizable replacement among the two
         // survivors before starting the original five-second client deadline.
@@ -2855,9 +2951,7 @@ impl Fixture {
                 Duration::from_secs(20),
             )
             .await;
-        networks[leader]
-            .set_test_group_isolated(&group, false)
-            .unwrap();
+        drop(isolated);
         let observed = observed.unwrap_or_else(|error| {
             panic!(
                 "installed Control quorum must remain readable after replacement election: {}; replacement node={replacement_node}; {}",

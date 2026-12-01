@@ -4832,56 +4832,10 @@ mod lifecycle_tests {
         next
     }
 
-    async fn elect_control_member_for_local_preparation(
-        controls: &[Arc<kasumi_engine::Database>],
-        index: usize,
-    ) {
-        let control = &controls[index];
-        let mut last = "election not attempted".to_owned();
-        let elected = tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                control.raft_group().check_access().unwrap();
-                let before = control.raft_group().raft().metrics().borrow().clone();
-                if before.current_leader == Some(before.id) {
-                    match tokio::time::timeout(
-                        Duration::from_secs(5),
-                        control.raft_group().linearizable_barrier(),
-                    )
-                    .await
-                    {
-                        Ok(Ok(_)) => {
-                            let after = control.raft_group().raft().metrics().borrow().clone();
-                            if after.current_leader == Some(after.id)
-                                && after.current_term == before.current_term
-                            {
-                                return;
-                            }
-                            last = format!(
-                                "leadership changed after barrier: {before:?} -> {after:?}"
-                            );
-                        }
-                        Ok(Err(error)) => last = format!("local barrier failed: {error:#}"),
-                        Err(error) => last = format!("local barrier timed out: {error:?}"),
-                    }
-                } else {
-                    control.raft_group().raft().trigger().elect().await.unwrap();
-                    last = format!("requested election from {before:?}");
-                }
-                tokio::time::sleep(Duration::from_millis(300)).await;
-            }
-        })
-        .await;
-        assert!(
-            elected.is_ok(),
-            "Control member {} could not establish its local preparation quorum: {last}; {}",
-            index + 1,
-            replica_diagnostics(controls)
-        );
-    }
-
     async fn exercise_provisioning(
         managers: &[Arc<crate::administration::Administration>],
         controls: &[Arc<kasumi_engine::Database>],
+        handles: &[recovery_fixture::Handles],
         registries: &[DatabaseRegistry],
         operator: RequestContext,
     ) {
@@ -5025,7 +4979,8 @@ mod lifecycle_tests {
             // Preparation is local to each replica, while its administration
             // authorization requires a fresh quorum on that replica's Control
             // group. Elect each member before preparing its own tenant state.
-            elect_control_member_for_local_preparation(controls, index).await;
+            recovery_fixture::elect_control_member_for_local_preparation(controls, handles, index)
+                .await;
             let mut last_error = "prepare not attempted".to_owned();
             let prepared = tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
@@ -5070,7 +5025,7 @@ mod lifecycle_tests {
         }
         // Initialization is restricted to the lowest configured data voter.
         // It also needs that node's Control administration barrier.
-        elect_control_member_for_local_preparation(controls, 0).await;
+        recovery_fixture::elect_control_member_for_local_preparation(controls, handles, 0).await;
         managers[0]
             .execute_for_test(
                 operator.clone(),
@@ -6905,10 +6860,12 @@ mod lifecycle_tests {
         }
         let (leader, source_election_timers) =
             if canonical && !fenced_source && !protected_prepare_only && !initial_start_only {
+                // Each voter has its own archive. Keep the elected producer
+                // available to verify that archive through planned retirement.
                 let elected =
                     quorum_ready_leader(&databases, "select filesystem backup producer").await;
                 let timers =
-                    recovery_fixture::SourceElectionTimers::hold_followers(&databases, elected);
+                    recovery_fixture::FollowerElectionTimers::hold_followers(&databases, elected);
                 (elected, Some(timers))
             } else {
                 (leader, None)
@@ -7635,6 +7592,7 @@ mod lifecycle_tests {
             exercise_provisioning(
                 &second_managers,
                 &second_controls,
+                &second_recovery_handles,
                 &second_registries,
                 operator.clone(),
             )
