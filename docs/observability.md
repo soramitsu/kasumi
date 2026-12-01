@@ -323,13 +323,14 @@ seconds wakes with every store sealed, so the control plane closes with
 the daemon exits for its supervisor to reopen it. Do not let a host that runs
 `kasumid` sleep, including a laptop with its lid closed.
 
-Each event carries only fixed classes:
+The table lists event classifications and measurements.
 
 | `event` | Fields |
 | --- | --- |
 | `original_tenant_closed` | `closure_cause`: `shutting_down`, `proposal_work_closed`, `key_lease_sealed`, `snapshot_buffer_failed`, `ownership_lost`, `raft_core_failed`, `state_machine_failed`, `engine_sealed`, `target_activation_incomplete`, `restore_preparation`, `unclassified`; `key_lease_class`: `provider_error`, `provider_timeout`, `completed_after_expiry`, `generation_changed`, `access_revoked`, `refresh_admission`, `lease_expired`, `none` |
 | `original_tenant_drain_completed_with_issues` | `components`: drain component names |
-| `original_tenant_recovery_failed` (message `original tenant remains closed pending fresh admission`) | `recover_stage`: `enrollment_mismatch`, `previous_lease_retained`, `previous_detach`, `previous_shutdown_retained`, `custody_open`, `access_lease`, `key_provider`, `storage_open`, `admission_reserve`, `engine_open`, `route_register`, `setup_route_changed`, `publish`, `initialize`, `unclassified`; `closure_cause` |
+| `original_tenant_recovery_failed` (message `original tenant remains closed pending fresh admission`) | `recover_stage`: `enrollment_mismatch`, `previous_lease_retained`, `previous_detach`, `previous_shutdown_retained`, `custody_open`, `access_lease`, `key_provider`, `storage_open`, `admission_reserve`, `engine_open`, `restore_snapshot`, `route_register`, `setup_route_changed`, `publish`, `initialize`, `native_node_start`, `unclassified`; `closure_cause`, `failure_class` and `fresh_attempt`. A fresh attempt ran the reopen body on this pass. A false value means the previous recovery still holds the seat. |
+| `original_reopen_memory_refused` (WARN) | A terminal reservation refusal records the `pass` (`full`, `scan` or `materialize`) and `requested_bytes`. The admission sample includes `sampled_resident_bytes`, `sampled_reserved_bytes`, `high_water_bytes`, `sampled_inflight_operations`, `sample_usable` and `sampled_pressured`. `bootstrap_workspace_bytes` and `snapshot_bytes` describe the recovery inputs. |
 | `original_tenant_reopened` | `closure_cause`, `key_lease_class`, `drained_with_issues`, `failed_attempts` |
 | `control_plane_closed` (ERROR, message `control plane closed; daemon stopping for restart`) | `closure_cause` (as for `original_tenant_closed`), `key_lease_class` |
 | `serving_reconciliation_unavailable` (WARN, message `serving reconciliation unavailable; will retry`) | `failed_steps`: `management_gate`, `retired_generations`, `control_topology`, `original_recovery`, `generation_registry`, `route_install`, `unclassified`; `failure_classes`: the typed cause classes `daemon_failed` reports (for example `key_access_denied`, `sealed`, `resource_exhausted`, `io_storage_full`), the `recover_stage` of a failed fresh admission, or `unclassified`; `failed_passes`; `retry_after_ms` |

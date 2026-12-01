@@ -1439,19 +1439,42 @@ impl OriginalRecoveryWorkspace {
         let scan = bootstrap_bytes
             .checked_add(Self::SCAN_BYTES)
             .ok_or_else(|| anyhow::anyhow!("snapshot scan workspace overflow"))?;
+        // Log only a terminal refusal. Falling back from full to scanned
+        // admission is routine. The charge that failed and both estimates
+        // are numeric, without any manifest, provider or tenant contents.
+        let memory_refused = |pass: &'static str, requested_bytes: u64| {
+            let after_refusal = admission.snapshot();
+            tracing::warn!(
+                event = "original_reopen_memory_refused",
+                pass,
+                requested_bytes,
+                sampled_resident_bytes = after_refusal.resident_bytes,
+                sampled_reserved_bytes = after_refusal.reserved_bytes,
+                high_water_bytes = after_refusal.high_water_bytes,
+                sampled_inflight_operations = after_refusal.inflight_operations,
+                sample_usable = after_refusal.sample_usable,
+                sampled_pressured = after_refusal.pressured,
+                bootstrap_workspace_bytes = bootstrap_bytes,
+                snapshot_bytes,
+            );
+        };
         let (reservation, metered_image) = match admission.reserve(full, None) {
             Ok(reservation) => (reservation, None),
             Err(error) if error.code == ErrorCode::ResourceExhausted && scan < full => {
                 // Pay both passes before constructing the engine or Raft owners.
                 // A refusal here can be retried after the fresh store has drained.
-                let mut reservation = admission.reserve(scan, None)?;
+                let mut reservation = admission
+                    .reserve(scan, None)
+                    .inspect_err(|_| memory_refused("scan", scan))?;
                 let image = kasumi_raft::recovery_snapshot_backend(stores)?;
                 let layout = crate::state::snapshot_bundle::inspect_reopening(&mut image.reader())?;
                 let restore = layout.materialization_workspace()?;
                 let additional = restore
                     .checked_sub(Self::SCAN_BYTES)
                     .ok_or_else(|| anyhow::anyhow!("invalid recovery workspace"))?;
-                reservation.reserve_additional(additional)?;
+                reservation
+                    .reserve_additional(additional)
+                    .inspect_err(|_| memory_refused("materialize", additional))?;
                 tracing::info!(
                     event = "original_reopen_snapshot_admitted",
                     snapshot_bytes,
@@ -1460,7 +1483,10 @@ impl OriginalRecoveryWorkspace {
                 );
                 (reservation, Some(image.sha256().to_owned()))
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                memory_refused("full", full);
+                return Err(error.into());
+            }
         };
         Ok(Self {
             store: Arc::downgrade(stores.application()),

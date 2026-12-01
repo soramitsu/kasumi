@@ -490,9 +490,9 @@ async fn original_tenant_reopens_after(closure: OriginalClosure, pressure_on_reo
         for _ in 0..2 {
             assert_eq!(
                 manager
-                    .test_original_reopen_stage("acme", &incarnation)
+                    .test_original_reopen_observation("acme", &incarnation)
                     .await,
-                Some("admission_reserve")
+                Some(("admission_reserve", "resource_exhausted", true))
             );
             assert!(registry.database(&bound).is_err());
             assert!(retained.check_serving().is_err());
