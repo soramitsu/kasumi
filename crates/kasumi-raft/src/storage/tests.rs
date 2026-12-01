@@ -124,6 +124,73 @@ async fn cancelled_log_future_retains_drain_lease_until_blocking_persistence_fin
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(
+    clippy::result_large_err,
+    reason = "The fixture retains original storage failure ownership."
+)]
+async fn local_snapshot_reports_fatal_phase_without_logging_clean_capacity_refusal()
+-> FixtureResult<()> {
+    const CHILD: &str = "KASUMI_FIXTURE_LOCAL_SNAPSHOT_FAILURE";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "storage::tests::local_snapshot_reports_fatal_phase_without_logging_clean_capacity_refusal", "--nocapture"])
+            .env(CHILD, "1")
+            .output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let events = stderr
+            .lines()
+            .filter(|line| line.starts_with("Kasumi local storage failure:"))
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 1, "{stderr}");
+        assert!(events[0].contains("stage=snapshot_encode_generation"));
+        assert!(events[0].contains("io: Some(InvalidData)"));
+        assert!(!stderr.contains("private fixture payload"));
+        return Ok(());
+    }
+    let directory = kasumi_store::test_utils::private_tempdir()?;
+    let memory = kasumi_store::test_utils::TestDiskMemory::new(256 << 20, 4096);
+    let scratch = kasumi_store::ScratchDisk::fixture(directory.path(), memory);
+    let stores = kasumi_store::test_utils::initialize_custody_fixture(
+        new_fault_store(FaultBackend::new(), scratch).await?,
+        Arc::new(LocalKeyProvider::new([241; 32])),
+    )
+    .await?;
+    let mut machine = StateMachine::open(
+        stores,
+        Arc::new(BytesBackend::default()),
+        crate::SnapshotBufferOwner::fixture(),
+    )
+    .await?;
+    for kind in [
+        std::io::ErrorKind::StorageFull,
+        std::io::ErrorKind::InvalidData,
+    ] {
+        let mut builder = machine.get_snapshot_builder().await;
+        let captured = Arc::get_mut(builder.captured.as_mut().unwrap()).unwrap();
+        captured.backend = crate::CapturedSnapshot::new(None, move |_| {
+            Err(std::io::Error::new(kind, "private fixture payload").into())
+        });
+        let result = crate::local::LocalSnapshotBuilder::build_local(
+            &mut builder,
+            &Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+        match kind {
+            std::io::ErrorKind::StorageFull => {
+                assert!(matches!(result, Ok(crate::local::LocalSnapshot::Deferred)));
+                assert!(!machine.failed());
+            }
+            _ => {
+                assert!(matches!(result, Err(openraft::StorageError::IO { .. })));
+                assert!(machine.failed());
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct BytesBackend(Mutex<Vec<u8>>);
 
