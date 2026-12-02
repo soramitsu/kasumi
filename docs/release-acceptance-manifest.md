@@ -233,6 +233,20 @@ The structural workload validators enforce:
   references its original installed `verify` events and integrity journal. The
   verifier replays each prefix and binds the complete observed digest to the
   measured corpus, driver, platform and integrity file.
+  In the HA run, a filesystem recovery publishes the first target generation.
+  That generation supplies the verified S3 checkpoint for the second recovery.
+  Each restore plan names its request template, target configurations,
+  generation-bound workload `data_profile`, separate database `operator_profile`,
+  and `native_endpoints` mapping the three installed target voter IDs to their
+  advertised HTTPS endpoints. The operator needs an installed tenant-wide
+  admin grant and admin-scoped credential for that generation. Its profile
+  contains the three administrative endpoints and pins enrolled on Control.
+  The workload profile supplies the corpus reader’s original credential and CA.
+  Control must have a recovery route for each eligible backup producer and target
+  placement. The runner resolves the route from the verified backup session,
+  binds the materialization backup ID and source-purpose digest, and measures
+  the next generation through its observed leader. The runner retains the
+  original Start and published route for each recovery.
 - A full-corpus `gzip-9` compression measurement whose output/input ratio is at
   least 0.75. Reference the capacity driver's original `measure` events journal.
   The verifier matches its seed, document count, canonical size and measured output
