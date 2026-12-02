@@ -591,6 +591,58 @@ class LimitAndOutputTests(unittest.TestCase):
 
 
 class HARecoveryTests(unittest.TestCase):
+    def test_control_renewal_and_publication_select_the_reported_member_of_the_original_pool(self):
+        controls, voters = [1, 2, 3], [4, 5, 6]
+        members = {str(i): {"endpoint": f"https://control-{i}:9444", "certificate_pins": [f"{i:02x}" * 32]}
+                   for i in controls}
+        profile = {"administrative_members": members, "tenant": "__kasumi_control",
+                   "resource": {"kind": "control", "incarnation": str(uuid.uuid4())},
+                   "identity": {"certificate": "/control.pem", "private_key": "/control.key"},
+                   "family_id": str(uuid.uuid4()), "bearer_file": "/control.token"}
+        status = {"mode": "replicated", "observation": "local_committed_state", "incarnation": INCARNATION,
+                  "node_id": 5, "leader": 5, "raft_voters": voters, "raft_applied_index": 9, "revision": 7}
+        io = mock.Mock(paths={"python": "/python", "kasumid": "/kasumid"}, source="/source")
+
+        def select(label, leader, pool, previous=None):
+            def poll(step, command, accept, limit):
+                self.assertEqual((step, command, limit), (label, ["/ctl", "/data-status"], 10))
+                raw = cap.canonical({**status, "control_leader": leader})
+                self.assertTrue(accept(0, raw))
+                self.assertFalse(accept(1, raw))
+                self.assertFalse(accept(0, cap.canonical({**status, "control_leader": 8})))
+                self.assertFalse(accept(0, cap.canonical({**status, "control_leader": None})))
+                self.assertFalse(accept(0, cap.canonical({**status, "node_id": 4, "control_leader": leader})))
+                return raw
+
+            io.poll.side_effect = poll
+            io.input.side_effect = lambda path, value: path
+            actual, path = ha.renew_control_at_leader(io, label, pool, ["/ctl", "/data-status"],
+                                                      voters, INCARNATION, controls, 10, previous)
+            self.assertEqual(actual, leader)
+            io.input.assert_called_with(path, {**profile, "administrative_members": {str(leader): members[str(leader)]}})
+            return path
+
+        first = select("startup-leader", 3, profile)
+        io.serve.assert_called_once_with("renewal-control", cap.renewal_argv(io, first), interactive=True)
+        io.end.assert_not_called()
+        io.reset_mock()
+        after = select("replacement-control-leader", 2, profile, previous=3)
+        self.assertEqual(io.method_calls[-2:], [
+            mock.call.end("renewal-control"),
+            mock.call.serve("renewal-control", cap.renewal_argv(io, after), interactive=True)])
+        self.assertEqual(sorted(profile["administrative_members"]), ["1", "2", "3"])
+        io.reset_mock()
+        singleton = {**profile, "administrative_members": {"2": members["2"]}}
+        same = select("replacement-control-leader", 2, singleton, previous=2)
+        io.input.assert_called_once_with(same, singleton)
+        io.end.assert_not_called()
+        io.serve.assert_not_called()
+        io.reset_mock()
+        with self.assertRaisesRegex(ValueError, "absent from the enrolled"):
+            select("replacement-control-leader", 3, singleton, previous=2)
+        io.input.assert_not_called()
+        io.end.assert_not_called()
+
     def test_two_backups_follow_published_generations_and_reuse_running_targets(self):
         generations = [INCARNATION, str(uuid.uuid4()), str(uuid.uuid4())]
         voters = [10, 11, 12]

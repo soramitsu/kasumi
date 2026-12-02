@@ -126,7 +126,12 @@ def check_data(plan, nodes, configs, profiles, observers):
     require(len(members) == 1 and all(int(m) in admins and port(v["endpoint"]) == admins[int(m)]
                                       for m, v in members.items()),
             "operator profile must select exactly one enrolled data voter")
-    require(profiles["control"]["resource"]["kind"] == "control", "control profile is not a Control credential")
+    control = profiles["control"]
+    controls = {str(n["node_id"]): configs[n["id"]]["control"] for n in nodes if n["role"] == "control"}
+    require(control["tenant"] == "__kasumi_control" and control["administrative_members"]
+            and control["administrative_members"].keys() <= controls.keys()
+            and all(control["resource"] == {"kind": "control", "incarnation": c["incarnation"]}
+                    for c in controls.values()), "Control profile does not select its installed Control group")
     require(sorted(map(int, observers)) == voters, "observer profiles do not cover the data voters")
     for member, profile in observers.items():
         selected = list(profile["administrative_members"].items())
@@ -145,16 +150,31 @@ def leader_status(raw, voters, incarnation):
     return value
 
 
-def settled_leader(voters, incarnation):
+def settled_leader(voters, incarnation, control_voters=()):
     def accept(code, raw):
         if code != 0:
             return False
         try:
-            leader_status(raw, voters, incarnation)
+            status = leader_status(raw, voters, incarnation)
         except (ValueError, KeyError, TypeError):
             return False
-        return True
+        return not control_voters or status.get("control_leader") in control_voters
     return accept
+
+
+def renew_control_at_leader(io, label, profile, data_status, voters, incarnation, control_voters, limit, previous=None):
+    """Renew one family through the reported Control leader. Recovery keeps its original pool."""
+    raw = io.poll(label, data_status, settled_leader(voters, incarnation, control_voters), limit)
+    leader = leader_status(raw, voters, incarnation)["control_leader"]
+    members = profile["administrative_members"]
+    member = str(leader)
+    require(member in members, "observed Control leader is absent from the enrolled administrator profile")
+    path = io.input("inputs/" + label + ".json", {**profile, "administrative_members": {member: members[member]}})
+    if leader != previous:
+        if previous is not None:
+            io.end("renewal-control")
+        io.serve("renewal-control", cap.renewal_argv(io, path), interactive=True)
+    return leader, path
 
 
 def recovery_request(template, identifier, tenant, source, checkpoint, purpose, recovered, previous):
@@ -402,11 +422,12 @@ def procedure(io, plan_path, attempt):
         io.member({"id": node["id"], "role": node["role"], "group": node["group"],
                    "certificate_sha256": node["certificate"]["leaf_sha256"], "process_id": identifier})
     status_path = io.input("inputs/status.json", {"operation": "status"})
-    operator, control, data_path = plan["operator_profile"], plan["control_profile"], plan["data_profile"]
+    operator, data_path = plan["operator_profile"], plan["data_profile"]
+    control_voters = sorted(n["node_id"] for n in nodes if n["role"] == "control")
     status_argv = [ctl, "--profile", operator, "manage", status_path]
     io.serve("renewal-operator", cap.renewal_argv(io, operator), interactive=True)
-    io.serve("renewal-control", cap.renewal_argv(io, control), interactive=True)
-    io.poll("startup-leader", status_argv, settled_leader(voters, incarnation), cap.READY_POLLS)
+    initial_control, _ = renew_control_at_leader(
+        io, "startup-leader", profiles["control"], status_argv, voters, incarnation, control_voters, cap.READY_POLLS)
     io.enter("measured")
     io.serve("renewal", cap.renewal_argv(io, data_path), interactive=True)
     io.command("set-limits", [ctl, "--profile", operator, "set-limits", plan["tenant_limits"]])
@@ -531,6 +552,9 @@ def procedure(io, plan_path, attempt):
 
     io.poll("replacement-caught-up", [ctl, "--profile", spec["operator_profile"], "manage", status_path],
             caught_up, cap.SETTLE_POLLS, interval=5.0)
+    _, control_path = renew_control_at_leader(
+        io, "replacement-control-leader", profiles["control"], status_argv, voters, incarnation,
+        control_voters, cap.SETTLE_POLLS, previous=initial_control)
     changed = cap.parse_json(io.command("replacement-membership", [
         ctl, "--profile", operator, "manage", io.input("ops/" + operation + "/membership.json",
                                                        {"operation": "change_membership", "voters": new_voters})]),
@@ -540,7 +564,7 @@ def procedure(io, plan_path, attempt):
     publish = io.input("ops/" + operation + "/publish.json",
                        {"operation": "publish_data_membership", "tenant": tenant, "incarnation": incarnation,
                         "previous_voters": voters, "voters": new_voters})
-    published = cap.parse_json(io.command("replacement-publish", [ctl, "--profile", control, "manage", publish]),
+    published = cap.parse_json(io.command("replacement-publish", [ctl, "--profile", control_path, "manage", publish]),
                                "Data membership publication")
     require(published == {"published": True}, "dedicated Control did not confirm the Data replacement")
     io.end("renewal")
