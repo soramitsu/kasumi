@@ -2225,32 +2225,38 @@ name: "docs".into(),
             fixture.auth.clone(),
             original_recoveries,
         );
-        assert_eq!(
+        let assert_denied = |route: &str, status: tonic::Status| {
+            assert_eq!(
+                status.code(),
+                Code::PermissionDenied,
+                "{route}: {}",
+                status.message()
+            );
+        };
+        assert_denied(
+            "Control without management",
             bare.set_limits(native(
                 proto::SetLimitsRequest {
-                    limits_json: payload.clone()
+                    limits_json: payload.clone(),
                 },
-                &token
+                &token,
             ))
             .await
-            .unwrap_err()
-            .code(),
-            Code::PermissionDenied
+            .unwrap_err(),
         );
         let admin = bare.with_management(manager);
         let impostor = fixture.resource_token("reader", tenant, "kasumi:admin", Some(json!({"kind":"control","incarnation":control.engine().generation().unwrap().incarnation()})));
-        assert_eq!(
+        assert_denied(
+            "Control with an unauthorized principal",
             admin
                 .set_limits(native(
                     proto::SetLimitsRequest {
-                        limits_json: payload.clone()
+                        limits_json: payload.clone(),
                     },
-                    &impostor
+                    &impostor,
                 ))
                 .await
-                .unwrap_err()
-                .code(),
-            Code::PermissionDenied
+                .unwrap_err(),
         );
         admin
             .set_limits(native(
@@ -2280,18 +2286,17 @@ name: "docs".into(),
             ErrorCode::Forbidden
         );
         let security = fixture.token("person", crate::runtime::SECURITY_TENANT, "kasumi:admin");
-        assert_eq!(
+        assert_denied(
+            "security tenant",
             admin
                 .set_limits(native(
                     proto::SetLimitsRequest {
-                        limits_json: payload
+                        limits_json: payload,
                     },
-                    &security
+                    &security,
                 ))
                 .await
-                .unwrap_err()
-                .code(),
-            Code::PermissionDenied
+                .unwrap_err(),
         );
         control.shutdown().await.unwrap();
         node.shutdown().await.unwrap();
