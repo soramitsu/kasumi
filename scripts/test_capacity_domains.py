@@ -14,6 +14,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -587,6 +588,159 @@ class LimitAndOutputTests(unittest.TestCase):
         self.assertFalse(accept(0, cap.canonical({**status, "raft_voters": [1, 2, 4]})))
         self.assertFalse(accept(1, cap.canonical(status)))
         self.assertFalse(accept(0, b"not json"))
+
+
+class HARecoveryTests(unittest.TestCase):
+    def test_two_backups_follow_published_generations_and_reuse_running_targets(self):
+        generations = [INCARNATION, str(uuid.uuid4()), str(uuid.uuid4())]
+        voters = [10, 11, 12]
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work).resolve()
+            plan = {"operator_profile": "/source-operator", "control_profile": "/control", "restores": {},
+                    "filesystem_destination": "disk", "s3_destination": "objects"}
+            io = mock.Mock(paths={"kasumid": "/kasumid", "kasumictl": "/kasumictl", "python": "/python"},
+                           source="/source")
+            io.config.side_effect = lambda _, path: path
+            io.path.side_effect = lambda name: str(Path(work) / name)
+            io.input.side_effect = lambda name, value: write_json(Path(work) / name, value)
+            io.read.side_effect = lambda name: json.loads((Path(work) / name).read_bytes())
+            pubs, inputs, backups = {}, {}, []
+            members = {str(n): {"endpoint": f"https://node-{n}:9444", "certificate_pins": ["da" * 32]} for n in voters}
+            routes = {}
+            native = {}
+            for n in voters:
+                cert = Path(work) / f"native-{n}.pem"
+                cert.write_bytes(b"-----BEGIN CERTIFICATE-----\nAQI=\n-----END CERTIFICATE-----\n")
+                native[str(n)] = {"listen": "127.0.0.1:9443", "tls": {"certificate": str(cert)}}
+            for idx, (operation, _) in enumerate(ha.RESTORES):
+                target = generations[idx + 1]
+                template = {"tenant": TENANT, "source_incarnation": generations[idx], "target_incarnation": target,
+                            "materialization": {"target_incarnation": target, "voters": {str(n): {} for n in voters}},
+                            "target_nodes": {str(n): {"node_id": n} for n in voters}}
+                routes[operation] = {"tenant": TENANT, "source_incarnation": generations[idx], "source_purpose_sha256": "ac" * 32,
+                                     "targets": {str(n): {"node": {"node_id": n}, "replication": {}, "client": {
+                                         "endpoint": members[str(n)]["endpoint"], "server_certificate_pins": ["da" * 32]}} for n in voters}}
+                profile = {"tenant": TENANT, "resource": {"kind": "database", "incarnation": target},
+                           "administrative_members": {}, "family_id": "workload"}
+                plan["restores"][operation] = {
+                    "template": write_json(Path(work) / (operation + ".json"), template),
+                    "data_profile": write_json(Path(work) / (operation + "-profile.json"), profile),
+                    "targets": ["/target-node"], "native_endpoints": {str(n): f"https://node-{n}:9443" for n in voters},
+                    "operator_profile": write_json(Path(work) / (operation + "-operator.json"),
+                                                   {**profile, "family_id": "backup-op", "administrative_members": members})}
+            controls = [(f"control-{n}", f"/control-{n}", {"control": {"lifecycle": {"recovery": {"routes": routes}}}})
+                        for n in [1, 2, 3]]
+
+            def recovered_status(argv):
+                profile = json.loads(Path(argv[2]).read_bytes())
+                self.assertEqual(profile["family_id"], "backup-op")
+                member, = profile["administrative_members"]
+                gen = profile["resource"]["incarnation"]
+                # The observing voter is 10. Elections select a different leader for each generation.
+                selected = 11 if gen == generations[1] else 12
+                return cap.canonical({"mode": "replicated", "observation": "local_committed_state", "incarnation": gen,
+                                      "node_id": int(member), "leader": selected, "raft_voters": voters,
+                                      "raft_applied_index": 29, "revision": 27})
+
+            def poll(label, argv, ready, polls):
+                raw = recovered_status(argv)
+                self.assertTrue(ready(0, raw))
+                return raw
+            io.poll.side_effect = poll
+
+            def command(step, argv, *args):
+                if step.endswith("-leader-status"):
+                    return recovered_status(argv)
+                if "-configuration-" in step:
+                    self.assertEqual(argv[1:3], ["control-recovery", "configuration-digest"])
+                    self.assertEqual(argv[-1], step.split("-configuration-")[0])
+                    return ("de" * 32).encode()
+                operation = step.split("-", 1)[0] + "-restore"
+                idx = 0 if operation == "filesystem-restore" else 1
+                if "-backup-" in step:
+                    if step.endswith("-create"):
+                        backups.append((argv[3], argv[4]))
+                        session = str(uuid.uuid4())
+                        checkpoint = {"tenant": TENANT, "source_incarnation": generations[idx],
+                                      "revision": [20, 27][idx], "backup_id": session,
+                                      **dict.fromkeys(("resident_sha256", "manifest_ciphertext_sha256",
+                                                       "key_lineage_digest"), "ab" * 32)}
+                        write_json(argv[5], checkpoint)
+                        return cap.canonical({"checkpoint": argv[5], "session_id": session})
+                    checkpoint = io.read("ops/" + step.split("-backup-")[0] + "-backup/checkpoint.json")
+                    if step.endswith("-status"):
+                        return cap.canonical({"source_purpose_sha256": "ac" * 32,
+                                              "intent": {"session_id": checkpoint["backup_id"], "revision": checkpoint["revision"]},
+                                              "outcome": {"outcome": "complete", "checkpoint": checkpoint}})
+                    return cap.canonical(checkpoint)
+                if step.endswith("-start"):
+                    inputs[operation] = json.loads(Path(argv[4]).read_bytes())
+                    write_json(argv[5], {"format": 1, "operation": {"kind": "start", "request": inputs[operation]}})
+                    pubs[operation] = str(uuid.uuid4())
+                request = inputs[operation]
+                if step.endswith("-route-publication"):
+                    return cap.canonical({"operation_id": request["operation_id"], "phase_id": pubs[operation],
+                                          "phase": "publish", "resolved_revision": 9, "prepared_revision": 7,
+                                          "input": {"kind": "publish_route", "input": {
+                                              "expected_source_incarnation": generations[idx],
+                                              "target_incarnation": generations[idx+1], "target_voters": voters}},
+                                          "outcome": {"kind": "route_published", "outcome": {"revision": 9}}})
+                return cap.canonical({"request": request, "request_sha256": "ad" * 32,
+                                      "phase": "prepare" if step.endswith("-start") else "finished",
+                                      "route_publication": pubs[operation]})
+
+            io.command.side_effect = command
+            verify = mock.Mock()
+            initial = cap.backup_session(io, "filesystem-backup", "disk", "/kasumid", "/source-operator", TENANT, INCARNATION, 20)
+            self.assertEqual(ha.recover_and_verify(io, plan, RUN_ID, TENANT, INCARNATION, initial, "/status",
+                                                   {"/target-node": "target"}, controls, native, verify), ["target"])
+            self.assertEqual(backups, [("/source-operator", "disk"),
+                                       (str(Path(work) / "ops/filesystem-restore/operator-11.json"), "objects")])
+            fs_verify, s3_verify = (verify.call_args_list[i].args[1] for i in [0, 2])
+            self.assertEqual((fs_verify["family_id"], s3_verify["family_id"]), ("workload", "workload"))
+            self.assertEqual((fs_verify["native_endpoint"], s3_verify["native_endpoint"]),
+                             ("https://node-11:9443", "https://node-12:9443"))
+            self.assertEqual([c.args[2] for c in verify.call_args_list],
+                             [generations[1], generations[1], generations[2]])
+            self.assertEqual(sum(call.args[0] == "target" for call in io.serve.call_args_list), 1)
+            self.assertNotEqual(inputs["filesystem-restore"]["operation_id"], inputs["s3-restore"]["operation_id"])
+            for req in inputs.values():
+                self.assertEqual(req["materialization"]["backup_id"], req["checkpoint"]["backup_id"])
+                self.assertEqual(req["source_incarnation"], req["checkpoint"]["source_incarnation"])
+
+    def test_recovered_operator_refuses_unenrolled_member_pin_before_status(self):
+        with tempfile.TemporaryDirectory() as work:
+            roster = {"10": {"endpoint": "https://node10:9444", "certificate_pins": ["ab" * 32]}}
+            profile = {"tenant": TENANT, "resource": {"kind": "database", "incarnation": INCARNATION},
+                       "administrative_members": {"10": {**roster["10"], "certificate_pins": ["de" * 32]}}}
+            io = mock.Mock()
+            spec = {"operator_profile": write_json(Path(work) / "operator.json", profile),
+                    "native_endpoints": {"10": "https://node10:9443"}}
+            io.config.side_effect = lambda _, path: path
+            with self.assertRaisesRegex(ValueError, "published installation"):
+                ha.recovered_leader_profiles(io, "filesystem-restore", spec, roster, {"10": {}}, profile, "/status", INCARNATION)
+            io.poll.assert_not_called()
+
+    def test_reject_original_generation_reuse_and_substituted_backup_or_publication(self):
+        active, target, identifier = (str(uuid.uuid4()) for _ in range(3))
+        checkpoint = {"source_incarnation": active, "tenant": TENANT, "backup_id": str(uuid.uuid4())}
+        template = {"tenant": TENANT, "source_incarnation": active, "target_incarnation": target,
+                    "materialization": {"target_incarnation": target}, "target_nodes": {"3": {}}}
+        recovered = {"tenant": TENANT, "resource": {"kind": "database", "incarnation": target}}
+        for changed in ({**template, "source_incarnation": INCARNATION},
+                        {**template, "materialization": {**template["materialization"], "backup_id": INCARNATION}},
+                        {**template, "source_purpose_sha256": "be" * 32}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                ha.recovery_request(changed, identifier, TENANT, active, checkpoint, "ad" * 32, recovered, {active})
+        request = ha.recovery_request(template, identifier, TENANT, active, checkpoint, "ad" * 32, recovered, {active})
+        record = {"phase": "finished", "route_publication": str(uuid.uuid4())}
+        publication = {"operation_id": identifier, "phase_id": record["route_publication"], "phase": "publish",
+                       "input": {"kind": "publish_route", "input": {"expected_source_incarnation": INCARNATION,
+                                 "target_incarnation": target, "target_voters": [3]}},
+                       "outcome": {"kind": "route_published", "outcome": {"revision": 4}},
+                       "prepared_revision": 1, "resolved_revision": 4}
+        with self.assertRaisesRegex(ValueError, "published route differs"):
+            ha.published_generation(request, record, publication)
 
 
 class ReplayTests(unittest.TestCase):

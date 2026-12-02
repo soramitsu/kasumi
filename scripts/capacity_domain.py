@@ -1129,6 +1129,11 @@ def churn(io, attempt, label, round_index, plan, data_profile_path, ctl):
 
 
 def backup(io, operation, alias, kasumid, operator, tenant, incarnation, revision):
+    checkpoint, _ = backup_session(io, operation, alias, kasumid, operator, tenant, incarnation, revision)
+    return checkpoint
+
+
+def backup_session(io, operation, alias, kasumid, operator, tenant, incarnation, revision):
     path = io.path("ops/" + operation + "/checkpoint.json")
     created = parse_json(io.command(operation + "-create", [kasumid, "backup", "create", operator, alias, path],
                                     MAINTENANCE_TIMEOUT), "backup create response")
@@ -1140,7 +1145,7 @@ def backup(io, operation, alias, kasumid, operator, tenant, incarnation, revisio
                           "backup verification")
     checkpoint_facts(created, checkpoint, status, verified, path, tenant, incarnation, revision)
     io.record(("operations", operation, "checkpoint"), checkpoint)
-    return checkpoint
+    return checkpoint, status
 
 
 def renewal_argv(io, profile):
