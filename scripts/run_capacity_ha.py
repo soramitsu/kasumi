@@ -82,6 +82,26 @@ def port(endpoint):
     return int(endpoint.rstrip("/").rsplit(":", 1)[1])
 
 
+def check_control_routes(members, pools):
+    """Each origin and leaf pin must identify that voter in the installed Data-side Control routes."""
+    def origin(endpoint):
+        url = urlsplit(endpoint)
+        require(url.scheme == "https" and url.hostname and url.username is None and url.password is None
+                and not url.query and not url.fragment and url.path in ("", "/"), "invalid Control administrative origin")
+        return url.hostname, url.port or 443
+
+    installed = {}
+    for pool in pools:
+        for member, route in pool.items():
+            address = origin(route["endpoint"])
+            for pin in route["certificate_pins"]:
+                installed.setdefault((address, pin), set()).add(member)
+    for member, route in members.items():
+        address, pins = origin(route["endpoint"]), route["certificate_pins"]
+        require(pins and all(cap.HEX.fullmatch(pin) and installed.get((address, pin)) == {member} for pin in pins),
+                "Control administrative endpoint and pins do not identify the enrolled voter")
+
+
 def admitted_topology(io, plan, paths, digests):
     """The admitted nine-process installation, bound to retained configuration bytes."""
     retained = io.config("ha-topology", plan["topology"])
@@ -132,6 +152,8 @@ def check_data(plan, nodes, configs, profiles, observers):
             and control["administrative_members"].keys() <= controls.keys()
             and all(control["resource"] == {"kind": "control", "incarnation": c["incarnation"]}
                     for c in controls.values()), "Control profile does not select its installed Control group")
+    check_control_routes(control["administrative_members"],
+                         [configs[n["id"]]["remote_control"]["endpoints"] for n in data])
     require(sorted(map(int, observers)) == voters, "observer profiles do not cover the data voters")
     for member, profile in observers.items():
         selected = list(profile["administrative_members"].items())

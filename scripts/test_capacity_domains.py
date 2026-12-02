@@ -591,6 +591,20 @@ class LimitAndOutputTests(unittest.TestCase):
 
 
 class HARecoveryTests(unittest.TestCase):
+    def test_control_member_routes_reject_relabeled_endpoints_and_unenrolled_pins(self):
+        first = {"endpoint": "https://control-1", "certificate_pins": ["ab" * 32]}
+        second = {"endpoint": "https://control-2", "certificate_pins": ["cd" * 32]}
+        roster = {"1": first, "2": second}
+        rotation = {"1": {**first, "certificate_pins": ["ef" * 32]}, "2": second}
+        ha.check_control_routes({"1": {"endpoint": "https://Control-1:443/",
+                                      "certificate_pins": ["ab" * 32, "ef" * 32]}}, [roster, rotation])
+        wrong = [second, {**first, "endpoint": second["endpoint"]}, {**first, "certificate_pins": ["12" * 32]}]
+        for route in wrong:
+            with self.subTest(route=route), self.assertRaisesRegex(ValueError, "do not identify"):
+                ha.check_control_routes({"1": route}, [roster])
+        with self.assertRaisesRegex(ValueError, "do not identify"):
+            ha.check_control_routes({"1": first}, [roster, {"1": rotation["1"], "2": first}])
+
     def test_control_renewal_and_publication_select_the_reported_member_of_the_original_pool(self):
         controls, voters = [1, 2, 3], [4, 5, 6]
         members = {str(i): {"endpoint": f"https://control-{i}:9444", "certificate_pins": [f"{i:02x}" * 32]}
