@@ -176,6 +176,9 @@ async fn real_three_voter_raft_and_learner_replicate_and_read_over_pinned_mutual
             heartbeat_interval: 100,
             election_timeout_min: 500,
             election_timeout_max: 900,
+            // The read-index probes below address the same elected leader throughout.
+            // All voters still grant votes and must acknowledge real TLS requests.
+            enable_elect: id == 1,
             snapshot_policy: SnapshotPolicy::Never,
             ..Config::default()
         };
@@ -274,17 +277,23 @@ async fn real_three_voter_raft_and_learner_replicate_and_read_over_pinned_mutual
     );
     groups[leader]
         .add_learner(4, BasicNode::new("http://untrusted.invalid"))
-        .await?;
+        .await
+        .context("add learner over pinned TLS")?;
     ensure!(
         groups[leader]
             .write(kasumi_raft::ApplicationProposal::generated(
                 b"quorum-durable-over-tls".to_vec()
             ))
-            .await?
+            .await
+            .context("replicate the application command over pinned TLS")?
             == b"quorum-durable-over-tls",
         "wrong replicated response"
     );
-    let target = groups[leader].linearizable_barrier().await?.unwrap();
+    let target = groups[leader]
+        .linearizable_barrier()
+        .await
+        .context("establish the applied read index after adding the learner")?
+        .context("the applied command must have a read index")?;
     for (index, group) in groups.iter().enumerate() {
         group
             .raft()
