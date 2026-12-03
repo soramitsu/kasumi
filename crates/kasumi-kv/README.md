@@ -66,8 +66,10 @@ directory, the writer orders up to 16 distinct row edits together to copy each
 fitting leaf and its ancestors once. Interleaved row keys can therefore share
 pages. For a two-level directory, distinct puts that fit across sibling
 leaves copy each affected leaf once and their shared root once. Repeated keys
-and table creation delimit runs. Sequential inserts that
-reach a leaf boundary publish the fitting prefix before splitting the leaf.
+and table creation delimit runs. When a sorted run fills a leaf and then
+overflows it, the writer splits at the ordinary balanced boundary and fills
+the right leaf with the remaining inserts that fit. It writes both leaves
+and rebuilds their shared path once.
 
 Operation records may span segments; an individual value never does. Record
 checksums bind their group, physical position, batch, and preceding commit.

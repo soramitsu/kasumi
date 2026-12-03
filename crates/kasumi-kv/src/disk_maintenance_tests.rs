@@ -4,12 +4,12 @@
 
 use super::*;
 use crate::directory::DirectoryWalker;
-use crate::group::FileKind;
 use crate::root::CompactionPhase;
 use std::collections::BTreeMap;
 
 const SEGMENT_CAPACITY: u64 = 16 << 10;
 const ARENA_PAGES: u64 = 16;
+const PIN_INTERVAL: usize = 97;
 const ARENA_CAPACITY: u64 =
     crate::arena::HEADER_BYTES as u64 + ARENA_PAGES * crate::directory::DIRECTORY_PAGE_BYTES as u64;
 
@@ -36,26 +36,30 @@ fn geometry_with(state: &mut DiskState, policy: MaintenancePolicy) {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Usage {
-    segment_files: u64,
-    segment_bytes: u64,
-    arena_files: u64,
-    arena_bytes: u64,
+    files: u64,
+    bytes: u64,
 }
 
 impl Usage {
-    fn files(&self) -> u64 {
-        self.segment_files + self.arena_files
-    }
-    fn bytes(&self) -> u64 {
-        self.segment_bytes + self.arena_bytes
-    }
+    // Count each peak at a real commit. Segment and arena maxima can occur
+    // at different times as the compactor retires one file kind at a time.
     fn max(self, other: Self) -> Self {
         Self {
-            segment_files: self.segment_files.max(other.segment_files),
-            segment_bytes: self.segment_bytes.max(other.segment_bytes),
-            arena_files: self.arena_files.max(other.arena_files),
-            arena_bytes: self.arena_bytes.max(other.arena_bytes),
+            files: self.files.max(other.files),
+            bytes: self.bytes.max(other.bytes),
         }
+    }
+
+    fn assert_bounded_by(self, baseline: Self) {
+        // Allow one segment and one directory arena at a file-roll boundary.
+        assert!(
+            self.files <= baseline.files + 2,
+            "files grew: {baseline:?} to {self:?}"
+        );
+        assert!(
+            self.bytes <= baseline.bytes + SEGMENT_CAPACITY + ARENA_CAPACITY,
+            "bytes grew: {baseline:?} to {self:?}"
+        );
     }
 }
 
@@ -71,17 +75,8 @@ fn usage(group: &InMemoryGroup) -> Usage {
         .unwrap();
     let mut usage = Usage::default();
     for file in files {
-        let len = group.len(file).unwrap();
-        match file.kind {
-            FileKind::Segment => {
-                usage.segment_files += 1;
-                usage.segment_bytes += len;
-            }
-            FileKind::Directory => {
-                usage.arena_files += 1;
-                usage.arena_bytes += len;
-            }
-        }
+        usage.files += 1;
+        usage.bytes += group.len(file).unwrap();
     }
     usage
 }
@@ -118,7 +113,7 @@ fn check_model(state: &mut DiskState, model: &BTreeMap<u32, Vec<u8>>) {
 /// `Database::begin_write` does. Asserts that usage plateaus and returns the
 /// final status.
 fn steady_stream(
-    pins_every: Option<usize>,
+    pinned_baseline: Option<Usage>,
     policy: MaintenancePolicy,
     commits: usize,
 ) -> StorageMaintenanceStatus {
@@ -138,6 +133,14 @@ fn steady_stream(
     let mut window = Usage::default();
     let mut tail = Usage::default();
     let mut live_pins: std::collections::VecDeque<(usize, SnapshotPin)> = Default::default();
+    // Pinned roots can reach their high-water mark early, depending on
+    // which files their generations span. Compare equal halves for that
+    // workload and also check its independent baseline at every commit.
+    let window_start = if pinned_baseline.is_some() {
+        0
+    } else {
+        commits / 4
+    };
     let budget = state.inline_maintenance_budget();
     for index in 0..commits {
         let progress = state.maintenance_step(budget).unwrap();
@@ -148,31 +151,32 @@ fn steady_stream(
             .commit(&[Operation::put("accounts", key.to_be_bytes(), value.clone())])
             .unwrap();
         model.insert(key, value);
-        if let Some(every) = pins_every {
-            if index % every == 0 {
+        let now = usage(&group);
+        if let Some(baseline) = pinned_baseline {
+            now.assert_bounded_by(baseline);
+            if index % PIN_INTERVAL == 0 {
                 live_pins.push_back((index, state.snapshot().unwrap()));
             }
-            // Bounded lifetime: every pin is dropped 4 * every commits later.
+            // Keep four overlapping generations of pins.
             while live_pins
                 .front()
-                .is_some_and(|(taken, _)| index - taken >= 4 * every)
+                .is_some_and(|(taken, _)| index - taken >= 4 * PIN_INTERVAL)
             {
                 live_pins.pop_front();
             }
         }
-        let now = usage(&group);
         if index % 2000 == 0 {
             let status = state.maintenance_status().unwrap();
             eprintln!(
                 "steady_stream commit={index} files={} bytes={} phase={:?} cycles={} reclaimed={}",
-                now.files(),
-                now.bytes(),
+                now.files,
+                now.bytes,
                 status.phase,
                 status.cycles_completed,
                 status.reclaimed_files_total
             );
         }
-        if (commits / 4..commits / 2).contains(&index) {
+        if (window_start..commits / 2).contains(&index) {
             window = window.max(now);
         } else if index >= commits / 2 {
             tail = tail.max(now);
@@ -181,7 +185,7 @@ fn steady_stream(
     drop(live_pins);
     let status = state.maintenance_status().unwrap();
     eprintln!(
-        "steady_stream pins={pins_every:?} retained_garbage_percent={} window={window:?} tail={tail:?} cycles={} reclaimed_files={} relocated={} invalidations={} deferrals={}",
+        "steady_stream pinned_baseline={pinned_baseline:?} retained_garbage_percent={} window={window:?} tail={tail:?} cycles={} reclaimed_files={} relocated={} invalidations={} deferrals={}",
         policy.retained_garbage_percent,
         status.cycles_completed,
         status.reclaimed_files_total,
@@ -191,14 +195,7 @@ fn steady_stream(
     );
     assert!(status.cycles_completed >= 2, "{status:?}");
     assert!(status.reclaimed_files_total > 0);
-    assert!(
-        tail.files() <= window.files() + 2,
-        "files grew: window {window:?} tail {tail:?}"
-    );
-    assert!(
-        tail.bytes() <= window.bytes() + SEGMENT_CAPACITY + ARENA_CAPACITY,
-        "bytes grew: window {window:?} tail {tail:?}"
-    );
+    tail.assert_bounded_by(window);
     check_model(&mut state, &model);
     status
 }
@@ -251,7 +248,15 @@ fn steady_commit_stream_plateaus() {
 
 #[test]
 fn steady_stream_with_bounded_lifetime_pins_plateaus() {
-    steady_stream(Some(97), policy(), 20_000);
+    // Maximum simultaneous segment + directory usage on ec0e5db0.
+    steady_stream(
+        Some(Usage {
+            files: 69,
+            bytes: 8_357_360,
+        }),
+        policy(),
+        20_000,
+    );
 }
 
 #[test]
@@ -355,10 +360,10 @@ fn crash_loop_with_policy(selected_policy: MaintenancePolicy) {
         "relocated {relocated} over {cycles} cycles of {live_value_bytes}"
     );
     assert!(
-        later_peak.files() <= peak.files() + 2,
+        later_peak.files <= peak.files + 2,
         "files grew across reopens: {peak:?} then {later_peak:?}"
     );
-    assert!(later_peak.bytes() <= peak.bytes() + SEGMENT_CAPACITY + ARENA_CAPACITY);
+    assert!(later_peak.bytes <= peak.bytes + SEGMENT_CAPACITY + ARENA_CAPACITY);
     // Finishing the active cycle leaves the store Idle with no garbage.
     drive_cycle(&mut state, STEP);
     assert_eq!(phase(&state), CompactionPhase::Idle);
@@ -652,11 +657,12 @@ fn randomized_model_interleavings_preserve_reachability() {
 /// selected evacuation and authenticated reads are exercised across several cycles.
 #[test]
 fn earlier_compaction_150_with_pinned_snapshot_churn_plateaus() {
-    // Long enough for the second half to measure the plateau: at 150% the
-    // first cycles under pinned churn peak once (73 files at commit ~6,000)
-    // before settling, and 8,000 commits put that peak in the tail.
+    // The same high-water measurement on ec0e5db0 with the earlier trigger.
     let status = steady_stream(
-        Some(97),
+        Some(Usage {
+            files: 71,
+            bytes: 7_759_340,
+        }),
         MaintenancePolicy {
             growth_percent: 150,
             ..policy()

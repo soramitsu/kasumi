@@ -472,6 +472,45 @@ fn root_leaf_noops_missing_deletes_and_empty_result_do_not_append_pages() {
 }
 
 #[test]
+fn tail_split_stops_at_second_leaf_capacity_and_preserves_ancestor_counts() {
+    let backend = MemoryPages::default();
+    let admission = Admission::new(256 << 10);
+    let original = long_model(8);
+    let old = build_model(&backend, &original);
+    assert_eq!(old.height, 2);
+    // Three maximum-width keys fit per page. Fill the last leaf, split it,
+    // skip a missing delete, then fill its right sibling. The next put must
+    // stay with the caller. Adding a fourth separator also splits the parent.
+    let keys: Vec<_> = (18..23).map(long_key).collect();
+    let edits: Vec<_> = keys.iter().enumerate().map(|(i, key)| DirectoryEdit {
+        key: DirectoryKey::row("t", key),
+        value: (i != 2).then(|| value(2, i as u64)),
+    }).collect();
+    let mut workspace = DirectoryWriteWorkspace::for_edits(admission.clone()).unwrap();
+    let mut mutator = DirectoryMutator::new(&backend, &mut workspace).unwrap();
+    let before = backend.pages.lock().unwrap().len();
+    let (next, consumed) = mutator.try_set_leaf_batch(old, 2, &edits).unwrap().unwrap();
+    assert_eq!(consumed, 4);
+    assert_eq!(next.height, 3);
+    {
+        let pages = backend.pages.lock().unwrap();
+        assert_eq!(pages.len() - before, 5);
+        // The ordinary fourth-key split puts two rows on each side. Only
+        // the right leaf gains the later put.
+        assert_eq!(le_u16(&pages[before][46..48]), 2);
+        assert_eq!(le_u16(&pages[before + 1][46..48]), 3);
+    }
+    let mut model = original.clone();
+    for edit in &edits[..consumed] {
+        if let Some(value) = edit.value {
+            model.insert(("t".into(), Some(edit.key.row.unwrap().to_vec())), value);
+        }
+    }
+    assert_directory_model(&backend, admission.clone(), mutator.finish(next).unwrap(), &model);
+    assert_directory_model(&backend, admission, old, &original);
+}
+
+#[test]
 fn oversized_leaf_declines_before_effects_and_allows_normal_fallback() {
     let backend = MemoryPages::default();
     let admission = Admission::new(256 << 10);

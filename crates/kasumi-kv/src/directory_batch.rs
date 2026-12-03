@@ -14,8 +14,8 @@ impl DirectoryMutator<'_> {
     /// Merge a fitting prefix routed to the first edit's leaf. Success returns
     /// the new private root and the number of consumed edits (>= 2).
     /// `None` requires the ordinary editor: no page has been appended and this
-    /// mutator remains reusable. A changed result appends one leaf and one copy
-    /// of each ancestor; only the enclosing `finish` synchronizes the pages.
+    /// mutator remains reusable. Tail inserts can share a balanced leaf split
+    /// and the ascent to the root. Only `finish` synchronizes the pages.
     pub(crate) fn try_set_leaf_batch(
         &mut self,
         root: DirectoryRoot,
@@ -82,13 +82,13 @@ impl DirectoryMutator<'_> {
     }
 }
 impl Editor<'_> {
-    fn merge_leaf_batch(
+    fn merge_leaf_batch<'buf>(
         &self,
         root: DirectoryRoot,
         generation: u64,
         edits: &[DirectoryEdit<'_>],
-        input: &mut [u8],
-        output: &mut PendingPage<&mut [u8]>,
+        mut input: &'buf mut [u8],
+        output: &mut PendingPage<&'buf mut [u8]>,
     ) -> Result<Option<(DirectoryRoot, usize)>, CoreError> {
         let mut path = [None; MAX_HEIGHT];
         let mut separator_lengths = [0; MAX_HEIGHT];
@@ -180,11 +180,9 @@ impl Editor<'_> {
             };
             if let Some(value) = edit.value {
                 if !output.fits(edit.key.encoded_len(), LEAF_VALUE_BYTES) {
-                    // Past the last existing key, the page is already a
-                    // complete merge of the preceding edits. Publish that
-                    // fitting prefix together before the next edit splits.
-                    if at == used && old.is_none() && next_edit >= 2 {
-                        count = next_edit;
+                    // The complete merged prefix and the overflowing insert
+                    // can share an ordinary split and a single ascent.
+                    if at == used && old.is_none() && next_edit != 0 {
                         break;
                     }
                     return Ok(None);
@@ -197,7 +195,8 @@ impl Editor<'_> {
         }
 
         let mut next_root = DirectoryRoot { generation, ..root };
-        if !changed {
+        let tail = &edits[next_edit..];
+        if !changed && tail.is_empty() {
             return Ok(Some((next_root, count)));
         }
         // Removing a nonroot leaf changes topology. The ordinary editor owns
@@ -212,7 +211,7 @@ impl Editor<'_> {
             .ok_or(CoreError::new(crate::CoreErrorCause::InvalidInput(
                 "directory entry count overflow",
             )))?;
-        if output.count != 0 {
+        if output.count != 0 && tail.is_empty() {
             let minimum_len = decode_key(&output.buffer[HEADER_BYTES..output.used])?.1;
             for index in (0..depth).rev() {
                 let frame = path[index].expect("descent recorded parent");
@@ -233,6 +232,18 @@ impl Editor<'_> {
         }
         let replacement = if output.count == 0 {
             Replacement::default()
+        } else if !tail.is_empty() {
+            // A split can propagate to the root. At a format limit, defer to
+            // the single-edit path before writing any private page.
+            if usize::from(root.height) == MAX_HEIGHT
+                || next_root.entries.checked_add(tail.len() as u64).is_none()
+            {
+                return Ok(None);
+            }
+            let (replacement, appended) =
+                self.split_leaf_with_tail(&mut next_root, &mut input, output, tail)?;
+            count = next_edit + appended;
+            replacement
         } else {
             // Leaf and every ancestor fit. This is the first append; reuse the
             // ordinary writer's canonical framing, digest checks and ascent.
@@ -258,6 +269,53 @@ impl Editor<'_> {
             (input, output),
         )
         .map(|root| Some((root, count)))
+    }
+
+    fn split_leaf_with_tail<'buf>(
+        &self,
+        root: &mut DirectoryRoot,
+        input: &mut &'buf mut [u8],
+        output: &mut PendingPage<&'buf mut [u8]>,
+        tail: &[DirectoryEdit<'_>],
+    ) -> Result<(Replacement, usize), CoreError> {
+        // All old entries are consumed. Swap the buffers to read the merged
+        // prefix in place, then use the same split point as a single insert.
+        // Further tail puts can fill the new right leaf without changing
+        // its separator or copying either leaf or their ancestors again.
+        let first = tail[0];
+        let used = output.used;
+        let records = usize::from(output.count) + 1;
+        let payload = used - HEADER_BYTES + first.key.encoded_len() + LEAF_VALUE_BYTES;
+        std::mem::swap(input, &mut output.buffer);
+        output.reset();
+        let mut writer = self.output(output, *root, 0, payload, records);
+        let mut at = HEADER_BYTES;
+        while at < used {
+            let (entry, end) = page_entry(input, at, used)?;
+            writer.append(entry.key, entry.value, 1)?;
+            at = end;
+        }
+        let mut encoded = [0; LEAF_VALUE_BYTES];
+        first
+            .value
+            .expect("overflowing insert")
+            .encode(&mut encoded);
+        writer.append(first.key, &encoded, 1)?;
+        root.entries += 1;
+        let mut consumed = 1;
+        for edit in &tail[1..] {
+            if let Some(value) = edit.value {
+                if !writer.page.fits(edit.key.encoded_len(), LEAF_VALUE_BYTES) {
+                    break;
+                }
+                value.encode(&mut encoded);
+                writer.page.append(edit.key, &encoded, 1)?;
+                root.entries += 1;
+            }
+            // Deletes beyond the last existing key are misses.
+            consumed += 1;
+        }
+        Ok((writer.finish()?, consumed))
     }
 }
 

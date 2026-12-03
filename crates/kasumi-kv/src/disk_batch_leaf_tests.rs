@@ -81,7 +81,7 @@ fn sixteen_sorted_updates_copy_one_multileaf_path_and_keep_both_snapshots_hot() 
 }
 
 #[test]
-fn sorted_appends_fill_the_remaining_leaf_space_before_splitting() {
+fn sorted_appends_write_only_the_final_split_leaves_and_root() {
     let reads = Reads::new(InMemoryGroup::new());
     let admission = Admission::new(16 << 20);
     let mut state = create(reads.clone(), admission.clone(), LARGE_CACHE);
@@ -98,10 +98,7 @@ fn sorted_appends_fill_the_remaining_leaf_space_before_splitting() {
         .unwrap();
     let after = state.arena.stats().unwrap();
     let written = after.pages_written - before.pages_written;
-    assert_eq!(
-        written, 6,
-        "one fill, a leaf split with its new root, then one path copy"
-    );
+    assert_eq!(written, 3, "two balanced leaves and their new root");
     assert_eq!(after.syncs - before.syncs, 1);
     for id in 48..64 {
         assert_eq!(value(&mut state, &old, &padded_key(id)), None);

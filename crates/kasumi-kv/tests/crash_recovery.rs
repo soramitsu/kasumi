@@ -443,10 +443,18 @@ fn prime_cache(core: &Core, byte_limit: u64) {
 }
 
 fn verify_failed_commit_effects(cache_bytes: u64, format: DirectoryPageFormat) {
+    // Force the same commit to split the leaf and append more rows to its
+    // right sibling. Inject faults at both leaf writes and their new root.
+    let tail = b"defgh".map(|byte| vec![byte; 4096]);
+    let mut batch = Vec::from(replacement());
+    batch.extend(
+        tail.iter()
+            .map(|key| Operation::put("items", key.as_slice(), [key[0]])),
+    );
     let (counting_core, counting_backend) = baseline_with_format(format);
     prime_cache(&counting_core, cache_bytes);
     counting_backend.inject(usize::MAX, FailureMode::Before);
-    counting_core.commit(&replacement()).unwrap();
+    counting_core.commit(&batch).unwrap();
     let effect_count = counting_backend.effects();
     assert!(
         effect_count > 10,
@@ -464,7 +472,7 @@ fn verify_failed_commit_effects(cache_bytes: u64, format: DirectoryPageFormat) {
             let snapshot = core.snapshot().unwrap();
             backend.inject(ordinal, mode);
             assert!(matches!(
-                core.commit(&replacement()),
+                core.commit(&batch),
                 Err(original) if original.is_unknown_commit()
                     || matches!(original.rejected_cause(), Some(kasumi_kv::CoreErrorCause::Io(_)))
             ));
@@ -489,6 +497,12 @@ fn verify_failed_commit_effects(cache_bytes: u64, format: DirectoryPageFormat) {
                 observed == old || observed == new,
                 "partial batch after effect {ordinal}: {observed:?}"
             );
+            for key in &tail {
+                assert_eq!(
+                    read(&reopened, key),
+                    (observed == new).then(|| vec![key[0]])
+                );
+            }
         }
     }
 }

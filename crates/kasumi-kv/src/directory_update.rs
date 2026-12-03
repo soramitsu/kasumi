@@ -667,8 +667,8 @@ impl Editor<'_> {
     }
 
     /// Rebuild one previously validated path from its replacement leaf upward.
-    /// The ordinary editor may split/collapse it. A batch caller proves its
-    /// one-child replacement fits every parent before its first append.
+    /// A leaf split may propagate to the root. A single-leaf batch checks
+    /// that its one-child replacement fits every parent before appending.
     fn finish_path(
         &self,
         root: DirectoryRoot,
