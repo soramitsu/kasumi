@@ -1,0 +1,6 @@
+name = "kasumi_verification"
+version = "0.1.0"
+defaultTargets = ["Kasumi"]
+
+[[lean_lib]]
+name = "Kasumi"

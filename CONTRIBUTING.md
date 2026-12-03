@@ -26,6 +26,10 @@ cargo fmt --all --check
 python3 -m unittest discover -s scripts -p 'test_*.py'
 ```
 
+Run `python3 verification/lean/check.py` to check the formal command properties.
+The [Lean command proof guide](verification/lean/README.md) identifies the
+checked properties and their assumptions.
+
 To try a change against a running database, `scripts/dev_standalone.py start`
 creates and supervises a disposable loopback installation from the binaries in
 `target/debug`, and `stop --remove` deletes it. The
