@@ -19,6 +19,8 @@ struct QuotaState {
     fault: ReplyFault,
     hide_receipts: bool,
     resolve_unavailable: bool,
+    policy_epoch: u64,
+    resolves: usize,
     revision: u64,
     committed_batches: usize,
     read_documents: usize,
@@ -30,6 +32,7 @@ struct QuotaState {
 struct QuotaBackend {
     state: Arc<Mutex<QuotaState>>,
     before_next_mutation: Option<Arc<tokio::sync::Barrier>>,
+    snapshot_epoch: Option<u64>,
 }
 
 impl QuotaBackend {
@@ -131,7 +134,8 @@ impl CustodyBackend for QuotaBackend {
         _: Duration,
     ) -> anyhow::Result<Option<MutationReceipt>> {
         tokio::task::yield_now().await;
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.resolves += 1;
         ensure!(!state.resolve_unavailable, "receipt service unavailable");
         Ok(if state.hide_receipts {
             None
@@ -145,14 +149,17 @@ impl CustodyBackend for QuotaBackend {
         collection: &str,
         ids: &[String],
         _: Duration,
-    ) -> anyhow::Result<Vec<Option<Document>>> {
+    ) -> anyhow::Result<CustodySnapshot> {
         tokio::task::yield_now().await;
         let mut state = self.state.lock().unwrap();
         state.read_documents += ids.len();
-        Ok(ids
-            .iter()
-            .map(|id| state.records.get(&(collection.into(), id.clone())).cloned())
-            .collect())
+        Ok(CustodySnapshot {
+            policy_epoch: self.snapshot_epoch.unwrap_or(state.policy_epoch),
+            documents: ids
+                .iter()
+                .map(|id| state.records.get(&(collection.into(), id.clone())).cloned())
+                .collect(),
+        })
     }
 }
 
@@ -319,10 +326,12 @@ async fn quota_refusal_with_conflicting_retained_chunk_never_dispatches_successo
 }
 
 #[tokio::test]
-async fn persistent_quota_records_one_new_refusal_per_invocation_then_exhausts() {
+async fn search_finds_every_numeric_frontier_then_limits_each_policy_epoch() {
     let backend = QuotaBackend::default();
     reject_original(&backend).await;
+    let prefix = quota_retry_prefix(&backend.state.lock().unwrap().dispatched[0]).unwrap();
     for attempt in 1..=MAX_QUOTA_RETRIES {
+        let previous_resolves = backend.state.lock().unwrap().resolves;
         let result = backend
             .custody()
             .append_many(&[(component(0), b"original")], RETRY_TEST_TIMEOUT)
@@ -334,19 +343,173 @@ async fn persistent_quota_records_one_new_refusal_per_invocation_then_exhausts()
         let state = backend.state.lock().unwrap();
         assert_eq!(state.receipts.len(), attempt + 1);
         assert_eq!(state.dispatched.len(), attempt + 1);
+        assert_eq!(
+            state.dispatched[attempt].idempotency_key,
+            format!("{prefix}{attempt}")
+        );
+        // Base, /64, six bisections, and one resolution of the new refusal.
+        assert_eq!(state.resolves - previous_resolves, 9);
     }
-    backend.state.lock().unwrap().rejected = None;
-    assert!(matches!(
+    for expected_resolves in [4, 3] {
+        let previous_resolves = backend.state.lock().unwrap().resolves;
+        assert!(matches!(
+            backend
+                .custody()
+                .append_many(&[(component(0), b"original")], RETRY_TEST_TIMEOUT)
+                .await,
+            Err(CustodyError::RetryLimitReached)
+        ));
+        assert_eq!(
+            backend.state.lock().unwrap().resolves - previous_resolves,
+            expected_resolves
+        );
+    }
+    {
+        let mut state = backend.state.lock().unwrap();
+        assert_eq!(state.receipts.len(), MAX_QUOTA_RETRIES + 2);
+        assert_eq!(state.dispatched.len(), MAX_QUOTA_RETRIES + 2);
+        assert!(
+            state
+                .dispatched
+                .last()
+                .unwrap()
+                .idempotency_key
+                .ends_with("/epoch/0")
+        );
+        assert!(state.records.is_empty());
+        state.policy_epoch += 1;
+        state.rejected = None;
+    }
+    assert_eq!(
         backend
             .custody()
             .append_many(&[(component(0), b"original")], RETRY_TEST_TIMEOUT)
-            .await,
-        Err(CustodyError::RetryLimitReached)
-    ));
+            .await
+            .unwrap(),
+        vec![AppendOutcome::Recovered]
+    );
+    assert_eq!(
+        backend
+            .custody()
+            .append_many(&[(component(0), b"original")], RETRY_TEST_TIMEOUT)
+            .await
+            .unwrap(),
+        vec![AppendOutcome::AlreadyPresent]
+    );
     let state = backend.state.lock().unwrap();
-    assert_eq!(state.receipts.len(), MAX_QUOTA_RETRIES + 1);
-    assert_eq!(state.dispatched.len(), MAX_QUOTA_RETRIES + 1);
-    assert!(state.records.is_empty());
+    assert_eq!(state.committed_batches, 1);
+    assert_eq!(state.dispatched.len(), MAX_QUOTA_RETRIES + 3);
+    assert!(
+        state
+            .dispatched
+            .last()
+            .unwrap()
+            .idempotency_key
+            .ends_with("/epoch/1")
+    );
+}
+
+fn seed_numeric_refusals(backend: &QuotaBackend, original: &MutationBatch, last: usize) {
+    let prefix = quota_retry_prefix(original).unwrap();
+    let mut state = backend.state.lock().unwrap();
+    let mut batch = original.clone();
+    for index in 0..=last {
+        if index > 0 {
+            batch.idempotency_key = format!("{prefix}{index}");
+        }
+        state.receipts.insert(
+            batch.idempotency_key.clone(),
+            MutationReceipt {
+                scope: identity().scope,
+                request_digest: batch.digest().unwrap(),
+                outcome: Err(kasumi_types::Error::new(ErrorCode::QuotaExceeded, "quota")),
+            },
+        );
+    }
+}
+
+#[tokio::test]
+async fn search_stops_at_terminal_or_inconsistent_numeric_receipts() {
+    for last in [1, 7, 32, 63, 64] {
+        let backend = QuotaBackend::default();
+        let mut custody = backend.custody();
+        let documents = custody
+            .component_documents(&component(0), b"original", 0)
+            .unwrap();
+        let original = append_batch(&documents).unwrap();
+        seed_numeric_refusals(&backend, &original, last);
+        let key = format!("{}{last}", quota_retry_prefix(&original).unwrap());
+        backend
+            .state
+            .lock()
+            .unwrap()
+            .receipts
+            .get_mut(&key)
+            .unwrap()
+            .outcome = Err(kasumi_types::Error::new(ErrorCode::Forbidden, "forbidden"));
+        assert!(matches!(
+            custody
+                .put_batch(&original, Instant::now() + RETRY_TEST_TIMEOUT)
+                .await,
+            Err(CustodyError::Rejected)
+        ));
+        backend
+            .state
+            .lock()
+            .unwrap()
+            .receipts
+            .get_mut(&key)
+            .unwrap()
+            .request_digest = "ff".repeat(32);
+        assert!(matches!(
+            custody
+                .put_batch(&original, Instant::now() + RETRY_TEST_TIMEOUT)
+                .await,
+            Err(CustodyError::Inconsistent)
+        ));
+        assert!(backend.state.lock().unwrap().dispatched.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn concurrent_snapshots_across_policy_change_commit_only_one_original() {
+    let mut backend = QuotaBackend::default();
+    let documents = backend
+        .custody()
+        .component_documents(&component(0), b"original", 0)
+        .unwrap();
+    let original = append_batch(&documents).unwrap();
+    seed_numeric_refusals(&backend, &original, MAX_QUOTA_RETRIES);
+    backend.before_next_mutation = Some(Arc::new(tokio::sync::Barrier::new(2)));
+    backend.snapshot_epoch = Some(5);
+    let mut first = backend.custody();
+    backend.snapshot_epoch = Some(6);
+    let mut second = backend.custody();
+    let components = [(component(0), &b"original"[..])];
+    let (a, b) = tokio::time::timeout(RETRY_TEST_TIMEOUT, async {
+        tokio::join!(
+            first.append_many(&components, RETRY_TEST_TIMEOUT),
+            second.append_many(&components, RETRY_TEST_TIMEOUT)
+        )
+    })
+    .await
+    .unwrap();
+    assert!(a.is_ok() && b.is_ok(), "{a:?}, {b:?}");
+    let state = backend.state.lock().unwrap();
+    assert_eq!(state.dispatched.len(), 2);
+    assert_ne!(
+        state.dispatched[0].idempotency_key,
+        state.dispatched[1].idempotency_key
+    );
+    assert_eq!(state.committed_batches, 1);
+    assert_eq!(
+        state
+            .receipts
+            .values()
+            .filter(|receipt| receipt.outcome.is_ok())
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -362,26 +525,7 @@ async fn deep_quota_history_reads_each_document_once_before_successor() {
         .collect();
     let original = append_batch(&documents).unwrap();
     validate_append_batch(&original, "evidence_manifests", "evidence_chunks").unwrap();
-    {
-        let mut state = backend.state.lock().unwrap();
-        for attempt in 0..MAX_QUOTA_RETRIES {
-            let mut refused = original.clone();
-            if attempt > 0 {
-                refused.idempotency_key = quota_retry_key(&original, attempt).unwrap();
-            }
-            state.receipts.insert(
-                refused.idempotency_key.clone(),
-                MutationReceipt {
-                    scope: identity().scope,
-                    request_digest: refused.digest().unwrap(),
-                    outcome: Err(kasumi_types::Error::new(
-                        ErrorCode::QuotaExceeded,
-                        "retained quota refusal",
-                    )),
-                },
-            );
-        }
-    }
+    seed_numeric_refusals(&backend, &original, MAX_QUOTA_RETRIES - 1);
     let (receipt, recovered) = custody
         .put_batch(&original, Instant::now() + RETRY_TEST_TIMEOUT)
         .await
@@ -390,12 +534,16 @@ async fn deep_quota_history_reads_each_document_once_before_successor() {
     assert!(recovered);
     let state = backend.state.lock().unwrap();
     assert_eq!(state.read_documents, MAX_APPEND_BATCH_DOCUMENTS);
+    assert_eq!(state.resolves, 8);
     assert_eq!(state.dispatched.len(), 1);
     assert_eq!(state.committed_batches, 1);
     assert_eq!(state.receipts.len(), MAX_QUOTA_RETRIES + 1);
     assert_eq!(
         state.dispatched[0].idempotency_key,
-        quota_retry_key(&original, MAX_QUOTA_RETRIES).unwrap()
+        format!(
+            "{}{MAX_QUOTA_RETRIES}",
+            quota_retry_prefix(&original).unwrap()
+        )
     );
 }
 
@@ -612,9 +760,27 @@ fn successor_admission_binds_exact_original_and_canonical_attempt_number() {
         .unwrap();
     let original = append_batch(&documents).unwrap();
     let mut candidate = original.clone();
-    candidate.idempotency_key = quota_retry_key(&original, 1).unwrap();
+    candidate.idempotency_key = format!("{}1", quota_retry_prefix(&original).unwrap());
     validate_append_batch(&candidate, "evidence_manifests", "evidence_chunks").unwrap();
-    for suffix in ["0", "01", "+1", "65", "1/2"] {
+    candidate.idempotency_key = format!(
+        "{}epoch/{}",
+        quota_retry_prefix(&original).unwrap(),
+        u64::MAX
+    );
+    validate_append_batch(&candidate, "evidence_manifests", "evidence_chunks").unwrap();
+    for suffix in [
+        "0",
+        "01",
+        "+1",
+        "65",
+        "1/2",
+        "epoch/",
+        "epoch/00",
+        "epoch/+1",
+        "epoch/01",
+        "epoch/1/2",
+        "epoch/18446744073709551616",
+    ] {
         let mut wrong = candidate.clone();
         wrong.idempotency_key =
             format!("{RETRY_KEY_PREFIX}{}/{suffix}", original.digest().unwrap());

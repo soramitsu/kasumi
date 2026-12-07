@@ -1,4 +1,5 @@
 include!("api_private_evidence_retry_tests.rs");
+include!("api_exhausted_quota_tests.rs");
 
 struct PrivateEvidenceTransportFixture {
     fixture: Fixture,
@@ -457,7 +458,7 @@ impl kasumi_private_evidence::CustodyBackend for RecordingPrivateEvidenceBackend
         collection: &str,
         ids: &[String],
         timeout: std::time::Duration,
-    ) -> anyhow::Result<Vec<Option<kasumi_types::Document>>> {
+    ) -> anyhow::Result<kasumi_private_evidence::CustodySnapshot> {
         let deadline = tokio::time::Instant::now() + timeout;
         self.reads += 1;
         let mut attempt = 0;

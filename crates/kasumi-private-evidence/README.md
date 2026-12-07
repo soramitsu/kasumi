@@ -13,20 +13,35 @@ stage operation SHA-256 and one component purpose. Its version-8 UUID is
 domain-separated and deterministic over that subject and the original Kasumi
 tenant/incarnation/principal, so a lost reply cannot lead to a fresh ID.
 
-Quota refusals are durable mutation outcomes. A later call resolves each exact
-attempt before dispatch. Only a retained `QuotaExceeded` receipt whose scope and
-full request digest match permits the next deterministic attempt. The retry key
-binds the complete original batch and its attempt number; document identities,
-bytes and absent-only preconditions remain unchanged. Exact existing documents
-are read back, while conflicting originals fail closed. An unavailable or missing
-receipt after dispatch never authorizes a different attempt.
+Quota refusals are permanent mutation outcomes. Each numeric successor requires
+a retained quota refusal for the preceding exact attempt. The client checks the
+base and the 64th successor first. If the latter is absent, a binary search finds
+the first unretained attempt. Scope and complete request digest are checked on
+every resolved receipt. A committed receipt, a different refusal or an
+unavailable resolution ends the search.
 
-Each call creates at most one newly refused attempt per exact append batch. Recovery has a lifetime
-budget of 64 successors per exact batch, bounded further by the caller's deadline;
-exhaustion returns `RetryLimitReached` without deleting receipts or changing
-evidence. Applications must report that condition rather than treating it as a
-successful append or generating a new evidence identity. Restore capacity before
-retrying an ongoing quota refusal. Non-quota refusals do not authorize successors.
+When the 64th successor was also refused for quota, one additional key is
+available per observed tenant policy epoch. The key binds the complete original
+batch digest and the epoch from its authenticated document readback. The older
+receipts carry no epoch, so an upgraded client can use the observed epoch once
+even if capacity is still exhausted. If that attempt is refused for quota, the
+client returns `RetryLimitReached`. Retrying in the same epoch allocates no more
+keys. A later policy change, such as raising the tenant's limit, permits one
+fresh attempt.
+
+All candidates use the same append-only document IDs, bytes and absent-only
+preconditions. The tenant commits the batch atomically. Concurrent clients
+spanning a policy change may issue different keys, but only one can create the
+original documents. Readers restore the original through its deterministic
+manifest and chunks. An unsuccessful dispatch resolves its own exact key before
+reporting its outcome. Applications should back off on exhaustion or a deadline
+and retain the original evidence identity.
+
+Per exact batch, lookup takes at most eight logical receipt reads, with one more
+if dispatch fails and requires resolution. For an exhausted numeric chain it
+takes three (base, 64th successor, epoch key), plus the same possible resolution.
+The refusal check also reads each document in the batch once. Component reads
+before append and the final verification of stored bytes are separate.
 
 The operator must install both definitions returned by
 `collection_definitions(manifests, chunks)` in the intended tenant. They require

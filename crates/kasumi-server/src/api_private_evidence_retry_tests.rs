@@ -58,7 +58,7 @@ async fn private_evidence_snapshot_retry_funds_original_and_replacement_owners()
             )
             .await
             .expect("a retry must fit beside the retained original snapshot admission");
-        assert_eq!(records, vec![None]);
+        assert_eq!(records.documents, vec![None]);
         assert_eq!(reads.load(Ordering::SeqCst), operation * 2);
         assert!(!fail_next.load(Ordering::SeqCst));
         // Repeating the forced retry on the same backend also requires both
