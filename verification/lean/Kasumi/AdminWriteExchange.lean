@@ -250,8 +250,8 @@ inductive Change (w : Call) (s : State) (b : Bytes) : Method → State → Prop 
       (auth : Authorized w.subject s none) (valid : LimitsOK w.checks s l feed) (pe : s.policyEpoch ≠ 18446744073709551615) :
       Change w s b .limits {s with limits := l, feed := feed, policyEpoch := s.policyEpoch+1}
 
-private theorem next_ok (e : UInt64) (room : e ≠ 18446744073709551615) : AdminWrite.next e = .ok (e+1) :=
-  if_neg room
+private theorem next_ok (e : UInt64) (room : e ≠ 18446744073709551615) : AdminWrite.next e = .ok (e+1) := by
+  simp [AdminWrite.next,room]
 
 private theorem applied_change (w : Call) (s fresh : State) (b : Bytes) (m : Method)
     (ch : Change w s b m fresh) : ∃ rebuild, attempt w s m b = .ok (fresh,rebuild) := by

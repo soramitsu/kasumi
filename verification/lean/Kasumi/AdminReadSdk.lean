@@ -105,13 +105,13 @@ theorem policy_exchange (w : World (Policy G) L D) (c : Context) (j : Json G L M
   intro s obj body fits nonempty budget small admit parsed grants
   have sent : policyServer w c j decode arg = some body := by
     simp only [policyServer,request,Option.bind_some]
-    apply (policy_read_exact ..).mpr
+    apply (policy_read_exact w c tenant inc (fun p => some (j.encode (policyObj p))) body).mpr
     exact ⟨gates.entry.1,gates.entry.2.1,gates.entry.2.2.1,gates.entry.2.2.2,gates.before.1,gates.before.2,
       gates.identity.1,gates.identity.2,gates.release.1,gates.release.2,gates.size,gates.audit,gates.last.1,
       gates.last.2.1,rfl,by omega,gates.last.2.2⟩
   rw [received .policy t arg body rfl _ _ sent entry fits nonempty budget]
   have good : policyValid tenant inc limit s :=
-    ⟨gates.identity.1,gates.identity.2,gates.identity.2 ▸ gates.entry.2.2.2,grants⟩
+    ⟨gates.identity.1,gates.identity.2,by simpa only [s,policySnapshot,gates.identity.2] using gates.entry.2.2.2,grants⟩
   simp [policyClient,small,admit,parsed,obj,(policy_exact (M := M) tenant inc limit s).mpr good]
 
 def requestValid (sel : Selection) (maxRows : Nat) : Bool :=
@@ -164,7 +164,10 @@ theorem schema_state_valid (g : Generation P L (Definition M)) (sel : Selection)
   · simpa [Function.comp_def] using state.uniqueKeys
   · intro kv mem
     obtain ⟨n, hn, rfl⟩ := List.mem_map.mp mem
-    have chosen : selected sel n := by cases sel <;> simpa [selected,targets] using hn
+    have chosen : selected sel n := by
+      cases sel with
+      | all => rfl
+      | named names => simpa [selected,targets] using hn
     refine ⟨chosen,?_⟩
     cases h : g.definitions.lookup n with
     | some v => exact state.installed n v h
