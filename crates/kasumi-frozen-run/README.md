@@ -25,6 +25,24 @@ newest value for a key; a delete survives merges until no older level could
 still contain that key. Both the old and new files can consume space while
 a merge runs. Commits that trigger a merge wait for its completion.
 
+The writer streams merged rows into compressed blocks as it selects them.
+Each piece stores its deletion records after its data, so only the encoded
+deletion run waits in memory for the data run to finish.
+
+For a large live flush, checkpoint or sorted import, the writer can overlap
+compression and hashing with the merge. After eight data blocks in a piece,
+it starts two compression threads if at least three logical CPUs are
+available. They handle up to four ordinary blocks in total. The writer
+reuses these threads across pieces of the same output level, writes
+completed blocks in their original order and joins the threads before
+publication. If it cannot start both threads, it continues serially.
+Oversized rows, deletion runs and standalone seals use the caller thread.
+
+The encoders reuse LZ4 tables and temporary buffers for ordinary blocks.
+Parallel operation can use more CPU and memory during large merges.
+It leaves the WAL, file format, synchronization and commit acknowledgement
+rules unchanged.
+
 New level indexes store the shortest prefix of each right-hand piece's first
 key that sorts after the previous piece's last key. This reduces the bytes
 written, read and hashed for branch nodes when keys have long suffixes. Leaf
@@ -47,6 +65,68 @@ with `fsync`, then makes them all durable with one `F_FULLFSYNC` of the
 directory before the manifest is renamed into place, and the rename with
 another before retired files are unlinked. Linux synchronizes each with
 `fsync`, as before.
+
+## Looking up new keys during ingestion
+
+When a writer flushes or merges an ordinary level it builds an in-memory
+Bloom filter for point reads. A negative result skips that level. A possible
+match still requires an exact lookup, including the check for a deletion.
+The filter covers tombstones as well as values. Range scans and verification
+always read the underlying levels.
+
+Each 16,384 consecutive keys take 24 KiB of filter bits and one boundary key.
+All levels together can use up to 48 MiB of bits per writer, plus up to 8 MiB
+of partition keys, one extra boundary key per capped level and the partition
+tables. This memory is separate from the optional point-read cache. A new
+level can take half the remaining partitions, rounded up. Keys past its
+last covered partition use ordinary lookups.
+
+These filters live only on the writer that built them. Reopening reads the
+existing format without scanning old levels to rebuild filters. New flushes
+and merges start building them again. The authenticated filter on a filtered
+bulk import remains part of its file.
+
+For levels without a filter, the ordinary reader learns from repeated
+misses. A second miss in a verified block builds a 128-byte Bloom filter
+from all its keys, including tombstones. This applies to the first 128
+blocks of each piece with at most 128 rows per block. Denser blocks keep
+using exact lookup. These filters leave with the piece and use at most
+17 KiB of heap storage per piece on a 64-bit system. Both writers and
+read-only handles can learn them. When a retained index or its filter rules
+out a key, the lookup leaves the warm pieces and decoded blocks in place.
+Writer and learned filters share one lazily computed hash per level walk.
+The optional point-read cache has its own lookup path.
+
+## Dependent replay
+
+`LiveDb::begin_replay` creates a `ReplayGroup` bound to this writer and
+its current sequence. Stage a block with `group.stage(&db, ops)` and use
+`group.get_ref(&mut db, key)` or `group.visit` to plan the next block.
+Scans merge the staged changes, the current writer delta and the immutable
+levels in order. The writer's own reads still show only committed rows.
+A changed sequence, a different writer or a fenced handle invalidates
+the group. Drop an unfinished group to discard it.
+
+`group.commit(&mut db)` uses the existing group commit path and returns
+the durable sequence of each block. Each block retains an atomic WAL
+frame. Publish progress only after the call succeeds. A crash during
+commit can leave a complete prefix, so resume from the recovered sequence.
+Replay requires `Durability::Commit` and accepts up to 64 blocks with a
+combined charge of 512 KiB, including single-block groups. The charge is
+128 bytes per block, 256 per operation and all key and value bytes.
+
+For uneven blocks, `group.try_stage(&db, ops)` returns `Ok(false)` when a
+valid batch cannot fit. The group is unchanged. Commit the preceding
+blocks and retry the batch in a fresh group. A batch too large for an
+empty group can use `db.commit(ops)`. Invalid input still returns an error.
+
+Staging keeps the original ordered WAL payloads in one buffer and the
+latest change per key in the view. After any required checkpoint the
+writer compresses and seals the frames against the current WAL generation.
+It moves the final changes into the live delta after the durable write.
+Repeated updates still count in full toward the checkpoint budget and
+remain visible at their individual sequences during recovery.
+See the [Node example](../kasumi-live-node/README.md#replaying-blocks-that-depend-on-earlier-writes).
 
 ## Interval durability
 
@@ -165,7 +245,7 @@ header, one possible empty key and 256 possible one-byte keys. Across all 64
 blocks, decoded bytes, offsets and optional samples together fit within
 2.63 MiB.
 
-The small blocks coexist with at most one oversized decoded row (32 MiB value plus at most 4 KiB key, six header bytes and one row offset). Both run directories and WAL frame headers reject LZ4 output lengths above 255 times the stored length before allocating space for decoding. Loading a block also uses one temporary compressed buffer bounded by its codec's compression bound for its authenticated input length. A prefix-coded block can additionally use at most 43,690 intermediate bytes before expansion into its 32 KiB canonical buffer. `get` returns an owned value. `FrozenRun::get_ref` and `LiveDb::get_ref` borrow the verified bytes until the next operation on the reader. A live lookup keeps up to two recently used pieces for each ordinary level and three for the imported bulk level, in addition to the current piece. Oversized decoded rows are released when a piece moves into that cache. The deepest ordinary tier can keep five additional authenticated indexes. Each extra piece releases all decoded blocks and is limited to 512 KiB including its inline descriptor and index allocations. The recent-piece deque has a separate fixed number of slots and can hold spare capacity. Each level also keeps the branch nodes at the top of its piece index once it has read and authenticated them: at most 1,024 branches and 128 KiB of their split keys, about 250 KiB per level. A lookup that leaves the retained pieces then reads only the nodes below the kept ones: the single leaf for a level of up to about 1,000 pieces (4 GiB of rows), and a few more for a larger level, whose memo holds every branch near the root and the paths of its earliest lookups below that. Every piece reads through its level's descriptor by absolute position, so retained pieces open no additional file descriptors.
+The small blocks coexist with at most one oversized decoded row (32 MiB value plus at most 4 KiB key, six header bytes and one row offset). Both run directories and WAL frame headers reject LZ4 output lengths above 255 times the stored length before allocating space for decoding. Loading a block also uses one temporary compressed buffer bounded by its codec's compression bound for its authenticated input length. A prefix-coded block can additionally use at most 43,690 intermediate bytes before expansion into its 32 KiB canonical buffer. `get` returns an owned value. `FrozenRun::get_ref` and `LiveDb::get_ref` borrow the verified bytes until the next operation on the reader. A live lookup keeps up to two recently used pieces for each ordinary level and three for the imported bulk level, in addition to the current piece. Oversized decoded rows are released when a piece moves into that cache. The deepest ordinary tier can keep up to 32 additional authenticated indexes within a shared 2.5 MiB budget. Each extra piece releases all decoded blocks and is limited to 512 KiB including its descriptor, index allocations and learned filters. The recent-piece deque stores pointers separately and can hold spare capacity. Each level also keeps the branch nodes at the top of its piece index once it has read and authenticated them: at most 1,024 branches and 128 KiB of their split keys, about 250 KiB per level. A lookup that leaves the retained pieces then reads only the nodes below the kept ones: the single leaf for a level of up to about 1,000 pieces (4 GiB of rows), and a few more for a larger level, whose memo holds every branch near the root and the paths of its earliest lookups below that. Every piece reads through its level's descriptor by absolute position, so retained pieces open no additional file descriptors.
 
 For an offline bulk migration, `LiveDb::load_sorted` atomically initializes an
 empty database from strictly increasing binary rows. It builds one immutable

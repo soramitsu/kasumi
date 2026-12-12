@@ -12,10 +12,59 @@ fn codec() -> BlockCodec {
     CODEC.with(std::cell::Cell::get)
 }
 
+impl Level {
+    fn lookup(&mut self, key: &[u8]) -> io::Result<Option<Option<&[u8]>>> {
+        self.lookup_with_probe(&mut PointProbe::new(key))
+    }
+}
+
 fn level(delta: &Delta, older: &mut [&mut Level], final_run: bool, target: usize) -> Level {
     let mut file = tempfile::tempfile().unwrap();
-    let hash = write_pieces(&mut file, delta, older, final_run, target, codec()).unwrap();
+    let hash = write_pieces(
+        &mut file,
+        delta,
+        older,
+        final_run,
+        target,
+        codec(),
+        &mut Default::default(),
+    )
+    .unwrap();
     Level::open(file, hash, false).unwrap()
+}
+
+#[test]
+fn writer_filters_hash_once_per_level_walk_with_and_without_the_read_cache() {
+    let mut levels = [b"ac", b"ae", b"ag"].map(|keys| {
+        let mut filter = WriterFilter::for_merge(&mut [], 0);
+        let data = keys
+            .iter()
+            .map(|&k| {
+                filter.insert(&[k]);
+                (vec![k], Some(vec![k]))
+            })
+            .collect();
+        let mut run = level(&data, &mut [], false, PIECE_TARGET);
+        run.writer_filter = filter;
+        run
+    });
+    let mut cache = ReadCache::new(1 << 20, levels.len());
+    let delta = Delta::from([(b"c".to_vec(), None)]);
+    let hashes = || filter::POINT_HASHES.with(std::cell::Cell::get);
+    for (key, value, count) in [
+        (b"0", None, 0),                  // before every partition
+        (b"c", None, 0),                  // delta tombstone
+        (b"b", None, 1),                  // absent across all three levels
+        (b"g", Some(b"g".as_slice()), 1), // oldest level
+        (b"e", Some(b"e".as_slice()), 1),
+    ] {
+        let before = hashes();
+        assert_eq!(get(&mut levels, &delta, key).unwrap(), value);
+        assert_eq!(hashes() - before, count);
+        let before = hashes();
+        assert_eq!(cache.get(&levels, &delta, key).unwrap(), Some(value));
+        assert_eq!(hashes() - before, count);
+    }
 }
 
 #[test]
@@ -110,6 +159,174 @@ fn tiered_bounded_scans_and_point_reads_resolve_newest_puts_and_tombstones() {
 }
 
 #[test]
+fn staged_scans_resolve_ties_and_count_only_visible_rows_in_either_direction() {
+    let base: Delta = b"abcdg"
+        .iter()
+        .copied()
+        .map(|k| (vec![k], Some(vec![1])))
+        .collect();
+    let mut disk = level(&base, &mut [], true, 80);
+    let delta: Delta = [
+        (b"a".to_vec(), Some(vec![2])),
+        (b"b".to_vec(), None),
+        (b"c".to_vec(), None),
+        (b"e".to_vec(), Some(vec![2])),
+        (b"f".to_vec(), Some(vec![2])),
+    ]
+    .into();
+    let overlay: Delta = [
+        (vec![], Some(vec![3])),
+        (b"a".to_vec(), None),
+        (b"b".to_vec(), Some(vec![])),
+        (b"f".to_vec(), Some(vec![3])),
+        (b"g".to_vec(), None),
+        (b"z".to_vec(), Some(vec![3])),
+    ]
+    .into();
+    let expected: &[(&[u8], &[u8])] = &[
+        (b"", &[3]),
+        (b"b", &[]),
+        (b"d", &[1]),
+        (b"e", &[2]),
+        (b"f", &[3]),
+        (b"z", &[3]),
+    ];
+    let bounds: [Bound<&[u8]>; 6] = [
+        Unbounded,
+        Excluded(b""),
+        Included(b"b"),
+        Excluded(b"b"),
+        Included(b"f"),
+        Excluded(b"f"),
+    ];
+    for lo in bounds {
+        for hi in bounds {
+            for rev in [false, true] {
+                let mut want: Vec<_> = expected
+                    .iter()
+                    .copied()
+                    .filter(|(key, _)| (lo, hi).contains(key))
+                    .collect();
+                if rev {
+                    want.reverse();
+                }
+                for limit in [0, 1, 3, usize::MAX] {
+                    let mut seen = 0;
+                    let count = visit_overlay(
+                        &mut [&mut disk],
+                        &delta,
+                        &overlay,
+                        lo,
+                        hi,
+                        limit,
+                        rev,
+                        |key, value| {
+                            assert_eq!((key, value), want[seen]);
+                            seen += 1;
+                            Ok(())
+                        },
+                    )
+                    .unwrap();
+                    assert_eq!(count, want.len().min(limit));
+                    assert_eq!(count, seen);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn staged_limit_and_visitor_errors_stop_before_advancing_tied_disk_rows() {
+    let rows: Delta = (1..=3u8).map(|i| (vec![i], Some(vec![1]))).collect();
+    let overlay: Delta = (1..=3u8).map(|i| (vec![i], Some(vec![2]))).collect();
+    for rev in [false, true] {
+        // Each key is in a separate piece. The first key ties in all
+        // three sources. Advancing its cursor would read the next block.
+        let mut disk = level(&rows, &mut [], true, 1);
+        let reads = || crate::read::BLOCK_READS.with(std::cell::Cell::get);
+        let before = reads();
+        let count = visit_overlay(
+            &mut [&mut disk],
+            &rows,
+            &overlay,
+            Unbounded,
+            Unbounded,
+            1,
+            rev,
+            |k, v| {
+                assert_eq!(k, &[if rev { 3 } else { 1 }]);
+                assert_eq!(v, &[2]);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(reads(), before + 1);
+        let error = visit_overlay(
+            &mut [&mut disk],
+            &rows,
+            &overlay,
+            Unbounded,
+            Unbounded,
+            3,
+            rev,
+            |_, _| Err(io::ErrorKind::BrokenPipe.into()),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(reads(), before + 1);
+    }
+}
+
+#[test]
+fn merge_advances_all_tied_levels_without_skipping_a_later_winner() {
+    let mut runs = Vec::new();
+    for i in 0..u64::BITS {
+        let mut rows: Delta = [
+            (b"a".to_vec(), Some(vec![i as u8])),
+            (b"b".to_vec(), Some(vec![i as u8])),
+            (b"c".to_vec(), Some(vec![i as u8])),
+        ]
+        .into();
+        // In either direction the last cursor wins alone before every
+        // cursor ties with the delta, then all levels tie without it.
+        if i == u64::BITS - 1 {
+            rows.insert(Vec::new(), Some(vec![1]));
+            rows.insert(b"z".to_vec(), Some(vec![2]));
+        }
+        runs.push(level(&rows, &mut [], false, 1024));
+    }
+    let mut levels: Vec<_> = runs.iter_mut().collect();
+    let delta: Delta = [(b"a".to_vec(), None), (b"c".to_vec(), Some(vec![]))].into();
+    let mut expected = [
+        (Vec::new(), Some(vec![1])),
+        (b"a".to_vec(), None),
+        (b"b".to_vec(), Some(vec![0])),
+        (b"c".to_vec(), Some(vec![])),
+        (b"z".to_vec(), Some(vec![2])),
+    ];
+    for rev in [false, true] {
+        let mut want = expected.iter();
+        merge(
+            &mut levels,
+            ordered_changes(&delta, Unbounded, Unbounded, rev),
+            Unbounded,
+            Unbounded,
+            rev,
+            false,
+            |key, value| {
+                let (k, v) = want.next().unwrap();
+                assert_eq!((key, value), (k.as_slice(), v.as_deref()));
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert!(want.next().is_none());
+        expected.reverse();
+    }
+}
+
+#[test]
 fn full_rollup_elides_tombstones_and_partial_rollup_preserves_them() {
     let mut old = level(
         &[(b"a".to_vec(), Some(vec![1]))].into(),
@@ -134,14 +351,32 @@ fn full_rollup_elides_tombstones_and_partial_rollup_preserves_them() {
 #[test]
 fn sparse_index_and_empty_level_are_authenticated() {
     let mut file = tempfile::tempfile().unwrap();
-    let hash = write_pieces(&mut file, &Delta::new(), &mut [], true, 64, codec()).unwrap();
+    let hash = write_pieces(
+        &mut file,
+        &Delta::new(),
+        &mut [],
+        true,
+        64,
+        codec(),
+        &mut Default::default(),
+    )
+    .unwrap();
     let mut db = Level::open(file.try_clone().unwrap(), hash, false).unwrap();
     assert_eq!(get([&mut db], &Delta::new(), b"").unwrap(), None);
     assert!(Level::open(file, [0; 32], false).is_err());
 
     let delta = (0u8..5).map(|i| (vec![i], Some(vec![i]))).collect();
     let mut file = tempfile::tempfile().unwrap();
-    let hash = write_pieces(&mut file, &delta, &mut [], false, 80, codec()).unwrap();
+    let hash = write_pieces(
+        &mut file,
+        &delta,
+        &mut [],
+        false,
+        80,
+        codec(),
+        &mut Default::default(),
+    )
+    .unwrap();
     let descriptor = index::open(&file, hash).unwrap().unwrap();
     assert!(matches!(
         index::read(&file, descriptor).unwrap(),
@@ -175,13 +410,101 @@ fn ordinary_tiers_reuse_bounded_pieces_across_value_tombstone_and_gap_lookups() 
 }
 
 #[test]
+fn learned_negatives_skip_block_reads_but_preserve_deletes_and_empty_values() {
+    let data: Delta = [
+        (b"a".to_vec(), Some(vec![1])),
+        (b"c".to_vec(), None),
+        (b"e".to_vec(), Some(Vec::new())),
+    ]
+    .into();
+    let mut run = level(&data, &mut [], false, PIECE_TARGET);
+    assert_eq!(run.lookup(b"b").unwrap(), None);
+    assert_eq!(run.lookup(b"d").unwrap(), None);
+    let piece = run.loaded.as_mut().unwrap();
+    let gap = (0..=255u8)
+        .map(|i| [b'b', i])
+        .find(|key| !piece.misses.may_contain(0, &mut PointProbe::new(key)))
+        .unwrap();
+    piece.rows.discard_decoded();
+    let reads = || crate::read::BLOCK_READS.with(std::cell::Cell::get);
+    let before = reads();
+    assert_eq!(run.lookup(&gap).unwrap(), None);
+    assert_eq!(reads(), before);
+    for (key, value) in data {
+        assert_eq!(run.lookup(&key).unwrap(), Some(value.as_deref()));
+    }
+    assert!(reads() > before);
+}
+
+#[test]
+fn learned_misses_in_cold_pieces_preserve_the_warm_working_set() {
+    // Exactly two 130-byte rows per piece, with a gap between them.
+    let data: Delta = (0..4u8)
+        .flat_map(|n| [0, 255].map(move |end| (vec![n, end], Some(vec![n; 64]))))
+        .collect();
+    let mut run = level(&data, &mut [], false, 260);
+    run.retain_deep_indexes();
+    let mut gaps = Vec::new();
+    for n in 0..4u8 {
+        assert_eq!(run.lookup(&[n, 1]).unwrap(), None);
+        assert_eq!(run.lookup(&[n, 2]).unwrap(), None);
+        let piece = run.loaded.as_ref().unwrap();
+        gaps.push(
+            (3..255u8)
+                .map(|v| [n, v])
+                .find(|key| piece.candidate(&mut PointProbe::new(key)).is_none())
+                .unwrap(),
+        );
+    }
+    let reads = || crate::read::BLOCK_READS.with(std::cell::Cell::get);
+    let before = reads();
+    for _ in 0..3 {
+        assert_eq!(run.lookup(&gaps[0]).unwrap(), None);
+        for n in 1..4u8 {
+            assert_eq!(run.lookup(&[n, 0]).unwrap(), Some(Some([n; 64].as_slice())));
+        }
+    }
+    assert_eq!(reads(), before);
+    assert_eq!(
+        run.lookup(&[0, 255]).unwrap(),
+        Some(Some([0; 64].as_slice()))
+    );
+    assert_eq!(reads(), before + 1);
+}
+
+#[test]
+fn deep_tier_evicts_by_byte_budget_before_running_out_of_slots() {
+    let data: Delta = (0..16u8).map(|i| (vec![i], Some(vec![i; 64]))).collect();
+    let mut run = level(&data, &mut [], true, 80);
+    run.retain_deep_indexes();
+    for i in 0..16u8 {
+        assert_eq!(run.lookup(&[i]).unwrap(), Some(Some([i; 64].as_slice())));
+        // Charge a large allocation without writing a multi-megabyte fixture.
+        let piece = run.loaded.as_mut().unwrap();
+        piece.descriptor.first.reserve_exact(400 << 10);
+        assert!(piece.index_bytes() < MAX_EXTRA_INDEX);
+        assert!(run.extra_index_bytes <= EXTRA_INDEX_BUDGET);
+        assert_eq!(
+            run.extra_index_bytes,
+            run.recent
+                .iter()
+                .skip(ORDINARY_RECENT)
+                .map(|p| p.index_bytes())
+                .sum::<usize>()
+        );
+    }
+    assert!(run.recent.len() > ORDINARY_RECENT);
+    assert!(run.recent.len() < data.len() - 1);
+}
+
+#[test]
 fn deep_tier_keeps_extra_indexes_without_retaining_decoded_blocks() {
-    let data: Delta = (0..24u8)
+    let data: Delta = (0..80u8)
         .map(|n| (vec![n * 2], (n % 3 != 0).then(|| vec![n; 64])))
         .collect();
     let mut run = level(&data, &mut [], false, 80);
     run.retain_deep_indexes();
-    for n in (0..24u8).chain((0..24u8).rev()) {
+    for n in (0..80u8).chain((0..80u8).rev()) {
         let key = [n * 2];
         assert_eq!(
             run.lookup(&key).unwrap(),
@@ -189,7 +512,13 @@ fn deep_tier_keeps_extra_indexes_without_retaining_decoded_blocks() {
         );
         assert_eq!(run.lookup(&[n * 2 + 1]).unwrap(), None);
         assert!(run.recent.len() <= DEEP_RECENT);
-        for piece in run.recent.iter().skip(ORDINARY_RECENT) {
+        let cold = run.recent.iter().skip(ORDINARY_RECENT);
+        assert_eq!(
+            run.extra_index_bytes,
+            cold.clone().map(|p| p.index_bytes()).sum::<usize>()
+        );
+        assert!(run.extra_index_bytes <= EXTRA_INDEX_BUDGET);
+        for piece in cold {
             assert!(!piece.rows.has_decoded());
             assert!(!piece.deletes.as_ref().is_some_and(FrozenRun::has_decoded));
         }
@@ -371,7 +700,16 @@ fn a_warm_memo_serves_every_scan_and_still_authenticates_what_it_reads() {
     let key = |i: u16| [i.to_be_bytes().as_slice(), &[0x80]].concat();
     let data: Delta = (0..64).map(|i| (key(i), Some(vec![i as u8; 12]))).collect();
     let mut file = tempfile::tempfile().unwrap();
-    let hash = write_pieces(&mut file, &data, &mut [], true, 80, codec()).unwrap();
+    let hash = write_pieces(
+        &mut file,
+        &data,
+        &mut [],
+        true,
+        80,
+        codec(),
+        &mut Default::default(),
+    )
+    .unwrap();
     let image = file.try_clone().unwrap();
     let mut run = Level::open(file, hash, false).unwrap();
     let flip = |at: u64| {
@@ -487,11 +825,10 @@ fn filtered_root_authenticates_the_bits_before_accepting_a_negative_lookup() {
 #[test]
 fn verified_scan_rejects_a_self_consistent_filter_that_hides_a_shadowed_key() {
     let mut file = tempfile::tempfile().unwrap();
-    let mut index = index::Builder::default();
-    let mut rows = vec![(b"old".to_vec(), Some(vec![]))];
-    flush_piece(&mut file, &mut index, &mut rows, codec()).unwrap();
+    let mut pieces = piece::PieceWriter::new(&mut file, PIECE_TARGET, codec());
+    pieces.push(b"old", Some(&[])).unwrap();
     let omitted = BulkFilter::for_rows(1).unwrap(); // Deliberately omit the key.
-    let root = index.finish(&mut file, Some(&omitted)).unwrap();
+    let root = pieces.finish(Some(&omitted)).unwrap();
     let mut level = Level::open(file, root, true).unwrap();
     let delta = Delta::from([(b"old".to_vec(), None)]);
     // The logical view is empty, but even this physically shadowed key must
@@ -523,6 +860,7 @@ fn compacted_filter_size_tracks_surviving_rows_and_retained_tombstones() {
             drop_tombstones,
             PIECE_TARGET,
             codec(),
+            &mut Default::default(),
         )
         .unwrap();
         let mut level = Level::open(compacted, root, true).unwrap();
@@ -571,9 +909,14 @@ fn filtered_input_stops_at_the_first_excess_row() {
 fn zstandard_levels_pass_the_same_scenarios() {
     CODEC.with(|codec| codec.set(BlockCodec::Zstd));
     tiered_bounded_scans_and_point_reads_resolve_newest_puts_and_tombstones();
+    staged_scans_resolve_ties_and_count_only_visible_rows_in_either_direction();
+    staged_limit_and_visitor_errors_stop_before_advancing_tied_disk_rows();
+    merge_advances_all_tied_levels_without_skipping_a_later_winner();
     full_rollup_elides_tombstones_and_partial_rollup_preserves_them();
     sparse_index_and_empty_level_are_authenticated();
     ordinary_tiers_reuse_bounded_pieces_across_value_tombstone_and_gap_lookups();
+    learned_negatives_skip_block_reads_but_preserve_deletes_and_empty_values();
+    deep_tier_evicts_by_byte_budget_before_running_out_of_slots();
     deep_tier_keeps_extra_indexes_without_retaining_decoded_blocks();
     bulk_hot_piece_rotation_preserves_point_gaps_and_cursor_order();
     repeated_descents_follow_kept_branches_and_read_only_the_leaf();

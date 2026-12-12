@@ -796,3 +796,57 @@ fn an_interrupted_creation_resumes_with_its_recorded_codec_and_refuses_another()
         "unknown live block codec"
     );
 }
+
+#[test]
+fn writer_filters_skip_absent_keys_but_keep_tombstones_and_empty_values() {
+    for cache_bytes in [0, 1 << 20] {
+        let dir = tempdir().unwrap();
+        let options = LiveOptions {
+            cache_bytes,
+            ..LiveOptions::default()
+        };
+        let mut db = LiveDb::create_with_options(
+            dir.path(),
+            LIVE_CHECKPOINT_BYTES,
+            BlockCodec::Lz4,
+            options,
+        )
+        .unwrap();
+        // Three flushes leave two levels. The last one masks a key in
+        // the older level with a tombstone and another with an empty value.
+        let keys: Vec<_> = (0..4096u32).step_by(2).map(u32::to_be_bytes).collect();
+        let batch: Vec<_> = keys.iter().map(|k| WalOp::Put(k, &[7; 128])).collect();
+        db.commit(&batch).unwrap();
+        db.commit(&batch).unwrap();
+        db.commit(&[
+            WalOp::Delete(&keys[0]),
+            WalOp::Put(&keys[1], b""),
+            WalOp::Put(b"z", &vec![1; LIVE_CHECKPOINT_BYTES as usize]),
+        ])
+        .unwrap();
+        assert_eq!(db.stats().levels, 2);
+        let reads = || crate::read::BLOCK_READS.with(std::cell::Cell::get);
+        let before = reads();
+        for i in (1..4096u32).step_by(2) {
+            assert_eq!(db.get(&i.to_be_bytes()).unwrap(), None);
+        }
+        // Allow for Bloom false positives. Without the filters the
+        // in-range probes above visit all eight or more data blocks.
+        assert!(
+            reads() - before < 4,
+            "most absent keys should skip both levels"
+        );
+        for stage in 0..3 {
+            if stage == 1 {
+                drop(db);
+                db = LiveDb::open_with(dir.path(), options).unwrap();
+            } else if stage == 2 {
+                db.checkpoint().unwrap();
+            }
+            assert_eq!(db.get(&keys[0]).unwrap(), None);
+            assert_eq!(db.get(&keys[1]).unwrap(), Some(vec![]));
+            assert_eq!(db.get(&keys[2]).unwrap(), Some(vec![7; 128]));
+            assert_eq!(db.get(&1u32.to_be_bytes()).unwrap(), None);
+        }
+    }
+}

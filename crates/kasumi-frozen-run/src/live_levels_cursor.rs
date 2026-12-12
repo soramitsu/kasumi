@@ -2,6 +2,10 @@
 use super::*;
 use std::ops::Range;
 
+/// Keep the position for later value retrieval and borrow the key directly
+/// from the same block lookup that found its offset.
+type PositionedKey<'a> = ((usize, u16), &'a [u8]);
+
 pub(crate) struct RunCursor {
     blocks: Range<usize>,
     rows: Range<usize>,
@@ -49,12 +53,12 @@ impl RunCursor {
         }
     }
 
-    pub(crate) fn next(
+    pub(crate) fn next<'a>(
         &mut self,
-        run: &mut FrozenRun,
+        run: &'a mut FrozenRun,
         lower: Bound<&[u8]>,
         upper: Bound<&[u8]>,
-    ) -> io::Result<Option<(usize, u16)>> {
+    ) -> io::Result<Option<PositionedKey<'a>>> {
         loop {
             let row = if self.reverse {
                 self.rows.next_back()
@@ -62,7 +66,9 @@ impl RunCursor {
                 self.rows.next()
             };
             if let Some(row) = row {
-                return Ok(Some((self.block, run.block(self.block)?.offsets[row])));
+                let decoded = run.block(self.block)?;
+                let offset = decoded.offsets[row];
+                return Ok(Some(((self.block, offset), decoded.key(offset))));
             }
             let block = if self.reverse {
                 self.blocks.next_back()
@@ -77,14 +83,14 @@ impl RunCursor {
             let lo = if cut_low {
                 decoded
                     .offsets
-                    .partition_point(|&o| below(decoded.row(o).0, lower))
+                    .partition_point(|&o| below(decoded.key(o), lower))
             } else {
                 0
             };
             let hi = if cut_high {
                 decoded
                     .offsets
-                    .partition_point(|&o| !above(decoded.row(o).0, upper))
+                    .partition_point(|&o| !above(decoded.key(o), upper))
             } else {
                 decoded.offsets.len()
             };
@@ -94,6 +100,27 @@ impl RunCursor {
 }
 
 impl FrozenRun {
+    pub(crate) fn point_block(&self, key: &[u8]) -> Option<usize> {
+        self.index.locate(key)
+    }
+
+    /// Read the block selected by point_block on this same run. On a
+    /// miss, learn from every authenticated key, including deletions.
+    pub(crate) fn get_with_filters(
+        &mut self,
+        id: usize,
+        key: &[u8],
+        filters: &mut crate::live_levels::BlockFilters,
+    ) -> io::Result<Option<&[u8]>> {
+        let count = self.index.block_count();
+        let block = self.block(id)?;
+        if let Some(offset) = block.find(key) {
+            return Ok(Some(block.value(offset)));
+        }
+        filters.miss(id, count, block.offsets.iter().map(|&pos| block.key(pos)));
+        Ok(None)
+    }
+
     pub(crate) fn cursor_row(&mut self, at: (usize, u16)) -> io::Result<(&[u8], &[u8])> {
         Ok(self.block(at.0)?.row(at.1))
     }

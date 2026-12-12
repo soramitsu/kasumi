@@ -3,7 +3,7 @@
 //! its bounded merge inputs participate in a flush.
 use crate::{
     BlockCodec, FrozenRun, invalid, live_bulk_filter::BulkFilter, live_merge::Delta,
-    read::RunCursor, write,
+    read::RunCursor,
 };
 use std::{
     cmp::Ordering,
@@ -22,6 +22,11 @@ use index::{Leaf, Link, Node};
 mod cache;
 pub(crate) use cache::ReadCache;
 
+#[path = "live_levels_filter.rs"]
+mod filter;
+use filter::PointProbe;
+pub(super) use filter::{BlockFilters, WriterFilter};
+
 /// Index nodes this thread has read from level files.
 #[cfg(test)]
 pub(crate) fn node_reads() -> usize {
@@ -30,8 +35,10 @@ pub(crate) fn node_reads() -> usize {
 
 const PIECE_TARGET: usize = 4 << 20;
 const ORDINARY_RECENT: usize = 2;
-const DEEP_RECENT: usize = 7;
+const DEEP_RECENT: usize = ORDINARY_RECENT + 32;
 const MAX_EXTRA_INDEX: usize = 512 << 10;
+// Share the original five index slots' byte budget among more small directories.
+const EXTRA_INDEX_BUDGET: usize = 5 * MAX_EXTRA_INDEX;
 const MEMO_BRANCHES: usize = 1024;
 const MEMO_KEY_BYTES: usize = 128 << 10;
 const NOT_KEPT: u32 = u32::MAX;
@@ -40,6 +47,23 @@ struct Loaded {
     descriptor: Leaf,
     rows: FrozenRun,
     deletes: Option<FrozenRun>,
+    misses: BlockFilters,
+}
+
+impl Loaded {
+    fn candidate(&self, query: &mut PointProbe<'_>) -> Option<usize> {
+        let id = self.rows.point_block(query.key())?;
+        self.misses.may_contain(id, query).then_some(id)
+    }
+
+    fn index_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.misses.heap_bytes()
+            + self.rows.index_heap_bytes()
+            + self.deletes.as_ref().map_or(0, FrozenRun::index_heap_bytes)
+            + self.descriptor.first.capacity()
+            + self.descriptor.last.capacity()
+    }
 }
 
 /// One authenticated branch of a level's tree and where its two children are
@@ -111,11 +135,14 @@ impl BranchMemo {
 pub(super) struct Level {
     file: Arc<File>,
     root: Option<Link>,
-    loaded: Option<Loaded>,
+    // Each piece embeds two block caches. Rotate pointers, not the caches.
+    loaded: Option<Box<Loaded>>,
     only_piece: bool,
     recent_limit: usize,
-    recent: VecDeque<Loaded>,
+    recent: VecDeque<Box<Loaded>>,
+    extra_index_bytes: usize,
     membership: Option<BulkFilter>,
+    pub(super) writer_filter: WriterFilter,
     memo: BranchMemo,
 }
 
@@ -148,7 +175,9 @@ impl Level {
             only_piece: false,
             recent_limit: if bulk { 3 } else { ORDINARY_RECENT },
             recent: VecDeque::new(),
+            extra_index_bytes: 0,
             membership,
+            writer_filter: WriterFilter::default(),
             memo: BranchMemo::default(),
         };
         if let Some(leaf) = first {
@@ -163,42 +192,49 @@ impl Level {
         self.recent_limit = DEEP_RECENT;
     }
 
-    fn activate(&mut self, piece: Loaded, demote: bool) {
-        if let Some(mut previous) = self.loaded.replace(piece) {
-            // Preserve the authenticated indexes and hot blocks when lookups alternate between
-            // pieces. Drop oversized buffers before retaining a piece.
-            previous.rows.forget_oversized();
-            if let Some(deletes) = &mut previous.deletes {
-                deletes.forget_oversized();
-            }
+    fn activate(&mut self, piece: Box<Loaded>, demote: bool) {
+        let Some(mut previous) = self.loaded.replace(piece) else {
+            return;
+        };
+        previous.rows.forget_oversized();
+        if let Some(deletes) = &mut previous.deletes {
+            deletes.forget_oversized();
+        }
+        if self.recent_limit != DEEP_RECENT {
             if self.recent.len() == self.recent_limit {
                 self.recent.pop_back();
             }
             self.recent.push_front(previous);
-            if demote
-                && self.recent_limit == DEEP_RECENT
-                && let Some(cold) = self.recent.get_mut(ORDINARY_RECENT)
-            {
-                let index_bytes = size_of::<Loaded>()
-                    + cold.rows.index_heap_bytes()
-                    + cold.deletes.as_ref().map_or(0, FrozenRun::index_heap_bytes)
-                    + cold.descriptor.first.capacity()
-                    + cold.descriptor.last.capacity();
-                if index_bytes > MAX_EXTRA_INDEX {
-                    self.recent.remove(ORDINARY_RECENT);
-                } else {
-                    cold.rows.discard_decoded();
-                    if let Some(deletes) = &mut cold.deletes {
-                        deletes.discard_decoded();
-                    }
-                }
+            return;
+        }
+
+        self.recent.push_front(previous);
+        if demote && let Some(cold) = self.recent.get_mut(ORDINARY_RECENT) {
+            // Keep only the index behind the two warm pieces. A cache hit
+            // within the warm prefix leaves the entire cold suffix intact.
+            let bytes = cold.index_bytes();
+            if bytes > MAX_EXTRA_INDEX {
+                self.recent.remove(ORDINARY_RECENT);
+                return;
+            }
+            cold.rows.discard_decoded();
+            if let Some(deletes) = &mut cold.deletes {
+                deletes.discard_decoded();
+            }
+            self.extra_index_bytes += bytes;
+            while self.extra_index_bytes > EXTRA_INDEX_BUDGET || self.recent.len() > DEEP_RECENT {
+                self.extra_index_bytes -= self.recent.pop_back().unwrap().index_bytes();
             }
         }
     }
 
     fn reuse(&mut self, position: usize) {
         let piece = self.recent.remove(position).expect("recent piece position");
-        self.activate(piece, position >= ORDINARY_RECENT);
+        let cold = self.recent_limit == DEEP_RECENT && position >= ORDINARY_RECENT;
+        if cold {
+            self.extra_index_bytes -= piece.index_bytes();
+        }
+        self.activate(piece, cold);
     }
 
     fn load(&mut self, descriptor: Leaf) -> io::Result<()> {
@@ -226,11 +262,12 @@ impl Level {
         }
         let deletes = descriptor.deleted.map(open).transpose()?;
         self.activate(
-            Loaded {
+            Box::new(Loaded {
                 descriptor,
                 rows,
                 deletes,
-            },
+                misses: BlockFilters::default(),
+            }),
             true,
         );
         Ok(())
@@ -299,29 +336,55 @@ impl Level {
         Err(invalid("live level tree is too deep"))
     }
 
-    fn lookup(&mut self, key: &[u8]) -> io::Result<Option<Option<&[u8]>>> {
+    fn may_contain(&self, query: &mut PointProbe<'_>) -> bool {
+        self.writer_filter.may_contain(query)
+            && self
+                .membership
+                .as_ref()
+                .is_none_or(|filter| filter.may_contain(query.key()))
+    }
+
+    fn lookup_with_probe(
+        &mut self,
+        query: &mut PointProbe<'_>,
+    ) -> io::Result<Option<Option<&[u8]>>> {
         let Some(root) = self.root else {
             return Ok(None);
         };
-        if self
-            .membership
-            .as_ref()
-            .is_some_and(|filter| !filter.may_contain(key))
-        {
+        if !self.may_contain(query) {
             return Ok(None);
         }
+        let key = query.key();
         let contains = |s: &Loaded| {
             s.descriptor.first.as_slice() <= key && key <= s.descriptor.last.as_slice()
         };
-        if !self.only_piece && !self.loaded.as_ref().is_some_and(contains) {
-            if let Some(position) = self.recent.iter().position(contains) {
+        let learn = self.membership.is_none() && self.writer_filter.is_empty();
+        let mut candidate = None;
+        if !self.only_piece && !self.loaded.as_deref().is_some_and(contains) {
+            if let Some(position) = self.recent.iter().position(|s| contains(s)) {
+                // An index-only miss should not evict a warm decoded piece.
+                // Keep the block number to avoid searching the directory twice.
+                if learn {
+                    candidate = self.recent[position].candidate(query);
+                    if candidate.is_none() {
+                        return Ok(None);
+                    }
+                }
                 self.reuse(position);
             } else {
                 self.descend(root, Bound::Included(key), false, None)?;
             }
         }
         let shard = self.loaded.as_mut().unwrap();
-        let Some(v) = shard.rows.get_ref(key)? else {
+        let found = if learn {
+            let Some(id) = candidate.or_else(|| shard.candidate(query)) else {
+                return Ok(None);
+            };
+            shard.rows.get_with_filters(id, key, &mut shard.misses)?
+        } else {
+            shard.rows.get_ref(key)?
+        };
+        let Some(v) = found else {
             return Ok(None);
         };
         if v.is_empty() && is_deleted(&mut shard.deletes, key)? {
@@ -346,8 +409,9 @@ pub(super) fn get<'a>(
     if let Some(change) = delta.get(key) {
         return Ok(change.as_deref());
     }
+    let mut query = PointProbe::new(key);
     for level in levels {
-        if let Some(change) = level.lookup(key)? {
+        if let Some(change) = level.lookup_with_probe(&mut query)? {
             return Ok(change);
         }
     }
@@ -404,9 +468,9 @@ impl Cursor {
                 return Ok(());
             };
             let shard = level.loaded.as_mut().unwrap();
-            if let Some(row) = scan.next(&mut shard.rows, lo, hi)? {
+            if let Some((row, key)) = scan.next(&mut shard.rows, lo, hi)? {
                 self.key.clear();
-                self.key.extend_from_slice(shard.rows.cursor_row(row)?.0);
+                self.key.extend_from_slice(key);
                 if self.verify_membership
                     && level
                         .membership
@@ -470,11 +534,31 @@ fn empty(lo: Bound<&[u8]>, hi: Bound<&[u8]>) -> bool {
     }
 }
 
-/// Emit the newest operation for each key. The callback stops a limited scan
-/// without advancing or decoding any later row.
-fn merge(
+type Change<'a> = (&'a Vec<u8>, &'a Option<Vec<u8>>);
+
+/// Call after checking for inverted or empty bounds, which a BTreeMap
+/// range can reject. Neither direction needs to collect the matching keys.
+fn ordered_changes<'a>(
+    delta: &'a Delta,
+    lo: Bound<&[u8]>,
+    hi: Bound<&[u8]>,
+    rev: bool,
+) -> impl Iterator<Item = Change<'a>> {
+    let mut changes = delta.range::<[u8], _>((lo, hi));
+    std::iter::from_fn(move || {
+        if rev {
+            changes.next_back()
+        } else {
+            changes.next()
+        }
+    })
+}
+
+/// Merge the bounded, ordered changes with the immutable levels. The
+/// callback stops a limited scan without advancing or decoding another row.
+fn merge<'a>(
     levels: &mut [&mut Level],
-    delta: &Delta,
+    mut changes: impl Iterator<Item = Change<'a>>,
     lo: Bound<&[u8]>,
     hi: Bound<&[u8]>,
     rev: bool,
@@ -484,36 +568,37 @@ fn merge(
     if empty(lo, hi) {
         return Ok(());
     }
+    // One bit per immutable level. The delta competes separately, so even
+    // a full manifest can advance every version of a key in one pass.
+    if levels.len() > u64::BITS as usize {
+        return Err(invalid("too many levels for a live merge"));
+    }
     let mut cursors = levels
         .iter_mut()
         .map(|l| Cursor::start(l, lo, hi, rev, verify_membership))
         .collect::<io::Result<Vec<_>>>()?;
-    let mut changes = delta.range::<[u8], _>((lo, hi));
-    let mut take_change = || {
-        if rev {
-            changes.next_back()
-        } else {
-            changes.next()
-        }
+    let mut change = changes.next();
+    let before = if rev {
+        Ordering::Greater
+    } else {
+        Ordering::Less
     };
-    let mut change = take_change();
-    let mut key = Vec::new();
     loop {
         let mut chosen = None;
+        let mut advance = 0u64;
         let mut smallest = change.map(|(k, _)| k.as_slice());
         for (i, cursor) in cursors.iter().enumerate() {
-            if cursor.pos.is_some()
-                && smallest.is_none_or(|other| {
-                    let cmp = cursor.key.as_slice().cmp(other);
-                    cmp == if rev {
-                        Ordering::Greater
-                    } else {
-                        Ordering::Less
-                    }
-                })
-            {
+            if cursor.pos.is_none() {
+                continue;
+            }
+            let order = smallest.map_or(before, |other| cursor.key.as_slice().cmp(other));
+            if order == before {
                 chosen = Some(i);
                 smallest = Some(&cursor.key);
+                advance = 1 << i;
+            } else if order == Ordering::Equal {
+                // The first source is newest. Skip its older copies too.
+                advance |= 1 << i;
             }
         }
         let Some(selected_key) = smallest else {
@@ -526,15 +611,13 @@ fn merge(
         if !emit(selected_key, value)? {
             return Ok(());
         }
-        key.clear();
-        key.extend_from_slice(selected_key);
-        if change.is_some_and(|(k, _)| k == &key) {
-            change = take_change();
+        if chosen.is_none() {
+            change = changes.next();
         }
-        for (level, cursor) in levels.iter_mut().zip(&mut cursors) {
-            if cursor.pos.is_some() && cursor.key == key {
-                cursor.advance(level, lo, hi, rev)?;
-            }
+        while advance != 0 {
+            let i = advance.trailing_zeros() as usize;
+            advance &= advance - 1;
+            cursors[i].advance(levels[i], lo, hi, rev)?;
         }
     }
 }
@@ -546,7 +629,7 @@ pub(super) fn visit(
     hi: Bound<&[u8]>,
     limit: usize,
     rev: bool,
-    mut emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
+    emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
 ) -> io::Result<usize> {
     if limit == 0 || empty(lo, hi) {
         return Ok(0);
@@ -564,8 +647,73 @@ pub(super) fn visit(
             };
         }
     }
+    let changes = ordered_changes(delta, lo, hi, rev);
+    visit_changes(levels, changes, lo, hi, limit, rev, emit)
+}
+
+/// Merge staged updates with the committed delta before consulting the
+/// levels. Only the next entry from each delta needs to be held. A staged
+/// deletion must still reach the level merge to suppress an older value.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "same scan as visit with a second delta"
+)]
+pub(super) fn visit_overlay(
+    levels: &mut [&mut Level],
+    delta: &Delta,
+    overlay: &Delta,
+    lo: Bound<&[u8]>,
+    hi: Bound<&[u8]>,
+    limit: usize,
+    rev: bool,
+    emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
+) -> io::Result<usize> {
+    if overlay.is_empty() {
+        return visit(levels, delta, lo, hi, limit, rev, emit);
+    }
+    if delta.is_empty() {
+        return visit(levels, overlay, lo, hi, limit, rev, emit);
+    }
+    if limit == 0 || empty(lo, hi) {
+        return Ok(0);
+    }
+    let mut older = ordered_changes(delta, lo, hi, rev).peekable();
+    let mut newer = ordered_changes(overlay, lo, hi, rev).peekable();
+    let before = if rev {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    let changes = std::iter::from_fn(move || {
+        let Some((a, _)) = older.peek() else {
+            return newer.next();
+        };
+        let Some((b, _)) = newer.peek() else {
+            return older.next();
+        };
+        let order = a.cmp(b);
+        if order == before {
+            return older.next();
+        }
+        if order == Ordering::Equal {
+            older.next();
+        }
+        newer.next()
+    });
+    visit_changes(levels, changes, lo, hi, limit, rev, emit)
+}
+
+fn visit_changes<'a>(
+    levels: &mut [&mut Level],
+    changes: impl Iterator<Item = Change<'a>>,
+    lo: Bound<&[u8]>,
+    hi: Bound<&[u8]>,
+    limit: usize,
+    rev: bool,
+    mut emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
+) -> io::Result<usize> {
     let mut count = 0;
-    merge(levels, delta, lo, hi, rev, false, |key, value| {
+    merge(levels, changes, lo, hi, rev, false, |key, value| {
         if let Some(row) = value {
             emit(key, row)?;
             count += 1;
@@ -596,7 +744,7 @@ pub(super) fn visit_verified(
     }
     merge(
         levels,
-        delta,
+        delta.iter(),
         Bound::Unbounded,
         Bound::Unbounded,
         false,
@@ -610,59 +758,8 @@ pub(super) fn visit_verified(
     )
 }
 
-type Buffered = (Vec<u8>, Option<Vec<u8>>);
-
-fn flush_piece(
-    file: &mut File,
-    index: &mut index::Builder,
-    rows: &mut Vec<Buffered>,
-    codec: BlockCodec,
-) -> io::Result<()> {
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let at = file.stream_position()?;
-    let root = write::write_rows(file, codec, |put| {
-        for (key, value) in rows.iter() {
-            put(key, value.as_deref().unwrap_or_default())?;
-        }
-        Ok(())
-    })?;
-    let end = file.stream_position()?;
-    let data = Link {
-        at,
-        len: end - at,
-        root,
-    };
-    let deleted = if rows.iter().any(|(_, v)| v.is_none()) {
-        let root = write::write_rows(file, codec, |put| {
-            for (key, v) in rows.iter() {
-                if v.is_none() {
-                    put(key, &[])?;
-                }
-            }
-            Ok(())
-        })?;
-        Some(Link {
-            at: end,
-            len: file.stream_position()? - end,
-            root,
-        })
-    } else {
-        None
-    };
-    index.push(
-        file,
-        Leaf {
-            first: rows.first().unwrap().0.clone(),
-            last: rows.last().unwrap().0.clone(),
-            rows: data,
-            deleted,
-        },
-    )?;
-    rows.clear();
-    Ok(())
-}
+#[path = "live_levels_piece.rs"]
+mod piece;
 
 /// File synchronization and publication are owned by the manifest writer.
 pub(super) fn write_level(
@@ -671,8 +768,17 @@ pub(super) fn write_level(
     older: &mut [&mut Level],
     drop_tombstones: bool,
     codec: BlockCodec,
+    filter: &mut WriterFilter,
 ) -> io::Result<[u8; 32]> {
-    write_pieces(file, delta, older, drop_tombstones, PIECE_TARGET, codec)
+    write_pieces(
+        file,
+        delta,
+        older,
+        drop_tombstones,
+        PIECE_TARGET,
+        codec,
+        filter,
+    )
 }
 
 fn write_pieces(
@@ -682,13 +788,12 @@ fn write_pieces(
     drop_tombstones: bool,
     target: usize,
     codec: BlockCodec,
+    writer_filter: &mut WriterFilter,
 ) -> io::Result<[u8; 32]> {
     if file.stream_position()? != 0 || file.metadata()?.len() != 0 {
         return Err(invalid("live level output must be empty"));
     }
-    let mut rows = Vec::new();
-    let mut size = 0;
-    let mut index = index::Builder::default();
+    let mut pieces = piece::PieceWriter::new(file, target, codec);
     // A full compaction may grow or shrink the immutable base substantially.
     // Count the actual survivors before allocating the replacement filter.
     let mut membership = None;
@@ -696,7 +801,7 @@ fn write_pieces(
         let mut count = 0u64;
         merge(
             older,
-            delta,
+            delta.iter(),
             Bound::Unbounded,
             Bound::Unbounded,
             false,
@@ -716,7 +821,7 @@ fn write_pieces(
     }
     merge(
         older,
-        delta,
+        delta.iter(),
         Bound::Unbounded,
         Bound::Unbounded,
         false,
@@ -728,20 +833,12 @@ fn write_pieces(
             if let Some(filter) = &mut membership {
                 filter.insert(key);
             }
-            // Charge row metadata as well as payload bytes so tiny records cannot
-            // overrun the shard buffer. One legal oversized row occupies its own shard.
-            let bytes = 64 + key.len() + value.map_or(0, <[u8]>::len);
-            if !rows.is_empty() && size + bytes > target {
-                flush_piece(file, &mut index, &mut rows, codec)?;
-                size = 0;
-            }
-            rows.push((key.to_vec(), value.map(<[u8]>::to_vec)));
-            size += bytes;
+            pieces.push(key, value)?;
+            writer_filter.insert(key);
             Ok(true)
         },
     )?;
-    flush_piece(file, &mut index, &mut rows, codec)?;
-    index.finish(file, membership.as_ref())
+    pieces.finish(membership.as_ref())
 }
 
 #[cfg(test)]
@@ -756,46 +853,24 @@ pub(super) fn write_sorted(
     expected_filter_rows: Option<u64>,
     codec: BlockCodec,
 ) -> io::Result<([u8; 32], u64)> {
-    let mut index = index::Builder::default();
+    let mut pieces = piece::PieceWriter::new(file, PIECE_TARGET, codec);
     let mut membership = expected_filter_rows.map(BulkFilter::for_rows).transpose()?;
-    let mut rows: Vec<Buffered> = Vec::new();
-    let mut size = 0;
     let mut count = 0u64;
     for row in source {
         let (key, value) = row?;
         if expected_filter_rows.is_some_and(|limit| count >= limit) {
             return Err(invalid("filtered import exceeds expected row count"));
         }
-        if key.len() > crate::MAX_KEY || value.len() > crate::MAX_VALUE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "row exceeds live storage limits",
-            ));
-        }
-        // Check the join to the previous piece *before* we flush its rows.
-        if rows.last().is_some_and(|last| key <= last.0) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "bulk keys must strictly increase",
-            ));
-        }
-        let charge = 64 + key.len() + value.len();
-        if !rows.is_empty() && size + charge > PIECE_TARGET {
-            flush_piece(file, &mut index, &mut rows, codec)?;
-            size = 0;
-        }
+        pieces.push(&key, Some(&value))?;
         if let Some(filter) = &mut membership {
             filter.insert(&key);
         }
-        rows.push((key, Some(value)));
-        size += charge;
         count = count
             .checked_add(1)
             .ok_or_else(|| invalid("bulk row count overflow"))?;
     }
-    flush_piece(file, &mut index, &mut rows, codec)?;
     if expected_filter_rows.is_some_and(|expected| expected != count) {
         return Err(invalid("filtered import row count differs"));
     }
-    Ok((index.finish(file, membership.as_ref())?, count))
+    Ok((pieces.finish(membership.as_ref())?, count))
 }

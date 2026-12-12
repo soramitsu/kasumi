@@ -196,14 +196,19 @@ impl Decoded {
         let mut previous = None;
         while !input.is_empty() {
             offsets.push((bytes.len() - input.len()) as u16);
-            let key_len = u16_from(&mut input)?;
-            let value_len = u32_from(&mut input)?;
+            let mut header = take(&mut input, ROW_HEADER)?;
+            let key_len = u16_from(&mut header)?;
+            let value_len = u32_from(&mut header)?;
             if key_len > MAX_KEY || value_len > MAX_VALUE {
                 return Err(invalid("sorted-run row exceeds limits"));
             }
-            let key = take(&mut input, key_len)?;
-            take(&mut input, value_len)?;
-            if previous.map_or(key != first, |prior| key <= prior) {
+            let row = take(&mut input, key_len + value_len)?;
+            let key = &row[..key_len];
+            let ordered = match previous {
+                None => key == first,
+                Some(prior) => key > prior,
+            };
+            if !ordered {
                 return Err(invalid("sorted-run keys or first boundary differ"));
             }
             previous = Some(key);

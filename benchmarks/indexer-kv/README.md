@@ -115,6 +115,131 @@ engine, while the paired test keeps both open and writes to one at a time.
 
 The per-phase footprint sums logical lengths and allocated file blocks. It includes database metadata, log files and any retained arenas. Ingest reports allocation while the writer is open as well as after clean close. The RocksDB binding flushes memtables on close. After ingestion and the first verified reopen, the runner requests one native Kasumi compaction cycle, bounded to 60 seconds or 100,000 steps, and explicitly flushes and compacts RocksDB. The maintenance result records completion, deferral or exhaustion and a fresh process verifies the remaining data. The OS process write counters cover the entire worker including open and close. They measure kernel-attributed I/O and do not measure physical-device wear. Timings include each engine's API handling and row validation; they exclude input decoding and process startup, except for the separate whole-worker CPU counters. OS page caches remain warm. Raw replay excludes GraphQL, chain fetching, cryptographic signing and production traffic.
 
+## History lookups during ingestion
+
+Build the [Node addon](../../crates/kasumi-live-node/README.md#build-and-load)
+and run the following command once per build in a fresh Node process.
+
+```sh
+node benchmarks/indexer-kv/history.mjs target/release/kasumi_live_node.node
+```
+
+This synthetic workload probes for a previous value before inserting each of
+131,072 distinct hash keys. Values come from the included Stats fixture. It
+uses the writer defaults and commits 256 batches of 512 documents to exercise
+multiple levels. Each batch waits for durability. The batch size is for
+storage testing. Pi's block sizes, archive requests, valuation work and
+secondary indexes are outside this measurement.
+
+The JSON reports wall and process CPU time in milliseconds. `readThenCommit`
+includes all probes and commits, and `commits` times just the commits including
+automatic merges. `absent` and `present` each measure 8,192 more probes on the
+open writer. Finally the script times a checkpoint, hashes the resulting
+level and verifies every key and value after reopening. Compare `runSha256`
+across builds to check the compacted bytes. Alternate build order across
+rounds and keep other durable tests separate to reduce device contention.
+
+### One durable commit per block
+
+```sh
+node benchmarks/indexer-kv/block-writer.mjs target/release/kasumi_live_node.node 128
+```
+
+This synthetic replay seeds 131,072 hash keys and three counters outside the
+timed interval. Each block looks up seven new hash keys, three older rows,
+the previous seven inserts and three counters. It commits the seven inserts
+and the block's Stats fixture operations together. The optional block count
+defaults to 128 and can range from 1 to 4,096.
+
+`replay` sums the time for each block including durability waits. `reads`
+and `commits` break out the two parts. `seedCommits` separately measures
+the initial batches of 512 rows. `beforeReopen` and `afterReopen` run identical
+mixed probes against the final state. Two more sets of 8,192 distinct
+missing keys measure how reads evolve after reopening (`learningMisses`
+and `warmMisses`). All times include result checks and report wall and CPU
+milliseconds. A final untimed check repeats the mixed probes and compares
+the entire database with the expected rows. These are storage timings and
+exclude chain access and indexer calculations.
+
+For a paired comparison, supply a second addon after the block count.
+
+```sh
+node benchmarks/indexer-kv/block-writer.mjs previous.node 128 current.node
+```
+
+The builds share one Node process and use separate temporary databases.
+The script runs both builds for each seed batch and each block, alternating
+which build goes first. It returns an array of reports in argument order.
+Reverse the arguments between runs to balance startup and reopening costs.
+Compare CPU and elapsed time separately since device sync time can vary
+even between consecutive commits.
+
+### Dependent blocks with a shared acknowledgement
+
+```sh
+node benchmarks/indexer-kv/block-writer.mjs previous.node 128 current.node 8
+```
+
+The group size enables [dependent replay](../../crates/kasumi-live-node/README.md#replaying-blocks-that-depend-on-earlier-writes)
+on the second writer. The first writer commits each block separately.
+Both process the same windows and alternate which writer goes first.
+Each block reads the preceding inserts and counters before it stages
+the next changes. The script checks every returned sequence and verifies
+the full database after reopening. `replay` includes opening each group,
+reading, staging and waiting for durability. `durableCommitCalls` counts
+acknowledgements during replay, excluding setup. With 128 blocks and a
+window of eight, the second writer acknowledges 16 groups. The producer
+must be able to delay each block's acknowledgement until its window closes.
+These measurements assume the blocks are already available.
+
+To compare implementations with identical acknowledgement timing,
+repeat the group size for the first writer. Reverse the addons between
+runs. `stageAndCommit` sums the two measured phases, excluding reads and
+opening the group.
+
+```sh
+node benchmarks/indexer-kv/block-writer.mjs previous.node 1024 current.node 32 32
+```
+
+### Filling replay groups with uneven blocks
+
+```sh
+node benchmarks/indexer-kv/adaptive-replay.mjs previous.node current.node 1024
+KASUMI_MANUAL_GROUPS=1 node benchmarks/indexer-kv/adaptive-replay.mjs previous.node current.node 1024
+```
+
+The first command compares groups of eight with `tryStage` filling each
+group to 64 blocks or 512 KiB, whichever comes first. This changes how
+long each block may wait to be acknowledged. The second command uses
+manual sizing on the previous build so the two writers commit at identical
+boundaries. Set `KASUMI_ADAPTIVE_FIRST=1` on alternate runs to reverse the
+order. The optional block count defaults to all 4,096 available blocks.
+
+Both cases replay the Stats fixture and a variant with 800 extra writes
+in occasional blocks. The bursts are synthetic and exercise the byte
+limit. Each block checks the previous documents, indexes and counters.
+The harness verifies every sequence, group size and final row after
+reopening. CPU and elapsed measurements cover replay through the last
+durable commit. They exclude fixture decoding, opening, closing and
+final verification.
+
+### Checkpoint pauses during a large merge
+
+```sh
+node benchmarks/indexer-kv/compaction.mjs previous.node current.node lz4 262144
+node benchmarks/indexer-kv/compaction.mjs previous.node current.node zstd 262144
+```
+
+Each build starts from an identical compacted database of hash keys with
+Stats payloads. Six rounds alternate which build runs first. At the default
+262,144 rows, each round deletes 64 rows, updates 64 and inserts 64 more,
+then requests a full checkpoint. The JSON reports elapsed and process CPU
+milliseconds for the checkpoint alone, including synchronization. CPU time
+includes compression workers and can exceed elapsed time. The script
+compares the SHA-256 digests of both compacted files after seeding and each
+round. It reopens both databases and checks the entire final state against
+an independent ordered set of expected rows.
+
 ## Offline Stats GraphQL check
 
 Build the Kasumi Node addon and copy the platform library to a `.node` file as described in the [binding guide](../../crates/kasumi-live-node/README.md). Supply a built Polkaswap indexer release with its native dependencies and compiled `dist/tests/pinned-network-volume-fixture.js`. Node 26 ran the retained check.

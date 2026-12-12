@@ -13,7 +13,7 @@
 //! then directories. A cached block skips file I/O and block authentication.
 //! A writer resets the cache whenever its levels change.
 use super::{
-    Level,
+    Level, PointProbe,
     index::{self, HEIGHT, Leaf, Link, Node},
 };
 use crate::{
@@ -191,13 +191,9 @@ impl ReadCache {
         if !self.usable {
             return Ok(None);
         }
+        let mut query = PointProbe::new(key);
         for (level_at, level) in levels.iter().enumerate() {
-            if level.root.is_none()
-                || level
-                    .membership
-                    .as_ref()
-                    .is_some_and(|filter| !filter.may_contain(key))
-            {
+            if level.root.is_none() || !level.may_contain(&mut query) {
                 continue;
             }
             if !self.load_table(level_at, level)? {

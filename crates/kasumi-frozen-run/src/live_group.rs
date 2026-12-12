@@ -1,7 +1,44 @@
-use super::{LIVE_GROUP_MAX_BATCHES, LIVE_GROUP_MAX_BYTES, LiveDb, apply, batch_charge};
-use crate::{WalOp, live_wal::validate_wal_batch};
-use arrayvec::ArrayVec;
+use super::{Delta, LIVE_GROUP_MAX_BATCHES, LIVE_GROUP_MAX_BYTES, LiveDb, apply, batch_charge};
+use crate::{
+    WalOp,
+    live_wal::{WalGroup, validate_wal_batch},
+};
 use std::io;
+
+// Both independent and read-your-writes groups use the same validation,
+// checkpoint boundary, WAL append and durability rules.
+#[derive(Default)]
+pub(super) struct Batches {
+    frames: WalGroup,
+    charge: u64,
+    before_last: u64,
+}
+
+impl Batches {
+    pub(super) fn try_push(&mut self, base: u64, ops: &[WalOp<'_>]) -> io::Result<bool> {
+        let size = validate_wal_batch(ops)?;
+        let charge = self.charge + batch_charge(ops);
+        if self.frames.len() == LIVE_GROUP_MAX_BATCHES || charge > LIVE_GROUP_MAX_BYTES {
+            return Ok(false);
+        }
+        base.checked_add(self.frames.len() as u64 + 1)
+            .ok_or_else(|| io::Error::other("WAL sequence exhausted"))?;
+        self.frames.push(ops, size)?;
+        self.before_last = self.charge;
+        self.charge = charge;
+        Ok(true)
+    }
+
+    pub(super) fn push(&mut self, base: u64, ops: &[WalOp<'_>]) -> io::Result<()> {
+        if !self.try_push(base, ops)? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "live group exceeds the batch count or byte budget",
+            ));
+        }
+        Ok(())
+    }
+}
 
 impl LiveDb {
     /// Commit independent, already available batches in order. Each batch keeps
@@ -22,39 +59,47 @@ impl LiveDb {
                 "too many batches in live group",
             ));
         }
+        if let [one] = batches {
+            // Singletons retain the ordinary commit limits.
+            let mut result = Vec::new();
+            result
+                .try_reserve_exact(1)
+                .map_err(|_| io::ErrorKind::OutOfMemory)?;
+            result.push(self.commit(one)?);
+            return Ok(result);
+        }
+        let mut group = Batches::default();
+        for batch in batches {
+            group.push(self.sequence(), batch)?;
+        }
+        self.commit_prepared(group, |delta| {
+            for batch in batches {
+                apply(delta, batch);
+            }
+        })
+    }
+
+    pub(super) fn commit_prepared(
+        &mut self,
+        group: Batches,
+        publish: impl FnOnce(&mut Delta),
+    ) -> io::Result<Vec<u64>> {
+        let Batches {
+            frames,
+            charge,
+            before_last,
+        } = group;
+        if frames.len() == 0 {
+            return Ok(Vec::new());
+        }
+        // Each push checked sequence overflow. Replay also checked that
+        // the original writer and starting sequence are still current.
         let first = self.sequence();
-        first
-            .checked_add(batches.len() as u64)
-            .ok_or_else(|| io::Error::other("WAL sequence exhausted"))?;
         let mut sequences = Vec::new();
         sequences
-            .try_reserve_exact(batches.len())
+            .try_reserve_exact(frames.len())
             .map_err(|_| io::ErrorKind::OutOfMemory)?;
-        sequences.extend((1..=batches.len() as u64).map(|offset| first + offset));
-        match batches {
-            [] => return Ok(sequences),
-            [one] => {
-                self.commit(one)?;
-                return Ok(sequences);
-            }
-            _ => {}
-        }
-
-        let mut sizes = ArrayVec::<usize, LIVE_GROUP_MAX_BATCHES>::new();
-        let mut charge = 0;
-        let mut before_last = 0;
-        for batch in batches {
-            sizes.push(validate_wal_batch(batch)?);
-            before_last = charge;
-            charge += batch_charge(batch);
-            if charge > LIVE_GROUP_MAX_BYTES {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "live group exceeds the checkpoint byte budget",
-                ));
-            }
-        }
-
+        sequences.extend((1..=frames.len() as u64).map(|offset| first + offset));
         // A recovered tail may cross the checkpoint boundary on its final
         // frame only. Rotating before this group preserves that existing rule
         // for every possible torn prefix, including a full unsynced group.
@@ -62,18 +107,17 @@ impl LiveDb {
             self.flush(false)?;
         }
         if self.syncer.is_none() {
-            self.wal.append_group(batches, &sizes)?;
+            self.wal.append_group(frames)?;
         } else {
             // A write error fences the WAL, and stops interval durability.
-            let appended = self.wal.append_group_unsynced(batches, &sizes);
+            let appended = self.wal.append_group_unsynced(frames);
             self.stop_counting_durable_after(appended)?;
             if let Some(syncer) = &self.syncer {
                 syncer.wrote(self.sequence());
             }
         }
-        for batch in batches {
-            self.pending += apply(&mut self.delta, batch);
-        }
+        publish(&mut self.delta);
+        self.pending += charge;
         if self.checkpoint_due() {
             self.flush(false)?;
         }

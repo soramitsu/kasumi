@@ -72,6 +72,31 @@ test('durable ordered binary batches, bounded ranges, snapshot inputs and exclus
   }
 });
 
+test('mutation snapshots precede proxy traps and later batch getters', (t) => {
+  const db = LiveDatabase.create(fixture(t));
+  t.after(() => db.close());
+  const key = Buffer.alloc(4096, 0xab);
+  const original = Buffer.from(key);
+  const value = buf('before');
+  const first = new Proxy({key, value}, {
+    has(target, name) {
+      if (name === 'value') key.fill(0);
+      return Reflect.has(target, name);
+    },
+  });
+  const second = {get key() { value.fill(0); return empty; }, value: empty};
+  assert.deepEqual(db.commitGroup([[first], [second]]), [1n, 2n]);
+  assert.deepEqual(db.get(original), buf('before'));
+  assert.equal(db.get(key), null);
+  assert.deepEqual(db.get(empty), empty);
+  assert.throws(() => db.commit([{key: original, value: undefined}]), /Buffer/);
+  assert.throws(() => db.commit([{key: Buffer.alloc(4097)}]), /key exceeds/);
+  assert.equal(db.sequence(), 2n);
+  assert.equal(db.commit([{key: original}, {key: empty}]), 3n);
+  assert.equal(db.get(original), null);
+  assert.equal(db.get(empty), null);
+});
+
 test('acknowledged WAL survives SIGKILL without an orderly close or checkpoint', (t) => {
   const path = fixture(t);
   const worker = spawnSync(process.execPath, ['-e', `

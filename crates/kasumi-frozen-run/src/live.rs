@@ -32,6 +32,10 @@ pub const LIVE_GROUP_MAX_BYTES: u64 = 512 << 10;
 #[path = "live_group.rs"]
 mod group;
 
+#[path = "live_replay.rs"]
+mod replay;
+pub use replay::ReplayGroup;
+
 #[path = "live_bulk.rs"]
 mod bulk;
 
@@ -81,10 +85,10 @@ pub enum Recovery {
 pub struct LiveOptions {
     pub durability: Durability,
     pub recovery: Recovery,
-    /// Bytes of authenticated level state kept for point reads, as
-    /// [`ReadOnlyOptions::cache_bytes`] keeps; 0 (the default) keeps none
-    /// beyond each level's few decoded blocks. A flush or checkpoint, which
-    /// replaces levels, empties it.
+    /// Optional point-read cache budget, as in [`ReadOnlyOptions::cache_bytes`].
+    /// Zero (the default) disables this cache. A flush or checkpoint empties
+    /// it. Each level's resident indexes, decoded blocks and writer-built
+    /// membership filter have separate bounds.
     pub cache_bytes: usize,
 }
 
@@ -277,6 +281,9 @@ pub struct LiveStats {
 /// bounded mutable delta. Automatic flushes carry through occupied age tiers.
 /// Explicit checkpoint merges all tiers. Uncertain I/O requires reopening.
 pub struct LiveDb {
+    // Groups prepared on this writer cannot be applied to a reopened
+    // database or a divergent copy at the same sequence.
+    instance: std::sync::Arc<()>,
     head: Head,
     levels: Vec<Level>,
     wal: Wal,
@@ -479,6 +486,7 @@ impl LiveDb {
         files.sync(&mut dir_syncs)?;
         let syncer = Self::syncer(options, &wal)?;
         Ok(Self {
+            instance: std::sync::Arc::new(()),
             files,
             head,
             levels: vec![],
@@ -550,6 +558,7 @@ impl LiveDb {
         let cache =
             (options.cache_bytes != 0).then(|| ReadCache::new(options.cache_bytes, levels.len()));
         Ok(Self {
+            instance: std::sync::Arc::new(()),
             files,
             head,
             levels,
@@ -728,6 +737,11 @@ impl LiveDb {
         };
         let mut file = self.files.fresh(&entry.name(&self.head.id))?;
         let includes_oldest = take == self.levels.len();
+        let mut filter = if tier == BULK_TIER {
+            live_levels::WriterFilter::default()
+        } else {
+            live_levels::WriterFilter::for_merge(&mut self.levels, take)
+        };
         let mut old: ArrayVec<_, MAX_LEVELS> = self.levels[..take].iter_mut().collect();
         entry.root = live_levels::write_level(
             &mut file,
@@ -735,9 +749,12 @@ impl LiveDb {
             &mut old,
             includes_oldest,
             self.head.codec,
+            &mut filter,
         )?;
         drop(old);
-        self.publish_level(entry, file, take)
+        self.publish_level(entry, file, take)?;
+        self.levels[0].writer_filter = filter;
+        Ok(())
     }
 
     /// Publish a written level, a new WAL and the manifest naming them.

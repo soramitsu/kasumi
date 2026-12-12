@@ -12,6 +12,7 @@ use napi_derive::napi;
 use std::cell::{RefCell, RefMut};
 use std::io;
 use std::ops::Bound;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// A reused page buffer keeps at most this much capacity between calls.
@@ -21,6 +22,8 @@ const MAX_RANGE_ROWS: usize = 4096;
 mod packed;
 use packed::MAX_RANGE_BYTES;
 mod fast;
+mod replay;
+use replay::ReplayGroup;
 
 fn invalid(message: impl Into<String>) -> Error {
     Error::new(Status::InvalidArg, message.into())
@@ -89,7 +92,9 @@ fn optional_key(options: &Object<'_>, field: &str) -> Result<Option<Vec<u8>>> {
     Ok(Some(key.to_vec()))
 }
 
-struct BatchInputs(Vec<(Vec<u8>, Option<Vec<u8>>)>);
+// One exact-sized allocation per mutation. The split is absent for a
+// deletion and at the end of the bytes for a put of an empty value.
+struct BatchInputs(Vec<(Vec<u8>, Option<usize>)>);
 
 impl BatchInputs {
     fn decode(operations: Array<'_>, ops_left: &mut usize, bytes_left: &mut usize) -> Result<Self> {
@@ -99,30 +104,34 @@ impl BatchInputs {
         }
         *ops_left -= count;
         let mut owned = Vec::with_capacity(count);
+        let mut key_buffer = [0u8; MAX_KEY];
         for i in 0..operations.len() {
             let item: Object<'_> = operations
                 .get(i)?
                 .ok_or_else(|| invalid("missing Kasumi batch operation"))?;
-            let key = private_buffer(item.get_named_property("key")?)?;
-            key_within_limit(&key)?;
-            if key.len() > *bytes_left {
+            let input = private_buffer(item.get_c_named_property(c"key")?)?;
+            key_within_limit(&input)?;
+            if input.len() > *bytes_left {
                 return Err(invalid("Kasumi batch exceeds the byte limit"));
             }
-            *bytes_left -= key.len();
+            *bytes_left -= input.len();
             // A later JS property getter may detach or mutate earlier inputs.
-            // Snapshot each slice before reading another user-controlled property.
-            let key = key.to_vec();
-            let value = if item.has_named_property("value")? {
-                let value = private_buffer(item.get_named_property("value")?)?;
+            // Snapshot the key before even checking for a value on a proxy.
+            let key = &mut key_buffer[..input.len()];
+            key.copy_from_slice(&input);
+            if item.has_c_named_property(c"value")? {
+                let value = private_buffer(item.get_c_named_property(c"value")?)?;
                 if value.len() > MAX_VALUE || value.len() > *bytes_left {
                     return Err(invalid("Kasumi value or batch exceeds the byte limit"));
                 }
                 *bytes_left -= value.len();
-                Some(value.to_vec())
+                let mut bytes = Vec::with_capacity(key.len() + value.len());
+                bytes.extend_from_slice(key);
+                bytes.extend_from_slice(&value);
+                owned.push((bytes, Some(key.len())));
             } else {
-                None
-            };
-            owned.push((key, value));
+                owned.push((key.to_vec(), None));
+            }
         }
         Ok(Self(owned))
     }
@@ -130,9 +139,12 @@ impl BatchInputs {
     fn ops(&self) -> Vec<WalOp<'_>> {
         self.0
             .iter()
-            .map(|(key, value)| match value {
-                Some(value) => WalOp::Put(key, value),
-                None => WalOp::Delete(key),
+            .map(|(bytes, split)| match split {
+                Some(at) => {
+                    let (key, value) = bytes.split_at(*at);
+                    WalOp::Put(key, value)
+                }
+                None => WalOp::Delete(bytes),
             })
             .collect()
     }
@@ -436,7 +448,7 @@ pub struct LiveDatabase {
     /// [`fast::OWNER`]: first, so that a direct method can tell an instance
     /// this binary created from one another copy of the addon created.
     owner: usize,
-    db: Slot<LiveDb>,
+    db: Rc<Slot<LiveDb>>,
 }
 
 impl LiveDatabase {
@@ -473,10 +485,10 @@ impl LiveDatabase {
         };
         Ok(Self {
             owner: fast::owner(),
-            db: Slot::new(
+            db: Rc::new(Slot::new(
                 LiveDb::create_with_options(path, budget as u64, codec, options)
                     .map_err(|e| storage("create", e))?,
-            ),
+            )),
         })
     }
 
@@ -508,7 +520,9 @@ impl LiveDatabase {
         let options = live_options(options)?;
         Ok(Self {
             owner: fast::owner(),
-            db: Slot::new(LiveDb::open_with(path, options).map_err(|e| storage("open", e))?),
+            db: Rc::new(Slot::new(
+                LiveDb::open_with(path, options).map_err(|e| storage("open", e))?,
+            )),
         })
     }
 
@@ -544,6 +558,12 @@ impl LiveDatabase {
             .commit(&owned.ops())
             .map(BigInt::from)
             .map_err(|e| storage("commit", e))
+    }
+
+    /// Stage dependent blocks in a private view. Only commit acknowledges them.
+    #[napi]
+    pub fn begin_replay(&self) -> Result<ReplayGroup> {
+        ReplayGroup::begin(&self.db)
     }
 
     /// Group already available independent batches behind one WAL synchronization.

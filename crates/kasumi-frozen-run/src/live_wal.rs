@@ -761,36 +761,62 @@ impl FrameEncoder {
     ) -> io::Result<(&[u8], [u8; DIGEST])> {
         self.raw.clear();
         reserve(&mut self.raw, HEADER + size + DIGEST)?;
-        self.raw.resize(HEADER, 0);
-        encode_ops(&mut self.raw, ops);
-        self.raw.resize(HEADER + size + DIGEST, 0);
-        let mut frame = self.raw.as_mut_slice();
-        if size >= 128 {
-            let capacity = block::get_maximum_output_size(size);
-            let needed = HEADER + capacity + DIGEST;
-            if needed > self.packed.len() {
-                let additional = needed - self.packed.len();
-                reserve(&mut self.packed, additional)?;
-                self.packed.resize(needed, 0);
-            }
-            let bytes = block::compress_into_with_table(
-                &frame[HEADER..HEADER + size],
-                &mut self.packed[HEADER..HEADER + capacity],
-                &mut self.table,
-            )
-            .map_err(|_| invalid("could not compress WAL batch"))?;
-            if bytes < size {
-                frame = &mut self.packed[..HEADER + bytes + DIGEST];
-            }
-        }
-        let trailer = frame.len() - DIGEST;
-        let stored = trailer - HEADER;
-        let header = frame_header(previous, next, ops.len(), size, stored, stored < size);
-        frame[..HEADER].copy_from_slice(&header);
-        let digest = frame_digest(&header, &frame[HEADER..trailer]);
-        frame[trailer..].copy_from_slice(&digest);
+        push_raw_frame(&mut self.raw, ops);
+        let frame =
+            compress_frame(&self.raw, &mut self.packed, &mut self.table)?.unwrap_or(&mut self.raw);
+        let digest = seal_frame(frame, ops.len(), size, next, previous);
         Ok((frame, digest))
     }
+}
+
+// Leave space for the generation-dependent header and checksum. A replay
+// can prepare the payload before the writer knows whether it must rotate.
+fn push_raw_frame(out: &mut Vec<u8>, ops: &[WalOp<'_>]) {
+    out.resize(out.len() + HEADER, 0);
+    encode_ops(out, ops);
+    out.resize(out.len() + DIGEST, 0);
+}
+
+// Return the packed frame only when it actually saves space. The scratch
+// buffer belongs to the current WAL generation and is reused in frame order.
+fn compress_frame<'a>(
+    raw: &[u8],
+    packed: &'a mut Vec<u8>,
+    table: &mut block::CompressTable,
+) -> io::Result<Option<&'a mut [u8]>> {
+    let size = raw.len() - HEADER - DIGEST;
+    if size < 128 {
+        return Ok(None);
+    }
+    let capacity = block::get_maximum_output_size(size);
+    let needed = HEADER + capacity + DIGEST;
+    if needed > packed.len() {
+        reserve(packed, needed - packed.len())?;
+        packed.resize(needed, 0);
+    }
+    let bytes = block::compress_into_with_table(
+        &raw[HEADER..HEADER + size],
+        &mut packed[HEADER..HEADER + capacity],
+        table,
+    )
+    .map_err(|_| invalid("could not compress WAL batch"))?;
+    Ok((bytes < size).then(|| &mut packed[..HEADER + bytes + DIGEST]))
+}
+
+fn seal_frame(
+    frame: &mut [u8],
+    count: usize,
+    size: usize,
+    next: u64,
+    previous: &[u8; DIGEST],
+) -> [u8; DIGEST] {
+    let trailer = frame.len() - DIGEST;
+    let stored = trailer - HEADER;
+    let header = frame_header(previous, next, count, size, stored, stored < size);
+    frame[..HEADER].copy_from_slice(&header);
+    let digest = frame_digest(&header, &frame[HEADER..trailer]);
+    frame[trailer..].copy_from_slice(&digest);
+    digest
 }
 
 /// The file is held under the engine's exclusive lock for the complete lifetime
@@ -971,6 +997,7 @@ impl Wal {
 
 #[path = "live_wal_group.rs"]
 mod group;
+pub(crate) use group::WalGroup;
 
 #[cfg(test)]
 #[path = "live_wal_tests.rs"]

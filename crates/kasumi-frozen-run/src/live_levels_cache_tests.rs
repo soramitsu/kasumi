@@ -15,6 +15,7 @@ fn level(data: &Delta, piece_target: usize) -> Level {
         false,
         piece_target,
         BlockCodec::Lz4,
+        &mut Default::default(),
     )
     .unwrap();
     Level::open(file, root, false).unwrap()
