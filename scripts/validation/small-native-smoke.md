@@ -25,7 +25,8 @@ crash injection remain separate gates.
 
 ## Inputs and execution
 
-Use Python 3.11 or newer, Git, and the same Unix architecture and runtime libraries
+Use Python 3.11 or newer with [hybrid TLS support](../../docs/operations.md#tls-compatibility),
+Git, and the same Unix architecture and runtime libraries
 as the supplied native binaries. An isolated Linux reference environment with
 outbound networking disabled provides the offline boundary. The runner uses
 loopback endpoints, removes inherited proxy variables, and makes no external
@@ -70,8 +71,11 @@ the required strict `--network` file, retains that file in provenance, and
 checks the generated configuration and profiles. It does not rewrite endpoints
 after immutable Control genesis.
 
+Keep `small_native_smoke.py` and `probe_tls.py` from the same checkout together
+in the tools directory.
+
 ```sh
-python3 /opt/kasumi-tools/small_native_smoke.py \
+python3 -I -B -S /opt/kasumi-tools/small_native_smoke.py \
   --binaries "$RELEASE_BINARIES" \
   --build-evidence "$BUILD_EVIDENCE" \
   --directory-policy /etc/kasumi/directory-policy.json --file-allocation-policy /etc/kasumi/file-allocation-policy.json \

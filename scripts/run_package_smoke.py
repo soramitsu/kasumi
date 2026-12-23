@@ -33,7 +33,8 @@ from release_gate import sha256
 
 KIND = "package-smoke"
 RUNNER = "scripts/run_package_smoke.py"
-MODULES = ("scripts/run_oci_smoke.py", "scripts/oci_image.py", "scripts/mcp_probe.py")
+MODULES = ("scripts/run_oci_smoke.py", "scripts/oci_image.py", "scripts/mcp_probe.py",
+           "scripts/probe_tls.py")
 TIMEOUT = 180
 DAEMON_COMMAND = "daemon"
 

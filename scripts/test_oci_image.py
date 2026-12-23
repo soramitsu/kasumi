@@ -367,7 +367,7 @@ class SmokeTests(ImageFixture):
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout",
                         str(key), "-out", str(certificate), "-days", "2", "-subj", "/CN=localhost",
                         "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.server_context = context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_3
         context.load_cert_chain(certificate, key)
         context.load_verify_locations(certificate)
@@ -414,6 +414,23 @@ class SmokeTests(ImageFixture):
         (self.runtime.parent / "runtime-behavior.json").write_text(json.dumps(
             {"installation": str(self.root / "runtime/installation"), **knobs}))
         (self.runtime.parent / "runtime-state.json").unlink(missing_ok=True)
+
+    def test_mcp_probe_rejects_classical_tls_before_sending_a_bearer(self):
+        # Keep the same trusted certificate and pin. Only the key exchange changes.
+        command = [sys.executable, "-I", "-B", "-S", str(self.source / "scripts/mcp_probe.py"),
+                   "--installation", smoke.INSTALLATION,
+                   "--mapped", str(self.root / "runtime/installation")]
+        result = subprocess.run(command, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.requests), 1)
+        if hasattr(self.server_context, "set_groups"):
+            self.server_context.set_groups("P-256")
+        else:
+            self.server_context.set_ecdh_curve("prime256v1")
+        refused = subprocess.run(command, capture_output=True, timeout=20)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"SSLError", refused.stderr)
+        self.assertEqual(len(self.requests), 1)
 
     def smoke(self, attempt):
         output = self.root / "runs" / attempt
