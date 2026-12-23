@@ -8,6 +8,7 @@ by an administrative command, it administers through that profile's
 administrative endpoint instead, for example
 `kasumictl --profile /var/lib/kasumi/profiles/operator.json create-collection collection.json`
 with a standalone installation's tenant operator profile.
+The [admin console](admin-console.md) offers the common administrative commands as a local web page.
 `kasumictl example-config` emits a client template. Store one client configuration per node, with its actual administrator certificate, CA, server certificate pin, and private renewable credential file. Keep private-key files readable only by their owner. The CLI never accepts access tokens as command-line arguments.
 
 ```

@@ -1788,6 +1788,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "kasumi-console"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "hex",
+ "http-body-util",
+ "kasumi-client",
+ "kasumi-server",
+ "kasumi-transport",
+ "kasumi-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tonic",
+ "tower",
+ "uuid",
+]
+
+[[package]]
 name = "kasumi-engine"
 version = "0.1.0"
 dependencies = [
