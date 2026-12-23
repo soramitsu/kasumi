@@ -156,14 +156,16 @@ compatible provider or a filesystem destination.
 
 Follow the normal [release checklist](release-checklist.md). In addition:
 
-1. Take a backup and verify it.
+1. Take a backup and verify it. In a replicated installation, ask a voter that
+   leads both the tenant and Control. If another voter leads Control, the backup
+   fails and the voter you asked stops for a restart. The version before this
+   change does the same.
 2. Schedule downtime for clients. Update them together with the server.
 3. For a replicated installation, prefer to stop all voters, replace the
    binaries and start them together. If you replace one voter at a time, old
    and new voters cannot reach each other. A three-voter group keeps its quorum
    while the first voter is replaced and loses it while the second restarts.
-   Wait for each new voter to start before you touch the next one. A mixed
-   group has no recorded test.
+   Wait for each new voter to start before you touch the next one.
 4. [Verify the connections](#verify-an-installation).
 5. Replace the keys that crossed the network under classical TLS. Transit
    returns data keys inside its TLS responses. Someone who recorded those
@@ -171,11 +173,25 @@ Follow the normal [release checklist](release-checklist.md). In addition:
    - Run [`rotate_data_key`](administration.md) for each tenant on every
      replica. It acts on the addressed replica, which must lead the group at that
      moment. New writes then use a key that was never sent classically.
+     [Move the leadership](#move-leadership-between-voters) to reach each one.
    - Take new backups. Retire old ones according to your retention policy.
    - Rotate long-lived bearer tokens and S3 credentials.
 
 Rotation protects data written afterwards. It cannot protect traffic that
 someone has already recorded.
+
+### Move leadership between voters
+
+No command transfers leadership. Control and each tenant elect their own
+leaders, so check `leader` and `control_leader` in the
+[status](administration.md) after each step.
+
+1. Stop the voter that leads. Keep it stopped until another voter leads. A
+   leader that restarts quickly resumes its leadership.
+2. Start it again and wait until it has caught up.
+3. If the voter you want does not win, restart the followers one at a time and
+   repeat. Each process draws its election timeout once, when it starts, so a
+   voter that drew a long one keeps losing until it restarts.
 
 ### Roll back
 
@@ -184,6 +200,25 @@ prevent a rollback. Check the release notes for other format changes first.
 Return the servers and clients to the previous version together. Their
 connections are then classical again, so repeat step 5 after the next upgrade.
 No setting enables classical key exchange in this version.
+
+### Rehearsal
+
+On 2026-12-23 three authority and three data voters went through this upgrade
+and rollback on one macOS arm64 host, between `157bed2a` and `060ee7e5`. They
+used release binaries, OpenBao for Transit and an ECDSA P-256 CA.
+
+- **Mixed group:** with one new data voter beside two old ones, the old pair kept
+  accepting writes. The new voter stayed cut off until it ran the old version
+  again, and then caught up.
+- **Upgrade:** all six processes were serving 3.6 seconds after the first one
+  started. All 18 listeners accepted both hybrid cipher suites and refused a
+  classical client. The older backup still verified.
+- **Key rotation:** the Control and tenant data keys were rotated on each data
+  voter, and each voter then returned every document exactly.
+- **Rollback:** the old version read all documents on each voter, including
+  those written after the upgrade, and verified the backups from both versions.
+
+The rehearsal used 600 documents and no client traffic during the switch.
 
 ## Verify an installation
 
@@ -253,8 +288,16 @@ Kasumi's TLS library at both ends.
 On 2026-12-23 OpenSSL 4.1.1 also completed mutual TLS with a Kasumi TLS
 configuration. OpenSSL had issued both ML-DSA-65 certificates from its own
 ML-DSA-65 CA, and Kasumi loaded the private key in each PKCS#8 form that OpenSSL
-writes: seed, expanded key or both. A complete installation with an ML-DSA CA has
-not been tested.
+writes: seed, expanded key or both.
+
+On the same day a complete standalone installation ran on macOS arm64 with all
+six of its certificates issued by an OpenSSL ML-DSA-65 CA. It loaded 129
+documents, renewed a credential, created and verified a backup, restarted and
+restored. All three listeners signed with ML-DSA-65, and the restored database
+refused the old credential. Kasumi has no command that installs certificates from
+your own CA into a standalone installation. The test exchanged the files of an
+interrupted `rotate-certificates` before Kasumi resumed it, which is not a
+supported procedure.
 
 Several CAs can issue such certificates. [OpenBao 2.7](https://openbao.org/community/release-notes/2-7-0/)
 added ML-DSA to its PKI engine, and OpenSSL 3.5 supports it on the command line.
@@ -346,6 +389,29 @@ are therefore inflated and only show the order of magnitude:
 
 The restart figure covers a pooled client channel, not a Raft election. Kasumi
 does not resume TLS sessions, so every reconnection pays for a full handshake.
+
+Hybrid key exchange did not measurably change Raft re-election. The next figures
+come from the [rehearsal group](#rehearsal) on the same host. They run from the
+signal to the tenant leader until any voter acknowledged a new write:
+
+| Tenant leader | Rounds | Median | Range |
+|---|---|---|---|
+| SIGTERM, started again at once | 8 | 3.9 s | 3.2–6.6 s |
+| SIGKILL, kept stopped | 10 | 6.1 s | 5.5–6.8 s |
+
+A stopped leader costs more because its lease and an election timeout must
+expire first: 4.5–6 seconds with the shipped settings. A separate comparison
+alternated this version with `157bed2a`, which uses classical TLS, under a load
+average of 120–375. It allowed 0.4 seconds per write and gave up on a round after
+30 seconds:
+
+| Tenant leader | Version | Rounds | No write in 30 s | Median of the others |
+|---|---|---|---|---|
+| Started again at once | Classical | 16 | 1 | 4.7 s |
+| Started again at once | Hybrid | 16 | 1 | 4.3 s |
+| Kept stopped | Classical | 30 | 11 | 7.7 s |
+| Kept stopped | Hybrid | 30 | 10 | 7.9 s |
+
 Nothing was measured across a real network or on Linux. Measure your own host
 with:
 

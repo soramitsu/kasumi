@@ -78,6 +78,10 @@ On 2026-12-23 it passed again after the test gained an RSA-2048 Transit key.
 OpenBao issued a data key under that key, and Kasumi refused it because
 [its wrap is not post-quantum](post-quantum.md#data-at-rest).
 
+The same release also served Transit to six Kasumi processes through a
+[three-voter upgrade, key rotation and rollback](post-quantum.md#rehearsal) on
+that day.
+
 ```sh
 bao_binary="$(python3 scripts/fetch_openbao.py)"
 KASUMI_OPENBAO_BIN="$bao_binary" \
