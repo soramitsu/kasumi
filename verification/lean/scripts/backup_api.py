@@ -12,7 +12,7 @@ FENCES = {
         'fn finish_backup_session(': '2703217c535a7a3ad3d4a61d95d1a587c61eef19f050fb3de83e314601859523',
     },
     'engine/src/backup_checkpoints.rs': {
-        'fn backup_checkpoint_at(': '2621d70336bcda949fbd50add00133bb52311478bfff77dbd178b06c59554ce4',
+        'fn backup_checkpoint_at(': '79177c77cf87d806926446677461c5f629c99cdf8d2e52c3a674971a5df9d279',
         'fn backup_checkpoint_named(': 'c5dc3252c63fbc6477251590c0177d270ebef802eaaf64d05142ec13826181b3',
         'fn verify_backup_checkpoint_named(': 'a1cf8dbca3c1d58b7a6a887d3d318e176009ecc6868f64cecf759f29f9619d0b',
         'fn verify_backup_checkpoint_inner(': 'ffc6e98209825a42dd7a5c8873e808703227b4ec71929c6567b23b2f342b4e12',
