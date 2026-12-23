@@ -47,6 +47,21 @@ class ReleaseGateTests(unittest.TestCase):
                     self.assertEqual("link-arg=-Wl,-S,-reproducible" in flags, platform == "darwin")
             self.assertEqual(supplied["CARGO_ENCODED_RUSTFLAGS"], '--cfg\x1ffeature="with space"')
 
+    def test_every_build_compiles_the_locked_aws_lc(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, target = Path(temporary) / "source", Path(temporary) / "target"
+            for supplied in ({}, {"AWS_LC_SYS_USE_SYSTEM": "0"}):
+                original = dict(supplied)
+                self.assertEqual(release_gate.locked_crypto_environment(supplied)["AWS_LC_SYS_USE_SYSTEM"], "0")
+                self.assertEqual(release_gate.production_environment(supplied, source, target)
+                                 ["AWS_LC_SYS_USE_SYSTEM"], "0")
+                self.assertEqual(supplied, original)
+            for name, value in (("AWS_LC_SYS_USE_SYSTEM", "1"), ("AWS_LC_SYS_SYSTEM_DIR", "/opt/aws-lc"),
+                                ("AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu", "1"),
+                                ("AWS_LC_SYS_CFLAGS", "-O0")):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "AWS-LC build settings"):
+                    release_gate.production_environment({name: value}, source, target)
+
     def dispatch(self, root, gates, prepare=None):
         """Dispatch gates against a minimal frozen source and keep the record terminal."""
         output = root / "run"

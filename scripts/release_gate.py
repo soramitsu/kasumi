@@ -34,6 +34,7 @@ import gate_process
 
 TOOLCHAIN = "1.97.1"
 CARGO_JSON = "--message-format=json-render-diagnostics"
+AWS_LC_USE_SYSTEM = "AWS_LC_SYS_USE_SYSTEM"
 FORBIDDEN_FIXTURE_FEATURES = frozenset({"test-utils", "embedded-fixture", "loopback-fixture"})
 
 _SERDE_JSON = ("--manifest-path", "vendor/serde_json-1.0.151/Cargo.toml")
@@ -479,8 +480,22 @@ def retain_generated_outputs(name, source, output):
     return retained
 
 
+def locked_crypto_environment(environment):
+    """Compile AWS-LC from the source that Cargo.lock pins.
+
+    By default aws-lc-sys links an AWS-LC it finds installed on the build host.
+    Its other build variables can change the library as well, so none may be
+    inherited. Kasumi's TLS provider would otherwise depend on the host.
+    """
+    inherited = sorted(name for name in environment if name.upper().startswith("AWS_LC_"))
+    if any(name != AWS_LC_USE_SYSTEM or environment[name] != "0" for name in inherited):
+        raise ValueError("inherited AWS-LC build settings are unsupported: " + ", ".join(inherited))
+    return {**environment, AWS_LC_USE_SYSTEM: "0"}
+
+
 def production_environment(environment, source, target):
     """Give generated Rust sources and registry dependencies stable paths in native products."""
+    environment = locked_crypto_environment(environment)
     source = Path(source).resolve()
     cargo_home = environment.get("CARGO_HOME") or str(Path(environment.get("HOME", Path.home())) / ".cargo")
     registry = source / cargo_home / "registry"
@@ -603,11 +618,12 @@ def prepare_source(record, repository, commit, output):
     record["lockfile_sha256"] = sha256(source / "Cargo.lock")
     epoch = subprocess.check_output(["git", "-C", str(repository), "show", "-s", "--format=%ct", commit],
                                     text=True).strip()
-    environment = os.environ.copy()
+    environment = locked_crypto_environment(os.environ)
     environment.update(CARGO_TARGET_DIR=str(output / "target"), RUSTUP_TOOLCHAIN=TOOLCHAIN,
                        PYTHONDONTWRITEBYTECODE="1", SOURCE_DATE_EPOCH=epoch)
     record["build_environment"] = {name: environment.get(name) for name in
-                                   ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CC", "CXX", "AR", "SOURCE_DATE_EPOCH"]}
+                                   ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CC", "CXX", "AR", "SOURCE_DATE_EPOCH",
+                                    AWS_LC_USE_SYSTEM]}
     return source, original, environment
 
 
