@@ -3,7 +3,7 @@
 The data-node daemon serves `GET /health`, `GET /ready`, `GET /metrics`,
 `GET /recovery/{operation_id}` and `POST /maintenance/compaction` on its private
 administrative listener (loopback port 9445 in a fresh standalone install).
-All five require TLS 1.3, an installed client certificate, and a current Control
+All five require [hybrid TLS 1.3](operations.md#tls-compatibility), an installed client certificate, and a current Control
 administrator bearer credential. Application administrator credentials cannot
 scrape these routes. There is no anonymous health endpoint.
 
@@ -238,8 +238,10 @@ response every family is one contiguous group introduced by its `# TYPE` line. D
 daemon metrics, distributed recovery-coordinator phases, and peer-maintenance
 counters are not yet instrumented here. Their absence is not a zero value.
 
-Example local scrape using Prometheus's documented
-[authorization and TLS settings](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config):
+Use a Prometheus build whose TLS client offers `X25519MLKEM768`. The version
+settings below select TLS 1.3. The client library controls the offered groups.
+This local scrape uses Prometheus's documented
+[authorization and TLS settings](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config).
 
 ```yaml
 scrape_configs:

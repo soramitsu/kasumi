@@ -212,6 +212,35 @@ forwarding decision, fatal state, or key seal stops the barrier instead of using
 an earlier confirmation. This is bounded server work and is included in measured
 API latency.
 
+### TLS compatibility
+
+Kasumi requires TLS 1.3 with `X25519MLKEM768`, which combines X25519 with
+[ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final). The permitted record
+ciphers are AES-256-GCM and ChaCha20-Poly1305. A peer offering only classical
+key exchange fails the handshake before any application request. Kasumi still
+issues classical certificates and tokens. The existing XChaCha20-Poly1305
+storage and backup formats are unchanged. [Post-quantum security](post-quantum.md)
+covers the full scope, upgrades, rollback, verification, troubleshooting and
+the plan for signatures.
+
+Check support on **both ends** before switching versions. The requirement
+applies to native clients, administration, MCP, replication, authority
+connections and outgoing HTTPS to Transit, S3 and OAuth JWKS endpoints.
+Include any TLS terminators in the check. Older Kasumi binaries that offer
+only classical groups cannot connect to the new binaries. Coordinate the
+upgrade across voters and clients to avoid losing quorum. Verify Transit
+connectivity before restarting nodes because key access depends on it.
+
+For the installation probes and local HTTPS fixtures, use Python 3.11+
+linked with [OpenSSL 3.5 or newer](https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/)
+and check the linked library with
+`python3 -c 'import ssl; print(ssl.OPENSSL_VERSION)'`.
+Run each probe as a fresh process with `python3 -I -B -S`. The probes set
+the allowed group and cipher suites directly on [Python 3.15+](https://docs.python.org/3.15/library/ssl.html#ssl.SSLContext.set_groups).
+Earlier versions load a temporary [OpenSSL configuration](https://docs.openssl.org/3.5/man5/config/#ssl-configuration)
+at process start, before importing `ssl` or `hashlib`. The probes leave the
+host configuration and child environments unchanged.
+
 Restrict the peer listener to approved cluster peers, and native/admin
 listeners to clients with the configured mTLS trust. MCP uses the separate
 TLS 1.3 endpoint with verified OAuth. Tokens must match the configured issuer,
@@ -220,7 +249,8 @@ the tenant's policy. Do not forward tokens to an inferred peer URL. Map
 authorized leader-node hints to the operator-configured endpoints.
 
 Keep Transit reachable independently from a tenant's data plane. Give every
-tenant a distinct wrapping key and protect control/security records with their
+tenant a distinct wrapping key of a
+[symmetric 256-bit type](post-quantum.md#data-at-rest) and protect control/security records with their
 own keys. Replicas perform their own decrypt probes for all resident key
 versions. A decrypt denial seals immediately; delayed probes cannot extend
 the access lease beyond 60 seconds from their suspend-aware start time.

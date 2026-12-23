@@ -41,8 +41,9 @@ explicit receipts, authorization, and recoverable operations.
   whole batch when the state you observed is no longer true.
 - **Isolation you can operate.** Tenants have separate policy, credentials,
   encrypted storage, audit records, and (in replicated mode) Raft groups.
-  Network access uses TLS 1.3, mTLS, pinned server certificates, and bearer
-  credentials.
+  TLS 1.3 requires [hybrid post-quantum key exchange](docs/post-quantum.md)
+  (`X25519MLKEM768`). Native clients also use mTLS, pinned server certificates
+  and bearer credentials.
 - **A useful interface for people and agents.** Use the Rust SDK for services,
   <code>kasumictl</code> for scripts and debugging, native Protobuf for other
   languages, or MCP for an authorized agent workflow.
@@ -353,7 +354,7 @@ budgets.
 | [kasumi-query](crates/kasumi-query) | Schemas, persistent indexes, and Tantivy/Lindera search |
 | [kasumi-engine](crates/kasumi-engine) | Ordered application, authorization, recovery, and control metadata |
 | [kasumi-client](crates/kasumi-client) | Typed Rust client, native Protobuf bindings, and response admission |
-| [kasumi-transport](crates/kasumi-transport) | TLS 1.3, mTLS, CA validation, and certificate pinning |
+| [kasumi-transport](crates/kasumi-transport) | Hybrid post-quantum TLS 1.3, mTLS, CA validation, and certificate pinning |
 | [kasumi-server](crates/kasumi-server) | Standalone runtime, native service, MCP, and operator CLI |
 
 Rust 1.97.1 is pinned in <code>rust-toolchain.toml</code>. Linux is the
