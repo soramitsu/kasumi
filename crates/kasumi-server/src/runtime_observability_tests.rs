@@ -19,27 +19,13 @@ fn http_with_timeout(
     identity: bool,
     timeout: Duration,
 ) -> reqwest::Client {
-    let mut client = reqwest::Client::builder()
-        .https_only(true)
-        .min_tls_version(reqwest::tls::Version::TLS_1_3)
-        .max_tls_version(reqwest::tls::Version::TLS_1_3)
-        .tls_built_in_root_certs(false)
-        .add_root_certificate(
-            reqwest::Certificate::from_pem(
-                &private_files::read(&profile.server_ca, 1 << 20).unwrap(),
-            )
-            .unwrap(),
-        )
+    let ca = private_files::read(&profile.server_ca, 1 << 20).unwrap();
+    let identity = identity.then(|| profile.identity.load().unwrap());
+    crate::tls::test_client::builder(&ca, identity.as_ref())
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout);
-    if identity {
-        let mut pem = private_files::read(&profile.identity.certificate, 1 << 20).unwrap();
-        pem.extend_from_slice(
-            &private_files::read(&profile.identity.private_key, 1 << 20).unwrap(),
-        );
-        client = client.identity(reqwest::Identity::from_pem(&pem).unwrap());
-    }
-    client.build().unwrap()
+        .timeout(timeout)
+        .build()
+        .unwrap()
 }
 async fn gate(telemetry: &Arc<Telemetry>) -> crate::rpc::AuditReleaseGate {
     let gate = crate::rpc::AuditReleaseGate {

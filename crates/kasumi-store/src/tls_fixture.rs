@@ -17,27 +17,40 @@ impl Drop for TlsFixture {
 }
 impl TlsFixture {
     pub async fn spawn(router: axum::Router) -> Self {
-        Self::with_versions(router, &[&rustls::version::TLS13]).await
+        Self::with_provider(
+            router,
+            &rustls::version::TLS13,
+            kasumi_transport::tls_provider(),
+        )
+        .await
     }
-    pub async fn with_versions(
+    pub async fn classical(
         router: axum::Router,
-        versions: &[&'static rustls::SupportedProtocolVersion],
+        version: &'static rustls::SupportedProtocolVersion,
+    ) -> Self {
+        use rustls::crypto::aws_lc_rs;
+        let mut provider = aws_lc_rs::default_provider();
+        provider.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+        Self::with_provider(router, version, Arc::new(provider)).await
+    }
+    async fn with_provider(
+        router: axum::Router,
+        version: &'static rustls::SupportedProtocolVersion,
+        provider: Arc<rustls::crypto::CryptoProvider>,
     ) -> Self {
         let rcgen::CertifiedKey { cert, signing_key } =
             rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()])
                 .unwrap();
         let ca_pem = cert.pem().into_bytes();
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(versions)
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
-        )
-        .unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[version])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
+            )
+            .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!(
             "https://localhost:{}",

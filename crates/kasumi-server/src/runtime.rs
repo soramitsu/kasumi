@@ -3434,6 +3434,8 @@ impl AdminClientConfig {
         let client = reqwest::Client::builder()
             .use_preconfigured_tls(tls)
             .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .http2_prior_knowledge()
             .timeout(std::time::Duration::from_secs(30))
             .build()?;
@@ -4675,10 +4677,7 @@ mod lifecycle_tests {
                 Arc::new(FixtureAudit),
                 notices.clone(),
             ));
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .http1_only()
-                .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+            let client = tls::test_client::fixed_version(&pem, reqwest::Version::HTTP_11)
                 .build()
                 .unwrap();
             let response = tokio::spawn(async move {
@@ -5206,10 +5205,7 @@ mod lifecycle_tests {
             scopes: BTreeSet::from([Action::Read, Action::Write, Action::Admin, Action::Audit]),
             request_id: uuid::Uuid::new_v4().to_string(),
         };
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .min_tls_version(reqwest::tls::Version::TLS_1_3)
-            .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        let client = tls::test_client::builder(&pem, None)
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();

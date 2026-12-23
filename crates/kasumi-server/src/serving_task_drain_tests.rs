@@ -588,7 +588,7 @@ async fn aborted_listener_retains_http1_and_http2_requests_until_exact_nested_jo
         request._node.shutdown().await.unwrap();
         "joined request"
     }
-    for http2 in [false, true] {
+    for version in [reqwest::Version::HTTP_11, reqwest::Version::HTTP_2] {
         let directory = kasumi_store::test_utils::private_tempdir().unwrap();
         let physical =
             crate::runtime_storage_fixtures::physical(directory.path(), Default::default())
@@ -630,16 +630,9 @@ async fn aborted_listener_retains_http1_and_http2_requests_until_exact_nested_jo
             Arc::new(Audit),
             shutdown,
         ));
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .add_root_certificate(reqwest::Certificate::from_pem(cert.pem().as_bytes()).unwrap());
-        let client = if http2 {
-            client.http2_prior_knowledge()
-        } else {
-            client.http1_only()
-        }
-        .build()
-        .unwrap();
+        let client = tls::test_client::fixed_version(cert.pem().as_bytes(), version)
+            .build()
+            .unwrap();
         let response = tokio::spawn(async move {
             client
                 .post(endpoint)

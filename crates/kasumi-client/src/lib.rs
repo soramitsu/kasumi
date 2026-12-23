@@ -1,5 +1,5 @@
 //! Native protocol and typed data client, independent of server/storage internals.
-//! Connection requires TLS 1.3, mTLS, an approved CA and server leaf pins. The
+//! Connection requires hybrid TLS 1.3, mTLS, an approved CA and server leaf pins. The
 //! caller supplies current credentials for every request. Low-level clients do
 //! not retry; installed endpoint pools retain exact operation identities and
 //! pin historical reads to their originating member.
@@ -98,6 +98,14 @@ pub mod prelude {
     };
 }
 
+/// Generated protocol types. Use [`KasumiClient::connect`] or supply a channel
+/// from [`kasumi_transport::grpc_channel`] to a generated client's `new`.
+/// A URL alone cannot specify the required TLS identity, trust roots and pins.
+///
+/// ```compile_fail,E0599
+/// use kasumi_client::proto::kasumi_data_client::KasumiDataClient;
+/// let _connection = KasumiDataClient::connect("https://localhost:443");
+/// ```
 pub mod proto {
     tonic::include_proto!("kasumi.v1");
 }

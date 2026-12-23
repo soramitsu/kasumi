@@ -1,5 +1,5 @@
 //! Atomic publication of fully validated listener TLS generations.
-use crate::{ClientAuthentication, TlsIdentity, server_config};
+use crate::{ClientAuthentication, TlsIdentity, policy::check_provider, server_config};
 use anyhow::{Context, Result};
 use rustls::ServerConfig;
 use std::sync::{Arc, RwLock};
@@ -28,19 +28,15 @@ impl ReloadableServerConfig {
         self.changed.subscribe()
     }
     pub fn snapshot_generation(&self) -> Result<(u64, Arc<ServerConfig>)> {
-        Ok(self
+        let current = self
             .current
             .read()
-            .map_err(|_| anyhow::anyhow!("TLS configuration lock poisoned"))?
-            .clone())
+            .map_err(|_| anyhow::anyhow!("TLS configuration lock poisoned"))?;
+        check_provider(&current.1)?;
+        Ok(current.clone())
     }
     pub fn snapshot(&self) -> Result<Arc<ServerConfig>> {
-        Ok(self
-            .current
-            .read()
-            .map_err(|_| anyhow::anyhow!("TLS configuration lock poisoned"))?
-            .1
-            .clone())
+        Ok(self.snapshot_generation()?.1)
     }
     pub fn generation(&self) -> Result<u64> {
         Ok(self
@@ -50,6 +46,7 @@ impl ReloadableServerConfig {
             .0)
     }
     pub fn replace(&self, config: Arc<ServerConfig>) -> Result<u64> {
+        check_provider(&config)?;
         let mut current = self
             .current
             .write()
@@ -78,6 +75,48 @@ impl ReloadableServerConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tls_provider;
+
+    #[test]
+    fn raw_listener_config_cannot_enable_classical_or_aes128_fallback() {
+        use rustls::crypto::aws_lc_rs;
+
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let identity = TlsIdentity::from_pem(
+            cert.cert.pem().as_bytes(),
+            cert.signing_key.serialize_pem().as_bytes(),
+        )
+        .unwrap();
+        let original = server_config(&identity, ClientAuthentication::OAuth).unwrap();
+        let reload = ReloadableServerConfig::new(original.clone());
+        let mut classical = (*tls_provider()).clone();
+        classical.kx_groups.push(aws_lc_rs::kx_group::X25519);
+        let mut aes128 = (*tls_provider()).clone();
+        aes128
+            .cipher_suites
+            .push(aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256);
+        for provider in [classical, aes128] {
+            let config = ServerConfig::builder_with_provider(Arc::new(provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    identity.certificates.clone(),
+                    identity.private_key.clone_key(),
+                )
+                .unwrap();
+            let config = Arc::new(config);
+            assert!(
+                ReloadableServerConfig::new(config.clone())
+                    .snapshot_generation()
+                    .is_err()
+            );
+            assert!(reload.replace(config).is_err());
+            assert_eq!(reload.generation().unwrap(), 1);
+            assert!(Arc::ptr_eq(&reload.snapshot().unwrap(), &original));
+        }
+    }
+
     #[test]
     fn failed_replacement_preserves_complete_previous_generation() {
         let first = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();

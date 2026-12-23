@@ -13,7 +13,7 @@ use kasumi_server::{
     runtime::{KeyProviderSettings, TenantConfig, TlsFiles, TransitSettings, example_config},
     tls::{self, ListenerLimits},
 };
-use kasumi_transport::{ClientAuthentication, TlsIdentity};
+use kasumi_transport::{ClientAuthentication, HttpsTrust, TlsIdentity, https_client_config};
 use kasumi_types::*;
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
@@ -488,9 +488,10 @@ async fn benchmark(
     );
     let http = reqwest::Client::builder()
         .https_only(true)
-        .min_tls_version(reqwest::tls::Version::TLS_1_3)
-        .max_tls_version(reqwest::tls::Version::TLS_1_3)
-        .add_root_certificate(reqwest::Certificate::from_pem(authority.pem.as_bytes())?)
+        .use_preconfigured_tls(https_client_config(
+            HttpsTrust::Private(authority.pem.as_bytes()),
+            None,
+        )?)
         .build()?;
     let denied = http
         .post(&audience)

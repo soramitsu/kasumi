@@ -2750,18 +2750,9 @@ impl Fixture {
             configurations[index].admin.listen.port(),
             Uuid::new_v4()
         );
-        let mut identity = read_bounded(&self.files[0].certificate, 1 << 20).unwrap();
-        identity
-            .extend_from_slice(&private_files::read(&self.files[0].private_key, 1 << 20).unwrap());
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .min_tls_version(reqwest::tls::Version::TLS_1_3)
-            .max_tls_version(reqwest::tls::Version::TLS_1_3)
-            .tls_built_in_root_certs(false)
-            .add_root_certificate(
-                reqwest::Certificate::from_pem(&read_bounded(&self.ca, 1 << 20).unwrap()).unwrap(),
-            )
-            .identity(reqwest::Identity::from_pem(&identity).unwrap())
+        let ca = read_bounded(&self.ca, 1 << 20).unwrap();
+        let identity = self.files[0].load().unwrap();
+        let client = crate::tls::test_client::builder(&ca, Some(&identity))
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(25))
             .build()

@@ -227,10 +227,7 @@ fn pin_of(profile: &ClientProfile) -> String {
 
 /// One MCP `kasumi_get` of docs/first with `token`, and its HTTP status.
 async fn mcp_get(profile: &ClientProfile, token: &str) -> reqwest::StatusCode {
-    let http = reqwest::Client::builder()
-        .add_root_certificate(
-            reqwest::Certificate::from_pem(&std::fs::read(&profile.server_ca).unwrap()).unwrap(),
-        )
+    let http = crate::tls::test_client::builder(&std::fs::read(&profile.server_ca).unwrap(), None)
         .build()
         .unwrap();
     http.post(&profile.mcp_endpoint)

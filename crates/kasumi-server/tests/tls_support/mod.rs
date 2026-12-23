@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 use anyhow::Result;
 use kasumi_server::tls::{TlsHandshakeAudit, TlsHandshakeEvent};
-use kasumi_transport::TlsIdentity;
+use kasumi_transport::{HttpsTrust, TlsIdentity, https_client_config};
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
@@ -92,22 +92,15 @@ impl Identity {
     pub fn tls(&self) -> Result<TlsIdentity> {
         TlsIdentity::from_pem(self.cert.as_bytes(), self.key.as_bytes())
     }
-    pub fn reqwest(&self) -> Result<reqwest::Identity> {
-        Ok(reqwest::Identity::from_pem(
-            format!("{}{}", self.cert, self.key).as_bytes(),
-        )?)
-    }
 }
 
 pub fn client(ca: &Authority, identity: Option<&Identity>) -> Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder()
+    let identity = identity.map(Identity::tls).transpose()?;
+    let config = https_client_config(HttpsTrust::Private(ca.pem.as_bytes()), identity.as_ref())?;
+    Ok(reqwest::Client::builder()
         .https_only(true)
         .no_proxy()
         .timeout(std::time::Duration::from_secs(3))
-        .min_tls_version(reqwest::tls::Version::TLS_1_3)
-        .add_root_certificate(reqwest::Certificate::from_pem(ca.pem.as_bytes())?);
-    if let Some(identity) = identity {
-        builder = builder.identity(identity.reqwest()?);
-    }
-    Ok(builder.build()?)
+        .use_preconfigured_tls(config)
+        .build()?)
 }

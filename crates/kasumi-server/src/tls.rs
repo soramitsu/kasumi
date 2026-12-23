@@ -319,6 +319,8 @@ async fn serve_tls_source(
         "invalid TLS listener limits"
     );
     let config = config.into();
+    // Reject a noncompliant raw configuration before waiting for the first peer.
+    config.snapshot()?;
     let connections = Arc::new(Semaphore::new(limits.max_connections));
     // Bumped when a connection is refused for want of a slot, so idle
     // connections close at once and a retry finds room.
@@ -387,6 +389,9 @@ async fn serve_tls_source(
                     let stream = match accepted {
                         Ok(Ok(stream)) => stream,
                         outcome => {
+                            if let Ok(Err(error)) = &outcome && lacks_hybrid_key_exchange(error) {
+                                warn_classical_client();
+                            }
                             let outcome = if outcome.is_err() { TlsHandshakeOutcome::TimedOut } else { TlsHandshakeOutcome::Rejected };
                             let _ = audit_handshake(audit.as_ref(), address, None, outcome, limits.handshake_timeout).await;
                             return;
@@ -496,12 +501,77 @@ async fn idle(
     }
 }
 
+/// Tells an operator that a client needs an update, not a new certificate.
+fn lacks_hybrid_key_exchange(error: &std::io::Error) -> bool {
+    matches!(
+        error.get_ref().and_then(|error| error.downcast_ref()),
+        Some(rustls::Error::PeerIncompatible(
+            rustls::PeerIncompatible::NoKxGroupsInCommon
+        ))
+    )
+}
+
+/// Unauthenticated peers cause this, so it logs nothing they sent and at most
+/// once a minute. The security audit holds each address.
+fn warn_classical_client() {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if once_a_minute(&LAST, std::time::Instant::now()) {
+        tracing::warn!("TLS client refused: it does not offer X25519MLKEM768");
+    }
+}
+
+fn once_a_minute(
+    last: &std::sync::Mutex<Option<std::time::Instant>>,
+    now: std::time::Instant,
+) -> bool {
+    let mut last = last.lock().unwrap_or_else(|error| error.into_inner());
+    let due = last.is_none_or(|last| now.duration_since(last) >= Duration::from_secs(60));
+    if due {
+        *last = Some(now);
+    }
+    due
+}
+
+#[cfg(test)]
+pub(crate) mod test_client {
+    use kasumi_transport::{HttpsTrust, TlsIdentity, https_client_config};
+
+    pub(crate) fn builder(ca: &[u8], identity: Option<&TlsIdentity>) -> reqwest::ClientBuilder {
+        let tls = https_client_config(HttpsTrust::Private(ca), identity).unwrap();
+        reqwest::Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .use_preconfigured_tls(tls)
+    }
+
+    // Preconfigured TLS owns ALPN. Keep it in sync with the HTTP driver under test.
+    pub(crate) fn fixed_version(ca: &[u8], version: reqwest::Version) -> reqwest::ClientBuilder {
+        let mut tls = https_client_config(HttpsTrust::Private(ca), None).unwrap();
+        let builder = reqwest::Client::builder().https_only(true).no_proxy();
+        match version {
+            reqwest::Version::HTTP_11 => {
+                tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+                builder.http1_only().use_preconfigured_tls(tls)
+            }
+            reqwest::Version::HTTP_2 => {
+                tls.alpn_protocols = vec![b"h2".to_vec()];
+                builder.http2_prior_knowledge().use_preconfigured_tls(tls)
+            }
+            _ => panic!("unsupported test HTTP version"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
     use axum::{extract::State, routing::post};
     use kasumi_store::NodeStore;
     use std::sync::Mutex;
+
+    fn http1(cert: &rcgen::Certificate) -> reqwest::ClientBuilder {
+        test_client::fixed_version(cert.pem().as_bytes(), reqwest::Version::HTTP_11)
+    }
 
     struct FailingSource {
         listener: TcpListener,
@@ -528,6 +598,28 @@ mod lifecycle_tests {
             Ok(())
         }
     }
+    #[test]
+    fn only_a_missing_hybrid_group_is_reported_and_at_most_once_a_minute() {
+        use rustls::{CertificateError, Error, PeerIncompatible};
+        let wrapped = |error: Error| std::io::Error::new(std::io::ErrorKind::InvalidData, error);
+        assert!(lacks_hybrid_key_exchange(&wrapped(
+            PeerIncompatible::NoKxGroupsInCommon.into()
+        )));
+        assert!(!lacks_hybrid_key_exchange(&wrapped(
+            CertificateError::UnknownIssuer.into()
+        )));
+        assert!(!lacks_hybrid_key_exchange(
+            &std::io::ErrorKind::UnexpectedEof.into()
+        ));
+        let last = Mutex::new(None);
+        let start = std::time::Instant::now();
+        let after = |seconds| once_a_minute(&last, start + Duration::from_secs(seconds));
+        assert_eq!(
+            [0, 1, 59, 60, 61, 120].map(after),
+            [true, false, false, true, false, true]
+        );
+    }
+
     #[tokio::test]
     async fn unsupported_listener_capacity_returns_error_without_spawning_owners() {
         let rcgen::CertifiedKey { cert, signing_key } =
@@ -639,12 +731,7 @@ mod lifecycle_tests {
             |socket| socket.set_nodelay(true),
             Arc::new(ListenerInventory::new(ListenerLimits::default())),
         ));
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .http1_only()
-            .add_root_certificate(reqwest::Certificate::from_pem(cert.pem().as_bytes()).unwrap())
-            .build()
-            .unwrap();
+        let client = http1(&cert).build().unwrap();
         let response = tokio::spawn(async move {
             client
                 .post(endpoint)
@@ -804,10 +891,7 @@ mod lifecycle_tests {
             assert_eq!(first_errno.load(Ordering::SeqCst), 22);
         }
         drop(queued);
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .http1_only()
-            .add_root_certificate(reqwest::Certificate::from_pem(cert.pem().as_bytes()).unwrap())
+        let client = http1(&cert)
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap();
@@ -844,15 +928,12 @@ mod lifecycle_tests {
         address: std::net::SocketAddr,
         certificate: &rcgen::Certificate,
     ) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(certificate.der().clone()).unwrap();
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let mut config = kasumi_transport::https_client_config(
+            kasumi_transport::HttpsTrust::Private(certificate.pem().as_bytes()),
+            None,
+        )
+        .unwrap();
+        config.alpn_protocols.clear();
         let socket = tokio::net::TcpStream::connect(address).await.unwrap();
         tokio_rustls::TlsConnector::from(Arc::new(config))
             .connect(
@@ -898,12 +979,7 @@ mod lifecycle_tests {
                 })),
             ));
             let mut silent = silent_peer(address, &cert).await;
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .http1_only()
-                .add_root_certificate(
-                    reqwest::Certificate::from_pem(cert.pem().as_bytes()).unwrap(),
-                )
+            let client = http1(&cert)
                 .timeout(Duration::from_secs(10))
                 .build()
                 .unwrap();
@@ -980,10 +1056,7 @@ mod lifecycle_tests {
             |socket| socket.set_nodelay(true),
             Arc::new(ListenerInventory::new(ListenerLimits::default())),
         ));
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .http1_only()
-            .add_root_certificate(reqwest::Certificate::from_pem(cert.pem().as_bytes()).unwrap())
+        let client = http1(&cert)
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap();
@@ -1073,12 +1146,7 @@ mod lifecycle_tests {
                 stalled.push(tokio::net::TcpStream::connect(address).await.unwrap());
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .http1_only()
-                .add_root_certificate(
-                    reqwest::Certificate::from_pem(cert.pem().as_bytes()).unwrap(),
-                )
+            let client = http1(&cert)
                 .timeout(Duration::from_secs(10))
                 .build()
                 .unwrap();

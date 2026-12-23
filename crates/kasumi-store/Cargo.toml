@@ -34,7 +34,7 @@ hmac = "0.12"
 getrandom = "0.3"
 zeroize = { version = "1", features = ["derive"] }
 parking_lot = "0.12"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+reqwest.workspace = true
 bytes = "1"
 libc = "0.2"
 quick-xml = "=0.42.0"
@@ -46,6 +46,6 @@ kasumi-serving = { workspace = true, features = ["test-utils"] }
 tokio = { workspace = true, features = ["test-util"] }
 axum = "0.8"
 rcgen = "0.14"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-tokio-rustls = { version = "0.26", default-features = false }
+rustls.workspace = true
+tokio-rustls.workspace = true
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }

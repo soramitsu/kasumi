@@ -1,0 +1,13 @@
+# Every Kasumi connection must use the hybrid TLS policy in kasumi-transport.
+# These constructors select a TLS provider, trust roots or a plaintext channel
+# themselves, so strict Clippy refuses them. See docs/post-quantum.md.
+disallowed-methods = [
+    { path = "reqwest::get", reason = "build a client with kasumi_transport::https_client_config", allow-invalid = true },
+    { path = "reqwest::Client::new", reason = "build a client with kasumi_transport::https_client_config", allow-invalid = true },
+    { path = "rustls::ClientConfig::builder", reason = "use a kasumi_transport client configuration", allow-invalid = true },
+    { path = "rustls::ClientConfig::builder_with_protocol_versions", reason = "use a kasumi_transport client configuration", allow-invalid = true },
+    { path = "rustls::ServerConfig::builder", reason = "use kasumi_transport::server_config", allow-invalid = true },
+    { path = "rustls::ServerConfig::builder_with_protocol_versions", reason = "use kasumi_transport::server_config", allow-invalid = true },
+    { path = "tonic::transport::Endpoint::connect", reason = "use kasumi_transport::grpc_channel", allow-invalid = true },
+    { path = "tonic::transport::Endpoint::connect_lazy", reason = "use kasumi_transport::grpc_channel", allow-invalid = true },
+]

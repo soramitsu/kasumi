@@ -5,6 +5,7 @@
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce, aead::AeadInPlace};
+use kasumi_transport::{HttpsTrust, https_client_config};
 use reqwest::{
     Client, Url,
     header::{HeaderMap, HeaderValue},
@@ -1229,15 +1230,16 @@ impl S3BackupDestination {
             "invalid S3 region, bucket or prefix"
         );
         ensure!(config.max_bytes > 0, "invalid S3 byte limit");
-        let mut client = Client::builder()
+        let trust = HttpsTrust::WebPki {
+            additional_ca: config.ca_pem.as_deref(),
+        };
+        let client = Client::builder()
             .no_proxy()
             .https_only(true)
-            .min_tls_version(reqwest::tls::Version::TLS_1_3)
+            .use_preconfigured_tls(https_client_config(trust, None)?)
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(30));
-        if let Some(ca) = config.ca_pem {
-            client = client.add_root_certificate(reqwest::Certificate::from_pem(&ca)?);
-        }
+            .timeout(std::time::Duration::from_secs(30))
+            .build()?;
         let destination = Self {
             endpoint,
             region: config.region,
@@ -1245,7 +1247,7 @@ impl S3BackupDestination {
             prefix: config.prefix,
             credential: config.credential,
             max_bytes: config.max_bytes,
-            client: client.build()?,
+            client,
         };
         destination.namespace_binding()?;
         Ok(destination)
@@ -3081,6 +3083,26 @@ mod s3_tests {
                 .aborted()
                 .is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn s3_rejects_a_trusted_classical_only_tls13_server_before_upload() {
+        let (sent, mut received) = tokio::sync::mpsc::channel(1);
+        let router = Router::new().fallback(move || async move {
+            sent.send(()).await.unwrap();
+            StatusCode::OK
+        });
+        let fixture = TlsFixture::classical(router, &rustls::version::TLS13).await;
+        let destination =
+            S3BackupDestination::new(config(&fixture.endpoint, Some(fixture.ca_pem.clone())))
+                .unwrap();
+        assert!(
+            destination
+                .put(Uuid::new_v4(), BackupUpload::received(vec![1]))
+                .await
+                .is_err()
+        );
+        assert!(received.try_recv().is_err());
     }
 
     #[tokio::test]

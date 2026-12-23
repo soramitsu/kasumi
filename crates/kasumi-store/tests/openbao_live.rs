@@ -7,6 +7,7 @@ use kasumi_store::{
     EncryptedBackup, KeyProvider, NodeStore, TenantStore, TransitConfig, TransitKeyProvider,
     WriteOp,
 };
+use kasumi_transport::{HttpsTrust, https_client_config};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::{
@@ -159,8 +160,7 @@ async fn actual_openbao_transit_roundtrip_rotation_backups_and_warm_revocation()
     let builder = || -> Result<reqwest::ClientBuilder> {
         Ok(reqwest::Client::builder()
             .https_only(true)
-            .min_tls_version(reqwest::tls::Version::TLS_1_3)
-            .add_root_certificate(reqwest::Certificate::from_pem(&ca)?)
+            .use_preconfigured_tls(https_client_config(HttpsTrust::Private(&ca), None)?)
             .timeout(Duration::from_secs(5))
             .no_proxy())
     };

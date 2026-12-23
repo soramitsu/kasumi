@@ -1,6 +1,7 @@
 //! Actual loopback OpenBao process for authenticated network measurements.
 //! No global environment mutation, token helper, system trust changes, or secret output.
 use anyhow::{Context, Result, ensure};
+use kasumi_transport::{HttpsTrust, https_client_config};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -69,8 +70,7 @@ impl BaoFixture {
         let client = reqwest::Client::builder()
             .https_only(true)
             .no_proxy()
-            .min_tls_version(reqwest::tls::Version::TLS_1_3)
-            .add_root_certificate(reqwest::Certificate::from_pem(&ca_pem)?)
+            .use_preconfigured_tls(https_client_config(HttpsTrust::Private(&ca_pem), None)?)
             .default_headers(headers)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))

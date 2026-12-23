@@ -6,6 +6,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use kasumi_transport::{HttpsTrust, https_client_config};
 use reqwest::{
     Client, Url,
     header::{HeaderMap, HeaderValue},
@@ -192,27 +193,21 @@ impl TransitKeyProvider {
             validate_path(namespace)?;
             headers.insert("X-Vault-Namespace", HeaderValue::from_str(namespace)?);
         }
-        let mut builder = Client::builder()
-            .no_proxy()
-            .default_headers(headers)
-            .https_only(true)
-            .min_tls_version(reqwest::tls::Version::TLS_1_3)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(5));
         let ca = config.ca_pem;
         ensure!(
             !ca.is_empty() && ca.len() <= 1 << 20,
             "Transit CA certificate outside first-release bounds"
         );
-        let certificates = reqwest::Certificate::from_pem_bundle(&ca)?;
-        ensure!(
-            !certificates.is_empty(),
-            "Transit CA bundle contains no certificates"
-        );
-        builder = builder.tls_built_in_root_certs(false);
-        for certificate in certificates {
-            builder = builder.add_root_certificate(certificate);
-        }
+        let tls = https_client_config(HttpsTrust::Private(&ca), None)
+            .context("invalid Transit CA bundle")?;
+        let client = Client::builder()
+            .no_proxy()
+            .default_headers(headers)
+            .https_only(true)
+            .use_preconfigured_tls(tls)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(5))
+            .build()?;
         let pinned_ca_sha256 = Sha256::digest(&ca).into();
         let key_ref = format!(
             "{}|{}|{}|{}",
@@ -222,7 +217,7 @@ impl TransitKeyProvider {
             config.key_name
         );
         Ok(Self {
-            client: builder.build()?,
+            client,
             endpoint,
             mount: config.mount,
             key_name: config.key_name,
@@ -991,7 +986,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn transit_rejects_missing_trust_tls12_redirects_malformed_and_oversized_responses() {
+    async fn transit_rejects_missing_trust_redirects_malformed_and_oversized_responses() {
         let state = Service::new();
         let fixture = TlsFixture::spawn(router(state.clone())).await;
         let mut untrusted = config(&fixture);
@@ -1023,15 +1018,22 @@ mod tests {
                 "accepted invalid response {response}"
             );
         }
-        let old =
-            TlsFixture::with_versions(router(Service::new()), &[&rustls::version::TLS12]).await;
-        assert!(
-            TransitKeyProvider::new(config(&old))
-                .unwrap()
-                .generate_key("tenant")
-                .await
-                .is_err()
-        );
+    }
+
+    #[tokio::test]
+    async fn transit_sends_no_credentials_to_classical_only_servers() {
+        for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+            let state = Service::new();
+            let old = TlsFixture::classical(router(state.clone()), version).await;
+            assert!(
+                TransitKeyProvider::new(config(&old))
+                    .unwrap()
+                    .generate_key("tenant")
+                    .await
+                    .is_err()
+            );
+            assert!(state.requests.lock().is_empty());
+        }
     }
 
     #[tokio::test]
