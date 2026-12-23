@@ -25,5 +25,7 @@ zeroize = "1"
 libc = "0.2"
 
 [dev-dependencies]
+aws-lc-rs = { version = "1.18", default-features = false, features = ["aws-lc-sys"] }
+base64 = "0.22"
 rcgen = "0.14"
 tempfile.workspace = true
