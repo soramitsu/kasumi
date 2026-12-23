@@ -31,13 +31,16 @@ and early data are off.
 | --- | --- | --- |
 | Native data, administration and authority listeners | `server_config` | Client certificate, then bearer token |
 | MCP listener | `server_config` | Bearer token |
-| Rust SDK, CLI, enrollment, recovery and lifecycle clients | `grpc_channel` | CA, hostname and pinned server certificate |
+| Rust SDK, CLI, [admin console](admin-console.md), enrollment, recovery and lifecycle clients | `grpc_channel` | CA, hostname and pinned server certificate |
 | Raft replication and snapshots | `peer_client_config` | CA, hostname and pinned certificates at both ends |
 | Administrative HTTP and observability | `peer_client_config` | CA, hostname and pinned server certificate |
 | Transit key service | `https_client_config` | Configured CA and hostname |
 | S3 backup destinations | `https_client_config` | Public or configured CA and hostname |
 | OAuth key sets (JWKS) | `https_client_config` | Public or configured CA and hostname |
 | Python installation and smoke probes | [`probe_tls.py`](../scripts/probe_tls.py) | Installed CA and hostname |
+
+The admin console serves its own page to the browser over plain HTTP, on
+`127.0.0.1` only. That traffic never leaves the operator's machine.
 
 Several checks keep other TLS settings out:
 

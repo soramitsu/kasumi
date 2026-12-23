@@ -38,6 +38,7 @@ def check_binaries():
                 for name in ('kasumi-authority', 'kasumid', 'kasumictl')}
     expected.add(('kasumi-live-transfer', 'crates/kasumi-frozen-run/src/bin/kasumi-live-transfer.rs'))
     expected.add(('kasumi-bench', 'crates/kasumi-bench/src/main.rs'))
+    expected.add(('kasumi-console', 'crates/kasumi-console/src/main.rs'))
     expected.update((f'kasumi-bench-{mode}', f'crates/kasumi-bench/src/bin/{mode}.rs')
                     for mode in ('capacity', 'compare', 'loopback', 'network'))
     if expected != targets:
