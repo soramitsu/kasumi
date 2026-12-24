@@ -160,9 +160,10 @@ compatible provider or a filesystem destination.
 Follow the normal [release checklist](release-checklist.md). In addition:
 
 1. Take a backup and verify it. In a replicated installation, ask a voter that
-   leads both the tenant and Control. If another voter leads Control, the backup
-   fails and the voter you asked stops for a restart. The version before this
-   change does the same.
+   leads both the tenant and Control. Earlier versions stop the voter for a
+   restart when another voter leads Control. This version refuses the backup,
+   names the leader and keeps serving. See
+   [Control leadership](backup-sessions.md#control-leadership).
 2. Schedule downtime for clients. Update them together with the server.
 3. For a replicated installation, prefer to stop all voters, replace the
    binaries and start them together. If you replace one voter at a time, old
