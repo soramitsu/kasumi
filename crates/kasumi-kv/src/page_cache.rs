@@ -534,13 +534,6 @@ impl SupersededIdentities {
         self.overflowed
     }
 
-    pub(crate) fn identities(
-        &self,
-        group_id: [u8; 16],
-    ) -> impl Iterator<Item = NativeIdentity> + '_ {
-        self.births(group_id).map(|(identity, _)| identity)
-    }
-
     /// The recorded identities, each with the generation it was born in.
     pub(crate) fn births(
         &self,
@@ -965,7 +958,8 @@ mod tests {
     }
 
     fn recorded(record: &Mutex<SupersededIdentities>) -> Vec<NativeIdentity> {
-        record.lock().unwrap().identities(GROUP).collect()
+        let record = record.lock().unwrap();
+        record.births(GROUP).map(|(identity, _)| identity).collect()
     }
 
     #[test]
@@ -1019,12 +1013,13 @@ mod tests {
             ]
         );
         assert!(!record.lock().unwrap().overflowed());
-        // Private misses are read directly, never retained, and the cache
-        // keeps its membership, policy and charge.
-        // Five misses: (1, 2) three times, (2, 3) and the appended page.
-        assert_eq!(pages.reads.load(Ordering::Relaxed), reads + 5);
+        // Private misses never enter the cache, which keeps its membership,
+        // policy and charge. The mutation meets the same page several times:
+        // (1, 2) and (2, 3) are read once each, the appended page never.
+        assert_eq!(pages.reads.load(Ordering::Relaxed), reads + 2);
         assert_eq!(cached.stats().unwrap(), before);
-        assert_eq!(admission.used.load(Ordering::Acquire), used);
+        let recent = admission.used.load(Ordering::Acquire) - used;
+        assert!(recent <= (1 << 20) / 16 + 4096, "{recent}");
         // No publication scope is active: a concurrent reader's miss loads.
         drop(cached.load_page(reference(2, 3)).unwrap());
         assert!(
@@ -1073,7 +1068,7 @@ mod tests {
         assert!(!values.overflowed());
         values.record_value(value, 1);
         assert!(values.overflowed());
-        assert_eq!(values.identities(GROUP).collect::<Vec<_>>(), vec![value]);
+        assert_eq!(values.births(GROUP).collect::<Vec<_>>(), vec![(value, 1)]);
         assert_eq!(
             recorded(&record),
             vec![cached.identity(reference(0, 1)).unwrap()]
@@ -1598,10 +1593,12 @@ mod tests {
             );
         }
         assert_eq!(backend.reads.load(Ordering::Relaxed), reads);
-        assert_eq!(
-            admission.used.load(Ordering::Acquire),
-            cache.stats().unwrap().resident_bytes
-        );
+        let recent = admission
+            .used
+            .load(Ordering::Acquire)
+            .checked_sub(cache.stats().unwrap().resident_bytes)
+            .unwrap();
+        assert!(recent <= (1 << 20) / 16 + 4096, "{recent}");
         cache.clear().unwrap();
         assert_eq!(admission.used.load(Ordering::Acquire), 0);
     }

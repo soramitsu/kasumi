@@ -1,4 +1,4 @@
-//! A bounded clock of the payloads a writer touched last, beside the cache.
+//! The few payloads a writer touched last, beside the cache.
 //!
 //! The cache admits a new identity only into free space or, for a demand
 //! read, in place of an entry that was used no more often. A published
@@ -8,10 +8,10 @@
 //! device, and hash again, what the previous one had just written.
 //!
 //! These entries have their own small, optional credit: at most
-//! `MAX_ENTRIES`, and at most a quarter of the cache's byte limit. They hold
-//! exactly the bytes of their identity, never evict a cache entry and leave
-//! the cache's recency, frequency and statistics alone. Any refusal only
-//! skips the entry.
+//! `MAX_ENTRIES`, and at most a sixteenth of the cache's byte limit. They hold
+//! exactly the bytes of their identity, replace each other by least recent
+//! use, never evict a cache entry and leave the cache's recency, frequency
+//! and statistics alone. Any refusal only skips the entry.
 
 use super::{ALLOCATION_ALLOWANCE, CachedBytes, Payload, PayloadLease, pool};
 use crate::{AdmissionError, StorageAdmission};
@@ -22,17 +22,18 @@ use std::sync::atomic::{AtomicU64, AtomicUsize};
 /// Enough for the paths of a few commits of every tenant that shares a node.
 const MAX_ENTRIES: u64 = 256;
 /// One part of the cache's byte limit that the entries may add to it.
-const LIMIT_SHARE: u64 = 4;
+const LIMIT_SHARE: u64 = 16;
 
 struct Slot<K> {
     key: K,
     value: CachedBytes,
-    used: bool,
+    /// When it was used last, in uses of any entry.
+    used: u64,
 }
 
 pub(super) struct Recent<K> {
     slots: Vec<Slot<K>>,
-    hand: usize,
+    uses: u64,
     // Last: the slots and their payloads retire before the credit they use.
     pool: Option<pool::Pool>,
 }
@@ -41,7 +42,7 @@ impl<K: Copy + Eq> Recent<K> {
     pub(super) const fn new() -> Self {
         Self {
             slots: Vec::new(),
-            hand: 0,
+            uses: 0,
             pool: None,
         }
     }
@@ -51,19 +52,19 @@ impl<K: Copy + Eq> Recent<K> {
             .slots
             .iter_mut()
             .find(|slot| slot.key == key && slot.value.as_bytes().len() == len)?;
-        slot.used = true;
+        self.uses += 1;
+        slot.used = self.uses;
         Some(slot.value.clone())
     }
 
     /// Drop every entry; readers keep the payloads they still hold charged.
     pub(super) fn clear(&mut self) {
         self.slots = Vec::new();
-        self.hand = 0;
         self.pool = None;
     }
 
-    /// Copy the exact bytes of `key`, replacing the entry unused for longest
-    /// once the slots are full. Only an owner failure is an error.
+    /// Copy the exact bytes of `key`, replacing the entries unused for longest
+    /// while its slot or credit is missing. Only an owner failure is an error.
     pub(super) fn insert(
         &mut self,
         admission: &Arc<dyn StorageAdmission>,
@@ -83,25 +84,25 @@ impl<K: Copy + Eq> Recent<K> {
                 return Ok(());
             }
         }
-        let full = self.slots.len() == self.slots.capacity();
-        if full {
-            while self.slots[self.hand].used {
-                self.slots[self.hand].used = false;
-                self.hand = (self.hand + 1) % self.slots.len();
-            }
-            drop(self.slots.swap_remove(self.hand));
+        if self.slots.len() == self.slots.capacity() {
+            self.evict_oldest();
         }
-        let pool = self.pool.as_ref().expect("reserved recent credit");
-        let credit = match pool.borrow(admission.as_ref(), charge, true) {
-            Ok(credit) => credit,
-            Err(error) => return Self::optional(error),
+        let credit = loop {
+            let pool = self.pool.as_ref().expect("reserved recent credit");
+            match pool.borrow(admission.as_ref(), charge, true) {
+                Ok(credit) => break credit,
+                // A reader still holds the payload of an entry replaced
+                // before, with its credit.
+                Err(pool::BorrowError::Limit) if self.evict_oldest() => {}
+                Err(error) => return Self::optional(error),
+            }
         };
         let mut copy = Vec::new();
         if copy.try_reserve_exact(bytes.len()).is_err() || copy.capacity() != bytes.len() {
             return Ok(());
         }
         copy.extend_from_slice(bytes);
-        let last = self.slots.len();
+        self.uses += 1;
         self.slots.push(Slot {
             key,
             value: CachedBytes::new(Payload {
@@ -111,15 +112,17 @@ impl<K: Copy + Eq> Recent<K> {
                 validated: AtomicU64::new(0),
                 lease: PayloadLease::Pool(credit),
             }),
-            used: false,
+            used: self.uses,
         });
-        // The replacement takes its predecessor's place under the hand, which
-        // moves on: it is the last entry to be examined again.
-        if full {
-            self.slots.swap(self.hand, last);
-            self.hand = (self.hand + 1) % self.slots.len();
-        }
         Ok(())
+    }
+
+    fn evict_oldest(&mut self) -> bool {
+        let oldest = (0..self.slots.len()).min_by_key(|&index| self.slots[index].used);
+        if let Some(index) = oldest {
+            drop(self.slots.swap_remove(index));
+        }
+        oldest.is_some()
     }
 
     /// The fixed slot array and the credit limit for `limit` payloads.
@@ -147,7 +150,6 @@ impl<K: Copy + Eq> Recent<K> {
             return Ok(false);
         }
         self.slots = slots;
-        self.hand = 0;
         self.pool = Some(pool);
         Ok(true)
     }

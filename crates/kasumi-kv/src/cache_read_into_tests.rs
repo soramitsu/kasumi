@@ -306,8 +306,8 @@ fn read_into_disabled_retention_allocates_no_second_value_owner() {
 #[test]
 fn remembered_bytes_replace_the_loader_and_leave_a_full_cache_alone() {
     const LEN: usize = 1024;
-    let (mut cache, admission) = cache(64 << 10, u64::MAX);
-    for key in 0..200 {
+    let (mut cache, admission) = cache(256 << 10, u64::MAX);
+    for key in 0..400 {
         cache
             .load_or_read_into(key, &mut [0; LEN], |bytes| {
                 bytes.fill(key as u8);
@@ -316,7 +316,7 @@ fn remembered_bytes_replace_the_loader_and_leave_a_full_cache_alone() {
             .unwrap();
     }
     let full = cache.stats();
-    assert!(full.entries > 8 && full.entries < 200);
+    assert!(full.entries > 8 && full.entries < 400);
     let own = admission.used();
     for key in 1000..1004 {
         cache.remember(key, &[key as u8; LEN]).unwrap();
@@ -357,7 +357,7 @@ fn remembered_bytes_replace_the_loader_and_leave_a_full_cache_alone() {
     // A freed byte of the cache makes room, and the entry is taken from here.
     assert!(cache.recent(2999, LEN).is_some());
     cache.remove(1002);
-    for key in 0..200 {
+    for key in 0..400 {
         cache.remove(key);
     }
     let kept = cache
@@ -375,7 +375,7 @@ fn remembered_bytes_replace_the_loader_and_leave_a_full_cache_alone() {
 
 #[test]
 fn remembered_entries_in_use_outlive_a_round_of_new_ones() {
-    let (mut cache, admission) = cache(64 << 10, u64::MAX);
+    let (mut cache, admission) = cache(256 << 10, u64::MAX);
     cache.remember(1, &[1; 1024]).unwrap();
     for key in 100..400 {
         assert!(cache.recent(1, 1024).is_some(), "lost before {key}");

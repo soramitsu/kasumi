@@ -898,7 +898,14 @@ mod tests {
                 syncs: 2
             }
         );
+        // The bytes just appended are still at hand.
         let mut out = [0; DIRECTORY_PAGE_BYTES];
+        for (page, byte) in [(first, 1), (second, 2)] {
+            private.read_page(page, &mut out).unwrap();
+            assert_eq!(out, [byte; DIRECTORY_PAGE_BYTES]);
+        }
+        assert_eq!(arena.stats().unwrap().pages_read, 0);
+        cached.clear().unwrap();
         cached.read_page(first, &mut out).unwrap();
         for _ in 0..3 {
             cached.read_page(first, &mut out).unwrap();
