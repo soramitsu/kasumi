@@ -38,8 +38,14 @@ Each page uses one of two identities:
 tokens. The console reads profile files again for every call, so keep
 `kasumid credential watch` running for each one; the console does not renew them.
 With a profile that names several members, choose the node at the top of the page.
-The console never forwards a request to another node by itself. When Kasumi names
-another node as the leader, the page offers a button that switches to it.
+The console never forwards a request to another node by itself. When a request
+needs a leader that is on another node, the page offers a button that switches to
+it.
+
+On a replicated deployment, only the node that leads Control reports its health,
+accepts a compaction, and serves the service audit log and credential lookups.
+The overview therefore works on that node only; the others answer
+`CONTROL_QUORUM`. See [Protected node observations](observability.md).
 
 ## What it does
 
@@ -71,6 +77,9 @@ The page says which of these happened:
   `UNKNOWN_OUTCOME`, `UNAVAILABLE`, `AUDIT_UNAVAILABLE` or `CORRUPTION`. Reload
   and check before you try again. The button stays off so that the same change
   is not sent twice by accident. Backups are the exception, described below.
+  Kasumi often gives this answer for a cluster command that it refused, for
+  example because of a wrong order or a wrong node. Compare the leader and the
+  voters on the Operations page before you send the command again.
 
 Some cases need more care:
 

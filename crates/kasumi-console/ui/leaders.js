@@ -43,3 +43,21 @@ export function sessionActions(status) {
   if (status.outcome === null) return ["finish", "abort"];
   return status.outcome.outcome === "complete" ? ["verify"] : ["cleanup"];
 }
+
+const GROUP = "the leader of the group it changes: Control's with a Control identity, the tenant's with a tenant identity";
+const CONTROL = "the node that leads Control, with a Control identity";
+/** Where each cluster command goes, and which leader in the status that is. */
+export const PLACES = {
+  add_learner: { to: GROUP, leader: "leader" },
+  change_membership: { to: GROUP, leader: "leader" },
+  publish_membership: { to: "the node that leads Control, with the tenant's identity", leader: "control_leader" },
+  publish_data_membership: { to: CONTROL, leader: "control_leader" },
+  approve_peer_pool: { to: CONTROL, leader: "control_leader" },
+  approve_tenant: { to: CONTROL, leader: "control_leader" },
+  prepare_tenant: { to: "each node that will host the tenant, with a Control identity" },
+  initialize_tenant: { to: "the initial voter with the lowest ID, with a Control identity" },
+  activate_tenant: { to: CONTROL, leader: "control_leader" },
+};
+
+/** The leader a cluster command needs, or null when who leads does not decide it. */
+export const commandLeader = (name, status) => status[PLACES[name].leader] ?? null;
