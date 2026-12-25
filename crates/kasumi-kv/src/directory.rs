@@ -88,6 +88,12 @@ pub(crate) fn page_digest(bytes: &[u8]) -> [u8; 32] {
     });
     Sha256::digest(bytes).into()
 }
+
+/// The generation of the publication that wrote these page bytes, as their
+/// header names it; every reader checks the header itself.
+pub(crate) fn page_generation(bytes: &[u8]) -> u64 {
+    le_u64(&bytes[36..44])
+}
 const MAX_ENCODED_KEY: usize = KEY_HEADER_BYTES + MAX_TABLE_BYTES + MAX_KEY_BYTES;
 // Match cache.rs's conservative allocation ledger. These allowances are in
 // addition to Rust layouts and retained Vec capacities, not an RSS estimate.

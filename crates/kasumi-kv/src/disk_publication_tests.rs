@@ -226,16 +226,82 @@ fn deferred_witness_root_compares_the_complete_root_not_just_generation() {
     }
     let before = reads.count();
     reconcile_retained_identities(&mut state).unwrap();
-    assert!(
-        reads.count() > before,
-        "different root digest reused an old witness"
-    );
+    // The false witness is not captured, so the root that is takes its place.
+    // Its generation proves that without reading a page of either.
+    assert_eq!(reads.count(), before);
+    assert_eq!(state.auto_warm.deferred.len(), count);
     for index in 0..count {
         assert_eq!(
             state.auto_warm.deferred.get(index).witness.unwrap().root,
             old.root()
         );
     }
+}
+
+/// Superseding a row under many pinned roots costs no directory read, and
+/// each pin keeps exactly the versions its own root reaches.
+#[test]
+fn publications_under_many_pins_read_nothing_and_keep_each_pinned_version() {
+    const PINS: u8 = 24;
+    let reads = Reads::new(InMemoryGroup::new());
+    let mut state = create(
+        reads.clone(),
+        Admission::new(64 << 20),
+        CacheConfig {
+            byte_limit: 32 << 20,
+        },
+    );
+    let rows = 4096u32;
+    let mut setup = vec![Operation::create_table("accounts")];
+    setup.extend((0..rows).map(|id| {
+        Operation::put(
+            "accounts",
+            id.to_be_bytes().repeat(16),
+            id.to_be_bytes().repeat(4),
+        )
+    }));
+    state.commit(&setup).unwrap();
+    assert!(state.selected.height > 1);
+    assert!(warm_all(&mut state).fully_resident);
+    let key = 77u32.to_be_bytes().repeat(16);
+    let mut pins = Vec::new();
+    for round in 0..PINS {
+        state
+            .commit(&[Operation::put("accounts", key.clone(), vec![round; 64])])
+            .unwrap();
+        pins.push(state.snapshot().unwrap());
+        // Unpinned versions of the same path come and go in between.
+        state
+            .commit(&[Operation::put("accounts", key.clone(), vec![255; 64])])
+            .unwrap();
+    }
+    let resident = |state: &DiskState| state.cache_stats().unwrap().entries;
+    let held = resident(&state);
+    let before = reads.count();
+    for round in 0..4u8 {
+        state
+            .commit(&[Operation::put("accounts", key.clone(), vec![round; 64])])
+            .unwrap();
+    }
+    assert_eq!(reads.count(), before, "a publication read the directory");
+    assert_eq!(resident(&state), held);
+    for (round, pin) in pins.iter().enumerate() {
+        assert_eq!(value(&mut state, pin, &key).unwrap(), vec![round as u8; 64]);
+    }
+    assert_eq!(reads.count(), before, "a pinned version left the cache");
+    // Released from the middle outwards, every pin takes its versions along.
+    while !pins.is_empty() {
+        drop(pins.remove(pins.len() / 2));
+        state
+            .commit(&[Operation::put("accounts", key.clone(), vec![254; 64])])
+            .unwrap();
+    }
+    assert_eq!(state.auto_warm.deferred.len(), 0);
+    assert_eq!(
+        resident(&state),
+        held - usize::from(PINS) * (usize::from(state.selected.height) + 1)
+    );
+    assert_eq!(reads.count(), before);
 }
 
 #[test]

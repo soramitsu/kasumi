@@ -833,6 +833,14 @@ impl SnapshotRoots {
         &self.roots
     }
 
+    /// The oldest captured root of a generation in `born..superseded`, by
+    /// binary search: captures are ordered by generation first.
+    pub(crate) fn oldest_between(&self, born: u64, superseded: u64) -> Option<DirectoryRoot> {
+        let index = self.roots.partition_point(|root| root.generation < born);
+        let root = *self.roots.get(index)?;
+        (root.generation < superseded).then_some(root)
+    }
+
     /// Membership by binary search over the sorted, deduplicated capture.
     pub(crate) fn contains(&self, root: &DirectoryRoot) -> bool {
         self.roots

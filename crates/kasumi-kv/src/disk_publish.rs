@@ -12,6 +12,14 @@
 //! until the scope is drained. Concurrent pin drops are safe: captures
 //! conservatively retain their old reachable identities for this pass.
 //!
+//! Which pins still reach a superseded identity follows from generations
+//! alone: roots follow one another, each keeps or drops what the one before
+//! it reached, and a dropped page or value never comes back. The record holds
+//! the generation each identity was born in, so the captured roots from that
+//! one up to the publication that superseded it, and no others, reach it. A
+//! publication therefore reads no directory page to reconcile its record,
+//! however many roots are pinned and however large the tree is.
+//!
 //! Maintenance publications (an evacuated leaf, a packed pair) record the
 //! paths they copy the same way and reconcile them right after installing,
 //! still under the state lock, before retaining their fresh pages. Each one
@@ -23,12 +31,14 @@
 use super::auto_warming::{DeferredIdentity, DeferredWitness};
 use super::warming::{CachedIdentityProofWorkspace, CachedReach};
 use super::*;
+use crate::cache::CacheCandidate;
+use crate::directory::{DIRECTORY_PAGE_BYTES, page_digest, page_generation};
 use crate::page_cache::SupersededIdentities;
 use crate::snapshot_pins::SnapshotRoots;
 
 #[cfg(test)]
 thread_local! {
-    /// Deferred identities this thread's publications proved again.
+    /// Deferred identities this thread's publications decided again.
     pub(super) static DEFERRED_PROOFS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -213,8 +223,41 @@ impl DiskState {
             .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))?;
         cache.begin_publication_candidates()?;
         publication.active = true;
-        for identity in superseded.identities(self.owner.group_id) {
+        for (identity, _) in superseded.births(self.owner.group_id) {
             cache.mark_publication_candidate(identity)?;
+        }
+        Ok(())
+    }
+
+    /// Check a superseded candidate's own content. A page entered the cache
+    /// with its digest verified; `replaced` says the cache loaded it again
+    /// since it was last examined, so its digest is verified once more. A
+    /// value's checksum is always verified: its cached bytes have no other
+    /// check before they are dropped or kept for a pin.
+    fn check_superseded(
+        &self,
+        candidate: &CacheCandidate<NativeIdentity>,
+        replaced: bool,
+    ) -> Result<(), CoreError> {
+        let bytes = candidate.bytes.as_bytes();
+        let (group_id, intact) = match candidate.key {
+            NativeIdentity::Page {
+                group_id, sha256, ..
+            } => (
+                group_id,
+                bytes.len() == DIRECTORY_PAGE_BYTES && (!replaced || page_digest(bytes) == sha256),
+            ),
+            NativeIdentity::Value {
+                group_id, len, crc, ..
+            } => (
+                group_id,
+                bytes.len() == len as usize && crc32c(bytes) == crc,
+            ),
+        };
+        if group_id != self.owner.group_id || !intact {
+            return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
+                "superseded cached identity differs",
+            )));
         }
         Ok(())
     }
@@ -223,8 +266,20 @@ impl DiskState {
         &mut self,
         publication: &mut PublicationCache,
     ) -> Result<(), CoreError> {
+        self.owner.check()?;
+        publication.proof.check_owner(&self.owner.admission)?;
+        self.pins
+            .validate_coverage(&publication.capture, self.selected)?;
         // Identities earlier publications kept only for an older pin.
         let deferred = self.auto_warm.deferred.len();
+        let superseded = self.selected.generation;
+        let record = publication
+            .superseded
+            .lock()
+            .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))?;
+        // The cache returns its marks last first, so walking the record
+        // backwards meets each popped identity once.
+        let mut births = record.births(self.owner.group_id).rev();
         loop {
             let candidate = self
                 .cache
@@ -232,27 +287,26 @@ impl DiskState {
                 .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))?
                 .pop_publication_candidate()?;
             let Some(candidate) = candidate else { break };
-            match self.cached_identity_reach(
-                &candidate,
-                &publication.capture,
-                &mut publication.proof,
-            )? {
-                CachedReach::Selected => {}
+            self.check_superseded(&candidate, false)?;
+            // Without a recorded birth any older pin may reach it.
+            let born = births
+                .find(|(identity, _)| *identity == candidate.key)
+                .map_or(0, |(_, born)| born);
+            match publication.capture.oldest_between(born, superseded) {
                 // The engine still pins the root this publication replaced
                 // until it installs the new one. Reconsider it once released.
-                CachedReach::Pinned(root) => {
+                Some(root) => {
                     self.auto_warm.deferred.push(DeferredIdentity {
                         key: candidate.key,
                         incarnation: candidate.incarnation,
                         witness: Some(DeferredWitness {
                             root,
-                            superseded: self.selected.generation,
+                            born,
+                            superseded,
                         }),
                     });
                 }
-                CachedReach::Unreachable => {
-                    self.pins
-                        .validate_coverage(&publication.capture, self.selected)?;
+                None => {
                     if !self
                         .cache
                         .lock()
@@ -269,6 +323,8 @@ impl DiskState {
             // Arc as well; external readers continue to carry their own charge.
             drop(candidate);
         }
+        drop(births);
+        drop(record);
         self.cache
             .lock()
             .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))?
@@ -284,9 +340,10 @@ impl DiskState {
 
     /// Reconcile the first `count` deferred identities. An unchanged payload
     /// stays while its witnessed root is captured. Once that root is released,
-    /// only pins older than the generation that superseded it can reach it;
-    /// with no such pins, removal needs no reads. A missing witness or changed
-    /// incarnation requires a full proof before either shortcut can be reused.
+    /// another captured root between the identity's birth and the generation
+    /// that superseded it takes its place, or nothing reaches it any more;
+    /// neither needs a read. A payload the cache loaded again meanwhile is
+    /// verified first, and a missing witness requires a full proof.
     /// Identities this publication deferred follow them unchanged.
     fn prune_deferred(
         &mut self,
@@ -310,88 +367,84 @@ impl DiskState {
                 .candidate(identity.key)?;
             // An evicted, pruned or reclaimed identity needs nothing more.
             let Some(candidate) = candidate else { continue };
-            let witness = identity.witness.filter(|witness| {
-                identity.incarnation != 0
-                    && identity.incarnation == candidate.incarnation
-                    && witness.root != self.selected
-            });
-            let (reach, superseded) = if let Some(witness) = witness {
-                if publication.capture.contains(&witness.root) {
+            let (root, born, superseded) = if let Some(witness) = identity.witness {
+                let unchanged =
+                    identity.incarnation != 0 && identity.incarnation == candidate.incarnation;
+                let captured = publication.capture.contains(&witness.root);
+                if unchanged && captured {
                     self.auto_warm.deferred.set(kept, identity);
                     kept += 1;
                     continue;
                 }
-                let reach = if publication
+                if !unchanged {
+                    self.check_superseded(&candidate, true)?;
+                }
+                #[cfg(test)]
+                if publication
                     .capture
-                    .roots()
-                    .iter()
-                    .any(|root| root.generation < witness.superseded)
+                    .oldest_between(0, witness.superseded)
+                    .is_some()
                 {
-                    #[cfg(test)]
                     DEFERRED_PROOFS.with(|proofs| proofs.set(proofs.get() + 1));
-                    self.cached_identity_reach_before(
-                        &candidate,
-                        witness.superseded,
-                        &publication.capture,
-                        &mut publication.proof,
-                    )
+                }
+                let root = if captured {
+                    Some(witness.root)
                 } else {
-                    Ok(CachedReach::Unreachable)
+                    publication
+                        .capture
+                        .oldest_between(witness.born, witness.superseded)
                 };
-                (reach, witness.superseded)
+                (root, witness.born, witness.superseded)
             } else {
                 #[cfg(test)]
                 DEFERRED_PROOFS.with(|proofs| proofs.set(proofs.get() + 1));
-                (
-                    self.cached_identity_reach(
-                        &candidate,
-                        &publication.capture,
-                        &mut publication.proof,
-                    ),
-                    self.selected.generation,
-                )
+                let reach = match self.cached_identity_reach(
+                    &candidate,
+                    &publication.capture,
+                    &mut publication.proof,
+                ) {
+                    Ok(reach) => reach,
+                    // Optional cleanup never fails a durable publication: keep
+                    // the identity for a later proof.
+                    Err(error) if error.is_capacity_denied() => {
+                        self.auto_warm.deferred.set(kept, identity);
+                        kept += 1;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                let root = match reach {
+                    CachedReach::Selected => continue,
+                    CachedReach::Pinned(root) => Some(root),
+                    CachedReach::Unreachable => None,
+                };
+                let born = match candidate.key {
+                    NativeIdentity::Page { .. } => page_generation(candidate.bytes.as_bytes()),
+                    NativeIdentity::Value { .. } => 0,
+                };
+                (root, born, self.selected.generation)
             };
-            let reach = match reach {
-                Ok(reach) => reach,
-                // Optional cleanup never fails a durable publication: keep
-                // the identity for a later proof.
-                Err(error) if error.is_capacity_denied() => {
-                    self.auto_warm.deferred.set(
-                        kept,
-                        DeferredIdentity {
-                            key: candidate.key,
-                            incarnation: candidate.incarnation,
-                            witness: None,
-                        },
-                    );
-                    kept += 1;
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            match reach {
-                CachedReach::Selected => {}
-                CachedReach::Pinned(root) => {
-                    self.auto_warm.deferred.set(
-                        kept,
-                        DeferredIdentity {
-                            key: candidate.key,
-                            incarnation: candidate.incarnation,
-                            witness: Some(DeferredWitness { root, superseded }),
-                        },
-                    );
-                    kept += 1;
-                }
-                CachedReach::Unreachable => {
-                    self.pins
-                        .validate_coverage(&publication.capture, self.selected)?;
-                    // No root reaches it, so no reader can load it again: a
-                    // mismatch only means it already left the cache.
-                    self.cache
-                        .lock()
-                        .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))?
-                        .remove_if_unchanged(&candidate)?;
-                }
+            if let Some(root) = root {
+                self.auto_warm.deferred.set(
+                    kept,
+                    DeferredIdentity {
+                        key: candidate.key,
+                        incarnation: candidate.incarnation,
+                        witness: Some(DeferredWitness {
+                            root,
+                            born,
+                            superseded,
+                        }),
+                    },
+                );
+                kept += 1;
+            } else {
+                // No root reaches it, so no reader can load it again: a
+                // mismatch only means it already left the cache.
+                self.cache
+                    .lock()
+                    .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))?
+                    .remove_if_unchanged(&candidate)?;
             }
             drop(candidate);
         }

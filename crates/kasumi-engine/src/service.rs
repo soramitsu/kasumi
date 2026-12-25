@@ -4013,6 +4013,7 @@ mod tests {
     include!("service_backup_claim_tests.rs");
     include!("service_proposal_tests.rs");
     include!("service_group_commit_tests.rs");
+    include!("service_group_audit_tests.rs");
     include!("service_topology_input_tests.rs");
     include!("service_mutation_receipt_tests.rs");
     include!("service_serving_tests.rs");

@@ -362,8 +362,11 @@ impl<'engine, 'entry> PreparedOrderedGroup<'engine, 'entry> {
                 let command = decode_committed_command(input.bytes)?;
                 anyhow::ensure!(
                     position.retirement_seed.is_none()
-                        && matches!(command.operation, Operation::Mutate(_)),
-                    "a standalone group has only ordinary mutations"
+                        && matches!(
+                            command.operation,
+                            Operation::Mutate(_) | Operation::Audit(_) | Operation::AuditBatch(_)
+                        ),
+                    "a standalone group has only ordinary mutations and read audits"
                 );
                 let revision = engine
                     .revision_base

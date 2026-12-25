@@ -11,15 +11,48 @@ pub(super) struct Queued {
     pub(super) send: tokio::sync::oneshot::Sender<proposal_jobs::Response>,
 }
 
-fn batch(item: &Queued) -> Option<&MutationBatch> {
-    let Operation::Mutate(batch) = &item.command.command.operation else {
-        return None;
+/// A small command that may share its publication with others. A read audit
+/// writes only its journal record and depends on no other member's documents:
+/// the group keeps it a separate entry with its own events and response, in
+/// the order it was submitted.
+#[derive(Clone, Copy)]
+enum Member<'a> {
+    Mutation(&'a MutationBatch),
+    ReadAudit,
+}
+
+impl Member<'_> {
+    fn operations(self) -> usize {
+        match self {
+            Self::Mutation(batch) => batch.operations.len(),
+            Self::ReadAudit => 0,
+        }
+    }
+
+    /// Whether `next` must see the applied state of this earlier member.
+    fn precedes(self, next: Self, same_principal: bool) -> bool {
+        let (Self::Mutation(prior), Self::Mutation(next)) = (self, next) else {
+            return false;
+        };
+        (same_principal && prior.idempotency_key == next.idempotency_key)
+            || prior.operations.iter().any(|previous| {
+                next.operations
+                    .iter()
+                    .any(|next| previous.target() == next.target())
+            })
+    }
+}
+
+fn member(item: &Queued) -> Option<Member<'_>> {
+    let member = match &item.command.command.operation {
+        Operation::Mutate(batch) if (1..=16).contains(&batch.operations.len()) => {
+            Member::Mutation(batch)
+        }
+        Operation::Audit(_) | Operation::AuditBatch(_) => Member::ReadAudit,
+        _ => return None,
     };
-    (item.work.group.is_local()
-        && !batch.operations.is_empty()
-        && batch.operations.len() <= 16
-        && proposal_input_len(&item.command.command).ok()? <= 64 << 10)
-        .then_some(batch)
+    (item.work.group.is_local() && proposal_input_len(&item.command.command).ok()? <= 64 << 10)
+        .then_some(member)
 }
 
 /// Take only a consecutive independent prefix. Other commands and conflicting
@@ -28,32 +61,26 @@ pub(super) fn take(queue: &mut VecDeque<Queued>) -> Vec<Queued> {
     let Some(first) = queue.pop_front() else {
         return Vec::new();
     };
-    let mut operations = batch(&first).map_or(0, |batch| batch.operations.len());
+    let Some(mut operations) = member(&first).map(Member::operations) else {
+        return vec![first];
+    };
     let mut selected = vec![first];
-    if operations == 0 {
-        return selected;
-    }
     while selected.len() < 16 {
         let Some(next) = queue.front() else { break };
-        let Some(candidate) = batch(next) else { break };
-        if operations + candidate.operations.len() > 32 {
+        let Some(candidate) = member(next) else { break };
+        if operations + candidate.operations() > 32 {
             break;
         }
         let conflict = selected.iter().any(|prior| {
-            let prior_batch = batch(prior).expect("selected mutation");
-            (prior.command.command.context.principal == next.command.command.context.principal
-                && prior_batch.idempotency_key == candidate.idempotency_key)
-                || prior_batch.operations.iter().any(|previous| {
-                    candidate
-                        .operations
-                        .iter()
-                        .any(|next| previous.target() == next.target())
-                })
+            member(prior).expect("selected member").precedes(
+                candidate,
+                prior.command.command.context.principal == next.command.command.context.principal,
+            )
         });
         if conflict {
             break;
         }
-        operations += candidate.operations.len();
+        operations += candidate.operations();
         selected.push(queue.pop_front().expect("peeked proposal"));
     }
     selected
@@ -69,7 +96,7 @@ fn answer(item: Queued, bytes: Vec<u8>) {
         .send(proposal_jobs::Jobs::response(item.work, bytes));
 }
 
-/// Prepare only ordinary small mutations. Returning None selects the existing
+/// Prepare only ordinary small members. Returning None selects the existing
 /// sequential path for the entire prefix, without publishing any member.
 fn prepare(items: &mut [Queued]) -> anyhow::Result<Option<(Vec<Vec<u8>>, u64)>> {
     let mut encoded = Vec::with_capacity(items.len());
@@ -162,12 +189,11 @@ pub(super) async fn run(mut items: Vec<Queued>) -> anyhow::Result<()> {
         let provider: Arc<dyn kasumi_store::NodeDiskMemoryAdmission> =
             item.work.admission.memory().clone();
         let mut input = kasumi_raft::ApplicationInputInstall::new(bytes, provider);
-        let Operation::Mutate(batch) = &item.command.command.operation else {
-            unreachable!("selected mutation")
-        };
-        input
-            .prepare_mutation_change_tree(batch)
-            .map_err(|error| anyhow::anyhow!("group change-tree recipe refused: {error:?}"))?;
+        if let Operation::Mutate(batch) = &item.command.command.operation {
+            input
+                .prepare_mutation_change_tree(batch)
+                .map_err(|error| anyhow::anyhow!("group change-tree recipe refused: {error:?}"))?;
+        }
         item.work
             .admission
             .memory()

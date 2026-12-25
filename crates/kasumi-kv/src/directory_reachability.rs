@@ -111,6 +111,10 @@ impl DirectoryReader<'_> {
         let Some(mut reference) = root.page else {
             return Ok(false);
         };
+        // Pages of a root are never younger than it.
+        if info.generation > root.generation {
+            return Ok(false);
+        }
         let minimum = nth_entry(bytes, info, 0)?.key;
         let mut bounds = Bounds::root(root);
         if reference == candidate {

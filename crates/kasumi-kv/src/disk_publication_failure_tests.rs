@@ -311,7 +311,8 @@ fn post_publication_workspace_denial_uses_preadmitted_proofs_and_keeps_commit_su
         backend.admission.denied.load(Ordering::Acquire) > 0,
         "optional cache retention must exercise the post-publication denial"
     );
-    assert!(backend.post_publication_reads.load(Ordering::Acquire) > 0);
+    // Neither the pin proofs nor the pages the commit just wrote need a read.
+    assert_eq!(backend.post_publication_reads.load(Ordering::Acquire), 0);
     assert!(!state.is_fenced());
     assert!(backend.admission.check_owner().is_ok());
     // Ordinary reads may acquire their own output/workspace reservations.
@@ -334,47 +335,32 @@ fn post_publication_workspace_denial_uses_preadmitted_proofs_and_keeps_commit_su
     assert_eq!(backend.admission.inner.used.load(Ordering::Acquire), 0);
 }
 
+/// Once the root is durable a commit has nothing left to read: the record
+/// names the birth of each superseded identity, and the published pages are
+/// still in memory. A device that fails from then on cannot turn a durable
+/// commit into an unknown one.
 #[test]
-fn post_publication_locator_read_failure_fences_and_reopens_the_whole_new_generation() {
+fn a_read_fault_after_publication_cannot_reach_a_durable_commit() {
     let (mut state, backend) = fixture(AfterPublication::FailRead);
-    let old_b = match DirectoryReader::new(state.arena.as_ref(), state.owner.admission.clone())
-        .get(state.selected, DirectoryKey::row("accounts", b"b"))
-        .unwrap()
-        .unwrap()
-    {
-        DirectoryValue::Row { value, .. } => value,
-        _ => panic!("fixture row is absent"),
-    };
+    let old = state.snapshot().unwrap();
     let before = stage(&state, &backend);
     backend.arm();
-    let error = state
+    state
         .commit(&[
             Operation::put("accounts", b"a", vec![9; 8192]),
             Operation::put("accounts", b"b", vec![8; 8192]),
         ])
-        .unwrap_err();
-    assert!(
-        error.is_unknown_commit(),
-        "post-publication proof did not return UnknownCommit: {error}"
-    );
-    assert!(error.to_string().contains("publication proof read failed"));
+        .unwrap();
     let published = assert_commit_boundary(&state, &backend, before);
-    assert_eq!(backend.post_publication_reads.load(Ordering::Acquire), 1);
-    let failed = backend.failed_read.lock().unwrap().unwrap();
-    // Candidates drain in reverse first-mark order. The last overwritten value
-    // must prove its envelope before any new-root directory traversal.
-    assert_eq!(failed.file, GroupFile::segment(old_b.segment_id));
-    assert!(failed.at < old_b.offset);
-    assert_eq!(failed.at + failed.len as u64, old_b.offset);
-    assert!(failed.len <= segment::CACHED_VALUE_LOCATOR_BYTES);
-    assert!(state.is_fenced());
-    assert!(
-        matches!(&(state.snapshot()), Err(native_error) if matches!(native_error.rejected_cause(), Some(crate::CoreErrorCause::OwnerFailed)))
-    );
-    assert!(
-        matches!(&(state.commit(&[Operation::delete("accounts", b"hot")])), Err(native_error) if matches!(native_error.rejected_cause(), Some(crate::CoreErrorCause::OwnerFailed)))
-    );
-    drop(state);
+    assert_eq!(backend.post_publication_reads.load(Ordering::Acquire), 0);
+    assert!(backend.fail_read.load(Ordering::Acquire));
+    assert!(!state.is_fenced());
+    // The next read still fails exactly as armed.
+    let current = state.snapshot().unwrap();
+    state.pages.clear().unwrap();
+    assert!(state.get(&current, "accounts", b"a", 8192).is_err());
+    assert!(backend.failed_read.lock().unwrap().is_some());
+    drop((old, current, state));
     assert_eq!(backend.admission.inner.used.load(Ordering::Acquire), 0);
 
     let mut reopened = DiskState::open(
@@ -431,14 +417,16 @@ fn disabled_cache_skips_post_publication_proofs_and_warming() {
 #[test]
 fn post_publication_warm_read_failure_fences_and_reopens_durable_version() {
     let (mut state, backend) = fixture(AfterPublication::FailRead);
-    // No resident candidate exists, so reconciliation cannot consume the
-    // fault. The first read after the durable root is the optional warmer.
-    state.pages.clear().unwrap();
     let before = stage(&state, &backend);
     backend.arm();
-    let error = state
-        .commit(&[Operation::put("accounts", b"a", vec![9; 8192])])
-        .unwrap_err();
+    let operations = [Operation::put("accounts", b"a", vec![9; 8192])];
+    let prepared = state.prepare_commit(&operations).unwrap();
+    prepared.publish_root().unwrap();
+    // Without the published pages still in memory, as after a commit too
+    // large to keep them, the optional warmer reads them back. That is the
+    // first read after the durable root.
+    state.pages.clear().unwrap();
+    let error = state.complete_commit(prepared, &operations).unwrap_err();
     assert!(
         error.is_unknown_commit(),
         "post-publication warm read did not return UnknownCommit: {error}"
