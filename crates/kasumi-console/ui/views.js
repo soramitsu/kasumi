@@ -5,7 +5,7 @@ import { line, meter } from "./charts.js";
 import * as d from "./dom.js";
 import { h, button, badge, code, field, table, json, changes, bytes, count, plain, roll, show } from "./dom.js";
 import { canonical, copy, number, parse, print, text } from "./json.js";
-import { backupLeaders, elsewhere, sessionActions } from "./leaders.js";
+import { PLACES, backupLeaders, commandLeader, elsewhere, sessionActions } from "./leaders.js";
 
 const mono = (attributes) => h("input", { type: "text", class: "mono", autocomplete: "off", spellcheck: "false", ...attributes });
 const panel = (title, ...content) => h("section", { class: "panel" }, title && h("h2", {}, title), ...content);
@@ -37,6 +37,8 @@ export function explain(session, error, known) {
   const hint = {
     FORBIDDEN: "Choose another identity at the top of the page if you have one with this permission.",
     CONSOLE_TOKEN: "",
+    CONTROL_QUORUM: leader ? "Only the node that leads Control can confirm a Control administrator. That another node refuses does not mean that it is in trouble."
+      : "Control could not confirm this identity with most of its nodes. Check that enough of them are running. During an election this passes by itself.",
     UNREACHABLE: "Check that the instance is running and that this identity's certificate and token are current.",
   }[error.code];
   return h("div", { class: `failure${error.outcome === "unknown" ? " failure--unknown" : ""}`, role: "alert" }, d.icon("bad"),
@@ -48,13 +50,29 @@ export function explain(session, error, known) {
 }
 
 /**
+ * A node that does not lead the group in question often says no more than that
+ * the outcome is uncertain. Ask it who does lead, so the page can offer that node.
+ * The answer itself names the tenant's leader at most; `leads` picks another one.
+ */
+async function withLeader(target, error, leads) {
+  if (!["CONTROL_QUORUM", "UNAVAILABLE", "UNKNOWN_OUTCOME"].includes(error.code) || (!leads && (error.leader ?? null) !== null)) return error;
+  error.leader = null;
+  try { const status = await read(target, "status"); error.leader = leads ? leads(status) : status.leader; } catch { /* no node to offer */ }
+  return error;
+}
+
+/** Read what only the leader of a group may answer. */
+const readLed = (target, operation, input) => read(target, operation, input).catch(async (error) => { throw await withLeader(target, error); });
+
+/**
  * Show what will change, then do it. `confirm` is text the operator must type.
  * Resolves with the result, or undefined if nothing was applied.
  *
  * `resolve` is for a change that Kasumi answers with its first outcome when it
  * is sent again. After an uncertain answer it reads and returns what is known.
+ * `leads` picks the leader it needs from a status, if not the leader of its group.
  */
-function change(session, { title, body, label = "Apply", danger = false, confirm, target, operation, input, wide, slow, sent, summary, resolve }) {
+function change(session, { title, body, label = "Apply", danger = false, confirm, target, operation, input, wide, slow, sent, summary, resolve, leads }) {
   return d.dialog(title, (close, node) => {
     const problem = h("div"), typed = confirm && mono({ "aria-label": `Type ${confirm} to confirm` });
     const go = button(label, null, { kind: danger ? "danger" : "primary", type: "submit" });
@@ -72,6 +90,7 @@ function change(session, { title, body, label = "Apply", danger = false, confirm
         d.toast(...(summary?.(result) ?? ["good", `${title}: done${result?.revision !== undefined ? ` at revision ${plain(result.revision)}` : ""}.`]));
         close(result ?? null);
       } catch (error) {
+        await withLeader(target ?? session.tenant(), error, leads);
         const unknown = error.outcome === "unknown", known = unknown && resolve ? await resolve() : undefined;
         problem.replaceChildren(explain(session, error, known));
         // A browser can still force a dialog shut; the outcome must be seen.
@@ -94,7 +113,7 @@ export const overview = {
   lede: "Health and capacity of the node you are connected to.",
   async load(session) {
     const target = session.control();
-    const { status, body: health } = await read(target, "health");
+    const { status, body: health } = await readLed(target, "health");
     const key = `${target.instance}/${target.node}`;
     const history = samples.get(key) ?? samples.set(key, []).get(key);
     history.push([Date.now(), health]);
@@ -111,7 +130,7 @@ export const overview = {
       h("div", { class: "sky__sun", "aria-hidden": "true" }, h("i"), h("i"), h("i")),
       h("div", { class: "sky__haze", "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("i")),
       h("div", { class: "sky__text" }, h("p", { class: "sky__word" }, d.icon(ready ? "good" : serving ? "wait" : "bad"), word),
-        h("p", {}, covered.expected_groups != null ? `${plain(covered.healthy_groups)} of ${plain(covered.expected_groups)} database groups answered the last readiness check.` : "The first readiness check has not finished."),
+        h("p", {}, covered.expected_groups != null ? `${plain(covered.healthy_groups)} of ${plain(covered.expected_groups)} database groups were healthy at the last readiness check.` : "The first readiness check has not finished."),
         health.standalone_recovery_pending === true && h("p", {}, "A stopped-instance recovery is pending.")));
   },
   figures(health, history) {
@@ -513,11 +532,11 @@ export const audit = {
   async load(session, name = "tenant") {
     const stream = auditStreams[name] ?? auditStreams.tenant, target = stream.identity === "control" ? session.control() : session.tenant();
     const tabs = h("nav", { class: "tabs", "aria-label": "Audit log" }, Object.entries(auditStreams).map(([key, { label }]) => h("a", { href: `#/audit/${key}`, "aria-current": auditStreams[key] === stream ? "page" : null }, label)));
-    const capacity = stream.unwrap(await read(target, stream.capacity));
+    const capacity = stream.unwrap(await readLed(target, stream.capacity));
     const records = [], out = h("div"), search = h("input", { type: "search", placeholder: "Filter loaded records", "aria-label": "Filter loaded records", oninput: () => draw() });
     let cursor = null, page;
     const next = async () => {
-      page = await read(target, stream.pages, { cursor, limit: 500 });
+      page = await readLed(target, stream.pages, { cursor, limit: 500 });
       records.push(...page.records);
       cursor = number(page.next_sequence) < number(page.through_sequence) ? Object.fromEntries(stream.keep.map((key) => [key, page[key]])) : null;
     };
@@ -556,7 +575,7 @@ export const credentials = {
     const id = mono({ required: true, pattern: "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", placeholder: "Credential family ID" });
     const look = async (family) => {
       let status;
-      try { status = await read(target, "credential_status", { family_id: family }); }
+      try { status = await readLed(target, "credential_status", { family_id: family }); }
       catch (error) { return show(out, explain(session, error)); }
       const spec = status.specification, revoked = status.revoked_at_ms !== null, own = session.instance.identities.some((x) => x.family === family);
       show(out, panel(spec.principal, facts(["State", revoked ? badge("bad", `Revoked ${d.time(number(status.revoked_at_ms))}`) : badge("good", "Active")],
@@ -602,7 +621,7 @@ export const operations = {
       written.name = name;
       draft = editor(written.fields[name] ?? COMMANDS[name], { rows: 6, label: "Command fields" });
       draft.area.addEventListener("input", () => { written.fields[name] = draft.area.value; });
-      command.replaceChildren(draft.node);
+      command.replaceChildren(note("Send this command to ", PLACES[name].to, "."), draft.node);
     };
     pick(written.name);
     const roles = session.instance.identities.filter((x) => !x.error); let as = roles.find((x) => x.name === written.as)?.name ?? target.identity;
@@ -620,14 +639,14 @@ export const operations = {
             : ["good", `Compaction requested on ${count(number(accepted))} ${number(accepted) === 1 ? "database" : "databases"}.`] }),
         task("Rotate the data key", "New writes use a new key. Data that is already stored stays readable.", "Rotate", { operation: "manage", input: { operation: "rotate_data_key" }, label: "Rotate key", body: note("This applies to the node you are connected to, which must be the tenant's leader.") }),
         task("Rewrap keys", "Encrypt this tenant's data keys again under the current wrapping key.", "Rewrap", { operation: "manage", input: { operation: "rewrap_keys" }, label: "Rewrap keys", body: note("Use this after you change the wrapping key. Keep the older wrapping-key versions for as long as you keep backups that need them. The node must be the tenant's leader.") })),
-      panel("Cluster commands", note("For replicated deployments. Follow the topology steps in the administration guide; a wrong order is refused, and a wrong voter set can cost the group its quorum."),
+      panel("Cluster commands", note("For replicated deployments. Follow the topology steps in the administration guide. A wrong voter set can cost the group its quorum. Kasumi refuses a wrong order or a wrong node, but often answers only ", code("UNKNOWN_OUTCOME"), ": compare the leader and the voters above before you send it again."),
         h("div", { class: "query__row" }, field("Command", d.select(Object.keys(COMMANDS).map((name) => [name, words(name)]), written.name, pick)), field("Identity", d.select(roles.map((x) => [x.name]), as, (name) => { as = written.as = name; }))), command,
         actions(button("Review", async () => {
           const fields = draft.value();
           if (fields === undefined) return;
           const chosen = written.name, input = { operation: chosen, ...fields };
-          const done = await change(session, { title: words(chosen), danger: true, confirm: chosen, target: session.as(as), operation: "manage", input, label: "Run command", body: json(input), slow: "This can take minutes while replicas catch up." });
-          if (done !== undefined) d.dialog(words(chosen), () => json(done));
+          const done = await change(session, { title: words(chosen), danger: true, confirm: chosen, target: session.as(as), operation: "manage", input, leads: (status) => commandLeader(chosen, status), label: "Run command", body: json(input), slow: "This can take minutes while replicas catch up." });
+          if (done !== undefined) { session.reload(); d.dialog(words(chosen), () => json(done)); }
         }, { kind: "primary" })))];
   },
 };
