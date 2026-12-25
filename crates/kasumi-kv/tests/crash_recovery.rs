@@ -38,29 +38,9 @@ impl StorageAdmission for UnlimitedAdmission {
 
     fn owner_failed(&self) {}
 
-    fn quote_cache_memory(
-        &self,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryQuote, kasumi_kv::AdmissionError> {
-        cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: std::sync::Arc<Self>,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryLease, kasumi_kv::AdmissionError> {
-        cache_test::reserve(self, bytes)
-    }
+    cache_test::cache_memory_methods!(cache_test);
 }
-impl cache_test::Provider for UnlimitedAdmission {
-    fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), kasumi_kv::AdmissionError> {
-        let _ = first;
-        let _ = bytes;
-        Ok(())
-    }
-    fn release_cache(&self, bytes: u64, last: bool) {
-        let _ = (bytes, last);
-    }
-}
+impl cache_test::Provider for UnlimitedAdmission {}
 
 #[derive(Clone, Copy)]
 enum FailureMode {
@@ -286,18 +266,7 @@ impl StorageAdmission for SlotAdmission {
 
     fn owner_failed(&self) {}
 
-    fn quote_cache_memory(
-        &self,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryQuote, kasumi_kv::AdmissionError> {
-        cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: std::sync::Arc<Self>,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryLease, kasumi_kv::AdmissionError> {
-        cache_test::reserve(self, bytes)
-    }
+    cache_test::cache_memory_methods!(cache_test);
 }
 impl cache_test::Provider for SlotAdmission {
     fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), kasumi_kv::AdmissionError> {
@@ -346,18 +315,7 @@ impl StorageAdmission for CheckpointAdmission {
 
     fn owner_failed(&self) {}
 
-    fn quote_cache_memory(
-        &self,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryQuote, kasumi_kv::AdmissionError> {
-        cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: std::sync::Arc<Self>,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryLease, kasumi_kv::AdmissionError> {
-        cache_test::reserve(self, bytes)
-    }
+    cache_test::cache_memory_methods!(cache_test);
 }
 impl cache_test::Provider for CheckpointAdmission {
     fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), kasumi_kv::AdmissionError> {
@@ -370,9 +328,6 @@ impl cache_test::Provider for CheckpointAdmission {
         } else {
             Ok(())
         }
-    }
-    fn release_cache(&self, bytes: u64, last: bool) {
-        let _ = (bytes, last);
     }
 }
 

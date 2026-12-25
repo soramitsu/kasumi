@@ -3,7 +3,7 @@
 //! Serde 1.0.229 inserts BTreeMap/BTreeSet entries directly (no collect/sort Vec).
 //! Requalify with Rust, Serde, serde_json, URL dependencies or allocator changes.
 use super::{ControlNode, ControlTopology, TenantRoute};
-use crate::{Error, ErrorCode, Result};
+use crate::{Error, ErrorCode, Result, heap_quote};
 use serde_json::Value;
 use std::mem::size_of;
 
@@ -32,13 +32,7 @@ fn count(n: usize) -> Result<u64> {
     u64::try_from(n).map_err(|_| overflow())
 }
 fn backing(bytes: u64) -> Result<u64> {
-    if bytes == 0 {
-        return Ok(0);
-    }
-    if bytes > isize::MAX as u64 {
-        return Err(overflow());
-    }
-    add(bytes.checked_next_power_of_two().ok_or_else(overflow)?, 64)
+    heap_quote::allocation(bytes).ok_or_else(overflow)
 }
 fn string(value: Option<&Value>) -> Result<u64> {
     value
@@ -46,13 +40,7 @@ fn string(value: Option<&Value>) -> Result<u64> {
         .map_or(Ok(0), |s| backing(count(s.len())?))
 }
 fn tree<K, V>(entries: usize) -> Result<u64> {
-    // Rust B=6: 11 K/V slots,12 children,4 pointer widths for header/alignment.
-    // One full internal node per INPUT entry covers sparse nodes and duplicates.
-    let bytes = add(
-        mul(count(size_of::<K>() + size_of::<V>())?, 11)?,
-        count(16 * size_of::<usize>())?,
-    )?;
-    mul(count(entries)?, backing(bytes)?)
+    heap_quote::btree::<K, V>(entries).ok_or_else(overflow)
 }
 fn field<'a>(value: &'a Value, name: &str, ordinal: usize) -> Option<&'a Value> {
     // Derived struct Deserialize also accepts a positional JSON array. Quote it

@@ -231,12 +231,16 @@ pub struct RetainedHistoryArchive {
     pub published_revision: u64,
 }
 
-pub fn validate_sha256(value: &str) -> Result<()> {
-    if value.len() != 64
-        || !value
+/// Whether `value` is a SHA-256 digest in its canonical form, 64 lowercase hex digits.
+pub fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
             .bytes()
-            .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v))
-    {
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub fn validate_sha256(value: &str) -> Result<()> {
+    if !is_sha256_hex(value) {
         return Err(Error::new(
             ErrorCode::InvalidArgument,
             "invalid SHA-256 digest",

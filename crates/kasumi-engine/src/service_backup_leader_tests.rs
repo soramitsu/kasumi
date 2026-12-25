@@ -7,6 +7,16 @@ struct HostedControl {
     group: String,
 }
 impl HostedControl {
+    /// The default fixture budget is sized for one replica on each node. These
+    /// nodes also host a Control replica, whose fixed charges would leave too
+    /// little for the 128 MiB that verifying a completed backup admits.
+    async fn serving_fixture() -> ServingFixture {
+        let mut admission = crate::admission::AdmissionConfig::default();
+        let one_replica = admission.resolved_fixture_total_bytes().unwrap();
+        admission.max_inflight_bytes = Some(one_replica + (64 << 20));
+        ServingFixture::with_admission(admission).await
+    }
+
     async fn new(fixture: &ServingFixture) -> Self {
         let mut operator = fixture.context.clone();
         operator.tenant = crate::control::CONTROL_TENANT.into();
@@ -107,21 +117,29 @@ impl HostedControl {
     }
 
     async fn wait_for(&self, phase: &str, ready: impl Fn() -> bool) {
-        tokio::time::timeout(Duration::from_secs(60), async {
+        if !Self::within(Duration::from_secs(60), ready).await {
+            self.timed_out(phase);
+        }
+    }
+
+    async fn within(limit: Duration, ready: impl Fn() -> bool) -> bool {
+        tokio::time::timeout(limit, async {
             while !ready() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "timed out in {phase}: {:?}",
-                self.databases
-                    .iter()
-                    .map(|db| db.group.metrics().to_string())
-                    .collect::<Vec<_>>()
-            )
-        });
+        .is_ok()
+    }
+
+    fn timed_out(&self, phase: &str) -> ! {
+        panic!(
+            "timed out in {phase}: {:?}",
+            self.databases
+                .iter()
+                .map(|db| db.group.metrics().to_string())
+                .collect::<Vec<_>>()
+        )
     }
 
     /// Campaign until `node` leads. A voter refuses another candidate until its
@@ -162,8 +180,25 @@ impl HostedControl {
         self.campaign(node).await;
     }
 
-    /// Make `node` lead a fully connected Control group.
+    /// Make `node` lead a fully connected Control group. A bootstrap election
+    /// that was already under way when these tests took over leadership can still
+    /// depose `node`, and then no voter campaigns by itself, so move it again.
     async fn lead(&self, router: &kasumi_raft::InProcessRouter, node: u64) {
+        for _ in 0..6 {
+            self.move_leadership(router, node).await;
+            let agreed = Self::within(Duration::from_secs(10), || {
+                self.databases
+                    .iter()
+                    .all(|db| db.group.metrics().current_leader == Some(node))
+            });
+            if agreed.await {
+                return;
+            }
+        }
+        self.timed_out("Control leadership");
+    }
+
+    async fn move_leadership(&self, router: &kasumi_raft::InProcessRouter, node: u64) {
         let current = self
             .databases
             .iter()
@@ -178,12 +213,6 @@ impl HostedControl {
             }
             None => self.campaign(node).await,
         }
-        self.wait_for("Control leadership", || {
-            self.databases
-                .iter()
-                .all(|db| db.group.metrics().current_leader == Some(node))
-        })
-        .await;
     }
 
     fn assert_serving(&self, phase: &str) {
@@ -224,7 +253,7 @@ fn hosted_destination(db: &Arc<Database>) -> Arc<kasumi_store::FilesystemBackupD
 
 #[tokio::test]
 async fn backup_request_on_a_control_follower_is_refused_and_keeps_control_serving() {
-    let mut fixture = ServingFixture::new().await;
+    let mut fixture = HostedControl::serving_fixture().await;
     let db = fixture.leader("hosted backup source").await;
     let source = db.group.node_id();
     let peer = HostedControl::other_than(source);
@@ -290,7 +319,7 @@ async fn backup_request_on_a_control_follower_is_refused_and_keeps_control_servi
 
 #[tokio::test]
 async fn control_redirect_after_admission_is_uncertain_and_keeps_control_serving() {
-    let mut fixture = ServingFixture::new().await;
+    let mut fixture = HostedControl::serving_fixture().await;
     let db = fixture.leader("redirected backup source").await;
     let source = db.group.node_id();
     let peer = HostedControl::other_than(source);
