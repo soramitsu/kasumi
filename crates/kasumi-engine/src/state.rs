@@ -782,15 +782,12 @@ fn capture_tenant_snapshot(
 /// Whether a standalone write of `command`, `proposal_bytes` long, may commit
 /// its journal record in the same transaction as its publication. That record
 /// must not be preceded by anything durable that only replaying it could
-/// reproduce, so this admits only commands whose apply provably stages nothing
-/// ahead of its publication. A mutation of at most 16 operations and 64 KiB of
-/// proposal and of patched stored bodies keeps every after-image write, the
+/// reproduce, so this admits only mutations whose apply provably stages no
+/// receipt pair ahead of its publication: at most 16 operations and 64 KiB of
+/// proposal and of patched stored bodies keep every after-image write, the
 /// receipt pair and the cursor inside `PreparedPublication::can_join`'s 32
 /// writes and 1 MiB with room to spare, and the receipt store must take the
-/// pair inline. A read audit of at most 64 KiB has neither body nor receipt:
-/// its events live in the state that its record and the snapshots carry, and
-/// it settles no staged transaction, whose terminal row would come first.
-/// Anything else appends its record first, as before. The store's
+/// pair inline. Anything else appends its record first, as before. The store's
 /// deferred-batch barrier still commits the record ahead of any other write.
 fn joins_journal(
     generation: &Generation,
@@ -800,20 +797,13 @@ fn joins_journal(
 ) -> anyhow::Result<bool> {
     const MAX_OPERATIONS: usize = 16;
     const MAX_BYTES: u64 = 64 << 10;
-    if u64::try_from(proposal_bytes)? > MAX_BYTES {
+    let Operation::Mutate(batch) = &command.operation else {
         return Ok(false);
-    }
-    match &command.operation {
-        Operation::Mutate(batch) => Ok(batch.operations.len() <= MAX_OPERATIONS
-            && patched <= MAX_BYTES
-            && generation.receipts.joins_publication()?),
-        Operation::Audit(_) | Operation::AuditBatch(_) => Ok(generation
-            .state
-            .staged_transactions
-            .values()
-            .all(StagedTransaction::is_active)),
-        _ => Ok(false),
-    }
+    };
+    Ok(batch.operations.len() <= MAX_OPERATIONS
+        && u64::try_from(proposal_bytes)? <= MAX_BYTES
+        && patched <= MAX_BYTES
+        && generation.receipts.joins_publication()?)
 }
 
 /// Native leases of a joined write's journal record inside its publication:
@@ -1880,18 +1870,7 @@ impl TenantEngine {
                     | Operation::CompleteKeyRetirement(_)
                     | Operation::AbortKeyRetirement(_)
             ) {
-                // Their publication spends the escrow's fixed part. A joined
-                // journal record comes on top of it, as for a mutation.
-                let Some(proposal_bytes) = proposal_bytes else {
-                    return Ok(text_arena);
-                };
-                joined = joins_journal(&generation, command, proposal_bytes, 0)?;
-                if !joined {
-                    return Ok(text_arena);
-                }
-                return journal_record_bytes(proposal_bytes)
-                    .and_then(|record| record.checked_add(text_arena))
-                    .context("audit proposal workspace overflow");
+                return Ok(text_arena);
             }
             let mut bytes = crate::accounting::encoded_len(command)? as u64;
             fn document_work<'a>(
