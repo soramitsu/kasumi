@@ -420,17 +420,6 @@ pub(crate) fn runtime_pending(store: &TenantStore) -> Result<bool> {
     Ok(store.get(INSTALLATION, b"pending")?.is_some())
 }
 
-struct DrainedStatus(LocalRecoveryStatus);
-impl crate::startup_owner::Runtime for DrainedStatus {
-    fn close(
-        &mut self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = kasumi_types::drain::DrainResult> + Send + '_>,
-    > {
-        Box::pin(async { Ok(()) })
-    }
-}
-
 struct Operator {
     state: crate::standalone::OperatorState,
 }
@@ -624,7 +613,7 @@ pub(crate) async fn start_with_storage(
         crate::startup_owner::open(crate::startup_owner::Kind::LocalOperator, async move {
             start_owned(&configuration, request, storage)
                 .await
-                .map(DrainedStatus)
+                .map(crate::startup_owner::Drained)
         })
         .await?;
     Ok(result.0)
@@ -773,7 +762,7 @@ pub(crate) async fn status_with_storage(
         crate::startup_owner::open(crate::startup_owner::Kind::LocalOperator, async move {
             status_owned(&configuration, operation, storage)
                 .await
-                .map(DrainedStatus)
+                .map(crate::startup_owner::Drained)
         })
         .await?;
     Ok(result.0)
@@ -815,7 +804,7 @@ pub(crate) async fn resume_with_storage(
         crate::startup_owner::open(crate::startup_owner::Kind::LocalOperator, async move {
             resume_owned(&configuration, operation, storage)
                 .await
-                .map(DrainedStatus)
+                .map(crate::startup_owner::Drained)
         })
         .await?;
     Ok(result.0)
@@ -869,7 +858,7 @@ pub(crate) async fn stop_with_storage(
         crate::startup_owner::open(crate::startup_owner::Kind::LocalOperator, async move {
             stop_owned(&configuration, operation, storage)
                 .await
-                .map(DrainedStatus)
+                .map(crate::startup_owner::Drained)
         })
         .await?;
     Ok(result.0)

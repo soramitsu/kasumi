@@ -97,18 +97,7 @@ impl StorageAdmission for Admission {
         self.owner_failures.fetch_add(1, Ordering::AcqRel);
     }
 
-    fn quote_cache_memory(
-        &self,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryQuote, kasumi_kv::AdmissionError> {
-        cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: std::sync::Arc<Self>,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryLease, kasumi_kv::AdmissionError> {
-        cache_test::reserve(self, bytes)
-    }
+    cache_test::cache_memory_methods!(cache_test);
 }
 impl cache_test::Provider for Admission {
     fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), kasumi_kv::AdmissionError> {

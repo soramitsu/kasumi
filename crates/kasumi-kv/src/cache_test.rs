@@ -1,14 +1,37 @@
 // Shared fixture-only aggregate credit. Providers keep their existing denial
 // hooks and byte ledgers; resizing never allocates another reservation token.
-use super::cache_types::{
-    AdmissionError, CacheMemoryLease, CacheMemoryQuote, CacheMemoryReservation, StorageAdmission,
-};
+pub(crate) use super::cache_types::{AdmissionError, CacheMemoryLease, CacheMemoryQuote};
+use super::cache_types::{CacheMemoryReservation, StorageAdmission};
 use std::sync::Arc;
 
+/// The byte ledger behind a fixture's cache memory. It admits everything and
+/// records nothing unless the fixture overrides it.
 pub(crate) trait Provider: StorageAdmission + 'static {
-    fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), AdmissionError>;
-    fn release_cache(&self, bytes: u64, last: bool);
+    fn acquire_cache(&self, _bytes: u64, _first: bool) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+    fn release_cache(&self, _bytes: u64, _last: bool) {}
 }
+
+/// The two cache methods of `StorageAdmission` for a fixture that implements
+/// [`Provider`]. The argument is this module's path at the call site.
+macro_rules! cache_memory_methods {
+    ($($cache:ident)::+) => {
+        fn quote_cache_memory(
+            &self,
+            bytes: u64,
+        ) -> ::std::result::Result<$($cache)::+::CacheMemoryQuote, $($cache)::+::AdmissionError> {
+            $($cache)::+::quote::<Self>(bytes)
+        }
+        fn reserve_cache_memory(
+            self: ::std::sync::Arc<Self>,
+            bytes: u64,
+        ) -> ::std::result::Result<$($cache)::+::CacheMemoryLease, $($cache)::+::AdmissionError> {
+            $($cache)::+::reserve(self, bytes)
+        }
+    };
+}
+pub(crate) use cache_memory_methods;
 
 struct Token<P: Provider> {
     owner: Arc<P>,

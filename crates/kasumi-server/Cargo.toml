@@ -40,7 +40,6 @@ tonic = { version = "0.14", default-features = false, features = ["router", "tra
 tonic-prost = "0.14"
 prost = "0.14"
 rmcp = { version = "=3.11.0", features = ["server", "transport-streamable-http-server"] }
-schemars = "1"
 url = "2"
 zeroize = { version = "1", features = ["derive"] }
 tower = { version = "0.5", features = ["util", "limit", "timeout"] }
