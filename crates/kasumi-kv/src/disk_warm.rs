@@ -9,7 +9,9 @@
 
 use super::*;
 use crate::cache::{CacheCandidate, CacheCursor};
-use crate::directory::{DirectoryPageRef, DirectoryReadWorkspace, PageCheck};
+use crate::directory::{
+    DIRECTORY_PAGE_BYTES, DirectoryPageRef, DirectoryReadWorkspace, PageCheck, page_generation,
+};
 use crate::snapshot_pins::SnapshotRoots;
 
 /// Fixed proof scratch that a publisher can admit before preparing records.
@@ -385,7 +387,15 @@ impl DiskState {
                     page_index,
                     sha256,
                 };
-                for root in roots {
+                // No older root holds a page a later publication wrote. The
+                // selected root is never older, and rejects damaged bytes.
+                let bytes = candidate.bytes.as_bytes();
+                let born = if bytes.len() == DIRECTORY_PAGE_BYTES {
+                    page_generation(bytes)
+                } else {
+                    0
+                };
+                for root in roots.filter(|root| root.generation >= born) {
                     // The cache retains only digest-verified page bytes.
                     if reader.contains_page_with_workspace(
                         root,

@@ -262,7 +262,13 @@ fn publications_under_many_pins_read_nothing_and_keep_each_pinned_version() {
     }));
     state.commit(&setup).unwrap();
     assert!(state.selected.height > 1);
-    assert!(warm_all(&mut state).fully_resident);
+    let warmed = loop {
+        let status = state.warm(1024).unwrap();
+        if status.complete {
+            break status;
+        }
+    };
+    assert!(warmed.fully_resident);
     let key = 77u32.to_be_bytes().repeat(16);
     let mut pins = Vec::new();
     for round in 0..PINS {
