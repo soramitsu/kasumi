@@ -1414,6 +1414,24 @@ mod tests {
     }
 
     #[test]
+    fn the_oldest_captured_root_of_a_lifetime_is_the_linear_one() {
+        let (_admission, pins) = setup(6);
+        assert_eq!(pins.capture().unwrap().oldest_between(0, u64::MAX), None);
+        let captured = [9, 2, 5, 2, 11, 6].map(root);
+        let _held = captured.map(|root| pins.acquire(root).unwrap());
+        let capture = pins.capture().unwrap();
+        for born in 0..14 {
+            for superseded in 0..14 {
+                let expected = captured
+                    .into_iter()
+                    .filter(|root| (born..superseded).contains(&root.generation))
+                    .min_by_key(|root| root.generation);
+                assert_eq!(capture.oldest_between(born, superseded), expected);
+            }
+        }
+    }
+
+    #[test]
     fn captures_deduplicate_roots_with_fixed_backing_and_reject_epoch_changes() {
         let (_, pins) = setup(3);
         let first = pins.acquire(root(1)).unwrap();

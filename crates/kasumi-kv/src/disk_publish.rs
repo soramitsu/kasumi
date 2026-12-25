@@ -40,7 +40,15 @@ use crate::snapshot_pins::SnapshotRoots;
 thread_local! {
     /// Deferred identities this thread's publications decided again.
     pub(super) static DEFERRED_PROOFS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// A model test's independent check of every decision a publication takes.
+    pub(super) static REACH_CHECK: std::cell::RefCell<Option<ReachCheck>> =
+        const { std::cell::RefCell::new(None) };
 }
+
+/// Told the captured roots and the one an identity was kept for, if any.
+#[cfg(test)]
+pub(super) type ReachCheck =
+    Box<dyn FnMut(&DiskState, NativeIdentity, &SnapshotRoots, Option<DirectoryRoot>)>;
 
 pub(super) struct PublicationCache {
     cache: NativeSharedCache,
@@ -262,6 +270,20 @@ impl DiskState {
         Ok(())
     }
 
+    #[cfg(test)]
+    fn check_reach(
+        &self,
+        identity: NativeIdentity,
+        capture: &SnapshotRoots,
+        kept: Option<DirectoryRoot>,
+    ) {
+        REACH_CHECK.with(|check| {
+            if let Some(check) = check.borrow_mut().as_mut() {
+                check(self, identity, capture, kept);
+            }
+        });
+    }
+
     pub(super) fn reconcile_publication(
         &mut self,
         publication: &mut PublicationCache,
@@ -292,7 +314,10 @@ impl DiskState {
             let born = births
                 .find(|(identity, _)| *identity == candidate.key)
                 .map_or(0, |(_, born)| born);
-            match publication.capture.oldest_between(born, superseded) {
+            let kept = publication.capture.oldest_between(born, superseded);
+            #[cfg(test)]
+            self.check_reach(candidate.key, &publication.capture, kept);
+            match kept {
                 // The engine still pins the root this publication replaced
                 // until it installs the new one. Reconsider it once released.
                 Some(root) => {
@@ -372,6 +397,8 @@ impl DiskState {
                     identity.incarnation != 0 && identity.incarnation == candidate.incarnation;
                 let captured = publication.capture.contains(&witness.root);
                 if unchanged && captured {
+                    #[cfg(test)]
+                    self.check_reach(candidate.key, &publication.capture, Some(witness.root));
                     self.auto_warm.deferred.set(kept, identity);
                     kept += 1;
                     continue;
@@ -424,6 +451,8 @@ impl DiskState {
                 };
                 (root, born, self.selected.generation)
             };
+            #[cfg(test)]
+            self.check_reach(candidate.key, &publication.capture, root);
             if let Some(root) = root {
                 self.auto_warm.deferred.set(
                     kept,
