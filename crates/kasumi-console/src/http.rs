@@ -286,6 +286,7 @@ assets! {
     "/charts.js" => "text/javascript; charset=utf-8", "charts.js";
     "/dom.js" => "text/javascript; charset=utf-8", "dom.js";
     "/json.js" => "text/javascript; charset=utf-8", "json.js";
+    "/leaders.js" => "text/javascript; charset=utf-8", "leaders.js";
     "/views.js" => "text/javascript; charset=utf-8", "views.js";
 }
 

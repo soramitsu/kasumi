@@ -49,7 +49,8 @@ export const addInstance = async (path) => (await send("/api/instances/add", { p
 export const removeInstance = async (instance) => (await send("/api/instances/remove", { instance })).result;
 
 export async function read(target, operation, input = null) {
-  return (await send("/api/call", { ...target, operation, input }, false)).result;
+  try { return (await send("/api/call", { ...target, operation, input }, false)).result; }
+  catch (error) { throw Object.assign(error, { node: target.node }); }
 }
 
 export async function write(target, operation, input = null) {
@@ -63,7 +64,8 @@ export async function write(target, operation, input = null) {
   } catch (error) {
     entry.outcome = error.outcome ?? "not_applied";
     entry.error = `${error.code}: ${error.message}`;
-    throw error;
+    // The leader Kasumi names can be the node that refused.
+    throw Object.assign(error, { node: target.node });
   } finally {
     entry.took = Date.now() - entry.at;
     running--;

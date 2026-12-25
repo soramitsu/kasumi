@@ -50,7 +50,8 @@ const session = {
     return this.cache[key];
   },
   settings() { return api.read(this.tenant(), "read_policy_limits", this.database()); },
-  useNode(node) { this.node = node; this.reload(); },
+  // A dialog left open would still be about the node it was opened for.
+  useNode(node) { d.dismissAll(); this.node = node; this.reload(); },
   reload() { this.cache = {}; chrome(); render(false); },
 };
 

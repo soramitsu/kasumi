@@ -5,6 +5,7 @@ import { line, meter } from "./charts.js";
 import * as d from "./dom.js";
 import { h, button, badge, code, field, table, json, changes, bytes, count, plain, roll, show } from "./dom.js";
 import { canonical, copy, number, parse, print, text } from "./json.js";
+import { backupLeaders, elsewhere, sessionActions } from "./leaders.js";
 
 const mono = (attributes) => h("input", { type: "text", class: "mono", autocomplete: "off", spellcheck: "false", ...attributes });
 const panel = (title, ...content) => h("section", { class: "panel" }, title && h("h2", {}, title), ...content);
@@ -30,8 +31,9 @@ function editor(value, { rows = 14, label } = {}) {
   return { node: h("div", { class: "editor" }, area, problem), area, value: check };
 }
 
-export function explain(session, error) {
-  const leader = error.leader !== null && error.leader !== undefined && session.members().find((m) => number(m.node) === number(error.leader));
+/** `known` replaces the general advice for an uncertain outcome and for where to go next. */
+export function explain(session, error, known) {
+  const leader = known ? undefined : elsewhere(session.members(), error.leader, error.node);
   const hint = {
     FORBIDDEN: "Choose another identity at the top of the page if you have one with this permission.",
     CONSOLE_TOKEN: "",
@@ -39,7 +41,7 @@ export function explain(session, error) {
   }[error.code];
   return h("div", { class: `failure${error.outcome === "unknown" ? " failure--unknown" : ""}`, role: "alert" }, d.icon("bad"),
     h("div", {}, h("p", {}, h("b", {}, code(error.code ?? "ERROR")), ` ${error.message}`),
-      error.outcome === "unknown" && h("p", {}, "This change may have been applied. Reload the page and check before you try again."),
+      error.outcome === "unknown" && (known ?? h("p", {}, "This change may have been applied. Reload the page and check before you try again.")),
       error.outcome === "not_applied" && h("p", {}, "Nothing was changed."),
       hint && h("p", {}, hint),
       leader && button(`Switch to node ${leader.node}`, () => session.useNode(leader.node))));
@@ -48,8 +50,11 @@ export function explain(session, error) {
 /**
  * Show what will change, then do it. `confirm` is text the operator must type.
  * Resolves with the result, or undefined if nothing was applied.
+ *
+ * `resolve` is for a change that Kasumi answers with its first outcome when it
+ * is sent again. After an uncertain answer it reads and returns what is known.
  */
-function change(session, { title, body, label = "Apply", danger = false, confirm, target, operation, input, wide, slow, sent, summary }) {
+function change(session, { title, body, label = "Apply", danger = false, confirm, target, operation, input, wide, slow, sent, summary, resolve }) {
   return d.dialog(title, (close, node) => {
     const problem = h("div"), typed = confirm && mono({ "aria-label": `Type ${confirm} to confirm` });
     const go = button(label, null, { kind: danger ? "danger" : "primary", type: "submit" });
@@ -67,11 +72,12 @@ function change(session, { title, body, label = "Apply", danger = false, confirm
         d.toast(...(summary?.(result) ?? ["good", `${title}: done${result?.revision !== undefined ? ` at revision ${plain(result.revision)}` : ""}.`]));
         close(result ?? null);
       } catch (error) {
-        problem.replaceChildren(explain(session, error));
+        const unknown = error.outcome === "unknown", known = unknown && resolve ? await resolve() : undefined;
+        problem.replaceChildren(explain(session, error, known));
         // A browser can still force a dialog shut; the outcome must be seen.
-        if (!node.open) d.dialog(title, () => explain(session, error));
+        if (!node.open) d.dialog(title, () => explain(session, error, known));
         // An uncertain change must not be sent again from here without a look.
-        if (error.outcome !== "unknown") go.disabled = false;
+        if (!unknown || known) go.disabled = false;
       } finally { cancel.disabled = false; go.classList.remove("is-busy"); node.removeEventListener("cancel", hold); }
     } }, body, slow && note(slow), typed && field(["Type ", code(confirm), " to confirm"], typed), problem,
       session.readOnly && note("This console is read-only."),
@@ -404,33 +410,59 @@ export const backups = {
       catch (error) { known.set(entry.session_id, error); }
       draw();
     };
+    const missing = (status) => status instanceof Error && status.code === "NOT_FOUND";
     const state = (status) => status === "reading" ? badge("wait", "Checking") : status === undefined ? badge("off", "Not checked")
-      : status instanceof Error ? badge("bad", status.code) : status.outcome === null ? badge("wait", "Not finished") : status.outcome.outcome === "complete" ? badge("good", "Complete") : badge("off", "Aborted");
+      : missing(status) ? badge("off", "No record") : status instanceof Error ? badge("bad", status.code) : status.outcome === null ? badge("wait", "Not finished") : status.outcome.outcome === "complete" ? badge("good", "Complete") : badge("off", "Aborted");
+    // The refusal does not reach this page as itself: Kasumi answers a failed
+    // create or abort with UNKNOWN_OUTCOME. What can be read afterwards is who
+    // leads, and whether Control has a record of the session.
+    const leading = async () => {
+      let found;
+      try { found = backupLeaders(await read(session.tenant(), "status")); } catch { return []; }
+      if (found.state === "ready") return [];
+      const other = elsewhere(session.members(), found.leader, session.tenant().node);
+      return [h("p", {}, found.text, " A backup is created or aborted on a node that leads both", found.state === "move" ? ". Switch to that node." : ", so Kasumi refuses it until one does."),
+        other && button(`Switch to node ${other.node}`, () => session.useNode(other.node))].filter(Boolean);
+    };
+    const resolve = (entry) => async () => {
+      await look(entry);
+      const status = known.get(entry.session_id);
+      return [h("p", {}, "This answer does not say whether the request was carried out. ",
+          missing(status) ? "Kasumi has no record of this session now." : status instanceof Error ? ["The state of the session could not be read: ", code(status.code), "."] : ["The session is now: ", state(status)]),
+        h("p", {}, "It is safe to send it again. Kasumi keeps one outcome for each session, and a repeat answers with it."), ...await leading()];
+    };
+    const create = (entry, options) => change(session, { operation: "backup_create", input: reference(entry), resolve: resolve(entry), slow: "This can take several minutes. Keep this page open.", ...options });
     const draw = () => list.replaceChildren(table("Backups", [["Started"], ["Session"], ["Destination"], ["State"], ["Revision", "number"], [""]], mine().map((entry) => {
       const status = known.get(entry.session_id), settled = status && status !== "reading" && !(status instanceof Error);
-      const outcome = settled ? status.outcome?.outcome : undefined;
+      const can = sessionActions(status);
       return [entry.at ? d.time(entry.at) : "Added by hand", code(entry.session_id), entry.destination, state(status), settled ? plain(status.intent.revision) : "—",
         h("div", { class: "actions" }, button("Check", () => look(entry)),
-          outcome === "complete" && button("Verify", async (event) => {
+          can.includes("verify") && button("Verify", async (event) => {
             event.target.classList.add("is-busy");
             try { const checkpoint = await read(session.tenant(), "backup_verify", { destination: entry.destination, backup_id: entry.session_id }); d.dialog("Backup verified", () => [note("Kasumi read the whole backup and its digests match."), json(checkpoint)]); }
             catch (error) { d.dialog("Backup not verified", () => explain(session, error)); }
             finally { event.target.classList.remove("is-busy"); }
           }),
-          settled && status.outcome === null && button("Finish", async () => {
-            const done = await change(session, { title: "Finish backup", operation: "backup_create", input: reference(entry), label: "Finish backup",
-              body: note("Asks for the same session again. If its data was already written, Kasumi checks and completes it. If not, abort it and start a new backup."), slow: "This can take several minutes. Keep this page open." });
+          can.includes("finish") && button("Finish", async () => {
+            const done = await create(entry, { title: "Finish backup", label: "Finish backup",
+              body: note("Asks for the same session again. If its data was already written, Kasumi checks and completes it. If not, abort it and start a new backup.") });
             if (done !== undefined) look(entry);
           }),
-          settled && status.outcome === null && button("Abort", async () => {
+          can.includes("again") && button("Send again", async () => {
+            const done = await create(entry, { title: "Send backup again", label: "Send again",
+              body: [note(missing(status) ? "Kasumi has no record of this session. This starts the backup under the same session ID." : "The state of this session could not be read. If Kasumi knows the session, this continues it; if not, this starts it."),
+                facts(["Tenant", session.tenant().tenant], ["Destination", entry.destination], ["Session", code(entry.session_id)])] });
+            if (done !== undefined) look(entry);
+          }),
+          can.includes("abort") && button("Abort", async () => {
             const reason = h("input", { type: "text", required: true, maxlength: "200" });
             const done = await change(session, { title: "Abort backup", danger: true, body: [note("The unfinished backup cannot be resumed or restored."), field("Reason", reason, "Kept with the session.")],
-              operation: "backup_abort", input: () => ({ ...reference(entry), reason: reason.value }), label: "Abort backup",
+              operation: "backup_abort", input: () => ({ ...reference(entry), reason: reason.value }), label: "Abort backup", resolve: resolve(entry),
               // Whichever outcome is written first stays, and aborting then answers with it.
               summary: (after) => after.outcome?.outcome === "aborted" ? ["good", "The backup was aborted."] : ["bad", "The backup had already finished, so it was not aborted."] });
             if (done !== undefined) look(entry);
           }, { kind: "danger" }),
-          outcome === "aborted" && button("Delete its files", async () => {
+          can.includes("cleanup") && button("Delete its files", async () => {
             const done = await change(session, { title: "Delete aborted backup files", danger: true, confirm: entry.session_id.slice(0, 8), label: "Delete files",
               body: note("This permanently deletes up to 256 files that this aborted backup left at the destination. It cannot be undone."), operation: "backup_cleanup", input: { ...reference(entry), max_objects: 256 },
               summary: (after) => ["good", `${plain(after.deleted_objects)} ${number(after.deleted_objects) === 1 ? "file" : "files"} deleted${after.more_objects_observed ? "; there are more, so run it again" : ""}.`] });
@@ -442,14 +474,16 @@ export const backups = {
       // The ID is saved before it is sent: without it, a backup whose reply is
       // lost could not be found again.
       const entry = { session_id: crypto.randomUUID(), destination: destination.value.trim(), incarnation, at: Date.now() };
-      await change(session, { title: "Back up this tenant", label: "Start backup", operation: "backup_create", input: reference(entry), sent: () => { record(entry); draw(); },
-        body: facts(["Tenant", session.tenant().tenant], ["Destination", entry.destination], ["Session", code(entry.session_id)]), slow: "This can take several minutes. Keep this page open." });
+      await create(entry, { title: "Back up this tenant", label: "Start backup", sent: () => { record(entry); draw(); },
+        body: facts(["Tenant", session.tenant().tenant], ["Destination", entry.destination], ["Session", code(entry.session_id)]) });
       if (mine().some((x) => x.session_id === entry.session_id)) look(entry);
     };
     const id = mono({ placeholder: "00000000-0000-4000-8000-000000000000", pattern: "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", required: true });
     draw();
     mine().slice(0, 5).forEach(look);
-    return [panel("New backup", h("form", { class: "inline", onsubmit: start }, field("Destination", destination, "A destination configured on the server. A standalone installation has “local”."), button("Back up now", null, { kind: "primary", type: "submit" }))),
+    const leaders = h("div", { class: "actions" });
+    leading().then((found) => leaders.replaceChildren(...found));
+    return [panel("New backup", leaders, h("form", { class: "inline", onsubmit: start }, field("Destination", destination, "A destination configured on the server. A standalone installation has “local”."), button("Back up now", null, { kind: "primary", type: "submit" }))),
       panel("Backups", list, h("form", { class: "inline", onsubmit: (event) => {
         event.preventDefault();
         const entry = { session_id: id.value, destination: destination.value.trim(), incarnation };
@@ -551,6 +585,9 @@ const COMMANDS = {
   approve_peer_pool: { expected_topology_version: 1 }, approve_tenant: { tenant: "" }, prepare_tenant: { tenant: "" }, initialize_tenant: { tenant: "" },
   activate_tenant: { tenant: "", expected_topology_version: 1 },
 };
+// A command goes to its group's leader, so it is often written on one node and
+// sent on another. What was written stays when the page reloads.
+const written = { name: "add_learner", fields: {} };
 export const operations = {
   title: "Operations", identity: "tenant",
   lede: "Maintenance and cluster work on this instance.",
@@ -558,15 +595,20 @@ export const operations = {
     const target = session.tenant(), status = await read(target, "status");
     const task = (title, about, label, options) => h("div", { class: "task" }, h("div", {}, h("h3", {}, title), h("p", {}, about)),
       button(label, async () => { const done = await change(session, { title, ...options }); if (done !== undefined) session.reload(); }, { kind: options.danger ? "danger" : "plain" }));
-    const suspended = status.suspended;
+    const suspended = status.suspended, leader = (id) => id === null ? badge("bad", "None: election or quorum recovery needed") : `Node ${plain(id)}`;
     const command = h("div");
-    let chosen = "add_learner", draft;
-    const pick = (name) => { chosen = name; draft = editor(COMMANDS[name], { rows: 6, label: "Command fields" }); command.replaceChildren(draft.node); };
-    pick(chosen);
-    const roles = session.instance.identities.filter((x) => !x.error); let as = target.identity;
+    let draft;
+    const pick = (name) => {
+      written.name = name;
+      draft = editor(written.fields[name] ?? COMMANDS[name], { rows: 6, label: "Command fields" });
+      draft.area.addEventListener("input", () => { written.fields[name] = draft.area.value; });
+      command.replaceChildren(draft.node);
+    };
+    pick(written.name);
+    const roles = session.instance.identities.filter((x) => !x.error); let as = roles.find((x) => x.name === written.as)?.name ?? target.identity;
     return [panel(`Tenant ${target.tenant ?? ""}`, facts(
         ["State", suspended ? badge("bad", "Suspended") : status.retired ? badge("off", "Retired") : badge("good", "Open")], ["Mode", text(status.mode)],
-        ["Node", plain(status.node_id)], ["Leader", status.leader === null ? badge("bad", "None: election or quorum recovery needed") : `Node ${plain(status.leader)}`],
+        ["Node", plain(status.node_id)], ["Leader", leader(status.leader)], ["Control leader", leader(status.control_leader)],
         ["Revision", count(number(status.revision))], ["Voters", (status.raft_voters ?? []).map(plain).join(", ") || "—"],
         ["Applied log index", plain(status.raft_applied_index)], ["Incarnation", code(status.incarnation)])),
       panel("Maintenance",
@@ -579,11 +621,11 @@ export const operations = {
         task("Rotate the data key", "New writes use a new key. Data that is already stored stays readable.", "Rotate", { operation: "manage", input: { operation: "rotate_data_key" }, label: "Rotate key", body: note("This applies to the node you are connected to, which must be the tenant's leader.") }),
         task("Rewrap keys", "Encrypt this tenant's data keys again under the current wrapping key.", "Rewrap", { operation: "manage", input: { operation: "rewrap_keys" }, label: "Rewrap keys", body: note("Use this after you change the wrapping key. Keep the older wrapping-key versions for as long as you keep backups that need them. The node must be the tenant's leader.") })),
       panel("Cluster commands", note("For replicated deployments. Follow the topology steps in the administration guide; a wrong order is refused, and a wrong voter set can cost the group its quorum."),
-        h("div", { class: "query__row" }, field("Command", d.select(Object.keys(COMMANDS).map((name) => [name, words(name)]), chosen, pick)), field("Identity", d.select(roles.map((x) => [x.name]), as, (name) => { as = name; }))), command,
+        h("div", { class: "query__row" }, field("Command", d.select(Object.keys(COMMANDS).map((name) => [name, words(name)]), written.name, pick)), field("Identity", d.select(roles.map((x) => [x.name]), as, (name) => { as = written.as = name; }))), command,
         actions(button("Review", async () => {
           const fields = draft.value();
           if (fields === undefined) return;
-          const input = { operation: chosen, ...fields };
+          const chosen = written.name, input = { operation: chosen, ...fields };
           const done = await change(session, { title: words(chosen), danger: true, confirm: chosen, target: session.as(as), operation: "manage", input, label: "Run command", body: json(input), slow: "This can take minutes while replicas catch up." });
           if (done !== undefined) d.dialog(words(chosen), () => json(done));
         }, { kind: "primary" })))];

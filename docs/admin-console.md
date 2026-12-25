@@ -38,7 +38,8 @@ Each page uses one of two identities:
 tokens. The console reads profile files again for every call, so keep
 `kasumid credential watch` running for each one; the console does not renew them.
 With a profile that names several members, choose the node at the top of the page.
-The console never forwards a request to another node by itself.
+The console never forwards a request to another node by itself. When Kasumi names
+another node as the leader, the page offers a button that switches to it.
 
 ## What it does
 
@@ -52,7 +53,7 @@ The console never forwards a request to another node by itself.
 | Backups | Session state; verify a backup | Create, abort, delete an aborted session's files |
 | Audit | Tenant and service logs and their space | |
 | Credentials | A credential family's state | Revoke |
-| Operations | Status and leader | Suspend, resume, compact, rotate and rewrap keys, `manage` commands |
+| Operations | Status, the tenant's leader and Control's leader | Suspend, resume, compact, rotate and rewrap keys, `manage` commands |
 
 Every change is shown before it is sent. Suspending a tenant, revoking a
 credential, deleting backup files and cluster commands also ask you to type a
@@ -69,9 +70,9 @@ The page says which of these happened:
 - **It may have been applied.** The answer was lost, or Kasumi reported
   `UNKNOWN_OUTCOME`, `UNAVAILABLE`, `AUDIT_UNAVAILABLE` or `CORRUPTION`. Reload
   and check before you try again. The button stays off so that the same change
-  is not sent twice by accident.
+  is not sent twice by accident. Backups are the exception, described below.
 
-Two cases need more care:
+Some cases need more care:
 
 - Kasumi replaces a policy or the limits whole and takes no precondition. The
   console reads them again just before saving and stops if they differ from what
@@ -80,9 +81,27 @@ Two cases need more care:
   the identity you are using.
 - Kasumi has no list of backup sessions. The console saves each session ID in
   this browser before it sends the request. The browser keeps the list for one
-  port, so use the same `--port` each time. See
-  [durable backup sessions](backup-sessions.md) for what happens when an ID is
-  sent again.
+  port, so use the same `--port` each time.
+
+### Backups on a replicated deployment
+
+The tenant and Control elect separate leaders. Where the same nodes host both,
+only a node that leads both can create or abort a backup; see
+[Control leadership](backup-sessions.md#control-leadership). The Backups page
+reads who leads when it opens and tells you if this node cannot do it now. If
+another node leads both, it offers to switch. It does not block the button,
+because status is only what one node last heard.
+
+When a create or abort ends without a clear answer, the page reads the session
+and the leaders again and shows what it found. Such a request is the one kind
+that you can send again from the same dialog: Kasumi keeps one outcome for each
+session ID, so a repeat cannot start a second backup. A session that Kasumi has
+no record of, or whose state cannot be read, has **Send again** in the list. It
+uses the same session ID.
+
+"No record" is what Control knew at that moment. It is strong evidence that the
+refused request did nothing, but not proof, so the page does not say "Nothing
+was changed" when Kasumi did not say so.
 
 ## Security
 
