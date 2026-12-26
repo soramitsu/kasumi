@@ -873,7 +873,7 @@ fn background_carries_preserve_scans_tombstones_and_reopen_with_a_pending_merge(
         .unwrap();
         // Force a flush without writing hundreds of MiB of padding.
         db.flush(false).unwrap();
-        expected.remove(&older.to_vec());
+        expected.remove(older.as_slice());
         expected.insert(k.to_vec(), value.to_vec());
         if db.merge.is_some() {
             pending += 1;
