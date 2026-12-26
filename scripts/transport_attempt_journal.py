@@ -47,7 +47,6 @@ import argparse
 from contextlib import contextmanager
 import fcntl
 import hashlib
-import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -62,7 +61,6 @@ if __name__ == "__main__":
 import attempt_index
 import domain_run
 import export_functional_evidence as functional_transport
-import package_release as package
 from release_gate import sha256
 import transport_assembly_evidence as transport
 import verify_release_acceptance as acceptance
@@ -449,37 +447,13 @@ def validate_manifest(data, expected_sha256):
     return manifest
 
 
-def directory_members(manifest):
-    return [(PREFIX, manifest["root_mode"]),
-            *((PREFIX + relative + "/", mode) for relative, mode in manifest["directories"].items())]
-
-
-def archive_write(root, manifest_data, archive, max_bytes):
+def archive_write(root, manifest, data, archive):
     """Write one deterministic raw PAX tar; no archive name exists until it is whole."""
-    manifest = decode(manifest_data)
     descriptor, temporary = tempfile.mkstemp(prefix=".custody-transport-", suffix=".pending",
                                             dir=archive.parent)
     try:
         with os.fdopen(descriptor, "wb") as raw:
-            os.fchmod(raw.fileno(), 0o600)
-            writer = functional_transport.LimitedWriter(raw, max_bytes)
-            with tarfile.open(fileobj=writer, mode="w|", format=tarfile.PAX_FORMAT) as output:
-                info = tarfile.TarInfo("manifest.json")
-                info.size, info.mode = len(manifest_data), 0o600
-                info.uid = info.gid = info.mtime = 0
-                output.addfile(info, io.BytesIO(manifest_data))
-                for name, mode in directory_members(manifest):
-                    member = tarfile.TarInfo(name)
-                    member.type, member.mode = tarfile.DIRTYPE, mode
-                    member.uid = member.gid = member.mtime = 0
-                    output.addfile(member)
-                for relative, identity in manifest["files"].items():
-                    path = package.owned_file(root, relative)
-                    with path.open("rb") as source:
-                        output.addfile(functional_transport.archive_member(
-                            PREFIX + relative, path, identity["mode"]), source)
-            raw.flush()
-            os.fsync(raw.fileno())
+            transport.write_tree(raw, root, manifest, data, PREFIX)
         digest = sha256(temporary)
         os.link(temporary, archive)
         functional_transport.sync_directory(archive.parent)
@@ -500,63 +474,13 @@ def read_archive(archive, archive_sha256, manifest_sha256, max_bytes, output=Non
             "native custody archive exceeds its cap or differs from the producer digest")
     with tarfile.open(archive, "r:") as source:
         entries = iter(source)
-        first = next(entries, None)
-        require(first is not None and first.name == "manifest.json" and first.size <= MAX_MANIFEST_BYTES,
-                "native custody archive lacks a bounded first manifest")
-        functional_transport.check_transport_member(first, "manifest.json", first.size, 0o600)
-        with source.extractfile(first) as stream:
-            data = stream.read(MAX_MANIFEST_BYTES + 1)
+        data = functional_transport.read_manifest(source, entries, MAX_MANIFEST_BYTES, "native custody archive")
         manifest = validate_manifest(data, manifest_sha256)
         require(manifest["max_bytes"] >= size, "native custody archive exceeds its native cap")
-        if output is not None:
-            output.chmod(0o700)
-            for relative in sorted(manifest["directories"], key=lambda name: (name.count("/"), name)):
-                (output / relative).mkdir(mode=0o700)
-                (output / relative).chmod(0o700)
-        last = first
-        for name, mode in directory_members(manifest):
-            member = next(entries, None)
-            require(member is not None, "native custody archive omitted a directory")
-            transport.check_directory_member(member, name, mode)
-            last = member
-        expected = iter(manifest["files"].items())
-        count = 0
-        for member in entries:
-            relative, identity = next(expected, (None, None))
-            require(relative is not None, "native custody archive has an extra member")
-            functional_transport.check_transport_member(member, PREFIX + relative, identity["bytes"],
-                                                        identity["mode"])
-            digest = hashlib.sha256()
-            with source.extractfile(member) as original:
-                if output is None:
-                    while block := original.read(transport.CHUNK):
-                        digest.update(block)
-                else:
-                    with (output / relative).open("xb") as copied:
-                        while block := original.read(transport.CHUNK):
-                            digest.update(block)
-                            copied.write(block)
-                        os.fchmod(copied.fileno(), identity["mode"])
-                        copied.flush()
-                        os.fsync(copied.fileno())
-            require(digest.hexdigest() == identity["sha256"],
-                    "native custody file bytes differ from the manifest: " + relative)
-            count += 1
-            last = member
-        require(count == len(manifest["files"]), "native custody archive omitted a file")
-        end = last.offset_data + ((last.size + 511) // 512) * 512
-    require(size == ((end + 1024 + 10239) // 10240) * 10240, "native custody tar trailer is noncanonical")
-    with archive.open("rb") as stream:
-        stream.seek(end)
-        while block := stream.read(transport.CHUNK):
-            require(not any(block), "native custody tar trailer contains data")
+        end = transport.read_tree(source, entries, manifest, PREFIX, output, "native custody")
+    transport.check_trailer(archive, end, size, "native custody")
     if output is not None:
-        for relative, mode in sorted(manifest["directories"].items(),
-                                     key=lambda item: (-item[0].count("/"), item[0])):
-            (output / relative).chmod(mode)
-            functional_transport.sync_directory(output / relative)
-        output.chmod(manifest["root_mode"])
-        functional_transport.sync_directory(output)
+        transport.finish_directories(output, manifest)
         require(restored_roster(output) == manifest_roster(manifest),
                 "restored native custody differs from the manifest")
     return manifest, data
@@ -606,7 +530,7 @@ def produce(root, archive, producer, max_bytes, omit=()):
     data = attempt_index.canonical(manifest)
     manifest_sha = hashlib.sha256(data).hexdigest()
     validate_manifest(data, manifest_sha)
-    archive_sha = archive_write(root, data, archive, max_bytes)
+    archive_sha = archive_write(root, manifest, data, archive)
     try:
         with tempfile.TemporaryDirectory(prefix=".custody-readback-", dir=archive.parent) as scratch:
             relocated = Path(scratch).resolve(strict=True) / "custody"
@@ -616,10 +540,7 @@ def produce(root, archive, producer, max_bytes, omit=()):
         require(attempt_index.head(root) == head, "the original journal advanced during transport")
         record = {"schema": PRODUCER_SCHEMA, "status": "passed", "head": head, "original_root": str(root),
                   "attempts": facts, "script_sha256": sha256(__file__),
-                  "transport": {"archive_name": archive.name, "archive_sha256": archive_sha,
-                                "archive_bytes": archive.stat().st_size, "manifest_sha256": manifest_sha,
-                                "max_bytes": max_bytes, "file_count": len(files),
-                                "directory_count": len(directories), "total_bytes": total}}
+                  "transport": transport.archive_facts(archive, archive_sha, manifest, manifest_sha)}
         return {**record, "census": census, "producer_sha256": transport.publish(producer, record)}
     except BaseException:
         # No producer record names this archive, so it is not a transfer.

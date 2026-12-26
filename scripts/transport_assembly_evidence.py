@@ -39,6 +39,7 @@ SCRIPT = "scripts/transport_assembly_evidence.py"
 MAX_FILES = 200_000
 MAX_DIRECTORIES = 200_000
 MAX_PATH_BYTES = 4096
+PREFIX = "assembly/"
 CHUNK = 1 << 20
 
 
@@ -242,7 +243,36 @@ def validate_manifest(data, expected_sha256):
     return manifest
 
 
-def archive_write(root, manifest_data, archive_path, max_bytes):
+def directory_members(manifest, prefix):
+    yield prefix, manifest["root_mode"]
+    for relative, mode in manifest["directories"].items():
+        yield prefix + relative + "/", mode
+
+
+def write_tree(raw, root, manifest, data, prefix):
+    """Write the exact manifest bytes, then its directories and files in canonical order."""
+    os.fchmod(raw.fileno(), 0o600)
+    writer = functional_transport.LimitedWriter(raw, manifest["max_bytes"])
+    with tarfile.open(fileobj=writer, mode="w|", format=tarfile.PAX_FORMAT) as output:
+        info = tarfile.TarInfo("manifest.json")
+        info.size, info.mode = len(data), 0o600
+        info.uid = info.gid = info.mtime = 0
+        output.addfile(info, io.BytesIO(data))
+        for name, mode in directory_members(manifest, prefix):
+            member = tarfile.TarInfo(name)
+            member.type, member.mode = tarfile.DIRTYPE, mode
+            member.uid = member.gid = member.mtime = 0
+            output.addfile(member)
+        for relative, identity in manifest["files"].items():
+            path = package.owned_file(root, relative)
+            with path.open("rb") as source:
+                output.addfile(functional_transport.archive_member(
+                    prefix + relative, path, identity["mode"]), source)
+    raw.flush()
+    os.fsync(raw.fileno())
+
+
+def archive_write(root, manifest, data, archive_path):
     """Write one deterministic raw PAX tar, leaving no success marker on error."""
     root = rooted(root)
     archive_path = fresh(archive_path, (root,))
@@ -250,33 +280,10 @@ def archive_write(root, manifest_data, archive_path, max_bytes):
                                             dir=archive_path.parent)
     try:
         with os.fdopen(descriptor, "wb") as raw:
-            os.fchmod(raw.fileno(), 0o600)
-            writer = functional_transport.LimitedWriter(raw, max_bytes)
-            with tarfile.open(fileobj=writer, mode="w|", format=tarfile.PAX_FORMAT) as output:
-                info = tarfile.TarInfo("manifest.json")
-                info.size, info.mode = len(manifest_data), 0o600
-                info.uid = info.gid = info.mtime = 0
-                output.addfile(info, io.BytesIO(manifest_data))
-                manifest = acceptance.decode(manifest_data)
-                directory_members = [("assembly/", manifest["root_mode"])]
-                directory_members.extend(("assembly/" + relative + "/", mode)
-                                         for relative, mode in manifest["directories"].items())
-                for name, mode in directory_members:
-                    directory = tarfile.TarInfo(name)
-                    directory.type = tarfile.DIRTYPE
-                    directory.mode = mode
-                    directory.uid = directory.gid = directory.mtime = 0
-                    output.addfile(directory)
-                for relative, identity in manifest["files"].items():
-                    path = package.owned_file(root, relative)
-                    with path.open("rb") as source:
-                        output.addfile(functional_transport.archive_member(
-                            "assembly/" + relative, path, identity["mode"]), source)
-            raw.flush()
-            os.fsync(raw.fileno())
+            write_tree(raw, root, manifest, data, PREFIX)
         digest = sha256(temporary)
         check_archive(Path(temporary).absolute(), digest,
-                      hashlib.sha256(manifest_data).hexdigest(), max_bytes)
+                      hashlib.sha256(data).hexdigest(), manifest["max_bytes"])
         os.link(temporary, archive_path)
         functional_transport.sync_directory(archive_path.parent)
         return digest
@@ -302,6 +309,55 @@ def check_directory_member(member, name, mode):
             "unsafe or mismatched assembly directory member")
 
 
+def padded_size(size, unit):
+    return (size + unit - 1) // unit * unit
+
+
+def read_tree(source, entries, manifest, prefix, output, label):
+    """Check the complete ordered tree and return the offset just past its last member."""
+    if output is not None:
+        output.chmod(0o700)
+        for relative in sorted(manifest["directories"], key=lambda name: (name.count("/"), name)):
+            directory = output / relative
+            directory.mkdir(mode=0o700)
+            directory.chmod(0o700)
+    for name, mode in directory_members(manifest, prefix):
+        member = next(entries, None)
+        require(member is not None, label + " archive omitted a directory")
+        check_directory_member(member, name, mode)
+    for relative, identity in manifest["files"].items():
+        member = next(entries, None)
+        require(member is not None, label + " archive omitted a file")
+        functional_transport.check_transport_member(
+            member, prefix + relative, identity["bytes"], identity["mode"])
+        path = output / relative if output is not None else None
+        require(functional_transport.read_member(source, member, path) == identity["sha256"],
+                label + " file bytes differ from the manifest: " + relative)
+    require(next(entries, None) is None, label + " archive has an extra member")
+    # Even an empty interrupted assembly has a root directory member.
+    return member.offset_data + padded_size(member.size, tarfile.BLOCKSIZE)
+
+
+def check_trailer(archive, end, size, label):
+    # Two zero blocks terminate the tar, padded to a complete record.
+    expected_size = padded_size(end + 2 * tarfile.BLOCKSIZE, tarfile.RECORDSIZE)
+    require(size == expected_size, label + " tar trailer is noncanonical")
+    with archive.open("rb") as stream:
+        stream.seek(end)
+        while block := stream.read(CHUNK):
+            require(not any(block), label + " tar trailer contains data")
+
+
+def finish_directories(output, manifest):
+    for relative, mode in sorted(manifest["directories"].items(),
+                                 key=lambda item: (-item[0].count("/"), item[0])):
+        directory = output / relative
+        directory.chmod(mode)
+        functional_transport.sync_directory(directory)
+    output.chmod(manifest["root_mode"])
+    functional_transport.sync_directory(output)
+
+
 def check_archive(archive_path, archive_sha256, manifest_sha256, max_bytes, output=None):
     """Strictly read one raw tar; optional restoration is into a fresh root."""
     cap(max_bytes)
@@ -312,79 +368,18 @@ def check_archive(archive_path, archive_sha256, manifest_sha256, max_bytes, outp
     restored = fresh(output, (archive_path,)) if output is not None else None
     with tarfile.open(archive_path, "r:") as source:
         entries = iter(source)
-        first = next(entries, None)
-        require(first is not None and first.name == "manifest.json"
-                and first.size <= acceptance.MAX_JSON_BYTES,
-                "assembly archive lacks a bounded first manifest")
-        functional_transport.check_transport_member(first, "manifest.json", first.size, 0o600)
-        with source.extractfile(first) as stream:
-            data = stream.read(acceptance.MAX_JSON_BYTES + 1)
+        data = functional_transport.read_manifest(source, entries, acceptance.MAX_JSON_BYTES, "assembly archive")
         manifest = validate_manifest(data, manifest_sha256)
         require(manifest["max_bytes"] >= archive_path.stat().st_size,
                 "assembly archive exceeds its native cap")
         if restored is not None:
             restored.mkdir(mode=0o700)
-            restored.chmod(0o700)
-            for relative in sorted(manifest["directories"], key=lambda name: (len(Path(name).parts), name)):
-                directory = restored / relative
-                directory.mkdir(mode=0o700)
-                directory.chmod(0o700)
-        expected_directories = [("assembly/", manifest["root_mode"])]
-        expected_directories.extend(("assembly/" + relative + "/", mode)
-                                    for relative, mode in manifest["directories"].items())
-        last = first
-        for name, mode in expected_directories:
-            member = next(entries, None)
-            require(member is not None, "assembly archive omitted a directory")
-            check_directory_member(member, name, mode)
-            last = member
-        expected = list(manifest["files"].items())
-        count = 0
-        for member in entries:
-            require(count < len(expected), "assembly archive has an extra member")
-            relative, identity = expected[count]
-            functional_transport.check_transport_member(
-                member, "assembly/" + relative, identity["bytes"], identity["mode"])
-            digest = hashlib.sha256()
-            length = 0
-            with source.extractfile(member) as original:
-                if restored is None:
-                    while block := original.read(CHUNK):
-                        length += len(block)
-                        require(length <= identity["bytes"], "assembly file exceeds recorded length")
-                        digest.update(block)
-                else:
-                    path = restored / relative
-                    with path.open("xb") as copied:
-                        while block := original.read(CHUNK):
-                            length += len(block)
-                            require(length <= identity["bytes"], "assembly file exceeds recorded length")
-                            digest.update(block)
-                            copied.write(block)
-                        os.fchmod(copied.fileno(), identity["mode"])
-                        copied.flush()
-                        os.fsync(copied.fileno())
-            require(length == identity["bytes"] and digest.hexdigest() == identity["sha256"],
-                    "assembly file bytes differ from native manifest")
-            count += 1
-            last = member
-        require(count == len(expected), "assembly archive omitted a file")
-        end = last.offset_data + ((last.size + 511) // 512) * 512
-    expected_size = ((end + 1024 + 10239) // 10240) * 10240
-    require(archive_path.stat().st_size == expected_size, "assembly tar trailer is noncanonical")
-    with archive_path.open("rb") as stream:
-        stream.seek(end)
-        while block := stream.read(CHUNK):
-            require(not any(block), "assembly tar trailer contains data")
+        end = read_tree(source, entries, manifest, PREFIX, restored, "assembly")
+    check_trailer(archive_path, end, archive_path.stat().st_size, "assembly")
     require(sha256(archive_path) == archive_sha256,
             "assembly archive changed during readback")
     if restored is not None:
-        for relative, mode in sorted(manifest["directories"].items(),
-                                     key=lambda item: (-len(Path(item[0]).parts), item[0])):
-            (restored / relative).chmod(mode)
-            functional_transport.sync_directory(restored / relative)
-        restored.chmod(manifest["root_mode"])
-        functional_transport.sync_directory(restored)
+        finish_directories(restored, manifest)
         observed = census(restored, max_bytes, require_receipts=manifest["schema"] == SCHEMA)
         require(all(observed[key] == manifest[key] for key in
                     ("root_mode", "directories", "files", "file_count", "directory_count", "total_bytes")),
@@ -417,6 +412,30 @@ def publish(path, value):
         functional_transport.sync_directory(path.parent)
 
 
+def archive_facts(archive, archive_sha, manifest, manifest_sha):
+    return {"archive_name": archive.name, "archive_sha256": archive_sha,
+            "archive_bytes": archive.stat().st_size, "manifest_sha256": manifest_sha,
+            "max_bytes": manifest["max_bytes"], "file_count": manifest["file_count"],
+            "directory_count": manifest["directory_count"], "total_bytes": manifest["total_bytes"]}
+
+
+def publish_receipts(manifest, manifest_sha, archive, archive_sha, producer, receipt):
+    status, identity = manifest["status"], manifest["identity"]
+    schema = PRODUCER_SCHEMA if manifest["schema"] == SCHEMA else FAILURE_PRODUCER_SCHEMA
+    producer_sha = publish(producer, {
+        "schema": schema, "status": status, "identity": identity, "script_sha256": sha256(__file__),
+        "transport": archive_facts(archive, archive_sha, manifest, manifest_sha),
+    })
+    native = {"schema": NATIVE_SCHEMA, "status": status, "identity": identity,
+              "archive": {"name": archive.name, "sha256": archive_sha,
+                          "bytes": archive.stat().st_size},
+              "producer": {"name": producer.name, "sha256": producer_sha,
+                           "bytes": producer.stat().st_size},
+              "manifest_sha256": manifest_sha}
+    publish(receipt, native)
+    return native
+
+
 def produce(root, evidence, archive, producer, receipt, max_bytes,
             expected_target, expected_commit, expected_tree):
     """Native side: publish transport only after actual owned verification."""
@@ -436,28 +455,11 @@ def produce(root, evidence, archive, producer, receipt, max_bytes,
     data = canonical(manifest)
     manifest_sha = hashlib.sha256(data).hexdigest()
     validate_manifest(data, manifest_sha)
-    archive_sha = archive_write(root, data, archive, max_bytes)
+    archive_sha = archive_write(root, manifest, data, archive)
     require(census(root, max_bytes) == observed
             and assembly_identity(root, evidence) == identity,
             "original assembly changed during native transport")
-    producer_record = {"schema": PRODUCER_SCHEMA, "status": "passed",
-                       "identity": identity, "script_sha256": sha256(__file__),
-                       "transport": {"archive_name": archive.name, "archive_sha256": archive_sha,
-                                     "archive_bytes": archive.stat().st_size,
-                                     "manifest_sha256": manifest_sha,
-                                     "max_bytes": max_bytes,
-                                     "file_count": observed["file_count"],
-                                     "directory_count": observed["directory_count"],
-                                     "total_bytes": observed["total_bytes"]}}
-    producer_sha = publish(producer, producer_record)
-    native = {"schema": NATIVE_SCHEMA, "status": "passed",
-              "archive": {"name": archive.name, "sha256": archive_sha,
-                          "bytes": archive.stat().st_size},
-              "producer": {"name": producer.name, "sha256": producer_sha,
-                           "bytes": producer.stat().st_size},
-              "manifest_sha256": manifest_sha, "identity": identity}
-    publish(receipt, native)
-    return native
+    return publish_receipts(manifest, manifest_sha, archive, archive_sha, producer, receipt)
 
 
 def produce_failure(root, archive, producer, receipt, max_bytes,
@@ -491,27 +493,11 @@ def produce_failure(root, archive, producer, receipt, max_bytes,
     validate_manifest(data, manifest_sha)
     archive_written = False
     try:
-        archive_sha = archive_write(root, data, archive, max_bytes)
+        archive_sha = archive_write(root, manifest, data, archive)
         archive_written = True
         require(census(root, max_bytes, require_receipts=False) == observed,
                 "failed original assembly changed during native preservation")
-        producer_record = {"schema": FAILURE_PRODUCER_SCHEMA, "status": disposition,
-                           "identity": identity, "script_sha256": sha256(__file__),
-                           "transport": {"archive_name": archive.name, "archive_sha256": archive_sha,
-                                         "archive_bytes": archive.stat().st_size,
-                                         "manifest_sha256": manifest_sha, "max_bytes": max_bytes,
-                                         "file_count": observed["file_count"],
-                                         "directory_count": observed["directory_count"],
-                                         "total_bytes": observed["total_bytes"]}}
-        producer_sha = publish(producer, producer_record)
-        native = {"schema": NATIVE_SCHEMA, "status": disposition,
-                  "archive": {"name": archive.name, "sha256": archive_sha,
-                              "bytes": archive.stat().st_size},
-                  "producer": {"name": producer.name, "sha256": producer_sha,
-                               "bytes": producer.stat().st_size},
-                  "manifest_sha256": manifest_sha, "identity": identity}
-        publish(receipt, native)
-        return native
+        return publish_receipts(manifest, manifest_sha, archive, archive_sha, producer, receipt)
     except BaseException:
         # A failed capture has no terminal marker. Its original directory is
         # untouched and the same raw names can be retried by host cleanup.

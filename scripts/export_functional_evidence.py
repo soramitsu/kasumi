@@ -9,6 +9,7 @@ layout so the final acceptance verifier can reopen every referenced byte.
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -264,6 +265,35 @@ def check_transport_member(member, name, length, mode):
             "unsafe or mismatched functional transport member")
 
 
+def read_manifest(source, entries, limit, label):
+    first = next(entries, None)
+    require(first is not None and first.name == "manifest.json" and first.size <= limit,
+            label + " lacks a bounded first manifest")
+    check_transport_member(first, "manifest.json", first.size, 0o600)
+    with source.extractfile(first) as stream:
+        return stream.read(limit + 1)
+
+
+def read_member(source, member, destination=None):
+    """Hash a checked file member, optionally restoring it to an exclusive new file."""
+    digest = hashlib.sha256()
+    length = 0
+    with source.extractfile(member) as stream:
+        with destination.open("xb") if destination is not None else nullcontext() as copied:
+            while block := stream.read(CHUNK):
+                length += len(block)
+                require(length <= member.size, "transport file exceeds recorded length")
+                digest.update(block)
+                if copied is not None:
+                    copied.write(block)
+            if copied is not None:
+                os.fchmod(copied.fileno(), member.mode)
+                copied.flush()
+                os.fsync(copied.fileno())
+    require(length == member.size, "transport file is shorter than recorded length")
+    return digest.hexdigest()
+
+
 def check_transport(archive_path, expected_archive_sha256, expected_manifest_sha256, max_bytes,
                     output=None):
     """Hash an uncompressed archive, then stream-check and optionally restore it."""
@@ -286,15 +316,8 @@ def check_transport(archive_path, expected_archive_sha256, expected_manifest_sha
                 "transport readback output must be fresh and outside archive custody")
     with tarfile.open(archive_path, "r:") as source:
         entries = iter(source)
-        first = next(entries, None)
-        require(first is not None and first.name == "manifest.json" and first.size <= acceptance.MAX_JSON_BYTES,
-                "functional transport lacks a bounded first manifest")
-        check_transport_member(first, "manifest.json", first.size, 0o600)
-        with source.extractfile(first) as stream:
-            data = stream.read(acceptance.MAX_JSON_BYTES + 1)
+        data = read_manifest(source, entries, acceptance.MAX_JSON_BYTES, "functional transport")
         manifest = validate_transport_manifest(data, expected_manifest_sha256)
-        expected = manifest["files"]
-        names = ["run/" + name for name in sorted(expected)]
         if destination is not None:
             destination.mkdir(parents=False, exist_ok=False, mode=0o700)
             destination.chmod(0o700)
@@ -302,37 +325,18 @@ def check_transport(archive_path, expected_archive_sha256, expected_manifest_sha
             run = destination / "run"
             run.mkdir(mode=0o700)
             run.chmod(0o700)
-        seen = 0
-        for member in entries:
-            require(seen < len(names), "functional transport has an extra member")
-            relative = names[seen]
-            value = expected[relative.removeprefix("run/")]
+        for name, value in manifest["files"].items():
+            member = next(entries, None)
+            require(member is not None, "functional transport omitted a required file")
+            relative = "run/" + name
             mode = 0o755 if value["executable"] else 0o644
             check_transport_member(member, relative, value["bytes"], mode)
-            digest = hashlib.sha256()
-            count = 0
-            with source.extractfile(member) as stream:
-                if destination is None:
-                    while block := stream.read(CHUNK):
-                        count += len(block)
-                        require(count <= value["bytes"], "transport file exceeds recorded length")
-                        digest.update(block)
-                else:
-                    path = destination / relative
-                    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    with path.open("xb") as copied:
-                        while block := stream.read(CHUNK):
-                            count += len(block)
-                            require(count <= value["bytes"], "transport file exceeds recorded length")
-                            digest.update(block)
-                            copied.write(block)
-                        os.fchmod(copied.fileno(), mode)
-                        copied.flush()
-                        os.fsync(copied.fileno())
-            require(count == value["bytes"] and digest.hexdigest() == value["sha256"],
+            path = destination / relative if destination is not None else None
+            if path is not None:
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            require(read_member(source, member, path) == value["sha256"],
                     "transport file bytes differ from original functional evidence")
-            seen += 1
-        require(seen == len(names), "functional transport omitted a required file")
+        require(next(entries, None) is None, "functional transport has an extra member")
     require(sha256(archive_path) == expected_archive_sha256,
             "functional transport archive changed during readback")
     if destination is not None:

@@ -152,6 +152,14 @@ class AssemblyTransportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "trailer"):
             transport.check_archive(changed, sha256(changed), native["manifest_sha256"], 1 << 20)
 
+    def test_archive_budget_includes_headers_and_padding(self):
+        # The payload and manifest fit, but even one complete tar record does not.
+        with self.assertRaisesRegex(ValueError, "exceeds explicit byte budget"):
+            self.produce(tarfile.RECORDSIZE - 1)
+        for path in (self.archive, self.producer, self.receipt):
+            self.assertFalse(path.exists())
+        self.assertEqual(list(self.root.glob("*.pending")), [])
+
     def test_symlink_and_byte_cap_fail_before_success_marker(self):
         (self.assembly / "alias").symlink_to(self.assembly / "launcher.json")
         with self.assertRaisesRegex(ValueError, "symlink"):
