@@ -50,36 +50,29 @@ NOTICE_NAME = re.compile(r"^(licen[cs]e|copying|copyright|notice)([-_.]|$)", re.
 ATTRIBUTION_NAME = re.compile(r"^(authors|contributors)([-_.]|$)", re.I)
 
 
-def owned_file(root, relative):
+def _owned_path(root, relative, *, directory):
     root = Path(root).resolve(strict=True)
     relative = Path(relative)
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError("artifact path escapes its owned directory")
-    path = root / relative
-    for parent in (path, *path.parents):
-        if parent == root:
-            break
-        if parent.is_symlink():
+    path = root
+    for part in relative.parts:
+        path = path / part
+        if path.is_symlink():
             raise ValueError("artifact path contains a symbolic link")
-    if not path.is_file() or not path.resolve(strict=True).is_relative_to(root):
-        raise ValueError("artifact is not an owned regular file")
+    correct_type = path.is_dir() if directory else path.is_file()
+    if not correct_type or not path.resolve(strict=True).is_relative_to(root):
+        kind = "directory" if directory else "regular file"
+        raise ValueError("artifact is not an owned " + kind)
     return path
+
+
+def owned_file(root, relative):
+    return _owned_path(root, relative, directory=False)
 
 
 def owned_directory(root, relative):
-    root = Path(root).resolve(strict=True)
-    relative = Path(relative)
-    if relative.is_absolute() or ".." in relative.parts:
-        raise ValueError("artifact path escapes its owned directory")
-    path = root / relative
-    for parent in (path, *path.parents):
-        if parent == root:
-            break
-        if parent.is_symlink():
-            raise ValueError("artifact path contains a symbolic link")
-    if not path.is_dir() or not path.resolve(strict=True).is_relative_to(root):
-        raise ValueError("artifact is not an owned directory")
-    return path
+    return _owned_path(root, relative, directory=True)
 
 
 def verify_file(root, relative, digest):
