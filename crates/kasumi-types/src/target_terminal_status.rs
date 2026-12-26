@@ -18,9 +18,8 @@ impl TargetCompletionTerminalStatusInput {
         self.original_input
             .validate(&self.original_input.attempt.origin, &self.original_intent)?;
         require(
-            self.original_dispatch_not_after_ms > self.original_intent.accepted_at_ms
-                && self.original_dispatch_not_after_ms
-                    <= self.original_intent.original_credential_expires_at_ms,
+            self.original_intent
+                .allows_dispatch_until(self.original_dispatch_not_after_ms),
             "terminal status changed original resolver dispatch cap",
         )?;
         bounded(self)?;
@@ -30,12 +29,8 @@ impl TargetCompletionTerminalStatusInput {
         origin.accepts_phase(current, LifecyclePhase::InspectCompletionResolution)?;
         require(
             self.original_input.attempt.origin == *origin
-                && current.control_incarnation == self.original_intent.control_incarnation
-                && current.revision > self.original_intent.revision
-                && current.request.command_id != self.original_intent.request.command_id
-                && current.request.phase_input_sha256 == self.digest()?
-                && current.request_sha256 == staged_digest(&current.request)?.0
-                && current.accepted_at_ms < current.original_credential_expires_at_ms,
+                && current.is_later_command_than(&self.original_intent)
+                && current.request.phase_input_sha256 == self.digest()?,
             "terminal status requires an exact later current Control phase",
         )
     }
@@ -69,9 +64,7 @@ impl TargetCompletionTerminalStatusObservation {
                 .input
                 .attempt
                 .origin
-                .input
-                .voters
-                .contains_key(&self.observer_node_id)
+                .has_voter(self.observer_node_id)
                 && self.observed_revision >= self.fact.revision
                 && self.observed_term >= self.fact.position.term,
             "terminal status is not a current quorum observation of its original fact",
@@ -90,11 +83,4 @@ fn bounded(value: &impl Serialize) -> Result<()> {
         staged_digest(value)?.1 <= MAX_TARGET_COMPLETION_TERMINAL_STATUS_BYTES as usize,
         "terminal status exceeds bounded record work",
     )
-}
-fn require(condition: bool, message: &str) -> Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(Error::new(ErrorCode::InvalidArgument, message))
-    }
 }

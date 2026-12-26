@@ -62,6 +62,18 @@ pub struct TargetOrigin {
     pub input: TargetMaterializationInput,
 }
 impl TargetOrigin {
+    pub(super) fn has_voter(&self, node_id: u64) -> bool {
+        self.input.voters.contains_key(&node_id)
+    }
+
+    fn revision_base(&self) -> Option<u64> {
+        self.materialization
+            .request
+            .checkpoint
+            .revision
+            .checked_add(1)
+    }
+
     pub fn resume_digest(&self) -> Result<String> {
         self.validate()?;
         Ok(staged_digest(&("kasumi.resume-target-materialization.v1", self))?.0)
@@ -114,15 +126,11 @@ impl TargetMaterializationFact {
         self.origin.validate()?;
         validate_sha256(&self.bootstrap_sha256)?;
         require(
-            self.origin.input.voters.contains_key(&self.node_id)
+            self.origin.has_voter(self.node_id)
                 && self.revision_base
                     == self
                         .origin
-                        .materialization
-                        .request
-                        .checkpoint
-                        .revision
-                        .checked_add(1)
+                        .revision_base()
                         .ok_or_else(|| invalid("target revision exhausted"))?,
             "materialized target node or revision differs",
         )
@@ -146,6 +154,10 @@ pub struct TargetQuorumInput {
     pub materialized: BTreeMap<u64, SignedTargetMaterialization>,
 }
 impl TargetQuorumInput {
+    pub(super) fn first_origin(&self) -> Option<&TargetOrigin> {
+        self.materialized.values().next().map(|m| &m.fact.origin)
+    }
+
     pub fn digest(&self) -> Result<String> {
         Ok(staged_digest(&("kasumi.target-quorum-input.v1", self))?.0)
     }
@@ -180,7 +192,7 @@ impl TargetCompletionFact {
         .validate(&self.origin, &self.completion_intent)?;
         require(
             self.term > 0
-                && self.origin.input.voters.contains_key(&self.leader_node_id)
+                && self.origin.has_voter(self.leader_node_id)
                 && self.revision > self.origin.materialization.request.checkpoint.revision
                 && self.admitted_at_ms >= self.completion_intent.accepted_at_ms
                 && self.admitted_at_ms < self.completion_intent.original_credential_expires_at_ms,
@@ -205,11 +217,7 @@ impl TargetCompletionObservation {
     pub fn validate(&self) -> Result<()> {
         self.fact.validate()?;
         require(
-            self.fact
-                .origin
-                .input
-                .voters
-                .contains_key(&self.observer_node_id)
+            self.fact.origin.has_voter(self.observer_node_id)
                 && self.observed_revision >= self.fact.revision
                 && self.observed_term >= self.fact.term,
             "completion observation predates its committed fact or names another target",
@@ -256,12 +264,6 @@ impl CommittedCompletion {
         }
     }
 }
-fn require(value: bool, message: &str) -> Result<()> {
-    if value { Ok(()) } else { Err(invalid(message)) }
-}
-fn invalid(message: &str) -> Error {
-    Error::new(ErrorCode::InvalidArgument, message)
-}
 /// Exact adapter-assigned committed application position. Request bodies do
 /// not choose these fields; deterministic target apply records them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -280,6 +282,14 @@ impl TargetCommitPosition {
         )?;
         validate_sha256(&self.command_sha256)
     }
+
+    pub(super) fn matches_revision(&self, origin: &TargetOrigin, revision: u64) -> bool {
+        origin.has_voter(self.leader_node_id)
+            && origin
+                .revision_base()
+                .and_then(|base| base.checked_add(self.index))
+                == Some(revision)
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -290,6 +300,25 @@ pub struct TargetActivationFact {
     pub completion_sha256: String,
     pub admitted_at_ms: u64,
     pub revision: u64,
+}
+impl TargetActivationFact {
+    fn validate_after(&self, completion: &TargetCompletionFact) -> Result<()> {
+        let origin = &completion.origin;
+        origin.accepts_phase(&self.intent, LifecyclePhase::Activate)?;
+        validate_sha256(&self.issuer_receipt_sha256)?;
+        self.position.validate()?;
+        require(
+            self.position.matches_revision(origin, self.revision),
+            "target activation position differs from actual revision or membership",
+        )?;
+        require(
+            self.completion_sha256 == completion.digest()?
+                && self.revision > completion.revision
+                && self.admitted_at_ms >= self.intent.accepted_at_ms
+                && self.admitted_at_ms < self.intent.original_credential_expires_at_ms,
+            "activation changed completed target or original deadline",
+        )
+    }
 }
 /// State-machine facts are retained across later restore hops. Each destination
 /// adds one fresh origin; no prior execution identity or source row is rewritten.
@@ -305,46 +334,19 @@ pub struct TargetExecutionState {
 impl TargetExecutionState {
     pub fn validate(&self) -> Result<()> {
         self.origin.validate()?;
-        if let Some(completion) = &self.completion {
-            completion.validate()?;
-            require(
-                completion.origin == self.origin,
-                "completion changed target origin",
-            )?;
-        }
+        let Some(completion) = &self.completion else {
+            return require(
+                self.activation.is_none(),
+                "activation predates target completion",
+            );
+        };
+        completion.validate()?;
+        require(
+            completion.origin == self.origin,
+            "completion changed target origin",
+        )?;
         if let Some(activation) = &self.activation {
-            let completion = self
-                .completion
-                .as_ref()
-                .ok_or_else(|| invalid("activation predates target completion"))?;
-            self.origin
-                .accepts_phase(&activation.intent, LifecyclePhase::Activate)?;
-            validate_sha256(&activation.issuer_receipt_sha256)?;
-            activation.position.validate()?;
-            require(
-                self.origin
-                    .materialization
-                    .request
-                    .checkpoint
-                    .revision
-                    .checked_add(1)
-                    .and_then(|base| base.checked_add(activation.position.index))
-                    == Some(activation.revision)
-                    && self
-                        .origin
-                        .input
-                        .voters
-                        .contains_key(&activation.position.leader_node_id),
-                "target activation position differs from actual revision or membership",
-            )?;
-            require(
-                activation.completion_sha256 == completion.digest()?
-                    && activation.revision > completion.revision
-                    && activation.admitted_at_ms >= activation.intent.accepted_at_ms
-                    && activation.admitted_at_ms
-                        < activation.intent.original_credential_expires_at_ms,
-                "activation changed completed target or original deadline",
-            )?;
+            activation.validate_after(completion)?;
         }
         Ok(())
     }
@@ -487,12 +489,9 @@ impl TargetInspectionObservation {
         self.completion.validate()?;
         let origin = &self.completion.origin;
         self.input.validate(origin, &self.inspection_intent)?;
-        TargetExecutionState {
-            origin: origin.clone(),
-            completion: Some(self.completion.clone()),
-            activation: self.activation.clone(),
+        if let Some(activation) = &self.activation {
+            activation.validate_after(&self.completion)?;
         }
-        .validate()?;
         let original = match self.input.original_phase.request.phase {
             LifecyclePhase::Complete => &self.completion.completion_intent,
             LifecyclePhase::Activate => {
@@ -508,7 +507,7 @@ impl TargetInspectionObservation {
             *original == self.input.original_phase
                 && self.input.quorum.materialized == self.completion.materialized
                 && self.input.predecessor == self.completion.predecessor
-                && origin.input.voters.contains_key(&self.observer_node_id)
+                && origin.has_voter(self.observer_node_id)
                 && self.observed_term >= self.completion.term
                 && self.observed_revision >= self.completion.revision
                 && self
@@ -553,18 +552,10 @@ pub struct TargetActivationObservation {
 }
 impl TargetActivationObservation {
     pub fn validate(&self) -> Result<()> {
-        TargetExecutionState {
-            origin: self.completion.origin.clone(),
-            completion: Some(self.completion.clone()),
-            activation: Some(self.activation.clone()),
-        }
-        .validate()?;
+        self.completion.validate()?;
+        self.activation.validate_after(&self.completion)?;
         require(
-            self.completion
-                .origin
-                .input
-                .voters
-                .contains_key(&self.observer_node_id)
+            self.completion.origin.has_voter(self.observer_node_id)
                 && self.observed_term > 0
                 && self.observed_revision >= self.activation.revision,
             "activation observer differs",

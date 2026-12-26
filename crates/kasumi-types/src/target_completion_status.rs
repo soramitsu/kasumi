@@ -19,9 +19,9 @@ impl TargetCompletionAttemptStatusInput {
                     == staged_digest(&self.original_intent.request)?.0
                 && self.original_intent.request.phase_input_sha256
                     == self.original_input.digest()?
-                && self.original_dispatch_not_after_ms > self.original_intent.accepted_at_ms
-                && self.original_dispatch_not_after_ms
-                    <= self.original_intent.original_credential_expires_at_ms,
+                && self
+                    .original_intent
+                    .allows_dispatch_until(self.original_dispatch_not_after_ms),
             "preparation status changed original intent, input or dispatch cap",
         )?;
         bounded(self)?;
@@ -32,12 +32,8 @@ impl TargetCompletionAttemptStatusInput {
             .validate(origin, &self.original_intent)?;
         origin.accepts_phase(current, LifecyclePhase::InspectCompletionAttempt)?;
         require(
-            current.control_incarnation == self.original_intent.control_incarnation
-                && current.revision > self.original_intent.revision
-                && current.request.command_id != self.original_intent.request.command_id
-                && current.request.phase_input_sha256 == self.digest()?
-                && current.request_sha256 == staged_digest(&current.request)?.0
-                && current.accepted_at_ms < current.original_credential_expires_at_ms,
+            current.is_later_command_than(&self.original_intent)
+                && current.request.phase_input_sha256 == self.digest()?,
             "preparation status requires a distinct exact current Control phase",
         )
     }
@@ -68,11 +64,7 @@ impl TargetCompletionAttemptStatusObservation {
             .validate(&self.attempt.origin, &self.status_intent)?;
         self.input.matches(&self.attempt)?;
         require(
-            self.attempt
-                .origin
-                .input
-                .voters
-                .contains_key(&self.observer_node_id)
+            self.attempt.origin.has_voter(self.observer_node_id)
                 && self.observed_revision >= self.attempt.revision
                 && self.observed_term >= self.attempt.position.term,
             "preparation status is not an actual current target observation",
@@ -91,11 +83,4 @@ fn bounded(value: &impl Serialize) -> Result<()> {
         staged_digest(value)?.1 <= MAX_TARGET_COMPLETION_RECORD_BYTES as usize,
         "preparation status exceeds its bounded record budget",
     )
-}
-fn require(condition: bool, message: &str) -> Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(Error::new(ErrorCode::InvalidArgument, message))
-    }
 }

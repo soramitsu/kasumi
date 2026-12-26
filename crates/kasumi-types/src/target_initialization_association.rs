@@ -15,17 +15,14 @@ pub struct TargetInitializationAssociation {
 impl TargetInitializationAssociation {
     pub fn origin(&self) -> Result<&TargetOrigin> {
         self.quorum
-            .materialized
-            .values()
-            .next()
-            .map(|m| &m.fact.origin)
+            .first_origin()
             .ok_or_else(|| invalid("initialization cause materializations absent"))
     }
     pub fn node_id(&self) -> Result<u64> {
-        match &self.initialize.input {
-            RecoveryDispatch::Target { node_id, .. } => Ok(*node_id),
-            _ => Err(invalid("initialization cause lacks original target")),
-        }
+        Ok(self
+            .initialize
+            .target_dispatch("initialization cause lacks original target")?
+            .0)
     }
     pub fn validate(&self) -> Result<()> {
         self.control_root.validate()?;
@@ -44,12 +41,11 @@ impl TargetInitializationAssociation {
                     .keys()),
             "initialization cause installed identity differs",
         )?;
-        for (phase, initialize) in [(&self.start, false), (&self.initialize, true)] {
-            let RecoveryDispatch::Target { node_id, request } = &phase.input else {
-                return Err(invalid("initialization cause dispatch absent"));
-            };
+        let check_dispatch = |phase: &RecoveryPhaseRecord, initialize: bool| -> Result<_> {
+            let (node_id, request) =
+                phase.target_dispatch("initialization cause dispatch absent")?;
             require(
-                *node_id == node
+                node_id == node
                     && if initialize {
                         matches!(&request.step, TargetRuntimeStep::Initialize(q) if q == &self.quorum)
                     } else {
@@ -57,12 +53,14 @@ impl TargetInitializationAssociation {
                     },
                 "initialization cause packet differs",
             )?;
-            TargetInitialMembershipStatusInput::dispatch_identity(phase)?
+            let identity = TargetInitialMembershipStatusInput::dispatch_identity(phase)?;
+            identity
                 .validate_marked_intent(node, request, &self.original_intent, phase)
                 .map_err(|_| invalid("initialization cause accepted marker differs"))?;
-        }
-        let start = TargetInitialMembershipStatusInput::dispatch_identity(&self.start)?;
-        let initialize = TargetInitialMembershipStatusInput::dispatch_identity(&self.initialize)?;
+            Ok(identity)
+        };
+        let start = check_dispatch(&self.start, false)?;
+        let initialize = check_dispatch(&self.initialize, true)?;
         require(
             start.operation_id == initialize.operation_id
                 && start.phase_id != initialize.phase_id
@@ -95,12 +93,6 @@ impl TargetInitializationAssociation {
 pub struct SignedTargetInitializationAssociation {
     pub association: TargetInitializationAssociation,
     pub signature: String,
-}
-fn invalid(message: &str) -> Error {
-    Error::new(ErrorCode::InvalidArgument, message)
-}
-fn require(value: bool, message: &str) -> Result<()> {
-    if value { Ok(()) } else { Err(invalid(message)) }
 }
 
 /// Actual position of the original membership entry. OpenRaft assigns the

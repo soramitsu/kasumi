@@ -18,10 +18,11 @@ impl TargetInitialMembershipStatusInput {
         &self.quorum
     }
     pub fn node_id(&self) -> Result<u64> {
-        match &self.initialize.input {
-            RecoveryDispatch::Target { node_id, .. } => Ok(*node_id),
-            _ => Err(invalid("initial membership status lacks target dispatch")),
-        }
+        Ok(self.initialize_dispatch()?.0)
+    }
+    fn initialize_dispatch(&self) -> Result<(u64, &TargetRuntimeRequest)> {
+        self.initialize
+            .target_dispatch("initial membership status lacks target dispatch")
     }
     pub fn identity(&self) -> Result<TargetInitialDispatchIdentity> {
         Self::dispatch_identity(&self.initialize)
@@ -49,10 +50,7 @@ impl TargetInitialMembershipStatusInput {
         Ok(accepted)
     }
     pub fn digest(&self) -> Result<String> {
-        let node = self.node_id()?;
-        let RecoveryDispatch::Target { request, .. } = &self.initialize.input else {
-            unreachable!()
-        };
+        let (node, request) = self.initialize_dispatch()?;
         require(
             matches!(&request.step, TargetRuntimeStep::Initialize(q) if q == &self.quorum),
             "initial membership status changed original Initialize input",
@@ -61,7 +59,8 @@ impl TargetInitialMembershipStatusInput {
             self.initialize.outcome.is_none() && self.initialize.resolved_revision.is_none(),
             "initial membership status must retain the unresolved original Initialize",
         )?;
-        self.identity()?
+        let initialize = self.identity()?;
+        initialize
             .validate_marked_intent(node, request, &self.original_intent, &self.initialize)
             .map_err(|_| invalid("initial membership status changed original Initialize marker"))?;
         require(
@@ -74,18 +73,13 @@ impl TargetInitialMembershipStatusInput {
             "initial membership status lacks exact original voters",
         )?;
         for (start_node, start) in &self.starts {
-            let RecoveryDispatch::Target {
-                node_id,
-                request: start_request,
-            } = &start.input
-            else {
-                return Err(invalid("initial membership status Start route differs"));
-            };
+            let (node_id, start_request) =
+                start.target_dispatch("initial membership status Start route differs")?;
             require(
                 start
                     .resolved_revision
                     .is_some_and(|revision| revision < self.initialize.prepared_revision)
-                    && *node_id == *start_node
+                    && node_id == *start_node
                     && start.operation_id == self.initialize.operation_id
                     && start.sequence < self.initialize.sequence
                     && start.phase_id != self.initialize.phase_id
@@ -98,7 +92,8 @@ impl TargetInitialMembershipStatusInput {
                     && matches!(&response.outcome, TargetRuntimeOutcome::Started{origin_sha256} if origin_sha256 == &self.quorum.origin_sha256)),
                 "initial membership status lacks positive original Start",
             )?;
-            Self::dispatch_identity(start)?
+            let identity = Self::dispatch_identity(start)?;
+            identity
                 .validate_marked_intent(
                     *start_node,
                     start_request,
@@ -107,7 +102,7 @@ impl TargetInitialMembershipStatusInput {
                 )
                 .map_err(|_| invalid("initial membership status changed original Start marker"))?;
             require(
-                Self::dispatch_identity(start)?.attempt_id != self.identity()?.attempt_id,
+                identity.attempt_id != initialize.attempt_id,
                 "initial membership status reuses Start attempt for Initialize",
             )?;
         }
@@ -120,12 +115,11 @@ impl TargetInitialMembershipStatusInput {
     pub fn validate(&self, origin: &TargetOrigin, current: &LifecycleIntent) -> Result<()> {
         origin.accepts_phase(&self.original_intent, LifecyclePhase::Initialize)?;
         origin.accepts_phase(current, LifecyclePhase::InspectInitialMembership)?;
-        let RecoveryDispatch::Target { request, .. } = &self.initialize.input else {
-            return Err(invalid("initial membership status lacks original request"));
-        };
+        let (_, request) = self
+            .initialize
+            .target_dispatch("initial membership status lacks original request")?;
         require(
             self.quorum.origin_sha256 == origin.digest()?
-                && current.control_incarnation == self.original_intent.control_incarnation
                 && current.revision
                     > self
                         .initialize
@@ -134,8 +128,7 @@ impl TargetInitialMembershipStatusInput {
                         .ok_or_else(|| invalid("initial membership status marker absent"))?
                         .begun_revision
                 && current.revision > self.initialize.prepared_revision
-                && current.revision > self.original_intent.revision
-                && current.request.command_id != self.original_intent.request.command_id
+                && current.is_later_command_than(&self.original_intent)
                 && current.accepted_at_ms >= request.not_after_ms
                 && current.request.phase_input_sha256 == self.digest()?,
             "initial membership status requires a later exact current Control phase",
@@ -160,10 +153,7 @@ impl TargetInitialMembershipStatusObservation {
     pub fn origin(&self) -> Result<&TargetOrigin> {
         self.input
             .quorum
-            .materialized
-            .values()
-            .next()
-            .map(|m| &m.fact.origin)
+            .first_origin()
             .ok_or_else(|| invalid("initial membership status materializations absent"))
     }
     pub fn validate(&self) -> Result<()> {
@@ -175,11 +165,10 @@ impl TargetInitialMembershipStatusObservation {
         self.association_position.validate()?;
         require(
             self.association_position.index == self.first_log_index
-                && self.association_position.index <= self.applied_log_index
+                && self.first_log_index <= self.applied_log_index
                 && self.association_position.command_sha256 == staged_digest(&self.association)?.0
                 && self.input.starts.contains_key(&self.observer_node_id)
                 && self.observed_term > 0
-                && self.first_log_index <= self.applied_log_index
                 && self.applied_log_index <= self.committed_log_index,
             "initial membership status lacks exact associated current quorum history",
         )
@@ -190,10 +179,4 @@ impl TargetInitialMembershipStatusObservation {
 pub struct SignedTargetInitialMembershipStatus {
     pub observation: TargetInitialMembershipStatusObservation,
     pub signature: String,
-}
-fn invalid(message: &str) -> Error {
-    Error::new(ErrorCode::InvalidArgument, message)
-}
-fn require(value: bool, message: &str) -> Result<()> {
-    if value { Ok(()) } else { Err(invalid(message)) }
 }
