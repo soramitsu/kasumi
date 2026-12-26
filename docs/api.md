@@ -233,9 +233,13 @@ the profile or qualify a release. Native TLS verifies the installed CA, client
 identity and server leaf pin. The native service verifies current bearer claims,
 credential family, resource, scopes and policy on each operation. Format 1
 profiles are rejected; issue current profiles before using this API.
-Connect to the native data endpoint using TLS 1.3 with
-[`X25519MLKEM768`](operations.md#tls-compatibility) and an approved client
-certificate. MCP clients must also support this hybrid key exchange.
+
+Native and MCP clients must support [TLS 1.3](operations.md#tls-compatibility)
+with `X25519MLKEM768` and either AES-256-GCM or ChaCha20-Poly1305.
+Certificate chains and handshake signatures must use ML-DSA-65. The native
+endpoint requires an admitted client certificate. MCP authenticates the
+client with a bearer token.
+
 In Rust, `kasumi_transport::grpc_channel` takes the HTTPS origin,
 `TlsIdentity`, trusted CA PEM and a set of SHA-256 server leaf-certificate pins.
 It returns the channel accepted by the generated client.

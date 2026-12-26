@@ -1236,7 +1236,7 @@ impl S3BackupDestination {
         let client = Client::builder()
             .no_proxy()
             .https_only(true)
-            .use_preconfigured_tls(https_client_config(trust, None)?)
+            .use_preconfigured_tls(https_client_config(trust)?)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(30))
             .build()?;

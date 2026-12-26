@@ -13,7 +13,7 @@ use kasumi_server::{
     runtime::{KeyProviderSettings, TenantConfig, TlsFiles, TransitSettings, example_config},
     tls::{self, ListenerLimits},
 };
-use kasumi_transport::{ClientAuthentication, HttpsTrust, TlsIdentity, https_client_config};
+use kasumi_transport::TlsIdentity;
 use kasumi_types::*;
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
@@ -78,7 +78,7 @@ impl Authority {
             KeyUsagePurpose::CrlSign,
             KeyUsagePurpose::DigitalSignature,
         ];
-        let key = KeyPair::generate()?;
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
         let cert = params.self_signed(&key)?;
         Ok(Self {
             pem: cert.pem(),
@@ -92,7 +92,7 @@ impl Authority {
             ExtendedKeyUsagePurpose::ClientAuth,
         ];
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        let key = KeyPair::generate()?;
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
         let cert = params.signed_by(&key, &self.issuer)?;
         let files = TlsFiles {
             certificate: path.join(format!("{name}.pem")),
@@ -227,10 +227,15 @@ async fn benchmark(
     let issuer_key = KeyPair::generate_for(&rcgen::PKCS_ED25519)?;
     let jwks = json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig","kid":"fixture-issuer","x":URL_SAFE_NO_PAD.encode(issuer_key.public_key_raw())}]});
     let signing_key = EncodingKey::from_ed_pem(issuer_key.serialize_pem().as_bytes())?;
+    let jwks_tls = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+    let jwks_identity = TlsIdentity::from_pem(
+        jwks_tls.cert.pem().as_bytes(),
+        jwks_tls.signing_key.serialize_pem().as_bytes(),
+    )?;
     let (issuer_stop, shutdown) = watch::channel(false);
     let issuer = tokio::spawn(tls::serve_tls(
         issuer_socket,
-        kasumi_transport::server_config(&identity(&server)?, ClientAuthentication::OAuth)?,
+        kasumi_transport::external_service_fixture(&jwks_identity)?,
         Router::new().route(
             "/keys",
             get(move || {
@@ -292,7 +297,7 @@ async fn benchmark(
         audience: audience.clone(),
         source: kasumi_server::auth::AuthKeySource::ExternalOAuth {
             jwks_uri: format!("{issuer_url}/keys"),
-            trusted_ca_pem: Some(authority.pem.clone()),
+            trusted_ca_pem: Some(jwks_tls.cert.pem()),
         },
         algorithms: vec![Algorithm::EdDSA],
         access_token_types: BTreeSet::from(["at+jwt".into()]),
@@ -488,8 +493,8 @@ async fn benchmark(
     );
     let http = reqwest::Client::builder()
         .https_only(true)
-        .use_preconfigured_tls(https_client_config(
-            HttpsTrust::Private(authority.pem.as_bytes()),
+        .use_preconfigured_tls(kasumi_transport::mcp_client_config(
+            authority.pem.as_bytes(),
             None,
         )?)
         .build()?;

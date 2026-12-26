@@ -20,7 +20,7 @@ impl TlsFixture {
         Self::with_provider(
             router,
             &rustls::version::TLS13,
-            kasumi_transport::tls_provider(),
+            Arc::new(kasumi_transport::external_tls_provider()),
         )
         .await
     }

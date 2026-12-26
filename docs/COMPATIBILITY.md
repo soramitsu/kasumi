@@ -41,6 +41,11 @@ runs a compaction cycle, stops, checks the root, envelope and directory bytes
 it left and reopens. Not covered: a restore of a deployed backup, staged
 transactions, lifecycle and retirement records, and replicated groups.
 
+Persisted format compatibility does not qualify an old TLS identity. A
+classical CA, listener certificate or client certificate cannot authenticate
+a Kasumi connection in this version. See the [migration requirements and
+rollback limits](post-quantum.md#upgrade) before changing a deployed installation.
+
 ### Filesystem backup-session terminals
 
 An outstanding intent or outcome has a preallocated reserve inode large enough
@@ -54,10 +59,15 @@ reclaiming its padding. A session with a v1 intent can publish a v2 outcome.
 
 ## Service compatibility evidence
 
-The current client requires [hybrid TLS 1.3](operations.md#tls-compatibility)
-for both Transit and S3. The September 2026 results below predate this
-requirement; the December 2026 results use the current client. Recheck the
-deployed provider and any TLS terminator with the current client.
+Outbound HTTPS to Transit, S3 and OAuth JWKS requires [TLS 1.3 with
+`X25519MLKEM768`](operations.md#tls-compatibility) and AES-256-GCM or
+ChaCha20-Poly1305. These providers may use classical certificates and
+handshake signatures. Kasumi listeners require ML-DSA-65.
+
+The September 2026 runs predate the hybrid requirement. The December 2026 runs
+below exercised an earlier hybrid-only client before Kasumi required ML-DSA-65.
+Repeat the checks with the deployed provider, any TLS terminator and the
+candidate binaries.
 
 ### OpenBao Transit
 

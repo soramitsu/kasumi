@@ -160,7 +160,7 @@ async fn actual_openbao_transit_roundtrip_rotation_backups_and_warm_revocation()
     let builder = || -> Result<reqwest::ClientBuilder> {
         Ok(reqwest::Client::builder()
             .https_only(true)
-            .use_preconfigured_tls(https_client_config(HttpsTrust::Private(&ca), None)?)
+            .use_preconfigured_tls(https_client_config(HttpsTrust::Private(&ca))?)
             .timeout(Duration::from_secs(5))
             .no_proxy())
     };

@@ -111,17 +111,6 @@ pub struct EnrollmentReceipt {
     /// Exact observed marker binding, never a caller-supplied inode/device.
     pub configuration: DestinationConfig,
 }
-struct Completed(EnrollmentReceipt);
-impl crate::startup_owner::Runtime for Completed {
-    fn close(
-        &mut self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = kasumi_types::drain::DrainResult> + Send + '_>,
-    > {
-        Box::pin(async { Ok(()) })
-    }
-}
-
 #[inline(never)]
 pub(crate) fn enroll_with_storage(
     config: RuntimeConfig,
@@ -203,7 +192,7 @@ pub(crate) fn enroll_with_storage(
                     .await;
                 let drained = crate::startup_owner::finish(&mut pending).await;
                 match (outcome, drained) {
-                    (Ok(receipt), Ok(())) => Ok(Completed(receipt)),
+                    (Ok(receipt), Ok(())) => Ok(crate::startup_owner::Drained(receipt)),
                     (Err(error), Ok(())) => Err(error),
                     (Ok(_), Err(drain)) => Err(drain.into()),
                     (Err(error), Err(drain)) => Err(error.context(drain)),

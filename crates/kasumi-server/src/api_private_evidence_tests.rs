@@ -64,7 +64,7 @@ async fn private_evidence_transport_fixture_with_admission(
         rcgen::KeyUsagePurpose::KeyCertSign,
         rcgen::KeyUsagePurpose::DigitalSignature,
     ];
-    let key = rcgen::KeyPair::generate().unwrap();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
     let certificate = ca.self_signed(&key).unwrap();
     let issuer = rcgen::Issuer::new(ca, key);
     let identity = || {
@@ -74,7 +74,7 @@ async fn private_evidence_transport_fixture_with_admission(
             rcgen::ExtendedKeyUsagePurpose::ServerAuth,
         ];
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = params.signed_by(&key, &issuer).unwrap();
         (certificate.pem(), key.serialize_pem())
     };

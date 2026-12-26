@@ -16,7 +16,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import probe_tls
 if __name__ == "__main__":
-    probe_tls.initialize()
+    probe_tls.initialize(external_fixture=True)
 
 import argparse
 import datetime

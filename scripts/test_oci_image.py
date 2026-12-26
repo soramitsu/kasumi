@@ -364,7 +364,7 @@ class SmokeTests(ImageFixture):
         (installation / "tls").mkdir(parents=True)
         (installation / "profiles").mkdir()
         key, certificate = installation / "tls/key.pem", installation / "tls/mcp.pem"
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout",
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ML-DSA-65", "-nodes", "-keyout",
                         str(key), "-out", str(certificate), "-days", "2", "-subj", "/CN=localhost",
                         "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
         self.server_context = context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

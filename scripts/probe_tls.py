@@ -6,25 +6,29 @@ import tempfile
 
 GROUP = "X25519MLKEM768"
 SUITES = ("TLS_AES_256_GCM_SHA384", "TLS_CHACHA20_POLY1305_SHA256")
-_initialized = False
+_profile = None
 
 
-def initialize():
+def initialize(*, external_fixture=False):
     """Call at probe startup, before hashlib or ssl initializes OpenSSL."""
-    global _initialized
-    if _initialized or sys.version_info >= (3, 15):
-        return  # These versions can set groups directly on each SSLContext.
+    global _profile
+    profile = "external-server" if external_fixture else "kasumi"
+    if _profile is not None:
+        if profile != _profile:
+            raise RuntimeError("the TLS probe profile is fixed for this process")
+        return
     if "_hashlib" in sys.modules or "_ssl" in sys.modules:
         raise RuntimeError("start the hybrid TLS probe in a fresh Python process with -I -B -S")
-    # Older CPython exposes no client group selector. Use OpenSSL's documented
-    # system_default for this dedicated process only. Keep child environments
-    # and the machine's OpenSSL files unchanged.
+    # Use OpenSSL's system_default even when Python can set groups directly.
+    # Kasumi also restricts the signature scheme. The isolated JWKS fixture
+    # represents an external service, which chooses its own certificate.
+    signatures = "" if external_fixture else "SignatureAlgorithms = mldsa65\n"
     with tempfile.TemporaryDirectory(prefix="kasumi-tls-") as directory:
         config = Path(directory) / "openssl.cnf"
         config.write_text(
             "config_diagnostics = 1\nopenssl_conf = init\n"
             "[init]\nssl_conf = ssl\n[ssl]\nsystem_default = probe\n"
-            f"[probe]\nGroups = {GROUP}\nCiphersuites = {':'.join(SUITES)}\n",
+            f"[probe]\nGroups = {GROUP}\nCiphersuites = {':'.join(SUITES)}\n{signatures}",
             encoding="ascii",
         )
         previous = os.environ.get("OPENSSL_CONF")
@@ -34,7 +38,7 @@ def initialize():
             if not ssl.OPENSSL_VERSION.startswith("OpenSSL ") or ssl.OPENSSL_VERSION_INFO < (3, 5):
                 raise RuntimeError("Kasumi probes need Python linked with OpenSSL 3.5 or newer")
             _check_suites(ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
-            _initialized = True
+            _profile = profile
         finally:
             if previous is None:
                 del os.environ["OPENSSL_CONF"]
@@ -54,11 +58,10 @@ def configure(context):
     import ssl
 
     context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
-    if hasattr(context, "set_groups"):
-        context.set_groups(GROUP)
-        context.set_ciphersuites(":".join(SUITES))
-    elif not _initialized:
+    if _profile is None:
         raise RuntimeError("hybrid TLS probe was not initialized")
+    if _profile == "external-server" and context.protocol != ssl.PROTOCOL_TLS_SERVER:
+        raise RuntimeError("the external fixture profile is server-only")
     _check_suites(context)
     return context
 

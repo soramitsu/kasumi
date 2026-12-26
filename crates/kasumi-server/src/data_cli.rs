@@ -2149,7 +2149,7 @@ mod tests {
 
         // With its TLS files in place, the profile's bearer file is checked
         // before connecting; a problem there is the profile's, not the server's.
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = rcgen::CertificateParams::new(vec!["localhost".into()])
             .unwrap()
             .self_signed(&key)
@@ -2205,7 +2205,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_write_that_was_never_sent_is_unavailable_rather_than_uncertain() {
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = rcgen::CertificateParams::new(vec!["localhost".into()])
             .unwrap()
             .self_signed(&key)

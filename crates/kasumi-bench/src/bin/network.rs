@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use kasumi_bench::{Measurement, Samples};
 use kasumi_client::proto;
 use kasumi_transport::{
-    HttpsTrust, TlsIdentity, credentials::FileCredentialSource, grpc_channel, https_client_config,
+    TlsIdentity, credentials::FileCredentialSource, grpc_channel, mcp_client_config,
 };
 use kasumi_types::{Mutation, MutationBatch, Precondition, QueryRequest};
 use serde::{
@@ -391,10 +391,9 @@ impl Client {
                 )
             }
             Protocol::Mcp => {
-                let tls = https_client_config(HttpsTrust::Private(&ca), identity.as_ref())?;
                 let http = reqwest::Client::builder()
                     .https_only(true)
-                    .use_preconfigured_tls(tls)
+                    .use_preconfigured_tls(mcp_client_config(&ca, identity.as_ref())?)
                     .redirect(reqwest::redirect::Policy::none())
                     .timeout(Duration::from_secs(30))
                     .build()?;

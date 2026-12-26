@@ -88,6 +88,12 @@ pub(crate) fn page_digest(bytes: &[u8]) -> [u8; 32] {
     });
     Sha256::digest(bytes).into()
 }
+
+/// The generation of the publication that wrote these page bytes, as their
+/// header names it; every reader checks the header itself.
+pub(crate) fn page_generation(bytes: &[u8]) -> u64 {
+    le_u64(&bytes[36..44])
+}
 const MAX_ENCODED_KEY: usize = KEY_HEADER_BYTES + MAX_TABLE_BYTES + MAX_KEY_BYTES;
 // Match cache.rs's conservative allocation ledger. These allowances are in
 // addition to Rust layouts and retained Vec capacities, not an RSS estimate.
@@ -2161,18 +2167,7 @@ mod tests {
             self.0.failed.store(true, AtomicOrdering::Relaxed);
         }
 
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
+        crate::cache_test::cache_memory_methods!(crate::cache_test);
     }
     impl crate::cache_test::Provider for Admission {
         fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {

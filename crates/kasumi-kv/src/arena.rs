@@ -667,18 +667,7 @@ mod tests {
             self.failed.store(true, Ordering::SeqCst);
         }
 
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
+        crate::cache_test::cache_memory_methods!(crate::cache_test);
     }
     impl crate::cache_test::Provider for Admission {
         fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
@@ -690,9 +679,6 @@ mod tests {
             } else {
                 Ok(())
             }
-        }
-        fn release_cache(&self, bytes: u64, last: bool) {
-            let _ = (bytes, last);
         }
     }
 
@@ -912,7 +898,14 @@ mod tests {
                 syncs: 2
             }
         );
+        // The bytes just appended are still at hand.
         let mut out = [0; DIRECTORY_PAGE_BYTES];
+        for (page, byte) in [(first, 1), (second, 2)] {
+            private.read_page(page, &mut out).unwrap();
+            assert_eq!(out, [byte; DIRECTORY_PAGE_BYTES]);
+        }
+        assert_eq!(arena.stats().unwrap().pages_read, 0);
+        cached.clear().unwrap();
         cached.read_page(first, &mut out).unwrap();
         for _ in 0..3 {
             cached.read_page(first, &mut out).unwrap();

@@ -7,6 +7,8 @@ use std::sync::{Arc, RwLock};
 /// Handshakes capture one immutable generation. Certificate, key, CA roots and
 /// protocol settings are replaced together; existing connections retain the
 /// configuration under which they authenticated until their normal drain.
+/// Build each generation with [server_config]. The first snapshot and all
+/// replacements reject other providers, resumption and early data.
 #[derive(Clone)]
 pub struct ReloadableServerConfig {
     current: Arc<RwLock<(u64, Arc<ServerConfig>)>>,
@@ -75,13 +77,22 @@ impl ReloadableServerConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tls_provider;
+    use crate::{external_tls_provider, hybrid_provider};
+
+    fn make_identity() -> rcgen::CertifiedKey<rcgen::KeyPair> {
+        let signing_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .unwrap()
+            .self_signed(&signing_key)
+            .unwrap();
+        rcgen::CertifiedKey { cert, signing_key }
+    }
 
     #[test]
-    fn raw_listener_config_cannot_enable_classical_or_aes128_fallback() {
+    fn raw_listener_config_cannot_enable_a_classical_or_aes128_fallback() {
         use rustls::crypto::aws_lc_rs;
 
-        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let cert = make_identity();
         let identity = TlsIdentity::from_pem(
             cert.cert.pem().as_bytes(),
             cert.signing_key.serialize_pem().as_bytes(),
@@ -89,14 +100,17 @@ mod tests {
         .unwrap();
         let original = server_config(&identity, ClientAuthentication::OAuth).unwrap();
         let reload = ReloadableServerConfig::new(original.clone());
-        let mut classical = (*tls_provider()).clone();
+        let mut classical = hybrid_provider();
         classical.kx_groups.push(aws_lc_rs::kx_group::X25519);
-        let mut aes128 = (*tls_provider()).clone();
+        let mut aes128 = hybrid_provider();
         aes128
             .cipher_suites
             .push(aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256);
-        for provider in [classical, aes128] {
-            let config = ServerConfig::builder_with_provider(Arc::new(provider))
+        let mut signatures = hybrid_provider();
+        signatures.signature_verification_algorithms =
+            external_tls_provider().signature_verification_algorithms;
+        for provider in [classical, aes128, signatures] {
+            let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
                 .with_protocol_versions(&[&rustls::version::TLS13])
                 .unwrap()
                 .with_no_client_auth()
@@ -105,6 +119,9 @@ mod tests {
                     identity.private_key.clone_key(),
                 )
                 .unwrap();
+            // Make every setting except the provider compliant.
+            config.send_tls13_tickets = 0;
+            config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
             let config = Arc::new(config);
             assert!(
                 ReloadableServerConfig::new(config.clone())
@@ -118,9 +135,38 @@ mod tests {
     }
 
     #[test]
+    fn changing_session_settings_cannot_bypass_listener_policy() {
+        let cert = make_identity();
+        let identity = TlsIdentity::from_pem(
+            cert.cert.pem().as_bytes(),
+            cert.signing_key.serialize_pem().as_bytes(),
+        )
+        .unwrap();
+        let original = server_config(&identity, ClientAuthentication::OAuth).unwrap();
+        let reload = ReloadableServerConfig::new(original.clone());
+        let mut tickets = (*original).clone();
+        tickets.send_tls13_tickets = 2;
+        let mut sessions = (*original).clone();
+        sessions.session_storage = rustls::server::ServerSessionMemoryCache::new(256);
+        let mut early = (*original).clone();
+        early.max_early_data_size = 1;
+        for config in [tickets, sessions, early] {
+            let config = Arc::new(config);
+            assert!(
+                ReloadableServerConfig::new(config.clone())
+                    .snapshot()
+                    .is_err()
+            );
+            assert!(reload.replace(config).is_err());
+            assert_eq!(reload.generation().unwrap(), 1);
+            assert!(Arc::ptr_eq(&reload.snapshot().unwrap(), &original));
+        }
+    }
+
+    #[test]
     fn failed_replacement_preserves_complete_previous_generation() {
-        let first = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-        let second = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let first = make_identity();
+        let second = make_identity();
         let identity = TlsIdentity::from_pem(
             first.cert.pem().as_bytes(),
             first.signing_key.serialize_pem().as_bytes(),

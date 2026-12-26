@@ -599,8 +599,7 @@ async fn aborted_listener_retains_http1_and_http2_requests_until_exact_nested_jo
             .unwrap();
         let weak = node.locator();
         let mut weak_retirement = node.clone().retire();
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let rcgen::CertifiedKey { cert, signing_key } = crate::tls::fixture_identity().unwrap();
         let identity = TlsIdentity::from_pem(
             cert.pem().as_bytes(),
             signing_key.serialize_pem().as_bytes(),
@@ -630,18 +629,17 @@ async fn aborted_listener_retains_http1_and_http2_requests_until_exact_nested_jo
             Arc::new(Audit),
             shutdown,
         ));
-        let client = tls::test_client::fixed_version(cert.pem().as_bytes(), version)
-            .build()
-            .unwrap();
+        let client = if version == reqwest::Version::HTTP_2 {
+            crate::tls::fixture_client(cert.pem().as_bytes(), None).http2_prior_knowledge()
+        } else {
+            crate::tls::fixture_http1_client(cert.pem().as_bytes())
+        }
+        .build()
+        .unwrap();
         let response = tokio::spawn(async move {
-            client
-                .post(endpoint)
-                .send()
-                .await
-                .unwrap()
-                .text()
-                .await
-                .unwrap()
+            let response = client.post(endpoint).send().await.unwrap();
+            assert_eq!(response.version(), version);
+            response.text().await.unwrap()
         });
         tokio::time::timeout(Duration::from_secs(5), ready)
             .await

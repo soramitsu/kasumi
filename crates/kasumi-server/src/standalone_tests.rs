@@ -300,7 +300,7 @@ async fn initialized_standalone_serves_native_mcp_and_durable_credential_lifecyc
             .await
             .is_err()
     );
-    let http = crate::tls::test_client::builder(&std::fs::read(&tenant.server_ca).unwrap(), None)
+    let http = crate::tls::fixture_client(&std::fs::read(&tenant.server_ca).unwrap(), None)
         .build()
         .unwrap();
     for path in [
@@ -789,7 +789,11 @@ async fn offline_maintenance_and_administrator_recovery_require_exclusive_owners
             )
         })
         .collect::<Vec<_>>();
-    let wrong_ca = zeroize::Zeroizing::new(rcgen::KeyPair::generate().unwrap().serialize_pem());
+    let wrong_ca = zeroize::Zeroizing::new(
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)
+            .unwrap()
+            .serialize_pem(),
+    );
     private_files::replace(&ca_path, wrong_ca.as_bytes()).unwrap();
     assert!(
         rotate_certificates_with_storage(&installation.configuration, storage.clone())

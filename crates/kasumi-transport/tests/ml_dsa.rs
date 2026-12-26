@@ -1,13 +1,4 @@
-//! ML-DSA certificates (FIPS 204, RFC 9881) under the shared TLS policy.
-//!
-//! Kasumi does not issue these certificates. An installation can move to an
-//! authority that does, one node at a time, while its trust bundle names both
-//! authorities. These tests hold that path open.
-use aws_lc_rs::{
-    encoding::AsDer,
-    signature::{KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair},
-};
-use base64::{Engine, engine::general_purpose::STANDARD};
+//! ML-DSA-65 certificate issuance, enrollment and authority rotation.
 use kasumi_transport::{
     CertificatePin, ClientAuthentication, TlsIdentity, admissible_client_pin, peer_client_config,
     server_config,
@@ -19,78 +10,9 @@ use rcgen::{
 use rustls::{NamedGroup, pki_types::ServerName};
 use std::{collections::BTreeSet, sync::Arc};
 
-/// `SEQUENCE { OBJECT IDENTIFIER 2.16.840.1.101.3.4.3.18 }`, without the
-/// parameters field, as RFC 9881 section 2 requires.
-const ML_DSA_65: [u8; 13] = [
-    0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12,
-];
-
-fn pem(label: &str, der: &[u8]) -> String {
-    format!(
-        "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
-        STANDARD.encode(der)
-    )
-}
-
-fn element(tag: u8, content: &[u8]) -> Vec<u8> {
-    let length = content.len().to_be_bytes();
-    let mut der = vec![tag];
-    if content.len() < 0x80 {
-        der.push(content.len() as u8);
-    } else {
-        let length = &length[length.iter().position(|byte| *byte != 0).unwrap()..];
-        der.push(0x80 | length.len() as u8);
-        der.extend(length);
-    }
-    der.extend(content);
-    der
-}
-
-/// The content of the first DER element and everything that follows it.
-fn open(der: &[u8]) -> (&[u8], &[u8]) {
-    let (length, start) = match der[1] {
-        short @ 0..0x80 => (short as usize, 2),
-        long => {
-            let end = 2 + (long & 0x7f) as usize;
-            let length = der[2..end]
-                .iter()
-                .fold(0, |total, byte| total << 8 | *byte as usize);
-            (length, end)
-        }
-    };
-    der[start..].split_at(length)
-}
-
-/// rcgen's stable features cannot name ML-DSA. Take the names, validity and
-/// extensions it encoded, and put this key and signature in place of its own.
-fn reissue(template: &[u8], subject: &PqdsaKeyPair, issuer: &PqdsaKeyPair) -> Vec<u8> {
-    let (mut rest, _) = open(open(template).0);
-    let mut tbs = Vec::new();
-    for field in 0.. {
-        if rest.is_empty() {
-            break;
-        }
-        let after = open(rest).1;
-        let encoded = &rest[..rest.len() - after.len()];
-        match field {
-            2 => tbs.extend(ML_DSA_65),
-            6 => tbs.extend(subject.public_key().as_der().unwrap().as_ref()),
-            _ => tbs.extend(encoded),
-        }
-        rest = after;
-    }
-    let mut certificate = element(0x30, &tbs);
-    let mut signature = vec![0; 1 + ML_DSA_65_SIGNING.signature_len()];
-    issuer.sign(&certificate, &mut signature[1..]).unwrap();
-    certificate.extend(ML_DSA_65);
-    certificate.extend(element(0x03, &signature));
-    element(0x30, &certificate)
-}
-
 struct Authority {
     pem: String,
     issuer: Issuer<'static, KeyPair>,
-    ml_dsa: Option<PqdsaKeyPair>,
 }
 
 struct Leaf {
@@ -99,44 +21,35 @@ struct Leaf {
 }
 
 impl Authority {
-    fn new(name: &str, ml_dsa: bool) -> Self {
+    fn new(name: &str, algorithm: &'static rcgen::SignatureAlgorithm) -> Self {
         let mut parameters = CertificateParams::new(Vec::<String>::new()).unwrap();
         parameters.distinguished_name.push(DnType::CommonName, name);
         parameters.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         parameters.key_usages = vec![KeyUsagePurpose::KeyCertSign];
-        let key = KeyPair::generate().unwrap();
-        let certificate = parameters.self_signed(&key).unwrap();
-        let ml_dsa = ml_dsa.then(|| PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap());
+        let key = KeyPair::generate_for(algorithm).unwrap();
         Self {
-            pem: match &ml_dsa {
-                Some(key) => pem("CERTIFICATE", &reissue(certificate.der(), key, key)),
-                None => certificate.pem(),
-            },
+            pem: parameters.self_signed(&key).unwrap().pem(),
             issuer: Issuer::new(parameters, key),
-            ml_dsa,
         }
     }
 
     fn leaf(&self, usage: ExtendedKeyUsagePurpose) -> Leaf {
+        self.issue(usage, self.issuer.key().algorithm())
+    }
+
+    fn issue(
+        &self,
+        usage: ExtendedKeyUsagePurpose,
+        algorithm: &'static rcgen::SignatureAlgorithm,
+    ) -> Leaf {
         let mut parameters = CertificateParams::new(vec!["localhost".into()]).unwrap();
         parameters.extended_key_usages = vec![usage];
         parameters.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        let key = KeyPair::generate().unwrap();
-        let certificate = parameters.signed_by(&key, &self.issuer).unwrap();
-        let (certificate, key) = match &self.ml_dsa {
-            Some(issuer) => {
-                let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
-                let certificate = reissue(certificate.der(), &key, issuer);
-                let key = key.to_pkcs8v1().unwrap();
-                (
-                    pem("CERTIFICATE", &certificate),
-                    pem("PRIVATE KEY", key.as_ref()),
-                )
-            }
-            None => (certificate.pem(), key.serialize_pem()),
-        };
+        let key = KeyPair::generate_for(algorithm).unwrap();
+        let certificate = parameters.signed_by(&key, &self.issuer).unwrap().pem();
         Leaf {
-            identity: TlsIdentity::from_pem(certificate.as_bytes(), key.as_bytes()).unwrap(),
+            identity: TlsIdentity::from_pem(certificate.as_bytes(), key.serialize_pem().as_bytes())
+                .unwrap(),
             certificate,
         }
     }
@@ -182,12 +95,12 @@ async fn connect(
 }
 
 #[tokio::test]
-async fn nodes_can_move_one_at_a_time_from_ecdsa_to_ml_dsa_certificates() {
-    let ecdsa = Authority::new("ecdsa authority", false);
-    let ml_dsa = Authority::new("ml-dsa authority", true);
-    let both = format!("{}{}", ecdsa.pem, ml_dsa.pem);
-    let servers = [&ecdsa, &ml_dsa].map(|ca| ca.leaf(ExtendedKeyUsagePurpose::ServerAuth));
-    let clients = [&ecdsa, &ml_dsa].map(|ca| ca.leaf(ExtendedKeyUsagePurpose::ClientAuth));
+async fn nodes_can_rotate_between_two_ml_dsa_65_authorities() {
+    let old = Authority::new("old authority", &rcgen::PKCS_ML_DSA_65);
+    let new = Authority::new("new authority", &rcgen::PKCS_ML_DSA_65);
+    let both = format!("{}{}", old.pem, new.pem);
+    let servers = [&old, &new].map(|ca| ca.leaf(ExtendedKeyUsagePurpose::ServerAuth));
+    let clients = [&old, &new].map(|ca| ca.leaf(ExtendedKeyUsagePurpose::ClientAuth));
     // Enrollment derives the pin that the listener then admits.
     let admitted = clients
         .iter()
@@ -202,12 +115,12 @@ async fn nodes_can_move_one_at_a_time_from_ecdsa_to_ml_dsa_certificates() {
                 .unwrap();
         }
     }
-    // Afterwards the bundle names only the ML-DSA authority. A leaf of the
+    // Afterwards the bundle names only the new authority. A leaf of the
     // retired authority is refused in either role, though it is still pinned.
     let ([old_server, server], [old_client, client]) = (&servers, &clients);
     let pin = server.identity.certificate_pin();
     let old_pin = old_server.identity.certificate_pin();
-    let trusted = &ml_dsa.pem;
+    let trusted = &new.pem;
     connect(trusted, server, pin, client, &admitted)
         .await
         .unwrap();
@@ -219,9 +132,9 @@ async fn nodes_can_move_one_at_a_time_from_ecdsa_to_ml_dsa_certificates() {
 
 #[tokio::test]
 async fn ml_dsa_certificates_keep_every_identity_check() {
-    let authority = Authority::new("installation", true);
+    let authority = Authority::new("installation", &rcgen::PKCS_ML_DSA_65);
     // The same name as the trusted authority, so only the signature differs.
-    let impostor = Authority::new("installation", true);
+    let impostor = Authority::new("installation", &rcgen::PKCS_ML_DSA_65);
     let server = authority.leaf(ExtendedKeyUsagePurpose::ServerAuth);
     let client = authority.leaf(ExtendedKeyUsagePurpose::ClientAuth);
     let forged = impostor.leaf(ExtendedKeyUsagePurpose::ClientAuth);
@@ -247,4 +160,42 @@ async fn ml_dsa_certificates_keep_every_identity_check() {
     }
     let refused = admissible_client_pin(trusted.as_bytes(), forged.certificate.as_bytes());
     assert!(refused.is_err());
+}
+
+#[test]
+fn a_classical_key_or_issuer_is_refused_even_during_rotation() {
+    let old = Authority::new("old authority", &rcgen::PKCS_ECDSA_P256_SHA256);
+    let new = Authority::new("new authority", &rcgen::PKCS_ML_DSA_65);
+    let trusted_ca_pem = new.pem.as_bytes();
+    let server = new.leaf(ExtendedKeyUsagePurpose::ServerAuth);
+    let client = new.leaf(ExtendedKeyUsagePurpose::ClientAuth);
+    let pins = BTreeSet::from([server.identity.certificate_pin()]);
+    for bundle in [
+        format!("{}{}", old.pem, new.pem),
+        format!("{}{}", new.pem, old.pem),
+    ] {
+        let trusted_ca_pem = bundle.as_bytes();
+        assert!(admissible_client_pin(trusted_ca_pem, client.certificate.as_bytes()).is_err());
+        assert!(peer_client_config(&client.identity, trusted_ca_pem, pins.clone()).is_err());
+        assert!(kasumi_transport::mcp_client_config(trusted_ca_pem, None).is_err());
+        assert!(
+            server_config(
+                &server.identity,
+                ClientAuthentication::Required { trusted_ca_pem }
+            )
+            .is_err()
+        );
+    }
+    for (issuer, algorithm) in [
+        (&old, &rcgen::PKCS_ECDSA_P256_SHA256),
+        (&old, &rcgen::PKCS_ML_DSA_65),
+        (&new, &rcgen::PKCS_ECDSA_P256_SHA256),
+    ] {
+        let leaf = issuer.issue(ExtendedKeyUsagePurpose::ClientAuth, algorithm);
+        assert!(admissible_client_pin(trusted_ca_pem, leaf.certificate.as_bytes()).is_err());
+        assert!(peer_client_config(&leaf.identity, trusted_ca_pem, pins.clone()).is_err());
+        assert!(kasumi_transport::mcp_client_config(trusted_ca_pem, Some(&leaf.identity)).is_err());
+        let leaf = issuer.issue(ExtendedKeyUsagePurpose::ServerAuth, algorithm);
+        assert!(server_config(&leaf.identity, ClientAuthentication::OAuth).is_err());
+    }
 }

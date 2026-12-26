@@ -497,7 +497,7 @@ impl Authenticator {
         };
         let client = reqwest::Client::builder()
             .https_only(true)
-            .use_preconfigured_tls(https_client_config(trust, None)?)
+            .use_preconfigured_tls(https_client_config(trust)?)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
             .build()?;
@@ -1292,7 +1292,7 @@ mod tests {
         // Both connections use the same trusted endpoint, certificate and key.
         // A failed handshake must leave the cache empty and allow a fresh retry.
         for hybrid in [false, true] {
-            let mut provider = (*kasumi_transport::tls_provider()).clone();
+            let mut provider = kasumi_transport::external_tls_provider();
             if !hybrid {
                 provider.kx_groups = vec![aws_lc_rs::kx_group::X25519];
             }

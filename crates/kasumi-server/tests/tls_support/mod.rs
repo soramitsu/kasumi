@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 use anyhow::Result;
 use kasumi_server::tls::{TlsHandshakeAudit, TlsHandshakeEvent};
-use kasumi_transport::{HttpsTrust, TlsIdentity, https_client_config};
+use kasumi_transport::TlsIdentity;
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose,
@@ -65,7 +65,7 @@ impl Authority {
             KeyUsagePurpose::CrlSign,
             KeyUsagePurpose::DigitalSignature,
         ];
-        let key = KeyPair::generate()?;
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
         let cert = params.self_signed(&key)?;
         Ok(Self {
             pem: cert.pem(),
@@ -79,7 +79,7 @@ impl Authority {
             ExtendedKeyUsagePurpose::ClientAuth,
         ];
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        let key = KeyPair::generate()?;
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
         let cert = params.signed_by(&key, &self.issuer)?;
         Ok(Identity {
             cert: cert.pem(),
@@ -96,11 +96,12 @@ impl Identity {
 
 pub fn client(ca: &Authority, identity: Option<&Identity>) -> Result<reqwest::Client> {
     let identity = identity.map(Identity::tls).transpose()?;
-    let config = https_client_config(HttpsTrust::Private(ca.pem.as_bytes()), identity.as_ref())?;
+    let mut tls = kasumi_transport::mcp_client_config(ca.pem.as_bytes(), identity.as_ref())?;
+    tls.alpn_protocols.insert(0, b"h2".to_vec());
     Ok(reqwest::Client::builder()
         .https_only(true)
         .no_proxy()
         .timeout(std::time::Duration::from_secs(3))
-        .use_preconfigured_tls(config)
+        .use_preconfigured_tls(tls)
         .build()?)
 }

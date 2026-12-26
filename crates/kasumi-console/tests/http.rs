@@ -122,3 +122,25 @@ async fn a_read_only_console_refuses_changes_before_anything_else() {
     let (status, _) = call(false, "drop_everything").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn every_module_the_page_imports_is_served() {
+    let mut wanted = vec!["/app.js".to_owned()];
+    let mut seen = 0;
+    while seen < wanted.len() {
+        let path = wanted[seen].clone();
+        seen += 1;
+        let request = request("GET", &path).header(header::HOST, HOST);
+        let response = send(false, request.body(Body::empty()).unwrap()).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        for line in body(response).await.lines() {
+            if let Some((_, module)) = line.split_once(" from \"./") {
+                let module = format!("/{}", module.trim_end_matches("\";"));
+                if !wanted.contains(&module) {
+                    wanted.push(module);
+                }
+            }
+        }
+    }
+    assert!(wanted.contains(&"/leaders.js".to_owned()), "{wanted:?}");
+}

@@ -2,8 +2,8 @@
 //!
 //! cargo run --release --locked -p kasumi-server --example tls_cost
 //!
-//! The first table compares two mutually authenticated configurations that
-//! differ only in their key exchange group. No Kasumi listener accepts the
+//! The first table compares two mutual TLS configurations with ML-DSA-65
+//! certificates, differing only in key exchange. No Kasumi listener accepts the
 //! classical one. Later sections use the shipped listener and client channel.
 //! CPU figures come from the operating system's CPU clocks, so other work on
 //! the host affects them less than it affects elapsed time.
@@ -14,7 +14,7 @@ use anyhow::{Result, ensure};
 use axum::Router;
 use kasumi_server::tls::{ListenerLimits, serve_tls};
 use kasumi_transport::{
-    CertificatePin, ClientAuthentication, TlsIdentity, grpc_channel, server_config, tls_provider,
+    CertificatePin, ClientAuthentication, TlsIdentity, grpc_channel, hybrid_provider, server_config,
 };
 use rustls::{
     ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection,
@@ -110,7 +110,7 @@ impl Pair {
         server: &Identity,
         client: &Identity,
     ) -> Result<Self> {
-        let mut provider = (*tls_provider()).clone();
+        let mut provider = hybrid_provider();
         provider.kx_groups = vec![group];
         let provider = Arc::new(provider);
         let mut roots = RootCertStore::empty();

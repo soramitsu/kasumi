@@ -35,9 +35,12 @@ recorded environment identity. Copy a frozen source archive into guest storage
 and record its digest; do not compile from a changing host checkout.
 
 The validation image builds [OpenSSL 3.5.10](https://github.com/openssl/openssl/releases/tag/openssl-3.5.10)
-from its checksum-pinned source for Python's `_ssl` and `_hashlib` extensions.
+from its checksum-pinned source for Python's `_ssl` and `_hashlib` extensions
+and the `openssl` command used to generate ML-DSA-65 test certificates.
 The two libraries live under `/opt/kasumi-probe-openssl/lib` in that image.
-Include both shared libraries and the two Python extensions in the assembly
+The test command lives at `/opt/kasumi-probe-openssl/bin/openssl` and comes
+first on the validation image's `PATH`. Include that executable, both shared
+libraries and the two Python extensions in the assembly
 host inventory and `host_files` with their actual hashes. The Debian package
 list alone omits the private libraries. Preserve those paths and files on
 the systemd qualification host alongside the interpreter.

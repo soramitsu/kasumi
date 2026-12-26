@@ -23,7 +23,7 @@ async fn provision_original_member_identities() -> Result<()> {
         rcgen::KeyUsagePurpose::KeyCertSign,
         rcgen::KeyUsagePurpose::DigitalSignature,
     ];
-    let root_key = rcgen::KeyPair::generate()?;
+    let root_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
     let root_cert = ca.self_signed(&root_key)?;
     let ca_path = root.join("cluster-ca.pem");
     private_files::create(&ca_path, root_cert.pem().as_bytes())?;
@@ -35,7 +35,7 @@ async fn provision_original_member_identities() -> Result<()> {
             rcgen::ExtendedKeyUsagePurpose::ClientAuth,
         ];
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-        let key = rcgen::KeyPair::generate()?;
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
         let cert = params.signed_by(&key, &issuer)?;
         let files = TlsFiles {
             certificate: root.join(format!("{name}.pem")),
@@ -48,7 +48,12 @@ async fn provision_original_member_identities() -> Result<()> {
     let member_tls: Vec<_> = (1..=3)
         .map(|id| tls(&format!("member-{id}")))
         .collect::<Result<_>>()?;
-    let _provider = tls("jwks")?;
+    let jwks = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+    private_files::create(&root.join("jwks.pem"), jwks.cert.pem().as_bytes())?;
+    private_files::create(
+        &root.join("jwks.key"),
+        jwks.signing_key.serialize_pem().as_bytes(),
+    )?;
     let listeners: Vec<_> = (0..7)
         .map(|_| TcpListener::bind("127.0.0.1:0"))
         .collect::<std::io::Result<_>>()?;
@@ -209,7 +214,7 @@ async fn provision_original_member_identities() -> Result<()> {
         };
         config.auth.source = AuthKeySource::ExternalOAuth {
             jwks_uri: jwks_endpoint.clone(),
-            trusted_ca_pem: Some(root_cert.pem()),
+            trusted_ca_pem: Some(jwks.cert.pem()),
         };
         config.validate()?;
         let storage = crate::runtime_memory::RuntimeStorage::isolated_fixture(

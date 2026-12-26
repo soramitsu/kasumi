@@ -533,33 +533,32 @@ fn once_a_minute(
 }
 
 #[cfg(test)]
-pub(crate) mod test_client {
-    use kasumi_transport::{HttpsTrust, TlsIdentity, https_client_config};
+pub(crate) fn fixture_identity() -> anyhow::Result<rcgen::CertifiedKey<rcgen::KeyPair>> {
+    let signing_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
+    let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned(), "127.0.0.1".to_owned()])?
+        .self_signed(&signing_key)?;
+    Ok(rcgen::CertifiedKey { cert, signing_key })
+}
 
-    pub(crate) fn builder(ca: &[u8], identity: Option<&TlsIdentity>) -> reqwest::ClientBuilder {
-        let tls = https_client_config(HttpsTrust::Private(ca), identity).unwrap();
-        reqwest::Client::builder()
-            .https_only(true)
-            .no_proxy()
-            .use_preconfigured_tls(tls)
-    }
+#[cfg(test)]
+pub(crate) fn fixture_client(ca: &[u8], identity: Option<&TlsIdentity>) -> reqwest::ClientBuilder {
+    let mut config = kasumi_transport::mcp_client_config(ca, identity).unwrap();
+    config.alpn_protocols.insert(0, b"h2".to_vec());
+    reqwest::Client::builder()
+        .no_proxy()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .use_preconfigured_tls(config)
+}
 
-    // Preconfigured TLS owns ALPN. Keep it in sync with the HTTP driver under test.
-    pub(crate) fn fixed_version(ca: &[u8], version: reqwest::Version) -> reqwest::ClientBuilder {
-        let mut tls = https_client_config(HttpsTrust::Private(ca), None).unwrap();
-        let builder = reqwest::Client::builder().https_only(true).no_proxy();
-        match version {
-            reqwest::Version::HTTP_11 => {
-                tls.alpn_protocols = vec![b"http/1.1".to_vec()];
-                builder.http1_only().use_preconfigured_tls(tls)
-            }
-            reqwest::Version::HTTP_2 => {
-                tls.alpn_protocols = vec![b"h2".to_vec()];
-                builder.http2_prior_knowledge().use_preconfigured_tls(tls)
-            }
-            _ => panic!("unsupported test HTTP version"),
-        }
-    }
+#[cfg(test)]
+pub(crate) fn fixture_http1_client(ca: &[u8]) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .no_proxy()
+        .https_only(true)
+        .http1_only()
+        .redirect(reqwest::redirect::Policy::none())
+        .use_preconfigured_tls(kasumi_transport::mcp_client_config(ca, None).unwrap())
 }
 
 #[cfg(test)]
@@ -568,10 +567,6 @@ mod lifecycle_tests {
     use axum::{extract::State, routing::post};
     use kasumi_store::NodeStore;
     use std::sync::Mutex;
-
-    fn http1(cert: &rcgen::Certificate) -> reqwest::ClientBuilder {
-        test_client::fixed_version(cert.pem().as_bytes(), reqwest::Version::HTTP_11)
-    }
 
     struct FailingSource {
         listener: TcpListener,
@@ -622,8 +617,7 @@ mod lifecycle_tests {
 
     #[tokio::test]
     async fn unsupported_listener_capacity_returns_error_without_spawning_owners() {
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let rcgen::CertifiedKey { cert, signing_key } = crate::tls::fixture_identity().unwrap();
         let identity = TlsIdentity::from_pem(
             cert.pem().as_bytes(),
             signing_key.serialize_pem().as_bytes(),
@@ -694,8 +688,7 @@ mod lifecycle_tests {
             .unwrap();
         let weak = node.locator();
         let mut weak_retirement = node.clone().retire();
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let rcgen::CertifiedKey { cert, signing_key } = crate::tls::fixture_identity().unwrap();
         let identity = TlsIdentity::from_pem(
             cert.pem().as_bytes(),
             signing_key.serialize_pem().as_bytes(),
@@ -731,7 +724,7 @@ mod lifecycle_tests {
             |socket| socket.set_nodelay(true),
             Arc::new(ListenerInventory::new(ListenerLimits::default())),
         ));
-        let client = http1(&cert).build().unwrap();
+        let client = fixture_http1_client(cert.pem().as_bytes()).build().unwrap();
         let response = tokio::spawn(async move {
             client
                 .post(endpoint)
@@ -826,8 +819,7 @@ mod lifecycle_tests {
     async fn rejected_setup_keeps_listener_available(reset: bool) {
         use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let rcgen::CertifiedKey { cert, signing_key } = crate::tls::fixture_identity().unwrap();
         let identity = TlsIdentity::from_pem(
             cert.pem().as_bytes(),
             signing_key.serialize_pem().as_bytes(),
@@ -891,7 +883,7 @@ mod lifecycle_tests {
             assert_eq!(first_errno.load(Ordering::SeqCst), 22);
         }
         drop(queued);
-        let client = http1(&cert)
+        let client = fixture_http1_client(cert.pem().as_bytes())
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap();
@@ -928,12 +920,8 @@ mod lifecycle_tests {
         address: std::net::SocketAddr,
         certificate: &rcgen::Certificate,
     ) -> tokio_rustls::client::TlsStream<tokio::net::TcpStream> {
-        let mut config = kasumi_transport::https_client_config(
-            kasumi_transport::HttpsTrust::Private(certificate.pem().as_bytes()),
-            None,
-        )
-        .unwrap();
-        config.alpn_protocols.clear();
+        let config =
+            kasumi_transport::mcp_client_config(certificate.pem().as_bytes(), None).unwrap();
         let socket = tokio::net::TcpStream::connect(address).await.unwrap();
         tokio_rustls::TlsConnector::from(Arc::new(config))
             .connect(
@@ -948,8 +936,7 @@ mod lifecycle_tests {
     async fn silent_connections_release_their_slots_when_idle_or_needed() {
         use tokio::io::AsyncReadExt;
 
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let rcgen::CertifiedKey { cert, signing_key } = crate::tls::fixture_identity().unwrap();
         let identity = TlsIdentity::from_pem(
             cert.pem().as_bytes(),
             signing_key.serialize_pem().as_bytes(),
@@ -979,7 +966,7 @@ mod lifecycle_tests {
                 })),
             ));
             let mut silent = silent_peer(address, &cert).await;
-            let client = http1(&cert)
+            let client = fixture_http1_client(cert.pem().as_bytes())
                 .timeout(Duration::from_secs(10))
                 .build()
                 .unwrap();
@@ -1029,8 +1016,7 @@ mod lifecycle_tests {
             24
         )));
 
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let rcgen::CertifiedKey { cert, signing_key } = crate::tls::fixture_identity().unwrap();
         let identity = TlsIdentity::from_pem(
             cert.pem().as_bytes(),
             signing_key.serialize_pem().as_bytes(),
@@ -1056,7 +1042,7 @@ mod lifecycle_tests {
             |socket| socket.set_nodelay(true),
             Arc::new(ListenerInventory::new(ListenerLimits::default())),
         ));
-        let client = http1(&cert)
+        let client = fixture_http1_client(cert.pem().as_bytes())
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap();
@@ -1111,8 +1097,7 @@ mod lifecycle_tests {
     async fn one_address_cannot_hold_more_than_its_handshakes() {
         use tokio::io::AsyncReadExt;
 
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let rcgen::CertifiedKey { cert, signing_key } = crate::tls::fixture_identity().unwrap();
         let identity = TlsIdentity::from_pem(
             cert.pem().as_bytes(),
             signing_key.serialize_pem().as_bytes(),
@@ -1146,7 +1131,7 @@ mod lifecycle_tests {
                 stalled.push(tokio::net::TcpStream::connect(address).await.unwrap());
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
-            let client = http1(&cert)
+            let client = fixture_http1_client(cert.pem().as_bytes())
                 .timeout(Duration::from_secs(10))
                 .build()
                 .unwrap();

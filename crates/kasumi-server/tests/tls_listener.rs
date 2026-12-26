@@ -232,7 +232,7 @@ async fn mutual_tls_requires_trusted_client_hybrid_tls13_and_256_bit_ciphers() -
     // requirement at a time for the TLS 1.3 clients.
     let mut classical = aws_lc_rs::default_provider();
     classical.kx_groups = vec![aws_lc_rs::kx_group::X25519];
-    let mut aes128 = (*kasumi_transport::tls_provider()).clone();
+    let mut aes128 = kasumi_transport::hybrid_provider();
     aes128.cipher_suites = vec![aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256];
     for (version, provider) in [
         (&rustls::version::TLS12, classical.clone()),
@@ -319,7 +319,7 @@ async fn pooled_clients_never_downgrade_when_a_restarted_listener_is_classical()
         )
     };
     // The same trusted and pinned certificate. Only the key exchange differs.
-    let mut provider = (*kasumi_transport::tls_provider()).clone();
+    let mut provider = kasumi_transport::hybrid_provider();
     provider.kx_groups = vec![aws_lc_rs::kx_group::X25519];
     let mut classical = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&rustls::version::TLS13])?

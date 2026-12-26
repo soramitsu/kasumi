@@ -3,6 +3,7 @@ async fn retired_runtime_reopens_current_custody_without_constructing_applicatio
     let _gate = LIFECYCLE_GATE.lock().await;
     let dir = kasumi_store::test_utils::private_tempdir().unwrap();
     let (files, _) = certificate_files(dir.path());
+    let (external, _) = external_certificate_files(dir.path());
     let mock_socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!(
         "https://localhost:{}",
@@ -15,8 +16,7 @@ async fn retired_runtime_reopens_current_custody_without_constructing_applicatio
     let (mock_stop, mock_shutdown) = watch::channel(false);
     let mock = tokio::spawn(tls::serve_tls(
         mock_socket,
-        kasumi_transport::server_config(&files.load().unwrap(), ClientAuthentication::OAuth)
-            .unwrap(),
+        kasumi_transport::external_service_fixture(&external.load().unwrap()).unwrap(),
         router,
         ListenerLimits::default(),
         Arc::new(FixtureAudit),
@@ -51,7 +51,7 @@ async fn retired_runtime_reopens_current_custody_without_constructing_applicatio
     ) {
         let transit = transit.transit_mut().unwrap();
         transit.endpoint = endpoint.clone();
-        transit.ca_certificate = files.certificate.clone();
+        transit.ca_certificate = external.certificate.clone();
     }
     let context = RequestContext {
         authorization: kasumi_types::RequestAuthorization::service_identity(),

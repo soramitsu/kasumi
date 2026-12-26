@@ -70,7 +70,7 @@ impl BaoFixture {
         let client = reqwest::Client::builder()
             .https_only(true)
             .no_proxy()
-            .use_preconfigured_tls(https_client_config(HttpsTrust::Private(&ca_pem), None)?)
+            .use_preconfigured_tls(https_client_config(HttpsTrust::Private(&ca_pem))?)
             .default_headers(headers)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))

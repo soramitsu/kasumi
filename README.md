@@ -41,9 +41,10 @@ explicit receipts, authorization, and recoverable operations.
   whole batch when the state you observed is no longer true.
 - **Isolation you can operate.** Tenants have separate policy, credentials,
   encrypted storage, audit records, and (in replicated mode) Raft groups.
-  TLS 1.3 requires [hybrid post-quantum key exchange](docs/post-quantum.md)
-  (`X25519MLKEM768`). Native clients also use mTLS, pinned server certificates
-  and bearer credentials.
+  Kasumi listeners require [TLS 1.3 with hybrid key exchange](docs/post-quantum.md)
+  (`X25519MLKEM768`), AES-256-GCM or ChaCha20-Poly1305, and ML-DSA-65
+  certificates and handshake signatures. Native clients also require mutual
+  TLS, pinned server certificates and bearer credentials.
 - **A useful interface for people and agents.** Use the Rust SDK for services,
   <code>kasumictl</code> for scripts and debugging, native Protobuf for other
   languages, or MCP for an authorized agent workflow.

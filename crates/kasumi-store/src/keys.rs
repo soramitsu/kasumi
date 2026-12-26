@@ -198,8 +198,8 @@ impl TransitKeyProvider {
             !ca.is_empty() && ca.len() <= 1 << 20,
             "Transit CA certificate outside first-release bounds"
         );
-        let tls = https_client_config(HttpsTrust::Private(&ca), None)
-            .context("invalid Transit CA bundle")?;
+        let tls =
+            https_client_config(HttpsTrust::Private(&ca)).context("invalid Transit CA bundle")?;
         let client = Client::builder()
             .no_proxy()
             .default_headers(headers)

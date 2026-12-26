@@ -227,7 +227,7 @@ fn pin_of(profile: &ClientProfile) -> String {
 
 /// One MCP `kasumi_get` of docs/first with `token`, and its HTTP status.
 async fn mcp_get(profile: &ClientProfile, token: &str) -> reqwest::StatusCode {
-    let http = crate::tls::test_client::builder(&std::fs::read(&profile.server_ca).unwrap(), None)
+    let http = crate::tls::fixture_client(&std::fs::read(&profile.server_ca).unwrap(), None)
         .build()
         .unwrap();
     http.post(&profile.mcp_endpoint)
@@ -338,6 +338,130 @@ async fn check_binding(
     stop.send(true)?;
     serving.await??;
     checked
+}
+
+/// Recreate the pre-upgrade files and certificate-bound credentials in a
+/// stopped fixture. No connection is ever made with a classical certificate.
+async fn install_legacy_identities(
+    installation: &InitializedInstallation,
+    storage: &crate::runtime_memory::RuntimeStorage,
+) -> Result<()> {
+    use rcgen::{BasicConstraints, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
+
+    let config = RuntimeConfig::load(&installation.configuration)?;
+    let root = installation_root(&config)?;
+    let mut ca = parameters("Kasumi local installation CA", 3650)?;
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+    private_files::replace(
+        &root.join("tls/ca.pem"),
+        ca.self_signed(&key)?.pem().as_bytes(),
+    )?;
+    private_files::replace(
+        &root.join("operator/ca-key.pem"),
+        key.serialize_pem().as_bytes(),
+    )?;
+    let issuer = rcgen::Issuer::new(ca, key);
+    fn name(files: &TlsFiles) -> &str {
+        files.certificate.file_stem().unwrap().to_str().unwrap()
+    }
+    let issue = |files: &TlsFiles, usage: ExtendedKeyUsagePurpose| -> Result<_> {
+        let mut params = parameters(name(files), 365)?;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![usage];
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+        private_files::replace(
+            &files.certificate,
+            params.signed_by(&key, &issuer)?.pem().as_bytes(),
+        )?;
+        private_files::replace(&files.private_key, key.serialize_pem().as_bytes())?;
+        Ok(files.load()?.certificate_pin())
+    };
+    issue(&config.mcp.tls, ExtendedKeyUsagePurpose::ServerAuth)?;
+    let native = issue(&config.native.tls, ExtendedKeyUsagePurpose::ServerAuth)?;
+    let admin = issue(&config.admin.tls, ExtendedKeyUsagePurpose::ServerAuth)?;
+    let mut owner = OperatorState::open(&config, storage.clone()).await?;
+    let updated = (|| {
+        let mut admitted = crate::client_pins::ClientPins::default();
+        for path in profiles(installation)
+            .into_iter()
+            .chain([installation.mcp_profile.as_path()])
+        {
+            let mut profile = ClientProfile::load(path)?;
+            // The MCP profile shares the application's files and is not certificate-bound.
+            if path != installation.mcp_profile.as_path() {
+                let files = TlsFiles::from(profile.identity.clone());
+                let before = files.load()?.certificate_pin();
+                let pin = issue(&files, ExtendedKeyUsagePurpose::ClientAuth)?;
+                admitted.enroll(pin, name(&files))?;
+                owner.credentials.rotate_installed_certificate(
+                    path,
+                    &profile,
+                    || Ok(before),
+                    pin,
+                    || Ok(()),
+                )?;
+            }
+            profile.native_certificate_pin = hex::encode(native);
+            profile
+                .administrative_members
+                .get_mut(&1)
+                .unwrap()
+                .certificate_pins = BTreeSet::from([hex::encode(admin)]);
+            private_files::replace(path, &serde_json::to_vec_pretty(&profile)?)?;
+        }
+        admitted.store(config.native.client_certificate_pins.as_ref().unwrap())
+    })();
+    owner.finish(updated).await?;
+    drop(owner);
+    configure_test_topology(&config, storage.clone()).await;
+    Ok(())
+}
+
+#[test]
+fn stopped_classical_installation_upgrades_only_after_replacing_the_ca() -> Result<()> {
+    super::ownership_tests::run_large_fixture("standalone CA migration", || async {
+        let directory = kasumi_store::test_utils::private_tempdir()?;
+        let (installation, storage) = crate::runtime_storage_fixtures::initialize_standalone(
+            &directory.path().join("kasumi"),
+            "tenant",
+        )
+        .await?;
+        install_legacy_identities(&installation, &storage).await?;
+        let configuration = &installation.configuration;
+        let config = RuntimeConfig::load(configuration)?;
+        let root = installation_root(&config)?;
+        assert!(config.native.load().is_err());
+        let refused = rotate_certificates_with_storage(configuration, storage.clone())
+            .await
+            .unwrap_err();
+        assert!(format!("{refused:#}").contains("ML-DSA-65"), "{refused:#}");
+
+        // Replace only the CA pair. Rotation must read the old leaves to
+        // match each credential and reissue it for the replacement pin.
+        let (ca, key) = generate_ca()?;
+        private_files::replace(&root.join("tls/ca.pem"), ca.pem().as_bytes())?;
+        private_files::replace(
+            &root.join("operator/ca-key.pem"),
+            key.serialize_pem().as_bytes(),
+        )?;
+        assert!(config.native.load().is_err());
+        rotate_certificates_with_storage(configuration, storage.clone()).await?;
+        let pins = crate::client_pins::ClientPins::load(
+            config.native.client_certificate_pins.as_ref().unwrap(),
+        )?;
+        let expected = profiles(&installation).map(|path| {
+            ClientProfile::load(path)
+                .unwrap()
+                .identity
+                .load()
+                .unwrap()
+                .certificate_pin()
+        });
+        assert_eq!(pins.admitted()?, BTreeSet::from(expected));
+        check_binding(&installation, &storage).await
+    })
 }
 
 #[test]

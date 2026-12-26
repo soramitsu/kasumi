@@ -161,12 +161,13 @@ async fn installed_mcp_mutation_release_keeps_original_deadline_and_receipt_impl
         )
         .await
         .unwrap();
-    let ca = private_files::read(&tenant.server_ca, 1 << 20).unwrap();
-    let client = crate::tls::test_client::builder(&ca, None)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(crate::runtime_storage_fixtures::LIVENESS)
-        .build()
-        .unwrap();
+    let client = crate::tls::fixture_client(
+        &private_files::read(&tenant.server_ca, 1 << 20).unwrap(),
+        None,
+    )
+    .timeout(crate::runtime_storage_fixtures::LIVENESS)
+    .build()
+    .unwrap();
     let endpoint = config.mcp.protocol.public_url.clone();
     let key = format!("g07-installed-{}", Uuid::new_v4());
     let batch = json!({

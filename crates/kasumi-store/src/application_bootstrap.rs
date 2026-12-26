@@ -34,11 +34,7 @@ impl ApplicationBootstrapManifest {
                     == manifest
                         .bytes
                         .div_ceil(APPLICATION_BOOTSTRAP_CHUNK_BYTES as u64)
-                && manifest.digest.len() == 64
-                && manifest
-                    .digest
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+                && kasumi_types::is_sha256_hex(&manifest.digest),
             "invalid bootstrap manifest"
         );
         anyhow::ensure!(

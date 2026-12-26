@@ -17,6 +17,7 @@ def compareHandler : String → Option String
   | "batch-read" => some "measured"
   | "batch-write" => some "measured"
   | "range-scan" => some "measured"
+  | "sequence" => some "measured"
   | "probe" => some "probe"
   | _ => none
 

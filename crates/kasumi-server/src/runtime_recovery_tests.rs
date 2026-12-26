@@ -2750,13 +2750,13 @@ impl Fixture {
             configurations[index].admin.listen.port(),
             Uuid::new_v4()
         );
-        let ca = read_bounded(&self.ca, 1 << 20).unwrap();
-        let identity = self.files[0].load().unwrap();
-        let client = crate::tls::test_client::builder(&ca, Some(&identity))
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(25))
-            .build()
-            .unwrap();
+        let client = crate::tls::fixture_client(
+            &read_bounded(&self.ca, 1 << 20).unwrap(),
+            Some(&self.files[0].load().unwrap()),
+        )
+        .timeout(Duration::from_secs(25))
+        .build()
+        .unwrap();
         let response = client
             .get(&endpoint)
             .bearer_auth(&self.control_token)

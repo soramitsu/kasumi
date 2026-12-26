@@ -4,7 +4,7 @@ mod policy;
 mod reload;
 use anyhow::{Context, Result, ensure};
 use hyper_util::rt::TokioIo;
-pub use policy::tls_provider;
+pub use policy::{external_tls_provider, hybrid_provider};
 pub use reload::ReloadableServerConfig;
 use rustls::{
     ClientConfig, DistinguishedName, RootCertStore, ServerConfig,
@@ -87,7 +87,7 @@ mod identity_pin_tests {
 
     #[test]
     fn reissued_leaf_cannot_hide_reused_tls_public_key() {
-        let shared_key = rcgen::KeyPair::generate().unwrap();
+        let shared_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let first = rcgen::CertificateParams::new(vec!["data.local".into()])
             .unwrap()
             .self_signed(&shared_key)
@@ -96,7 +96,7 @@ mod identity_pin_tests {
             .unwrap()
             .self_signed(&shared_key)
             .unwrap();
-        let separate_key = rcgen::KeyPair::generate().unwrap();
+        let separate_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let separate = rcgen::CertificateParams::new(vec!["separate.local".into()])
             .unwrap()
             .self_signed(&separate_key)
@@ -135,7 +135,7 @@ mod admitted_client_tests {
     }
 
     fn authority(name: &str) -> Authority {
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let mut parameters = CertificateParams::new(Vec::<String>::new()).unwrap();
         parameters
             .distinguished_name
@@ -150,7 +150,7 @@ mod admitted_client_tests {
     }
 
     fn leaf(authority: &Authority, name: &str, client: bool) -> TlsIdentity {
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let mut parameters = CertificateParams::new(vec!["localhost".into()]).unwrap();
         parameters
             .distinguished_name
@@ -200,7 +200,7 @@ mod admitted_client_tests {
         roots
             .add(certificates_from_pem(authority.pem.as_bytes()).unwrap()[0].clone())
             .unwrap();
-        let provider = tls_provider();
+        let provider = Arc::new(hybrid_provider());
         let verifier = Arc::new(PinnedServerVerifier {
             trusted: WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
                 .build()
@@ -283,9 +283,9 @@ mod admitted_client_tests {
                 .unwrap();
             tokio_rustls::TlsAcceptor::from(Arc::new(config))
         };
-        let mut classical = (*tls_provider()).clone();
+        let mut classical = hybrid_provider();
         classical.kx_groups = vec![aws_lc_rs::kx_group::X25519];
-        let mut aes128 = (*tls_provider()).clone();
+        let mut aes128 = hybrid_provider();
         aes128.cipher_suites = vec![aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256];
         let incompatible = [
             (
@@ -299,13 +299,11 @@ mod admitted_client_tests {
         ];
         for config in [
             peer_client_config(&client, pem, BTreeSet::from([server.certificate_pin()])).unwrap(),
-            https_client_config(HttpsTrust::Private(pem), None).unwrap(),
-            https_client_config(
-                HttpsTrust::WebPki {
-                    additional_ca: Some(pem),
-                },
-                None,
-            )
+            mcp_client_config(pem, None).unwrap(),
+            https_client_config(HttpsTrust::Private(pem)).unwrap(),
+            https_client_config(HttpsTrust::WebPki {
+                additional_ca: Some(pem),
+            })
             .unwrap(),
         ] {
             let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
@@ -332,13 +330,66 @@ mod admitted_client_tests {
         }
     }
 
+    #[tokio::test]
+    async fn external_services_may_use_ecdsa_but_still_require_trust_and_a_matching_name() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let pem = cert.cert.pem();
+        let identity =
+            TlsIdentity::from_pem(pem.as_bytes(), cert.signing_key.serialize_pem().as_bytes())
+                .unwrap();
+        assert!(server_config(&identity, ClientAuthentication::OAuth).is_err());
+        let listener = ReloadableServerConfig::new(external_service_fixture(&identity).unwrap());
+        let server = listener.snapshot().unwrap();
+        let mut resumable = (*server).clone();
+        resumable.send_tls13_tickets = 2;
+        resumable.session_storage = rustls::server::ServerSessionMemoryCache::new(256);
+        let resumable = Arc::new(resumable);
+        let full = [Some(rustls::HandshakeKind::Full); 2];
+        let connector = |trust| {
+            let config = https_client_config(trust).unwrap();
+            assert!(!config.enable_early_data);
+            tokio_rustls::TlsConnector::from(Arc::new(config))
+        };
+        for trust in [
+            HttpsTrust::Private(pem.as_bytes()),
+            HttpsTrust::WebPki {
+                additional_ca: Some(pem.as_bytes()),
+            },
+        ] {
+            let client = connector(trust);
+            assert_eq!(handshake_kinds(server.clone(), &client).await, full);
+            assert_eq!(handshake_kinds(resumable.clone(), &client).await, full);
+            assert_eq!(handshake_kinds(resumable.clone(), &client).await, full);
+        }
+        let wrong = authority("unrelated");
+        for (trust, name) in [
+            (HttpsTrust::Private(pem.as_bytes()), "other.example"),
+            (HttpsTrust::Private(wrong.pem.as_bytes()), "localhost"),
+            (
+                HttpsTrust::WebPki {
+                    additional_ca: None,
+                },
+                "localhost",
+            ),
+        ] {
+            let (client_stream, server_stream) = tokio::io::duplex(64 << 10);
+            let client = connector(trust);
+            let service = tokio_rustls::TlsAcceptor::from(server.clone());
+            let (connected, accepted) = tokio::join!(
+                client.connect(ServerName::try_from(name).unwrap(), client_stream),
+                service.accept(server_stream)
+            );
+            assert!(connected.is_err() && accepted.is_err());
+        }
+    }
+
     /// A client may support the hybrid group and still guess a classical share
     /// first. The listener asks it to retry instead of accepting that share.
     #[tokio::test]
     async fn a_client_that_prefers_classical_is_moved_to_the_hybrid_group() {
         let ca = authority("installation");
         let server = leaf(&ca, "server", false);
-        let mut provider = (*tls_provider()).clone();
+        let mut provider = hybrid_provider();
         provider.kx_groups = vec![
             aws_lc_rs::kx_group::X25519,
             aws_lc_rs::kx_group::X25519MLKEM768,
@@ -492,7 +543,7 @@ mod admitted_client_tests {
         let installation = authority("installation");
         let other = authority("other");
         let pem = |authority: &Authority, client: bool| {
-            let key = KeyPair::generate().unwrap();
+            let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
             let mut parameters = CertificateParams::new(vec!["localhost".into()]).unwrap();
             parameters.extended_key_usages = vec![if client {
                 ExtendedKeyUsagePurpose::ClientAuth
@@ -519,9 +570,32 @@ pub fn certificate_digest(certificate: &CertificateDer<'_>) -> CertificatePin {
     Sha256::digest(certificate.as_ref()).into()
 }
 
+fn require_ml_dsa_certificates(certificates: &[CertificateDer<'_>]) -> Result<()> {
+    for certificate in certificates {
+        let (rest, cert) = x509_parser::parse_x509_certificate(certificate)
+            .map_err(|_| anyhow::anyhow!("invalid Kasumi certificate"))?;
+        let algorithm = &cert.public_key().algorithm;
+        ensure!(
+            rest.is_empty()
+                && algorithm.algorithm.to_id_string() == "2.16.840.1.101.3.4.3.18"
+                && algorithm.parameters.is_none()
+                && &cert.signature_algorithm == algorithm
+                && &cert.tbs_certificate.signature == algorithm,
+            "Kasumi requires ML-DSA-65 certificate keys and signatures"
+        );
+    }
+    Ok(())
+}
+
 fn roots(pem: &[u8]) -> Result<RootCertStore> {
+    let certificates = certificates_from_pem(pem)?;
+    require_ml_dsa_certificates(&certificates)?;
+    trust_anchors(certificates)
+}
+
+fn trust_anchors(certificates: Vec<CertificateDer<'static>>) -> Result<RootCertStore> {
     let mut roots = RootCertStore::empty();
-    for certificate in certificates_from_pem(pem)? {
+    for certificate in certificates {
         roots.add(certificate)?;
     }
     Ok(roots)
@@ -534,33 +608,26 @@ pub enum HttpsTrust<'a> {
     WebPki { additional_ca: Option<&'a [u8]> },
 }
 
-/// For HTTPS services that authenticate by CA and hostname. Native and cluster
-/// connections additionally require a leaf pin and must use `peer_client_config`.
-pub fn https_client_config(
-    trust: HttpsTrust<'_>,
-    identity: Option<&TlsIdentity>,
-) -> Result<ClientConfig> {
+/// For HTTPS services outside Kasumi, which authenticate by CA and hostname and
+/// may use classical certificates. Connections to Kasumi must use
+/// `peer_client_config` or `mcp_client_config`.
+pub fn https_client_config(trust: HttpsTrust<'_>) -> Result<ClientConfig> {
     let roots = match trust {
-        HttpsTrust::Private(pem) => roots(pem)?,
+        HttpsTrust::Private(pem) => trust_anchors(certificates_from_pem(pem)?)?,
         HttpsTrust::WebPki { additional_ca } => {
             let mut store = match additional_ca {
-                Some(pem) => roots(pem)?,
+                Some(pem) => trust_anchors(certificates_from_pem(pem)?)?,
                 None => RootCertStore::empty(),
             };
             store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
             store
         }
     };
-    let builder = ClientConfig::builder_with_provider(tls_provider())
+    let mut config = ClientConfig::builder_with_provider(Arc::new(external_tls_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])?
-        .with_root_certificates(roots);
-    let mut config = match identity {
-        Some(identity) => builder.with_client_auth_cert(
-            identity.certificates.clone(),
-            identity.private_key.clone_key(),
-        )?,
-        None => builder.with_no_client_auth(),
-    };
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.enable_early_data = false;
     config.resumption = rustls::client::Resumption::disabled();
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
@@ -660,19 +727,39 @@ pub fn admissible_client_pin(
     trusted_ca_pem: &[u8],
     certificate_pem: &[u8],
 ) -> Result<CertificatePin> {
-    let verifier = client_verifier(trusted_ca_pem, tls_provider())?;
+    let verifier = client_verifier(trusted_ca_pem, Arc::new(hybrid_provider()))?;
     let certificates = certificates_from_pem(certificate_pem)?;
+    require_ml_dsa_certificates(&certificates)?;
     verifier
         .verify_client_cert(&certificates[0], &certificates[1..], UnixTime::now())
         .map_err(|error| anyhow::anyhow!("the client certificate is not admissible: {error}"))?;
     Ok(certificate_digest(&certificates[0]))
 }
 
+/// Simulate an external Transit or JWKS service in local fixtures. These
+/// services choose their own certificates and are not Kasumi listeners, but
+/// Kasumi requires hybrid key exchange from them as well.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn external_service_fixture(identity: &TlsIdentity) -> Result<Arc<ServerConfig>> {
+    let mut config = ServerConfig::builder_with_provider(policy::FIXTURE_PROVIDER.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_single_cert(
+            identity.certificates.clone(),
+            identity.private_key.clone_key(),
+        )?;
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config.send_tls13_tickets = 0;
+    config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    Ok(Arc::new(config))
+}
+
 pub fn server_config(
     identity: &TlsIdentity,
     authentication: ClientAuthentication<'_>,
 ) -> Result<Arc<ServerConfig>> {
-    let provider = tls_provider();
+    require_ml_dsa_certificates(&identity.certificates)?;
+    let provider = policy::LISTENER_PROVIDER.clone();
     let builder = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?;
     let builder = match authentication {
@@ -751,6 +838,31 @@ impl ServerCertVerifier for PinnedServerVerifier {
     }
 }
 
+/// HTTPS for MCP, using the configured CA and server name. Native clients
+/// and replication peers must use [peer_client_config] to enforce leaf pins.
+pub fn mcp_client_config(
+    trusted_ca_pem: &[u8],
+    identity: Option<&TlsIdentity>,
+) -> Result<ClientConfig> {
+    if let Some(identity) = identity {
+        require_ml_dsa_certificates(&identity.certificates)?;
+    }
+    let builder = ClientConfig::builder_with_provider(Arc::new(hybrid_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_root_certificates(roots(trusted_ca_pem)?);
+    let mut config = match identity {
+        Some(identity) => builder.with_client_auth_cert(
+            identity.certificates.clone(),
+            identity.private_key.clone_key(),
+        )?,
+        None => builder.with_no_client_auth(),
+    };
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.enable_early_data = false;
+    config.resumption = rustls::client::Resumption::disabled();
+    Ok(config)
+}
+
 /// CA chain, DNS/IP name, certificate validity, and the configured node-specific
 /// leaf pin are all checked during the TLS handshake, before any request bytes.
 pub fn peer_client_config(
@@ -759,7 +871,8 @@ pub fn peer_client_config(
     pins: BTreeSet<CertificatePin>,
 ) -> Result<ClientConfig> {
     ensure!(!pins.is_empty(), "peer certificate pins missing");
-    let provider = tls_provider();
+    require_ml_dsa_certificates(&identity.certificates)?;
+    let provider = Arc::new(hybrid_provider());
     let trusted = WebPkiServerVerifier::builder_with_provider(
         Arc::new(roots(trusted_ca_pem)?),
         provider.clone(),

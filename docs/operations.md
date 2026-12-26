@@ -214,32 +214,37 @@ API latency.
 
 ### TLS compatibility
 
-Kasumi requires TLS 1.3 with `X25519MLKEM768`, which combines X25519 with
-[ML-KEM-768](https://csrc.nist.gov/pubs/fips/203/final). The permitted record
-ciphers are AES-256-GCM and ChaCha20-Poly1305. A peer offering only classical
-key exchange fails the handshake before any application request. Kasumi still
-issues classical certificates and tokens. The existing XChaCha20-Poly1305
-storage and backup formats are unchanged. [Post-quantum security](post-quantum.md)
-covers the full scope, upgrades, rollback, verification, troubleshooting and
-the plan for signatures.
+Every TLS connection requires TLS 1.3, the hybrid `X25519MLKEM768` group and
+either AES-256-GCM or ChaCha20-Poly1305. Each connection performs a full
+handshake. Check both ends of each connection, including TLS terminators.
 
-Check support on **both ends** before switching versions. The requirement
-applies to native clients, administration, MCP, replication, authority
-connections and outgoing HTTPS to Transit, S3 and OAuth JWKS endpoints.
-Include any TLS terminators in the check. Older Kasumi binaries that offer
-only classical groups cannot connect to the new binaries. Coordinate the
-upgrade across voters and clients to avoid losing quorum. Verify Transit
-connectivity before restarting nodes because key access depends on it.
+- **Kasumi listeners and clients** require ML-DSA-65 keys and signatures
+  throughout the certificate chain, including the CA. The only handshake
+  signature scheme is `mldsa65`. This applies to native, administrative, MCP,
+  authority and replication connections, including probes and credential
+  watchers. Client admission, certificate pinning and bearer checks still apply.
+- **Transit, S3 and OAuth JWKS** endpoints may use classical certificates
+  and handshake signatures. They must still support the same TLS version,
+  hybrid group and cipher suites. Verify Transit connectivity before restarting
+  nodes because key access depends on it.
 
-For the installation probes and local HTTPS fixtures, use Python 3.11+
-linked with [OpenSSL 3.5 or newer](https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/)
-and check the linked library with
-`python3 -c 'import ssl; print(ssl.OPENSSL_VERSION)'`.
-Run each probe as a fresh process with `python3 -I -B -S`. The probes set
-the allowed group and cipher suites directly on [Python 3.15+](https://docs.python.org/3.15/library/ssl.html#ssl.SSLContext.set_groups).
-Earlier versions load a temporary [OpenSSL configuration](https://docs.openssl.org/3.5/man5/config/#ssl-configuration)
-at process start, before importing `ssl` or `hashlib`. The probes leave the
-host configuration and child environments unchanged.
+New standalone installations generate ML-DSA-65 certificates. An installation
+with a classical CA needs a [coordinated migration](post-quantum.md#upgrade)
+with downtime and a consistent offline recovery point. The stopped
+`maintenance rotate-certificates` command retains the CA. Neither a leaf
+rotation nor a binary swap upgrades a classical installation. The TLS change
+leaves the XChaCha20-Poly1305 storage and backup formats unchanged.
+
+For installation probes and local HTTPS fixtures, use Python 3.11+ linked with
+[OpenSSL 3.5 or newer](https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/)
+with `X25519MLKEM768` and `mldsa65` enabled. Check the linked library with
+`python3 -c 'import ssl; print(ssl.OPENSSL_VERSION)'`. Run each probe as a
+fresh process with `python3 -I -B -S`. The probe loads a temporary
+[OpenSSL configuration](https://docs.openssl.org/3.5/man5/config/#ssl-configuration)
+before importing `ssl` or `hashlib`. It restricts the group, suites and
+handshake signatures for Kasumi. The separate external-service fixture
+may present a classical certificate. The probe leaves the host configuration
+and child environments unchanged.
 
 Restrict the peer listener to approved cluster peers, and native/admin
 listeners to clients with the configured mTLS trust. MCP uses the separate

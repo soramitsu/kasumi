@@ -78,11 +78,7 @@ fn manifest(path: &Path) -> Result<Manifest> {
             "recovery renewal ID must not be nil"
         );
         ensure!(
-            entry.profile_sha256.len() == 64
-                && entry
-                    .profile_sha256
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+            kasumi_types::is_sha256_hex(&entry.profile_sha256),
             "invalid recovery profile SHA-256"
         );
     }

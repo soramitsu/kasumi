@@ -19,13 +19,14 @@ fn http_with_timeout(
     identity: bool,
     timeout: Duration,
 ) -> reqwest::Client {
-    let ca = private_files::read(&profile.server_ca, 1 << 20).unwrap();
     let identity = identity.then(|| profile.identity.load().unwrap());
-    crate::tls::test_client::builder(&ca, identity.as_ref())
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
-        .build()
-        .unwrap()
+    crate::tls::fixture_client(
+        &private_files::read(&profile.server_ca, 1 << 20).unwrap(),
+        identity.as_ref(),
+    )
+    .timeout(timeout)
+    .build()
+    .unwrap()
 }
 async fn gate(telemetry: &Arc<Telemetry>) -> crate::rpc::AuditReleaseGate {
     let gate = crate::rpc::AuditReleaseGate {

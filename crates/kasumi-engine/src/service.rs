@@ -1057,6 +1057,16 @@ impl SnapshotWork {
     }
 
     fn evaluate(&mut self, reads: &DocumentReads) -> Result<SnapshotReadResponse> {
+        use crate::accounting::encoded_len;
+
+        // Same wire shape as SnapshotDocument, borrowed until both the output
+        // limit and the separate workspace reservation admit the clone.
+        #[derive(serde::Serialize)]
+        struct Point<'a> {
+            key: &'a DocumentKey,
+            document: Option<&'a Document>,
+        }
+
         let state = &self.generation.state;
         let generation = &self.generation;
         let request = &self.request;
@@ -1087,6 +1097,24 @@ impl SnapshotWork {
                 documents: Vec::new(),
                 queries: Vec::new(),
             };
+            // The empty envelope already includes the array and map delimiters.
+            // Count each new value and its punctuation once, without repeatedly
+            // encoding every preceding document or query on this page.
+            let too_large = || {
+                Error::new(
+                    ErrorCode::ResourceExhausted,
+                    "snapshot result exceeds byte limit",
+                )
+            };
+            let mut bytes = encoded_len(&result)?;
+            let mut account = |size: usize, punctuation: usize| -> Result<()> {
+                bytes = bytes
+                    .checked_add(size)
+                    .and_then(|n| n.checked_add(punctuation))
+                    .filter(|&n| n <= state.limits.max_result_bytes)
+                    .ok_or_else(too_large)?;
+                Ok(())
+            };
             for key in &request.documents {
                 cancellation.check()?;
                 let source = reads.source(&key.collection)?;
@@ -1102,16 +1130,10 @@ impl SnapshotWork {
                             }
                             None => None,
                         };
-                        // Check output capacity before cloning a potentially large body.
-                        if crate::accounting::encoded_len(&result)?
-                            .saturating_add(document.map_or(Ok(0), crate::accounting::encoded_len)?)
-                            > state.limits.max_result_bytes
-                        {
-                            return Err(Error::new(
-                                ErrorCode::ResourceExhausted,
-                                "snapshot result exceeds byte limit",
-                            ));
-                        }
+                        account(
+                            encoded_len(&Point { key, document })?,
+                            usize::from(!result.documents.is_empty()),
+                        )?;
                         memory.reserve(snapshot_point_workspace(key, document)?)?;
                         result.documents.push(SnapshotDocument {
                             key: key.clone(),
@@ -1150,24 +1172,31 @@ impl SnapshotWork {
                     )
                     .map_err(source_read_error)?;
                 response.revision = state.revision;
-                result.collection_epochs.insert(
-                    query.collection.clone(),
-                    state.collections[&query.collection].data_epoch,
-                );
-                result.queries.push(response);
-                if crate::accounting::encoded_len(&result)? > state.limits.max_result_bytes {
-                    return Err(Error::new(
-                        ErrorCode::ResourceExhausted,
-                        "snapshot result exceeds byte limit",
-                    ));
+                // Repeated queries share a single epoch from this generation.
+                let epoch = state.collections[&query.collection].data_epoch;
+                if result
+                    .collection_epochs
+                    .insert(query.collection.clone(), epoch)
+                    .is_none()
+                {
+                    account(
+                        encoded_len(&query.collection)?,
+                        usize::from(result.collection_epochs.len() > 1),
+                    )?;
+                    account(encoded_len(&epoch)?, 1)?; // colon
                 }
+                account(
+                    encoded_len(&response)?,
+                    usize::from(!result.queries.is_empty()),
+                )?;
+                result.queries.push(response);
             }
-            if crate::accounting::encoded_len(&result)? > state.limits.max_result_bytes {
-                return Err(Error::new(
-                    ErrorCode::ResourceExhausted,
-                    "snapshot result exceeds byte limit",
-                ));
+            // Keep an independent check of the actual DTO at the output boundary.
+            let actual = encoded_len(&result)?;
+            if actual > state.limits.max_result_bytes {
+                return Err(too_large());
             }
+            debug_assert_eq!(bytes, actual);
             cancellation.check()?;
             let retained = memory.live_bytes() - baseline;
             Ok((result, retained))

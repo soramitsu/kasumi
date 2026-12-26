@@ -1957,7 +1957,6 @@ dependencies = [
  "sha2 0.10.9",
  "tantivy",
  "tantivy-fst",
- "tempfile",
  "unicode-normalization",
 ]
 
@@ -1990,6 +1989,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "hex",
@@ -2015,7 +2015,6 @@ dependencies = [
  "ring",
  "rmcp",
  "rustls",
- "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2109,8 +2108,6 @@ name = "kasumi-transport"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "aws-lc-rs",
- "base64 0.22.1",
  "http",
  "hyper-util",
  "libc",
@@ -3135,6 +3132,7 @@ version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
 dependencies = [
+ "aws-lc-rs",
  "pem 4.0.0",
  "ring",
  "rustls-pki-types",
@@ -4816,6 +4814,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
 dependencies = [
  "asn1-rs",
+ "aws-lc-rs",
  "data-encoding",
  "der-parser",
  "lazy_static",

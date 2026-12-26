@@ -57,7 +57,10 @@ class ProbePolicyTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.certificate, self.key = self.root / "leaf.pem", self.root / "key.pem"
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+        self.issue("ML-DSA-65")
+
+    def issue(self, algorithm):
+        subprocess.run(["openssl", "req", "-x509", "-newkey", algorithm, "-nodes", "-days", "2",
                         "-keyout", str(self.key), "-out", str(self.certificate), "-subj", "/CN=localhost",
                         "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
 
@@ -115,7 +118,18 @@ class ProbePolicyTests(unittest.TestCase):
             OPENSSL_CONF="/caller/openssl.cnf")
         self.assertEqual((result.returncode, result.stdout), (0, "/caller/openssl.cnf\n"), result.stderr)
 
-    @unittest.skipIf(sys.version_info >= (3, 15), "contexts select their own groups")
+    def test_classical_certificate_refused_even_with_hybrid_exchange(self):
+        self.issue("rsa:2048")
+        client, server = self.exchange(probe_tls.GROUP, probe_tls.SUITES[0])
+        self.assertEqual(client[0], "refused", client)
+        self.assertEqual(server[0], "refused", server)
+
+    def test_external_fixture_cannot_be_used_as_a_client(self):
+        result = self.run_isolated("probe_tls.initialize(external_fixture=True)\n"
+                                   "import ssl\nprobe_tls.configure(ssl.create_default_context())\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("server-only", result.stderr)
+
     def test_a_process_that_already_loaded_openssl_cannot_start_a_probe(self):
         for body, expected in (("import hashlib, _hashlib\nprobe_tls.initialize()\n", "fresh Python process"),
                                ("import ssl\nprobe_tls.configure(ssl.create_default_context())\n",
