@@ -459,7 +459,14 @@ class DevStandaloneTests(unittest.TestCase):
         self.assertEqual(started["operator_profile"], str(directory / "installation/profiles/operator.json"))
         self.assertEqual(started["mcp_profile"], str(directory / "installation/profiles/mcp.json"))
         self.assertFalse(started["keep_awake"])
-        self.assertEqual(started["logs"]["supervisor"], str(directory / "supervisor.log"))
+        self.assertEqual(started["logs"], {
+            "server": str(directory / "server.log"),
+            "supervisor": str(directory / "supervisor.log"),
+            "credential_watch": str(directory / "credential.log"),
+            "control_credential_watch": str(directory / "control-credential.log"),
+            "operator_credential_watch": str(directory / "operator-credential.log"),
+            "mcp_credential_watch": str(directory / "mcp-credential.log"),
+        })
         self.assertTrue(dev.recorded(started, "supervisor", started["supervisor"]))
 
         def every_process_recorded():
@@ -482,8 +489,10 @@ class DevStandaloneTests(unittest.TestCase):
         self.fakes(f"serve|credential) {RUN};;")
         base = free_base_port()
         # A state written before supervision: dead process IDs, and no Control or operator watcher yet.
+        recorded_mcp = self.root / "custom-mcp.json"
+        recorded_mcp.write_text("{}")
         directory = self.instance(ports=dev.ports(base), server=2 ** 22 + 1, watcher=2 ** 22 + 2,
-                                  logs={"server": "kept"})
+                                  mcp_profile=str(recorded_mcp), logs={"server": "old", "extra": "kept"})
         for name in ("control", "operator", "mcp"):
             (directory / f"installation/profiles/{name}.json").write_text("{}")
 
@@ -499,7 +508,9 @@ class DevStandaloneTests(unittest.TestCase):
         self.assertTrue(dev.alive(resumed["supervisor"]) and dev.alive(resumed["server"]))
         self.assertEqual(resumed["control_profile"], str(directory / "installation/profiles/control.json"))
         self.assertEqual(resumed["operator_profile"], str(directory / "installation/profiles/operator.json"))
+        self.assertEqual(resumed["mcp_profile"], str(recorded_mcp))
         self.assertEqual(resumed["logs"]["server"], str(directory / "server.log"))
+        self.assertEqual(resumed["logs"]["extra"], "kept")
         self.eventually(lambda: all(self.state(directory).get(kind) for kind in dev.WATCHER_KINDS))
         with self.assertRaisesRegex(ValueError, "still running"):
             dev.resume(resuming())

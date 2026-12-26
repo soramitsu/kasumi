@@ -105,140 +105,76 @@ fn verify_mcp_submitted_mutation_receipt(batch: &MutationBatch, result: Value) -
 // seemingly valid one. This pass checks every object in the JSON-RPC envelope.
 struct UniqueJson;
 
-// serde_json's arbitrary-precision decoder represents a large number as a
-// synthetic one-entry map whose key is delivered as bytes. A JSON object key
-// is always delivered as text, so only text keys participate in duplicate
-// checks; the synthetic number decoder emits exactly one marker entry.
-enum UniqueJsonKey {
-    Text(String),
-    NumberMarker,
-}
-
-impl<'de> Deserialize<'de> for UniqueJsonKey {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct KeyVisitor;
-        impl<'de> Visitor<'de> for KeyVisitor {
-            type Value = UniqueJsonKey;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON object key or internal number marker")
-            }
-
-            fn visit_str<E: serde::de::Error>(
-                self,
-                value: &str,
-            ) -> std::result::Result<Self::Value, E> {
-                Ok(UniqueJsonKey::Text(value.into()))
-            }
-
-            fn visit_string<E: serde::de::Error>(
-                self,
-                value: String,
-            ) -> std::result::Result<Self::Value, E> {
-                Ok(UniqueJsonKey::Text(value))
-            }
-
-            fn visit_bytes<E: serde::de::Error>(
-                self,
-                value: &[u8],
-            ) -> std::result::Result<Self::Value, E> {
-                if value == b"$serde_json::private::Number" {
-                    Ok(UniqueJsonKey::NumberMarker)
-                } else {
-                    Err(E::custom("unknown internal JSON key marker"))
-                }
-            }
-        }
-        deserializer.deserialize_any(KeyVisitor)
+impl<'de> Deserialize<'de> for UniqueJson {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(Self)
     }
 }
 
-impl<'de> Deserialize<'de> for UniqueJson {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct UniqueJsonVisitor;
-        impl<'de> Visitor<'de> for UniqueJsonVisitor {
-            type Value = UniqueJson;
+impl<'de> Visitor<'de> for UniqueJson {
+    type Value = Self;
 
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("JSON with unique object keys")
-            }
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("JSON with unique object keys")
+    }
 
-            fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Self::Value, E> {
-                Ok(UniqueJson)
-            }
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
 
-            fn visit_bool<E: serde::de::Error>(
-                self,
-                _: bool,
-            ) -> std::result::Result<Self::Value, E> {
-                Ok(UniqueJson)
-            }
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
 
-            fn visit_i64<E: serde::de::Error>(self, _: i64) -> std::result::Result<Self::Value, E> {
-                Ok(UniqueJson)
-            }
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
 
-            fn visit_u64<E: serde::de::Error>(self, _: u64) -> std::result::Result<Self::Value, E> {
-                Ok(UniqueJson)
-            }
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
 
-            fn visit_f64<E: serde::de::Error>(self, _: f64) -> std::result::Result<Self::Value, E> {
-                Ok(UniqueJson)
-            }
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
 
-            fn visit_str<E: serde::de::Error>(
-                self,
-                _: &str,
-            ) -> std::result::Result<Self::Value, E> {
-                Ok(UniqueJson)
-            }
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
 
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut sequence: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                while sequence.next_element::<UniqueJson>()?.is_some() {}
-                Ok(UniqueJson)
-            }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Self, A::Error> {
+        while sequence.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
 
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                let mut keys = BTreeSet::new();
-                while let Some(key) = map.next_key::<UniqueJsonKey>()? {
-                    if let UniqueJsonKey::Text(key) = key
-                        && !keys.insert(key)
-                    {
-                        return Err(A::Error::custom("duplicate JSON object key"));
-                    }
-                    map.next_value::<UniqueJson>()?;
-                }
-                Ok(UniqueJson)
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        // Arbitrary-precision numbers have their own single-entry map. Its
+        // UTF-8 marker never shares a key set with the enclosing object.
+        let mut keys = BTreeSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !keys.insert(key) {
+                return Err(A::Error::custom("duplicate JSON object key"));
             }
+            map.next_value::<Self>()?;
         }
-        deserializer.deserialize_any(UniqueJsonVisitor)
+        Ok(self)
     }
 }
 
 fn decode_mcp_response(bytes: &[u8]) -> Result<Value> {
-    let mut decoder = serde_json::Deserializer::from_slice(bytes);
-    let _: UniqueJson = Deserialize::deserialize(&mut decoder)?;
-    decoder.end()?;
-    let value: Value = serde_json::from_slice(bytes)?;
+    serde_json::from_slice::<UniqueJson>(bytes)?;
+    let mut value: Value = serde_json::from_slice(bytes)?;
     let envelope = value.as_object().context("MCP envelope missing")?;
     ensure!(
         envelope.len() == 3
-            && envelope.contains_key("jsonrpc")
-            && envelope.contains_key("id")
             && envelope.contains_key("result")
             && value["jsonrpc"] == "2.0"
             && value["id"] == 1,
         "MCP envelope differs from the current tools/call contract"
     );
     let result = value
-        .get("result")
-        .and_then(Value::as_object)
+        .get_mut("result")
+        .and_then(Value::as_object_mut)
         .context("MCP result missing")?;
     ensure!(
         result.len() == 4
@@ -265,8 +201,7 @@ fn decode_mcp_response(bytes: &[u8]) -> Result<Value> {
         return Err(error.into());
     }
     result
-        .get("structuredContent")
-        .cloned()
+        .remove("structuredContent")
         .context("MCP structured result missing")
 }
 impl Target {
@@ -926,6 +861,7 @@ mod tests {
             mcp_response(duplicate_receipt),
             mcp_response(escaped_duplicate_receipt),
             mcp_response(duplicate_version),
+            mcp_response(r#"{"$serde_json::private::Number":1,"$serde_json::private::Number":2}"#),
             format!(
                 r#"{{"jsonrpc":"1.0","jsonrpc":"2.0","id":1,"result":{{"resultType":"complete","content":[],"structuredContent":{valid},"isError":false}}}}"#
             ),
@@ -951,6 +887,7 @@ mod tests {
         assert_eq!(decoded["body"]["$serde_json::private::Number"], "literal");
         let receipt = r#"{"revision":7,"versions":{"/doc~1~0s/order~1~0a":7,"/other/x":7}}"#;
         for invalid in [
+            format!("{} null", mcp_response(receipt)),
             format!(
                 r#"{{"jsonrpc":"2.0","id":1,"result":{{"content":[],"structuredContent":{receipt},"isError":false}}}}"#
             ),

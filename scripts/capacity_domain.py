@@ -62,6 +62,7 @@ def _renew(arguments):
 if __name__ == "__main__" and sys.argv[1:2] == ["renew"]:
     raise SystemExit(_renew(sys.argv[2:]))
 
+import argparse  # noqa: E402
 import ctypes  # noqa: E402
 import hashlib  # noqa: E402
 import json  # noqa: E402
@@ -81,6 +82,7 @@ import repeatable_assembly as owned  # noqa: E402
 from release_gate import sha256  # noqa: E402
 
 LIBRARY = "scripts/capacity_domain.py"
+MODULES = (LIBRARY,)
 PLAN_SCHEMA = "kasumi-capacity-plan-v1"
 REFERENCE = "aarch64-unknown-linux-gnu"
 MIN_CORPUS = 3 << 30
@@ -1306,3 +1308,76 @@ def verify_scenarios(facts, operations):
         require([row["step"] for row in rows] == [operation + "-verify"]
                 and rows[0]["exit_code"] == rows[0]["expected_exit"] == 0,
                 "capacity scenario does not select its own exhaustive verification")
+
+
+# ---- Entry points shared by both capacity runners. ----
+
+def run_live(run, plan_path, target, procedure):
+    """Run the installed procedure with the driver and interpreter from the frozen evidence."""
+    evidence = run.evidence / "evidence.json"
+    functional = owned.read(evidence)
+    driver, digest = driver_executable(run.evidence, functional)
+    python = functional["python_executable"]
+    paths = {**run.binary_paths, "driver": str(driver), "python": python["path"]}
+    digests = {**run.report["binaries"], "driver": digest, "python": python["sha256"]}
+    details = {"target": target, "paths": paths, "digests": digests, "functional_sha256": sha256(evidence)}
+    io = Live(run, paths, digests, details)
+    operations, nodes = procedure(io, plan_path, run.attempt_id)
+    io.finish(operations, nodes)
+    run.passed(io.details)
+
+
+def verify_domain(root, domain, files, configs, candidates, *, kind, runner, procedure):
+    """Bind the gate to its original qualifying run and replay every retained operation."""
+    import verify_release_acceptance as acceptance
+
+    root = Path(root).resolve(strict=True)
+    report_path = locate_report(root, domain)
+    located = {**domain, "details": {"report": owned.ref(root, report_path)}}
+    facts = domain_run.verify_run(root, located, files, configs, kind, runner, MODULES)
+    report = facts["report"]
+    contract = (report["target"] == acceptance.REFERENCE and report["invocation"]["parameters"] == PARAMETERS
+                and domain["artifacts"] == {})
+    ha = kind == "capacity-ha"
+    if ha:
+        require(contract, "HA capacity ran on another platform or contract")
+    else:
+        require(contract and domain["topology"] == report["topology"] == [],
+                "standalone capacity ran on another platform, contract or topology")
+    details = report["details"]
+    target = domain["id"].split(":", 1)[1]
+    require(details["digests"] == admitted_digests(root, domain, candidates)
+            and details["target"] == report["target"]
+            and details["functional_sha256"] == candidates[target]["primary"]["functional"]["sha256"],
+            "capacity run used other executables or functional evidence")
+    replay = Replay(facts, details["paths"], details["digests"])
+    operations, nodes = procedure(replay, None, report["attempt_id"])
+    rows = replay.finish(operations, nodes)
+    replay.done()
+    if ha:
+        require(domain["topology"] == report["topology"] and len(report["topology"]) == 9,
+                "gate topology differs from the nine original daemons")
+    verify_samples(rows, replay, facts["receipts"])
+    verify_renewals(facts, details)
+    verify_scenarios(facts, operations)
+    expected = HA_OPERATIONS if ha else OPERATIONS
+    require(domain["details"] == gate_details(root, facts["custody"] / "report.json", expected),
+            "capacity gate details differ from the original run")
+    return facts["evidence"]
+
+
+def run_cli(description, kind, runner, execute):
+    import package_release as package
+
+    parser = argparse.ArgumentParser(description=description)
+    for name in ("evidence", "journal", "output", "plan"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--attempt-id", required=True)
+    args = parser.parse_args()
+    plan_path = args.plan.resolve(strict=True)
+    _, _, target, _ = package.verify_evidence(args.evidence.resolve(strict=True))
+    mode = qualification(owned.read(plan_path), target)
+    with domain_run.Run(kind, runner, MODULES, args.evidence, args.output, args.journal, args.attempt_id,
+                        PARAMETERS, mode) as run:
+        execute(run, plan_path)
+    return 0

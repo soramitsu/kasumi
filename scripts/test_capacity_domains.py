@@ -873,11 +873,29 @@ class ReplayTests(unittest.TestCase):
     def test_gate_details_lift_the_original_measurement_and_operations(self):
         report = self.facts["custody"] / "report.json"
         write_json(report, self.facts["report"])
-        details = cap.gate_details(self.facts["custody"], report, cap.OPERATIONS)
+        details = standalone.gate_details(self.facts["custody"], report)
         self.assertEqual(details["corpus"]["compression"]["log"]["path"], "measure/events.jsonl")
         self.assertEqual([op["id"] for op in details["operations"]], list(cap.OPERATIONS))
         self.assertEqual(details["operations"][0]["verification"]["path"], "ops/snapshot/driver/events.jsonl")
         self.assertEqual(details["operations"][0]["limits"]["maintenance_workspace_bytes"], 256)
+
+    def test_standalone_gate_checks_topology_and_replayed_details(self):
+        root, report = self.facts["custody"], self.facts["report"]
+        report.update(target=cap.REFERENCE, invocation={"parameters": cap.PARAMETERS})
+        self.facts["evidence"] = "report.json"
+        path = write_json(root / "report.json", report)
+        domain = {"id": standalone.KIND + ":" + cap.REFERENCE, "topology": [], "artifacts": {},
+                  "details": standalone.gate_details(root, path)}
+        candidates = {cap.REFERENCE: {"primary": {"functional": {"sha256": report["details"]["functional_sha256"]}}}}
+        with (mock.patch.object(cap.domain_run, "verify_run", return_value=self.facts) as verify,
+              mock.patch.object(cap, "admitted_digests", return_value=report["details"]["digests"])):
+            self.assertEqual(standalone.verify_domain(root, domain, {}, {}, {}, candidates), "report.json")
+            self.assertEqual(verify.call_args.args[-3:], (standalone.KIND, standalone.RUNNER, (cap.LIBRARY,)))
+            with self.assertRaisesRegex(ValueError, "topology"):
+                standalone.verify_domain(root, {**domain, "topology": ["extra"]}, {}, {}, {}, candidates)
+            domain["details"]["operations"].reverse()
+            with self.assertRaisesRegex(ValueError, "gate details differ"):
+                standalone.verify_domain(root, domain, {}, {}, {}, candidates)
 
     def test_changed_snapshot_observation_is_rejected(self):
         step = "snapshot-status-1"
