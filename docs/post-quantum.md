@@ -360,12 +360,13 @@ becomes an RFC.
 
 ## Measured cost
 
-Hybrid key exchange adds about 50 µs of CPU time and 2.3 KB of traffic to each
-new connection. It adds nothing to requests on an open connection.
+Hybrid key exchange adds about 40–50 µs of CPU time and 2.3 KB of traffic to
+each new connection. It adds nothing to requests on an open connection.
 
-These figures come from two runs on 2026-12-23 on a 20-CPU Apple M1 Ultra with
-an optimized build and ECDSA P-256 certificates at both ends. Each run timed
-2,000 mutually authenticated handshakes per group in memory.
+All figures use an optimized build and ECDSA P-256 certificates at both ends.
+Each run timed 2,000 mutually authenticated handshakes per group in memory. The
+first table comes from two runs on 2026-12-23 on a 20-CPU Apple M1 Ultra with
+macOS:
 
 | Per handshake | X25519 | X25519MLKEM768 | Change |
 |---|---|---|---|
@@ -375,12 +376,23 @@ an optimized build and ECDSA P-256 certificates at both ends. Each run timed
 | Sent by the server | 783 bytes | 1,870 bytes | +1,087 bytes |
 | Rust heap per idle connection, both ends | 13.6 KiB | 13.6 KiB | None |
 
+The second table comes from three runs on 2026-12-25 on Linux arm64, in a virtual
+machine with 6 CPUs on the same host:
+
+| Per handshake | X25519 | X25519MLKEM768 | Change |
+|---|---|---|---|
+| Client CPU, median | 169–172 µs | 193–199 µs | +24 to +28 µs |
+| Server CPU, median | 167–170 µs | 180–185 µs | +13 to +15 µs |
+| Sent by the client | 778–780 bytes | 1,962–1,964 bytes | +1,183 to +1,184 bytes |
+| Sent by the server | 783–784 bytes | 1,871–1,872 bytes | +1,087 to +1,089 bytes |
+| Rust heap per idle connection, both ends | 13.6 KiB | 13.6 KiB | None |
+
 No Kasumi listener accepts X25519 alone. The benchmark builds that
 configuration only for this comparison.
 
-The next figures use the shipped listener and native client over loopback. Other
-work kept the host busy, with a load average between 120 and 155. Elapsed times
-are therefore inflated and only show the order of magnitude:
+The next figures use the shipped listener and native client over loopback on
+macOS. Other work kept the host busy, with a load average between 120 and 155.
+Elapsed times are therefore inflated and only show the order of magnitude:
 
 | Operation | Median, run 1 | Median, run 2 |
 |---|---|---|
@@ -390,6 +402,18 @@ are therefore inflated and only show the order of magnitude:
 | First answer after a listener restart | 3.8 ms | 4.5 ms |
 | 100 clients connecting at once, all answered | 37 ms | 65 ms |
 | CPU for those 100 clients, both ends | 118 ms | 110 ms |
+
+The same operations in the Linux arm64 virtual machine, with a host load average
+of about 23 at the start of each run:
+
+| Operation | Median, run 1 | Median, run 2 | Median, run 3 |
+|---|---|---|---|
+| Connect | 1.9 ms | 0.6 ms | 0.7 ms |
+| Connect and send one request | 3.1 ms | 1.0 ms | 1.1 ms |
+| Request on an open connection | 0.6 ms | 0.1 ms | 0.2 ms |
+| First answer after a listener restart | 1.5 ms | 1.3 ms | 1.0 ms |
+| 100 clients connecting at once, all answered | 26 ms | 20 ms | 19 ms |
+| CPU for those 100 clients, both ends | 125 ms | 103 ms | 99 ms |
 
 The restart figure covers a pooled client channel, not a Raft election. Kasumi
 does not resume TLS sessions, so every reconnection pays for a full handshake.
@@ -416,8 +440,8 @@ average of 120–375. It allowed 0.4 seconds per write and gave up on a round af
 | Kept stopped | Classical | 30 | 11 | 7.7 s |
 | Kept stopped | Hybrid | 30 | 10 | 7.9 s |
 
-Nothing was measured across a real network or on Linux. Measure your own host
-with:
+Nothing was measured across a real network, on Linux x86-64 or on separate Linux
+hardware. Raft re-election was measured only on macOS. Measure your own host with:
 
 ```sh
 cargo run --release --locked -p kasumi-server --example tls_cost
