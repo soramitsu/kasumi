@@ -627,6 +627,14 @@ impl LiveDatabase {
         self.db.range_packed(&env, &RangeRequest::parse(&options)?)
     }
 
+    /// Prepare immutable automatic carries off the JavaScript thread.
+    #[napi]
+    pub fn enable_background_merges(&self) -> Result<()> {
+        self.inner()?
+            .enable_background_merges()
+            .map_err(|e| storage("enable background merges", e))
+    }
+
     #[napi]
     pub fn checkpoint(&self) -> Result<()> {
         self.inner()?
