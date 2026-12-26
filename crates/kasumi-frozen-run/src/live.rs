@@ -32,6 +32,9 @@ pub const LIVE_GROUP_MAX_BYTES: u64 = 512 << 10;
 #[path = "live_group.rs"]
 mod group;
 
+#[path = "live_background.rs"]
+mod background;
+
 #[path = "live_replay.rs"]
 mod replay;
 pub use replay::ReplayGroup;
@@ -118,7 +121,7 @@ const BULK_TIER: u8 = (MAX_LEVELS - 1) as u8;
 const HEADER_BYTES: usize = 40;
 const ENTRY_BYTES: usize = 48;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Entry {
     tier: u8,
     sequence: u64,
@@ -299,6 +302,8 @@ pub struct LiveDb {
     syncer: Option<sync::Syncer>,
     /// Present with a point-read cache budget.
     cache: Option<ReadCache>,
+    background_merges: bool,
+    merge: Option<background::Pending>,
     // Release the directory lock after the WAL and all immutable readers close.
     files: Files,
 }
@@ -487,6 +492,8 @@ impl LiveDb {
         let syncer = Self::syncer(options, &wal)?;
         Ok(Self {
             instance: std::sync::Arc::new(()),
+            background_merges: false,
+            merge: None,
             files,
             head,
             levels: vec![],
@@ -559,6 +566,8 @@ impl LiveDb {
             (options.cache_bytes != 0).then(|| ReadCache::new(options.cache_bytes, levels.len()));
         Ok(Self {
             instance: std::sync::Arc::new(()),
+            background_merges: false,
+            merge: None,
             files,
             head,
             levels,
@@ -709,7 +718,10 @@ impl LiveDb {
         if self.sequence() == self.head.seq && (!all || self.levels.len() <= 1) {
             return Ok(());
         }
+        let mut retired = Vec::new();
         let (take, tier) = if all {
+            self.fenced = true;
+            self.discard_merge()?;
             (
                 self.levels.len(),
                 self.head.entries.last().map_or(0, |e| e.tier),
@@ -727,7 +739,30 @@ impl LiveDb {
             if take >= MAX_LEVELS {
                 return Err(invalid("exhausted live sequence space"));
             }
-            (take, take as u8)
+            if self.background_merges && take >= background::CARRY {
+                self.fenced = true;
+                retired = self.install_merge()?;
+                // Keep one gap below the upper levels. A second run filling
+                // the gap starts the next immutable carry. Preexisting single
+                // levels at CARRY can still use the ordinary binary carry.
+                let next = self
+                    .head
+                    .entries
+                    .get(background::CARRY)
+                    .map(|e| usize::from(e.tier));
+                if next == Some(background::CARRY) {
+                    (take, take as u8)
+                } else {
+                    let tier = if next == Some(background::CARRY + 1) {
+                        background::CARRY
+                    } else {
+                        background::CARRY + 1
+                    };
+                    (background::CARRY, tier as u8)
+                }
+            } else {
+                (take, take as u8)
+            }
         };
         self.fenced = true;
         let mut entry = Entry {
@@ -752,8 +787,11 @@ impl LiveDb {
             &mut filter,
         )?;
         drop(old);
-        self.publish_level(entry, file, take)?;
+        self.publish_level(entry, file, take, retired)?;
         self.levels[0].writer_filter = filter;
+        if self.background_merges && !all {
+            self.prepare_merge().inspect_err(|_| self.fenced = true)?;
+        }
         Ok(())
     }
 
@@ -764,7 +802,13 @@ impl LiveDb {
     /// makes the rename durable before anything it replaces is removed. With
     /// interval durability both only order the device's writes, and the
     /// next background synchronization makes them durable.
-    fn publish_level(&mut self, entry: Entry, file: std::fs::File, take: usize) -> io::Result<()> {
+    fn publish_level(
+        &mut self,
+        entry: Entry,
+        file: std::fs::File,
+        take: usize,
+        mut retired: Vec<String>,
+    ) -> io::Result<()> {
         let sequence = entry.sequence;
         let barrier = if self.syncer.is_some() {
             Reach::Ordered
@@ -798,10 +842,7 @@ impl LiveDb {
         self.files
             .publish(&head.id, &head.encode(), &mut self.directory_syncs, barrier)?;
         let retired_wal = self.head.wal_name();
-        let retired: Vec<_> = self.head.entries[..take]
-            .iter()
-            .map(|e| e.name(&head.id))
-            .collect();
+        retired.extend(self.head.entries[..take].iter().map(|e| e.name(&head.id)));
         self.file_syncs = self
             .file_syncs
             .saturating_add(2)

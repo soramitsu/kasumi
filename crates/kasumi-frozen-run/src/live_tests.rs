@@ -850,3 +850,123 @@ fn writer_filters_skip_absent_keys_but_keep_tombstones_and_empty_values() {
         }
     }
 }
+
+#[test]
+fn background_carries_preserve_scans_tombstones_and_reopen_with_a_pending_merge() {
+    let dir = tempdir().unwrap();
+    let path = dir.path();
+    let mut db = LiveDb::create_with_buffer(path, LIVE_CHECKPOINT_BYTES).unwrap();
+    db.load_sorted([Ok((b"deep".to_vec(), b"hidden".to_vec()))])
+        .unwrap();
+    db.enable_background_merges().unwrap();
+    let mut expected = BTreeMap::new();
+    let mut pending = 0;
+    for i in 1u8..=140 {
+        let k = [i % 23];
+        let older = [(i + 6) % 23];
+        let value = [i; 17];
+        db.commit(&[
+            WalOp::Delete(&older),
+            WalOp::Put(&k, &value),
+            WalOp::Delete(b"deep"),
+        ])
+        .unwrap();
+        // Force a flush without writing hundreds of MiB of padding.
+        db.flush(false).unwrap();
+        expected.remove(&older.to_vec());
+        expected.insert(k.to_vec(), value.to_vec());
+        if db.merge.is_some() {
+            pending += 1;
+            assert!(db.head.entries.iter().any(|e| e.tier == 2));
+            assert!(db.head.entries.iter().any(|e| e.tier == 3));
+        }
+        if matches!(i, 8 | 11 | 26 | 47 | 87 | 128) {
+            drop(db);
+            db = LiveDb::open_with(
+                path,
+                LiveOptions {
+                    cache_bytes: 1 << 20,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            db.enable_background_merges().unwrap();
+            db.enable_background_merges().unwrap();
+        }
+        assert_eq!(db.sequence(), u64::from(i) + 1);
+        assert_eq!(db.sequence(), db.durable_sequence());
+        assert_eq!(db.get(b"deep").unwrap(), None);
+        assert_eq!(db.get(&older).unwrap(), None);
+        assert_eq!(db.get(&k).unwrap(), Some(value.to_vec()));
+        let forward: Vec<_> = expected.clone().into_iter().collect();
+        assert_eq!(read_all(&mut db), forward);
+        let mut reverse = vec![];
+        db.visit_reverse(Unbounded, Unbounded, usize::MAX, |k, v| {
+            reverse.push((k.to_vec(), v.to_vec()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(reverse, forward.into_iter().rev().collect::<Vec<_>>());
+    }
+    assert!(pending > 20);
+    assert!(
+        db.head
+            .entries
+            .iter()
+            .any(|e| e.tier >= 7 && e.tier < BULK_TIER)
+    );
+    while db.merge.is_none() {
+        db.commit(&[WalOp::Delete(b"deep")]).unwrap();
+        db.flush(false).unwrap();
+    }
+    db.checkpoint().unwrap();
+    assert!(db.merge.is_none());
+    assert_eq!(db.stats().levels, 1);
+    drop(db);
+    assert_eq!(
+        read_all(&mut LiveDb::open(path).unwrap()),
+        expected.into_iter().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn background_carry_fences_publication_failures_and_recovers_the_complete_batch() {
+    for failure in 0..3 {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        let mut db = LiveDb::create(path).unwrap();
+        db.enable_background_merges().unwrap();
+        for i in 1..=11 {
+            db.commit(&[WalOp::Put(&[i], &[i])]).unwrap();
+            db.flush(false).unwrap();
+        }
+        assert!(db.merge.is_some());
+        db.commit(&[WalOp::Put(&[12], &[12]), WalOp::Delete(&[3])])
+            .unwrap();
+        match failure {
+            0 => {
+                // Reject a stale prepared result before publication.
+                db.head.entries[2].root[0] ^= 1;
+            }
+            1 => crate::live_files::FAIL_AFTER_RENAME.set(true),
+            _ => crate::live_files::FAIL_NEXT_REMOVE.set(true),
+        }
+        assert!(db.flush(false).is_err());
+        assert!(db.get(&[1]).is_err());
+        assert!(db.commit(&[WalOp::Delete(&[12])]).is_err());
+        drop(db);
+        let mut db = LiveDb::open(path).unwrap();
+        assert_eq!(db.sequence(), 12);
+        assert_eq!(
+            read_all(&mut db),
+            (1..=12)
+                .filter(|&i| i != 3)
+                .map(|i| (vec![i], vec![i]))
+                .collect::<Vec<_>>()
+        );
+        db.enable_background_merges().unwrap();
+        db.commit(&[WalOp::Put(&[13], &[13])]).unwrap();
+        db.flush(false).unwrap();
+        db.checkpoint().unwrap();
+    }
+}
