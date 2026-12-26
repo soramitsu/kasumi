@@ -469,6 +469,15 @@ test("the versioned terms page Checkout links to matches the current terms", asy
   assert.ok(current.includes(`Version ${plans.termsVersion}`), "terms page states its version");
 });
 
+test("prerender replaces adjacent translations and rejects nested or missing keys", async () => {
+  const { render } = await import("../scripts/prerender.mjs");
+  const translate = (html) => render(html, { en: { a: "A", b: "B" } }, "en", "/");
+  const span = (key, body = "") => `<span data-i18n="${key}">${body}</span>`;
+  assert.equal(translate(span("a", "<span>old</span>") + span("b")), span("a", "A") + span("b", "B"));
+  assert.throws(() => translate(span("a", span("b"))), /data-i18n="b" is nested inside data-i18n="a"/);
+  assert.throws(() => translate(span("y") + span("x") + span("y")), /keys missing from i18n\.js: y, x$/);
+});
+
 test("the prerendered language pages are current and localized", async () => {
   const { prerenderTargets, richHtml } = await import("../scripts/prerender.mjs");
   for (const { path, expected } of await prerenderTargets()) {

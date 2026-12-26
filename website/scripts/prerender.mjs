@@ -53,8 +53,7 @@ export function richHtml(text) {
     .join("");
 }
 
-// End index (exclusive) of the element whose opening tag ends at `from`,
-// counting nested elements with the same tag name.
+// Start of the closing tag, counting nested elements with the same tag name.
 function closingTag(html, tag, from) {
   const re = new RegExp(`<(/?)${tag}\\b[^>]*>`, "gi");
   re.lastIndex = from;
@@ -62,7 +61,7 @@ function closingTag(html, tag, from) {
   for (let m; (m = re.exec(html)); ) {
     if (m[0].endsWith("/>")) continue;
     depth += m[1] ? -1 : 1;
-    if (depth === 0) return { innerEnd: m.index, end: re.lastIndex };
+    if (depth === 0) return m.index;
   }
   throw new Error(`no closing </${tag}> after offset ${from}`);
 }
@@ -74,28 +73,26 @@ function setAttr(tag, name, value) {
 
 export function render(template, strings, lang, canonical) {
   const t = (key) => strings[lang][key] ?? strings.en[key];
-  let html = template;
 
-  // 1. Element text, replaced back to front so earlier offsets stay valid.
-  const opens = [...html.matchAll(/<([a-zA-Z][\w-]*)\b[^>]*\sdata-i18n="([^"]+)"[^>]*>/g)];
-  const spans = opens.map((m) => {
-    const innerStart = m.index + m[0].length;
-    return { tag: m[1], key: m[2], start: m.index, innerStart, ...closingTag(html, m[1], innerStart) };
-  });
-  spans.forEach((a, i) => {
-    const outer = spans.find((b, j) => j !== i && b.innerStart <= a.start && a.end <= b.innerEnd);
-    if (outer) throw new Error(`data-i18n="${a.key}" is nested inside data-i18n="${outer.key}"`);
-  });
-  let replaced = 0;
-  for (const s of [...spans].reverse()) {
-    const value = t(s.key);
-    if (value === undefined) continue;
-    html = html.slice(0, s.innerStart) + richHtml(value) + html.slice(s.innerEnd);
-    replaced++;
+  // 1. Copy unchanged markup between translated elements in source order.
+  const parts = [];
+  const missing = new Set();
+  let cursor = 0;
+  let previousKey;
+  for (const match of template.matchAll(/<([a-zA-Z][\w-]*)\b[^>]*\sdata-i18n="([^"]+)"[^>]*>/g)) {
+    const [open, tag, key] = match;
+    const start = match.index + open.length;
+    const end = closingTag(template, tag, start);
+    if (match.index < cursor) throw new Error(`data-i18n="${key}" is nested inside data-i18n="${previousKey}"`);
+    const value = t(key);
+    if (value === undefined) missing.add(key);
+    else parts.push(template.slice(cursor, start), richHtml(value));
+    cursor = end;
+    previousKey = key;
   }
-  const missing = spans.filter((s) => t(s.key) === undefined).map((s) => s.key);
-  if (missing.length) throw new Error(`keys missing from i18n.js: ${[...new Set(missing)].join(", ")}`);
-  if (replaced !== spans.length) throw new Error(`replaced ${replaced} of ${spans.length} data-i18n elements`);
+  if (missing.size) throw new Error(`keys missing from i18n.js: ${[...missing].join(", ")}`);
+  parts.push(template.slice(cursor));
+  let html = parts.join("");
 
   // 2. Attributes.
   html = html.replace(/<[a-zA-Z][\w-]*\b[^>]*\sdata-i18n-attr="([^"]+)"[^>]*>/g, (tag, spec) => {
