@@ -599,8 +599,7 @@ async fn aborted_listener_retains_http1_and_http2_requests_until_exact_nested_jo
             .unwrap();
         let weak = node.locator();
         let mut weak_retirement = node.clone().retire();
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let rcgen::CertifiedKey { cert, signing_key } = crate::tls::fixture_identity().unwrap();
         let identity = TlsIdentity::from_pem(
             cert.pem().as_bytes(),
             signing_key.serialize_pem().as_bytes(),
@@ -630,13 +629,10 @@ async fn aborted_listener_retains_http1_and_http2_requests_until_exact_nested_jo
             Arc::new(Audit),
             shutdown,
         ));
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .add_root_certificate(reqwest::Certificate::from_pem(cert.pem().as_bytes()).unwrap());
         let client = if http2 {
-            client.http2_prior_knowledge()
+            crate::tls::fixture_client(cert.pem().as_bytes(), None).http2_prior_knowledge()
         } else {
-            client.http1_only()
+            crate::tls::fixture_http1_client(cert.pem().as_bytes())
         }
         .build()
         .unwrap();

@@ -11,6 +11,7 @@ description = "Self-hosted Kasumi database, authority and operator binaries."
 test-utils = ["kasumi-store/test-utils"]
 
 [dependencies]
+aws-lc-rs = { version = "1.18.1", default-features = false, features = ["aws-lc-sys"] }
 ring = "0.17"
 kasumi-clock.workspace = true
 kasumi-authority.workspace = true
@@ -49,16 +50,17 @@ sha2.workspace = true
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-auto", "http1", "http2", "tokio", "service"] }
 base64 = "0.22"
-rcgen = { version = "0.14", features = ["x509-parser"] }
+rcgen = { version = "0.14.10", features = ["aws_lc_rs", "x509-parser"] }
 time = { version = "0.3", features = ["formatting"] }
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "json", "registry", "std"] }
 
 [dev-dependencies]
+kasumi-transport = { workspace = true, features = ["test-utils"] }
 kasumi-private-evidence = { path = "../kasumi-private-evidence" }
 kasumi-raft = { workspace = true, features = ["test-utils"] }
 kasumi-engine = { workspace = true, features = ["test-utils"] }
 kasumi-serving = { workspace = true, features = ["test-utils"] }
 base64 = "0.22"
-rcgen = { version = "0.14", features = ["x509-parser"] }
+rcgen = { version = "0.14.10", features = ["aws_lc_rs", "x509-parser"] }
 tempfile.workspace = true
 kasumi-store = { workspace = true, features = ["test-utils"] }

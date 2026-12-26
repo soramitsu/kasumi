@@ -10,7 +10,7 @@ FENCES = {
     ('query_seek', 'fn source_digest('): 'abccd90fff82ebe47bc20a166c82d74936e5b98531a2eabaa958cfc4ebb99bc8',
     ('query_seek', 'fn expired('): 'd11e846f3a487b730dc78afeab7a0d4fae53cd1ccbbcbdf55b306f967459c40f',
     ('service', 'fn query_digest('): '1c6dd84852b3cd2076e9d2ccf2dd898fe9d9b87996db6988028b10d65406b828',
-    ('query_seek', 'pub(super) fn seek_page('): '7716483efbbb0b19db0bafc41eb6b4d7cd726e2c9e60c1926fa1e54167ffd280',
+    ('query_seek', 'pub(super) fn seek_page('): 'ff8c9b3bcddb0ada061ef0f15fbb28d8d6f84c55f9b0b4ab2599329c308cae1f',
 }
 FRAGMENTS = {
     ('query_seek', 'pub(super) fn decode('): ['ErrorCode::InvalidArgument', 'serde_json::from_slice(&hex::decode(token)'],
@@ -24,7 +24,8 @@ FRAGMENTS = {
     ('query_seek', 'pub(super) fn seek_page('): ['cancellation.check()?', '.get(&request.collection)', 'ErrorCode::NotFound',
         'memory.reserve(query_input_workspace(', '.map(SeekCursor::decode)', '.map_or(state.revision, |cursor| cursor.revision)',
         'let source = source_digest(state, request, revision)?', 'cursor.revision == 0 || cursor.revision > state.revision || cursor.source != source',
-        'return Err(expired()); } let page', 'cursor.as_ref().map(|cursor| cursor.after.as_slice())',
+        'return Err(expired()); } if let Some(shared) = reads.shared() { shared.selected().prepare_seek(request.page_size()); } let page',
+        'cursor.as_ref().map(|cursor| cursor.after.as_slice())',
         'page.rows.iter().any(|row| row.version > revision)', 'return Err(expired()); } let cursor', 'let cursor = SeekCursor { revision, source, after, }',
         'Some(cursor.encode()?)','Ok(QueryResponse { revision, rows: page.rows, aggregates: Vec::new(), cursor, })'],
 }

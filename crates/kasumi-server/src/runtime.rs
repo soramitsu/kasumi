@@ -4559,12 +4559,25 @@ mod lifecycle_tests {
     }
 
     fn certificate_files(dir: &Path) -> (TlsFiles, Vec<u8>) {
-        let rcgen::CertifiedKey { cert, signing_key } =
+        save_certificate(dir, "server", crate::tls::fixture_identity().unwrap())
+    }
+
+    fn external_certificate_files(dir: &Path) -> (TlsFiles, Vec<u8>) {
+        let identity =
             rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()])
                 .unwrap();
+        save_certificate(dir, "external", identity)
+    }
+
+    fn save_certificate(
+        dir: &Path,
+        name: &str,
+        identity: rcgen::CertifiedKey<rcgen::KeyPair>,
+    ) -> (TlsFiles, Vec<u8>) {
+        let rcgen::CertifiedKey { cert, signing_key } = identity;
         let files = TlsFiles {
-            certificate: dir.join("server.pem"),
-            private_key: dir.join("server-key.pem"),
+            certificate: dir.join(format!("{name}.pem")),
+            private_key: dir.join(format!("{name}-key.pem")),
         };
         let pem = cert.pem().into_bytes();
         std::fs::write(&files.certificate, &pem).unwrap();
@@ -4675,12 +4688,7 @@ mod lifecycle_tests {
                 Arc::new(FixtureAudit),
                 notices.clone(),
             ));
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .http1_only()
-                .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
-                .build()
-                .unwrap();
+            let client = crate::tls::fixture_http1_client(&pem).build().unwrap();
             let response = tokio::spawn(async move {
                 client
                     .post(endpoint)
@@ -5149,6 +5157,7 @@ mod lifecycle_tests {
      {
         let dir = kasumi_store::test_utils::private_tempdir().unwrap();
         let (files, pem) = certificate_files(dir.path());
+        let (external, _) = external_certificate_files(dir.path());
         let mock_socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let transit_endpoint = format!(
             "https://localhost:{}",
@@ -5160,8 +5169,7 @@ mod lifecycle_tests {
         let (mock_stop, mock_shutdown) = watch::channel(false);
         let mock = tokio::spawn(tls::serve_tls(
             mock_socket,
-            kasumi_transport::server_config(&files.load().unwrap(), ClientAuthentication::OAuth)
-                .unwrap(),
+            kasumi_transport::external_service_fixture(&external.load().unwrap()).unwrap(),
             router,
             ListenerLimits::default(),
             Arc::new(FixtureAudit),
@@ -5197,7 +5205,7 @@ mod lifecycle_tests {
         ) {
             let transit = transit.transit_mut().unwrap();
             transit.endpoint = transit_endpoint.clone();
-            transit.ca_certificate = files.certificate.clone();
+            transit.ca_certificate = external.certificate.clone();
         }
         let context = RequestContext {
             authorization: kasumi_types::RequestAuthorization::service_identity(),
@@ -5206,10 +5214,7 @@ mod lifecycle_tests {
             scopes: BTreeSet::from([Action::Read, Action::Write, Action::Admin, Action::Audit]),
             request_id: uuid::Uuid::new_v4().to_string(),
         };
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .min_tls_version(reqwest::tls::Version::TLS_1_3)
-            .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        let client = crate::tls::fixture_client(&pem, None)
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
@@ -5775,7 +5780,7 @@ mod lifecycle_tests {
         .unwrap();
         fixture_stage!("prepared cluster storage");
         let storage = cluster_storage.storage.clone();
-        let (mock_files, _) = certificate_files(dir.path());
+        let (mock_files, _) = external_certificate_files(dir.path());
         fixture_stage!("binding mock KMS listener");
         let mock_socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
         fixture_stage!("bound mock KMS listener");
@@ -5785,11 +5790,8 @@ mod lifecycle_tests {
         );
         let (mock_stop, mock_shutdown) = watch::channel(false);
         let mock_socket = mock_socket.into_std().unwrap();
-        let mock_tls = kasumi_transport::server_config(
-            &mock_files.load().unwrap(),
-            ClientAuthentication::OAuth,
-        )
-        .unwrap();
+        let mock_tls =
+            kasumi_transport::external_service_fixture(&mock_files.load().unwrap()).unwrap();
         let mock_router = Router::new()
             .route("/v1/transit/{*operation}", post(transit))
             .route(
@@ -5826,7 +5828,7 @@ mod lifecycle_tests {
             rcgen::KeyUsagePurpose::CrlSign,
             rcgen::KeyUsagePurpose::DigitalSignature,
         ];
-        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let ca_cert = ca_params.self_signed(&ca_key).unwrap();
         let issuer = rcgen::Issuer::new(ca_params, ca_key);
         let ca_path = dir.path().join("cluster-ca.pem");
@@ -5847,7 +5849,7 @@ mod lifecycle_tests {
                 rcgen::ExtendedKeyUsagePurpose::ClientAuth,
             ];
             params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-            let key = rcgen::KeyPair::generate().unwrap();
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
             let cert = params.signed_by(&key, &issuer).unwrap();
             let identity = TlsFiles {
                 certificate: dir.path().join(format!("node{node}.pem")),

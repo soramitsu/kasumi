@@ -41,7 +41,9 @@ explicit receipts, authorization, and recoverable operations.
   whole batch when the state you observed is no longer true.
 - **Isolation you can operate.** Tenants have separate policy, credentials,
   encrypted storage, audit records, and (in replicated mode) Raft groups.
-  Network access uses TLS 1.3, mTLS, pinned server certificates, and bearer
+  Every Kasumi connection uses TLS 1.3 with hybrid X25519MLKEM768 key exchange
+  and ML-DSA-65 certificates and handshake signatures.
+  Native clients also require mutual TLS, pinned server certificates, and bearer
   credentials.
 - **A useful interface for people and agents.** Use the Rust SDK for services,
   <code>kasumictl</code> for scripts and debugging, native Protobuf for other

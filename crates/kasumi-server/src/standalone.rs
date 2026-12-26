@@ -1861,7 +1861,7 @@ fn generate_ca() -> Result<(rcgen::Certificate, rcgen::KeyPair)> {
         rcgen::KeyUsagePurpose::KeyCertSign,
         rcgen::KeyUsagePurpose::CrlSign,
     ];
-    let key = rcgen::KeyPair::generate()?;
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
     Ok((parameters.self_signed(&key)?, key))
 }
 /// The client certificates a new installation generates in `profiles/`: the
@@ -1883,7 +1883,7 @@ fn leaf(
     } else {
         rcgen::ExtendedKeyUsagePurpose::ServerAuth
     }];
-    let key = rcgen::KeyPair::generate()?;
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
     let certificate = parameters.signed_by(&key, issuer)?;
     Ok((
         certificate.pem(),

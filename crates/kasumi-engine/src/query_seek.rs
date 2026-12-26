@@ -104,6 +104,9 @@ pub(super) fn seek_page(
     {
         return Err(expired());
     }
+    if let Some(shared) = reads.shared() {
+        shared.selected().prepare_seek(request.page_size());
+    }
     let page = generation
         .indexes
         .seek_page(
