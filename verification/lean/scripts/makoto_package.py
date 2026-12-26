@@ -34,7 +34,7 @@ QUERY_SCRIPT = "crates/kasumi-query/makoto/regenerate.py"
 # axioms and the loop over all declarations. A new package only adds names.
 AUDIT_PROGRAM = "defb6eaaeed792a5"
 # check.py without its list of source checks, and the settings of the Lean build.
-CHECKER = "49d57f3359a68321"
+CHECKER = "0bb3c97db647f62e"
 LEAN_SETTINGS = {
     LEAN + "lakefile.toml": "f1ebee4f475f9626",
     LEAN + "lean-toolchain": "4232bc8095444f23",

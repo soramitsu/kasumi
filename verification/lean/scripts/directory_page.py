@@ -38,8 +38,10 @@ SHARED = "crates/kasumi-query/makoto/regenerate.py"
 WALK = KV + "src/directory_walk.rs"
 REACHABILITY = KV + "src/directory_reachability.rs"
 UPDATE = KV + "src/directory_update.rs"
+PATHS = KV + "src/directory_paths.rs"
 PACK = KV + "src/directory_pack.rs"
 CACHE = KV + "src/cache.rs"
+RECENT = KV + "src/cache_recent.rs"
 PAGE_CACHE = KV + "src/page_cache.rs"
 ARENA = KV + "src/arena.rs"
 WARM = KV + "src/disk_warm.rs"
@@ -1499,6 +1501,8 @@ RECEIVERS = {
     (ORDINAL, "DirectoryReader::at_ordinal"): "5fcd66e233043661",
     (ORDINAL, "DirectoryReader::ordinal_after"): "3e5886d6f851e15f",
     (LEAF, "DirectoryReader::leaf_after"): "6ca11e752e257195",
+    (PATHS, "Paths::load"): "5c6c14481e393974",
+    (PATHS, "Span::check"): "4ff2225a2d9399a8",
     (CACHE, "CachedBytes::validated"): "544c2efb3428469b",
     (CACHE, "CachedBytes::record_validated"): "9630f0feab5051c0",
     (ARENA, "DirectoryArenaBackend::page_check"): "4f14db2c073abdd4",
@@ -1516,6 +1520,7 @@ STATEMENTS_OF_CALLERS = {
     (CACHE, "NativeCache::load"): "b79dc8c07211d7b7",
     (CACHE, "NativeCache::load_if_fits"): "b79dc8c07211d7b7",
     (CACHE, "NativeCache::load_or_read_into"): "b79dc8c07211d7b7",
+    (RECENT, "Recent::insert"): "a303765e04b963f2",
     (DIRECTORY, ""): "196f2ccb35aa2280",
     (PACK, "Context::parent"): "ab45940b567cd6c0",
     (UPDATE, "DirectoryMutator::rewrite_leaf"): "f607af833e4ae8d2",
@@ -1525,9 +1530,11 @@ STATEMENTS_OF_CALLERS = {
     (CRATE, ""): "896bbaea2fddfa21",
 }
 SCOPES = {
-    DIRECTORY: "29ec8fcaa8f560e5",
+    DIRECTORY: "11b148963dc429f1",
     ORDINAL: "3d2416f22ac1a21f",
     LEAF: "e34d43d2c667be6e",
+    UPDATE: "b30752783bc1b57e",
+    PATHS: "d39963a490e39689",
 }
 
 PACKAGED = Package(

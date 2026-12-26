@@ -3,8 +3,9 @@
 //! Compiled only with the `sync-trace` feature; the default build turns every
 //! hook into its plain operation. With the feature, each durable
 //! synchronization issued by NodeDisk and scratch owners is counted and timed
-//! under the call site that requested it, and NodeDisk state-lock contention
-//! is timed. When `KASUMI_SYNC_TRACE_SECS` is set, a detached thread prints one
+//! under the call site that requested it, NodeDisk state-lock contention is
+//! timed, and the reads and writes of the native group's segment and directory
+//! files are counted with their bytes and time. When `KASUMI_SYNC_TRACE_SECS` is set, a detached thread prints one
 //! line of per-interval deltas to stderr. Labels never carry payloads, paths or
 //! identities.
 
@@ -14,6 +15,16 @@
 pub(crate) enum Lock {
     State,
     File,
+}
+
+/// Which files of a native group a counted transfer read or wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub(crate) enum Transfer {
+    SegmentRead,
+    DirectoryRead,
+    SegmentWrite,
+    DirectoryWrite,
 }
 
 /// The requesting call site of a synchronization, from the innermost label.
@@ -71,6 +82,10 @@ mod imp {
         operation()
     }
     #[inline(always)]
+    pub(crate) fn transfer<R>(_: super::Transfer, _: usize, operation: impl FnOnce() -> R) -> R {
+        operation()
+    }
+    #[inline(always)]
     pub(crate) fn skipped() {}
     #[inline(always)]
     pub(crate) fn commit(_: &std::path::Path) {}
@@ -85,7 +100,7 @@ mod imp {
 
 #[cfg(feature = "sync-trace")]
 mod imp {
-    use super::{Lock, SITES, Site};
+    use super::{Lock, SITES, Site, Transfer};
     use std::cell::Cell;
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     use std::time::{Duration, Instant};
@@ -95,6 +110,14 @@ mod imp {
     static NANOS: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
     static SKIPPED: [AtomicU64; COUNT] = [const { AtomicU64::new(0) }; COUNT];
     static COMMITS: AtomicU64 = AtomicU64::new(0);
+    const TRANSFERS: [&str; 4] = [
+        "segment_read",
+        "directory_read",
+        "segment_write",
+        "directory_write",
+    ];
+    // Calls, bytes and nanoseconds of each transfer kind.
+    static MOVED: [[AtomicU64; 3]; 4] = [const { [const { AtomicU64::new(0) }; 3] }; 4];
     // Commit counts by the last two components of the group path.
     static GROUPS: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
     // Commit counts by caller frames, only with KASUMI_SYNC_TRACE_STACKS=1.
@@ -224,6 +247,16 @@ mod imp {
         result
     }
 
+    pub(crate) fn transfer<R>(kind: Transfer, bytes: usize, operation: impl FnOnce() -> R) -> R {
+        let started = Instant::now();
+        let result = operation();
+        let moved = &MOVED[kind as usize];
+        moved[0].fetch_add(1, Relaxed);
+        moved[1].fetch_add(bytes as u64, Relaxed);
+        moved[2].fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
+        result
+    }
+
     pub(crate) fn skipped() {
         SKIPPED[CURRENT.with(Cell::get) as usize].fetch_add(1, Relaxed);
     }
@@ -307,7 +340,13 @@ mod imp {
                 ],
             )
         };
+        let moved = || {
+            MOVED
+                .each_ref()
+                .map(|kind| kind.each_ref().map(|value| value.load(Relaxed)))
+        };
         let mut previous = snapshot();
+        let mut previous_moved = moved();
         let mut previous_groups: Vec<(String, u64)> = Vec::new();
         let started = Instant::now();
         loop {
@@ -340,6 +379,13 @@ mod imp {
                 }
             }
             line.push_str(&format!(" syncs={syncs} sync_ms={}", nanos / 1_000_000));
+            let current_moved = moved();
+            for (index, name) in TRANSFERS.iter().enumerate() {
+                let [calls, bytes, nanos] =
+                    [0, 1, 2].map(|part| current_moved[index][part] - previous_moved[index][part]);
+                line.push_str(&format!(" {name}={calls}/{bytes}B/{}ms", nanos / 1_000_000));
+            }
+            previous_moved = current_moved;
             let groups = GROUPS
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
@@ -374,7 +420,7 @@ mod imp {
     }
 }
 
-pub(crate) use imp::{commit, lock, site, skipped, sync};
+pub(crate) use imp::{commit, lock, site, skipped, sync, transfer};
 
 #[cfg(all(test, feature = "sync-trace"))]
 mod tests {

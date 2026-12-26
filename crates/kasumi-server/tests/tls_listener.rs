@@ -195,12 +195,23 @@ async fn mutual_tls_requires_trusted_client_and_rejects_tls12() -> Result<()> {
             .await
             .is_err()
     );
+    // Use the real ML-DSA identity so the legacy protocol probe reaches
+    // the listener rather than failing to load a key in the client.
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from_pem_slice(ca.pem.as_bytes())?)?;
+    let legacy_tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS12])?
+    .with_root_certificates(roots)
+    .with_client_auth_cert(
+        vec![CertificateDer::from_pem_slice(service.cert.as_bytes())?],
+        PrivateKeyDer::from_pem_slice(service.key.as_bytes())?,
+    )?;
     let legacy = reqwest::Client::builder()
         .no_proxy()
-        .add_root_certificate(reqwest::Certificate::from_pem(ca.pem.as_bytes())?)
-        .identity(service.reqwest()?)
-        .min_tls_version(reqwest::tls::Version::TLS_1_2)
-        .max_tls_version(reqwest::tls::Version::TLS_1_2)
+        .use_preconfigured_tls(legacy_tls)
         .build()?;
     assert!(legacy.get(&endpoint).send().await.is_err());
     tokio::time::timeout(std::time::Duration::from_secs(2), async {

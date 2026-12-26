@@ -12,6 +12,7 @@ webhook signatures with `node:crypto`.
 | --- | --- |
 | `public/index.html`, `public/assets/site.{css,js}` | Landing page template (English, served at `/`) and its 3D parallax scene and behaviour |
 | `public/assets/i18n.js` | All page text in English and Japanese, keyed by `data-i18n` attributes |
+| `public/assets/motion.js` | Landing page motion: wind, light on the sea, the commit simulation, code that prints itself |
 | `public/ja.html`, `public/en.html` | Prerendered language routes `/ja` and `/en` (generated; do not edit) |
 | `scripts/prerender.mjs` | Writes `ja.html`, `en.html` and the text of `index.html` from `i18n.js` |
 | `public/assets/plans.js` | **Single source of support-plan data**: tiers, prices, comparison matrix, severities, and the `selfServeOpen` sales switch |

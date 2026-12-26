@@ -358,8 +358,7 @@ impl Fixture {
             audit.clone(),
         )
         .await?;
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+        let rcgen::CertifiedKey { cert, signing_key } = crate::tls::fixture_identity()?;
         let identity = kasumi_transport::TlsIdentity::from_pem(
             cert.pem().as_bytes(),
             signing_key.serialize_pem().as_bytes(),

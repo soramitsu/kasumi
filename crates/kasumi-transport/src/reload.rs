@@ -80,8 +80,16 @@ mod tests {
     use super::*;
     #[test]
     fn failed_replacement_preserves_complete_previous_generation() {
-        let first = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-        let second = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let make_identity = || {
+            let signing_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
+            let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+                .unwrap()
+                .self_signed(&signing_key)
+                .unwrap();
+            rcgen::CertifiedKey { cert, signing_key }
+        };
+        let first = make_identity();
+        let second = make_identity();
         let identity = TlsIdentity::from_pem(
             first.cert.pem().as_bytes(),
             first.signing_key.serialize_pem().as_bytes(),

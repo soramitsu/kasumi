@@ -502,10 +502,7 @@ impl ClusterNetwork {
 
     fn bootstrap(sha256: String, access: BootstrapAccess) -> Result<BootstrapFence> {
         ensure!(
-            sha256.len() == 64
-                && sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            kasumi_types::is_sha256_hex(&sha256),
             "invalid bootstrap fingerprint"
         );
         access()?;

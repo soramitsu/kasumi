@@ -1702,7 +1702,7 @@ mod tests {
     /// any credential read or connection attempt, exactly as StopLocal's
     /// lifecycle lease acquisition did when no member replied in time.
     fn installed_endpoint() -> std::collections::BTreeMap<u64, kasumi_client::KasumiClientConfig> {
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = rcgen::CertificateParams::new(vec!["localhost".into()])
             .unwrap()
             .self_signed(&key)

@@ -135,6 +135,8 @@ persistence, indexing, authentication, concurrency, hardware and audit settings.
 The [Redis comparison](REDIS-COMPARISON.md) is such a run: standalone Kasumi
 against Redis 8 with matched TLS, client certificates, durability, key space and
 document bytes, using `benchmarks/redis-comparison/run.py`.
+The [audited read benchmark](STRICT-READ.md) measures a node of many tenants
+whose reads each wait for their own durable audit record.
 
 ## Build and run
 

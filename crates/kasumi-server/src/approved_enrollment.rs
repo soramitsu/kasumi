@@ -5,7 +5,7 @@ use super::Proposal;
 use anyhow::{Result, ensure};
 use kasumi_engine::admission::{NodeAdmission, Reservation};
 use kasumi_query::QueryCancellation;
-use kasumi_types::{Action, Error, ErrorCode, Grant, SharedDocument};
+use kasumi_types::{Action, Error, ErrorCode, Grant, SharedDocument, heap_quote};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{mem::size_of, sync::Arc};
@@ -61,25 +61,10 @@ fn mul(a: u64, b: u64) -> Result<u64> {
     a.checked_mul(b).ok_or_else(|| overflow().into())
 }
 fn backing(bytes: usize) -> Result<u64> {
-    if bytes == 0 {
-        return Ok(0);
-    }
-    if bytes > isize::MAX as usize {
-        return Err(overflow().into());
-    }
-    bytes
-        .checked_next_power_of_two()
-        .and_then(|n| n.checked_add(64))
-        .and_then(|n| u64::try_from(n).ok())
-        .ok_or_else(|| overflow().into())
+    heap_quote::allocation(u64::try_from(bytes)?).ok_or_else(|| overflow().into())
 }
-fn tree<K, V>(n: usize) -> Result<u64> {
-    let bytes = size_of::<K>()
-        .checked_add(size_of::<V>())
-        .and_then(|n| n.checked_mul(11))
-        .and_then(|n| n.checked_add(16 * size_of::<usize>()))
-        .ok_or_else(overflow)?;
-    mul(u64::try_from(n)?, backing(bytes)?)
+fn tree<K, V>(entries: usize) -> Result<u64> {
+    heap_quote::btree::<K, V>(entries).ok_or_else(|| overflow().into())
 }
 fn vector<T>(n: usize) -> Result<u64> {
     // Serde's capped size hint and RawVec growth can reserve more than the

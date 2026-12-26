@@ -1,0 +1,28 @@
+[package]
+name = "kasumi-console"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Local web console that administers a running Kasumi instance."
+
+[dependencies]
+anyhow.workspace = true
+axum = "0.8"
+hex.workspace = true
+kasumi-client.workspace = true
+kasumi-server = { path = "../kasumi-server" }
+kasumi-transport.workspace = true
+kasumi-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tonic = { version = "0.14", default-features = false, features = ["router", "transport", "codegen", "tls-ring"] }
+uuid.workspace = true
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile.workspace = true
+tower = { version = "0.5", features = ["util"] }

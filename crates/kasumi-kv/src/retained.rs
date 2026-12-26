@@ -1476,29 +1476,9 @@ mod tests {
 
         fn owner_failed(&self) {}
 
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
+        crate::cache_test::cache_memory_methods!(crate::cache_test);
     }
-    impl crate::cache_test::Provider for Permit {
-        fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
-            let _ = first;
-            let _ = bytes;
-            Ok(())
-        }
-        fn release_cache(&self, bytes: u64, last: bool) {
-            let _ = (bytes, last);
-        }
-    }
+    impl crate::cache_test::Provider for Permit {}
 
     fn builder() -> Builder {
         Database::builder(Arc::new(Permit), [61; 16], CacheConfig::default())

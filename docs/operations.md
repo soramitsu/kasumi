@@ -212,6 +212,27 @@ forwarding decision, fatal state, or key seal stops the barrier instead of using
 an earlier confirmation. This is bounded server work and is included in measured
 API latency.
 
+Kasumi listeners and the Rust clients require TLS 1.3 with the hybrid
+`X25519MLKEM768` group and either AES-256-GCM or ChaCha20-Poly1305. Each new
+connection performs a full handshake. All installation CA, server and client
+certificate keys and signatures must use ML-DSA-65. TLS accepts only the
+`mldsa65` handshake signature scheme. Existing client admission, certificate
+pinning and application credential checks still apply.
+Coordinate upgrades across nodes, SDKs, `kasumictl`, credential watchers,
+MCP clients and health probes. Python probes need an OpenSSL build that offers
+`X25519MLKEM768` and `mldsa65`. A classical-only client cannot connect or renew a credential.
+External S3, Transit and JWKS services keep their own TLS settings.
+
+New standalone installations issue these certificates automatically.
+The stopped `maintenance rotate-certificates` command retains the installed
+CA. For an existing classical installation, first plan a coordinated
+replacement of the CA, its private key, listener certificates and all client
+profiles. Preserve a consistent offline recovery point. A leaf rotation alone
+cannot upgrade the root. Include every external copy of a client identity and
+its certificate-bound credential in the migration. Verify each CA, hostname,
+leaf pin, admitted client and credential before reopening access. Keep
+application signing keys separate from the TLS CA.
+
 Restrict the peer listener to approved cluster peers, and native/admin
 listeners to clients with the configured mTLS trust. MCP uses the separate
 TLS 1.3 endpoint with verified OAuth. Tokens must match the configured issuer,

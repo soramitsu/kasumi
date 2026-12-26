@@ -389,19 +389,19 @@ impl Client {
                 )
             }
             Protocol::Mcp => {
-                let mut builder = reqwest::Client::builder()
+                let identity = certificate
+                    .as_ref()
+                    .zip(key.as_ref())
+                    .map(|(cert, key)| TlsIdentity::from_pem(cert, key))
+                    .transpose()?;
+                let builder = reqwest::Client::builder()
                     .https_only(true)
-                    .min_tls_version(reqwest::tls::Version::TLS_1_3)
-                    .max_tls_version(reqwest::tls::Version::TLS_1_3)
-                    .tls_built_in_root_certs(false)
-                    .add_root_certificate(reqwest::Certificate::from_pem(&ca)?)
+                    .use_preconfigured_tls(kasumi_transport::mcp_client_config(
+                        &ca,
+                        identity.as_ref(),
+                    )?)
                     .redirect(reqwest::redirect::Policy::none())
                     .timeout(Duration::from_secs(30));
-                if let (Some(certificate), Some(key)) = (&certificate, &key) {
-                    let mut pem = Zeroizing::new(certificate.clone());
-                    pem.extend_from_slice(key);
-                    builder = builder.identity(reqwest::Identity::from_pem(&pem)?);
-                }
                 Self::Mcp {
                     http: builder.build()?,
                     endpoint: config.endpoint.clone(),

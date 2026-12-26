@@ -1907,11 +1907,13 @@ async fn strict_empty_discovery_and_audit_failure(replicated: bool) {
     let repeated = db.shutdown().await.unwrap_err();
     assert_eq!(
         failure.completion(),
-        kasumi_types::drain::DrainCompletion::Complete
+        kasumi_types::drain::DrainCompletion::Complete,
+        "{failure:?}"
     );
     assert_eq!(
         repeated.completion(),
-        kasumi_types::drain::DrainCompletion::Complete
+        kasumi_types::drain::DrainCompletion::Complete,
+        "{repeated:?}"
     );
     assert_eq!(failure.issues().len(), 2, "{failure:?}");
     assert_eq!(repeated.issues().len(), 2, "{repeated:?}");
