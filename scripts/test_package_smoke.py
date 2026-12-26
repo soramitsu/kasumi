@@ -138,6 +138,20 @@ class PackageSmokeTests(ImageFixture):
             accept()
         delivered[key]["file"] = owned.ref(self.root, self.package)
 
+        def reverse_inputs(report):
+            report["configurations"].reverse()
+        self.rewrite(custody, reverse_inputs)
+        with self.assertRaisesRegex(ValueError, "configuration roster differs"):
+            accept()
+        self.rewrite(custody, reverse_inputs)
+
+        def change_port(report, delta):
+            report["invocation"]["parameters"]["base_port"] += delta
+        self.rewrite(custody, lambda report: change_port(report, 1))
+        with self.assertRaisesRegex(ValueError, "configuration changed: network"):
+            accept()
+        self.rewrite(custody, lambda report: change_port(report, -1))
+
         def substitute(report):
             by_id = {item["id"]: item for item in report["processes"]}
             by_id["native-2"]["log"] = by_id["native-1"]["log"]

@@ -8,11 +8,9 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
-import socket
 import sys
 import tarfile
 import tempfile
-import time
 
 if __name__ == "__main__":
     scripts = Path(__file__).resolve().parent
@@ -28,12 +26,12 @@ import domain_run
 from domain_run import require
 import package_release as package
 import repeatable_assembly as owned
-from run_oci_smoke import init_inputs, TENANT
+import standalone_install as install
 from release_gate import sha256
 
 KIND = "package-smoke"
 RUNNER = "scripts/run_package_smoke.py"
-MODULES = ("scripts/run_oci_smoke.py", "scripts/oci_image.py", "scripts/mcp_probe.py")
+MODULES = ("scripts/standalone_install.py", "scripts/mcp_probe.py")
 TIMEOUT = 180
 DAEMON_COMMAND = "daemon"
 
@@ -71,21 +69,6 @@ def unpack(archive, destination):
     return {"package_sha256": digest, "binaries": binaries}
 
 
-def wait_for_listeners(port):
-    """Wait for loopback listeners. Subsequent native and MCP calls authenticate both peers."""
-    deadline = time.monotonic() + 90
-    for selected in [port, port + 1]:
-        while True:
-            try:
-                with socket.create_connection(("127.0.0.1", selected), timeout=.5):
-                    break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(.1)
-    return {"listeners": [port, port + 1]}
-
-
 def steps(parameters, source, configurations):
     private = Path(parameters["private_root"])
     installation = private / "installation"
@@ -97,10 +80,7 @@ def steps(parameters, source, configurations):
     helper = python + [str(Path(source) / RUNNER)]
     daemon = str(binaries / "kasumid")
     result = [("unpack", "fresh-install", helper + ["unpack", parameters["package"], str(binaries)]),
-              ("init", "initialize", [daemon, "init", "--mode", "standalone", str(installation),
-                                      *[arg for key in sorted(configurations)
-                                        for arg in ("--" + key, configurations[key])],
-                                      "--tenant", TENANT])]
+              ("init", "initialize", [daemon, *install.init_args(installation, configurations)])]
     for i in (1, 2):
         result.extend([
             (f"daemon-{i:04}", "restart" if i == 1 else "clean-stop",
@@ -147,12 +127,7 @@ def execute(run, params):
     functional = owned.read(run.evidence / "evidence.json")
     require(sha256(params["python"]) == functional["python_executable"]["sha256"],
             "package smoke interpreter differs from the selected functional input")
-    retained = {}
-    for key, value in sorted(init_inputs(params["base_port"]).items()):
-        path = run.output / (key + ".json")
-        with path.open("x") as stream:
-            json.dump(value, stream, sort_keys=True)
-        retained[key] = str(run.configuration(key, path))
+    retained = install.retain_inputs(run, params["base_port"], durable=False)
     run.start_services(1200, 0, 0)
     outputs = {}
     for step, scenario, command in steps(params, run.source, retained):
@@ -191,15 +166,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
     artifact = artifacts["package:" + target]["file"]
     require(domain["artifacts"] == {"package:" + target: artifact["sha256"]}
             and params["package_sha256"] == artifact["sha256"], "smoked another package")
-    expected = init_inputs(params["base_port"])
-    require([item["id"] for item in report["configurations"]] == sorted(expected),
-            "package smoke configuration roster differs")
-    paths = {}
-    for item in report["configurations"]:
-        name = item["id"]
-        require(acceptance.json_reference(custody, item["file"]) == expected[name],
-                "package smoke configuration changed: " + name)
-        paths[name] = str(Path(report["custody_root"]) / item["file"]["path"])
+    paths = install.replay_inputs(facts, "package smoke")
     source = Path(report["evidence_root"]) / "source"
     planned = steps(params, source, paths)
     require([item["id"] for item in report["processes"]] == [item[0] for item in planned],
@@ -248,7 +215,7 @@ def main():
         print(json.dumps(unpack(sys.argv[2], sys.argv[3]), sort_keys=True))
         return
     if sys.argv[1:2] == ["listeners"] and len(sys.argv) == 3:
-        print(json.dumps(wait_for_listeners(int(sys.argv[2]))))
+        print(json.dumps(install.wait_for_listeners(int(sys.argv[2]), 2)))
         return
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("evidence", "journal", "output", "package"):

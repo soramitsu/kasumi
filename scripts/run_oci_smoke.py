@@ -44,29 +44,19 @@ import gate_process
 import oci_image
 import repeatable_assembly as owned
 from release_gate import sha256
+from standalone_install import init_args, init_inputs
 
 KIND = "oci-smoke"
 RUNNER = "scripts/run_oci_smoke.py"
-MODULES = ("scripts/oci_image.py", "scripts/mcp_probe.py")
+MODULES = ("scripts/oci_image.py", "scripts/mcp_probe.py", "scripts/standalone_install.py")
 INSTALLATION = "/var/lib/kasumi/installation"
 INPUTS = "/var/lib/kasumi/inputs"
 CONTROL = "/opt/kasumi/bin/kasumictl"
-TENANT = "smoke"
 TIMEOUT = 600
 READY_POLLS = 300
 OWNER_LABEL = "io.kasumi.smoke.owner"
 MCP_FILES = ("kasumi.json", "profiles/mcp.json", "profiles/mcp.token",
              "profiles/client.pem", "profiles/client-key.pem", "tls/ca.pem", "tls/mcp.pem")
-POLICIES = {"directory-policy": {"extent_bytes": 10485760, "max_entries": 32768},
-            "file-allocation-policy": {"maximum_extra_extent_bytes": 1048576},
-            "tenant-audit-placements": {"__kasumi_control": {"kind": "local_replica_only"},
-                                        TENANT: {"kind": "local_replica_only"}}}
-
-
-def init_inputs(port):
-    return {**POLICIES, "network": {
-        "mcp_listen": f"127.0.0.1:{port}", "mcp_public_url": f"https://localhost:{port}/mcp",
-        "native_listen": f"127.0.0.1:{port + 1}", "admin_listen": f"127.0.0.1:{port + 2}"}}
 
 
 def resource_owner(parameters):
@@ -96,9 +86,10 @@ def plan(parameters, image, python, probe):
     volume = name + ":/var/lib/kasumi"
     reference = image["reference"]
     inputs = init_inputs(port)
+    paths = {key: INPUTS + "/" + key + ".json" for key in inputs}
     write = "umask 077 && mkdir " + INPUTS + " && " + " && ".join(
         "printf '%s' '" + json.dumps(inputs[key], sort_keys=True, separators=(",", ":"))
-        + "' > " + INPUTS + "/" + key + ".json" for key in sorted(inputs))
+        + "' > " + paths[key] for key in sorted(inputs))
     profile = INSTALLATION + "/profiles/"
     ready = [runtime, "exec", name, CONTROL, "--profile", profile + "control.json", "ready"]
     native = [runtime, "exec", name, CONTROL, "--profile", profile + "default.json", "collections"]
@@ -118,9 +109,7 @@ def plan(parameters, image, python, probe):
                                      "--entrypoint", "/bin/sh", reference, "-c", write]),
         ("init", "fresh-install", [
             runtime, "run", "--rm", *label, "--network", "none", "--volume", volume, reference,
-            "init", "--mode", "standalone", INSTALLATION,
-            *[part for key in sorted(inputs) for part in ("--" + key, INPUTS + "/" + key + ".json")],
-            "--tenant", TENANT]),
+            *init_args(INSTALLATION, paths)]),
         ("start", "native", [runtime, "run", "--detach", *label, "--name", name, "--network", "host",
                              "--volume", volume, reference]),
         ("ready-start", None, ready),

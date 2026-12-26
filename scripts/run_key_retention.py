@@ -25,7 +25,7 @@ import repeatable_assembly as owned
 import run_backup_cleanup as backup
 import run_correctness as libtest
 import run_installed as installed
-import run_oci_smoke as install
+import standalone_install as install
 import verify_release_acceptance as acceptance
 
 KIND = "key-retention"
@@ -120,8 +120,7 @@ def protocol(io):
     io.config = installation / "kasumi.json"
     profile = str(installation / "profiles/control.json")
     scope = {"kind": "control"}
-    io.command("initialize", [daemon, "init", "--mode", "standalone", str(installation),
-               *[arg for k in sorted(io.inputs) for arg in ("--" + k, io.inputs[k])], "--tenant", install.TENANT])
+    io.command("initialize", [daemon, *install.init_args(installation, io.inputs)])
 
     def open_node(number):
         io.serve()
@@ -207,11 +206,7 @@ def execute(run, params):
     require(functional["python_executable"]["path"] == params["python"]
             and functional["python_executable"]["sha256"] == owned.sha256(params["python"]),
             "native interpreter differs")
-    inputs = {}
-    for name, value in sorted(install.init_inputs(params["base_port"]).items()):
-        path = run.output / (name + ".json")
-        domain_run.durable_json(path, value)
-        inputs[name] = str(run.configuration(name, path))
+    inputs = install.retain_inputs(run, params["base_port"], durable=True)
     run.start_services(7200, 0, 0)
     io = installed.Live(run, params, inputs, None)
     measurements = protocol(io)
@@ -239,12 +234,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
     require(set(binaries) == set(domain["binaries"]), "key-retention production binaries differ")
     hashes = {path: domain["binaries"][name] for name, path in binaries.items()}
     hashes[params["python"]] = functional["python_executable"]["sha256"]
-    settings = install.init_inputs(params["base_port"])
-    require([c["id"] for c in report["configurations"]] == sorted(settings), "key-retention configuration roster differs")
-    inputs = {}
-    for c in report["configurations"]:
-        require(acceptance.json_reference(custody, c["file"]) == settings[c["id"]], "key-retention setting differs")
-        inputs[c["id"]] = str(Path(report["custody_root"]) / c["file"]["path"])
+    inputs = install.replay_inputs(facts, "key-retention")
     io = Replay(facts, params, binaries, hashes, inputs, None)
     measured = protocol(io)
     native_cases(io, functional_path.parent, original, functional)

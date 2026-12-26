@@ -30,16 +30,12 @@ from domain_run import require
 import installed_lifecycle as probe
 import repeatable_assembly as owned
 import run_package_smoke as package
+import standalone_install as install
 import verify_release_acceptance as acceptance
 
 KIND = "installed"
 RUNNER = "scripts/run_installed.py"
-MODULES = (
-    "scripts/installed_lifecycle.py",
-    "scripts/run_package_smoke.py",
-    "scripts/run_oci_smoke.py",
-    "scripts/mcp_probe.py",
-)
+MODULES = ("scripts/installed_lifecycle.py", package.RUNNER, *package.MODULES)
 INTENT = "release/installed-default-intent.json"
 COLLECTION = "installed_docs"
 EXPECTED_REFUSALS = {
@@ -232,7 +228,7 @@ def lifecycle(run):
             and c["exp"] - c["iat"] == 3600
             and c["kid"]
             and c["cnf"] == {"x5t#S256": c["client_thumbprint"]}
-            and c["tenant"] == package.TENANT
+            and c["tenant"] == install.TENANT
             and len(c["sha256"]) == 64,
             "credential is not an hour-long certificate-bound grant",
         )
@@ -259,26 +255,12 @@ def lifecycle(run):
             "credential was not refused for lack of authority",
         )
 
-    fixed = package.init_inputs(p["base_port"])
-    command(
-        "init",
-        [
-            node,
-            "init",
-            "--mode",
-            "standalone",
-            root,
-            *[a for k in sorted(fixed) for a in ("--" + k, run.inputs[k])],
-            "--tenant",
-            package.TENANT,
-        ],
-        "offline-initialize",
-    )
+    command("init", [node, *install.init_args(root, run.inputs)], "offline-initialize")
     initial = observation(
         "installation", "installation", root, scenario="offline-initialize"
     )
     require(
-        initial["tenant"] == run.intent["tenant"] == package.TENANT
+        initial["tenant"] == run.intent["tenant"] == install.TENANT
         and initial["policy"] == run.intent["policy"]
         and initial["limits"] == run.intent["limits"]
         and initial["serving"]["kind"] == "standalone"
@@ -314,7 +296,7 @@ def lifecycle(run):
     spec = run.input("collection", run.intent["collections"][COLLECTION])
     policy = run.input(
         "policy-request",
-        {"tenant": package.TENANT, "expected_incarnation": incarnation},
+        {"tenant": install.TENANT, "expected_incarnation": incarnation},
     )
     schema = run.input("schema-request", {"selection": "all"})
     default, operator, control = [
@@ -400,7 +382,7 @@ def lifecycle(run):
         "credential-request",
         {
             "family_id": family,
-            "tenant": package.TENANT,
+            "tenant": install.TENANT,
             "resource": native["resource"],
             "principal": native["principal"],
             "scopes": ["read"],
@@ -460,7 +442,7 @@ def lifecycle(run):
     )
     require(
         created["checkpoint"] == str(checkpoint_path)
-        and checkpoint["tenant"] == package.TENANT
+        and checkpoint["tenant"] == install.TENANT
         and checkpoint["source_incarnation"] == incarnation
         and checkpoint["backup_id"] == created["session_id"]
         and checkpoint["revision"] >= put["receipt"]["revision"]
@@ -574,14 +556,14 @@ def lifecycle(run):
     restored = str(uuid.uuid5(uuid.NAMESPACE_URL, run.attempt + "/new-incarnation"))
     request = {
         "operation_id": operation,
-        "tenant": package.TENANT,
+        "tenant": install.TENANT,
         "expected_active_incarnation": incarnation,
         "target_incarnation": restored,
         "checkpoint": checkpoint,
         "source_purpose": {
             "kind": "Standalone",
             "installation_id": initial["serving"]["installation_id"],
-            "tenant": package.TENANT,
+            "tenant": install.TENANT,
             "incarnation": incarnation,
         },
         "source_keys": initial["source_keys"],
@@ -687,7 +669,7 @@ def lifecycle(run):
         "restored-mcp-request",
         {
             "family_id": mcp_family,
-            "tenant": package.TENANT,
+            "tenant": install.TENANT,
             "resource": {"kind": "database", "incarnation": restored},
             "principal": "application",
             "scopes": ["read"],
@@ -930,11 +912,7 @@ def execute(run, params):
         owned.sha256(params["python"]) == functional["python_executable"]["sha256"],
         "installed interpreter differs from functional qualification",
     )
-    inputs = {}
-    for name, value in sorted(package.init_inputs(params["base_port"]).items()):
-        path = run.output / (name + ".json")
-        domain_run.durable_json(path, value)
-        inputs[name] = str(run.configuration(name, path))
+    inputs = install.retain_inputs(run, params["base_port"], durable=True)
     intent = run.configuration("installed-intent", run.source / INTENT)
     run.start_services(21600, 0, 0)
     live = Live(run, params, inputs, owned.read(intent))
@@ -977,7 +955,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
     }
     hashes = {path: domain["binaries"][name] for name, path in binaries.items()}
     hashes[params["python"]] = functional["python_executable"]["sha256"]
-    expected = package.init_inputs(params["base_port"])
+    expected = install.init_inputs(params["base_port"])
     inputs = {}
     configs_by_name = {v["id"]: v["file"] for v in report["configurations"]}
     require(

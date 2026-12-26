@@ -4,10 +4,8 @@ import argparse
 import json
 import os
 from pathlib import Path
-import socket
 import sys
 import tempfile
-import time
 import uuid
 
 if __name__ == "__main__":
@@ -24,13 +22,13 @@ import domain_run
 from domain_run import require
 import repeatable_assembly as owned
 import run_correctness as libtest
-import run_oci_smoke as install
+import standalone_install as install
 import verify_release_acceptance as acceptance
 from release_gate import sha256
 
 KIND = "backup-cleanup"
 RUNNER = "scripts/run_backup_cleanup.py"
-MODULES = ("scripts/run_correctness.py", "scripts/run_oci_smoke.py", "scripts/oci_image.py")
+MODULES = ("scripts/run_correctness.py", "scripts/standalone_install.py")
 TIMEOUT = 600
 SERVICE_TIMEOUT = 1800
 # Each row is a distinct native operation. Repeated late arrivals and empty
@@ -80,16 +78,11 @@ def validate_checkpoints(created, checkpoint, status, verified, private, *, tena
 
 
 def wait_listeners(port):
-    deadline = time.monotonic() + 90
-    for selected in range(port, port + 3):
-        while True:
-            try:
-                with socket.create_connection(("127.0.0.1", selected), timeout=.5):
-                    break
-            except OSError:
-                require(time.monotonic() < deadline, "installed listener did not start")
-                time.sleep(.1)
-    print(json.dumps({"listeners": list(range(port, port + 3))}))
+    try:
+        result = install.wait_for_listeners(port, 3)
+    except OSError as error:
+        raise ValueError("installed listener did not start") from error
+    print(json.dumps(result))
 
 
 def run_protocol(private, port, python, binaries, source, configs, command, start, stop, checkpoint, bind):
@@ -99,9 +92,7 @@ def run_protocol(private, port, python, binaries, source, configs, command, star
     operator = str(installation / "profiles/operator.json")
     control = str(installation / "profiles/control.json")
     output = str(private / "checkpoint.json")
-    command("initialize", [daemon, "init", "--mode", "standalone", str(installation),
-                           *[arg for key in sorted(configs) for arg in ("--" + key, configs[key])],
-                           "--tenant", install.TENANT], "kasumid")
+    command("initialize", [daemon, *install.init_args(installation, configs)], "kasumid")
     create = previous = None
     cases = {"completed-backup-isolation": [], "completion-uncertainty": []}
     for iteration in (1, 2):
@@ -160,12 +151,7 @@ def execute(run, private, port):
     params = run.report["invocation"]["parameters"]
     require(params == {"private_root": str(private), "base_port": port, "python": python}
             and sha256(python) == functional["python_executable"]["sha256"], "native interpreter differs")
-    configs = {}
-    for name, value in sorted(install.init_inputs(port).items()):
-        path = run.output / (name + ".json")
-        with path.open("x") as stream:
-            json.dump(value, stream, sort_keys=True)
-        configs[name] = str(run.configuration(name, path))
+    configs = install.retain_inputs(run, port, durable=False)
     ids = {**run.report["binaries"], "python": functional["python_executable"]["sha256"]}
     selected = native_targets(run.evidence, functional)
     state = {}
@@ -224,14 +210,7 @@ def verify_domain(root, domain, files, configs, _artifacts, candidates):
     binaries = {item["target"]: str(original / "target" / path) for path, item in production["executables"].items()
                 if item["test"] is False and item["sha256"] == domain["binaries"][item["target"]]}
     hashes = {**domain["binaries"], "python": functional["python_executable"]["sha256"]}
-    settings = install.init_inputs(port)
-    require([entry["id"] for entry in report["configurations"]] == sorted(settings),
-            "backup cleanup configuration roster differs")
-    paths = {}
-    for entry in report["configurations"]:
-        require(acceptance.json_reference(custody, entry["file"]) == settings[entry["id"]],
-                "backup cleanup used different installation settings")
-        paths[entry["id"]] = str(Path(report["custody_root"]) / entry["file"]["path"])
+    paths = install.replay_inputs(facts, "backup cleanup")
     inventory = iter(report["processes"])
     generations = []
 
