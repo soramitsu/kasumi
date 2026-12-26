@@ -106,22 +106,16 @@ impl LiveDb {
         if self.checkpoint_due() || self.pending + before_last >= self.checkpoint_budget() {
             self.flush(false)?;
         }
-        if self.syncer.is_none() {
-            self.wal.append_group(frames)?;
-        } else {
+        if let Some(syncer) = &self.syncer {
             // A write error fences the WAL, and stops interval durability.
             let appended = self.wal.append_group_unsynced(frames);
             self.stop_counting_durable_after(appended)?;
-            if let Some(syncer) = &self.syncer {
-                syncer.wrote(self.sequence());
-            }
+            syncer.wrote(self.sequence());
+        } else {
+            self.wal.append_group(frames)?;
         }
         publish(&mut self.delta);
-        self.pending += charge;
-        if self.checkpoint_due() {
-            self.flush(false)?;
-        }
-        self.check()?;
+        self.finish_commit(charge)?;
         Ok(sequences)
     }
 }

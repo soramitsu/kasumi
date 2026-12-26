@@ -647,23 +647,26 @@ impl LiveDb {
             validate_wal_batch(ops)?;
             self.flush(false)?;
         }
-        let sequence = if self.syncer.is_none() {
-            self.wal.append(ops)?
-        } else {
+        let sequence = if let Some(syncer) = &self.syncer {
             // A write error fences the WAL, and stops interval durability.
             let appended = self.wal.append_unsynced(ops);
             let sequence = self.stop_counting_durable_after(appended)?;
-            if let Some(syncer) = &self.syncer {
-                syncer.wrote(sequence);
-            }
+            syncer.wrote(sequence);
             sequence
+        } else {
+            self.wal.append(ops)?
         };
-        self.pending += apply(&mut self.delta, ops);
+        let charge = apply(&mut self.delta, ops);
+        self.finish_commit(charge)?;
+        Ok(sequence)
+    }
+
+    fn finish_commit(&mut self, charge: u64) -> io::Result<()> {
+        self.pending += charge;
         if self.checkpoint_due() {
             self.flush(false)?;
         }
-        self.check()?;
-        Ok(sequence)
+        self.check()
     }
 
     /// The persisted codec every level of this database is written with.
