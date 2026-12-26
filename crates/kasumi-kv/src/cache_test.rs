@@ -1,13 +1,58 @@
 // Shared fixture-only aggregate credit. Providers keep their existing denial
 // hooks and byte ledgers; resizing never allocates another reservation token.
 use super::cache_types::{
-    AdmissionError, CacheMemoryLease, CacheMemoryQuote, CacheMemoryReservation, StorageAdmission,
+    AdmissionError, CacheMemoryLease, CacheMemoryQuote, CacheMemoryReservation, OwnerFailed,
+    ResidentLease, StorageAdmission,
 };
 use std::sync::Arc;
 
 pub(crate) trait Provider: StorageAdmission + 'static {
     fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), AdmissionError>;
     fn release_cache(&self, bytes: u64, last: bool);
+}
+
+/// No capacity limits or owner failures. Cache leases still use the normal fixture accounting.
+#[allow(dead_code, reason = "only some test targets use this provider")]
+#[derive(Default)]
+pub(crate) struct UnlimitedAdmission;
+
+impl StorageAdmission for UnlimitedAdmission {
+    fn check_owner(&self) -> Result<(), OwnerFailed> {
+        Ok(())
+    }
+
+    fn reserve_workspace(&self, _: u64) -> Result<Box<dyn ResidentLease>, AdmissionError> {
+        Ok(Box::new(()))
+    }
+
+    fn reserve_growth(&self, _: u64, _: u64) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+
+    fn settle_growth(&self, _: u64) -> Result<(), OwnerFailed> {
+        Ok(())
+    }
+
+    fn owner_failed(&self) {}
+
+    fn quote_cache_memory(&self, bytes: u64) -> Result<CacheMemoryQuote, AdmissionError> {
+        quote::<Self>(bytes)
+    }
+
+    fn reserve_cache_memory(
+        self: Arc<Self>,
+        bytes: u64,
+    ) -> Result<CacheMemoryLease, AdmissionError> {
+        reserve(self, bytes)
+    }
+}
+
+impl Provider for UnlimitedAdmission {
+    fn acquire_cache(&self, _: u64, _: bool) -> Result<(), AdmissionError> {
+        Ok(())
+    }
+
+    fn release_cache(&self, _: u64, _: bool) {}
 }
 
 struct Token<P: Provider> {

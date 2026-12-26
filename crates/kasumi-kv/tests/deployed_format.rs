@@ -9,11 +9,11 @@ mod cache_test;
 #[path = "../../../tests/deployed-format/support.rs"]
 mod support;
 
+use cache_test::UnlimitedAdmission;
 use kasumi_kv::group::InMemoryGroup;
 use kasumi_kv::{
-    AdmissionError, CacheConfig, Core, GroupFile, MaintenanceBudget, MaintenancePolicy, Operation,
-    OwnerFailed, ROOT_SLOT_BYTES, ResidentLease, RootSlot, ScanDirection, SegmentGroupBackend,
-    StorageAdmission, StorageCompactionPhase,
+    CacheConfig, Core, GroupFile, MaintenanceBudget, MaintenancePolicy, Operation, ROOT_SLOT_BYTES,
+    RootSlot, ScanDirection, SegmentGroupBackend, StorageCompactionPhase,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -25,43 +25,6 @@ const NODE: &str = "data/node.kv";
 /// The store's two tables; a node group holds nothing else.
 const TABLES: [&str; 2] = ["wrapped_keys_v1", "encrypted_records_v1"];
 const MAX_VALUE: usize = 64 << 20;
-
-#[derive(Default)]
-struct UnlimitedAdmission;
-
-impl StorageAdmission for UnlimitedAdmission {
-    fn check_owner(&self) -> Result<(), OwnerFailed> {
-        Ok(())
-    }
-    fn reserve_workspace(&self, _bytes: u64) -> Result<Box<dyn ResidentLease>, AdmissionError> {
-        Ok(Box::new(()))
-    }
-    fn reserve_growth(&self, _current: u64, _requested: u64) -> Result<(), AdmissionError> {
-        Ok(())
-    }
-    fn settle_growth(&self, _actual: u64) -> Result<(), OwnerFailed> {
-        Ok(())
-    }
-    fn owner_failed(&self) {}
-    fn quote_cache_memory(
-        &self,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryQuote, kasumi_kv::AdmissionError> {
-        cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: std::sync::Arc<Self>,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryLease, kasumi_kv::AdmissionError> {
-        cache_test::reserve(self, bytes)
-    }
-}
-impl cache_test::Provider for UnlimitedAdmission {
-    fn acquire_cache(&self, _bytes: u64, _first: bool) -> Result<(), kasumi_kv::AdmissionError> {
-        Ok(())
-    }
-    fn release_cache(&self, _bytes: u64, _last: bool) {}
-}
 
 fn root_file<'fixtures>(fixtures: &'fixtures Fixtures, fixture: &str) -> &'fixtures [u8] {
     fixtures.file(fixture, &format!("{NODE}/{}", layout::ROOT_FILE_NAME))

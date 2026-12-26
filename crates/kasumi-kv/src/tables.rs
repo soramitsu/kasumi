@@ -2813,6 +2813,7 @@ impl<K: TableCodec, V: TableCodec> Iterator for TableRange<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache_test::UnlimitedAdmission;
     use crate::group::{FaultTiming, GroupFile, GroupOp, InMemoryGroup};
     use crate::root::{ROOT_SLOT_BYTES, RootSlot};
     use std::ffi::OsStr;
@@ -2898,7 +2899,7 @@ mod tests {
     #[test]
     fn unproved_consuming_close_never_drops_its_backend_implicitly() {
         let drops = Arc::new(AtomicUsize::new(0));
-        let database = Database::builder(Arc::new(AllowAll), GROUP, CacheConfig::default())
+        let database = builder()
             .create_with_backend(UnprovedCloseBackend {
                 inner: InMemoryGroup::new(),
                 drops: drops.clone(),
@@ -2977,58 +2978,6 @@ mod tests {
         }
     }
 
-    struct AllowAll;
-
-    impl StorageAdmission for AllowAll {
-        fn check_owner(&self) -> Result<(), crate::core::OwnerFailed> {
-            Ok(())
-        }
-
-        fn reserve_workspace(
-            &self,
-            _bytes: u64,
-        ) -> Result<Box<dyn ResidentLease>, crate::core::AdmissionError> {
-            Ok(Box::new(()))
-        }
-
-        fn reserve_growth(
-            &self,
-            _current: u64,
-            _requested: u64,
-        ) -> Result<(), crate::core::AdmissionError> {
-            Ok(())
-        }
-
-        fn settle_growth(&self, _actual: u64) -> Result<(), crate::core::OwnerFailed> {
-            Ok(())
-        }
-
-        fn owner_failed(&self) {}
-
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
-    }
-    impl crate::cache_test::Provider for AllowAll {
-        fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
-            let _ = first;
-            let _ = bytes;
-            Ok(())
-        }
-        fn release_cache(&self, bytes: u64, last: bool) {
-            let _ = (bytes, last);
-        }
-    }
-
     struct WorkspaceCeiling {
         limit: AtomicU64,
     }
@@ -3097,10 +3046,12 @@ mod tests {
         }
     }
 
+    fn builder() -> Builder {
+        Database::builder(Arc::new(UnlimitedAdmission), GROUP, CacheConfig::default())
+    }
+
     fn database(backend: InMemoryGroup) -> Database {
-        Database::builder(Arc::new(AllowAll), GROUP, CacheConfig::default())
-            .create_with_backend(backend)
-            .unwrap()
+        builder().create_with_backend(backend).unwrap()
     }
 
     #[test]
@@ -3410,9 +3361,7 @@ mod tests {
                 (GroupOp::RootSync, 1, FaultTiming::AfterEffect, true),
             ] {
                 let backend = InMemoryGroup::new();
-                let database = Database::builder(Arc::new(AllowAll), GROUP, CacheConfig::default())
-                    .create_with_backend(backend.clone())
-                    .unwrap();
+                let database = database(backend.clone());
                 let write = database.begin_write().unwrap();
                 write
                     .open_table(BYTES)
@@ -3440,9 +3389,7 @@ mod tests {
                     "{operation:?} {nth} {timing:?}: {error:?}"
                 );
                 assert!(database.inner.core.is_fenced());
-                let reopened = Database::builder(Arc::new(AllowAll), GROUP, CacheConfig::default())
-                    .open_with_backend(backend.crash())
-                    .unwrap();
+                let reopened = builder().open_with_backend(backend.crash()).unwrap();
                 let read = reopened.begin_read().unwrap();
                 let table = read.open_table(BYTES).unwrap();
                 assert_eq!(
@@ -3557,9 +3504,7 @@ mod tests {
         write.commit().unwrap();
         first.close().unwrap();
 
-        let reopened = Database::builder(Arc::new(AllowAll), GROUP, CacheConfig::default())
-            .open_with_backend(backend.crash())
-            .unwrap();
+        let reopened = builder().open_with_backend(backend.crash()).unwrap();
         let read = reopened.begin_read().unwrap();
         assert!(matches!(
             read.open_table(BYTES),
@@ -3624,9 +3569,7 @@ mod tests {
         write.commit().unwrap();
         first.close().unwrap();
 
-        let reopened = Database::builder(Arc::new(AllowAll), GROUP, CacheConfig::default())
-            .open_with_backend(backend.crash())
-            .unwrap();
+        let reopened = builder().open_with_backend(backend.crash()).unwrap();
         let read = reopened.begin_read().unwrap();
         let base = read.open_table(INTEGERS).unwrap();
         let pairs = |rows: TableRange<u64, u64>| {

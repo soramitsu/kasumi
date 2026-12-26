@@ -1453,55 +1453,15 @@ impl RetainedDatabaseOpening {
 mod tests {
     use super::*;
     use crate::cache::CacheConfig;
+    use crate::cache_test::UnlimitedAdmission;
     use crate::group::InMemoryGroup;
 
-    struct Permit;
-
-    impl StorageAdmission for Permit {
-        fn check_owner(&self) -> Result<(), OwnerFailed> {
-            Ok(())
-        }
-
-        fn reserve_workspace(&self, _: u64) -> Result<Box<dyn ResidentLease>, AdmissionError> {
-            Ok(Box::new(()))
-        }
-
-        fn reserve_growth(&self, _: u64, _: u64) -> Result<(), AdmissionError> {
-            Ok(())
-        }
-
-        fn settle_growth(&self, _: u64) -> Result<(), OwnerFailed> {
-            Ok(())
-        }
-
-        fn owner_failed(&self) {}
-
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
-    }
-    impl crate::cache_test::Provider for Permit {
-        fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
-            let _ = first;
-            let _ = bytes;
-            Ok(())
-        }
-        fn release_cache(&self, bytes: u64, last: bool) {
-            let _ = (bytes, last);
-        }
-    }
-
     fn builder() -> Builder {
-        Database::builder(Arc::new(Permit), [61; 16], CacheConfig::default())
+        Database::builder(
+            Arc::new(UnlimitedAdmission),
+            [61; 16],
+            CacheConfig::default(),
+        )
     }
 
     /// A database shared by many tenants keeps one snapshot pin per open
