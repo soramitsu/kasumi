@@ -808,6 +808,18 @@ class AcceptanceTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 acceptance.archive_inventory(archive)
 
+    def test_runner_adapters_forward_to_the_registered_verifier(self):
+        special = {"benchmark-matrix": "run_benchmark_matrix_owned",
+                   "observability": "run_installed_observability"}
+        inputs = tuple(object() for _ in range(6))
+        for kind, adapter in acceptance.DOMAIN_ADAPTERS.items():
+            if kind in {"repeatable-assembly", "dependency-review"}:
+                continue
+            module = special.get(kind, "run_" + kind.replace("-", "_"))
+            with self.subTest(kind=kind), patch(module + ".verify_domain") as verify:
+                self.assertIs(adapter(*inputs), verify.return_value)
+                verify.assert_called_once_with(*inputs)
+
     def test_only_domains_with_a_real_runner_are_registered(self):
         self.assertEqual(set(acceptance.DOMAIN_ADAPTERS),
                          {"ha-faults", "recovery", "capacity-ha", "capacity-standalone", "audit-retention", "key-retention", "benchmark-matrix", "concurrency", "observability", "correctness", "repeatable-assembly", "dependency-review", "ha-soak", "oci-smoke", "package-smoke", "systemd-smoke", "installed", "providers", "backup-cleanup"})

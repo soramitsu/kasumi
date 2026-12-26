@@ -11,6 +11,7 @@ import argparse
 import contextvars
 import datetime as dt
 import hashlib
+from importlib import import_module
 from importlib.machinery import BuiltinImporter, FrozenImporter, PathFinder
 import json
 import math
@@ -1442,60 +1443,6 @@ def dependency_review_adapter(root, domain, files, configs, artifacts, candidate
     return outcome.relative_to(root).as_posix()
 
 
-def capacity_standalone_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_capacity_standalone
-
-    return run_capacity_standalone.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def capacity_ha_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_capacity_ha
-
-    return run_capacity_ha.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def ha_faults_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_ha_faults
-
-    return run_ha_faults.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def recovery_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_recovery
-
-    return run_recovery.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def key_retention_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_key_retention
-
-    return run_key_retention.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def audit_retention_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_audit_retention
-
-    return run_audit_retention.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def ha_soak_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_ha_soak
-
-    return run_ha_soak.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def backup_cleanup_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_backup_cleanup
-
-    return run_backup_cleanup.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def providers_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_providers
-
-    return run_providers.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
 def check_readiness_epoch(value):
     exact(value, {"topology_version", "installed_routes", "actual_membership"}, "readiness epoch")
     for component in value:
@@ -1503,51 +1450,13 @@ def check_readiness_epoch(value):
     return value
 
 
-def observability_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_installed_observability
+def _runner_adapter(module_name):
+    # Runners import this verifier too. Load only the one selected by the registry.
+    def verify(root, domain, files, configs, artifacts, candidates):
+        runner = import_module(module_name)
+        return runner.verify_domain(root, domain, files, configs, artifacts, candidates)
 
-    return run_installed_observability.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def concurrency_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_concurrency
-
-    return run_concurrency.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def benchmark_matrix_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_benchmark_matrix_owned
-
-    return run_benchmark_matrix_owned.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def correctness_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_correctness
-
-    return run_correctness.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def systemd_smoke_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_systemd_smoke
-
-    return run_systemd_smoke.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def installed_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_installed
-    return run_installed.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def package_smoke_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_package_smoke
-
-    return run_package_smoke.verify_domain(root, domain, files, configs, artifacts, candidates)
-
-
-def oci_smoke_adapter(root, domain, files, configs, artifacts, candidates):
-    import run_oci_smoke
-
-    return run_oci_smoke.verify_domain(root, domain, files, configs, artifacts, candidates)
+    return verify
 
 
 # Each registered adapter is reviewed code in the frozen source. It owns a fixed
@@ -1557,25 +1466,25 @@ def oci_smoke_adapter(root, domain, files, configs, artifacts, candidates):
 # and is rejected: an opaque report and asserted scenario labels cannot certify
 # a release. There is no CLI or manifest switch to override this registry.
 DOMAIN_ADAPTERS = {
-    "ha-faults": ha_faults_adapter,
-    "recovery": recovery_adapter,
-    "capacity-standalone": capacity_standalone_adapter,
-    "capacity-ha": capacity_ha_adapter,
-    "audit-retention": audit_retention_adapter,
-    "key-retention": key_retention_adapter,
-    "benchmark-matrix": benchmark_matrix_adapter,
-    "concurrency": concurrency_adapter,
-    "observability": observability_adapter,
-    "correctness": correctness_adapter,
-    "backup-cleanup": backup_cleanup_adapter,
-    "providers": providers_adapter,
+    "ha-faults": _runner_adapter("run_ha_faults"),
+    "recovery": _runner_adapter("run_recovery"),
+    "capacity-standalone": _runner_adapter("run_capacity_standalone"),
+    "capacity-ha": _runner_adapter("run_capacity_ha"),
+    "audit-retention": _runner_adapter("run_audit_retention"),
+    "key-retention": _runner_adapter("run_key_retention"),
+    "benchmark-matrix": _runner_adapter("run_benchmark_matrix_owned"),
+    "concurrency": _runner_adapter("run_concurrency"),
+    "observability": _runner_adapter("run_installed_observability"),
+    "correctness": _runner_adapter("run_correctness"),
+    "backup-cleanup": _runner_adapter("run_backup_cleanup"),
+    "providers": _runner_adapter("run_providers"),
     "repeatable-assembly": repeatable_assembly_adapter,
     "dependency-review": dependency_review_adapter,
-    "ha-soak": ha_soak_adapter,
-    "oci-smoke": oci_smoke_adapter,
-    "package-smoke": package_smoke_adapter,
-    "systemd-smoke": systemd_smoke_adapter,
-    "installed": installed_adapter,
+    "ha-soak": _runner_adapter("run_ha_soak"),
+    "oci-smoke": _runner_adapter("run_oci_smoke"),
+    "package-smoke": _runner_adapter("run_package_smoke"),
+    "systemd-smoke": _runner_adapter("run_systemd_smoke"),
+    "installed": _runner_adapter("run_installed"),
 }
 
 
