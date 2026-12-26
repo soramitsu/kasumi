@@ -289,6 +289,43 @@ Kasumi certificates in this version.
 
 ### Rehearsal
 
+**Standalone CA replacement, 2026-12-26.** On one macOS arm64 host,
+development builds of `a9b35efb` and `ad6c9e31` used hybrid key exchange
+throughout. The original installation used ECDSA P-256. With the service
+stopped, the operator replaced the CA and rotated three listener identities
+and three client identities to ML-DSA-65. The trial verified the original
+data and backup before any new writes. Restoring the offline recovery point
+brought the old server back with its original credential bindings and the
+same enrolled backup directory.
+
+A second upgrade preserved all 32 documents, their versions and receipts.
+After data key rotation, restoring the original backup recovered all 32
+document bodies, excluded a later write and rejected the old credential.
+Across five launches, the three listeners completed 30 handshakes with
+`X25519MLKEM768`, one per allowed suite per listener on each launch.
+
+**Replicated installation, 2026-12-26.** The same builds ran three authority
+and three data voters on one macOS arm64 host with OpenBao Transit. All
+peers already used ML-DSA-65. All 18 listeners accepted both suites before
+the upgrade, after it and after rollback (108 handshakes). Each data voter
+led Control and the tenant for key rotation. Each returned all 400 documents
+after upgrade. After rollback both versions' backups verified, and each
+voter returned all 600 documents, including the 200 added during rollback.
+
+**Release binaries, 2026-12-26.** Repeating the standalone and replicated
+rehearsals with `cf790d11` release binaries produced the same document,
+backup and handshake results. On the first replicated rollback, storage
+refused writes for capacity and one old voter exited during shutdown. The
+repeat with the same binaries and more free disk space passed. The logs
+did not identify which capacity limit was reached.
+
+A separate cluster started with ECDSA identities. The new authority refused
+the old certificates, then refused ML-DSA-65 replacements that did not match
+the configured pin. Changing all three pins in the configuration left them
+different from the authenticated, committed membership. Startup did not
+complete or return a specific membership error within 60 seconds. No
+classical cluster migration was demonstrated.
+
 **Historical result, 2026-12-23.** Three authority and three data voters
 ran an upgrade and rollback between `157bed2a` and `060ee7e5` on one macOS
 arm64 host. Both builds used an ECDSA P-256 CA. This exercised a change in

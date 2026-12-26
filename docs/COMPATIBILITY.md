@@ -46,6 +46,13 @@ classical CA, listener certificate or client certificate cannot authenticate
 a Kasumi connection in this version. See the [migration requirements and
 rollback limits](post-quantum.md#upgrade) before changing a deployed installation.
 
+On 2026-12-26 the [macOS arm64 rehearsals](post-quantum.md#rehearsal)
+used test installations from `a9b35efb`. The standalone installation
+preserved 32 documents across CA replacement and rollback. An existing
+ML-DSA-65 cluster verified backups from both versions after rollback from
+`ad6c9e31`. Neither run used a deployed BOI backup. A separate ECDSA cluster
+could not be upgraded by replacing its certificates and configured pins.
+
 ### Filesystem backup-session terminals
 
 An outstanding intent or outcome has a preallocated reserve inode large enough
@@ -64,8 +71,8 @@ Outbound HTTPS to Transit, S3 and OAuth JWKS requires [TLS 1.3 with
 ChaCha20-Poly1305. These providers may use classical certificates and
 handshake signatures. Kasumi listeners require ML-DSA-65.
 
-The September 2026 runs predate the hybrid requirement. The December 2026 runs
-below exercised an earlier hybrid-only client before Kasumi required ML-DSA-65.
+The September 2026 runs predate the hybrid requirement. The December 15 and 23 runs
+used an earlier hybrid-only client before Kasumi required ML-DSA-65.
 Repeat the checks with the deployed provider, any TLS terminator and the
 candidate binaries.
 
@@ -91,6 +98,11 @@ OpenBao issued a data key under that key, and Kasumi refused it because
 The same release also served Transit to six Kasumi processes through a
 [three-voter upgrade, key rotation and rollback](post-quantum.md#rehearsal) on
 that day.
+
+On 2026-12-26 OpenBao 2.6.2 served Transit during the six-process
+ML-DSA-65 rehearsal with `ad6c9e31`. The separate `openbao_live` test
+passed on macOS arm64 with the all-features test binary from `cf790d11`.
+It used an isolated loopback server.
 
 ```sh
 bao_binary="$(python3 scripts/fetch_openbao.py)"
