@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import {mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import {footprint, rowsAfterPuts, rowsSha256, sha256, verifyRows} from './checks.mjs';
+import {readBlockBatches, readBlockValues} from './fixtures/network-blocks.mjs';
+
+test('a trace prefix keeps both documents and only the latest counters', () => {
+  const batches = readBlockBatches(2);
+  const [first, second] = batches;
+  assert.deepEqual(batches.map(batch => batch[0].value), readBlockValues().slice(0, 2));
+  const expected = [...first.slice(0, 4), ...second].sort((a, b) => Buffer.compare(a.key, b.key));
+  assert.deepEqual(rowsAfterPuts(batches), expected);
+});
+
+test('the state digest includes a big-endian length for each field, even an empty value', () => {
+  const rows = [{key: Buffer.from([0, 255]), value: Buffer.alloc(0)}];
+  assert.equal(rowsSha256(rows), sha256(Buffer.from('0000000200ff00000000', 'hex')));
+});
+
+test('footprints count nested files, separate SST bytes and never follow symlinks', t => {
+  const root = mkdtempSync(join(tmpdir(), 'kasumi-footprint-'));
+  t.after(() => rmSync(root, {recursive: true}));
+  mkdirSync(join(root, 'data'));
+  const sst = join(root, 'data', '1.sst'), log = join(root, 'db.log');
+  writeFileSync(sst, 'abc');
+  writeFileSync(log, 'xy');
+  const allocated = statSync(sst).blocks * 512;
+  const total = {allocated: allocated + statSync(log).blocks * 512, apparent: 5, files: 2};
+  assert.deepEqual(footprint(root, {includeSst: true}),
+    {...total, sst_allocated: allocated, sst_apparent: 3, sst_files: 1});
+  symlinkSync(sst, join(root, 'alias.sst'));
+  assert.throws(() => footprint(root), assert.AssertionError);
+  assert.deepEqual(footprint(root, {ignoreNonFiles: true}), total);
+});
+
+test('reopened scans must match every page and end at the expected row', () => {
+  const rows = Array.from({length: 1025}, (_, i) => ({key: Buffer.from([i >> 8, i & 255])}));
+  const db = {range({start, startExclusive, limit}) {
+    assert(startExclusive);
+    const offset = start ? start.readUInt16BE() + 1 : 0;
+    return rows.slice(offset, offset + limit);
+  }};
+  assert.equal(verifyRows(db, rows), rows.length);
+  assert.throws(() => verifyRows(db, rows.slice(0, 1024)), assert.AssertionError);
+  assert.throws(() => verifyRows(db, [...rows, {key: Buffer.from([4, 1])}]), assert.AssertionError);
+});

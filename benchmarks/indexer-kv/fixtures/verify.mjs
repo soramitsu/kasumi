@@ -2,27 +2,22 @@
 // Optionally pass a built indexer release to verify its actual document codec.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { gunzipSync } from 'node:zlib';
+import { hashRow } from '../checks.mjs';
+import { readBlockOps } from './network-blocks.mjs';
 
 const release = process.argv[2];
 const codec = release && await import(pathToFileURL(resolve(release, 'dist/src/repository/rocksdb-document.js')));
 const unpack = release && createRequire(resolve(release, 'package.json'))('msgpackr').unpack;
-const bytes = gunzipSync(readFileSync(new URL('./network-blocks-28280001-28284096.jsonl.gz', import.meta.url)));
-const rows = bytes.toString('utf8').trimEnd().split('\n');
-assert.equal(createHash('sha256').update(bytes).digest('hex'), '7dc977b532aafb42ae07c4c9aa006cc56bb90ae04110f66daef4ea7e342b43dd');
-assert.equal(rows.length, 4096);
 const state = new Map();
 const counterValues = n => n < 128 ? Buffer.from([n]) : n < 256 ? Buffer.from([0xcc, n]) : Buffer.from([0xcd, n >> 8, n & 255]);
 const hex = text => Buffer.from(text).toString('hex');
 const timestampIndex = 'x\0networkSnapshots\0y-t\0BLOCK\0';
 const primaryPrefix = 'd\0networkSnapshots\0';
 const counters = ['m\0count\0networkSnapshots', ...['y-t', 'y-b'].map(k => 'm\0indexCount\0networkSnapshots\0' + k + '\0BLOCK')];
-for (const [i, row] of rows.entries()) {
-  const { ops } = JSON.parse(row);
+for (const [i, ops] of readBlockOps().entries()) {
   assert.equal(ops.length, 7);
   const height = 28280001 + i;
   const id = 'block-' + height;
@@ -48,15 +43,9 @@ for (const [i, row] of rows.entries()) {
     state.set(key, value);
   }
 }
-// Length-prefixed binary key/value pairs: no ambiguity at record boundaries.
 function digest(entries) {
   const hash = createHash('sha256');
-  const size = Buffer.alloc(4);
-  for (const pair of entries) for (const item of pair) {
-    const data = Buffer.from(item, 'hex');
-    size.writeUInt32BE(data.length);
-    hash.update(size).update(data);
-  }
+  for (const [key, value] of entries) hashRow(hash, Buffer.from(key, 'hex'), Buffer.from(value, 'hex'));
   return hash.digest('hex');
 }
 const sorted = [...state.keys()].sort();

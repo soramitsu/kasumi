@@ -22,6 +22,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { driverHashes, fileSha256, footprint, hashRow } from './checks.mjs';
 
 const script = fileURLToPath(import.meta.url);
 const now = process.hrtime.bigint;
@@ -67,20 +68,6 @@ function row(i) {
   stamp.writeBigUInt64BE(BigInt(1_700_000_000_000 + (h % 100_000_000)));
   const key = Buffer.concat([Buffer.from(`x\0${collection}\0timestamp\0`), stamp, Buffer.from(`\0${id}`)]);
   return { key, value: POOL.subarray(h % 1024, (h % 1024) + (h % 17)) };
-}
-
-function footprint(directory) {
-  let allocated = 0;
-  let apparent = 0;
-  let files = 0;
-  for (const name of fs.readdirSync(directory, { recursive: true })) {
-    const stat = fs.lstatSync(path.join(directory, name));
-    if (!stat.isFile()) continue;
-    allocated += stat.blocks * 512;
-    apparent += stat.size;
-    files++;
-  }
-  return { allocated, apparent, files };
 }
 
 function timings(samples) {
@@ -138,21 +125,15 @@ function build(addon, packageRoot, workdir, rows) {
   } finally { db.close(); }
   report.rocksdb_build_ns = elapsed(start);
   // The expected ordered state digest, independent of either engine.
-  const keys = [];
-  for (let i = 0; i < rows; i++) keys.push(i);
-  const all = keys.map((i) => row(i)).sort((a, b) => Buffer.compare(a.key, b.key));
+  const all = Array.from({ length: rows }, (_, i) => row(i)).sort((a, b) => Buffer.compare(a.key, b.key));
   for (const { key, value } of all) {
     logical += key.length + value.length;
-    for (const field of [key, value]) {
-      const length = Buffer.alloc(4);
-      length.writeUInt32BE(field.length);
-      digest.update(length).update(field);
-    }
+    hashRow(digest, key, value);
   }
   report.logical_bytes = logical;
   report.state_sha256 = digest.digest('hex');
-  report.kasumi_footprint = footprint(path.join(workdir, 'kasumi'));
-  report.rocksdb_footprint = footprint(path.join(workdir, 'rocksdb'));
+  report.kasumi_footprint = footprint(path.join(workdir, 'kasumi'), { ignoreNonFiles: true });
+  report.rocksdb_footprint = footprint(path.join(workdir, 'rocksdb'), { ignoreNonFiles: true });
   return report;
 }
 
@@ -201,11 +182,7 @@ function scanRocks(db) {
   let rows = 0;
   let bytes = 0;
   for (const { key, value } of db.getRange()) {
-    for (const field of [key, value]) {
-      const length = Buffer.alloc(4);
-      length.writeUInt32BE(field.length);
-      digest.update(length).update(field);
-    }
+    hashRow(digest, key, value);
     bytes += key.length + value.length;
     rows++;
   }
@@ -324,8 +301,9 @@ if (phase === '--read') {
   const reuse = process.env.READ_ONLY_REUSE === '1' && fs.existsSync(path.join(workdir, 'build.json'));
   const { version, rocksdb } = rocks(packageRoot);
   const result = {
-    script_sha256: createHash('sha256').update(fs.readFileSync(script)).digest('hex'),
-    addon_sha256: createHash('sha256').update(fs.readFileSync(addon)).digest('hex'),
+    script_sha256: fileSha256(script),
+    helpers: driverHashes('checks.mjs'),
+    addon_sha256: fileSha256(addon),
     rocksdb_js: version, rocksdb,
     node: process.version, platform: `${os.platform()} ${os.release()} ${os.arch()}`,
     cpu: os.cpus()[0]?.model, cpus: os.cpus().length, memory_bytes: os.totalmem(),

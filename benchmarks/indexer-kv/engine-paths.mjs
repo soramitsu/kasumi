@@ -18,16 +18,14 @@ import {createRequire} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {gunzipSync} from 'node:zlib';
+import {driverHashes, fileSha256, footprint} from './checks.mjs';
+import {readBlockBatches} from './fixtures/network-blocks.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
-const FIXTURE = new URL('./fixtures/network-blocks-28280001-28284096.jsonl.gz', import.meta.url);
-const FIXTURE_SHA256 = '7dc977b532aafb42ae07c4c9aa006cc56bb90ae04110f66daef4ea7e342b43dd';
 const now = process.hrtime.bigint;
 const cpu = () => { const u = process.threadCpuUsage(); return (u.user + u.system) * 1000; };
 // The indexer's HIGH_KEY: above every key part it writes.
 const HIGH_KEY = Buffer.from([0xff]);
-const sha = data => createHash('sha256').update(data).digest('hex');
 
 function parseArgs(argv) {
   const out = {};
@@ -45,12 +43,8 @@ function stats(samples) {
     sum: s.reduce((a, b) => a + b, 0)};
 }
 
-function footprint(directory) {
-  let allocated = 0, apparent = 0;
-  for (const name of fs.readdirSync(directory, {recursive: true})) {
-    const stat = fs.lstatSync(path.join(directory, name));
-    if (stat.isFile()) { allocated += stat.blocks * 512; apparent += stat.size; }
-  }
+function storageBytes(directory) {
+  const {allocated, apparent} = footprint(directory, {ignoreNonFiles: true});
   return {allocated, apparent};
 }
 
@@ -61,14 +55,9 @@ async function load(spec) {
   const dep = createRequire(spec.adapter);
   const {fromBufferKey, toBufferKey} = dep('ordered-binary');
   const {unpack} = dep('msgpackr');
-  const raw = gunzipSync(fs.readFileSync(FIXTURE));
-  assert.equal(sha(raw), FIXTURE_SHA256);
-  const base = raw.toString('utf8').trimEnd().split('\n').map(line => JSON.parse(line).ops);
-  assert.equal(base.length, 4096);
-  const blocks = base.map(ops => ops.map(([op, key, value]) => {
-    assert.equal(op, 'put');
-    const parts = fromBufferKey(Buffer.from(key, 'hex'));
-    return {key: parts, raw: Buffer.from(toBufferKey(parts)), value: unpack(Buffer.from(value, 'hex'))};
+  const blocks = readBlockBatches().map(batch => batch.map(({key, value}) => {
+    const parts = fromBufferKey(key);
+    return {key: parts, raw: Buffer.from(toBufferKey(parts)), value: unpack(value)};
   }));
   return {adapter, blocks, fromBufferKey, unpack};
 }
@@ -122,11 +111,11 @@ async function write(spec, {blocks, adapter}) {
   report.cpu_ms = (cpu() - cpuStart) / 1e6;
   report.per_block_ms = stats(latencies);
   if (spec.engine !== 'rocksdb') report.sequence = String(db.sequence());
-  report.footprint_open = footprint(directory);
+  report.footprint_open = storageBytes(directory);
   start = now();
   db.close();
   report.close_ms = Number(now() - start) / 1e6;
-  report.footprint_closed = footprint(directory);
+  report.footprint_closed = storageBytes(directory);
   return report;
 }
 
@@ -161,7 +150,7 @@ async function maintain(spec, {adapter}) {
     db.close();
   }
   report.close_ms = Number(now() - start) / 1e6;
-  report.footprint = footprint(directory);
+  report.footprint = storageBytes(directory);
   void adapter;
   return report;
 }
@@ -266,7 +255,8 @@ async function main() {
   const spec = {addon: path.resolve(args.addon), rocks: fs.realpathSync(args.rocks), adapter: fs.realpathSync(args.adapter),
     work, scale: Number(args.scale ?? 1), scans: args.scans, warmup: args.warmup, 'interval-ms': args['interval-ms']};
   const result = {
-    script_sha256: sha(fs.readFileSync(SELF)), addon_sha256: sha(fs.readFileSync(spec.addon)),
+    script_sha256: fileSha256(SELF), addon_sha256: fileSha256(spec.addon),
+    helpers: driverHashes('checks.mjs', 'fixtures/network-blocks.mjs'),
     node: process.version, platform: `${os.platform()} ${os.arch()} ${os.release()}`, cpus: os.cpus()[0]?.model,
     rocksdb_js: JSON.parse(fs.readFileSync(path.join(spec.rocks, 'package.json'))).version,
     scale: spec.scale, interval_ms: Number(args['interval-ms'] ?? 1000), rounds: [],

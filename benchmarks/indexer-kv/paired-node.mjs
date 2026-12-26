@@ -8,6 +8,7 @@ import {createRequire} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {fileSha256, footprint, hashRow, rowsSha256} from './checks.mjs';
 import {readTrace} from './live-js-replay.mjs';
 import {durableRocksWriter} from './rocks-durable.mjs';
 
@@ -34,33 +35,10 @@ assert(Number.isInteger(blocksPerSync) && blocksPerSync > 0 && windowSize % bloc
   'blocks per sync must be a positive divisor of 64');
 const now = process.hrtime.bigint;
 const elapsed = start => Number(now() - start);
-const shaFile = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const rocksOptions = {encoding:'binary', keyEncoding:'binary', disableWAL:false};
 RocksDatabase.config({blockCacheSize:8 << 20});
 
-function digestRow(hash, {key, value}) {
-  for (const field of [key, value]) {
-    const length = Buffer.allocUnsafe(4);
-    length.writeUInt32BE(field.length);
-    hash.update(length).update(field);
-  }
-}
-const expected = createHash('sha256');
-for (const row of rows) digestRow(expected, row);
-const expectedDigest = expected.digest('hex');
-
-function footprint(directory) {
-  let allocated = 0, apparent = 0, files = 0;
-  for (const name of fs.readdirSync(directory, {recursive:true})) {
-    const stat = fs.lstatSync(path.join(directory, name));
-    if (stat.isDirectory()) continue;
-    assert(stat.isFile());
-    allocated += stat.blocks * 512;
-    apparent += stat.size;
-    files++;
-  }
-  return {allocated, apparent, files};
-}
+const expectedDigest = rowsSha256(rows);
 
 // A full traversal must also exercise native pagination across the Node result bound.
 function* liveRows(db, reverse) {
@@ -91,7 +69,7 @@ function recover(directory, kind) {
         const index = reverse ? rows.length - count - 1 : count;
         assert(rows[index]?.key.equals(row.key) && rows[index].value.equals(row.value),
           'recovered ordered row mismatch');
-        if (!reverse) digestRow(hash, row);
+        if (!reverse) hashRow(hash, row.key, row.value);
         count++;
       }
       assert.equal(count, rows.length, 'recovered row count mismatch');
@@ -205,7 +183,7 @@ try {
   console.log(JSON.stringify({
     node:process.version, platform:process.platform, arch:process.arch,
     rocksdb_js:packageInfo.version, rocksdb:packageInfo.rocksdb.version,
-    trace_sha256:shaFile(trace), addon_sha256:shaFile(frozenAddon), rocks_addon_sha256:shaFile(rocksBinary), sync_sha256:shaFile(sync),
+    trace_sha256:fileSha256(trace), addon_sha256:fileSha256(frozenAddon), rocks_addon_sha256:fileSha256(rocksBinary), sync_sha256:fileSha256(sync),
     window_size:windowSize, blocks_per_sync:blocksPerSync, batches:batches.length, expected_rows:rows.length,
     expected_state_sha256:expectedDigest, results,
   }, null, 2));

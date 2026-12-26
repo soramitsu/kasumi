@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {fileSha256, footprint, hashRow, sha256} from './checks.mjs';
 
 const [traceArg, rocksArg, roundsArg = '1', kasumiMaintenance = 'after-ingest', pageFormat = 'fixed', ...extra] = process.argv.slice(2);
 if (!traceArg || !rocksArg || extra.length || !['after-ingest', 'inline'].includes(kasumiMaintenance) ||
@@ -41,15 +42,8 @@ for (const {ops} of blocks) {
 }
 assert(finalRows.size, 'trace must leave at least one live row');
 const orderedKeys = [...finalRows.keys()].sort(); // Lowercase hex preserves unsigned byte order.
-function digestRow(hash, keyHex, valueHex) {
-  for (const field of [keyHex, valueHex]) {
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(field.length / 2);
-    hash.update(length).update(Buffer.from(field, 'hex'));
-  }
-}
 const stateHash = createHash('sha256');
-for (const key of orderedKeys) digestRow(stateHash, key, finalRows.get(key));
+for (const key of orderedKeys) hashRow(stateHash, Buffer.from(key, 'hex'), Buffer.from(finalRows.get(key), 'hex'));
 const expectedState = stateHash.digest('hex');
 const prefix = Buffer.from('x\0networkSnapshots\0y-t\0BLOCK\0').toString('hex');
 const primary = Buffer.from('d\0networkSnapshots\0');
@@ -57,9 +51,10 @@ const latest = orderedKeys.filter(key => key.startsWith(prefix)).reverse().slice
 const pageHash = createHash('sha256');
 for (const key of latest) {
   const marker = Buffer.from(key, 'hex');
-  const document = Buffer.concat([primary, marker.subarray(marker.lastIndexOf(0) + 1)]).toString('hex');
-  assert(finalRows.has(document), 'timestamp index refers to a missing document');
-  digestRow(pageHash, document, finalRows.get(document));
+  const document = Buffer.concat([primary, marker.subarray(marker.lastIndexOf(0) + 1)]);
+  const value = finalRows.get(document.toString('hex'));
+  assert(value !== undefined, 'timestamp index refers to a missing document');
+  hashRow(pageHash, document, Buffer.from(value, 'hex'));
 }
 const expectedPage = latest.length ? pageHash.digest('hex') : undefined;
 const run = (command, args, options = {}) => {
@@ -68,18 +63,6 @@ const run = (command, args, options = {}) => {
   if (result.status !== 0) throw Error([command, result.status, result.stdout, result.stderr].join('\n'));
   return result.stdout;
 };
-function footprint(directory) {
-  let allocated = 0, apparent = 0, files = 0;
-  for (const name of fs.readdirSync(directory, {recursive:true})) {
-    const stat = fs.lstatSync(path.join(directory, name));
-    if (stat.isDirectory()) continue;
-    assert(stat.isFile());
-    allocated += stat.blocks * 512;
-    apparent += stat.size;
-    files++;
-  }
-  return {allocated, apparent, files};
-}
 const pkg = JSON.parse(fs.readFileSync(path.join(rocks, 'package.json')));
 assert.equal(pkg.name, '@harperfast/rocksdb-js');
 const trial = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'kasumi-indexer-bench-'));
@@ -99,7 +82,7 @@ try {
     const binary = path.join(trial, name);
     fs.copyFileSync(source, binary);
     fs.chmodSync(binary, 0o700);
-    return {binary, sha256:createHash('sha256').update(fs.readFileSync(binary)).digest('hex')};
+    return {binary, sha256:fileSha256(binary)};
   }
   const current = freezeWorker(harness, 'kasumi-test');
   const baseline = process.env.INDEXER_KV_BASELINE_HARNESS
@@ -184,7 +167,7 @@ try {
     }
   }
   process.stdout.write(JSON.stringify({
-    trace_sha256:createHash('sha256').update(fixture).digest('hex'),
+    trace_sha256:sha256(fixture),
     batches:blocks.length, operations:operationCount, logical_input_bytes:inputBytes,
     system:[os.type(), os.release(), os.arch()], node:process.version,
     ...(compact ? {kasumi_live_sha256:current.sha256} : {kasumi_test_sha256:current.sha256}),

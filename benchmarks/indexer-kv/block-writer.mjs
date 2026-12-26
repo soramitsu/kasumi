@@ -3,12 +3,12 @@
 // second writer. Repeat that size to compare two grouped implementations.
 // node benchmarks/indexer-kv/block-writer.mjs ADDON [BLOCKS [OTHER_ADDON [GROUP_SIZE [FIRST_GROUP_SIZE]]]]
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
-import {gunzipSync} from 'node:zlib';
+import {fileSha256, rowsAfterPuts, sha256, verifyRows} from './checks.mjs';
+import {readBlockBatches} from './fixtures/network-blocks.mjs';
 
 const load = createRequire(import.meta.url);
 const addons = [resolve(process.argv[2])];
@@ -18,12 +18,7 @@ const groupSize = Number(process.argv[5] ?? 1);
 assert(!grouped[1] || addons.length === 2, 'grouped replay requires a second addon');
 assert(Number.isInteger(groupSize) && groupSize >= 1 && groupSize <= 64, 'expected a group size of 1–64');
 assert(!grouped[0] || Number(process.argv[6]) === groupSize, 'both replay groups must have the same size');
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-const fixture = new URL('fixtures/network-blocks-28280001-28284096.jsonl.gz', import.meta.url);
-const raw = gunzipSync(readFileSync(fixture));
-assert.equal(sha256(raw), '7dc977b532aafb42ae07c4c9aa006cc56bb90ae04110f66daef4ea7e342b43dd');
-const stats = raw.toString().trimEnd().split('\n').map(line => JSON.parse(line).ops.map(
-  ([, k, v]) => ({key: Buffer.from(k, 'hex'), value: Buffer.from(v, 'hex')})));
+const stats = readBlockBatches();
 const blocks = Number(process.argv[3] ?? 128);
 assert(Number.isInteger(blocks) && blocks >= 1 && blocks <= stats.length, 'expected 1–4096 blocks');
 
@@ -90,28 +85,6 @@ function replayWindow({db, report, useGroup}, window, expected) {
   }, report.replay);
 }
 
-function verify(db) {
-  const expected = new Map();
-  for (const {key, value} of seed) expected.set(key.toString('hex'), value);
-  for (const {writes} of plan) {
-    for (const {key, value} of writes) expected.set(key.toString('hex'), value);
-  }
-  const count = expected.size;
-  let start;
-  for (;;) {
-    const page = db.range({start, startExclusive: true, limit: 1024});
-    for (const {key, value} of page) {
-      const id = key.toString('hex');
-      assert(value.equals(expected.get(id)));
-      expected.delete(id);
-    }
-    if (page.length < 1024) break;
-    start = page.at(-1).key;
-  }
-  assert.equal(expected.size, 0);
-  return count;
-}
-
 const writers = [];
 const root = mkdtempSync(join(tmpdir(), 'kasumi-block-writer-'));
 try {
@@ -119,7 +92,7 @@ try {
     const {LiveDatabase} = load(addon);
     const dir = join(root, String(writers.length));
     const useGroup = grouped[writers.length];
-    const report = {addon: sha256(readFileSync(addon)), seedRows, batchSize, blocks, units: 'ms',
+    const report = {addon: fileSha256(addon), seedRows, batchSize, blocks, units: 'ms',
       useGroup, groupSize: useGroup ? groupSize : 1, durableCommitCalls: 0,
       seedCommits: {wall: 0, cpu: 0}, reads: {wall: 0, cpu: 0}, commits: {wall: 0, cpu: 0},
       replay: {wall: 0, cpu: 0}};
@@ -165,8 +138,9 @@ try {
     report.learningMisses = timed(() => check(reopened, learning));
     report.warmMisses = timed(() => check(reopened, warm));
     check(reopened, probes);
-    report.verified = verify(reopened);
   }
+  const expectedRows = rowsAfterPuts([seed, counters, ...plan.map(block => block.writes)]);
+  for (const {db, report} of writers) report.verified = verifyRows(db, expectedRows);
   const reports = writers.map(writer => writer.report);
   console.log(JSON.stringify(reports.length === 1 ? reports[0] : reports));
 } finally {

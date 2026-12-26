@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { footprint, hashRow, rowsSha256, sha256 } from './checks.mjs';
 
 const [phase, trace, packagePath, database] = process.argv.slice(2);
 if (!['write', 'read'].includes(phase) || !trace || !packagePath || !database) {
@@ -47,24 +48,6 @@ function replay(text) {
   return expected;
 }
 
-function footprint(directory) {
-  const result = { allocated: 0, apparent: 0, files: 0, sst_allocated: 0, sst_apparent: 0, sst_files: 0 };
-  for (const name of fs.readdirSync(directory, { recursive: true })) {
-    const stat = fs.lstatSync(path.join(directory, name));
-    if (stat.isDirectory()) continue;
-    assert(stat.isFile());
-    result.allocated += stat.blocks * 512;
-    result.apparent += stat.size;
-    result.files++;
-    if (name.endsWith('.sst')) {
-      result.sst_allocated += stat.blocks * 512;
-      result.sst_apparent += stat.size;
-      result.sst_files++;
-    }
-  }
-  return result;
-}
-
 function timings(samples) {
   const ordered = [...samples].sort((a, b) => a - b);
   return {
@@ -73,20 +56,6 @@ function timings(samples) {
     p50_ns: ordered[Math.ceil(ordered.length * 0.50) - 1],
     p95_ns: ordered[Math.ceil(ordered.length * 0.95) - 1],
   };
-}
-
-function addRow(digest, key, value) {
-  for (const bytes of [key, value]) {
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(bytes.length);
-    digest.update(length).update(bytes);
-  }
-}
-
-function digestPage(page) {
-  const digest = createHash('sha256');
-  for (const { key, value } of page) addRow(digest, key, value);
-  return digest.digest('hex');
 }
 
 function latestPage(db, start = indexEnd) {
@@ -110,7 +79,7 @@ const expected = replay(source.toString('utf8'));
 const rows = [...expected.values()].sort((a, b) => Buffer.compare(a.key, b.key));
 const report = {
   engine: 'rocksdb', phase, rows: rows.length, rocksdb_js: pkg.version, rocksdb: pkg.rocksdb.version,
-  trace_sha256: createHash('sha256').update(source).digest('hex'),
+  trace_sha256: sha256(source),
 };
 RocksDatabase.config({ blockCacheSize: 8 << 20 });
 const options = { encoding: 'binary', keyEncoding: 'binary', disableWAL: false };
@@ -138,7 +107,7 @@ if (phase === 'write') {
     let pos = rows.length;
     for (const { key, value } of db.getRange({reverse:true})) {
       const wanted = rows[--pos];
-      addRow(stateDigest, key, value);
+      hashRow(stateDigest, key, value);
       assert(wanted && key.equals(wanted.key) && value.equals(wanted.value), 'ordered snapshot mismatch');
     }
     assert.equal(pos, 0);
@@ -174,9 +143,9 @@ if (phase === 'write') {
     }
     report.latest_blocks = {
       ...timings(samples), pages: samples.length, documents_per_page: page.length,
-      page_sha256: digestPage(page),
+      page_sha256: rowsSha256(page),
     };
-    assert.equal(report.latest_blocks.page_sha256, digestPage(wantPage));
+    assert.equal(report.latest_blocks.page_sha256, rowsSha256(wantPage));
     const history = [];
     const historyDigest = createHash('sha256');
     for (let i = 0; i < 64; i++) {
@@ -186,13 +155,13 @@ if (phase === 'write') {
       const found = latestPage(db, indexRows[cursor].key);
       history.push(elapsed(start));
       verifyPage(found, wanted);
-      for (const {key,value} of found) addRow(historyDigest,key,value);
+      for (const {key,value} of found) hashRow(historyDigest, key, value);
     }
     report.historical_pages = timings(history);
     report.history_sha256 = historyDigest.digest('hex');
   } finally { db.close(); }
 }
-report.footprint = footprint(database);
+report.footprint = footprint(database, { includeSst: true });
 // Record the actual SST codec selected by this installed native binding.
 const optionsName = fs.readdirSync(database).filter(name => /^OPTIONS-\d+$/.test(name)).sort().at(-1);
 if (optionsName) {
