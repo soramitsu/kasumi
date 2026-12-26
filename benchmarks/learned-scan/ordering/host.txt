@@ -1,0 +1,31 @@
+calibration
+22:47  up 4 days, 12:39, 10 users, load averages: 113.51 98.83 111.77
+22:57  up 4 days, 12:49, 10 users, load averages: 226.42 212.64 171.56
+fit
+22:57  up 4 days, 12:49, 10 users, load averages: 223.67 212.29 171.68
+Paid runs
+original 1
+22:58  up 4 days, 12:50, 10 users, load averages: 208.64 209.78 173.90
+matched 1
+22:59  up 4 days, 12:51, 10 users, load averages: 215.71 211.59 176.22
+original 2
+23:01  up 4 days, 12:52, 10 users, load averages: 204.58 209.62 179.05
+matched 2
+23:01  up 4 days, 12:53, 10 users, load averages: 220.41 213.31 181.82
+original 3
+23:03  up 4 days, 12:55, 10 users, load averages: 197.16 208.00 182.64
+App update interrupted original run 3 after five layouts. Restarted the whole run.
+original 3
+23:04  up 4 days, 12:56, 10 users, load averages: 98.19 177.71 173.61
+matched 3
+23:04  up 4 days, 12:56, 10 users, load averages: 94.89 173.04 172.01
+Matched executor timings
+23:06  up 4 days, 12:58, 10 users, load averages: 180.38 181.76 175.47
+23:14  up 4 days, 13:06, 10 users, load averages: 170.21 174.83 176.55
+Second fit 1
+23:14  up 4 days, 13:06, 10 users, load averages: 172.99 175.33 176.72
+Second fit 2
+23:15  up 4 days, 13:07, 10 users, load averages: 175.84 175.69 176.79
+Second fit 3
+23:15  up 4 days, 13:07, 10 users, load averages: 181.47 177.50 177.42
+23:16  up 4 days, 13:08, 10 users, load averages: 177.26 176.83 177.17

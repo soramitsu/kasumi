@@ -1,0 +1,299 @@
+From 0666fe3f8e17d13b5b7cbdde9802a45b03dcf3c4 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E6=AD=A6=E5=AE=AE=E8=AA=A0?= <t@soramitsu.co.jp>
+Date: Wed, 23 Dec 2026 12:22:29 +0900
+Subject: [PATCH] Compare 16 bytes inline before the slice comparison in inline
+ Rust
+
+The skip of an order or an equality compared words up to 32 bytes and
+turned the result into an Ordering before it branched on it. It now reads
+up to 16 bytes of both ranges as one big-endian number, branches on that,
+and leaves later bytes to the slice comparison of the standard library.
+
+Both ranges come from checked `get` calls for every kind of exit. They
+replace length tests, whose second copy in the slice expressions the
+compiler did not always remove. Without a range the source loop runs as
+before, with its panics. The output is still safe Rust.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/crates/makoto-cgen/src/emission_tests/ordered_ranges.rs b/crates/makoto-cgen/src/emission_tests/ordered_ranges.rs
+index 77d17001..79abe60b 100644
+--- a/crates/makoto-cgen/src/emission_tests/ordered_ranges.rs
++++ b/crates/makoto-cgen/src/emission_tests/ordered_ranges.rs
+@@ -1,9 +1,10 @@
+-//! Loops that order two byte ranges call `memcmp` in a release library.
++//! Loops that order two byte ranges call `memcmp` in a release library. Inline Rust
++//! compares the first 16 bytes itself, and any more with the library.
+ use super::implementation;
+ use crate::{Mode, emit_library_bundle, target::Target};
+ 
+-/// The emitted C of `shape`, and the whole unit.
+-fn emit(source: &str, mode: Mode) -> (String, String) {
++/// The emitted C of `shape`, the whole unit, and any inline Rust.
++fn emit(source: &str, mode: Mode) -> (String, String, String) {
+     let p = makoto_front::check_linked_package_as(
+         makoto_front::LanguageProfile::V0_2,
+         &[("src/main.mkt", source.as_bytes())],
+@@ -15,10 +16,12 @@ fn emit(source: &str, mode: Mode) -> (String, String) {
+     )
+     .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}\n{source}"))
+     .program;
+-    let unit = emit_library_bundle(&p, mode, &["main".into()].into(), Target::Portable)
+-        .unwrap()
+-        .source;
+-    (implementation(&unit, &p, "shape").to_owned(), unit)
++    let library = emit_library_bundle(&p, mode, &["main".into()].into(), Target::Portable).unwrap();
++    (
++        implementation(&library.source, &p, "shape").to_owned(),
++        library.source,
++        library.rust_inline.into_values().collect(),
++    )
+ }
+ 
+ /// `at` is one iteration. It sees two slices of `element`, two starts and an output.
+@@ -41,7 +44,7 @@ const ORDER: &str = "if p[a + i] < q[b + i] { return 0; } if p[a + i] > q[b + i]
+ #[test]
+ fn an_order_of_two_ranges_calls_memcmp_inside_the_guard() {
+     let source = shape("u8", ORDER);
+-    let (c, unit) = emit(&source, Mode::Release);
++    let (c, unit, _) = emit(&source, Mode::Release);
+     let guard = c.find("if (shared && left <= ").expect(&c);
+     let order = c.find("const int order = mk_order_bytes(").expect(&c);
+     let end = order + c[order..].find("\n        }\n").expect(&c);
+@@ -54,7 +57,7 @@ fn an_order_of_two_ranges_calls_memcmp_inside_the_guard() {
+         unit.contains("int mk_order_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {\n    return memcmp(a, b, n);\n}"),
+         "{unit}"
+     );
+-    let (checked, _) = emit(&source, Mode::Checked);
++    let (checked, ..) = emit(&source, Mode::Checked);
+     assert!(
+         !checked.contains("order") && !checked.contains("memcmp"),
+         "{checked}"
+@@ -112,11 +115,46 @@ fn another_order_or_exit_does_not_call_memcmp() {
+         ),
+     ];
+     for (name, element, at) in cases {
+-        let (c, _) = emit(&shape(element, at), Mode::Release);
++        let (c, _, inline) = emit(&shape(element, at), Mode::Release);
+         assert!(
+             !c.contains("mk_order_bytes(") && !c.contains("memcmp("),
+             "{name}\n{c}"
+         );
+         assert!(c.contains("for (;;)"), "{name}\n{c}");
++        assert!(!inline.contains(".cmp(b)"), "{name}\n{inline}");
++        // An equality compares the same bytes, but has no order to return.
++        assert_eq!(
++            inline.contains("fn first<"),
++            name == "one constant",
++            "{name}\n{inline}"
++        );
++        // Another element type has no inline form at all.
++        assert_eq!(inline.is_empty(), element != "u8", "{name}");
+     }
+ }
++
++#[test]
++fn inline_rust_orders_sixteen_bytes_before_it_calls_the_library() {
++    let (_, _, inline) = emit(&shape("u8", ORDER), Mode::Release);
++    let steps = [
++        ".get(v",
++        "if let Some((a, b)) = ranges",
++        "let (x, y, a, b) = first(a, b);",
++        "if x != y { return if x < y { 0usize } else { 2usize }; }",
++        "if !a.is_empty()",
++        "let order = a.cmp(b);",
++        "loop {",
++    ];
++    let mut at = 0;
++    for step in steps {
++        at += inline[at..]
++            .find(step)
++            .unwrap_or_else(|| panic!("{step}\n{inline}"));
++    }
++    // Nothing before the source loop can panic, and all of it is safe Rust.
++    let skip = &inline[..at];
++    assert!(
++        !skip.contains("unwrap") && !skip.contains("expect(") && !inline.contains("unsafe"),
++        "{inline}"
++    );
++}
+diff --git a/crates/makoto-cgen/src/emission_tests/stream_prefix.rs b/crates/makoto-cgen/src/emission_tests/stream_prefix.rs
+index d3f0ef22..1ef5911f 100644
+--- a/crates/makoto-cgen/src/emission_tests/stream_prefix.rs
++++ b/crates/makoto-cgen/src/emission_tests/stream_prefix.rs
+@@ -626,8 +626,8 @@ fn inline_rust_reads_a_limit_through_a_reference() {
+         ));
+         let release = library(&p, Mode::Release);
+         let rust = &release.rust_inline[PREFIX];
+-        assert_eq!(rust.matches("if shared != 0").count(), 1, "{name}\n{rust}");
+-        let original = rust.replace("if shared != 0", "if usize::MAX == 0 && shared != 0");
++        assert_eq!(rust.matches("if let Some((a, b)) = ranges").count(), 1, "{name}\n{rust}");
++        let original = rust.replace("= ranges {", "= ranges.filter(|_| usize::MAX == 0) {");
+         modules.push_str(&format!(
+             "mod fast{i} {{\n{rust}\n}}\nmod slow{i} {{\n{original}\n}}\n"
+         ));
+@@ -672,8 +672,8 @@ fn inline_rust_results_and_panics_match_the_original_loop() {
+         let Some(rust) = release.rust_inline.get(PREFIX) else {
+             continue;
+         };
+-        assert_eq!(rust.matches("if shared != 0").count(), 1, "{name}\n{rust}");
+-        let original = rust.replace("if shared != 0", "if usize::MAX == 0 && shared != 0");
++        assert_eq!(rust.matches("if let Some((a, b)) = ranges").count(), 1, "{name}\n{rust}");
++        let original = rust.replace("= ranges {", "= ranges.filter(|_| usize::MAX == 0) {");
+         modules.push_str(&format!(
+             "mod fast{i} {{\n{rust}\n}}\nmod slow{i} {{\n{original}\n}}\n"
+         ));
+diff --git a/crates/makoto-cgen/src/rust_inline.rs b/crates/makoto-cgen/src/rust_inline.rs
+index c98bc936..bc70aa34 100644
+--- a/crates/makoto-cgen/src/rust_inline.rs
++++ b/crates/makoto-cgen/src/rust_inline.rs
+@@ -494,15 +494,11 @@ impl Body<'_> {
+             let least = if i == 0 { String::new() } else { ".min(shared)".into() };
+             out.line(format!("let shared = {}.{distance}({low}){least};", receiver(high)));
+         }
+-        let mut guards = vec!["shared != 0".to_owned()];
+-        let mut data = Vec::new();
+-        for (name, stream) in ["left", "right"].into_iter().zip(&plan.streams) {
+-            out.line(format!("let {name} = {};", self.sum(&stream.index)?));
+-            let bytes = self.sequence(&stream.place)?;
+-            if !plan.within(stream) {
+-                guards.push(format!("{name} <= {bytes}.len() && shared <= {bytes}.len() - {name}"));
+-            }
+-            data.push(format!("&{bytes}[{name}..{name} + shared]"));
++        let mut guards = Vec::new();
++        let mut ranges = Vec::new();
++        for stream in &plan.streams {
++            let (start, bytes) = (self.sum(&stream.index)?, self.sequence(&stream.place)?);
++            ranges.push(format!("{bytes}.get({start}..).and_then(|s| s.get(..shared))"));
+         }
+         for (i, (read, step)) in plan.reads.iter().enumerate() {
+             if plan.within(read) {
+@@ -516,20 +512,33 @@ impl Body<'_> {
+                 guards.push(format!("read{i} <= {len}.len() && shared <= {len}.len() - read{i}"));
+             }
+         }
+-        out.begin(&format!("if {}", guards.join(" && ")));
+-        out.line(format!("let (a, b) = ({});", data.join(", ")));
++        // `ranges` has a value if both streams hold `shared` bytes and each other subscript
++        // of those iterations is in its slice. No limit ends the loop within them. A
++        // difference returns what the loop would return at it. Without one, the loop goes on
++        // after the ranges. If there is no value, none of this runs, and all results and
++        // panics are those of the loop.
++        let both = format!("{}.zip({})", ranges[0], ranges[1]);
++        out.line(if guards.is_empty() {
++            format!("let ranges = {both};")
++        } else {
++            format!("let ranges = if {} {{ {both} }} else {{ None }};", guards.join(" && "))
++        });
++        out.begin("if let Some((a, b)) = ranges");
+         let mut skipped = "shared";
+         match &plan.exit {
+             Exit::Constants([less, greater]) => {
+                 let less = self.operand(&Operand::Const(less.clone()))?;
+                 let greater = self.operand(&Operand::Const(greater.clone()))?;
++                out.lines(include_str!("stream_first.rs.txt"));
++                out.line("let (x, y, a, b) = first(a, b);");
+                 if less == greater {
+-                    out.lines(include_str!("stream_same.rs.txt"));
+-                    out.line(format!("if !same(a, b) {{ return {less}; }}"));
++                    out.line(format!("if x != y || (!a.is_empty() && a != b) {{ return {less}; }}"));
+                 } else {
+-                    out.lines(include_str!("stream_order.rs.txt"));
+-                    out.line("let order = order(a, b);");
++                    out.line(format!("if x != y {{ return if x < y {{ {less} }} else {{ {greater} }}; }}"));
++                    out.begin("if !a.is_empty()");
++                    out.line("let order = a.cmp(b);");
+                     out.line(format!("if order.is_ne() {{ return if order.is_lt() {{ {less} }} else {{ {greater} }}; }}"));
++                    out.end();
+                 }
+             }
+             Exit::Position(_) | Exit::Resume => {
+diff --git a/crates/makoto-cgen/src/stream_first.rs.txt b/crates/makoto-cgen/src/stream_first.rs.txt
+new file mode 100644
+index 00000000..541e259d
+--- /dev/null
++++ b/crates/makoto-cgen/src/stream_first.rs.txt
+@@ -0,0 +1,21 @@
++// Up to 16 bytes of two streams of the same length, as big-endian numbers, and all later
++// bytes. A shorter stream gives two words, and the second can overlap equal bytes.
++#[inline(always)]
++fn first<'a>(a: &'a [u8], b: &'a [u8]) -> (u128, u128, &'a [u8], &'a [u8]) {
++    #[inline(always)]
++    fn short(s: &[u8]) -> u128 {
++        if let (Some(x), Some(y)) = (s.first_chunk(), s.last_chunk()) {
++            return u128::from(u64::from_be_bytes(*x)) << 64 | u128::from(u64::from_be_bytes(*y));
++        }
++        if let (Some(x), Some(y)) = (s.first_chunk(), s.last_chunk()) {
++            return u128::from(u32::from_be_bytes(*x)) << 32 | u128::from(u32::from_be_bytes(*y));
++        }
++        let n = s.len();
++        if n == 0 { return 0; }
++        u128::from(s[0]) << 16 | u128::from(s[n / 2]) << 8 | u128::from(s[n - 1])
++    }
++    if let (Some((x, a)), Some((y, b))) = (a.split_first_chunk(), b.split_first_chunk()) {
++        return (u128::from_be_bytes(*x), u128::from_be_bytes(*y), a, b);
++    }
++    (short(a), short(b), &[], &[])
++}
+diff --git a/crates/makoto-cgen/src/stream_order.rs.txt b/crates/makoto-cgen/src/stream_order.rs.txt
+deleted file mode 100644
+index 358112e0..00000000
+--- a/crates/makoto-cgen/src/stream_order.rs.txt
++++ /dev/null
+@@ -1,23 +0,0 @@
+-// All bytes of a short stream, with the first byte most significant.
+-#[inline(always)]
+-fn tail(s: &[u8]) -> u64 {
+-    let n = s.len();
+-    if let (Some(x), Some(y)) = (s.first_chunk(), s.last_chunk()) {
+-        return u64::from(u32::from_be_bytes(*x)) << 32 | u64::from(u32::from_be_bytes(*y));
+-    }
+-    if n == 0 { return 0; }
+-    u64::from(s[0]) << 16 | u64::from(s[n / 2]) << 8 | u64::from(s[n - 1])
+-}
+-// Both streams have the same length. The last word can overlap equal bytes.
+-#[inline(always)]
+-fn order(a: &[u8], b: &[u8]) -> ::core::cmp::Ordering {
+-    if a.len() > 32 { return a.cmp(b); }
+-    let (Some(x), Some(y)) = (a.last_chunk(), b.last_chunk()) else {
+-        return tail(a).cmp(&tail(b));
+-    };
+-    for (l, r) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
+-        let (l, r) = (u64::from_be_bytes(*l), u64::from_be_bytes(*r));
+-        if l != r { return l.cmp(&r); }
+-    }
+-    u64::from_be_bytes(*x).cmp(&u64::from_be_bytes(*y))
+-}
+diff --git a/crates/makoto-cgen/src/stream_same.rs.txt b/crates/makoto-cgen/src/stream_same.rs.txt
+deleted file mode 100644
+index 295241e8..00000000
+--- a/crates/makoto-cgen/src/stream_same.rs.txt
++++ /dev/null
+@@ -1,12 +0,0 @@
+-// Both streams have the same length. The last word can overlap equal bytes.
+-#[inline(always)]
+-fn same(a: &[u8], b: &[u8]) -> bool {
+-    if a.len() > 32 { return a == b; }
+-    if let (Some(x), Some(y)) = (a.last_chunk::<8>(), b.last_chunk::<8>()) {
+-        return a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0).all(|(l, r)| l == r) && x == y;
+-    }
+-    if let (Some(x), Some(y)) = (a.last_chunk::<4>(), b.last_chunk::<4>()) {
+-        return a.first_chunk::<4>() == b.first_chunk::<4>() && x == y;
+-    }
+-    a.iter().zip(b).all(|(l, r)| l == r)
+-}
+diff --git a/kotowari/05-toolchain.md b/kotowari/05-toolchain.md
+index 589cf015..b07872f7 100644
+--- a/kotowari/05-toolchain.md
++++ b/kotowari/05-toolchain.md
+@@ -875,7 +875,9 @@ in 0 through 2. Checked mode has no inline output.
+ 
+ A loop that compares two byte streams inside the borrowed slices can skip
+ their common prefix, as in a release C library (§7.1). The skip uses slice
+-ranges that it has checked against the lengths. Any other subscript of a
++ranges that it has checked against the lengths. For an order or an equality,
++it compares up to 16 bytes of both ranges as one number. The slice comparison
++of the standard library compares all later bytes. Any other subscript of a
+ skipped iteration is checked first as well. If one of them would leave its
+ slice, nothing is skipped, and the original loop panics at the same subscript.
+ 

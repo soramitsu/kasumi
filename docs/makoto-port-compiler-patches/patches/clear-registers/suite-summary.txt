@@ -1,0 +1,8 @@
+start Wed Dec 23 21:32:46 JST 2026 21:32  up 6 days, 11:24, 5 users, load averages: 243.91 231.04 218.84
+cgen exit 101 722s | 298 passed; 1 failed; 1 ignored | test emission_tests::cleared_inline::no_inline_definition_contains_a_cleared_function ... FAILED;test result: FAILED. 243 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 135.76s;error: test failed, to rerun pass `-p makoto-cgen --lib`;error: 1 target failed:; | load 337.83 294.15 256.48
+makotoc exit 0 676s | 17 passed; 0 failed; 1 ignored |  | load 308.59 326.04 299.39
+byte_loops exit 0 79s | 1 passed; 0 failed; 0 ignored |  | load 299.53 319.03 299.25
+byte_order exit 0 163s | 1 passed; 0 failed; 0 ignored |  | load 288.05 306.38 297.46
+finished Wed Dec 23 22:00:09 JST 2026 22:00  up 6 days, 11:52, 5 users, load averages: 288.05 306.38 297.46
+cgen-0007 exit 0 435s 299 passed; 0 failed; 1 ignored  22:11  up 6 days, 12:03, 5 users, load averages: 244.75 248.83 269.54
+cgen-all exit 0 459s 305 passed; 0 failed; 1 ignored  22:19  up 6 days, 12:11, 5 users, load averages: 245.07 257.08 266.69

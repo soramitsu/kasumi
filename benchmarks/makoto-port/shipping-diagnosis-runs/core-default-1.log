@@ -1,0 +1,30 @@
+
+running 1 test
+test group_counts::classify::word_queries::bench_makoto_word_queries ... KERNEL word_lookup_tiny3 pairs=30 ops_per_batch=4096 cpu_makoto_ns=67.001 cpu_rust_ns=67.012 cpu_ratio=1.044 wall_makoto_ns=67.032 wall_rust_ns=67.047 wall_ratio=1.044
+KERNEL word_classify_tiny3 pairs=30 ops_per_batch=4 cpu_makoto_ns=11229.125 cpu_rust_ns=11213.500 cpu_ratio=1.000 wall_makoto_ns=11265.625 wall_rust_ns=11255.125 wall_ratio=1.000
+KERNEL word_query_tiny3 pairs=30 ops_per_batch=4 cpu_makoto_ns=13500.000 cpu_rust_ns=13458.375 cpu_ratio=1.000 wall_makoto_ns=13541.625 wall_rust_ns=13500.000 wall_ratio=1.000
+KERNEL word_lookup_fixed7 pairs=30 ops_per_batch=4096 cpu_makoto_ns=64.062 cpu_rust_ns=64.290 cpu_ratio=0.999 wall_makoto_ns=64.102 wall_rust_ns=64.326 wall_ratio=1.035
+KERNEL word_classify_fixed7 pairs=30 ops_per_batch=4 cpu_makoto_ns=27520.750 cpu_rust_ns=28218.750 cpu_ratio=1.020 wall_makoto_ns=27588.500 wall_rust_ns=28458.250 wall_ratio=1.025
+KERNEL word_query_fixed7 pairs=30 ops_per_batch=4 cpu_makoto_ns=12348.875 cpu_rust_ns=12104.125 cpu_ratio=0.974 wall_makoto_ns=12380.125 wall_rust_ns=12140.625 wall_ratio=0.975
+KERNEL word_lookup_short8 pairs=30 ops_per_batch=4096 cpu_makoto_ns=59.057 cpu_rust_ns=61.803 cpu_ratio=1.012 wall_makoto_ns=59.097 wall_rust_ns=61.839 wall_ratio=1.009
+KERNEL word_classify_short8 pairs=30 ops_per_batch=4 cpu_makoto_ns=7588.500 cpu_rust_ns=9244.750 cpu_ratio=1.058 wall_makoto_ns=7640.625 wall_rust_ns=9312.375 wall_ratio=1.062
+KERNEL word_query_short8 pairs=30 ops_per_batch=4 cpu_makoto_ns=14692.750 cpu_rust_ns=14864.500 cpu_ratio=1.011 wall_makoto_ns=14765.625 wall_rust_ns=14948.000 wall_ratio=1.011
+KERNEL word_lookup_overlap9 pairs=30 ops_per_batch=4096 cpu_makoto_ns=65.481 cpu_rust_ns=57.795 cpu_ratio=0.893 wall_makoto_ns=65.557 wall_rust_ns=57.826 wall_ratio=0.938
+KERNEL word_classify_overlap9 pairs=30 ops_per_batch=4 cpu_makoto_ns=9593.750 cpu_rust_ns=10333.250 cpu_ratio=1.076 wall_makoto_ns=9645.750 wall_rust_ns=10369.875 wall_ratio=1.074
+KERNEL word_query_overlap9 pairs=30 ops_per_batch=4 cpu_makoto_ns=12260.375 cpu_rust_ns=13109.500 cpu_ratio=1.058 wall_makoto_ns=12302.000 wall_rust_ns=13145.750 wall_ratio=1.058
+KERNEL word_lookup_overlap15 pairs=30 ops_per_batch=4096 cpu_makoto_ns=65.379 cpu_rust_ns=58.390 cpu_ratio=0.865 wall_makoto_ns=65.404 wall_rust_ns=58.456 wall_ratio=0.865
+KERNEL word_classify_overlap15 pairs=30 ops_per_batch=4 cpu_makoto_ns=32036.500 cpu_rust_ns=27729.125 cpu_ratio=0.867 wall_makoto_ns=32114.625 wall_rust_ns=27817.625 wall_ratio=0.870
+KERNEL word_query_overlap15 pairs=30 ops_per_batch=4 cpu_makoto_ns=12401.125 cpu_rust_ns=12797.000 cpu_ratio=1.031 wall_makoto_ns=12442.625 wall_rust_ns=12833.375 wall_ratio=1.030
+KERNEL word_lookup_pair16 pairs=30 ops_per_batch=4096 cpu_makoto_ns=66.233 cpu_rust_ns=58.482 cpu_ratio=0.942 wall_makoto_ns=66.264 wall_rust_ns=58.533 wall_ratio=0.942
+KERNEL word_classify_pair16 pairs=30 ops_per_batch=4 cpu_makoto_ns=9854.125 cpu_rust_ns=10822.875 cpu_ratio=1.107 wall_makoto_ns=9885.375 wall_rust_ns=10869.750 wall_ratio=1.105
+KERNEL word_query_pair16 pairs=30 ops_per_batch=4 cpu_makoto_ns=12088.625 cpu_rust_ns=12614.500 cpu_ratio=1.033 wall_makoto_ns=12125.000 wall_rust_ns=12651.000 wall_ratio=1.033
+KERNEL word_lookup_mixed15 pairs=30 ops_per_batch=4096 cpu_makoto_ns=68.421 cpu_rust_ns=68.375 cpu_ratio=0.960 wall_makoto_ns=68.476 wall_rust_ns=68.425 wall_ratio=0.962
+KERNEL word_classify_mixed15 pairs=30 ops_per_batch=4 cpu_makoto_ns=12833.250 cpu_rust_ns=15364.625 cpu_ratio=1.025 wall_makoto_ns=13515.625 wall_rust_ns=19390.625 wall_ratio=1.087
+KERNEL word_query_mixed15 pairs=30 ops_per_batch=4 cpu_makoto_ns=41255.250 cpu_rust_ns=37744.625 cpu_ratio=0.984 wall_makoto_ns=41921.750 wall_rust_ns=38312.500 wall_ratio=0.967
+KERNEL word_lookup_prefix_tie pairs=30 ops_per_batch=4096 cpu_makoto_ns=77.952 cpu_rust_ns=79.849 cpu_ratio=0.981 wall_makoto_ns=78.008 wall_rust_ns=79.895 wall_ratio=0.970
+KERNEL word_classify_prefix_tie pairs=30 ops_per_batch=4 cpu_makoto_ns=41635.500 cpu_rust_ns=40781.250 cpu_ratio=0.980 wall_makoto_ns=41854.000 wall_rust_ns=41005.125 wall_ratio=0.981
+KERNEL word_query_prefix_tie pairs=30 ops_per_batch=4 cpu_makoto_ns=23135.375 cpu_rust_ns=22609.375 cpu_ratio=0.979 wall_makoto_ns=23166.625 wall_rust_ns=22645.750 wall_ratio=0.979
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 590 filtered out; finished in 7.23s
+

@@ -4,6 +4,9 @@
 //! Each accessed block is authenticated and its key order and boundaries
 //! verified before any data from that block reaches the caller.
 
+#[cfg(feature = "makoto-blocks")]
+#[path = "blocks_makoto.rs"]
+mod blocks;
 mod codec;
 #[cfg(unix)]
 mod live;
@@ -17,9 +20,14 @@ mod live_levels;
 mod live_merge;
 #[cfg(unix)]
 mod live_wal;
+#[cfg(feature = "test-utils")]
+mod paired_bench;
 mod prefix;
 mod read;
 mod write;
+
+#[cfg(not(feature = "makoto-blocks"))]
+use prefix as blocks;
 
 pub use codec::BlockCodec;
 #[cfg(unix)]
@@ -31,6 +39,9 @@ pub use live::{
 #[cfg(unix)]
 pub use live_wal::{MAX_WAL_BATCH_BYTES, MAX_WAL_BATCH_OPS, WalOp};
 pub use read::FrozenRun;
+#[cfg(feature = "test-utils")]
+#[doc(hidden)]
+pub use read::bench as blocks_bench;
 pub use write::{seal, seal_with_codec};
 
 use std::io;

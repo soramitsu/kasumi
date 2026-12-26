@@ -1,0 +1,6 @@
+aligned,pairs,entries,tests,aligned_tests,reflected_tests,tests_abs_error,tests_floor,hits,aligned_hits,reflected_hits,hits_abs_error,hits_floor,changes_abs_error,jumps_abs_error,clock_ties,tied_pairs,actual_flips,to_driver,strict_flips,sample_flips,sample_flip_hits,sample_strict_hits,sample_false_flips,sample_reverse_flips,independent_correct,sample_correct,fastest_ties,fastest_id_changes,fastest_set_changes,disjoint_fastest,unique_changes,driver_faster,driver_ties,driver_slower,twice_median_driver_gain_ns,twice_median_bitmap_gain_ns
+12,13,428125,882860,1284375,857141,545428,427234,187254,428125,214508,314819,213617,431172,18,0,0,4,0,4,2,1,1,1,0,14,20,7,5,6,3,2,5,0,8,-76190,0
+14,13,428125,882860,1284375,857357,545212,427018,187254,428125,214616,314711,213509,431208,18,0,0,5,4,5,3,1,1,2,0,11,20,4,6,7,6,4,9,1,3,66666,-153846
+16,13,428125,1022978,1712500,1072105,924383,640395,140121,428125,214660,380101,213465,497068,0,0,0,6,4,6,3,0,0,2,1,12,11,1,8,8,8,7,10,0,3,180952,0
+18,13,428125,1022978,1712500,1071781,924707,640719,140121,428125,214552,380101,213573,497052,18,0,0,6,5,6,0,0,0,0,0,16,18,3,8,8,7,5,11,1,1,190476,0
+99,52,1712500,3811676,5993750,3858384,2939730,2135366,654750,1712500,858336,1389732,854164,1856500,54,0,0,21,13,21,8,2,2,5,1,53,69,15,27,29,24,18,35,2,15,51587,0

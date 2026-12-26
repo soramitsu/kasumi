@@ -1,0 +1,23 @@
+pub fn admit(width: u64) -> u8
+    ensures width < 8 ==> result == 1
+    ensures width >= 8 ==> result == 0;
+example admit(0) == 1;
+example admit(3) == 1;
+example admit(4) == 1;
+example admit(7) == 1;
+example admit(8) == 0;
+example admit(18446744073709551615) != 1;
+
+pub fn fixed(width: u64, owner: u64, expected: u64) -> u8
+    ensures width == expected && owner == expected ==> result == 1
+    ensures width != expected ==> result == 0
+    ensures owner != expected ==> result == 0;
+example fixed(0, 0, 0) == 1;
+example fixed(4, 4, 4) == 1;
+example fixed(5, 5, 5) == 1;
+example fixed(6, 6, 6) == 1;
+example fixed(7, 7, 7) == 1;
+example fixed(7, 8, 7) == 0;
+example fixed(6, 7, 7) == 0;
+example fixed(5, 5, 4) != 1;
+example fixed(18446744073709551615, 18446744073709551615, 18446744073709551615) == 1;

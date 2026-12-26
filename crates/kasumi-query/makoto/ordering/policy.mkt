@@ -1,0 +1,84 @@
+// The first terminal decision along a depth-three tree is binding.
+// A malformed or unsupported leaf cannot cast a positive vote.
+fn vote(x: [u32; 16], tree: [[u32; 4]; 15]) -> u32
+    ensures result <= 1
+{
+    let mut i = 0usize;
+    let mut step = 0usize;
+    while step < 4
+        invariant step <= 4 && i <= 31
+        decreases 4 - step
+    {
+        if i >= 15 {
+            return 0;
+        }
+        let node = tree[i];
+        if node[0] >= 16 {
+            if node[0] == 16 && node[2] == 1 && node[3] >= 8 {
+                return 1;
+            }
+            return 0;
+        }
+        i = 2 * i + (if x[node[0] as usize] <= node[1] { 1usize } else { 2usize });
+        if i > 31 {
+            return 0;
+        }
+        step = step + 1;
+    }
+    0
+}
+fn accept_offer(work: usize, proposed: usize, votes: u32) -> usize
+    ensures result < 8
+    ensures work < 8 && (proposed != 3 || votes < 6 || votes > 8) ==> result == work
+    ensures work < 8 && proposed == 3 && votes >= 6 && votes <= 8 ==> result == 3
+{
+    if work >= 8 {
+        return 0;
+    }
+    if proposed == 3 && votes >= 6 && votes <= 8 { 3usize } else { work }
+}
+// Stream policies 0 accelerated work, 1 unguarded F146, 2 order-aware
+// override, 3 original work. No special treatment of the test layouts.
+fn select_plan(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    policy: usize,
+) -> usize
+    requires a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+        && fixed.len() == 128
+        && tree.len() == 128
+        && n >= 1
+        && n <= 4
+    ensures result < 8
+{
+    if policy == 3 {
+        return pick_plan(&a, &b, &models, &fixed, &tree, n, q, 3);
+    }
+    let cuts = bounds(&a, &b, n, q);
+    let info = quick(&models, &fixed, &tree, n, q, cuts);
+    let work = info[0] as usize;
+    if work >= 8 {
+        return 0;
+    }
+    if policy == 0 {
+        return work;
+    }
+    let fees = charges();
+    let choice = challenge(&a, &b, &fixed, n, q, cuts, info, fees[n - 1], false);
+    let base = choice[0] as usize;
+    if base >= 8 || base == work {
+        return work;
+    }
+    if policy == 1 {
+        return base;
+    }
+    let x = signals(&a, &b, n, cuts, info, true);
+    accept_offer(work, base, order_vote(x))
+}

@@ -1,0 +1,18 @@
+pub spec fn clear(s: Seq<u8>, from: int) -> bool
+    requires 0 <= from
+{
+    forall |j in from..s.len()| s[j] == 0
+}
+
+pub fn direct(page: &[u8], from: usize) -> bool
+    requires page.len() <= 16384 && from <= page.len()
+    ensures result == clear(page@, from as int);
+
+pub fn local(page: &[u8], from: usize) -> bool
+    requires page.len() <= 16384 && from <= page.len()
+    ensures result == clear(page@, from as int);
+
+example direct([1, 0, 0], 1) == true;
+example direct([1, 0, 0], 0) != true;
+example local([1, 0, 0], 1) == true;
+example local([1, 0, 0], 0) != true;

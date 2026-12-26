@@ -1,0 +1,458 @@
+// Reconstruct the nine batch latencies. The counts strictly below and
+// strictly above each reported statistic also handle ties exactly.
+fn load_clock_row(v: [u64; 31], index: usize, wide: bool) -> bool
+    requires index < 2048
+{
+    if v[0] != (index / (if wide { 128usize } else { 64usize })) as u64
+        || v[1] != (index / 8 % (if wide { 16usize } else { 8usize })) as u64
+        || v[2] != (index % 8) as u64 {
+        return false;
+    }
+    if v[10] == 0 || v[10] > 1000000000 || v[11] < v[10] {
+        return false;
+    }
+    let mut below3 = 0usize;
+    let mut above3 = 0usize;
+    let mut below5 = 0usize;
+    let mut above5 = 0usize;
+    let mut j = 0usize;
+    while j < 9
+        invariant j <= 9 && below3 <= j && above3 <= j && below5 <= j && above5 <= j
+        decreases 9 - j
+    {
+        let ms = v[13 + 2 * j];
+        let passes = v[14 + 2 * j];
+        if ms == 0 || ms > 1000000000 || passes == 0 || passes > 65536 {
+            return false;
+        }
+        let ns = (ms * 1000000 + passes / 2) / passes;
+        if ns < v[10] {
+            below3 = below3 + 1;
+        }
+        if ns > v[10] {
+            above3 = above3 + 1;
+        }
+        if ns < v[11] {
+            below5 = below5 + 1;
+        }
+        if ns > v[11] {
+            above5 = above5 + 1;
+        }
+        j = j + 1;
+    }
+    below3 <= 2 && above3 <= 6 && below5 <= 4 && above5 <= 4
+}
+
+// Parse one header and one rectangular panel of 8 executors in benchmark
+// order. Never pass measured row counts, hits or digests to the model.
+fn load_clock_file(fd: i64, y: &mut [[u64; 448]], offset: usize) -> bool
+    uses fs
+    requires y.len() == 8
+{
+    let mut b = [0u8; 4096];
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut v = [0u64; 31];
+    let mut digits = 0usize;
+    let mut block = 0usize;
+    while block < 4096
+        invariant block <= 4096 && row <= 2049 && col < 31 && digits <= 64
+        decreases 4096 - block
+    {
+        let got = os_read(fd, &mut b, 0, 4096);
+        if got < 0 || got > 4096 {
+            return false;
+        }
+        if got == 0 {
+            return row == (if offset == 192 { 2049usize } else { 769usize })
+                && col == 0
+                && digits == 0;
+        }
+        let end = got as usize;
+        let mut i = 0usize;
+        while i < end
+            invariant i <= end && row <= 2049 && col < 31 && digits <= 64
+            decreases end - i
+        {
+            if row >= 2049 {
+                return false;
+            }
+            let c = b[i];
+            if c == 44 || c == 10 {
+                if digits == 0 {
+                    return false;
+                }
+                digits = 0;
+                if c == 10 {
+                    if col != 30 {
+                        return false;
+                    }
+                    if row > 0 {
+                        let index = row - 1;
+                        if !load_clock_row(v, index, offset == 192) {
+                            return false;
+                        }
+                        let at = offset +% index / 8;
+                        if at >= 448 {
+                            return false;
+                        }
+                        y[index % 8][at] = v[10];
+                    }
+                    row = row + 1;
+                    col = 0;
+                    v = [0u64; 31];
+                } else {
+                    if col >= 30 {
+                        return false;
+                    }
+                    col = col + 1;
+                }
+            } else if row == 0 {
+                if digits >= 64 || c < 33 || c > 126 {
+                    return false;
+                }
+                digits = digits + 1;
+            } else {
+                if c < 48 || c > 57 || digits >= 20 {
+                    return false;
+                }
+                digits = digits + 1;
+                if col != 12 {
+                    if v[col] > 10000000000000 {
+                        return false;
+                    }
+                    v[col] = 10 * v[col] + ((c - 48) as u64);
+                }
+            }
+            i = i + 1;
+        }
+        block = block + 1;
+    }
+    false
+}
+
+fn load_times(file: usize, y: &mut [[u64; 448]], offset: usize) -> bool
+    uses fs, env
+    requires y.len() == 8
+{
+    let mut path = [0u8; 4096];
+    let n = os_arg(file, &mut path);
+    if n < 1 || n > 4096 {
+        return false;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 1 {
+        return false;
+    }
+    let ok = load_clock_file(fd, &mut y, offset);
+    let closed = os_close(fd);
+    ok && closed == 0
+}
+
+// Generate all calibration examples again from the source records.
+// The only imported labels are separately recorded per-arm timings.
+fn gather(s: usize, x: &mut [[u32; 16]]) -> bool
+    requires s < 40 && x.len() == 448
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let layout = if s < 12 { s } else { if s < 24 { s + 8 } else { s + 16 } };
+    let n = if s < 24 { dimensions(layout) } else { 1 + (s - 24) / 4 };
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, layout, n);
+    let base = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let trained = regions::fit(&rows, &tail, n, true, &mut tree);
+    if base != 128 || trained != 128 {
+        return false;
+    }
+    let mut j = 0usize;
+    let size = if s < 24 { 8usize } else { 16usize };
+    while j < size
+        invariant j <= size
+        decreases size - j
+    {
+        let q = if s < 12 {
+            training_query(s, j)
+        } else {
+            if s < 24 { calibration_query(j) } else { gate_query(s - 24, j) }
+        };
+        let cuts = bounds(&a, &b, n, q);
+        let raw = after_bounds(&a, &b, &models, &fixed, &tree, n, q, 3, cuts);
+        let info = quick(&models, &fixed, &tree, n, q, cuts);
+        let scores = work_scores(raw);
+        let chosen = routing::pick(scores);
+        if info[0] as usize != chosen || info[5] as u64 != scores[chosen] {
+            return false;
+        }
+        let at = if s < 24 { s * 8 + j } else { 192 + (s - 24) * 16 + j };
+        if at >= 448 {
+            return false;
+        }
+        x[at] = inspect(&a, &b, &fixed, n, q, cuts, info);
+        j = j + 1;
+    }
+    true
+}
+
+// Store 4000 plus a signed, clipped saving. Compare against the work
+// winner on the SAME query. Normalize to avoid a few long queries
+// determining every split. Use 2,000 units of padding for cheap queries.
+fn utility(work: u64, other: u64, units: u32) -> u64 {
+    if work == other || units == 0 {
+        return 4000;
+    }
+    let gap = if work > other { work - other } else { other - work };
+    let raw = (gap *% 1000) / (2000 + (units as u64));
+    let cap = if raw > 3000 { 3000u64 } else { raw };
+    if work > other { 4000 + cap } else { 4000 - cap }
+}
+fn sums(
+    x: &[[u32; 16]],
+    u: &[[u64; 8]],
+    group: &[usize],
+    node: usize,
+    d: usize,
+    limit: u32,
+) -> [u64; 9]
+    requires x.len() == 448 && u.len() == 448 && group.len() == 448 && d < 16
+{
+    let mut all = [0u64; 9];
+    let mut i = 0usize;
+    while i < 448
+        invariant i <= 448
+        decreases 448 - i
+    {
+        if group[i] == node && x[i][d] <= limit {
+            let mut j = 0usize;
+            while j < 8
+                invariant j <= 8
+                decreases 8 - j
+            {
+                all[j] = all[j] +% u[i][j];
+                j = j + 1;
+            }
+            all[8] = all[8] +% 1;
+        }
+        i = i + 1;
+    }
+    all
+}
+// Stay put unless the rate clears a reserve of 0.08 ns per work unit.
+// Shrink a selected leaf's mean toward zero by eight observations.
+fn best_gain(all: [u64; 9]) -> [u64; 3] {
+    let mut chosen = 8u64;
+    let mut gross = 4080u64 *% all[8];
+    let mut j = 0usize;
+    while j < 8
+        invariant j <= 8
+        decreases 8 - j
+    {
+        if all[j] > gross {
+            gross = all[j];
+            chosen = j as u64;
+        }
+        j = j + 1;
+    }
+    let excess = gross -% (4080u64 *% all[8]);
+    let rate = if all[8] <= 448 { excess / (8 + all[8]) } else { 0u64 };
+    let out = [chosen, excess, rate];
+    out
+}
+fn split(x: &[[u32; 16]], u: &[[u64; 8]], group: &[usize], node: usize) -> [u32; 4]
+    requires x.len() == 448 && u.len() == 448 && group.len() == 448
+{
+    let all = sums(&x, &u, &group, node, 0, 8);
+    let opt = best_gain(all);
+    let mut row = [16u32, 0, opt[0] as% u32, opt[2] as% u32];
+    if node >= 7 || all[8] < 20 {
+        return row;
+    }
+    let mut best = opt[1] +% 1000;
+    let mut d = 0usize;
+    while d < 16
+        invariant d <= 16
+        decreases 16 - d
+    {
+        let mut i = 0usize;
+        while i < 448
+            invariant i <= 448
+            decreases 448 - i
+        {
+            if group[i] == node {
+                let cut = x[i][d];
+                let l = sums(&x, &u, &group, node, d, cut);
+                if l[8] >= 10 && l[8] +% 10 <= all[8] {
+                    let mut r = [0u64; 9];
+                    let mut k = 0usize;
+                    while k < 9
+                        invariant k <= 9
+                        decreases 9 - k
+                    {
+                        r[k] = all[k] -% l[k];
+                        k = k + 1;
+                    }
+                    let left = best_gain(l);
+                    let right = best_gain(r);
+                    let score = left[1] +% right[1];
+                    if score > best {
+                        best = score;
+                        row[0] = d as u32;
+                        row[1] = cut;
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        d = d + 1;
+    }
+    row
+}
+fn emit(x: &[[u32; 16]], u: &[[u64; 8]])
+    uses io
+    requires x.len() == 448 && u.len() == 448
+{
+    let mut nodes = [[0u32; 4]; 15];
+    let mut group = [0usize; 448];
+    print_str("fn strategy() -> [[u32; 4]; 15] {");
+    println();
+    print_str("    [");
+    println();
+    let mut node = 0usize;
+    while node < 15
+        invariant node <= 15
+        decreases 15 - node
+    {
+        let row = split(&x, &u, &group, node);
+        nodes[node] = row;
+        print_str("        [");
+        print_uint(row[0] as u64);
+        print_str(", ");
+        print_uint(row[1] as u64);
+        print_str(", ");
+        print_uint(row[2] as u64);
+        print_str(", ");
+        print_uint(row[3] as u64);
+        print_str("],");
+        println();
+        let d = row[0] as usize;
+        if d < 16 {
+            let mut i = 0usize;
+            while i < 448
+                invariant i <= 448
+                decreases 448 - i
+            {
+                if group[i] == node {
+                    group[i] = 2 * node + (if x[i][d] <= row[1] { 1usize } else { 2usize });
+                }
+                i = i + 1;
+            }
+        }
+        node = node + 1;
+    }
+    print_str("    ]");
+    println();
+    print_str("}");
+    println();
+
+    // Ex ante rates by work winner. Include zero returns on abstentions
+    // and observed losses on wrong proposals. The inspection has yet to
+    // be paid for at this point.
+    let mut count = [0u64; 8];
+    let mut total = [0u64; 8];
+    let mut i = 0usize;
+    while i < 448
+        invariant i <= 448
+        decreases 448 - i
+    {
+        let base = x[i][0] as usize;
+        let candidate = proposal(x[i], nodes);
+        if base < 8 {
+            let action = if candidate[0] < 8 { candidate[0] as usize } else { base };
+            let values = u[i];
+            if action >= 8 {
+                break;
+            }
+            total[base] = total[base] +% values[action];
+            count[base] = count[base] +% 1;
+        }
+        i = i + 1;
+    }
+    print_str("fn opportunity() -> [u32; 8] {");
+    println();
+    print_str("    [");
+    let mut j = 0usize;
+    while j < 8
+        invariant j <= 8
+        decreases 8 - j
+    {
+        let stay = count[j] *% 4000;
+        let rate = if total[j] > stay && count[j] <= 448 {
+            (total[j] - stay) / (8 + count[j])
+        } else {
+            0u64
+        };
+        if j > 0 {
+            print_str(", ");
+        }
+        print_uint(rate);
+        j = j + 1;
+    }
+    print_str("]");
+    println();
+    print_str("}");
+    println();
+}
+fn main() -> u8
+    uses io, env, fs
+{
+    let mut y = [[0u64; 448]; 8];
+    let a = load_times(1, &mut y, 0);
+    let b = load_times(2, &mut y, 96);
+    let c = load_times(3, &mut y, 192);
+    if !a || !b || !c {
+        return 1;
+    }
+    let mut x = [[0u32; 16]; 448];
+    let mut s = 0usize;
+    while s < 40
+        invariant s <= 40
+        decreases 40 - s
+    {
+        let ok = gather(s, &mut x);
+        if !ok {
+            return 2;
+        }
+        s = s + 1;
+    }
+    let mut u = [[0u64; 8]; 448];
+    let mut i = 0usize;
+    while i < 448
+        invariant i <= 448
+        decreases 448 - i
+    {
+        let base = x[i][0] as usize;
+        if base >= 8 {
+            return 3;
+        }
+        let mut j = 0usize;
+        while j < 8
+            invariant j <= 8
+            decreases 8 - j
+        {
+            let picked = y[base];
+            let plan = y[j];
+            u[i][j] = utility(picked[i], plan[i], x[i][2]);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    emit(&x, &u);
+    0
+}

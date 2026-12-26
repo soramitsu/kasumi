@@ -12,6 +12,11 @@ test-utils = ["kasumi-kv/test-utils"]
 # Development diagnostic: count and time physical synchronizations per call
 # site (see src/sync_trace.rs). Off in every release and test build.
 sync-trace = []
+# Decode ordered pages with the checked Makoto package (see makoto/README.md).
+makoto-pages = ["dep:cc"]
+
+[build-dependencies]
+cc = { version = "1", optional = true }
 
 [dependencies]
 kasumi-transport.workspace = true

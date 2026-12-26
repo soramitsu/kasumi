@@ -1,0 +1,148 @@
+/// A child does not exceed its parent.
+lemma seat(a: Seq<u64>, n: int, i: int)
+    requires seated(a, n, n) && 0 <= i && i < n
+    ensures a[i] % 65536 < n
+{}
+
+lemma under(a: Seq<u64>, n: int, at: int, child: int)
+    requires 0 <= at && child < n && n <= a.len()
+    requires child == 2 * at + 1 || child == 2 * at + 2
+    requires heaped(a, n)
+    ensures a[child] <= a[at]
+{
+    assert a[child] <= a[(child - 1) / 2];
+}
+
+/// One more note keeps the notes in range.
+lemma noting(a: Seq<u32>, b: Seq<u32>, m: int, slot: int, before: int, len: int, offer: int)
+    requires 0 <= m && m < a.len() && a.len() == b.len()
+    requires noted(a, m, before, offer) && before <= len
+    requires 0 <= slot && slot < len && slot < 65536 && 0 <= offer
+    requires b[m] == offer * 65536 + slot
+    requires forall |k in 0..m| b[k] == a[k]
+    ensures noted(b, m + 1, len, offer + 1)
+{
+    assert forall |k in 0..m + 1| b[k] % 65536 < len && b[k] / 65536 < offer + 1 by {
+        if k == m {
+            assert b[k] / 65536 == offer;
+        } else {
+            assert b[k] == a[k];
+            assert a[k] % 65536 < before;
+        }
+    };
+}
+
+lemma later(slots: Seq<u32>, m: int, len: int, used: int)
+    requires noted(slots, m, len, used)
+    ensures noted(slots, m, len, used + 1)
+{
+    assert forall |k in 0..m| slots[k] % 65536 < len && slots[k] / 65536 < used + 1 by {
+        assert slots[k] / 65536 < used;
+    };
+}
+
+/// Replacing one entry keeps the slots in range.
+lemma reseated(a: Seq<u64>, b: Seq<u64>, n: int, at: int, x: int)
+    requires seated(a, n, n) && n == a.len() && n == b.len()
+    requires 0 <= at && at < n
+    requires b[at] == x
+    requires x % 65536 < n
+    requires forall |i in 0..n| i != at ==> b[i] == a[i]
+    ensures seated(b, n, n)
+{
+    assert forall |i in 0..n| b[i] % 65536 < n by {
+        if i != at {
+            assert b[i] == a[i];
+            assert a[i] % 65536 < n;
+        }
+    };
+}
+
+/// A new entry behind `n` others, or a hole on its way up, takes a slot.
+lemma joined(a: Seq<u64>, b: Seq<u64>, n: int, at: int, x: int)
+    requires 0 <= at && at <= n && n < a.len() && a.len() == b.len()
+    requires seated(a, n, n + 1)
+    requires at < n ==> seated(a, n + 1, n + 1)
+    requires b[at] == x
+    requires x % 65536 < n + 1
+    requires forall |i in 0..a.len()| i != at ==> b[i] == a[i]
+    ensures seated(b, n + 1, n + 1)
+{
+    assert forall |i in 0..n + 1| b[i] % 65536 < n + 1 by {
+        if i != at {
+            assert b[i] == a[i];
+            assert a[i] % 65536 < n + 1;
+        }
+    };
+}
+
+lemma roomy(a: Seq<u64>, n: int)
+    requires seated(a, n, n)
+    ensures seated(a, n, n + 1)
+{
+    assert forall |i in 0..n| a[i] % 65536 < n + 1 by {
+        assert a[i] % 65536 < n;
+    };
+}
+
+/// Lowering one entry of a heap to a value that its children do not exceed
+/// leaves a heap.
+lemma lowered(a: Seq<u64>, b: Seq<u64>, n: int, at: int, x: int)
+    requires 0 <= at && at < n && n == a.len() && n == b.len()
+    requires heaped(a, n)
+    requires b[at] == x && x <= a[at]
+    requires forall |i in 0..n| i != at ==> b[i] == a[i]
+    requires 2 * at + 1 < n ==> a[2 * at + 1] <= x
+    requires 2 * at + 2 < n ==> a[2 * at + 2] <= x
+    ensures heaped(b, n) && b[0] <= a[0]
+{
+    assert forall |i in 1..n| b[i] <= b[(i - 1) / 2] by {
+        assert a[i] <= a[(i - 1) / 2];
+        if i == at {
+            assert b[(i - 1) / 2] == a[(i - 1) / 2];
+        } else if (i - 1) / 2 == at {
+            if i == 2 * at + 1 {
+                assert a[i] <= x;
+            } else {
+                assert i == 2 * at + 2;
+                assert a[i] <= x;
+            }
+        } else {
+            assert b[(i - 1) / 2] == a[(i - 1) / 2];
+        }
+    };
+}
+
+/// Raising one entry of a heap to a value that its parent is not below leaves
+/// a heap. The entry can also be a new one behind the others.
+lemma raised(a: Seq<u64>, b: Seq<u64>, n: int, at: int, x: int)
+    requires 0 <= at && at <= n && n < a.len() && a.len() == b.len()
+    requires heaped(a, n) && (at < n ==> heaped(a, n + 1))
+    requires b[at] == x && (at < n ==> a[at] <= x)
+    requires forall |i in 0..a.len()| i != at ==> b[i] == a[i]
+    requires at > 0 ==> x <= a[(at - 1) / 2]
+    ensures heaped(b, n + 1)
+{
+    assert forall |i in 1..n + 1| b[i] <= b[(i - 1) / 2] by {
+        if i == at {
+            assert b[(i - 1) / 2] == a[(i - 1) / 2];
+        } else {
+            assert a[i] <= a[(i - 1) / 2];
+            if (i - 1) / 2 != at {
+                assert b[(i - 1) / 2] == a[(i - 1) / 2];
+            }
+        }
+    };
+}
+
+/// Words that stay the same through two steps.
+lemma kept(a: Seq<u64>, b: Seq<u64>, c: Seq<u64>, low: int, at: int)
+    requires 0 <= low && low <= at
+    requires same(a, b, low) && same(b, c, at)
+    ensures same(a, c, at)
+{
+    assert forall |i in at..a.len()| a[i] == c[i] by {
+        assert a[i] == b[i];
+        assert b[i] == c[i];
+    };
+}

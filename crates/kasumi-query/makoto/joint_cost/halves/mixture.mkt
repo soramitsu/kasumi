@@ -1,0 +1,113 @@
+// Additional 2 KiB. For every anchor bin count the eight configurations
+// of other fields above or below median rank in ascending field order.
+fn collect_halves(pack: &[u32], n: usize, grid: &mut [u16])
+    requires pack.len() == 50000 && grid.len() == 7168 && n >= 2 && n <= 4
+{
+    let mut i = 0usize;
+    while i < 50000
+        invariant i <= 50000
+        decreases 50000 - i
+    {
+        let v = pack[i] as usize;
+        let a = v % 32;
+        let b = (v / 32) % 32;
+        let c = (v / 1024) % 32;
+        let d = (v / 32768) % 32;
+        let w = 6144 + 8 * a + b / 16 + 2 * (c / 16) + 4 * (d / 16);
+        let x = 6400 + 8 * b + a / 16 + 2 * (c / 16) + 4 * (d / 16);
+        let y = 6656 + 8 * c + a / 16 + 2 * (b / 16) + 4 * (d / 16);
+        let z = 6912 + 8 * d + a / 16 + 2 * (b / 16) + 4 * (c / 16);
+        grid[w] = grid[w] +% 1;
+        grid[x] = grid[x] +% 1;
+        if n >= 3 {
+            grid[y] = grid[y] +% 1;
+        }
+        if n == 4 {
+            grid[z] = grid[z] +% 1;
+        }
+        i = i + 1;
+    }
+}
+// Estimate from each pair table restricted to one residual half.
+fn by_half(grid: &[u16], f: usize, d: usize, k: usize, lo: usize, end: usize) -> [u32; 2]
+    requires grid.len() == 7168
+{
+    let mid = conditional_cdf(&grid, f, d, k, 50000);
+    let a = conditional_cdf(&grid, f, d, k, lo);
+    let b = conditional_cdf(&grid, f, d, k, end);
+    if b <= a || b > 100000 || mid > 100000 {
+        return [0, 0];
+    }
+    let until = if b < mid { b } else { mid };
+    let after = if a > mid { a } else { mid };
+    let low = if until > a { expand(until - a, 100000, mid as usize) } else { 0u32 };
+    let high = if b > after { expand(b - after, 100000, (100000 - mid) as usize) } else { 0u32 };
+    let both = [low, high];
+    both
+}
+fn conditioned(
+    grid: &[u16],
+    cuts: [usize; 8],
+    n: usize,
+    d: usize,
+    k: usize,
+    p: [u32; 4],
+) -> [u32; 5]
+    requires grid.len() == 7168 && n >= 2 && n <= 4
+{
+    if n == 2 || d >= n || k >= 32 {
+        return outcomes(p);
+    }
+    let mut prob = [[100000u32; 2]; 4];
+    let mut f = 0usize;
+    while f < n
+        invariant f <= n
+        decreases n - f
+    {
+        if f != d {
+            prob[f] = by_half(&grid, f, d, k, cuts[2 * f], cuts[2 * f + 1]);
+        }
+        f = f + 1;
+    }
+    let offset = 6144 + 256 * d + 8 * k;
+    let mut cell = 0usize;
+    let mut sum = [0u64; 5];
+    while cell < 8
+        invariant cell <= 8
+        decreases 8 - cell
+    {
+        let mass = grid[offset + cell] as u64;
+        if mass > 0 {
+            let a = prob[0][cell % 2];
+            let b = prob[1][if d == 0 { cell % 2 } else { cell / 2 % 2 }];
+            let c = prob[2][if d < 2 { cell / 2 % 2 } else { cell / 4 }];
+            let e = prob[3][cell / 4];
+            let dist = outcomes([a, b, c, e]);
+            let mut z = 0usize;
+            while z < 5
+                invariant z <= 5
+                decreases 5 - z
+            {
+                sum[z] = sum[z] +% mass *% (dist[z] as u64);
+                z = z + 1;
+            }
+        }
+        cell = cell + 1;
+    }
+    // Round consecutive cut points so the five masses sum to 100,000.
+    let mut out = [0u32; 5];
+    let mut total = 0u64;
+    let mut last = 0u32;
+    let mut j = 0usize;
+    while j < 5
+        invariant j <= 5
+        decreases 5 - j
+    {
+        total = total +% sum[j];
+        let mark = ((total +% 1562) / 3125) as% u32;
+        out[j] = mark -% last;
+        last = mark;
+        j = j + 1;
+    }
+    out
+}

@@ -1,0 +1,151 @@
+From a92e1a0b986ed36d0050362aa6ca163c2ab5359f Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E6=AD=A6=E5=AE=AE=E8=AA=A0?= <t@soramitsu.co.jp>
+Date: Wed, 23 Dec 2026 10:51:39 +0900
+Subject: [PATCH] Test the fault check of a skipped prefix
+
+A skipped iteration must not contain an operation that can fault. The
+existing tests cover only a divisor and a shift amount that vary. Two
+changes to the check for constants went unnoticed: any shift amount, and
+a negative divisor. The new tests cover both.
+
+The specification said that a loop which divides or shifts a big integer
+is not rewritten. That holds for the iteration at equal bytes. After a
+difference the loop can still do so.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/crates/makoto-cgen/src/emission_tests.rs b/crates/makoto-cgen/src/emission_tests.rs
+index b3beee6e..682cc6e1 100644
+--- a/crates/makoto-cgen/src/emission_tests.rs
++++ b/crates/makoto-cgen/src/emission_tests.rs
+@@ -21,6 +21,7 @@ mod rust_inline;
+ mod saturating;
+ mod scalar_order;
+ mod scalar_select;
++mod skipped_faults;
+ mod cursor_bounds;
+ mod plain_loops;
+ mod stream_prefix;
+diff --git a/crates/makoto-cgen/src/emission_tests/skipped_faults.rs b/crates/makoto-cgen/src/emission_tests/skipped_faults.rs
+new file mode 100644
+index 00000000..b98e9f30
+--- /dev/null
++++ b/crates/makoto-cgen/src/emission_tests/skipped_faults.rs
+@@ -0,0 +1,102 @@
++//! A skipped iteration must not contain an operation that can fault. A division or a shift
++//! qualifies only with a constant right operand for which it is defined.
++use super::implementation;
++use crate::{Mode, emit_library_bundle, target::Target};
++
++/// Whether the release library skips the common prefix of two streams. `equal` runs in every
++/// iteration before the two bytes are compared, `different` only after a difference.
++fn skips(ty: &str, equal: &str, different: &str) -> bool {
++    let source = format!(
++        "pub fn shape(p: &[u8], q: &[u8], n: usize, g: {ty}) -> usize {{
++    let mut i = 0usize;
++    while i < n decreases n - i {{
++        {equal}
++        if p[i] != q[i] {{ {different} return i; }}
++        i += 1;
++    }}
++    i
++}}
++fn main() {{}}
++"
++    );
++    let p = makoto_front::check_linked_package_as(
++        makoto_front::LanguageProfile::V0_2,
++        &[("src/main.mkt", source.as_bytes())],
++        &makoto_front::Options {
++            package: "cgen-tests".into(),
++            granted: None,
++        },
++        &[],
++    )
++    .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}\n{source}"))
++    .program;
++    let modules = ["main".into()].into();
++    let c = emit_library_bundle(&p, Mode::Release, &modules, Target::Portable)
++        .unwrap()
++        .source;
++    implementation(&c, &p, "shape").contains("mk_shared_bytes(")
++}
++
++#[test]
++fn a_shift_by_the_width_or_more_is_not_skipped() {
++    for (ty, shift, reason) in [
++        ("u64", "g << 64", "the amount equals the width"),
++        ("u64", "g >> 64", "the amount equals the width"),
++        (
++            "u64",
++            "g <<% 64",
++            "a wrapping shift still checks its amount",
++        ),
++        ("u32", "g >> 32", "the width is that of the left operand"),
++    ] {
++        let equal = format!("let y = {shift};");
++        assert!(!skips(ty, &equal, ""), "{ty} {shift}: {reason}");
++    }
++    for (ty, shift) in [
++        ("u64", "g << 63"),
++        ("u64", "g >> 63"),
++        ("u64", "g <<% 63"),
++        ("u32", "g >> 31"),
++        ("u64", "g >> 0"),
++    ] {
++        assert!(skips(ty, &format!("let y = {shift};"), ""), "{ty} {shift}");
++    }
++}
++
++#[test]
++fn a_division_that_can_overflow_is_not_skipped() {
++    for (ty, division, reason) in [
++        ("i64", "g / -1", "the smallest value has no negation"),
++        ("i32", "g % -1", "the remainder faults with its quotient"),
++    ] {
++        let equal = format!("let y = {division};");
++        assert!(!skips(ty, &equal, ""), "{ty} {division}: {reason}");
++    }
++    for (ty, division) in [
++        ("i64", "g / 3"),
++        ("i64", "g / 1"),
++        ("i32", "g % 3"),
++        ("u64", "g / 3"),
++    ] {
++        assert!(
++            skips(ty, &format!("let y = {division};"), ""),
++            "{ty} {division}"
++        );
++    }
++}
++
++/// The analysis does not know the range of a big integer. What follows a difference is not
++/// skipped, so it can contain any operation.
++#[test]
++fn a_big_integer_is_divided_or_shifted_only_after_a_difference() {
++    for (ty, operation) in [
++        ("BigInt", "g / 3BigInt"),
++        ("BigUint", "g % 3BigUint"),
++        ("BigInt", "g << 3"),
++        ("BigUint", "g >> 3"),
++    ] {
++        let operation = format!("let y = {operation};");
++        assert!(!skips(ty, &operation, ""), "{ty} {operation}");
++        assert!(skips(ty, "", &operation), "{ty} {operation}");
++    }
++}
+diff --git a/kotowari/05-toolchain.md b/kotowari/05-toolchain.md
+index eca62b37..9fae9517 100644
+--- a/kotowari/05-toolchain.md
++++ b/kotowari/05-toolchain.md
+@@ -2141,7 +2141,9 @@ The emitter is kept small enough to inspect, and obeys:
+   It stops following a value that changes to another type, and starts again only
+   when a narrower unsigned value widens to 64 bits. A loop whose limit is computed
+   in `BigInt`, `BigUint`, a signed or a 128-bit type is therefore not rewritten.
+-  Neither is a loop that divides or shifts a `BigInt` or `BigUint`, even by a constant.
++  Neither is a loop whose iteration for equal bytes divides or shifts a `BigInt` or
++  `BigUint` or takes its remainder, even with a constant right operand. The loop can
++  still do so after a difference.
+   Both compared subscripts must advance by one. Every other subscript of the
+   iteration must advance by one or stay fixed. A division or shift needs a
+   constant right operand that cannot fault. The analysis then evaluates a smaller

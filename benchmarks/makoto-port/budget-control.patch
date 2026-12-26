@@ -1,0 +1,87 @@
+--- a/crates/kasumi-query/makoto/cutoff/inline.rs
++++ b/crates/kasumi-query/makoto/cutoff/inline.rs
+@@ -33,11 +33,79 @@
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+ pub fn makoto_6kasumi_6cutoff_budget(v0: u64, v1: u64, v2: u64, v3: u64) -> u64 {
+-    let i = v2.wrapping_sub(1);
+-    let indices = i | v3.wrapping_sub(1);
+-    let product = i.wrapping_mul(v3);
+-    let limit = if v0 < v1 { v0 } else { v1.wrapping_sub(1) };
+-    if (v1 > product) & (indices < 8) & (limit > product) { limit - product } else { 0 }
++    #[inline(always)]
++    #[allow(unused_mut, unused_variables, unused_assignments)]
++    #[allow(clippy::needless_return, clippy::too_many_arguments)]
++    fn helper7(v0: u64, v1: u64, v2: u64) -> u64 {
++        let mut v3: bool;
++        let mut v4: bool;
++        let mut v5: u64;
++        let mut v6: u64;
++        let mut v7: bool;
++        let mut v8: u64;
++        v3 = v1 == 0u64;
++        if v3 {
++            return 0u64;
++        }
++        v4 = v0 < v1;
++        if v4 {
++            v5 = v0;
++        }
++        else {
++            v5 = (v1).wrapping_sub(1u64);
++        }
++        v6 = v5;
++        v7 = v6 > v2;
++        if v7 {
++            v8 = (v6).wrapping_sub(v2);
++        }
++        else {
++            v8 = 0u64;
++        }
++        return v8;
++    }
++    let mut v4: bool;
++    let mut v5: bool;
++    let mut v6: bool;
++    let mut v7: bool;
++    let mut v8: bool;
++    let mut v9: bool;
++    let mut v10: bool;
++    let mut v11: u64;
++    let mut v12: u64;
++    let mut v13: u64;
++    v4 = v2 == 0u64;
++    if v4 {
++        v5 = true;
++    }
++    else {
++        v6 = v2 > 8u64;
++        v5 = v6;
++    }
++    if v5 {
++        v7 = true;
++    }
++    else {
++        v8 = v3 == 0u64;
++        v7 = v8;
++    }
++    if v7 {
++        v9 = true;
++    }
++    else {
++        v10 = v3 > 8u64;
++        v9 = v10;
++    }
++    if v9 {
++        return 0u64;
++    }
++    v11 = (v2).wrapping_sub(1u64);
++    v12 = (v11).wrapping_mul(v3);
++    let arg0 = v0;
++    let arg1 = v1;
++    let arg2 = v12;
++    v13 = helper7(arg0, arg1, arg2);
++    return v13;
+ }
+ 
+ // Generated from Makoto Core with --release --library-json --inline-rust.

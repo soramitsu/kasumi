@@ -1,0 +1,15 @@
+// The caller has just filled slot distinct in an eight-element array.
+pub fn advance(distinct: u64) -> u64 {
+    if distinct >= 8 {
+        return distinct;
+    }
+    distinct + 1
+}
+
+// Count only the first occurrence of each posting, without wrapping.
+pub fn accumulate(matched: u64, length: u64) -> u64 {
+    if matched > u64::MAX - length {
+        return u64::MAX;
+    }
+    matched + length
+}

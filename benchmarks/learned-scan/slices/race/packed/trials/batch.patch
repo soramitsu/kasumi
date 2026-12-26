@@ -1,0 +1,348 @@
+--- a/column/src/keycolumn.mkt
++++ b/column/src/keycolumn.mkt
+@@ -27,7 +27,7 @@
+ }
+ 
+ fn scan(data: &[u32], key: u32, base: usize, mask: &mut [u64]) -> u64
+-    requires data.len() <= 50000 && base <= 50000
++    requires data.len() <= 50000 && base <= 100000
+ {
+     let mut reads = data.len() as u64;
+     let mut start = 0usize;
+@@ -461,88 +461,182 @@
+     prev as u64
+ }
+ 
+-fn build_packed(data: &[u32], table: &mut [u64])
+-    requires data.len() <= 50000 && table.len() == 14548
++#[inline(always)]
++fn push(value: u32, page: u64, directory: &mut [u64])
++    requires directory.len() == 4096
+ {
+-    if data.len() > 50000 || table.len() != 14548 {
++    let h = (value & 4095) as usize;
++    directory[h] = (directory[h] <<% 8) | page;
++}
++
++#[inline(always)]
++fn enqueue(data: &[u32], directory: &mut [u64])
++    requires data.len() <= 12544 && directory.len() == 4096
++{
++    if data.len() > 12544 || directory.len() != 4096 {
+         return;
+     }
+-    let mut heads = [0u16; 8192];
+-    // Preserve insertion order even when adjacent keys collide. Delay the
+-    // sequential stores until all 16 head updates have finished.
+-    let mut j = 0usize;
+-    while j + 3 < 12500 && 4 * j + 15 < data.len()
+-        invariant j <= 12500
+-        decreases 12500 - j
++    let mut n = 0usize;
++    while n < 4096
++        invariant n <= 4096
++        decreases 4096 - n
+     {
+-        let i = 4 * j;
+-        let a0 = prepend(data[i], i, &mut heads);
+-        let a1 = prepend(data[i + 1], i + 1, &mut heads);
+-        let a2 = prepend(data[i + 2], i + 2, &mut heads);
+-        let a3 = prepend(data[i + 3], i + 3, &mut heads);
+-        let a4 = prepend(data[i + 4], i + 4, &mut heads);
+-        let a5 = prepend(data[i + 5], i + 5, &mut heads);
+-        let a6 = prepend(data[i + 6], i + 6, &mut heads);
+-        let a7 = prepend(data[i + 7], i + 7, &mut heads);
+-        let a8 = prepend(data[i + 8], i + 8, &mut heads);
+-        let a9 = prepend(data[i + 9], i + 9, &mut heads);
+-        let a10 = prepend(data[i + 10], i + 10, &mut heads);
+-        let a11 = prepend(data[i + 11], i + 11, &mut heads);
+-        let a12 = prepend(data[i + 12], i + 12, &mut heads);
+-        let a13 = prepend(data[i + 13], i + 13, &mut heads);
+-        let a14 = prepend(data[i + 14], i + 14, &mut heads);
+-        let a15 = prepend(data[i + 15], i + 15, &mut heads);
+-        table[j] = a0 | (a1 <<% 16) | (a2 <<% 32) | (a3 <<% 48);
+-        table[j + 1] = a4 | (a5 <<% 16) | (a6 <<% 32) | (a7 <<% 48);
+-        table[j + 2] = a8 | (a9 <<% 16) | (a10 <<% 32) | (a11 <<% 48);
+-        table[j + 3] = a12 | (a13 <<% 16) | (a14 <<% 32) | (a15 <<% 48);
+-        j = j + 4;
++        directory[n] = 0;
++        n = n + 1;
+     }
+-    while j < 12500 && 4 * j < data.len()
+-        invariant j <= 12500
+-        decreases 12500 - j
++    let mut i = 0usize;
++    while i + 15 < data.len()
++        invariant i <= data.len()
++        decreases data.len() - i
+     {
+-        let mut k = 0usize;
+-        let mut word = 0u64;
+-        while k < 4 && 4 * j + k < data.len()
+-            invariant k <= 4
+-            decreases 4 - k
+-        {
+-            let p = prepend(data[4 * j + k], 4 * j + k, &mut heads);
+-            word = word | (p <<% ((16 * k) as u32));
+-            k = k + 1;
+-        }
+-        table[j] = word;
+-        j = j + 1;
++        let page = ((i / 64) + 1) as u64;
++        let h0 = (data[i + 0] & 4095) as usize;
++        let h1 = (data[i + 1] & 4095) as usize;
++        let h2 = (data[i + 2] & 4095) as usize;
++        let h3 = (data[i + 3] & 4095) as usize;
++        let h4 = (data[i + 4] & 4095) as usize;
++        let h5 = (data[i + 5] & 4095) as usize;
++        let h6 = (data[i + 6] & 4095) as usize;
++        let h7 = (data[i + 7] & 4095) as usize;
++        let w0 = directory[h0];
++        let w1 = directory[h1];
++        let w2 = directory[h2];
++        let w3 = directory[h3];
++        let w4 = directory[h4];
++        let w5 = directory[h5];
++        let w6 = directory[h6];
++        let w7 = directory[h7];
++        directory[h0] = (w0 <<% 8) | page;
++        directory[h1] = (w1 <<% 8) | page;
++        directory[h2] = (w2 <<% 8) | page;
++        directory[h3] = (w3 <<% 8) | page;
++        directory[h4] = (w4 <<% 8) | page;
++        directory[h5] = (w5 <<% 8) | page;
++        directory[h6] = (w6 <<% 8) | page;
++        directory[h7] = (w7 <<% 8) | page;
++        let h8 = (data[i + 8] & 4095) as usize;
++        let h9 = (data[i + 9] & 4095) as usize;
++        let h10 = (data[i + 10] & 4095) as usize;
++        let h11 = (data[i + 11] & 4095) as usize;
++        let h12 = (data[i + 12] & 4095) as usize;
++        let h13 = (data[i + 13] & 4095) as usize;
++        let h14 = (data[i + 14] & 4095) as usize;
++        let h15 = (data[i + 15] & 4095) as usize;
++        let w8 = directory[h8];
++        let w9 = directory[h9];
++        let w10 = directory[h10];
++        let w11 = directory[h11];
++        let w12 = directory[h12];
++        let w13 = directory[h13];
++        let w14 = directory[h14];
++        let w15 = directory[h15];
++        directory[h8] = (w8 <<% 8) | page;
++        directory[h9] = (w9 <<% 8) | page;
++        directory[h10] = (w10 <<% 8) | page;
++        directory[h11] = (w11 <<% 8) | page;
++        directory[h12] = (w12 <<% 8) | page;
++        directory[h13] = (w13 <<% 8) | page;
++        directory[h14] = (w14 <<% 8) | page;
++        directory[h15] = (w15 <<% 8) | page;
++        i = i + 16;
+     }
+-    // The last 2,048 words keep the heads for subsequent requests.
+-    let mut h = 0usize;
+-    while h < 2048
+-        invariant h <= 2048
+-        decreases 2048 - h
++    while i < data.len()
++        invariant i <= data.len()
++        decreases data.len() - i
+     {
+-        let i = 4 * h;
+-        table[12500 + h] = (heads[i] as u64)
+-            | ((heads[i + 1] as u64) <<% 16)
+-            | ((heads[i + 2] as u64) <<% 32)
+-            | ((heads[i + 3] as u64) <<% 48);
+-        h = h + 1;
++        push(data[i], ((i / 64) + 1) as u64, &mut directory);
++        i = i + 1;
+     }
+ }
+ 
+ #[inline(always)]
+-fn get_link(table: &[u64], i: usize) -> usize
+-    ensures result <= 65535
++fn likely(chunk: &[u32], key: u32) -> bool {
++    if chunk.len() != 64 {
++        return true;
++    }
++    let mut best = u32::MAX;
++    let mut k = 0usize;
++    while k < 64
++        invariant k <= 64
++        decreases 64 - k
++    {
++        let diff = chunk[k] ^ key;
++        best = if diff < best { diff } else { best };
++        k = k + 1;
++    }
++    best == 0
++}
++
++fn gather(
++    data: &[u32],
++    key: u32,
++    base: usize,
++    table: &mut [u64],
++    mask: &mut [u64],
++    fresh: bool,
++) -> u64
++    requires data.len() <= 50000 && base <= 50000 && table.len() == 16384
+ {
+-    if i / 4 < table.len() {
+-        ((table[i / 4] >> ((i % 4 * 16) as u32)) & 65535) as% usize
+-    } else {
+-        0usize
++    let mut reads = 0u64;
++    let mut s = 0usize;
++    while s < 4 && s * 12544 < data.len()
++        invariant s <= 4
++        decreases 4 - s
++    {
++        let begin = s * 12544;
++        let end = if begin + 12544 <= data.len() { begin + 12544 } else { data.len() };
++        let offset = s * 4096;
++        if fresh {
++            enqueue(&data[begin..end], &mut table[offset..offset + 4096]);
++        }
++        let mut word = table[offset + ((key & 4095) as usize)];
++        let mut last = 256usize;
++        let mut p = 0usize;
++        if (word >> 56) != 0 {
++            let extra = scan(&data[begin..end], key, base + begin, &mut mask);
++            reads = reads +% extra;
++            word = 0;
++        }
++        while p < 8 && word != 0
++            invariant p <= 8
++            decreases 8 - p
++        {
++            let page = (word & 255) as% usize;
++            if page == 0 || page > 196 || page > last {
++                return u64::MAX;
++            }
++            let pos = begin + (page - 1) * 64;
++            if pos >= end {
++                return u64::MAX;
++            }
++            if page != last {
++                let limit = if pos + 64 <= end { pos + 64 } else { end };
++                reads = reads +% ((limit - pos) as u64);
++                if likely(&data[pos..limit], key) {
++                    if limit - pos == 64 {
++                        reads = reads +% 64;
++                    }
++                    let mut i = pos;
++                    while i < limit
++                        invariant i <= limit
++                        decreases limit - i
++                    {
++                        if data[i] == key {
++                            set_bit(base + i, &mut mask);
++                        }
++                        i = i + 1;
++                    }
++                }
++            }
++            last = page;
++            word = word >> 8;
++            p = p + 1;
++        }
++        s = s + 1;
+     }
++    reads
+ }
+ 
+-// With no workspace, perform a one-off scan. With two tables, charge a
+-// single streaming build on the first call. Recheck every collision.
+ pub fn packed(
+     left: &[u32],
+     right: &[u32],
+@@ -556,7 +650,7 @@
+     if left.len() > 50000
+         || right.len() > 50000
+         || shape.len() != 2
+-        || (first.len() != 0 && first.len() != 14548)
++        || (first.len() != 0 && first.len() != 16384)
+         || first.len() != second.len()
+         || work.len() != 2 {
+         return false;
+@@ -572,53 +666,22 @@
+         work[0] = a +% b;
+         return true;
+     }
+-    if first.len() != 14548 || second.len() != 14548 {
++    if first.len() != 16384 || second.len() != 16384 {
+         return false;
+     }
+-    if shape[0] == 0 && shape[1] == 0 {
+-        build_packed(&left, &mut first);
+-        build_packed(&right, &mut second);
+-        shape[0] = 131072u32 + (left.len() as u32);
++    let fresh = shape[0] == 0 && shape[1] == 0;
++    if fresh {
++        shape[0] = 327680u32 + (left.len() as u32);
+         shape[1] = right.len() as u32;
+         work[1] = size as u64;
+-    } else if shape[0] as usize != 131072 + left.len() || shape[1] as usize != right.len() {
++    } else if shape[0] as usize != 327680 + left.len() || shape[1] as usize != right.len() {
+         return false;
+     }
+-
+-    let h = direct_bucket(key);
+-    let mut a = get_link(&first, 50000 + h);
+-    let mut b = get_link(&second, 50000 + h);
+-    let mut reads = 0u64;
+-    while a != 0 || b != 0
+-        invariant a <= 65535 && b <= 65535
+-        decreases a + b
+-    {
+-        if a > left.len() || b > right.len() {
+-            return false;
+-        }
+-        if a != 0 {
+-            let p = get_link(&first, a - 1);
+-            if p >= a {
+-                return false;
+-            }
+-            if left[a - 1] == key {
+-                set_bit(a - 1, &mut mask);
+-            }
+-            reads = reads +% 1;
+-            a = p;
+-        }
+-        if b != 0 {
+-            let p = get_link(&second, b - 1);
+-            if p >= b {
+-                return false;
+-            }
+-            if right[b - 1] == key {
+-                set_bit(left.len() + b - 1, &mut mask);
+-            }
+-            reads = reads +% 1;
+-            b = p;
+-        }
++    let a = gather(&left, key, 0, &mut first, &mut mask, fresh);
++    let b = gather(&right, key, left.len(), &mut second, &mut mask, fresh);
++    if a == u64::MAX || b == u64::MAX {
++        return false;
+     }
+-    work[0] = reads;
++    work[0] = a +% b;
+     true
+ }
+--- a/race/column/src/main.mkt
++++ b/race/column/src/main.mkt
+@@ -1752,9 +1752,9 @@
+     let mut first = [u16::MAX; 58192];
+     let mut second = [u16::MAX; 58192];
+     let copy = mode % 2 == 1;
+-    let mut packed_a = [u64::MAX; 14548];
+-    let mut packed_b = [u64::MAX; 14548];
+-    let dense = if mode == 6 || mode == 7 { 14548usize } else { 0usize };
++    let mut packed_a = [u64::MAX; 16384];
++    let mut packed_b = [u64::MAX; 16384];
++    let dense = if mode == 6 || mode == 7 { 16384usize } else { 0usize };
+     let limit = if mode >= 8 {
+         58192usize
+     } else if mode >= 6 || mode < 2 {

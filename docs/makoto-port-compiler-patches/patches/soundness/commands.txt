@@ -1,0 +1,70 @@
+# Base: bcaa7ddcf37dcb385549ae2c2e863ea3e32c6ff3070ecb477216578da02a845a. The two patches apply in order.
+# SHA-256 of each patch:
+f4605116e4fce968e2af67872492aaac3548b86e5a856994d84bd710c6812473  0001-release-big-integers-in-grouped-comparisons.patch
+42aaa56eb109480361964a7398aca9e484dd0c34748dc7aa638a1149ed3ca47a  0002-follow-only-64-bit-values-in-the-prefix-skip.patch
+
+# SHA-256 of each target file at the base, after 0001 and after 0002 (- where it does not exist):
+crates/kamotsu/tests/byte_loops.rs
+  base  873eadfefad01e62bf8adc512eb3d6fee18c606116f61d7e29798abbef5c08a3
+  0001  873eadfefad01e62bf8adc512eb3d6fee18c606116f61d7e29798abbef5c08a3
+  0002  807d4d77c40bbe7cb31e2d2e308e6fb790faaf0cfc153a7601825c6accec85f0
+crates/makoto-cgen/src/cursor_bounds.rs
+  base  2fa4e45d3762fac4b17bb892184803436f8adc4217ad7a4ad81b59a73c9ec9e6
+  0001  2fa4e45d3762fac4b17bb892184803436f8adc4217ad7a4ad81b59a73c9ec9e6
+  0002  db1200300bb4e6a74ead14d0e7f7b464af508175aa6ea5b6896afce23765b961
+crates/makoto-cgen/src/emission_tests/cursor_bounds.rs
+  base  4bb670ae5b36daae382d6b01f9dade4a45affa57e6f16488d06226ca14a6e69b
+  0001  4bb670ae5b36daae382d6b01f9dade4a45affa57e6f16488d06226ca14a6e69b
+  0002  2e4d4cd1ec24c133e9090c7810bec893d28a3d4ea25b19e97dea7937e9c6dacb
+crates/makoto-cgen/src/emission_tests/plain_loops.rs
+  base  4946eef9478cc2bc868a3f0afbb132f916d45747981e165bbea631a87f618a72
+  0001  3fb54564addee05702dd2e5310b7a2924754016975f36c651122ce91510ba434
+  0002  3fb54564addee05702dd2e5310b7a2924754016975f36c651122ce91510ba434
+crates/makoto-cgen/src/emission_tests/stream_prefix.rs
+  base  4272991791b4414680865dceddc9d6d2576d4e243390b4598512cf06214f4717
+  0001  4272991791b4414680865dceddc9d6d2576d4e243390b4598512cf06214f4717
+  0002  c204225456fb06fc5040925c324cac0d5746d10643137f6373ac4baae5bf46b0
+crates/makoto-cgen/src/emit.rs
+  base  61a3e40ef0b732b0b998e48a3592e238422b370bb7a260758c30e8f81fcd922e
+  0001  9e3d6027bc9bf29c2f7baab1c28e07eb9d72d568ba89c945a7e68187c47e43da
+  0002  9e3d6027bc9bf29c2f7baab1c28e07eb9d72d568ba89c945a7e68187c47e43da
+crates/makoto-cgen/src/rust_inline.rs
+  base  9606598adac43b95c4161e403292f3e5a2f9ac43e1de3bd3edc1cad38f47ed2a
+  0001  9606598adac43b95c4161e403292f3e5a2f9ac43e1de3bd3edc1cad38f47ed2a
+  0002  38dfcf66e4e2777af3fcb6541d887905237141956cd16edaac545e0c3717bf86
+crates/makoto-cgen/src/slice_compare.rs
+  base  a64aa26612fb66ba5f5ec317c76d955dc073286ba50643589c6e98a7aa6d84a4
+  0001  a4d389b315bfb4525a74b470bb68d3187562b3b5611747aa664e665835b7e2a9
+  0002  a4d389b315bfb4525a74b470bb68d3187562b3b5611747aa664e665835b7e2a9
+crates/makoto-cgen/src/stream_prefix.rs
+  base  6fc4c5fa0e35afa8c9b40f93f81646c3f4e443c4ad3213bc435a98b5a8897d5d
+  0001  6fc4c5fa0e35afa8c9b40f93f81646c3f4e443c4ad3213bc435a98b5a8897d5d
+  0002  458ffbc3c1a50c69f13fb4d08c7f3ea93d79c176757f2ef54f940c29347bcdc6
+crates/makoto-cgen/src/stream_prefix_tests.rs
+  base  -
+  0001  -
+  0002  7cbf42d8216f91947cada05a52237a4e280ef8d2d2b55010b0900535b2dd4480
+crates/makoto-cgen/tests/behavior.rs
+  base  5f803515e171f1beea594893d133f9301d25adac5c80d9dc9722af35550c0345
+  0001  8d0609563514e9973a738b5922eca4b29711d800ef1c03ff3c7cee66a579b447
+  0002  8d0609563514e9973a738b5922eca4b29711d800ef1c03ff3c7cee66a579b447
+crates/makoto-cgen/tests/behavior/early_exits.rs
+  base  -
+  0001  5c82420a0b2bc5a88370ad963eb3c9666f4ac7bb10816b66cad77f9ad212f285
+  0002  5c82420a0b2bc5a88370ad963eb3c9666f4ac7bb10816b66cad77f9ad212f285
+kotowari/05-toolchain.md
+  base  e1ab788ef36da11df97649ec57a42f1d3aefd0867fc3d18ae58e6d73028d3605
+  0001  e1ab788ef36da11df97649ec57a42f1d3aefd0867fc3d18ae58e6d73028d3605
+  0002  926f263cb4fee9db8786b59e57eb67d5aab910fcf5762476997a73ddfa3cf86b
+
+# Check, apply and reverse from the root of the checkout. Nothing is committed.
+git apply --check /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/soundness/0001-release-big-integers-in-grouped-comparisons.patch
+git apply /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/soundness/0001-release-big-integers-in-grouped-comparisons.patch
+git apply /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/soundness/0002-follow-only-64-bit-values-in-the-prefix-skip.patch
+git apply -R /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/soundness/0002-follow-only-64-bit-values-in-the-prefix-skip.patch
+git apply -R /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/soundness/0001-release-big-integers-in-grouped-comparisons.patch
+
+# Tests of the changed code:
+cargo test --locked --offline -p makoto-cgen
+cargo test --locked --offline -p kamotsu --test byte_loops
+python3 -B /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/soundness/repro/run.py MAKOTOC

@@ -7,7 +7,12 @@ use crate::{
 };
 use imbl::{OrdMap, OrdSet};
 use kasumi_types::*;
+use posting::leaf;
+use posting::primary;
+use posting::stored;
 use serde_json::Value;
+use sparse::card;
+use sparse::conjunct;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, RangeBounds};
@@ -140,6 +145,9 @@ impl<'a> PostingPage<'a> {
         let (field, after, last) = self.tail.take()?;
         let mut page = [None; POSTINGS_PER_PAGE];
         let bounds = (Bound::Excluded(after), Bound::Included(last));
+        let policy = posting::Policy::current();
+        #[cfg(all(test, feature = "makoto-counts"))]
+        let (mut slots, mut comparisons) = (0, 0);
         for (i, (key, posting)) in field
             .entries
             .range::<_, Scalar>(bounds)
@@ -147,10 +155,22 @@ impl<'a> PostingPage<'a> {
             .enumerate()
         {
             page[i] = Some(posting);
-            if i + 1 == page.len() && key < last {
-                self.tail = Some((field, key, last));
+            #[cfg(all(test, feature = "makoto-counts"))]
+            {
+                slots += 1;
+            }
+            if policy.full(i, page.len()) {
+                #[cfg(all(test, feature = "makoto-counts"))]
+                {
+                    comparisons += 1;
+                }
+                if policy.resume(key.cmp(last)) {
+                    self.tail = Some((field, key, last));
+                }
             }
         }
+        #[cfg(all(test, feature = "makoto-counts"))]
+        posting::observe_refill(slots, comparisons, self.tail.is_some());
         self.page = page.into_iter();
         self.page.next().flatten()
     }
@@ -262,10 +282,12 @@ pub(crate) struct FieldIndex {
     pub present: IdSet,
 }
 
-/// A posting of n owners contains n * (n-1) / 2 unordered pairs.
-pub(crate) fn posting_pairs(n: usize) -> u128 {
-    n as u128 * n.saturating_sub(1) as u128 / 2
-}
+mod bounds;
+pub(crate) mod posting;
+#[cfg(feature = "makoto-predicate")]
+mod predicate;
+pub(crate) mod sparse;
+pub(crate) use bounds::pairs as posting_pairs;
 
 impl FieldIndex {
     /// For a full scalar partition with D values and N rows, the other
@@ -274,17 +296,12 @@ impl FieldIndex {
     /// moving a row from a larger group to a smaller one strictly reduces
     /// the number of equal pairs whenever their sizes differ by at least two.
     pub(crate) fn whole_count_bounds(&self, rows: usize) -> std::ops::RangeInclusive<usize> {
-        let values = self.entries.len();
-        let max = self.max_posting_len;
-        let min = rows.saturating_sub(values.saturating_sub(1).saturating_mul(max));
-        if min != max && values != 0 {
-            let size = rows / values;
-            let extra = rows % values;
-            if self.equal_pairs == values as u128 * posting_pairs(size) + (extra * size) as u128 {
-                return size..=size + usize::from(extra != 0);
-            }
-        }
-        min.max(1)..=max
+        bounds::whole(
+            rows,
+            self.entries.len(),
+            self.max_posting_len,
+            self.equal_pairs,
+        )
     }
 
     fn scalar_postings(&self) -> bool {
@@ -382,7 +399,7 @@ struct BuildingField {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Structured {
-    pub(crate) joint: Option<Arc<crate::joint_counts::JointCounts>>,
+    pub(crate) joint: Option<crate::joint_counts::Table>,
     pub fields: BTreeMap<String, FieldIndex>,
     pub ids: IdSet,
     pub(crate) unique: BTreeMap<String, UniqueIndex>,
@@ -579,7 +596,11 @@ impl Structured {
         let Some(range) = self.count_range(filter, &[])? else {
             return Ok(None);
         };
-        if range.field.entries.len() == self.ids.len() {
+        let repeated =
+            posting::Policy::current().repeated(range.field.entries.len(), self.ids.len());
+        #[cfg(all(test, feature = "makoto-counts"))]
+        posting::observe_sparse(repeated);
+        if !repeated {
             return Ok(None);
         }
         memory.scope(|memory| {
@@ -606,7 +627,8 @@ impl Structured {
                     .fuse();
                 std::array::from_fn::<_, 4, _>(|_| entries.next())
             };
-            let cutoff = self.ids.len().div_ceil(8);
+            let policy = sparse::Policy::current();
+            let cutoff = policy.cutoff(self.ids.len());
             if prefix[1].is_none() {
                 let Some((_, posting)) = prefix[0] else {
                     return Ok((None, 0));
@@ -614,8 +636,10 @@ impl Structured {
                 cancellation.check()?;
                 let rows = posting.len();
                 check_size(rows, cap)?;
-                let single = (rows >= 2 && rows < cutoff)
-                    .then_some((rows, GroupPostings::Single(Some(posting))));
+                let accepted = policy.single(rows, cutoff);
+                #[cfg(all(test, feature = "makoto-counts"))]
+                sparse::observe(rows, 1, accepted);
+                let single = accepted.then_some((rows, GroupPostings::Single(Some(posting))));
                 return Ok((single, 0));
             }
             let mut page = [None; POSTINGS_PER_PAGE];
@@ -626,7 +650,12 @@ impl Structured {
                 rows += posting.len();
                 check_size(rows, cap)?;
                 values += 1;
-                Ok(rows < cutoff)
+                let below = policy.below(rows, cutoff);
+                #[cfg(all(test, feature = "makoto-counts"))]
+                if !below {
+                    sparse::observe(rows, values, false);
+                }
+                Ok(below)
             };
             let tail = prefix.last().copied().flatten().map(|(last, _)| {
                 range
@@ -653,7 +682,10 @@ impl Structured {
                 }
                 last = Some(key);
             }
-            if values == 0 || values > rows / 2 {
+            let accepted = policy.multiple(values, rows);
+            #[cfg(all(test, feature = "makoto-counts"))]
+            sparse::observe(rows, values, accepted);
+            if !accepted {
                 return Ok((None, 0));
             }
             Ok((
@@ -704,7 +736,8 @@ impl Structured {
         // second, including when the intersection will be empty.
         let (matches, _) = range.cardinality(cap, cancellation)?;
         let mut result = IdSet::new();
-        if matches != 0 {
+        let policy = posting::Policy::current();
+        if policy.nonempty(matches) {
             let key = match test {
                 Test::Eq(value) | Test::Contains(value) => scalar(Some(value), Some(field.kind))?,
                 Test::Exists(false) => Scalar::Missing,
@@ -713,12 +746,20 @@ impl Structured {
             if let Some(other) = field.entries.get(&key) {
                 // At a tie or when smaller, the other posting supplies its
                 // own Arc owners. A sorted merge can also beat repeated probes.
-                if other.len() <= matches
-                    || crate::group_counts::intersect(matches, other.len()).0
-                        == crate::group_counts::Intersect::Merge
-                {
+                if policy.smaller(other.len(), matches) {
+                    #[cfg(all(test, feature = "makoto-counts"))]
+                    posting::observe_probe(posting::Probe::SmallerOrEqual);
                     return Ok(None);
                 }
+                if crate::group_counts::intersect(matches, other.len()).0
+                    == crate::group_counts::Intersect::Merge
+                {
+                    #[cfg(all(test, feature = "makoto-counts"))]
+                    posting::observe_probe(posting::Probe::Merge);
+                    return Ok(None);
+                }
+                #[cfg(all(test, feature = "makoto-counts"))]
+                posting::observe_probe(posting::Probe::Scan);
                 for (_, posting) in range.entries() {
                     for id in posting {
                         cancellation.check()?;
@@ -727,7 +768,13 @@ impl Structured {
                         }
                     }
                 }
+            } else {
+                #[cfg(all(test, feature = "makoto-counts"))]
+                posting::observe_probe(posting::Probe::Absent);
             }
+        } else {
+            #[cfg(all(test, feature = "makoto-counts"))]
+            posting::observe_probe(posting::Probe::Empty);
         }
         Ok(Some(result))
     }
@@ -748,14 +795,14 @@ impl Structured {
         let Some(field) = self.fields.get(*path) else {
             return Ok(None);
         };
-        if matches < 2
-            || matches > self.ids.len() / 2
-            || field.entries.len() == self.ids.len()
-            || matches!(
-                field.kind,
-                ScalarType::StringArray | ScalarType::NumberArray
-            )
-        {
+        let policy = posting::Policy::current();
+        let universe = self.ids.len();
+        let eligible = policy.bounded(matches, universe)
+            && policy.repeated(field.entries.len(), universe)
+            && policy.scalar(field.kind);
+        #[cfg(all(test, feature = "makoto-counts"))]
+        posting::observe_group(eligible);
+        if !eligible {
             return Ok(None);
         }
         let mut postings = [None; POSTINGS_PER_PAGE];
@@ -766,7 +813,13 @@ impl Structured {
                 return Ok(field
                     .entries
                     .get(&key)
-                    .filter(|p| p.len() == matches)
+                    .filter(|p| {
+                        let rows = p.len();
+                        let equal = policy.equal(rows, matches);
+                        #[cfg(all(test, feature = "makoto-counts"))]
+                        posting::observe_coverage(posting::Coverage::Equal(rows, equal));
+                        equal
+                    })
                     .map(|posting| GroupPostings::Single(Some(posting))));
             }
             Test::Range { lower, upper } => {
@@ -787,7 +840,9 @@ impl Structured {
                         }
                         count += 1;
                         // A singleton contributes no following ID to probe.
-                        if count > matches / 2 {
+                        if policy.too_many(count, matches) {
+                            #[cfg(all(test, feature = "makoto-counts"))]
+                            posting::observe_coverage(posting::Coverage::Cutoff(count));
                             return Ok((false, 0));
                         }
                         if let Some(slot) = postings.get_mut(count - 1) {
@@ -799,7 +854,10 @@ impl Structured {
                         rows += posting.len();
                     }
                     tail = after_page.zip(last).map(|(after, end)| (field, after, end));
-                    Ok((rows == matches, 0))
+                    let covered = policy.covered(rows, matches);
+                    #[cfg(all(test, feature = "makoto-counts"))]
+                    posting::observe_coverage(posting::Coverage::Final(count, rows, covered));
+                    Ok((covered, 0))
                 })?;
                 if !covered {
                     return Ok(None);
@@ -836,7 +894,7 @@ impl Structured {
             let (row_pos, col_pos) = next
                 .joint
                 .as_ref()
-                .map_or((usize::MAX, usize::MAX), |t| t.positions);
+                .map_or((usize::MAX, usize::MAX), crate::joint_counts::positions);
             let mut axes = [(None, None); 2];
             let mut changed_joint = previous.is_none() || current.is_none();
             let mut postings = DocumentPostings::new(&owner, next.fields.len());
@@ -888,7 +946,7 @@ impl Structured {
                 }
             }
             if changed_joint && next.joint.is_some() {
-                crate::joint_counts::JointCounts::update(
+                crate::joint_counts::update(
                     &mut next.joint,
                     previous.map(|_| (axes[0].0, axes[1].0)),
                     current.map(|_| (axes[0].1, axes[1].1)),
@@ -914,19 +972,11 @@ impl Structured {
                 field.share_complete_posting(&next.ids);
             }
         }
-        if let Some(table) = next.joint.as_mut().and_then(Arc::get_mut)
-            && !table.bind_order(&next.fields)
-        {
-            next.joint = None;
-        }
+        crate::joint_counts::bind(&mut next.joint, &next.fields);
         if next.joint.is_none()
-            && crate::joint_counts::JointCounts::should_build(
-                self.ids.len(),
-                next.ids.len(),
-                changed_rows,
-            )
+            && crate::joint_counts::should_build(self.ids.len(), next.ids.len(), changed_rows)
         {
-            next.joint = crate::joint_counts::JointCounts::build(&next);
+            next.joint = crate::joint_counts::build(&next);
         }
         Ok(next)
     }
@@ -1069,6 +1119,7 @@ impl Structured {
         &mut self,
         source: &R,
         validator: &jsonschema::Validator,
+        #[cfg(feature = "learned-scan")] learned: &mut crate::learned::Learner,
     ) -> ReadResult<(), R::Failure> {
         let definition = source.definition();
         let mut index_failure = None;
@@ -1091,6 +1142,8 @@ impl Structured {
                 .collect::<Vec<_>>()
         };
         source.visit_records(|id, record| {
+            #[cfg(feature = "learned-scan")]
+            learned.observe(id, record);
             if let Record::Live(document) = record {
                 crate::validation::validate_document_with_validator(
                     definition,
@@ -1119,7 +1172,7 @@ impl Structured {
                 field.share_complete_posting(&self.ids);
             }
         }
-        self.joint = crate::joint_counts::JointCounts::build(self);
+        self.joint = crate::joint_counts::build(self);
         Ok(())
     }
 
@@ -1705,25 +1758,38 @@ impl Structured {
             // A complement depends on its input, except that of every document.
             Node::Not(child) => matches!(**child, Node::All).then_some(0),
             Node::And(children) => {
+                let policy = card::Policy::current();
                 let mut best = None;
                 for child in children {
                     if let Some(estimate) =
                         self.estimate(child, universe, budget, resident_universe)?
                     {
-                        best = Some(best.map_or(estimate, |best: usize| best.min(estimate)));
+                        best = Some(best.map_or(estimate, |prior| {
+                            #[cfg(all(test, feature = "makoto-counts"))]
+                            card::observe(card::MIN);
+                            policy.minimum(prior, estimate)
+                        }));
                     }
                 }
                 best
             }
             Node::Or(children) => {
+                let policy = card::Policy::current();
                 let mut total = 0usize;
                 for child in children {
                     match self.estimate(child, universe, budget, resident_universe)? {
-                        Some(estimate) => total = total.saturating_add(estimate),
+                        Some(estimate) => {
+                            #[cfg(all(test, feature = "makoto-counts"))]
+                            card::observe(card::SUM);
+                            total = policy.sum(total, estimate);
+                        }
                         None => return Ok(None),
                     }
                 }
-                Some(total.min(universe))
+                // Even after reaching the universe a later child can be unknown or fail.
+                #[cfg(all(test, feature = "makoto-counts"))]
+                card::observe(card::CAP);
+                Some(policy.cap(total, universe))
             }
             Node::Leaf { path, test } => {
                 let Some(index) = self.fields.get(*path) else {
@@ -1738,29 +1804,60 @@ impl Structured {
                 };
                 Some(match test {
                     Test::Eq(value) | Test::Contains(value) => ids(value)?,
-                    Test::In(values) => values.iter().try_fold(0usize, |total, value| {
-                        ids(value).map(|count| total.saturating_add(count))
-                    })?,
-                    Test::Exists(true) => index.present.len(),
-                    Test::Exists(false) if resident_universe => index
-                        .entries
-                        .get(&Scalar::Missing)
-                        .map_or(0, Posting::len)
-                        .min(universe),
-                    Test::Exists(false) => universe.saturating_sub(index.present.len()),
+                    Test::In(values) => {
+                        let policy = card::Policy::current();
+                        values.iter().try_fold(0usize, |total, value| {
+                            ids(value).map(|count| {
+                                #[cfg(all(test, feature = "makoto-counts"))]
+                                card::observe(card::LIST);
+                                policy.list(total, count)
+                            })
+                        })?
+                    }
+                    Test::Exists(wanted) => {
+                        let policy = card::Policy::current();
+                        #[cfg(all(test, feature = "makoto-counts"))]
+                        card::observe(card::ROUTE);
+                        match policy.route(*wanted, resident_universe) {
+                            0 => index.present.len(),
+                            1 => {
+                                let count =
+                                    index.entries.get(&Scalar::Missing).map_or(0, Posting::len);
+                                #[cfg(all(test, feature = "makoto-counts"))]
+                                card::observe(card::MISSING);
+                                policy.missing(count, universe)
+                            }
+                            _ => {
+                                #[cfg(all(test, feature = "makoto-counts"))]
+                                card::observe(card::ABSENT);
+                                policy.absent(universe, index.present.len())
+                            }
+                        }
+                    }
                     Test::Range { lower, upper } => {
                         let range = index_range(*lower, *upper, kind)?;
                         if empty_range(&range) {
                             return Ok(Some(0));
                         }
-                        let limit = budget.min(RANGE_ESTIMATE_BUDGET);
+                        let policy = sparse::estimate::Policy::current();
+                        let limit = policy.limit(budget);
+                        #[cfg(all(test, feature = "makoto-counts"))]
+                        let mut reached = 1;
                         let mut total = 0usize;
                         for (visited, (_, ids)) in index.entries.range(range).enumerate() {
-                            total = total.saturating_add(ids.len());
-                            if total > limit || visited >= limit {
-                                return Ok(Some(universe.max(total)));
+                            #[cfg(all(test, feature = "makoto-counts"))]
+                            {
+                                reached = 7;
+                            }
+                            total = policy.add(total, ids.len());
+                            if policy.stop(total, visited, limit) {
+                                #[cfg(all(test, feature = "makoto-counts"))]
+                                sparse::estimate::observe(15);
+                                return Ok(Some(policy.broad(universe, total)));
                             }
                         }
+                        #[cfg(all(test, feature = "makoto-counts"))]
+                        sparse::estimate::observe(reached);
                         total
                     }
                 })
@@ -1776,6 +1873,7 @@ impl Structured {
         universe: usize,
         resident_universe: bool,
     ) -> Result<Vec<usize>> {
+        let policy = conjunct::Policy::current();
         let mut ranked = Vec::with_capacity(children.len());
         let mut budget = universe;
         // Exact posting sizes first, so range walks stop at the best of them.
@@ -1790,17 +1888,25 @@ impl Structured {
         };
         for pass in [false, true] {
             for (position, child) in children.iter().enumerate() {
-                if range(child) != pass {
+                #[cfg(all(test, feature = "makoto-counts"))]
+                conjunct::observe(conjunct::PASS);
+                if !policy.pass(range(child), pass) {
                     continue;
                 }
                 let estimate = self.estimate(child, universe, budget, resident_universe)?;
                 if let Some(estimate) = estimate {
-                    budget = budget.min(estimate);
+                    #[cfg(all(test, feature = "makoto-counts"))]
+                    conjunct::observe(conjunct::BUDGET);
+                    budget = policy.budget(budget, estimate);
                 }
                 ranked.push((estimate.is_none(), estimate.unwrap_or(usize::MAX), position));
             }
         }
-        ranked.sort_unstable();
+        ranked.sort_unstable_by(|&a, &b| {
+            #[cfg(all(test, feature = "makoto-counts"))]
+            conjunct::observe(conjunct::COMPARE);
+            policy.compare(a, b)
+        });
         Ok(ranked
             .into_iter()
             .map(|(_, _, position)| position)
@@ -1836,6 +1942,7 @@ impl Structured {
             let baseline = memory.live_bytes();
             let result = match node {
                 Node::And(children) if !children.is_empty() => {
+                    let policy = stored::Policy::current();
                     let mut survivors = None;
                     let mut survivor_bytes = 0;
                     for i in
@@ -1858,13 +1965,16 @@ impl Structured {
                         survivors = Some(next);
                         memory.release(survivor_bytes)?;
                         survivor_bytes = next_bytes;
-                        if survivors.as_ref().is_some_and(IdSet::is_empty) {
+                        #[cfg(all(test, feature = "makoto-counts"))]
+                        stored::observe(stored::STOP);
+                        if survivors.as_ref().is_some_and(|ids| policy.stop(ids.len())) {
                             break;
                         }
                     }
                     survivors
                 }
                 Node::Or(children) if !children.is_empty() => {
+                    let policy = stored::Policy::current();
                     let mut union = IdSet::new();
                     for child in children {
                         let before = memory.live_bytes();
@@ -1880,14 +1990,20 @@ impl Structured {
                             return Ok((None, 0));
                         };
                         let posting_bytes = memory.live_bytes() - before;
-                        if union.is_empty() {
+                        #[cfg(all(test, feature = "makoto-counts"))]
+                        stored::observe(stored::ADOPT);
+                        if policy.adopt(union.len()) {
                             union = posting;
                             continue;
                         }
                         for id in &posting {
                             cancellation.check()?;
                             if !union.contains(id) {
-                                check_size(union.len() + 1, cap)?;
+                                #[cfg(all(test, feature = "makoto-counts"))]
+                                stored::observe(stored::LIMIT);
+                                if !policy.fits(union.len(), cap) {
+                                    return Err(exhausted("query candidate budget exceeded").into());
+                                }
                                 reserve_posting_id(memory, id)?;
                                 union.insert(id.clone());
                             }
@@ -1948,10 +2064,10 @@ impl Structured {
                 kind: index.kind,
             },
         };
-        let ordered_by_value = matches!(
-            predicate,
-            crate::FieldPredicate::Range { .. } | crate::FieldPredicate::In { .. }
-        );
+        let policy = leaf::Policy::current();
+        #[cfg(all(test, feature = "makoto-counts"))]
+        leaf::observe(leaf::MODE);
+        let ordered_by_value = policy.by_value(predicate);
         let mut ids = IdSet::new();
         let mut visited = false;
         let available = source.visit_field_posting(field, predicate, cancellation, |id| {
@@ -1960,15 +2076,22 @@ impl Structured {
             if restrict.is_some_and(|ids| !ids.contains(id)) {
                 return Ok(());
             }
-            check_size(ids.len() + 1, cap)?;
+            #[cfg(all(test, feature = "makoto-counts"))]
+            leaf::observe(leaf::LIMIT);
+            if !policy.fits(ids.len(), cap) {
+                return Err(exhausted("query candidate budget exceeded"));
+            }
             reserve_posting_id(memory, id)?;
             // Range and membership visit one ID-ordered posting per distinct scalar. A
             // non-array field can contribute an ID to only one such posting.
             let invalid_order = if ordered_by_value {
                 ids.contains(id)
             } else {
-                ids.get_max()
-                    .is_some_and(|previous: &Arc<str>| previous.as_ref() >= id)
+                ids.get_max().is_some_and(|previous: &Arc<str>| {
+                    #[cfg(all(test, feature = "makoto-counts"))]
+                    leaf::observe(leaf::ORDER);
+                    !policy.before(previous, id)
+                })
             };
             if invalid_order {
                 return Err(Error::new(
@@ -1979,7 +2102,9 @@ impl Structured {
             ids.insert(self.ids.get(id).cloned().unwrap_or_else(|| Arc::from(id)));
             Ok(())
         })?;
-        if !available && visited {
+        #[cfg(all(test, feature = "makoto-counts"))]
+        leaf::observe(leaf::PARTIAL);
+        if policy.incomplete(available, visited) {
             return Err(Error::new(ErrorCode::Corruption, "partial field postings").into());
         }
         Ok(available.then_some(ids))
@@ -2005,6 +2130,8 @@ impl Structured {
             && scan.has_leaf()
         {
             check_size(universe.len(), cap)?;
+            #[cfg(feature = "makoto-predicate")]
+            let scan = predicate::Filter::new(&scan, universe.len());
             let mut selected = IdSet::new();
             for id in universe {
                 let matched =
@@ -2017,6 +2144,15 @@ impl Structured {
             }
             return Ok(selected);
         }
+        let policy = posting::BooleanPolicy::current();
+        let charge = |size| {
+            #[cfg(all(test, feature = "makoto-counts"))]
+            posting::observe_boolean(4);
+            if policy.limit(size, cap) {
+                return Err(exhausted("query candidate budget exceeded"));
+            }
+            Ok(())
+        };
         match node {
             Node::All => {
                 check_size(universe.len(), cap)?;
@@ -2050,7 +2186,9 @@ impl Structured {
                         cancellation,
                         memory,
                     )?;
-                    let empty = next.is_empty();
+                    #[cfg(all(test, feature = "makoto-counts"))]
+                    posting::observe_boolean(32);
+                    let empty = policy.stop(next.len());
                     survivors = Some(next);
                     if empty {
                         break;
@@ -2074,16 +2212,20 @@ impl Structured {
                     )?;
                     // Share the larger root and insert only the smaller side.
                     // An initial posting or a repeated root needs no ID walk.
-                    if candidates.len() < other.len() {
+                    #[cfg(all(test, feature = "makoto-counts"))]
+                    posting::observe_boolean(1);
+                    if policy.swap(candidates.len(), other.len()) {
                         std::mem::swap(&mut candidates, &mut other);
                     }
-                    if !other.is_empty() && !candidates.ptr_eq(&other) {
+                    #[cfg(all(test, feature = "makoto-counts"))]
+                    posting::observe_boolean(2);
+                    if policy.walk(other.len()) && !candidates.ptr_eq(&other) {
                         for id in &other {
                             cancellation.check()?;
                             candidates.insert(Arc::clone(id));
                         }
                     }
-                    check_size(candidates.len(), cap)?;
+                    charge(candidates.len())?;
                 }
                 Ok(candidates)
             }
@@ -2106,8 +2248,10 @@ impl Structured {
                     cancellation,
                     memory,
                 )?;
-                check_size(universe.len().saturating_sub(excluded.len()), cap)?;
-                Ok(complement(universe, &excluded, cancellation)?)
+                #[cfg(all(test, feature = "makoto-counts"))]
+                posting::observe_boolean(8);
+                charge(policy.minus(universe.len(), excluded.len()))?;
+                Ok(complement(universe, &excluded, cancellation, policy)?)
             }
             Node::Leaf { path, test } => {
                 let kind = self.field_kind(path, allow_scan)?;
@@ -2119,12 +2263,15 @@ impl Structured {
                     && kind.is_some()
                     && matches!(test, Test::Range { .. })
                     && !universe.ptr_eq(&self.ids)
-                    && universe.len().saturating_mul(8) < self.ids.len()
-                    && self
-                        .estimate(node, self.ids.len(), universe.len(), resident_universe)?
-                        .is_some_and(|size| size > universe.len())
+                    && sparse::NarrowPolicy::current().direct(
+                        universe.len(),
+                        self.ids.len(),
+                        || self.estimate(node, self.ids.len(), universe.len(), resident_universe),
+                    )?
                 {
                     let prepared = PreparedTest::new(test, kind)?;
+                    #[cfg(feature = "makoto-predicate")]
+                    let prepared = predicate::Test::new(&prepared, universe.len());
                     let mut selected = IdSet::new();
                     for id in universe {
                         let matched = source.with_record(id, None, cancellation, |record| {
@@ -2162,6 +2309,8 @@ impl Structured {
                     None => {
                         check_size(universe.len(), cap)?;
                         let prepared = PreparedTest::new(test, kind)?;
+                        #[cfg(feature = "makoto-predicate")]
+                        let prepared = predicate::Test::new(&prepared, universe.len());
                         let mut selected = IdSet::new();
                         for id in universe {
                             let matched = document_source::with_live(
@@ -2205,11 +2354,27 @@ impl crate::CollectionIndexes {
         cancellation: &QueryCancellation,
         memory: &mut crate::QueryMemory<W>,
     ) -> ReadResult<IdSet, S::Failure> {
+        #[cfg(feature = "learned-scan")]
+        if allow_scan
+            && restricted.is_none()
+            && let Some(prediction) = self.learned.plan(filter, cap)
+            && let Some(scan) = Scan::prepare(filter, &self.structured.fields)?
+            && let Some(ids) =
+                prediction.candidates(self, source, cap, cancellation, memory, |body| {
+                    scan.evaluate(body, cancellation)
+                })?
+        {
+            return Ok(ids);
+        }
         let mut selected = IdSet::new();
-        let universe = match (restricted, &self.logical_ids) {
-            (Some(ids), _) => ids,
-            (None, None) => &self.structured.ids,
-            (None, Some(logical)) => {
+        let policy = primary::Policy::current();
+        #[cfg(all(test, feature = "makoto-counts"))]
+        primary::observe(primary::UNIVERSE);
+        let choice = policy.universe(restricted.is_some(), self.logical_ids.is_some());
+        let universe = match (choice, restricted, &self.logical_ids) {
+            (primary::Universe::Restricted, Some(ids), _) => ids,
+            (primary::Universe::Resident, None, None) => &self.structured.ids,
+            (primary::Universe::Directory, None, Some(logical)) => {
                 if let Some(scan) = Scan::prepare(filter, &self.structured.fields)?
                     && !scan.has_leaf()
                     && !scan.evaluate(&Value::Null, cancellation)?
@@ -2218,28 +2383,29 @@ impl crate::CollectionIndexes {
                 }
                 logical.visit_selected(source, cancellation, |id| {
                     cancellation.check()?;
-                    if selected
-                        .get_max()
-                        .is_some_and(|prior: &Arc<str>| prior.as_ref() >= id)
-                    {
-                        return Err(Error::new(
-                            ErrorCode::Corruption,
-                            "unordered primary directory",
-                        ));
+                    #[cfg(all(test, feature = "makoto-counts"))]
+                    primary::observe(primary::SET);
+                    let last = selected.get_max().map(|id: &Arc<str>| id.as_ref());
+                    match policy.insert(last, id, selected.len(), cap) {
+                        primary::Step::Unordered => return Err(primary::unordered()),
+                        primary::Step::Full => return Err(primary::full()),
+                        primary::Step::Grow | primary::Step::Append => {}
                     }
-                    check_size(selected.len() + 1, cap)?;
                     reserve_posting_id(memory, id)?;
                     selected.insert(Arc::from(id));
                     Ok(())
                 })?;
                 &selected
             }
+            _ => unreachable!("the candidate universe matches its available inputs"),
         };
+        #[cfg(all(test, feature = "makoto-counts"))]
+        primary::observe(primary::RESIDENT);
         self.structured.candidates(
             source,
             filter,
             universe,
-            universe.ptr_eq(&self.structured.ids) && !universe.is_empty(),
+            policy.resident(universe.ptr_eq(&self.structured.ids), universe.len()),
             allow_scan,
             allow_index_reads,
             cap,
@@ -2251,7 +2417,7 @@ impl crate::CollectionIndexes {
 
 // Each inserted ID may allocate a 16-slot persistent tree node and its edges,
 // as well as the string backing. Admit these before mutating the private set.
-fn reserve_posting_id<W: crate::QueryWorkspace>(
+pub(super) fn reserve_posting_id<W: crate::QueryWorkspace>(
     memory: &mut crate::QueryMemory<W>,
     id: &str,
 ) -> Result<()> {
@@ -2267,8 +2433,11 @@ fn complement(
     universe: &IdSet,
     excluded: &IdSet,
     cancellation: &QueryCancellation,
+    policy: posting::BooleanPolicy,
 ) -> Result<IdSet> {
-    if excluded.len() <= universe.len() / 2 {
+    #[cfg(all(test, feature = "makoto-counts"))]
+    posting::observe_boolean(16);
+    if policy.half(excluded.len(), universe.len()) {
         let mut candidates = universe.clone();
         for id in excluded {
             cancellation.check()?;
@@ -2318,12 +2487,31 @@ impl<'a> ScalarRange<'a> {
         cancellation: &QueryCancellation,
         mut visit: impl FnMut(&Posting) -> Result<()>,
     ) -> Result<()> {
+        let policy = posting::Policy::current();
+        #[cfg(all(test, feature = "makoto-counts"))]
+        let mut visits = 0;
         for (visited, (_, posting)) in self.entries().enumerate() {
             cancellation.check()?;
-            if let Some(cap) = visit_cap {
-                check_size(visited + 1, cap)?;
+            if let Some(cap) = visit_cap
+                && !policy.visit(visited, cap)
+            {
+                #[cfg(all(test, feature = "makoto-counts"))]
+                posting::observe_range(posting::Stage::Visit(visited + 1, false));
+                return Err(exhausted("query candidate budget exceeded"));
             }
             visit(posting)?;
+            #[cfg(all(test, feature = "makoto-counts"))]
+            {
+                visits = visited + 1;
+            }
+        }
+        #[cfg(all(test, feature = "makoto-counts"))]
+        if visits != 0 {
+            posting::observe_range(if visit_cap.is_some() {
+                posting::Stage::Visit(visits, true)
+            } else {
+                posting::Stage::Uncapped(visits)
+            });
         }
         Ok(())
     }
@@ -2335,45 +2523,57 @@ impl<'a> ScalarRange<'a> {
         let Some(bounds) = &self.bounds else {
             return Ok(0);
         };
-        const BATCH: usize = 32;
+        let policy = posting::RowPolicy::current();
+        let charge = |rows| {
+            cancellation.check()?;
+            if policy.limit(rows, cap) {
+                return Err(exhausted("query candidate budget exceeded"));
+            }
+            Ok(())
+        };
         let entries = &self.field.entries;
         let (lower, upper) = (bounds.0.as_ref(), bounds.1.as_ref());
         let mut postings = entries.range::<_, Scalar>((lower, upper));
         let mut rows = 0;
-        let mut try_tail =
-            matches!(upper, Bound::Unbounded) || matches!(lower, Bound::Excluded(Scalar::Null));
+        let mut route = policy.route(
+            matches!(upper, Bound::Unbounded),
+            matches!(lower, Bound::Excluded(Scalar::Null)),
+        );
+        #[cfg(all(test, feature = "makoto-counts"))]
+        posting::observe_row(posting::Row::Scan);
         loop {
             // Count a batch before attempting the complementary interval.
             // Selective queries can finish using only the requested range.
             let mut last = None;
-            for _ in 0..BATCH {
+            let mut visited = 0;
+            while policy.batch(visited) {
                 let Some((key, posting)) = postings.next() else {
-                    cancellation.check()?;
-                    check_size(rows, cap)?;
+                    charge(rows)?;
                     return Ok(rows);
                 };
-                rows += posting.len();
+                rows = policy.sum(rows, posting.len());
                 last = Some(key);
+                visited += 1;
             }
-            cancellation.check()?;
-            check_size(rows, cap)?;
-            if try_tail {
-                try_tail = false;
+            charge(rows)?;
+            if route != 0 {
                 // Keep one cursor live at a time. If both sides are long,
                 // resume strictly after the last value counted in this batch.
                 drop(postings);
-                let outside = if matches!(upper, Bound::Unbounded) {
-                    Self::excluded_tail(entries.iter(), bounds)
+                let outside = if route == 1 {
+                    Self::excluded_tail(entries.iter(), bounds, policy)
                 } else {
-                    Self::excluded_tail(entries.iter().rev(), bounds)
+                    Self::excluded_tail(entries.iter().rev(), bounds, policy)
                 };
+                #[cfg(all(test, feature = "makoto-counts"))]
+                posting::observe_row(posting::Row::Tail(route, outside));
                 if let Some(outside) = outside {
-                    let null = entries.get(&Scalar::Null).map_or(0, Posting::len);
-                    let count = self.field.present.len() - null - outside;
-                    cancellation.check()?;
-                    check_size(count, cap)?;
+                    let nulls = entries.get(&Scalar::Null).map_or(0, Posting::len);
+                    let count = policy.net(self.field.present.len(), nulls, outside);
+                    charge(count)?;
                     return Ok(count);
                 }
+                route = 0;
                 postings = entries
                     .range::<_, Scalar>((Bound::Excluded(last.expect("one full batch")), upper));
             }
@@ -2385,18 +2585,21 @@ impl<'a> ScalarRange<'a> {
     fn excluded_tail(
         mut edge: impl Iterator<Item = (&'a Scalar, &'a Posting)>,
         bounds: &(Bound<Scalar>, Bound<Scalar>),
+        policy: posting::RowPolicy,
     ) -> Option<usize> {
         let mut rows = 0;
-        for _ in 0..8 {
+        let mut visited = 0;
+        while policy.edge(visited) {
             let Some((key, posting)) = edge.next() else {
                 return Some(rows);
             };
-            if key > &Scalar::Null {
+            if policy.present(key.cmp(&Scalar::Null)) {
                 if bounds.contains(key) {
                     return Some(rows);
                 }
-                rows += posting.len();
+                rows = policy.outside(rows, posting.len());
             }
+            visited += 1;
         }
         None
     }
@@ -2408,12 +2611,20 @@ impl<'a> ScalarRange<'a> {
         cap: usize,
         cancellation: &QueryCancellation,
     ) -> Result<(usize, usize)> {
+        let policy = posting::Policy::current();
         let (mut rows, mut values) = (0usize, 0);
         self.visit(Some(cap), cancellation, |posting| {
-            rows += posting.len();
-            values += 1;
-            check_size(rows, cap)
+            rows = policy.rows(rows, posting.len());
+            values = policy.values(values);
+            if policy.over(rows, cap) {
+                #[cfg(all(test, feature = "makoto-counts"))]
+                posting::observe_range(posting::Stage::Cardinality(rows, values, false));
+                return Err(exhausted("query candidate budget exceeded"));
+            }
+            Ok(())
         })?;
+        #[cfg(all(test, feature = "makoto-counts"))]
+        posting::observe_range(posting::Stage::Cardinality(rows, values, true));
         Ok((rows, values))
     }
 }
@@ -2433,6 +2644,15 @@ impl FieldIndex {
         memory: &mut crate::QueryMemory<W>,
     ) -> Result<IdSet> {
         let kind = Some(self.kind);
+        let policy = posting::CandidatePolicy::current();
+        let charge = |size| {
+            #[cfg(all(test, feature = "makoto-counts"))]
+            posting::observe_candidate(8);
+            if policy.limit(size, cap) {
+                return Err(exhausted("query candidate budget exceeded"));
+            }
+            Ok(())
+        };
         let mut candidates = IdSet::new();
         let mut add = |posting: &Posting| -> Result<()> {
             let ids = match posting {
@@ -2441,18 +2661,16 @@ impl FieldIndex {
                     if whole || universe.contains(id) {
                         candidates.insert(Arc::clone(id));
                     }
-                    return check_size(candidates.len(), cap);
+                    return charge(candidates.len());
                 }
             };
             if whole {
-                check_size(
-                    candidates
-                        .len()
-                        .saturating_add(ids.len())
-                        .min(universe.len()),
-                    cap,
-                )?;
-                if candidates.len() < ids.len() {
+                #[cfg(all(test, feature = "makoto-counts"))]
+                posting::observe_candidate(1);
+                charge(policy.estimate(candidates.len(), ids.len(), universe.len()))?;
+                #[cfg(all(test, feature = "makoto-counts"))]
+                posting::observe_candidate(2);
+                if policy.replace(candidates.len(), ids.len()) {
                     let previous = std::mem::replace(&mut candidates, ids.clone());
                     for id in previous {
                         cancellation.check()?;
@@ -2464,16 +2682,18 @@ impl FieldIndex {
                         candidates.insert(id.clone());
                     }
                 }
-                return check_size(candidates.len(), cap);
+                return charge(candidates.len());
             }
-            let (shorter, longer) = if ids.len() <= universe.len() {
+            #[cfg(all(test, feature = "makoto-counts"))]
+            posting::observe_candidate(4);
+            let (shorter, longer) = if policy.shorter(ids.len(), universe.len()) {
                 (ids, universe)
             } else {
                 (universe, ids)
             };
             let mut insert = |id: &Arc<str>| {
                 candidates.insert(Arc::clone(id));
-                check_size(candidates.len(), cap)
+                charge(candidates.len())
             };
             if crate::group_counts::intersect(shorter.len(), longer.len()).0
                 == crate::group_counts::Intersect::Merge
@@ -2526,7 +2746,7 @@ impl FieldIndex {
                     cancellation.check()?;
                     if !self.present.contains(id) {
                         candidates.insert(id.clone());
-                        check_size(candidates.len(), cap)?;
+                        charge(candidates.len())?;
                     }
                 }
             }

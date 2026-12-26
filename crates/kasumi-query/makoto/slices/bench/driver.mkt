@@ -1,0 +1,423 @@
+// Append this driver to the F141 benchmark helpers (see reproduce.md).
+// Reuse its exact rows, queries and executors, with three extra controls.
+fn mixed(i: u32) -> u32 {
+    let a = (i ^ (i >> 16)) *% 0x7feb352d;
+    let b = (a ^ (a >> 15)) *% 0x846ca68b;
+    b ^ (b >> 16)
+}
+
+fn record(id: usize, s: usize) -> [u32; 4] {
+    if s < 12 {
+        return original(id, s);
+    }
+    if s == 14 {
+        return original(id, 11);
+    }
+    let mut v = [0u32; 4];
+    let mut d = 0usize;
+    while d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let x = mixed((id as% u32) +% 0x309ab32du32 *% ((d + 1) as u32));
+        v[d] = if s == 12 { x } else if x % 1024 == 0 { 4294967295u32 } else { x % 1000 };
+        d = d + 1;
+    }
+    v
+}
+
+fn request(j: usize, s: usize) -> [u32; 8] {
+    if j < 32 && s < 12 {
+        return query(j, s);
+    }
+    let k = j as% u32;
+    if s == 6 {
+        let p = 14 + mixed(k +% 1199) % 64;
+        return [p - 12, p + 3, p, p + 14, 0, 0, 0, 0];
+    }
+    let mut q = [0u32, 4294967295, 0, 4294967295, 0, 4294967295, 0, 4294967295];
+    let mut d = 0usize;
+    while d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let x = mixed(k +% 0x923301abu32 *% ((d + 1) as u32));
+        if s != 14 || d == (j / 16) % 4 {
+            let w = if s == 12 { 1288490188u32 } else { 300u32 };
+            let a = if s == 12 { x % 3006477108 } else { x % 701 };
+            q[2 * d] = a;
+            q[2 * d + 1] = a +% (w -% 1);
+        }
+        d = d + 1;
+    }
+    q
+}
+
+fn hits(x: u64) -> u64 {
+    let mut bits = x;
+    let mut i = 0u64;
+    while bits > 0 && i < 64
+        invariant i <= 64
+        decreases 64 - i
+    {
+        bits = bits & (bits - 1);
+        i = i + 1;
+    }
+    i
+}
+
+// A pass of 32 new requests. For the audit, check every bitmap word
+// before recording work. The timed version consumes every word too.
+// Arms 0/3/4/6 are unchanged from F141. 8 uses the online budget.
+// 9 restores the initial 4-bit allocation after each drift request.
+fn batch(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    tree: &[[u32; 10]],
+    s: usize,
+    n: usize,
+    arm: usize,
+    start: usize,
+    audit: bool,
+    state: &mut [[u32; 40]],
+    pool: &mut [[u64; 1563]],
+    totals: &mut [u64],
+) -> bool
+    uses io
+    requires rows.len() == 50000 && tail.len() == 50000
+    requires a.len() == 4 && b.len() == 4 && models.len() == 4 && tree.len() == 128
+    requires n >= 1 && n <= 4 && state.len() == 4 && totals.len() == 5 && start <= 32
+{
+    let mut mask = [0u64; 1563];
+    let mut expected = [0u64; 1563];
+    let mut stamp = totals[4];
+    let mut j = start;
+    while j < start + 32
+        invariant j <= start + 32
+        decreases start + 32 - j
+    {
+        let q = request(j, s);
+        let mut work = [0u64; 4];
+        let mut touched = 0u64;
+        if arm >= 8 {
+            if arm == 9 {
+                // With all four slots per field in use, clearing the idle
+                // ages prevents any plane transfer in the static control.
+                let mut d = 0usize;
+                while d < 4
+                    invariant d <= 4
+                    decreases 4 - d
+                {
+                    let mut info = state[d];
+                    if info[3] != 4 {
+                        return false;
+                    }
+                    info[4] = 0;
+                    state[d] = info;
+                    d = d + 1;
+                }
+            }
+            let ok = planes::select(
+                &rows,
+                &tail,
+                n,
+                q,
+                &mut state,
+                &mut pool,
+                &mut mask,
+                &mut work,
+            );
+            if !ok || (arm == 9 && work[1] != 0) {
+                return false;
+            }
+        } else {
+            let mut stats = [0u64; 5];
+            let ok = execute(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                &models,
+                &tree,
+                &tree,
+                n,
+                q,
+                arm,
+                &mut mask,
+                &mut stats,
+            );
+            if !ok {
+                return false;
+            }
+            work[0] = stats[0];
+            totals[3] = totals[3] +% stats[1];
+            touched = stats[1];
+        }
+        if audit {
+            let mut stats = [0u64; 5];
+            let ok = execute(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                &models,
+                &tree,
+                &tree,
+                n,
+                q,
+                0,
+                &mut expected,
+                &mut stats,
+            );
+            if !ok {
+                return false;
+            }
+        }
+        let mut count = 0u64;
+        let mut i = 0usize;
+        while i < 1563
+            invariant i <= 1563
+            decreases 1563 - i
+        {
+            if audit {
+                if mask[i] != expected[i] {
+                    return false;
+                }
+                count = count +% hits(mask[i]);
+            }
+            stamp = stamp *% 37 +% mask[i];
+            i = i + 1;
+        }
+        if audit {
+            print_uint(s as u64);
+            column(arm as u64);
+            column(j as u64);
+            column(count);
+            column(work[0]);
+            column(work[1]);
+            column(work[2]);
+            column(work[3]);
+            column(state[0][3] as u64);
+            column(state[1][3] as u64);
+            column(state[2][3] as u64);
+            column(state[3][3] as u64);
+            column(touched);
+            println();
+        }
+        totals[0] = totals[0] +% work[0];
+        totals[1] = totals[1] +% work[1];
+        totals[2] = totals[2] +% work[3];
+        j = j + 1;
+    }
+    totals[4] = stamp;
+    true
+}
+
+fn seed_equal(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    state: &mut [[u32; 40]],
+    pool: &mut [[u64; 1563]],
+) -> bool {
+    let mut mask = [0u64; 1563];
+    let mut work = [0u64; 4];
+    let mut k = 0usize;
+    while k < 5
+        invariant k <= 5
+        decreases 5 - k
+    {
+        let ok = planes::select(
+            &rows,
+            &tail,
+            4,
+            query(k, 11),
+            &mut state,
+            &mut pool,
+            &mut mask,
+            &mut work,
+        );
+        if !ok {
+            return false;
+        }
+        k = k + 1;
+    }
+    work[2] == 16
+}
+
+fn measure(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    tree: &[[u32; 10]],
+    s: usize,
+    n: usize,
+    arm: usize,
+    trial: usize,
+    audit: bool,
+    pool: &mut [[u64; 1563]],
+) -> bool
+    uses time, io
+    requires rows.len() == 50000 && tail.len() == 50000
+    requires a.len() == 4 && b.len() == 4 && models.len() == 4 && tree.len() == 128
+    requires n >= 1 && n <= 4
+{
+    let mut state = [[0u32; 40]; 4];
+    if arm == 9 {
+        let seeded = seed_equal(&rows, &tail, &mut state, &mut pool);
+        if !seeded {
+            return false;
+        }
+    }
+    let passes = if audit { 1usize } else { 12usize };
+    let mut phase = 0usize;
+    while phase < 2
+        invariant phase <= 2
+        decreases 2 - phase
+    {
+        let mut totals = [0u64; 5];
+        let begin = os_steady_ms();
+        let mut pass = 0usize;
+        while pass < passes
+            invariant pass <= passes
+            decreases passes - pass
+        {
+            // A zeroed directory makes every previous plane unreachable.
+            if (phase == 0 || s == 14) && arm == 8 {
+                state = [[0u32; 40]; 4];
+            }
+            let ok = batch(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                &models,
+                &tree,
+                s,
+                n,
+                arm,
+                phase * 32,
+                audit,
+                &mut state,
+                &mut pool,
+                &mut totals,
+            );
+            if !ok {
+                return false;
+            }
+            pass = pass + 1;
+        }
+        let end = os_steady_ms();
+        if end < begin || begin < 0 {
+            return false;
+        }
+        if !audit {
+            print_uint(s as u64);
+            column(arm as u64);
+            column(phase as u64);
+            column(trial as u64);
+            column(passes as u64);
+            column((end - begin) as u64);
+            column(totals[0]);
+            column(totals[1]);
+            column(totals[2]);
+            column(totals[3]);
+            column(totals[4]);
+            println();
+        }
+        phase = phase + 1;
+    }
+    true
+}
+
+fn scenario(s: usize, audit: bool) -> bool
+    uses io, time
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let n = if s >= 12 { 4usize } else { dimensions(s) };
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, s, n);
+    let mut tree = [[0u32; 10]; 128];
+    let built = regions::fit(&rows, &tail, n, true, &mut tree);
+    if built != 128 {
+        return false;
+    }
+    let mut pool = [[0u64; 1563]; 40];
+    let arms = [0usize, 3, 4, 6, 8, 9];
+    let count = if s == 14 { 6usize } else { 5usize };
+    let cap = if s == 14 { 16usize } else { 40usize };
+    let trials = if audit { 1usize } else { 7usize };
+    let mut t = 0usize;
+    while t < trials
+        invariant t <= trials
+        decreases trials - t
+    {
+        let mut k = 0usize;
+        while k < count
+            invariant k <= count
+            decreases count - k
+        {
+            let arm = arms[(k + t) % count];
+            let ok = measure(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                &models,
+                &tree,
+                s,
+                n,
+                arm,
+                t,
+                audit,
+                &mut pool[0..cap],
+            );
+            if !ok {
+                return false;
+            }
+            k = k + 1;
+        }
+        t = t + 1;
+    }
+    true
+}
+
+fn main() -> u8
+    uses env, time, io
+{
+    let mut arg = [0u8; 4];
+    let len = os_arg(1, &mut arg);
+    let audit = len == 1 && arg[0] == 97;
+    if audit {
+        print_str(
+            "scenario,arm,query,hits,rows,build_rows,planes,evicted,d0,d1,d2,d3,postings_or_accepted",
+        );
+    } else {
+        print_str(
+            "scenario,arm,phase,trial,passes,ms,rows,build_rows,evicted,postings_or_accepted,digest",
+        );
+    }
+    println();
+    let tests = [6usize, 11, 12, 13, 14];
+    let mut k = 0usize;
+    while k < 5
+        invariant k <= 5
+        decreases 5 - k
+    {
+        if !scenario(tests[k], audit) {
+            return 10 + (k as u8);
+        }
+        k = k + 1;
+    }
+    0
+}

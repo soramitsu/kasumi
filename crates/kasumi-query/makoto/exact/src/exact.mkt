@@ -1,0 +1,215 @@
+// The C ABI carries a signed coefficient in two unsigned words, high first.
+// Only bit representation changes at this boundary.
+fn join(hi: u64, lo: u64) -> i128 {
+    ((hi as% i128) <<% 64) | (lo as% i128)
+}
+
+// All powers through the cap fit. At each step reject before a
+// multiplication could exceed either signed endpoint.
+fn scale(coefficient: i128, exponent: u64, out: &mut i128) -> u32 {
+    if exponent > 38 {
+        return 0;
+    }
+    let mut x = coefficient;
+    let mut i: u64 = 0;
+    while i < exponent
+        invariant i <= exponent
+        decreases exponent - i
+    {
+        if x < -17014118346046923173168730371588410572
+            || x > 17014118346046923173168730371588410572 {
+            return 0;
+        }
+        x = x * 10;
+        i += 1;
+    }
+    out = x;
+    1
+}
+
+pub fn scaled(hi: u64, lo: u64, exponent: u64, out_hi: &mut u64, out_lo: &mut u64) -> u32 {
+    if exponent == 0 {
+        out_hi = hi;
+        out_lo = lo;
+        return 1;
+    }
+    let mut value: i128 = 0;
+    let ok = scale(join(hi, lo), exponent, &mut value);
+    if ok == 0 {
+        return 0;
+    }
+    out_hi = (value >> 64) as% u64;
+    out_lo = value as% u64;
+    1
+}
+
+fn checked_sum(a: i128, b: i128, out: &mut i128) -> u32 {
+    if b > 0 && a > i128::MAX - b {
+        return 0;
+    }
+    if b < 0 && a < i128::MIN - b {
+        return 0;
+    }
+    out = a + b;
+    1
+}
+
+// A failed alignment must still promote the sum, even for opposite signs.
+pub fn add(
+    a_hi: u64,
+    a_lo: u64,
+    a_exp: u64,
+    b_hi: u64,
+    b_lo: u64,
+    b_exp: u64,
+    out_hi: &mut u64,
+    out_lo: &mut u64,
+) -> u32 {
+    let mut ah: u64 = 0;
+    let mut al: u64 = 0;
+    let mut bh: u64 = 0;
+    let mut bl: u64 = 0;
+    let aligned_a = scaled(a_hi, a_lo, a_exp, &mut ah, &mut al);
+    if aligned_a == 0 {
+        return 0;
+    }
+    let aligned_b = scaled(b_hi, b_lo, b_exp, &mut bh, &mut bl);
+    if aligned_b == 0 {
+        return 0;
+    }
+    let a = join(ah, al);
+    let b = join(bh, bl);
+    let mut sum: i128 = 0;
+    let ok = checked_sum(a, b, &mut sum);
+    if ok == 0 {
+        return 0;
+    }
+    out_hi = (sum >> 64) as% u64;
+    out_lo = sum as% u64;
+    1
+}
+
+pub fn compare(a_hi: u64, a_lo: u64, a_exp: u64, b_hi: u64, b_lo: u64, b_exp: u64) -> u32 {
+    if a_exp == 0 && b_exp == 0 {
+        return order(join(a_hi, a_lo), join(b_hi, b_lo));
+    }
+    let mut ah: u64 = 0;
+    let mut al: u64 = 0;
+    let mut bh: u64 = 0;
+    let mut bl: u64 = 0;
+    let aligned_a = scaled(a_hi, a_lo, a_exp, &mut ah, &mut al);
+    if aligned_a == 0 {
+        return 0;
+    }
+    let aligned_b = scaled(b_hi, b_lo, b_exp, &mut bh, &mut bl);
+    if aligned_b == 0 {
+        return 0;
+    }
+    let a = join(ah, al);
+    let b = join(bh, bl);
+    order(a, b)
+}
+
+fn order(a: i128, b: i128) -> u32 {
+    if a < b { 1 } else if a == b { 2 } else { 3 }
+}
+
+// Decimal long division truncates toward zero. The digit has the same
+// sign as the running quotient whenever both are nonzero.
+fn append(q: i128, digit: i128, out: &mut i128) -> u32 {
+    if q < -17014118346046923173168730371588410572 || q > 17014118346046923173168730371588410572 {
+        return 0;
+    }
+    let base = q * 10;
+    let ok = checked_sum(base, digit, &mut out);
+    ok
+}
+
+fn rounded(q: i128, remainder: i128, divisor: i128, out: &mut i128) -> u32 {
+    if remainder == i128::MIN {
+        return 0;
+    }
+    let magnitude = if remainder < 0 { -remainder } else { remainder };
+    let twice = (magnitude as u128) * 2;
+    let denominator = divisor as u128;
+    if twice > denominator || (twice == denominator && q % 2 != 0) {
+        if remainder < 0 {
+            if q == i128::MIN {
+                return 0;
+            }
+            out = q - 1;
+        } else {
+            if q == i128::MAX {
+                return 0;
+            }
+            out = q + 1;
+        }
+    } else {
+        out = q;
+    }
+    1
+}
+
+pub fn average(
+    hi: u64,
+    lo: u64,
+    count: u64,
+    shift_bits: u64,
+    out_hi: &mut u64,
+    out_lo: &mut u64,
+    used_shift: &mut u64,
+) -> u32 {
+    if count == 0 {
+        return 0;
+    }
+    // A negative shift scales the denominator. A positive shift grows
+    // the quotient only until the first exact decimal expansion.
+    let shift = shift_bits as% i64;
+    let mut divisor = count as i128;
+    if shift < 0 {
+        let mut dh: u64 = 0;
+        let mut dl: u64 = 0;
+        let exponent: u64 = 0 -% shift_bits;
+        let status = scaled(0, count, exponent, &mut dh, &mut dl);
+        if status == 0 {
+            return 0;
+        }
+        divisor = join(dh, dl);
+    }
+    if divisor <= 0 {
+        return 0;
+    }
+    let n = join(hi, lo);
+    let mut q = n / divisor;
+    let mut r = n % divisor;
+    let mut places: i64 = if shift < 0 { shift } else { 0 };
+    while places < shift && r != 0
+        invariant places <= shift
+        invariant divisor > 0
+        decreases shift - places
+    {
+        // A positive shift divides by the original u64 count. Even a
+        // remainder at that limit can safely gain a decimal place.
+        if r < -18446744073709551615 || r > 18446744073709551615 {
+            return 0;
+        }
+        let widened = r * 10;
+        let digit = widened / divisor;
+        let prev = q;
+        let ok = append(prev, digit, &mut q);
+        if ok == 0 {
+            return 0;
+        }
+        r = widened % divisor;
+        places += 1;
+    }
+    let mut value: i128 = 0;
+    let success = rounded(q, r, divisor, &mut value);
+    if success == 0 {
+        return 0;
+    }
+    out_hi = (value >> 64) as% u64;
+    out_lo = value as% u64;
+    used_shift = places as% u64;
+    1
+}

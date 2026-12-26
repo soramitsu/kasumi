@@ -1,0 +1,35 @@
+/// The previous ID is ignored when the count is zero. A set without a fixed
+/// buffer passes the largest slot count, which no admitted ID can equal.
+pub fn admit(last: &[u8], id: &[u8], count: u64, slots: u64, cap: u64) -> u8
+    ensures result <= 3
+    ensures result == 0 <==> count > 0 && rank::order(last, id, 0, last.len()) != 0
+    ensures count > 0 && last.len() == 0 && id.len() == 0 ==> result == 0
+    ensures result == 1
+        <==> (count == 0 || rank::order(last, id, 0, last.len()) == 0) && count >= cap
+    ensures result == 2
+        <==> (count == 0 || rank::order(last, id, 0, last.len()) == 0)
+            && count < cap
+            && count == slots
+    ensures slots == u64::MAX ==> result != 2;
+example admit([], [], 0, 0, 0) == 1;
+example admit([], [97], 0, 0, 1) == 2;
+example admit([97], [98], 1, 32, 8) == 3;
+example admit([97], [97], 1, 32, 8) == 0;
+example admit([98], [97], 1, 1, 1) == 0;
+example admit([97], [97, 0], 1, 1, 1) == 1;
+example admit([97], [97, 0], 32, 32, 33) == 2;
+example admit([97], [98], 32, 32, 32) != 2;
+
+pub fn grow(slots: u64, cap: u64) -> u64
+    ensures result <= cap
+    ensures slots < cap ==> result > slots
+    ensures cap < 32 || 2 * slots > cap ==> result == cap
+    ensures cap >= 32 && slots <= 16 ==> result == 32
+    ensures slots >= 16 && 2 * slots <= cap ==> result == 2 * slots;
+example grow(0, 0) == 0;
+example grow(0, 31) == 31;
+example grow(0, 33) == 32;
+example grow(32, 100) == 64;
+example grow(64, 100) == 100;
+example grow(9223372036854775808, 18446744073709551615) == 18446744073709551615;
+example grow(64, 100) != 128;

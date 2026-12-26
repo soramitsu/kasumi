@@ -1,0 +1,9 @@
+// Bound raw operands before looking up or deduplicating any postings.
+pub fn operands(n: u64) -> u8 {
+    if n >= 2 && n <= 8 { 1 } else { 0 }
+}
+
+// An array filter can put the same row into several input postings.
+pub fn dictionary(values: u64, array: u8, rows: u64) -> u8 {
+    if values >= 1 && values <= 8 && array == 0 && rows != 0 { 1 } else { 0 }
+}

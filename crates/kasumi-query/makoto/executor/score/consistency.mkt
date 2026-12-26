@@ -1,0 +1,128 @@
+// A single arm can earn two exact picks iff the minima intersect.
+// Otherwise either panel's winner earns one. This ceiling uses hindsight.
+fn consistency(
+    a: &[[u64; 15]],
+    b: &[[u64; 15]],
+    c: &[[u64; 15]],
+    scenario: usize,
+    method: usize,
+) -> bool
+    uses io
+    requires a.len() == b.len() && a.len() == c.len() && a.len() <= 128 && method < 5
+{
+    let mut common = 0u64;
+    let mut first = 0u64;
+    let mut second = 0u64;
+    let mut both = 0u64;
+    let mut faster = 0u64;
+    let mut slower = 0u64;
+    let mut i = 0usize;
+    while i < a.len()
+        invariant i <= a.len()
+        decreases a.len() - i
+    {
+        let x = a[i];
+        let y = b[i];
+        let u = x[4 + winner(x)];
+        let v = y[4 + winner(y)];
+        let mut j = 4usize;
+        while j < 12
+            invariant j <= 12
+            decreases 12 - j
+        {
+            if x[j] == u && y[j] == v {
+                common = common +% 1;
+                break;
+            }
+            j = j + 1;
+        }
+        let pick = c[i][2 + method];
+        let work = c[i][5];
+        if pick >= 8 || work >= 8 {
+            return false;
+        }
+        let p = 4 + (pick as usize);
+        let w = 4 + (work as usize);
+        first = first +% flag(x[p] == u);
+        second = second +% flag(y[p] == v);
+        both = both +% flag(x[p] == u && y[p] == v);
+        faster = faster +% flag(x[p] < x[w] && y[p] < y[w]);
+        slower = slower +% flag(x[p] > x[w] && y[p] > y[w]);
+        i = i + 1;
+    }
+    let n = a.len() as u64;
+    print_uint(scenario as u64);
+    let row = [
+        method as u64,
+        n,
+        common,
+        n +% common,
+        first,
+        second,
+        first +% second,
+        both,
+        faster,
+        slower,
+    ];
+    columns(&row);
+    println();
+    true
+}
+
+fn load_panel(arg: usize, panel: &mut [[u64; 15]]) -> bool
+    uses env, fs
+    requires panel.len() == 128
+{
+    let mut bytes = [0u8; 32768];
+    let n = read_panel(arg, &mut bytes);
+    if n == 0 || n > 32768 {
+        return false;
+    }
+    let ok = parse(&bytes[0..n], &mut panel, arg == 3);
+    ok
+}
+
+fn main() -> u8
+    uses env, fs, io
+{
+    let mut a = [[0u64; 15]; 128];
+    let mut b = [[0u64; 15]; 128];
+    let mut c = [[0u64; 15]; 128];
+    let ok_a = load_panel(1, &mut a);
+    if !ok_a {
+        return 1;
+    }
+    let ok_b = load_panel(2, &mut b);
+    if !ok_b {
+        return 2;
+    }
+    let ok_c = load_panel(3, &mut c);
+    if !ok_c {
+        return 3;
+    }
+    print_str(
+        "scenario,method,queries,common_fastest,max_total_exact,exact_first,exact_second,exact_total,exact_both,faster_than_rule_both,slower_than_rule_both",
+    );
+    println();
+    let mut k = 0usize;
+    while k < 9
+        invariant k <= 9
+        decreases 9 - k
+    {
+        let lo = if k == 8 { 0usize } else { 16 * k };
+        let hi = if k == 8 { 128usize } else { lo + 16 };
+        let s = if k == 8 { 99usize } else { k + 12 };
+        let mut m = 0usize;
+        while m < 5
+            invariant m <= 5
+            decreases 5 - m
+        {
+            if !consistency(&a[lo..hi], &b[lo..hi], &c[lo..hi], s, m) {
+                return 4;
+            }
+            m = m + 1;
+        }
+        k = k + 1;
+    }
+    0
+}

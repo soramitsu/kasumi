@@ -1,0 +1,130 @@
+pub fn inclusive(complete: u8, requested: u8, lower: u8) -> u8 {
+    if complete == 0 {
+        if lower == 0 {
+            return 1;
+        }
+        return 0;
+    }
+    requested
+}
+
+#[inline(always)]
+pub fn compare(a: &[u8], b: &[u8]) -> u8 {
+    let mut i: usize = 0;
+    while i < a.len() && i < b.len()
+        invariant i <= a.len() && i <= b.len()
+        invariant forall |j in 0..i| a[j] == b[j]
+        decreases a.len() - i
+    {
+        if a[i] < b[i] {
+            return 0;
+        }
+        if a[i] > b[i] {
+            return 2;
+        }
+        i += 1;
+    }
+    if i < a.len() {
+        return 2;
+    }
+    if i < b.len() {
+        return 0;
+    }
+    1
+}
+
+#[inline(always)]
+pub fn valid_row(
+    key: &[u8],
+    lo: &[u8],
+    low: u8,
+    hi: &[u8],
+    high: u8,
+    previous: &[u8],
+    descending: u8,
+) -> u8 {
+    if key.len() == 0 || key.len() > 720 {
+        return 0;
+    }
+    if low != 0 {
+        let left = compare(&key, &lo);
+        if left == 0 || (low == 2 && left == 1) {
+            return 0;
+        }
+    }
+    if high != 0 {
+        let right = compare(&key, &hi);
+        if right == 2 || (high == 2 && right == 1) {
+            return 0;
+        }
+    }
+    if previous.len() != 0 {
+        let order = compare(&key, &previous);
+        if descending == 0 && order != 2 {
+            return 0;
+        }
+        if descending != 0 && order != 0 {
+            return 0;
+        }
+    }
+    1
+}
+
+// Interior rows need no bounds. Both disabled arguments borrow the key
+// itself so that the caller only supplies the two live descriptors.
+pub fn valid_step(key: &[u8], previous: &[u8], descending: u8) -> u8 {
+    valid_row(&key, &key, 0, &key, 0, &previous, descending)
+}
+
+pub fn part(tag: u8, input: &[u8], out: &mut [u8]) -> usize {
+    if out.len() == 0 {
+        return 0;
+    }
+    out[0] = tag;
+    if tag < 4 || tag > 5 {
+        return 1;
+    }
+    let mut pos: usize = 1;
+    let mut i: usize = 0;
+    while i < input.len()
+        invariant i <= input.len()
+        invariant 1 + i <= pos <= out.len()
+        invariant pos <= 1 + 2 * i
+        invariant out[0] == tag
+        invariant forall |k in pos..out.len()| out[k] == old(out)[k]
+        invariant out[pos - 1] > 0
+        invariant forall |k in 2..pos| out[k - 1] == 0 ==> out[k] == 255
+        decreases input.len() - i
+    {
+        if pos == out.len() {
+            return 0;
+        }
+        let byte = input[i];
+        proof {
+            append(out, pos as int, byte);
+        }
+        out[pos] = byte;
+        pos += 1;
+        if byte == 0 {
+            if pos == out.len() {
+                return 0;
+            }
+            proof {
+                append(out, pos as int, 255);
+            }
+            out[pos] = 255;
+            pos += 1;
+        }
+        i += 1;
+    }
+    if pos == out.len() {
+        return 0;
+    }
+    out[pos] = 0;
+    pos += 1;
+    if pos == out.len() {
+        return 0;
+    }
+    out[pos] = 1;
+    pos + 1
+}

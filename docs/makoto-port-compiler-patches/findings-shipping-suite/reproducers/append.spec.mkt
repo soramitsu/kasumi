@@ -1,0 +1,5 @@
+pub fn put(input: &[u8], out: &mut [u8]) -> usize
+    ensures result == 0 || result >= input.len()
+    ensures result <= out.len();
+example put([1, 0], [9, 9, 9] => [1, 0, 255]) admits 3;
+example put([1], [9, 9] => [1, 9]) forbids 3;

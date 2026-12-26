@@ -1,0 +1,435 @@
+// File 1 holds 12 scenarios * 32 queries * 8 plans. Files 2..4 hold
+// 12 * 8 plans, each with 7 batch durations and pass counts.
+// Validate every run against the deterministic audit before pooling.
+fn collect(file: usize, line: usize, v: &[u64], work: &mut [u64], times: &mut [u64]) -> bool
+    requires file >= 1 && file <= 5 && v.len() == 23 && work.len() == 828 && times.len() == 2016
+{
+    if file == 5 {
+        return construction(line, &v, &mut work);
+    }
+    if file == 1 {
+        if line >= 3072
+            || v[0] != (line / 256) as u64
+            || v[1] != (line / 8 % 32) as u64
+            || v[2] != (line % 8) as u64 {
+            return false;
+        }
+        let offset = 40 * (line / 256) + 5 * (line % 8);
+        if offset > 475 {
+            return false;
+        }
+        let mut k = 0usize;
+        while k < 5
+            invariant k <= 5
+            decreases 5 - k
+        {
+            if v[k + 3] > 400000 {
+                return false;
+            }
+            work[offset + k] = work[offset + k] +% v[k + 3];
+            k = k + 1;
+        }
+        // Compare the running hit count to the full scan after each
+        // query, so mismatches cannot cancel out between queries.
+        if work[offset] != work[40 * (line / 256)] {
+            return false;
+        }
+        return true;
+    }
+    if line >= 96 || v[0] != (line / 8) as u64 || v[1] != (line % 8) as u64 {
+        return false;
+    }
+    // Retain dimension counts after the per-path work table.
+    let dim = 480 + line / 8;
+    if v[2] < 1 || v[2] > 4 {
+        return false;
+    }
+    if file == 2 && line % 8 == 0 {
+        work[dim] = v[2];
+    }
+    if work[dim] != v[2] {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < 4
+        invariant i <= 4
+        decreases 4 - i
+    {
+        if work[line * 5 + i + 1] != v[i + 3] {
+            return false;
+        }
+        i = i + 1;
+    }
+    let mut j = 0usize;
+    let mut lower = 0usize;
+    let mut higher = 0usize;
+    while j < 7
+        invariant j <= 7 && lower <= j && higher <= j
+        decreases 7 - j
+    {
+        let ms = v[9 + 2 * j];
+        let passes = v[10 + 2 * j];
+        if passes == 0 || passes > 65536 || ms < 32 || ms > 1000000 {
+            return false;
+        }
+        let queries = passes * 32;
+        let ns = (ms * 1000000 + queries / 2) / queries;
+        if ns < v[7] {
+            lower = lower + 1;
+        }
+        if ns > v[7] {
+            higher = higher + 1;
+        }
+        times[21 * line + (file - 2) * 7 + j] = ns;
+        j = j + 1;
+    }
+    work[540 + (file - 2) * 96 + line] = v[7];
+    lower <= 3 && higher <= 3
+}
+
+fn parse(file: usize, work: &mut [u64], times: &mut [u64]) -> bool
+    uses fs, env
+    requires file >= 1 && file <= 5 && work.len() == 828 && times.len() == 2016
+{
+    let mut name = [0u8; 4096];
+    let length = os_arg(file, &mut name);
+    if length <= 0 || length > 4096 {
+        return false;
+    }
+    let fd = os_open(&name, length as usize, 0);
+    if fd < 1 {
+        return false;
+    }
+    let mut b = [0u8; 4096];
+    let mut v = [0u64; 23];
+    let mut row = 0usize;
+    let mut k = 0usize;
+    let mut digit = false;
+    let mut step = 0usize;
+    let last = if file == 1 { 7usize } else { if file == 5 { 18usize } else { 22usize } };
+    let rows = if file == 1 { 3073usize } else { if file == 5 { 49usize } else { 97usize } };
+    while step < 65536
+        invariant step <= 65536 && k < 23 && row <= 3073
+        decreases 65536 - step
+    {
+        let n = os_read(fd, &mut b, 0, 4096);
+        if n < 0 || n > 4096 {
+            return false;
+        }
+        if n == 0 {
+            let closed = os_close(fd);
+            return closed == 0 && row == rows && k == 0 && !digit;
+        }
+        let end = n as usize;
+        let mut i = 0usize;
+        while i < end
+            invariant i <= end && k < 23 && row <= 3073
+            decreases end - i
+        {
+            let c = b[i];
+            if c == 10 || c == 44 {
+                if row > 0 && !digit {
+                    return false;
+                }
+                digit = false;
+                if c == 10 {
+                    if k != last || row >= 3073 {
+                        return false;
+                    }
+                    if row != 0 {
+                        let ok = collect(file, row - 1, &v, &mut work, &mut times);
+                        if !ok {
+                            return false;
+                        }
+                    }
+                    v = [0u64; 23];
+                    row = row + 1;
+                    k = 0;
+                } else {
+                    if k >= 22 {
+                        return false;
+                    }
+                    k = k + 1;
+                }
+            } else if row > 0 {
+                if c < 48 || c > 57 {
+                    return false;
+                }
+                digit = true;
+                // Ignore the rolling digest, which is not a timing field.
+                if (file == 5 && k != 4) || (file != 5 && k != 8) {
+                    if v[k] > 1000000000000 {
+                        return false;
+                    }
+                    v[k] = 10 * v[k] + ((c - 48) as u64);
+                }
+            }
+            i = i + 1;
+        }
+        step = step + 1;
+    }
+    false
+}
+
+fn column(x: u64)
+    uses io
+{
+    print_str(",");
+    print_uint(x);
+}
+
+// An empty reference has no defined proportional saving. Preserve the
+// raw read count, print zero for the requested percentage convention.
+fn saving(reference: u64, adaptive: u64)
+    uses io
+{
+    if reference == 0 {
+        column(0);
+        return;
+    }
+    let delta = if reference >= adaptive { reference - adaptive } else { adaptive - reference };
+    let bp = (delta *% 10000 +% reference / 2) / reference;
+    if adaptive > reference && bp > 0 {
+        print_str(",-");
+        print_uint(bp);
+    } else {
+        column(bp);
+    }
+}
+
+fn headings()
+    uses io
+{
+    print_str(
+        "scenario,matches,full_reads,single_reads,joint_reads,bitmap_reads,driver_reads,fixed_reads,adaptive_reads,hybrid_reads",
+    );
+    print_str(",saved_vs_joint_bp,saved_vs_fixed_bp");
+    print_str(
+        ",full_median_ns,single_median_ns,joint_median_ns,bitmap_median_ns,driver_median_ns,fixed_median_ns,adaptive_median_ns,hybrid_median_ns",
+    );
+    print_str(
+        ",full_q1_ns,single_q1_ns,joint_q1_ns,bitmap_q1_ns,driver_q1_ns,fixed_q1_ns,adaptive_q1_ns,hybrid_q1_ns",
+    );
+    print_str(
+        ",full_q3_ns,single_q3_ns,joint_q3_ns,bitmap_q3_ns,driver_q3_ns,fixed_q3_ns,adaptive_q3_ns,hybrid_q3_ns",
+    );
+    print_str(
+        ",full_x100,single_x100,joint_x100,bitmap_x100,driver_x100,fixed_x100,adaptive_x100,hybrid_x100",
+    );
+    print_str(
+        ",bitmap_postings,driver_postings,fixed_accepted,adaptive_accepted,hybrid_accepted,saved_vs_full_bp,saved_vs_single_bp",
+    );
+    print_str(
+        ",model_build_ns,posting_build_ns,fixed_build_ns,adaptive_build_ns,payback_full,payback_joint,payback_fixed",
+    );
+    print_str(",wins_vs_joint,wins_vs_fixed,wins_vs_both_indexes");
+    println();
+}
+
+fn summarize(work: &[u64], times: &mut [u64]) -> bool
+    uses io
+    requires work.len() == 828 && times.len() == 2016
+{
+    headings();
+    let mut s = 0usize;
+    while s < 12
+        invariant s <= 12
+        decreases 12 - s
+    {
+        let mut arm = 0usize;
+        while arm < 8
+            invariant arm <= 8
+            decreases 8 - arm
+        {
+            let start = 168 * s + 21 * arm;
+            let mut i = 1usize;
+            while i < 21
+                invariant i >= 1 && i <= 21
+                decreases 21 - i
+            {
+                let x = times[start + i];
+                let mut k = i;
+                while k > 0 && times[start + k - 1] > x
+                    invariant k <= i
+                    decreases k
+                {
+                    times[start + k] = times[start + k - 1];
+                    k = k - 1;
+                }
+                times[start + k] = x;
+                i = i + 1;
+            }
+            arm = arm + 1;
+        }
+        let w = 40 * s;
+        let t = 168 * s;
+        let adaptive = times[t + 136];
+        if adaptive == 0 {
+            return false;
+        }
+        print_uint(s as u64);
+        column(work[w]);
+        let mut i = 0usize;
+        while i < 8
+            invariant i <= 8
+            decreases 8 - i
+        {
+            column(work[w + 5 * i + 1]);
+            i = i + 1;
+        }
+        saving(work[w + 11], work[w + 31]);
+        saving(work[w + 26], work[w + 31]);
+        // Sixth, eleventh and sixteenth order statistics of 21 batches.
+        let ranks = [10usize, 5, 15, 10];
+        let mut r = 0usize;
+        while r < 4
+            invariant r <= 4
+            decreases 4 - r
+        {
+            let rank = ranks[r];
+            if rank >= 21 {
+                return false;
+            }
+            let mut j = 0usize;
+            while j < 8
+                invariant j <= 8
+                decreases 8 - j
+            {
+                let ns = times[t + 21 * j + rank];
+                if r == 3 {
+                    column((ns *% 100 +% adaptive / 2) / adaptive);
+                } else {
+                    column(ns);
+                }
+                j = j + 1;
+            }
+            r = r + 1;
+        }
+        comparison(&work, &times, s);
+        println();
+        s = s + 1;
+    }
+    true
+}
+
+fn main() -> u8
+    uses io, fs, env
+{
+    let mut work = [0u64; 828];
+    let mut times = [0u64; 2016];
+    let mut file = 1usize;
+    while file <= 5
+        invariant file >= 1 && file <= 6
+        decreases 6 - file
+    {
+        let ok = parse(file, &mut work, &mut times);
+        if !ok {
+            return file as u8;
+        }
+        file = file + 1;
+    }
+    // The F140 single-day control must reproduce the archived work.
+    if work[0] != 33576 || work[6] != 117364 || work[11] != 117364 {
+        return 6;
+    }
+    let ok = summarize(&work, &mut times);
+    if ok { 0u8 } else { 7u8 }
+}
+// File 5 contains 7 measured rebuild batches for four representations.
+// Check the reported median against the batch durations and pass counts.
+fn construction(line: usize, v: &[u64], work: &mut [u64]) -> bool
+    requires v.len() == 23 && work.len() == 828
+{
+    if line >= 48 {
+        return false;
+    }
+    let plans = [1u64, 3, 5, 6];
+    if v[0] != (line / 4) as u64 || v[1] != plans[line % 4] || v[2] != work[480 + line / 4] {
+        return false;
+    }
+    let mut j = 0usize;
+    let mut lower = 0usize;
+    let mut higher = 0usize;
+    while j < 7
+        invariant j <= 7 && lower <= j && higher <= j
+        decreases 7 - j
+    {
+        let ms = v[5 + 2 * j];
+        let passes = v[6 + 2 * j];
+        if ms < 32 || ms > 1000000 || passes == 0 || passes > 65536 {
+            return false;
+        }
+        let ns = (ms * 1000000 + passes / 2) / passes;
+        if ns < v[3] {
+            lower = lower + 1;
+        }
+        if ns > v[3] {
+            higher = higher + 1;
+        }
+        j = j + 1;
+    }
+    work[492 + line] = v[3];
+    lower <= 3 && higher <= 3
+}
+
+// Smallest query count such that the median saving repays the extra
+// construction cost. Leave blank when there is no per-query saving.
+fn payback(build: u64, other_build: u64, query: u64, other_query: u64)
+    uses io
+{
+    if query >= other_query {
+        print_str(",");
+        return;
+    }
+    if build <= other_build {
+        column(0);
+        return;
+    }
+    column(1 +% ((build - other_build - 1) / (other_query - query)))
+}
+
+fn comparison(work: &[u64], times: &[u64], s: usize)
+    uses io
+    requires work.len() == 828 && times.len() == 2016 && s < 12
+{
+    let w = 40 * s;
+    column(work[w + 17]);
+    column(work[w + 22]);
+    column(work[w + 27]);
+    column(work[w + 32]);
+    column(work[w + 37]);
+    saving(work[w + 1], work[w + 31]);
+    saving(work[w + 6], work[w + 31]);
+    let b = 492 + 4 * s;
+    let t = 168 * s + 10;
+    column(work[b]);
+    column(work[b + 1]);
+    column(work[b + 2]);
+    column(work[b + 3]);
+    payback(work[b + 3], 0, times[t + 126], times[t]);
+    payback(work[b + 3], work[b], times[t + 126], times[t + 42]);
+    payback(work[b + 3], work[b + 2], times[t + 126], times[t + 105]);
+    let mut run = 0usize;
+    let mut joint = 0u64;
+    let mut fixed = 0u64;
+    let mut indexes = 0u64;
+    while run < 3
+        invariant run <= 3
+        decreases 3 - run
+    {
+        let p = 540 + 96 * run + 8 * s;
+        if work[p + 6] < work[p + 2] {
+            joint = joint +% 1;
+        }
+        if work[p + 6] < work[p + 5] {
+            fixed = fixed +% 1;
+        }
+        if work[p + 6] < work[p + 3] && work[p + 6] < work[p + 4] {
+            indexes = indexes +% 1;
+        }
+        run = run + 1;
+    }
+    column(joint);
+    column(fixed);
+    column(indexes);
+}

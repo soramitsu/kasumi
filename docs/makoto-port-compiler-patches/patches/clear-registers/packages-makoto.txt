@@ -1,0 +1,1 @@
+programs 424, not loaded 67, inline definitions in the base 109, identical output 424, only the new entry added 0, any other difference 0

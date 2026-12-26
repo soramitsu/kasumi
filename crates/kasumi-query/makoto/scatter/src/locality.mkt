@@ -1,0 +1,39 @@
+// Logical blocks relative to row 0: 8 rows per 128 bytes, 1024 per
+// 16 KiB. The bitmap packs 64 output IDs into each word.
+pub fn event(a: u32, b: u32) -> [u32; 4] {
+    let repeat = if a / 64 == b / 64 { 1u32 } else { 0u32 };
+    let line = if a / 8 != b / 8 { 1u32 } else { 0u32 };
+    let page = if a / 1024 != b / 1024 { 1u32 } else { 0u32 };
+    let bank = if a / 50000 != b / 50000 { 1u32 } else { 0u32 };
+    let v = [repeat, line, page, bank];
+    v
+}
+
+// Extrapolate count for length-1 transitions, rounded to nearest.
+pub fn estimate(events: u32, samples: u32, length: u32) -> u32 {
+    if length < 2 || length > 100000 || samples == 0 || samples > 16 || events > samples {
+        return 0;
+    }
+    let result_count = (events *% (length - 1) +% samples / 2) / samples;
+    if result_count >= length {
+        return length - 1;
+    }
+    result_count
+}
+
+// Keep the features nonnegative. The three exclusive access classes
+// for the residual driver let data set prices in either direction.
+pub fn driver(length: u32, body: bool, counts: [u32; 4], mixed: u32) -> [u32; 8] {
+    if counts[0] > length
+        || counts[1] > length
+        || counts[2] > counts[1]
+        || counts[3] > length
+        || length > 100000 {
+        return [0u32; 8];
+    }
+    if !body {
+        return [100000, length - counts[0], counts[0], 0, 0, 0, 0, 0];
+    }
+    let x = [100000, 0, 0, length - counts[1], counts[1] - counts[2], counts[2], counts[3], mixed];
+    x
+}

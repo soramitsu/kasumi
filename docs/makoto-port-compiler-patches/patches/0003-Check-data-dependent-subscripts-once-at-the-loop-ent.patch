@@ -1,0 +1,1369 @@
+From fc2a0c53ea41c7bac2672074907ea553ea39e408 Mon Sep 17 00:00:00 2001
+From: scratch <scratch@invalid>
+Date: Tue, 22 Dec 2026 22:53:33 +0900
+Subject: [PATCH 3/4] Check data-dependent subscripts once at the loop entry
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/makoto-cgen/src/cursor_bounds.rs       | 506 ++++++++++++++++++
+ crates/makoto-cgen/src/emission_tests.rs      |   1 +
+ .../src/emission_tests/cursor_bounds.rs       | 368 +++++++++++++
+ crates/makoto-cgen/src/emit.rs                |  56 +-
+ crates/makoto-cgen/src/rust_inline.rs         |   2 +-
+ crates/makoto-cgen/src/slice_compare.rs       |   4 +
+ crates/makoto-cgen/src/stream_prefix.rs       | 139 ++++-
+ kotowari/05-toolchain.md                      |  12 +
+ 8 files changed, 1054 insertions(+), 34 deletions(-)
+ create mode 100644 crates/makoto-cgen/src/cursor_bounds.rs
+ create mode 100644 crates/makoto-cgen/src/emission_tests/cursor_bounds.rs
+
+diff --git a/crates/makoto-cgen/src/cursor_bounds.rs b/crates/makoto-cgen/src/cursor_bounds.rs
+new file mode 100644
+index 00000000..ffd917ec
+--- /dev/null
++++ b/crates/makoto-cgen/src/cursor_bounds.rs
+@@ -0,0 +1,506 @@
++//! Check the slice accesses of a loop once, before its first iteration.
++//!
++//! This covers the subscripts whose checks depend on the data of earlier iterations. The
++//! middle of a halved search interval stays below the end of that interval. A cursor that
++//! never advances further than the cursors of the head stays within their distance to the
++//! limits. A filter that appends to `out[k]` at most once per element is an example.
++//!
++//! A subscript that only counts iterations keeps its check. The processor predicts it, so
++//! a second loop version would only add an entry test to short loops.
++use super::Function;
++use super::stream_prefix::{Iteration, Limit, Orders, Sum, Term, Value};
++use crate::GenResult;
++use makoto_base::Span;
++use makoto_core::*;
++use std::collections::BTreeSet;
++
++const MAX_PATHS: usize = 32;
++const MAX_STATEMENTS: usize = 400;
++
++/// One path through an iteration, in terms of the values that start the iteration.
++#[derive(Clone)]
++struct Path<'a> {
++    state: Iteration<'a>,
++    /// Comparisons that hold on this path.
++    facts: Vec<Limit>,
++    /// The orders that its tests leave for two loaded values.
++    orders: Vec<([LocalId; 2], Orders)>,
++}
++
++struct Subscript {
++    site: Site,
++    slice: LocalId,
++    /// `None` for a value that the analysis cannot follow.
++    index: Option<Sum>,
++    facts: Vec<Limit>,
++}
++
++#[derive(Default)]
++struct Paths<'a> {
++    subscripts: Vec<Subscript>,
++    /// The tests that every entry into the body passes.
++    limits: Vec<Limit>,
++    /// Every path that can start another iteration.
++    ends: Vec<Iteration<'a>>,
++    statements: usize,
++}
++
++fn length(slice: LocalId) -> Sum {
++    Sum::term(Term::Length(Place::local(slice)))
++}
++
++fn by_reference(f: &Func, id: LocalId) -> bool {
++    f.params
++        .iter()
++        .any(|p| p.local == id && p.mode != ParamMode::Value)
++}
++
++/// A borrowed slice keeps its data pointer and length for the whole call.
++fn borrowed_slice(f: &Func, id: LocalId) -> bool {
++    by_reference(f, id) && matches!(f.locals[id.index()].ty, Ty::Slice(_))
++}
++
++/// The path that follows this outcome of a condition, unless the outcome cannot occur.
++fn follow<'a>(path: &Path<'a>, cond: &Operand, taken: bool) -> Option<Path<'a>> {
++    let mut path = path.clone();
++    match path.state.operand(cond) {
++        Some(Value::Known(ConstVal::Bool(b))) if b != taken => return None,
++        Some(Value::Test(limit, holds)) if holds == taken => path.facts.push(limit),
++        Some(Value::Ordered([x, y], orders)) => {
++            let orders = if taken { orders } else { orders.not() };
++            match path
++                .orders
++                .iter_mut()
++                .find(|(pair, _)| *pair == [x, y] || *pair == [y, x])
++            {
++                Some((pair, known)) => {
++                    *known = known.and(if *pair == [x, y] {
++                        orders
++                    } else {
++                        orders.reversed()
++                    })?;
++                }
++                None => path.orders.push(([x, y], orders)),
++            }
++        }
++        _ => {}
++    }
++    // The local that holds the condition has this value until it is written again.
++    if let Operand::Copy(id) = cond {
++        if path.state.values.contains_key(id) {
++            path.state
++                .values
++                .insert(*id, Value::Known(ConstVal::Bool(taken)));
++        }
++    }
++    Some(path)
++}
++
++impl<'a> Paths<'a> {
++    fn new(
++        program: &'a Program,
++        func: &'a Func,
++        head: &[Stmt],
++        cond: &Operand,
++        body: &[Stmt],
++    ) -> Option<Self> {
++        let mut state = Iteration::new(program, func);
++        state.open = true;
++        let mut paths = Self::default();
++        let tested = paths.block(
++            vec![Path {
++                state,
++                facts: Vec::new(),
++                orders: Vec::new(),
++            }],
++            head,
++        )?;
++        let entries: Vec<_> = tested
++            .iter()
++            .filter_map(|path| follow(path, cond, true))
++            .collect();
++        let (first, others) = entries.split_first()?;
++        let everywhere = |l: &&Limit| l.ordered && others.iter().all(|path| path.facts.contains(l));
++        paths.limits = first.facts.iter().filter(everywhere).cloned().collect();
++        let ends = paths.block(entries, body)?;
++        paths.ends = ends.into_iter().map(|path| path.state).collect();
++        Some(paths)
++    }
++
++    /// The paths that reach the end of the block, or `None` for an unsupported loop.
++    fn block(&mut self, mut paths: Vec<Path<'a>>, block: &[Stmt]) -> Option<Vec<Path<'a>>> {
++        for stmt in block {
++            self.statements += paths.len();
++            if paths.len() > MAX_PATHS || self.statements > MAX_STATEMENTS {
++                return None;
++            }
++            match &stmt.kind {
++                StmtKind::Ghost(_) => {}
++                StmtKind::Let { .. } => {
++                    for path in &mut paths {
++                        path.state.step(stmt)?;
++                    }
++                }
++                StmtKind::BoundsCheck { index, place, .. } => {
++                    for path in &mut paths {
++                        let value = path.state.operand(index);
++                        if place.proj.is_empty() && borrowed_slice(path.state.func, place.local) {
++                            self.subscripts.push(Subscript {
++                                site: stmt.site,
++                                slice: place.local,
++                                index: match value {
++                                    Some(Value::Sum(index)) => Some(index),
++                                    _ => None,
++                                },
++                                facts: path.facts.clone(),
++                            });
++                        }
++                        path.state.step(stmt)?;
++                    }
++                }
++                StmtKind::Assign { place, .. } => {
++                    for path in &mut paths {
++                        if place.proj.is_empty() {
++                            path.state.step(stmt)?;
++                        } else if !borrowed_slice(path.state.func, place.local) {
++                            path.state.assign(place.local, Value::Other);
++                        }
++                    }
++                }
++                StmtKind::Call { dst, args, .. } => {
++                    for path in &mut paths {
++                        for arg in args {
++                            match arg {
++                                Arg::Mut(place)
++                                    if !borrowed_slice(path.state.func, place.local) =>
++                                {
++                                    path.state.assign(place.local, Value::Other);
++                                }
++                                _ => {}
++                            }
++                        }
++                        if let Some(dst) = dst {
++                            path.state.bind(*dst, Value::Other);
++                        }
++                    }
++                }
++                StmtKind::If {
++                    cond,
++                    then_block,
++                    else_block,
++                } => {
++                    let mut after = Vec::new();
++                    for (taken, arm) in [(true, then_block), (false, else_block)] {
++                        let arrivals = paths
++                            .iter()
++                            .filter_map(|path| follow(path, cond, taken))
++                            .collect();
++                        after.extend(self.block(arrivals, arm)?);
++                    }
++                    paths = after;
++                }
++                StmtKind::Switch { arms, .. } => {
++                    let mut after = Vec::new();
++                    for arm in arms {
++                        let mut arrivals = paths.clone();
++                        match &arm.pattern {
++                            Pattern::Some(Some(id)) => {
++                                for path in &mut arrivals {
++                                    path.state.bind(*id, Value::Other);
++                                }
++                            }
++                            Pattern::Bind { .. } => return None,
++                            _ => {}
++                        }
++                        after.extend(self.block(arrivals, &arm.body)?);
++                    }
++                    paths = after;
++                }
++                StmtKind::Return { .. } | StmtKind::Unreachable => return Some(Vec::new()),
++                _ => return None,
++            }
++        }
++        Some(paths)
++    }
++
++    /// Whether every iteration sees the value that the sum has at the entry. A foreign
++    /// caller could make a reference overlap a stored element, so it never qualifies.
++    fn fixed(&self, func: &Func, sum: &Sum) -> bool {
++        sum.terms.iter().all(|(term, _)| {
++            let root = match term {
++                Term::Local(id) => *id,
++                Term::Field(place) => place.local,
++                Term::Length(place) if borrowed_slice(func, place.local) => return true,
++                Term::Length(place) => place.local,
++                Term::Middle(_) => return false,
++            };
++            !by_reference(func, root)
++                && !self
++                    .ends
++                    .iter()
++                    .any(|end| end.carried.contains(&root) || end.bound.contains(&root))
++        })
++    }
++
++    /// Whether no iteration raises this limit above its value at the entry. The end of a
++    /// halved interval either stays or becomes the middle, which is below it.
++    fn never_rises(&self, func: &Func, high: &Sum) -> bool {
++        if self.fixed(func, high) {
++            return true;
++        }
++        let Some(id) = high.local().filter(|id| !by_reference(func, *id)) else {
++            return false;
++        };
++        self.ends.iter().all(|end| {
++            !end.bound.contains(&id)
++                && match end.values.get(&id) {
++                    None => true,
++                    Some(Value::Sum(next)) => {
++                        next == high
++                            || self
++                                .limits
++                                .iter()
++                                .any(|l| l.high == *high && next.is_middle_of(l))
++                    }
++                    Some(_) => false,
++                }
++        })
++    }
++
++    /// The advance of a cursor on every path, if it is at most one everywhere.
++    fn steps(&self, func: &Func, id: LocalId) -> Option<Vec<u64>> {
++        if by_reference(func, id) {
++            return None;
++        }
++        let step = |end: &Iteration<'_>| match end.values.get(&id) {
++            _ if end.bound.contains(&id) => None,
++            None => Some(0),
++            Some(Value::Sum(next)) => {
++                let step = next.minus(&Sum::term(Term::Local(id)));
++                (step.terms.is_empty() && step.constant <= 1).then_some(step.constant)
++            }
++            Some(_) => None,
++        };
++        self.ends.iter().map(step).collect()
++    }
++}
++
++enum Bound {
++    /// The head or an earlier test is already a check of this subscript.
++    Tested,
++    /// `offset + scale * middle`, with the middle below the limit in every iteration.
++    Below {
++        slice: LocalId,
++        offset: Sum,
++        scale: u64,
++        limit: Sum,
++    },
++    /// `start` advances at most as far as the lower sides of the limits together.
++    Behind {
++        slice: LocalId,
++        start: Sum,
++        limits: Vec<Limit>,
++    },
++}
++
++impl Bound {
++    fn new(
++        func: &Func,
++        paths: &Paths<'_>,
++        counters: &[(Limit, Vec<u64>)],
++        at: &Subscript,
++    ) -> Option<Self> {
++        let index = at.index.as_ref()?;
++        let size = length(at.slice);
++        if at
++            .facts
++            .iter()
++            .any(|l| l.ordered && l.low == *index && l.high == size)
++        {
++            return Some(Self::Tested);
++        }
++        let mut moving = index
++            .terms
++            .iter()
++            .filter(|(term, _)| !paths.fixed(func, &Sum::term(term.clone())));
++        let (Some((term, scale)), None) = (moving.next(), moving.next()) else {
++            return None;
++        };
++        let cursor = Sum::term(term.clone());
++        let offset = index.minus(&cursor.scaled(*scale));
++        // A negative scale or distance never passes the test at the entry. Neither does a
++        // fixed distance beyond a limit that is the length itself.
++        if *scale > u64::from(u32::MAX) || offset.constant > u64::MAX / 2 {
++            return None;
++        }
++        if let Term::Middle(_) = term {
++            // A test on this path holds before the subscript, even within the head.
++            let limit = at
++                .facts
++                .iter()
++                .find(|l| cursor.is_middle_of(l) && paths.never_rises(func, &l.high))?;
++            if *scale == 1 && offset.terms.is_empty() && offset.constant != 0 {
++                return None;
++            }
++            return Some(Self::Below {
++                slice: at.slice,
++                offset,
++                scale: *scale,
++                limit: limit.high.clone(),
++            });
++        }
++        let (Term::Local(id), 1) = (term, *scale) else {
++            return None;
++        };
++        // The head tests its own cursors in every iteration.
++        if counters
++            .iter()
++            .any(|(limit, _)| limit.low.local() == Some(*id))
++        {
++            return None;
++        }
++        let steps = paths.steps(func, *id)?;
++        let within = |used: &[&(Limit, Vec<u64>)]| {
++            steps
++                .iter()
++                .enumerate()
++                .all(|(i, step)| *step <= used.iter().map(|(_, s)| s[i]).sum())
++        };
++        let used = match counters.iter().find(|counter| within(&[*counter])) {
++            Some(counter) => vec![counter],
++            None => counters.iter().collect(),
++        };
++        // Before the head has tested one of them, all distances can already be zero.
++        let entered = used.iter().any(|(limit, _)| at.facts.contains(limit));
++        (entered && within(&used)).then(|| Self::Behind {
++            slice: at.slice,
++            start: index.clone(),
++            limits: used.iter().map(|(limit, _)| limit.clone()).collect(),
++        })
++    }
++}
++
++fn bounds(
++    program: &Program,
++    func: &Func,
++    head: &[Stmt],
++    cond: &Operand,
++    body: &[Stmt],
++    covered: &BTreeSet<Site>,
++) -> Option<(Vec<Bound>, BTreeSet<Site>)> {
++    let paths = Paths::new(program, func, head, cond, body)?;
++    // `c < end` with a unit step and a fixed end counts the iterations that advance c.
++    let counters: Vec<_> = paths
++        .limits
++        .iter()
++        .filter(|limit| paths.fixed(func, &limit.high))
++        .filter_map(|limit| Some((limit.clone(), paths.steps(func, limit.low.local()?)?)))
++        .collect();
++    let mut result = Vec::new();
++    let mut sites = BTreeSet::new();
++    let mut unknown = BTreeSet::new();
++    for at in paths
++        .subscripts
++        .iter()
++        .filter(|at| !covered.contains(&at.site))
++    {
++        // Paths can reach one site with different subscripts. All of them must qualify.
++        match Bound::new(func, &paths, &counters, at) {
++            Some(bound) => {
++                if !matches!(bound, Bound::Tested) {
++                    sites.insert(at.site);
++                }
++                result.push((at.site, bound));
++            }
++            None => {
++                unknown.insert(at.site);
++            }
++        }
++    }
++    sites.retain(|site| !unknown.contains(site));
++    result.retain(|(site, _)| sites.contains(site));
++    (!sites.is_empty()).then(|| (result.into_iter().map(|(_, bound)| bound).collect(), sites))
++}
++
++impl Function<'_, '_> {
++    /// A condition at the loop entry, and the subscripts that it keeps in range.
++    pub(super) fn cursor_bounds(
++        &mut self,
++        head: &[Stmt],
++        cond: &Operand,
++        body: &[Stmt],
++        covered: &BTreeSet<Site>,
++        span: Span,
++    ) -> GenResult<Option<(String, BTreeSet<Site>)>> {
++        let Some((bounds, sites)) = bounds(self.program, self.func, head, cond, body, covered)
++        else {
++            return Ok(None);
++        };
++        let mut guards: Vec<String> = Vec::new();
++        for bound in bounds {
++            let conditions = match bound {
++                Bound::Tested => continue,
++                Bound::Below {
++                    slice,
++                    offset,
++                    scale,
++                    limit,
++                } => {
++                    if limit == length(slice) && scale == 1 && offset == Sum::default() {
++                        continue;
++                    }
++                    let (len, end) = (
++                        self.length(&Place::local(slice), span)?.0,
++                        self.sum(&limit, span)?,
++                    );
++                    let offset = (offset != Sum::default())
++                        .then(|| self.sum(&offset, span))
++                        .transpose()?;
++                    match (offset, scale) {
++                        (None, 1) => vec![format!("{end} <= {len}")],
++                        (Some(offset), 1) => vec![
++                            format!("{offset} <= {len}"),
++                            format!("{end} <= {len} - {offset}"),
++                        ],
++                        // The largest cursor is one below the limit.
++                        (offset, scale) => {
++                            let offset = offset.unwrap_or_else(|| "0".into());
++                            vec![
++                                format!("{offset} < {len}"),
++                                format!("{end} - 1 <= ({len} - 1 - {offset}) / {scale}"),
++                            ]
++                        }
++                    }
++                }
++                Bound::Behind {
++                    slice,
++                    start,
++                    limits,
++                } => {
++                    let (len, start) = (
++                        self.length(&Place::local(slice), span)?.0,
++                        self.sum(&start, span)?,
++                    );
++                    let mut conditions = vec![format!("{start} <= {len}")];
++                    let mut room = format!("{len} - {start}");
++                    // Subtract the distances in turn so that their sum cannot wrap.
++                    for limit in &limits {
++                        let (low, high) =
++                            (self.sum(&limit.low, span)?, self.sum(&limit.high, span)?);
++                        conditions.push(format!("{low} < {high}"));
++                        conditions.push(format!("{high} - {low} <= {room}"));
++                        room = format!("{room} - ({high} - {low})");
++                    }
++                    conditions
++                }
++            };
++            for condition in conditions {
++                if !guards.contains(&condition) {
++                    guards.push(condition);
++                }
++            }
++        }
++        // Without a condition the C compiler already sees every test.
++        Ok((!guards.is_empty()).then(|| (guards.join(" && "), sites)))
++    }
++}
+diff --git a/crates/makoto-cgen/src/emission_tests.rs b/crates/makoto-cgen/src/emission_tests.rs
+index c19ed0e3..8a9db5b1 100644
+--- a/crates/makoto-cgen/src/emission_tests.rs
++++ b/crates/makoto-cgen/src/emission_tests.rs
+@@ -20,6 +20,7 @@ mod rust_inline;
+ mod saturating;
+ mod scalar_order;
+ mod scalar_select;
++mod cursor_bounds;
+ mod plain_loops;
+ mod stream_prefix;
+ mod window_guards;
+diff --git a/crates/makoto-cgen/src/emission_tests/cursor_bounds.rs b/crates/makoto-cgen/src/emission_tests/cursor_bounds.rs
+new file mode 100644
+index 00000000..5da20d44
+--- /dev/null
++++ b/crates/makoto-cgen/src/emission_tests/cursor_bounds.rs
+@@ -0,0 +1,368 @@
++//! Slice checks that move from a release loop to its entry.
++use super::{core02::native, function, implementation};
++use crate::{Mode, emit_library_bundle, target::Target};
++use makoto_core::Program;
++
++/// Every shape writes or reads `out` at one place in its loop.
++fn shape(body: &str) -> String {
++    format!(
++        "fn seen(x: &mut usize) {{ x = 3; }}
++        pub fn shape(out: &mut [u32], x: &[u32], y: &[u32], a: usize, n: usize) -> usize {{\n{body}\n}}\nfn main() {{}}\n"
++    )
++}
++
++fn program(source: &str) -> Program {
++    makoto_front::check_linked_package_as(
++        makoto_front::LanguageProfile::V0_2,
++        &[("src/main.mkt", source.as_bytes())],
++        &makoto_front::Options {
++            package: "cgen-tests".into(),
++            granted: None,
++        },
++        &[],
++    )
++    .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}\n{source}"))
++    .program
++}
++
++fn release(p: &Program) -> String {
++    emit_library_bundle(p, Mode::Release, &["main".into()].into(), Target::Portable)
++        .unwrap()
++        .source
++}
++
++/// Whether the first version of the loop still checks the subscript of `out`.
++fn checked(c: &str) -> bool {
++    let first = c
++        .split("for (;;)")
++        .nth(1)
++        .unwrap_or_else(|| panic!("no loop\n{c}"));
++    first.contains("% ((*v0).len")
++}
++
++const FILTER: &str = "
++    let mut i = 0usize;
++    let mut k = a;
++    while i < x.len() decreases x.len() - i {
++        let v = x[i];
++        if v >= 100 { out[k] = v; k += 1; }
++        i += 1;
++    }
++    k";
++
++const MERGE: &str = "
++    let mut i = 0usize;
++    let mut j = 0usize;
++    let mut k = 0usize;
++    while i < x.len() && j < y.len() decreases (x.len() - i) + (y.len() - j) {
++        if x[i] <= y[j] { out[k] = x[i]; i += 1; } else { out[k] = y[j]; j += 1; }
++        k += 1;
++    }
++    k";
++
++const SEARCH: &str = "
++    let mut lo = a;
++    let mut hi = n;
++    while lo < hi decreases hi - lo {
++        let mid = lo + (hi - lo) / 2;
++        if out[mid] < 100 { lo = mid + 1; } else { hi = mid; }
++    }
++    lo";
++
++const POSITIVE: [(&str, &str); 6] = [
++    ("filter", FILTER),
++    ("merge", MERGE),
++    ("binary search", SEARCH),
++    (
++        "intersection",
++        "let mut i = 0usize;
++        let mut j = 0usize;
++        let mut k = 0usize;
++        while i < x.len() && j < y.len() decreases (x.len() - i) + (y.len() - j) {
++            let v = x[i];
++            let w = y[j];
++            if v == w { out[k] = v; k += 1; }
++            if v <= w { i += 1; }
++            if w <= v { j += 1; }
++        }
++        k",
++    ),
++    (
++        "search over records",
++        "let mut lo = 0usize;
++        let mut hi = n;
++        while lo < hi decreases hi - lo {
++            let mid = lo + (hi - lo) / 2;
++            if out[a + mid * 3 + 1] < 100 { lo = mid + 1; } else { hi = mid; }
++        }
++        lo",
++    ),
++    (
++        "a loop that returns",
++        "let mut i = 0usize;
++        let mut k = 0usize;
++        while i < x.len() decreases x.len() - i {
++            let v = x[i];
++            if v == 7 { return k; }
++            if v != 9 { out[k + a] = v; k += 1; }
++            i += 1;
++        }
++        1000 + k",
++    ),
++];
++
++#[test]
++fn cursors_that_the_head_bounds_are_checked_once() {
++    for (name, body) in POSITIVE {
++        let p = program(&shape(body));
++        let c = implementation(&release(&p), &p, "shape").to_owned();
++        assert!(!checked(&c), "{name}\n{c}");
++        // An entry that does not establish the bounds runs the original loop.
++        assert!(
++            checked(&c[c.find("else").expect("fallback")..]),
++            "{name}\n{c}"
++        );
++    }
++    // A checked build reports the exact subscript that fails.
++    let p = program(&shape(MERGE));
++    let c = emit_library_bundle(&p, Mode::Checked, &["main".into()].into(), Target::Portable)
++        .unwrap()
++        .source;
++    assert_eq!(
++        implementation(&c, &p, "shape").matches("for (;;)").count(),
++        1
++    );
++}
++
++/// The processor predicts the checks of these subscripts. An entry test for a second loop
++/// version made short scans slower and long ones no faster.
++const PREDICTED: [(&str, &str); 2] = [
++    (
++        "a cursor that advances by a loaded amount",
++        "let mut p = a;
++        let mut sum = 0usize;
++        while p < n decreases n - p {
++            let v = out[p] as usize;
++            if v == 0 { return sum; }
++            sum = sum +% v;
++            p = p +% v % 5 +% 1;
++        }
++        sum",
++    ),
++    (
++        "records behind a local offset",
++        "let base = a + 2;
++        let mut i = 0usize;
++        let mut sum = 0usize;
++        while i < n decreases n - i {
++            if out[base + i * 4 + 3] != 0 { sum = sum +% i; }
++            i += 1;
++        }
++        sum",
++    ),
++];
++
++#[test]
++fn predicted_checks_do_not_add_a_loop_version() {
++    for (name, body) in PREDICTED {
++        let p = program(&shape(body));
++        let c = implementation(&release(&p), &p, "shape").to_owned();
++        assert!(checked(&c), "{name}\n{c}");
++        assert_eq!(c.matches("for (;;)").count(), 1, "{name}\n{c}");
++    }
++}
++
++#[test]
++fn cursors_that_can_leave_the_slice_keep_every_check() {
++    let edits = [
++        (
++            "either limit continues",
++            MERGE,
++            "i < x.len() && j < y.len()",
++            "i < x.len() || j < y.len()",
++        ),
++        ("a wider step", FILTER, "k += 1", "k += 2"),
++        ("two steps", FILTER, "k += 1", "k += 1; k += 1"),
++        (
++            "a step without a head step",
++            FILTER,
++            "k += 1; }\n        i += 1",
++            "k += 1; } else { i += 1; }",
++        ),
++        (
++            "a limit that moves away",
++            FILTER,
++            "i += 1",
++            "i += 1; end += 1",
++        ),
++        (
++            "a load before the test",
++            FILTER,
++            "while i < end",
++            "while out[k] != 0 && i < end",
++        ),
++        (
++            "a value that changed between two tests",
++            FILTER,
++            "if v >= 100 { out[k] = v; k += 1; }\n        i += 1",
++            "let mut u = v; let w = y[0]; let e = u == w; u = x[0]; if e { out[k] = v; k += 1; } if u == w { i += 1; }",
++        ),
++        (
++            "an unknown subscript on one path",
++            FILTER,
++            "out[k] = v",
++            "let mut at = k; if v == 200 { at = v as usize; } out[at] = v",
++        ),
++        (
++            "a call that changes the cursor",
++            FILTER,
++            "i += 1",
++            "seen(&mut k); i += 1",
++        ),
++        ("a loaded cursor", FILTER, "k += 1", "k = v as usize"),
++        (
++            "an interval that grows",
++            SEARCH,
++            "hi = mid;",
++            "hi = mid + 1;",
++        ),
++        (
++            "an interval end from memory",
++            SEARCH,
++            "hi = mid;",
++            "hi = x.len();",
++        ),
++        (
++            "the middle of an untested interval",
++            SEARCH,
++            "lo + (hi - lo) / 2",
++            "a + (hi - a) / 2",
++        ),
++        (
++            "a quarter beyond the start",
++            SEARCH,
++            "(hi - lo) / 2",
++            "(hi - lo) * 2",
++        ),
++        (
++            "a distance below the cursor",
++            SEARCH,
++            "out[mid]",
++            "out[mid - 1]",
++        ),
++        ("an inclusive limit", SEARCH, "lo < hi", "lo <= hi"),
++        (
++            "a nested loop",
++            FILTER,
++            "i += 1",
++            "let mut z = 0usize; while z < 2 decreases 2 - z { z += 1; } i += 1",
++        ),
++    ];
++    for (name, body, from, to) in edits {
++        let body = body.replace("while i < x.len() decreases", "while i < end decreases");
++        assert!(body.contains(from), "{name}");
++        let body = format!("let mut end = x.len(); {}", body.replace(from, to));
++        let p = program(&shape(&body));
++        let c = implementation(&release(&p), &p, "shape").to_owned();
++        assert!(checked(&c), "{name}\n{c}");
++    }
++    // A foreign caller could store to such a cursor through the output slice.
++    let source = "pub fn shape(out: &mut [usize], k: &mut usize, n: &usize) {
++            while k < n decreases n - k { out[k] = 3; k += 1; }
++        }
++        fn main() {}";
++    let p = program(source);
++    let c = implementation(&release(&p), &p, "shape").to_owned();
++    assert!(checked(&c), "{c}");
++}
++
++/// Slices of every relation to the limits, including ones that are too short, and offsets
++/// that wrap. Every slice has one spare element for the original loop on an empty slice.
++const DRIVER: &str = r#"
++static uint64_t state = 88172645463325252u;
++static uint64_t next(uint64_t n) {
++    state ^= state << 13; state ^= state >> 7; state ^= state << 17;
++    return state % n;
++}
++static uint32_t *fill(uint64_t len, unsigned sorted) {
++    uint32_t *data = calloc(len + 1, sizeof *data), last = 0;
++    for (uint64_t i = 0; i < len; i++) {
++        last = sorted ? last + (uint32_t)next(20) : (uint32_t)next(220);
++        data[i] = next(30) ? last : (uint32_t)(7 + 2 * next(2));
++    }
++    return data;
++}
++int main(void) {
++    uint64_t hash = 1469598103934665603u;
++    for (unsigned round = 0; round < 60000; round++) {
++        const uint64_t lens[] = {next(90), next(40), next(40)};
++        uint32_t *data[3];
++        for (int i = 0; i < 3; i++) data[i] = fill(lens[i], round % 3);
++        mk_slice_uint32_t out = {data[0], lens[0]}, x = {data[1], lens[1]}, y = {data[2], lens[2]};
++        uint64_t a = round % 2 ? 0 : next(12), n = round % 4 ? next(lens[0] + 1) : lens[0];
++        switch (round % 16) {
++            case 1: n = lens[0] + next(5); break;
++            case 2: a = UINT64_MAX - next(30); break;
++            case 3: a = lens[0]; break;
++            case 4: a = lens[0] - x.len; break;
++            case 5: a = lens[0] - n; break;
++        }
++        uint64_t steps = n > a ? n - a : 0;
++        if (steps < 4096) hash = (hash ^ SHAPE(&out, &x, &y, a, n)) * 1099511628211u;
++        for (uint64_t i = 0; i < lens[0]; i++) hash = (hash ^ data[0][i]) * 1099511628211u;
++        if (round % 97 == 0) printf("%u %llu\n", round, (unsigned long long)hash);
++        for (int i = 0; i < 3; i++) free(data[i]);
++    }
++    printf("%llu\n", (unsigned long long)hash);
++    return 0;
++}
++"#;
++
++/// The same source with every loop guard disabled, and the number of those guards.
++fn without_guards(c: &str) -> (String, usize) {
++    let lines: Vec<_> = c.lines().collect();
++    let mut count = 0;
++    let mut text = String::new();
++    for (i, line) in lines.iter().enumerate() {
++        let guard = line
++            .trim_start()
++            .strip_prefix("if (")
++            .and_then(|l| l.strip_suffix(") {"));
++        match guard {
++            Some(guard) if lines.get(i + 1).is_some_and(|l| l.contains("for (;;)")) => {
++                count += 1;
++                text.push_str(&format!("if (0 && ({guard})) {{\n"));
++            }
++            _ => text.push_str(&format!("{line}\n")),
++        }
++    }
++    (text, count)
++}
++
++#[test]
++fn guarded_loops_match_the_original_loop_inside_and_outside_the_slices() {
++    for (name, body) in POSITIVE {
++        let p = program(&shape(body));
++        let c = release(&p);
++        let (original, guards) = without_guards(&c);
++        assert!(guards > 0, "{name}");
++        let driver = DRIVER.replace("SHAPE", &format!("mk_fn{}", function(&p, "shape").0));
++        let run = |c: &str, sanitize| {
++            let out = native(&format!("{c}{driver}"), &[], sanitize);
++            assert!(
++                out.status.success(),
++                "{name}: {}",
++                String::from_utf8_lossy(&out.stderr)
++            );
++            out.stdout
++        };
++        let expected = run(&original, false);
++        assert!(!expected.is_empty());
++        for sanitize in [false, cfg!(unix)] {
++            assert!(
++                run(&c, sanitize) == expected,
++                "{name}, sanitized: {sanitize}"
++            );
++        }
++    }
++}
+diff --git a/crates/makoto-cgen/src/emit.rs b/crates/makoto-cgen/src/emit.rs
+index 60f23554..7aa35a77 100644
+--- a/crates/makoto-cgen/src/emit.rs
++++ b/crates/makoto-cgen/src/emit.rs
+@@ -18,6 +18,8 @@ mod slice_compare;
+ mod lexicographic;
+ #[path = "stream_prefix.rs"]
+ mod stream_prefix;
++#[path = "cursor_bounds.rs"]
++mod cursor_bounds;
+ #[path = "rust_inline.rs"]
+ pub(crate) mod rust_inline;
+ #[path = "emit_02.rs"]
+@@ -1633,22 +1635,32 @@ impl Function<'_, '_> {
+                         return scalar(self);
+                     }
+                 }
+-                if let Some(checks) = crate::range_checks::analyze(self.func, head, cond, body) {
+-                    if let Some(guard) = &checks.guard {
+-                        self.out.begin(&format!("if ({guard})"));
+-                    }
+-                    let previous = std::mem::replace(&mut self.in_range, checks.sites);
+-                    scalar(self)?;
+-                    self.in_range = previous;
+-                    if checks.guard.is_some() {
++                let checks = crate::range_checks::analyze(self.func, head, cond, body);
++                // A specialized loop has its own guards and leaves a short scalar tail.
++                if plain
++                    && self.mode == Mode::Release
++                    && self.route.is_none()
++                    && !is_grouped_count(self.func, head, cond, body)
++                    && !slice_compare::is_grouped_comparison(self.func, head, cond, body)
++                    && crate::byte_scan::recognize(self.func, head, cond, body).is_none()
++                {
++                    let covered = checks.as_ref().map(|c| c.sites.clone()).unwrap_or_default();
++                    if let Some((guard, sites)) = self.cursor_bounds(head, cond, body, &covered, span)? {
++                        let first = checks.as_ref().and_then(|c| c.guard.clone());
++                        let guards: Vec<_> = first.into_iter().chain([guard]).collect();
++                        self.out.begin(&format!("if ({})", guards.join(" && ")));
++                        let previous = std::mem::replace(&mut self.in_range, covered);
++                        self.in_range.extend(sites);
++                        scalar(self)?;
++                        self.in_range = previous;
+                         self.out.end();
+                         self.out.begin("else");
+-                        scalar(self)?;
++                        self.guarded_loop(checks, scalar)?;
+                         self.out.end();
++                        return Ok(());
+                     }
+-                    return Ok(());
+                 }
+-                scalar(self)?;
++                self.guarded_loop(checks, scalar)?;
+             }
+             StmtKind::Return { value } => {
+                 let ret = match value {
+@@ -1680,6 +1692,28 @@ impl Function<'_, '_> {
+         Ok(())
+     }
+ 
++    /// Select between a loop without the covered checks and the original loop.
++    fn guarded_loop(
++        &mut self,
++        checks: Option<crate::range_checks::RangeChecks>,
++        scalar: impl Fn(&mut Self) -> GenResult<()>,
++    ) -> GenResult<()> {
++        let Some(checks) = checks else { return scalar(self) };
++        if let Some(guard) = &checks.guard {
++            self.out.begin(&format!("if ({guard})"));
++        }
++        let previous = std::mem::replace(&mut self.in_range, checks.sites);
++        scalar(self)?;
++        self.in_range = previous;
++        if checks.guard.is_some() {
++            self.out.end();
++            self.out.begin("else");
++            scalar(self)?;
++            self.out.end();
++        }
++        Ok(())
++    }
++
+     fn emit_loop(
+         &mut self,
+         head: &Block,
+diff --git a/crates/makoto-cgen/src/rust_inline.rs b/crates/makoto-cgen/src/rust_inline.rs
+index 2cb8fa99..9b25b2b1 100644
+--- a/crates/makoto-cgen/src/rust_inline.rs
++++ b/crates/makoto-cgen/src/rust_inline.rs
+@@ -458,7 +458,7 @@ impl Body<'_> {
+                     _ => format!("({} as usize)", self.local(*id)),
+                 },
+                 Term::Length(p) => format!("{}.len()", self.sequence(p)?),
+-                Term::Field(_) => return None,
++                Term::Field(_) | Term::Middle(_) => return None,
+             };
+             text = Some(match (*k, text) {
+                 (1, None) => value,
+diff --git a/crates/makoto-cgen/src/slice_compare.rs b/crates/makoto-cgen/src/slice_compare.rs
+index 8485c8b8..614c62cd 100644
+--- a/crates/makoto-cgen/src/slice_compare.rs
++++ b/crates/makoto-cgen/src/slice_compare.rs
+@@ -297,6 +297,10 @@ fn compare(
+     out.line(format!("{i} += {advance};"));
+ }
+ 
++pub(super) fn is_grouped_comparison(f: &Func, head: &[Stmt], cond: &Operand, body: &[Stmt]) -> bool {
++    recognize(f, head, cond, body).is_some()
++}
++
+ impl Function<'_, '_> {
+     pub(super) fn compare_slice_groups(
+         &mut self,
+diff --git a/crates/makoto-cgen/src/stream_prefix.rs b/crates/makoto-cgen/src/stream_prefix.rs
+index f7c09f35..efe7e361 100644
+--- a/crates/makoto-cgen/src/stream_prefix.rs
++++ b/crates/makoto-cgen/src/stream_prefix.rs
+@@ -18,6 +18,8 @@ pub(super) enum Term {
+     Local(LocalId),
+     Field(Place),
+     Length(Place),
++    /// `low + (high - low) / 2`, which lies in `low..high` if that interval is not empty.
++    Middle(Box<[Sum; 2]>),
+ }
+ 
+ /// A sum modulo 2^64 in terms of the values at the start of an iteration.
+@@ -28,14 +30,14 @@ pub(super) struct Sum {
+ }
+ 
+ impl Sum {
+-    fn term(term: Term) -> Self {
++    pub(super) fn term(term: Term) -> Self {
+         Self {
+             terms: vec![(term, 1)],
+             constant: 0,
+         }
+     }
+ 
+-    fn scaled(&self, by: u64) -> Self {
++    pub(super) fn scaled(&self, by: u64) -> Self {
+         let terms = self
+             .terms
+             .iter()
+@@ -48,7 +50,7 @@ impl Sum {
+         }
+     }
+ 
+-    fn plus(&self, other: &Self) -> Self {
++    pub(super) fn plus(&self, other: &Self) -> Self {
+         let mut sum = self.clone();
+         sum.constant = sum.constant.wrapping_add(other.constant);
+         for (term, k) in &other.terms {
+@@ -61,10 +63,24 @@ impl Sum {
+         sum
+     }
+ 
+-    fn minus(&self, other: &Self) -> Self {
++    pub(super) fn minus(&self, other: &Self) -> Self {
+         self.plus(&other.scaled(u64::MAX))
+     }
+ 
++    /// The local that this sum consists of.
++    pub(super) fn local(&self) -> Option<LocalId> {
++        match self.terms.as_slice() {
++            [(Term::Local(id), 1)] if self.constant == 0 => Some(*id),
++            _ => None,
++        }
++    }
++
++    /// Whether this is the middle of the interval that the limit describes.
++    pub(super) fn is_middle_of(&self, limit: &Limit) -> bool {
++        matches!(self.terms.as_slice(), [(Term::Middle(of), 1)]
++            if self.constant == 0 && limit.ordered && of[0] == limit.low && of[1] == limit.high)
++    }
++
+     /// The change of this sum when every cursor advances by its own step.
+     fn step(&self, cursors: &[(LocalId, u64)]) -> u64 {
+         let moved = |term: &Term| match term {
+@@ -133,17 +149,57 @@ impl Plan {
+ }
+ 
+ #[derive(Clone, PartialEq)]
+-enum Value {
++pub(super) enum Value {
+     Sum(Sum),
+     /// An unsigned integer below 64 bits, whose own arithmetic wraps earlier.
+     Narrow(Term),
+     Index(Access),
+     Byte(Access),
+     Known(ConstVal),
++    /// Whether the limit holds, or with `false` whether it does not.
++    Test(Limit, bool),
++    /// Half of a sum, rounded down.
++    Half(Sum),
++    /// The integer that this iteration first gave to a local, which can change later.
++    First(LocalId),
++    /// Whether two such integers have one of the orders in the set.
++    Ordered([LocalId; 2], Orders),
+     Other,
+ }
+ 
+-enum Flow {
++/// A set of orders. The bits stand for less, equal and greater.
++#[derive(Clone, Copy, PartialEq)]
++pub(super) struct Orders(u8);
++
++impl Orders {
++    fn of(op: BinOp) -> Option<Self> {
++        Some(Self(match op {
++            BinOp::Lt => 0b001,
++            BinOp::Eq => 0b010,
++            BinOp::Le => 0b011,
++            BinOp::Gt => 0b100,
++            BinOp::Ne => 0b101,
++            BinOp::Ge => 0b110,
++            _ => return None,
++        }))
++    }
++
++    pub(super) fn not(self) -> Self {
++        Self(!self.0 & 0b111)
++    }
++
++    /// The same facts about the two values in the other sequence.
++    pub(super) fn reversed(self) -> Self {
++        Self((self.0 & 0b001) << 2 | self.0 & 0b010 | self.0 >> 2)
++    }
++
++    /// The orders in both sets, if there are any.
++    pub(super) fn and(self, other: Self) -> Option<Self> {
++        (self.0 & other.0 != 0).then_some(Self(self.0 & other.0))
++    }
++}
++
++pub(super) enum Flow {
+     Next,
+     Again,
+     Leave(Option<Value>),
+@@ -151,17 +207,19 @@ enum Flow {
+ 
+ /// One iteration in terms of the values that start it.
+ #[derive(Clone)]
+-struct Iteration<'a> {
++pub(super) struct Iteration<'a> {
+     program: &'a Program,
+-    func: &'a Func,
++    pub(super) func: &'a Func,
+     /// The order of the two bytes of `streams`.
+     order: Ordering,
+-    values: BTreeMap<LocalId, Value>,
++    /// Leave the comparisons that follow the head undecided.
++    pub(super) open: bool,
++    pub(super) values: BTreeMap<LocalId, Value>,
+     /// Locals read before this iteration wrote them.
+     entry: BTreeSet<LocalId>,
+-    bound: BTreeSet<LocalId>,
+-    carried: BTreeSet<LocalId>,
+-    limits: Vec<Limit>,
++    pub(super) bound: BTreeSet<LocalId>,
++    pub(super) carried: BTreeSet<LocalId>,
++    pub(super) limits: Vec<Limit>,
+     streams: Option<[Access; 2]>,
+     pure: bool,
+ }
+@@ -174,11 +232,12 @@ fn word(ty: &Ty) -> Option<IntTy> {
+ }
+ 
+ impl<'a> Iteration<'a> {
+-    fn new(program: &'a Program, func: &'a Func) -> Self {
++    pub(super) fn new(program: &'a Program, func: &'a Func) -> Self {
+         Self {
+             program,
+             func,
+             order: Ordering::Equal,
++            open: false,
+             values: BTreeMap::new(),
+             entry: BTreeSet::new(),
+             bound: BTreeSet::new(),
+@@ -190,7 +249,7 @@ impl<'a> Iteration<'a> {
+     }
+ 
+     fn exact(&self) -> bool {
+-        self.order == Ordering::Equal
++        self.order == Ordering::Equal && !self.open
+     }
+ 
+     /// The type of a local or of a chain of struct fields.
+@@ -230,9 +289,10 @@ impl<'a> Iteration<'a> {
+         }
+     }
+ 
+-    fn operand(&mut self, op: &Operand) -> Option<Value> {
++    pub(super) fn operand(&mut self, op: &Operand) -> Option<Value> {
+         match op {
+             Operand::Copy(id) => Some(self.local(*id)),
++            Operand::Move(_) if self.open => Some(Value::Other),
+             Operand::Move(_) => None,
+             Operand::Const(c) => Some(match c.as_int() {
+                 Some((n, t)) if !t.signed() && t.bits() == 64 => Value::Sum(Sum {
+@@ -294,6 +354,8 @@ impl<'a> Iteration<'a> {
+             }
+             Rvalue::Unary { op, arg } => match (op, self.operand(arg)?) {
+                 (UnOp::Not, Value::Known(ConstVal::Bool(b))) => Value::Known(ConstVal::Bool(!b)),
++                (UnOp::Not, Value::Test(limit, holds)) => Value::Test(limit, !holds),
++                (UnOp::Not, Value::Ordered(pair, orders)) => Value::Ordered(pair, orders.not()),
+                 _ => Value::Other,
+             },
+             Rvalue::Cast { arg, to, .. } => match self.operand(arg)? {
+@@ -325,8 +387,25 @@ impl<'a> Iteration<'a> {
+             {
+                 Value::Sum(x.scaled(k.constant))
+             }
++            (Div, Value::Sum(x), Value::Sum(k))
++                if self.open
++                    && k == Sum {
++                        terms: Vec::new(),
++                        constant: 2,
++                    } =>
++            {
++                Value::Half(x)
++            }
++            (Add | AddWrap, Value::Sum(low), Value::Half(distance))
++            | (Add | AddWrap, Value::Half(distance), Value::Sum(low)) => {
++                let high = low.plus(&distance);
++                Value::Sum(Sum::term(Term::Middle(Box::new([low, high]))))
++            }
+             (Lt | Le | Gt | Ge | Eq | Ne, Value::Sum(x), Value::Sum(y)) => self.limit(op, x, y),
+             (Lt | Le | Gt | Ge | Eq | Ne, Value::Byte(x), Value::Byte(y)) => self.compare(op, x, y),
++            (_, Value::First(x), Value::First(y)) if x != y => {
++                Orders::of(op).map_or(Value::Other, |orders| Value::Ordered([x, y], orders))
++            }
+             _ => Value::Other,
+         }
+     }
+@@ -342,6 +421,9 @@ impl<'a> Iteration<'a> {
+             _ => (x, y, false, false),
+         };
+         let limit = Limit { low, high, ordered };
++        if self.open {
++            return Value::Test(limit, value);
++        }
+         if !self.limits.contains(&limit) {
+             self.limits.push(limit);
+         }
+@@ -349,7 +431,7 @@ impl<'a> Iteration<'a> {
+     }
+ 
+     fn compare(&mut self, op: BinOp, x: Access, y: Access) -> Value {
+-        if x == y {
++        if x == y || self.open {
+             return Value::Other;
+         }
+         let order = match &self.streams {
+@@ -371,13 +453,13 @@ impl<'a> Iteration<'a> {
+         }))
+     }
+ 
+-    fn bind(&mut self, dst: LocalId, value: Value) {
++    pub(super) fn bind(&mut self, dst: LocalId, value: Value) {
+         self.bound.insert(dst);
+         self.values.insert(dst, value);
+     }
+ 
+     /// Write a whole local that can hold its value into the next iteration.
+-    fn assign(&mut self, dst: LocalId, value: Value) {
++    pub(super) fn assign(&mut self, dst: LocalId, value: Value) {
+         if !self.bound.contains(&dst) {
+             self.carried.insert(dst);
+         }
+@@ -385,7 +467,7 @@ impl<'a> Iteration<'a> {
+     }
+ 
+     /// A binding, a bounds check or an assignment of a whole local.
+-    fn step(&mut self, stmt: &Stmt) -> Option<()> {
++    pub(super) fn step(&mut self, stmt: &Stmt) -> Option<()> {
+         match &stmt.kind {
+             StmtKind::Let { dst, rv } => {
+                 let value = match self.rvalue(rv) {
+@@ -393,7 +475,14 @@ impl<'a> Iteration<'a> {
+                     None if self.exact() => return None,
+                     None => self.effect(),
+                 };
+-                self.bind(*dst, value);
++                let integer = matches!(self.func.locals[dst.index()].ty, Ty::Int(_));
++                self.bind(
++                    *dst,
++                    match value {
++                        Value::Other | Value::Byte(_) if self.open && integer => Value::First(*dst),
++                        value => value,
++                    },
++                );
+             }
+             StmtKind::BoundsCheck { dst, index, place } => {
+                 let index = self.operand(index)?;
+@@ -416,7 +505,7 @@ impl<'a> Iteration<'a> {
+         Some(())
+     }
+ 
+-    fn block(&mut self, stmts: &[Stmt]) -> Option<Flow> {
++    pub(super) fn block(&mut self, stmts: &[Stmt]) -> Option<Flow> {
+         for stmt in stmts {
+             match &stmt.kind {
+                 StmtKind::Let { .. } | StmtKind::BoundsCheck { .. } => self.step(stmt)?,
+@@ -600,7 +689,7 @@ pub(super) fn analyze(
+ pub(super) const PRELUDE: &str = include_str!("stream_prefix.h");
+ 
+ impl Function<'_, '_> {
+-    fn sum(&mut self, sum: &Sum, span: Span) -> GenResult<String> {
++    pub(super) fn sum(&mut self, sum: &Sum, span: Span) -> GenResult<String> {
+         let mut text = String::new();
+         for (term, k) in &sum.terms {
+             let (narrow, value) = match term {
+@@ -613,6 +702,12 @@ impl Function<'_, '_> {
+                     (word(&ty).is_none_or(|t| t.bits() < 64), value)
+                 }
+                 Term::Length(place) => (false, self.length(place, span)?.0),
++                Term::Middle(_) => {
++                    return Err(crate::bad_core(
++                        span,
++                        "the middle of an interval has no entry value",
++                    ));
++                }
+             };
+             let value = if narrow {
+                 format!("(uint64_t){value}")
+diff --git a/kotowari/05-toolchain.md b/kotowari/05-toolchain.md
+index a86aea64..8b0e4546 100644
+--- a/kotowari/05-toolchain.md
++++ b/kotowari/05-toolchain.md
+@@ -2170,6 +2170,18 @@ The emitter is kept small enough to inspect, and obeys:
+   preserves the cursor. A failing comparison selects the original ordered loop,
+   including its per-access checks. Array offsets computed inside the loop keep their
+   original evaluation order.
++- **Cursor bounds.** Release C can also check a subscript once at the entry when its
++  check depends on the data of earlier iterations. The
++  [analysis](../crates/makoto-cgen/src/cursor_bounds.rs) follows each path through an
++  iteration without nested loops and applies to borrowed slices. The middle of a halved
++  search interval stays below the end of the interval, so the first end has to fit the
++  slice. The subscript can add a fixed offset and scale the middle by a constant. A cursor
++  that advances by at most one, and on no path further than the cursors in the loop head
++  together, stays within the distance from those cursors to their limits. That distance
++  at the entry has to fit behind the cursor. This covers a filter that appends each
++  element at most once, and a merge or intersection. A failing condition selects the
++  original loop with its per-access checks. Other cursors keep their checks, which the
++  processor predicts. An entry test would slow short loops.
+ - **Loops in 0.2 programs.** The loop forms above depend on the statements and types of
+   the loop itself. A loop with only 0.1 statements and values compiles in the same way
+   if another part of the program uses a 0.2 construct. Loops that contain `break`,
+-- 
+2.54.0 (Apple Git-157)
+

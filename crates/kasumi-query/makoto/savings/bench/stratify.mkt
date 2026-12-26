@@ -1,0 +1,130 @@
+fn grow(x: &[[u32; 16]], u: &[[u64; 8]], base_id: usize) -> u64
+    uses io
+    requires x.len() == 448 && u.len() == 448 && base_id < 8
+{
+    let mut nodes = [[0u32; 4]; 15];
+    let mut group = [0usize; 448];
+    let mut t = 0usize;
+    let mut support = 0usize;
+    while t < 448
+        invariant t <= 448
+        decreases 448 - t
+    {
+        if x[t][0] as usize != base_id {
+            group[t] = 99;
+        } else {
+            support = support +% 1;
+        }
+        t = t + 1;
+    }
+    print_str("    if id == ");
+    print_uint(base_id as u64);
+    print_str(" { return");
+    println();
+    print_str("    [");
+    println();
+    let mut node = 0usize;
+    while node < 15
+        invariant node <= 15
+        decreases 15 - node
+    {
+        let row = if support < 10 { [16u32, 0, 8, 0] } else { split(&x, &u, &group, node) };
+        nodes[node] = row;
+        print_str("        [");
+        print_uint(row[0] as u64);
+        print_str(", ");
+        print_uint(row[1] as u64);
+        print_str(", ");
+        print_uint(row[2] as u64);
+        print_str(", ");
+        print_uint(row[3] as u64);
+        print_str("],");
+        println();
+        let d = row[0] as usize;
+        if d < 16 {
+            let mut i = 0usize;
+            while i < 448
+                invariant i <= 448
+                decreases 448 - i
+            {
+                if group[i] == node {
+                    group[i] = 2 * node + (if x[i][d] <= row[1] { 1usize } else { 2usize });
+                }
+                i = i + 1;
+            }
+        }
+        node = node + 1;
+    }
+    print_str("    ];");
+    println();
+    print_str("}");
+    println();
+
+    // Ex ante rates by work winner. Include zero returns on abstentions
+    // and observed losses on wrong proposals. The inspection has yet to
+    // be paid for at this point.
+    let mut count = [0u64; 8];
+    let mut total = [0u64; 8];
+    let mut i = 0usize;
+    while i < 448
+        invariant i <= 448
+        decreases 448 - i
+    {
+        let base = x[i][0] as usize;
+        let candidate = proposal(x[i], nodes);
+        if base < 8 {
+            let action = if candidate[0] < 8 { candidate[0] as usize } else { base };
+            let values = u[i];
+            if action >= 8 {
+                break;
+            }
+            total[base] = total[base] +% values[action];
+            count[base] = count[base] +% 1;
+        }
+        i = i + 1;
+    }
+    let stay = count[base_id] *% 4000;
+    if total[base_id] > stay && count[base_id] <= 448 {
+        (total[base_id] - stay) / (8 + count[base_id])
+    } else {
+        0u64
+    }
+}
+fn emit(x: &[[u32; 16]], u: &[[u64; 8]])
+    uses io
+    requires x.len() == 448 && u.len() == 448
+{
+    print_str("fn by_work(id: usize) -> [[u32; 4]; 15] {");
+    println();
+    let mut rates = [0u64; 8];
+    let mut j = 0usize;
+    while j < 8
+        invariant j <= 8
+        decreases 8 - j
+    {
+        rates[j] = grow(&x, &u, j);
+        j = j + 1;
+    }
+    print_str("    let fallback = [[0u32; 4]; 15]; fallback");
+    println();
+    print_str("}");
+    println();
+    print_str("fn opportunity() -> [u32; 8] {");
+    println();
+    print_str("    [");
+    let mut a = 0usize;
+    while a < 8
+        invariant a <= 8
+        decreases 8 - a
+    {
+        if a > 0 {
+            print_str(", ");
+        }
+        print_uint(rates[a]);
+        a = a + 1;
+    }
+    print_str("]");
+    println();
+    print_str("}");
+    println();
+}

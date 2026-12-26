@@ -1,0 +1,1339 @@
+From cc00e0edd23ff38a971ca9f0344d713d2ef129c8 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E6=AD=A6=E5=AE=AE=E8=AA=A0?= <t@soramitsu.co.jp>
+Date: Wed, 23 Dec 2026 08:41:21 +0900
+Subject: [PATCH 2/2] Follow only 64-bit values when skipping a common prefix
+
+The analysis treated a conversion to BigInt or BigUint as a copy, so a
+limit computed in exact integers was followed modulo 2^64. A proved loop
+could then run past its limit and return a wrong value. A sum now stands
+only for a value of an unsigned 64-bit type.
+
+An equal iteration can read other elements. Each of those subscripts now
+bounds the skip, and a loop whose equal iteration could fault otherwise is
+not rewritten, so the original loop faults where it did before.
+
+Inline Rust parenthesizes a dereferenced limit before a method call. A
+hoisted check no longer accepts a tested subscript that reads a scalar
+through a reference.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/crates/kamotsu/tests/byte_loops.rs b/crates/kamotsu/tests/byte_loops.rs
+index e9982581..98a817b1 100644
+--- a/crates/kamotsu/tests/byte_loops.rs
++++ b/crates/kamotsu/tests/byte_loops.rs
+@@ -81,8 +81,51 @@ pub fn search(out: &mut [u32], x: &[u32], y: &[u32], limit: u32) -> usize {
+ }
+ ";
+ 
+-/// This construct selects the 0.2 conventions for the whole program.
+-const WIDE: &str = "pub fn wide(x: u64) -> u64 { (((x as u128) *% (x as u128)) >> 64) as u64 }";
++/// Wide integers select the 0.2 conventions for the whole program. The limits of the first
++/// three loops have no 64-bit value for some arguments.
++const WIDE: &str = "
++pub fn wide(x: u64) -> u64 { (((x as u128) *% (x as u128)) >> 64) as u64 }
++pub fn below(p: &[u8], a: usize, m: usize, b: usize, n: usize) -> usize {
++    let mut i = 0usize;
++    while a + i < p.len() && b + i < p.len() && (i as BigInt) < (m as BigInt) - (n as BigInt)
++        decreases p.len() - i
++    {
++        if p[a + i] != p[b + i] { return i; }
++        i += 1;
++    }
++    i + 1000
++}
++pub fn above(p: &[u8], a: usize, m: usize, b: usize, n: usize) -> usize {
++    let mut i = 0usize;
++    while a + i < p.len() && b + i < p.len() decreases p.len() - i {
++        if (i as BigUint) + (n as BigUint) >= (m as BigUint) { return i + 2000; }
++        if p[a + i] < p[b + i] { return 3; }
++        if p[a + i] > p[b + i] { return 5; }
++        i += 1;
++    }
++    i + 1000
++}
++pub fn wider(p: &[u8], a: usize, m: usize, b: usize, n: usize) -> usize {
++    let mut i = 0usize;
++    while a + i < p.len() && b + i < p.len() && (i as i128) < (m as i128) - (n as i128)
++        decreases p.len() - i
++    {
++        if p[a + i] != p[b + i] { return i; }
++        i += 1;
++    }
++    i + 1000
++}
++pub fn beside(p: &[u8], a: usize, m: usize, b: usize, n: usize) -> usize {
++    let mut i = 0usize;
++    while a + i < p.len() && b + i < p.len() decreases p.len() - i {
++        let other = p[i];
++        let first = p[0];
++        if p[a + i] != p[b + i] { return i * 65536 + (other as usize) * 256 + (first as usize); }
++        i += 1;
++    }
++    i + 1000
++}
++";
+ 
+ fn program(source: &str) -> Program {
+     check_linked_package_as(
+@@ -161,7 +204,7 @@ static unsigned long long number(void) {
+ }
+ int main(void) {
+     for (unsigned long long id; scanf("%llu", &id) == 1;) {
+-        if (id < 3) {
++        if (id < COUNT) {
+             mk_slice_uint8_t p = {NULL, number()};
+             p.data = calloc(p.len + !p.len, 1);
+             for (uint64_t i = 0; i < p.len; i++) p.data[i] = (uint8_t)number();
+@@ -178,7 +221,7 @@ int main(void) {
+             }
+             uint32_t limit = (uint32_t)number();
+             uint64_t (*const f[])(mk_slice_uint32_t *, mk_slice_uint32_t *, mk_slice_uint32_t *, uint32_t) = {WORDS};
+-            printf("%llu", (unsigned long long)f[id - 3](&s[0], &s[1], &s[2], limit));
++            printf("%llu", (unsigned long long)f[id - COUNT](&s[0], &s[1], &s[2], limit));
+             for (uint64_t i = 0; i < s[0].len; i++) printf(" %u", s[0].data[i]);
+             puts("");
+             for (int k = 0; k < 3; k++) free(s[k].data);
+@@ -188,7 +231,10 @@ int main(void) {
+ }
+ "#;
+ 
+-const BYTES: [&str; 3] = ["order", "equal", "shared"];
++/// The first three are in every program, and the others only beside wide integers.
++const BYTES: [&str; 7] = [
++    "order", "equal", "shared", "below", "above", "wider", "beside",
++];
+ const WORDS: [&str; 4] = ["filter", "intersect", "merge", "search"];
+ 
+ /// The words of the driver's input for some integers, after their number.
+@@ -203,17 +249,27 @@ fn list<T: ToString>(values: &[T]) -> String {
+ #[test]
+ fn release_loops_return_what_the_interpreter_returns() {
+     let dir = common::Dir::new("byte-loops");
+-    for source in [SOURCE.to_owned(), format!("{SOURCE}{WIDE}")] {
++    for (source, bytes) in [
++        (SOURCE.to_owned(), &BYTES[..3]),
++        (format!("{SOURCE}{WIDE}"), &BYTES[..]),
++    ] {
++        let count = bytes.len();
+         let p = program(&format!("{source}\nfn main() {{}}"));
+         let find =
+             |name: &str| FnId(p.fns.iter().position(|f| f.name.name == name).unwrap() as u32);
+-        let names = [&BYTES[..], &WORDS[..]].concat();
++        let names = [bytes, &WORDS[..]].concat();
+         let mut random = Random(88172645463325252);
+         let mut runs: Vec<Vec<(Vec<Value>, Vec<_>)>> = vec![Vec::new(); names.len()];
+         let mut cases = Vec::new();
+         for round in 0..756 {
+             let (bytes, bounds) = ranges(&mut random, round);
+-            for id in 0..BYTES.len() {
++            for id in 0..count {
++                let mut bounds = bounds;
++                if id >= 3 {
++                    let far = [0, 1, 3, 8, 21, 64, 65, 1 << 63, usize::MAX - 5, usize::MAX];
++                    bounds[1] = far[random.next(10)];
++                    bounds[3] = far[random.next(10)];
++                }
+                 let args = bounds.map(|n| Value::Int(n as i128, IntTy::Usize));
+                 runs[id].push((
+                     [ints(&bytes, IntTy::U8)].into_iter().chain(args).collect(),
+@@ -238,7 +294,7 @@ fn release_loops_return_what_the_interpreter_returns() {
+                 // The exact room is the smallest that the entry test can accept.
+                 for spare in [0, 3] {
+                     let out = vec![7u32; room + spare];
+-                    let id = BYTES.len() + i;
++                    let id = count + i;
+                     let args = [&out, &x, &y].map(|v| ints(v, IntTy::U32));
+                     let args = args
+                         .into_iter()
+@@ -303,7 +359,8 @@ fn release_loops_return_what_the_interpreter_returns() {
+                 .join(", ")
+         };
+         let driver = DRIVER
+-            .replace("BYTES", &table(&BYTES))
++            .replace("COUNT", &count.to_string())
++            .replace("BYTES", &table(bytes))
+             .replace("WORDS", &table(&WORDS));
+         let path = dir.path().join("case.c");
+         fs::write(&path, format!("{c}\n{driver}")).unwrap();
+diff --git a/crates/makoto-cgen/src/cursor_bounds.rs b/crates/makoto-cgen/src/cursor_bounds.rs
+index ffd917ec..2bbe21f9 100644
+--- a/crates/makoto-cgen/src/cursor_bounds.rs
++++ b/crates/makoto-cgen/src/cursor_bounds.rs
+@@ -60,6 +60,17 @@ fn borrowed_slice(f: &Func, id: LocalId) -> bool {
+     by_reference(f, id) && matches!(f.locals[id.index()].ty, Ty::Slice(_))
+ }
+ 
++/// Whether the function alone can change this sum. A foreign caller could make a reference
++/// overlap a stored element, so a sum that reads one never qualifies.
++fn unaliased(f: &Func, sum: &Sum) -> bool {
++    sum.terms.iter().all(|(term, _)| match term {
++        Term::Local(id) => !by_reference(f, *id),
++        Term::Field(place) => !by_reference(f, place.local),
++        Term::Length(place) => borrowed_slice(f, place.local) || !by_reference(f, place.local),
++        Term::Middle(of) => of.iter().all(|sum| unaliased(f, sum)),
++    })
++}
++
+ /// The path that follows this outcome of a condition, unless the outcome cannot occur.
+ fn follow<'a>(path: &Path<'a>, cond: &Operand, taken: bool) -> Option<Path<'a>> {
+     let mut path = path.clone();
+@@ -223,23 +234,22 @@ impl<'a> Paths<'a> {
+         Some(paths)
+     }
+ 
+-    /// Whether every iteration sees the value that the sum has at the entry. A foreign
+-    /// caller could make a reference overlap a stored element, so it never qualifies.
++    /// Whether every iteration sees the value that the sum has at the entry.
+     fn fixed(&self, func: &Func, sum: &Sum) -> bool {
+-        sum.terms.iter().all(|(term, _)| {
+-            let root = match term {
+-                Term::Local(id) => *id,
+-                Term::Field(place) => place.local,
+-                Term::Length(place) if borrowed_slice(func, place.local) => return true,
+-                Term::Length(place) => place.local,
+-                Term::Middle(_) => return false,
+-            };
+-            !by_reference(func, root)
+-                && !self
++        unaliased(func, sum)
++            && sum.terms.iter().all(|(term, _)| {
++                let root = match term {
++                    Term::Local(id) => *id,
++                    Term::Field(place) => place.local,
++                    Term::Length(place) if borrowed_slice(func, place.local) => return true,
++                    Term::Length(place) => place.local,
++                    Term::Middle(_) => return false,
++                };
++                !self
+                     .ends
+                     .iter()
+                     .any(|end| end.carried.contains(&root) || end.bound.contains(&root))
+-        })
++            })
+     }
+ 
+     /// Whether no iteration raises this limit above its value at the entry. The end of a
+@@ -310,7 +320,7 @@ impl Bound {
+         counters: &[(Limit, Vec<u64>)],
+         at: &Subscript,
+     ) -> Option<Self> {
+-        let index = at.index.as_ref()?;
++        let index = at.index.as_ref().filter(|index| unaliased(func, index))?;
+         let size = length(at.slice);
+         if at
+             .facts
+diff --git a/crates/makoto-cgen/src/emission_tests/cursor_bounds.rs b/crates/makoto-cgen/src/emission_tests/cursor_bounds.rs
+index 5da20d44..c09794bc 100644
+--- a/crates/makoto-cgen/src/emission_tests/cursor_bounds.rs
++++ b/crates/makoto-cgen/src/emission_tests/cursor_bounds.rs
+@@ -276,6 +276,61 @@ fn cursors_that_can_leave_the_slice_keep_every_check() {
+     assert!(checked(&c), "{c}");
+ }
+ 
++#[test]
++fn a_test_of_a_borrowed_scalar_does_not_cover_a_subscript() {
++    // One path stores at the cursor, which the entry can bound. The other path stores at a
++    // subscript that it tested. That test must not count if a store could change its value.
++    let source = |mode: &str, k: &str, at: &str| {
++        format!(
++            "pub fn shape(out: &mut [usize], x: &[u32], k: {mode}) -> usize {{
++                let mut i = 0usize;
++                let mut j = 0usize;
++                while i < x.len() decreases x.len() - i {{
++                    let v = x[i];
++                    let mut at = j;
++                    if v == 9 {{ if {k} < out.len() {{ at = {at}; }} }}
++                    out[at] = i;
++                    if v > 3 {{ j += 1; }}
++                    i += 1;
++                }}
++                j
++            }}
++            fn main() {{}}"
++        )
++    };
++    for (name, source, keeps) in [
++        ("a value", source("usize", "k", "k"), false),
++        ("a borrowed scalar", source("&mut usize", "k", "k"), true),
++        ("a sum with one", source("&usize", "k +% 1", "k +% 1"), true),
++    ] {
++        let p = program(&source);
++        let c = implementation(&release(&p), &p, "shape").to_owned();
++        assert_eq!(checked(&c), keeps, "{name}\n{c}");
++    }
++    // The middle of an interval that starts at a borrowed scalar.
++    let halved = |mode: &str| {
++        format!(
++            "pub fn shape(out: &mut [usize], x: &[usize], lo: {mode}, n: usize) {{
++                let mut hi = n;
++                while lo < hi decreases hi - lo {{
++                    let mid = lo + (hi - lo) / 2;
++                    out[mid] = 3;
++                    if x[0] < 7 {{ hi = mid; }} else {{ return; }}
++                }}
++            }}
++            fn main() {{}}"
++        )
++    };
++    for (name, mode, keeps) in [
++        ("a value", "usize", false),
++        ("a borrowed scalar", "&mut usize", true),
++    ] {
++        let p = program(&halved(mode));
++        let c = implementation(&release(&p), &p, "shape").to_owned();
++        assert_eq!(checked(&c), keeps, "{name}\n{c}");
++    }
++}
++
+ /// Slices of every relation to the limits, including ones that are too short, and offsets
+ /// that wrap. Every slice has one spare element for the original loop on an empty slice.
+ const DRIVER: &str = r#"
+diff --git a/crates/makoto-cgen/src/emission_tests/stream_prefix.rs b/crates/makoto-cgen/src/emission_tests/stream_prefix.rs
+index 6f956afe..d3f0ef22 100644
+--- a/crates/makoto-cgen/src/emission_tests/stream_prefix.rs
++++ b/crates/makoto-cgen/src/emission_tests/stream_prefix.rs
+@@ -50,7 +50,7 @@ const SHARED: &str = "
+     }
+     i";
+ 
+-const POSITIVE: [(&str, &str, &str); 13] = [
++const POSITIVE: [(&str, &str, &str); 17] = [
+     ("order", "mk_order_bytes(", ORDER),
+     ("position", "mk_shared_bytes(", SHARED),
+     (
+@@ -189,6 +189,49 @@ const POSITIVE: [(&str, &str, &str); 13] = [
+         }
+         1",
+     ),
++    (
++        "a read beside the streams",
++        "mk_shared_bytes(",
++        "let mut i = 0usize;
++        while i < m && i < n decreases m - i {
++            let z = p[m + i];
++            if p[a + i] != p[b + i] { return i; }
++            i += 1;
++        }
++        i + 1000",
++    ),
++    (
++        "a fixed read",
++        "mk_order_bytes(",
++        "let mut i = 0usize;
++        while i < m && i < n decreases m - i {
++            let z = p[n];
++            if p[a + i] < p[b + i] { return 3; }
++            if p[a + i] > p[b + i] { return 5; }
++            i += 1;
++        }
++        i + 1000",
++    ),
++    (
++        "a read only at the difference",
++        "mk_shared_bytes(",
++        "let mut i = 0usize;
++        while i < m && i < n decreases m - i {
++            if p[a + i] != p[b + i] { let z = p[m + n]; return 5; }
++            i += 1;
++        }
++        i + 1000",
++    ),
++    (
++        "a division only at the difference",
++        "mk_shared_bytes(",
++        "let mut i = 0usize;
++        while i < m && i < n decreases m - i {
++            if p[a + i] != p[b + i] { let z = i / (m - n); return 5; }
++            i += 1;
++        }
++        i + 1000",
++    ),
+ ];
+ 
+ #[test]
+@@ -223,7 +266,7 @@ fn equal_iterations_that_only_advance_become_word_comparisons() {
+ #[test]
+ fn a_loop_that_differs_in_meaning_is_not_skipped() {
+     // Each change replaces text of the byte order or of the shared length.
+-    let edits: [(&str, &str, &str, &str); 14] = [
++    let edits: [(&str, &str, &str, &str); 21] = [
+         ("a wider stride", ORDER, "i += 1", "i += 2"),
+         ("a fixed right byte", ORDER, "p[b + i]", "p[b]"),
+         ("a descending right stream", ORDER, "p[b + i]", "p[b - i]"),
+@@ -283,6 +326,50 @@ fn a_loop_that_differs_in_meaning_is_not_skipped() {
+             "i < m && i < n",
+             "p[a + i] == p[b + i]",
+         ),
++        // The skip would pass over a fault of these iterations.
++        (
++            "a read at each other byte",
++            SHARED,
++            "i += 1",
++            "let z = p[2 * i]; i += 1",
++        ),
++        (
++            "a read of falling bytes",
++            SHARED,
++            "i += 1",
++            "let z = p[m - i]; i += 1",
++        ),
++        (
++            "a read at a loaded subscript",
++            SHARED,
++            "i += 1",
++            "let z = p[p[a + i] as usize]; i += 1",
++        ),
++        (
++            "a variable divisor",
++            SHARED,
++            "i += 1",
++            "let z = m / n; i += 1",
++        ),
++        (
++            "a variable shift",
++            SHARED,
++            "i += 1",
++            "let z = m >> ((n % 64) as u32); i += 1",
++        ),
++        // A sum modulo 2^64 is not the exact value of these limits.
++        (
++            "a limit below an exact difference",
++            SHARED,
++            "i < m && i < n",
++            "(i as BigInt) < (n as BigInt) - (m as BigInt)",
++        ),
++        (
++            "an exact sum below a limit",
++            ORDER,
++            "i < m && i < n",
++            "i < m && (i as BigUint) + (a as BigUint) < (n as BigUint)",
++        ),
+     ];
+     let mut cases: Vec<(&str, String)> = edits
+         .iter()
+@@ -431,6 +518,151 @@ fn matches_the_original_loop(name: &str, body: &str) {
+     }
+ }
+ 
++#[test]
++fn exact_limits_end_the_loop_at_their_exact_value() {
++    // The skip once took the limits of these loops modulo 2^64.
++    let p = program(
++        "pub fn below(a: &[u8], b: &[u8], n: usize, k: usize) -> usize {
++            let mut i = 0usize;
++            while i < a.len() && i < b.len() && (i as BigInt) < (n as BigInt) - (k as BigInt)
++                decreases a.len() - i
++            {
++                if a[i] != b[i] { return i; }
++                i += 1;
++            }
++            i
++        }
++        pub fn above(a: &[u8], b: &[u8], start: usize, n: usize, k: usize) -> usize {
++            let mut i = start;
++            while i < a.len() && i < b.len() && (i as BigUint) + (k as BigUint) < (n as BigUint)
++                decreases a.len() - i
++            {
++                if a[i] != b[i] { return i; }
++                i += 1;
++            }
++            i
++        }
++        fn main() {}",
++    );
++    let release = library(&p, Mode::Release);
++    let driver = r#"
++static const uint64_t some[] = {0, 1, 2, 3, 5, 20, 39, 40, 41, UINT64_C(1) << 63, UINT64_MAX - 3, UINT64_MAX};
++int main(void) {
++    uint8_t x[40] = {0}, y[40] = {0};
++    mk_slice_uint8_t a = {x, 40}, b = {y, 40};
++    const unsigned count = sizeof some / sizeof *some;
++    for (unsigned at = 0; at <= 40; at += 5) {
++        if (at < 40) y[at] = 1;
++        for (unsigned s = 0; s < count; s++) for (unsigned i = 0; i < count; i++) for (unsigned j = 0; j < count; j++) {
++            const uint64_t start = some[s], n = some[i], k = some[j];
++            uint64_t below = 0, above = start;
++            while (below < 40 && n > k && below < n - k && x[below] == y[below]) below++;
++            while (above < 40 && n > k && above < n - k && x[above] == y[above]) above++;
++            if (BELOW(&a, &b, n, k) != below) return 1;
++            if (ABOVE(&a, &b, start, n, k) != above) return 2;
++        }
++        if (at < 40) y[at] = 0;
++    }
++    return 0;
++}
++"#
++    .replace("BELOW", &format!("mk_fn{}", function(&p, "below").0))
++    .replace("ABOVE", &format!("mk_fn{}", function(&p, "above").0));
++    for sanitize in [false, cfg!(unix)] {
++        let out = native(&format!("{}{driver}", release.source), &[], sanitize);
++        assert!(out.status.success(), "{:?}", out.status);
++    }
++}
++
++#[test]
++fn inline_rust_reads_a_limit_through_a_reference() {
++    let shapes = [
++        (
++            "a limit",
++            "usize",
++            "i < limit && i < a.len() && i < b.len()",
++            "a[i]",
++        ),
++        (
++            "a longer limit",
++            "usize",
++            "i < limit +% 3 && i < a.len() && i < b.len()",
++            "a[i]",
++        ),
++        (
++            "a scaled limit",
++            "usize",
++            "i < limit *% 2 && i < a.len() && i < b.len()",
++            "a[i]",
++        ),
++        (
++            "a limit to subtract",
++            "usize",
++            "i < 9 -% limit && i < a.len() && i < b.len()",
++            "a[i]",
++        ),
++        (
++            "a narrow limit",
++            "u32",
++            "i < (limit as usize) && i < a.len() && i < b.len()",
++            "a[i]",
++        ),
++        ("an offset", "usize", "i < b.len()", "a[limit +% i]"),
++    ];
++    let mut modules = String::new();
++    let mut calls = String::new();
++    for (i, (name, ty, head, left)) in shapes.into_iter().enumerate() {
++        let p = program(&format!(
++            "pub fn shape(a: &[u8], b: &[u8], limit: &mut {ty}) -> usize {{
++                let mut i = 0usize;
++                while {head} decreases b.len() - i {{
++                    if {left} != b[i] {{ return i; }}
++                    i += 1;
++                }}
++                limit = (i % 100) as {ty};
++                i + 100
++            }}
++            fn main() {{}}"
++        ));
++        let release = library(&p, Mode::Release);
++        let rust = &release.rust_inline[PREFIX];
++        assert_eq!(rust.matches("if shared != 0").count(), 1, "{name}\n{rust}");
++        let original = rust.replace("if shared != 0", "if usize::MAX == 0 && shared != 0");
++        modules.push_str(&format!(
++            "mod fast{i} {{\n{rust}\n}}\nmod slow{i} {{\n{original}\n}}\n"
++        ));
++        calls.push_str(&format!(
++            "{{
++                let run = |f: fn(&[u8], &[u8], &mut {ty}) -> usize| {{
++                    let mut limit = limit as {ty};
++                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&a, &b, &mut limit)));
++                    (result.ok(), limit)
++                }};
++                assert_eq!(run(fast{i}::{PREFIX}), run(slow{i}::{PREFIX}), \"{name}: {{limit}} {{a:?}} {{b:?}}\");
++            }}\n"
++        ));
++    }
++    super::rust_inline::run(
++        "stream-reference",
++        &format!(
++            "{modules}
++fn main() {{
++    std::panic::set_hook(Box::new(|_| {{}}));
++    for len in 0..40usize {{
++        for at in 0..=len {{
++            for limit in [0, 1, 2, 7, 9, 20, 39, 40, usize::MAX - 2, usize::MAX] {{
++                let a = vec![0u8; len];
++                let mut b = vec![0u8; 30];
++                if at < 30 {{ b[at] = 1; }}
++                {calls}
++            }}
++        }}
++    }}
++}}"
++        ),
++    );
++}
++
+ #[test]
+ fn inline_rust_results_and_panics_match_the_original_loop() {
+     let mut modules = String::new();
+@@ -449,7 +681,7 @@ fn inline_rust_results_and_panics_match_the_original_loop() {
+             "({name:?}, fast{i}::{PREFIX}, slow{i}::{PREFIX}),\n"
+         ));
+     }
+-    assert!(table.lines().count() >= 10, "{table}");
++    assert!(table.lines().count() >= 14, "{table}");
+     super::rust_inline::run(
+         "stream-prefix",
+         &format!(
+diff --git a/crates/makoto-cgen/src/rust_inline.rs b/crates/makoto-cgen/src/rust_inline.rs
+index 9b25b2b1..c98bc936 100644
+--- a/crates/makoto-cgen/src/rust_inline.rs
++++ b/crates/makoto-cgen/src/rust_inline.rs
+@@ -361,6 +361,10 @@ fn function(
+     }
+     Some(())
+ }
++/// A dereference binds less tightly than a method call on it.
++fn receiver(value: String) -> String {
++    if value.starts_with('*') { format!("({value})") } else { value }
++}
+ struct Body<'a>(&'a Func, &'a mut BTreeSet<usize>, &'a Program);
+ impl Body<'_> {
+     fn local(&self, id: LocalId) -> String {
+@@ -462,16 +466,20 @@ impl Body<'_> {
+             };
+             text = Some(match (*k, text) {
+                 (1, None) => value,
+-                (1, Some(sum)) => format!("{sum}.wrapping_add({value})"),
+-                (u64::MAX, Some(sum)) => format!("{sum}.wrapping_sub({value})"),
+-                (k, None) => format!("{value}.wrapping_mul({k})"),
+-                (k, Some(sum)) => format!("{sum}.wrapping_add({value}.wrapping_mul({k}))"),
++                (1, Some(sum)) => format!("{}.wrapping_add({value})", receiver(sum)),
++                (u64::MAX, Some(sum)) => format!("{}.wrapping_sub({value})", receiver(sum)),
++                (k, None) => format!("{}.wrapping_mul({k})", receiver(value)),
++                (k, Some(sum)) => format!(
++                    "{}.wrapping_add({}.wrapping_mul({k}))",
++                    receiver(sum),
++                    receiver(value)
++                ),
+             });
+         }
+         Some(match (sum.constant, text) {
+             (n, None) => format!("{n}usize"),
+             (0, Some(sum)) => sum,
+-            (n, Some(sum)) => format!("{sum}.wrapping_add({n})"),
++            (n, Some(sum)) => format!("{}.wrapping_add({n})", receiver(sum)),
+         })
+     }
+ 
+@@ -484,7 +492,7 @@ impl Body<'_> {
+             let (low, high) = (self.sum(&limit.low)?, self.sum(&limit.high)?);
+             let distance = if limit.ordered { "saturating_sub" } else { "wrapping_sub" };
+             let least = if i == 0 { String::new() } else { ".min(shared)".into() };
+-            out.line(format!("let shared = {high}.{distance}({low}){least};"));
++            out.line(format!("let shared = {}.{distance}({low}){least};", receiver(high)));
+         }
+         let mut guards = vec!["shared != 0".to_owned()];
+         let mut data = Vec::new();
+@@ -496,6 +504,18 @@ impl Body<'_> {
+             }
+             data.push(format!("&{bytes}[{name}..{name} + shared]"));
+         }
++        for (i, (read, step)) in plan.reads.iter().enumerate() {
++            if plan.within(read) {
++                continue;
++            }
++            let (start, len) = (self.sum(&read.index)?, self.sequence(&read.place)?);
++            if *step == 0 {
++                guards.push(format!("{start} < {len}.len()"));
++            } else {
++                out.line(format!("let read{i} = {start};"));
++                guards.push(format!("read{i} <= {len}.len() && shared <= {len}.len() - read{i}"));
++            }
++        }
+         out.begin(&format!("if {}", guards.join(" && ")));
+         out.line(format!("let (a, b) = ({});", data.join(", ")));
+         let mut skipped = "shared";
+diff --git a/crates/makoto-cgen/src/stream_prefix.rs b/crates/makoto-cgen/src/stream_prefix.rs
+index 3955eb28..8e2aebcb 100644
+--- a/crates/makoto-cgen/src/stream_prefix.rs
++++ b/crates/makoto-cgen/src/stream_prefix.rs
+@@ -2,9 +2,13 @@
+ //!
+ //! A loop qualifies when an iteration that reads two equal bytes only advances its
+ //! cursors. The analysis evaluates one iteration symbolically for equal bytes, then for a
+-//! smaller and a larger left byte. Every limit tested by the equal iteration and both
+-//! accesses bound the skip, which reads whole words. The original loop follows the skip
+-//! and still runs every iteration that the skip did not prove.
++//! smaller and a larger left byte. Every limit tested by the equal iteration and each of
++//! its subscripts bound the skip, which reads whole words. The original loop follows the
++//! skip and still runs every iteration that the skip did not prove.
++//!
++//! Sums are modulo 2^64. They stand only for values of an unsigned 64-bit type, whose
++//! arithmetic wraps in the same way in a release. A value that changes to another type
++//! loses its sum. Only an unsigned conversion to 64 bits starts a new one.
+ use super::Function;
+ use crate::GenResult;
+ use makoto_base::Span;
+@@ -103,7 +107,7 @@ impl PartialEq for Sum {
+     }
+ }
+ 
+-/// The byte `place[index]`.
++/// The element `place[index]`.
+ #[derive(Clone, Debug, PartialEq)]
+ pub(super) struct Access {
+     pub(super) place: Place,
+@@ -124,6 +128,8 @@ pub(super) struct Plan {
+     pub(super) cursors: Vec<(LocalId, u64)>,
+     pub(super) limits: Vec<Limit>,
+     pub(super) streams: [Access; 2],
++    /// The other subscripts of an equal iteration. Each stays fixed or advances by one.
++    pub(super) reads: Vec<(Access, u64)>,
+     pub(super) exit: Exit,
+ }
+ 
+@@ -139,17 +145,18 @@ pub(super) enum Exit {
+ }
+ 
+ impl Plan {
+-    /// Whether one of the limits already keeps every access of this stream in bounds.
+-    pub(super) fn within(&self, stream: &Access) -> bool {
+-        let end = Sum::term(Term::Length(stream.place.clone()));
++    /// Whether one of the limits already keeps this subscript in bounds.
++    pub(super) fn within(&self, access: &Access) -> bool {
++        let end = Sum::term(Term::Length(access.place.clone()));
+         self.limits
+             .iter()
+-            .any(|l| l.ordered && l.low == stream.index && l.high == end)
++            .any(|l| l.ordered && l.low == access.index && l.high == end)
+     }
+ }
+ 
+ #[derive(Clone, PartialEq)]
+ pub(super) enum Value {
++    /// An integer of an unsigned 64-bit type.
+     Sum(Sum),
+     /// An unsigned integer below 64 bits, whose own arithmetic wraps earlier.
+     Narrow(Term),
+@@ -221,6 +228,8 @@ pub(super) struct Iteration<'a> {
+     pub(super) carried: BTreeSet<LocalId>,
+     pub(super) limits: Vec<Limit>,
+     streams: Option<[Access; 2]>,
++    /// The subscripts of the equal iteration.
++    reads: Vec<Access>,
+     pure: bool,
+ }
+ 
+@@ -244,6 +253,7 @@ impl<'a> Iteration<'a> {
+             carried: BTreeSet::new(),
+             limits: Vec::new(),
+             streams: None,
++            reads: Vec::new(),
+             pure: true,
+         }
+     }
+@@ -321,22 +331,61 @@ impl<'a> Iteration<'a> {
+         }
+     }
+ 
+-    /// A subscript of bytes whose storage and length cannot change in the iteration.
+-    fn index(&mut self, place: &Place, index: Value) -> Value {
+-        let bytes = matches!(self.field_type(place),
+-            Some(Ty::Slice(t) | Ty::Vec(t) | Ty::Array(t, 1..)) if **t == Ty::Int(IntTy::U8));
+-        match index {
+-            Value::Sum(index) if bytes && !self.values.contains_key(&place.local) => {
+-                self.entry.insert(place.local);
+-                Value::Index(Access {
+-                    place: place.clone(),
+-                    index,
+-                })
++    /// A subscript of a sequence whose storage and length cannot change in the iteration.
++    fn access(&mut self, place: &Place, index: Value) -> Option<Access> {
++        let sequence = matches!(
++            self.field_type(place),
++            Some(Ty::Slice(_) | Ty::Vec(_) | Ty::Array(_, 1..))
++        );
++        let Value::Sum(index) = index else {
++            return None;
++        };
++        if !sequence || self.values.contains_key(&place.local) {
++            return None;
++        }
++        self.entry.insert(place.local);
++        Some(Access {
++            place: place.clone(),
++            index,
++        })
++    }
++
++    /// Whether a release can fault here. Its other arithmetic wraps, and its casts truncate.
++    fn faults(&self, op: BinOp, lhs: &Operand, rhs: &Operand) -> bool {
++        let constant = |op: &Operand| match op {
++            Operand::Const(c) => c.as_int(),
++            _ => None,
++        };
++        let bits = match lhs {
++            Operand::Copy(id) | Operand::Move(id) => {
++                self.func.locals[id.index()].ty.as_int(self.program)
+             }
+-            _ => Value::Other,
++            Operand::Const(_) => constant(lhs).map(|(_, ty)| ty),
++        }
++        .map_or(0, |ty| i128::from(ty.bits()));
++        match (op, constant(rhs)) {
++            (BinOp::Div | BinOp::Rem, divisor) => divisor.is_none_or(|(n, _)| n <= 0),
++            (BinOp::Shl | BinOp::ShlWrap | BinOp::Shr, count) => {
++                count.is_none_or(|(n, _)| !(0..bits).contains(&n))
++            }
++            _ => false,
+         }
+     }
+ 
++    /// The value as the type of `dst` represents it. `BigInt` and `BigUint` never wrap, so
++    /// arithmetic on them would leave the sums behind. A conversion keeps the order of
++    /// bytes and of loaded values.
++    fn typed(&self, dst: LocalId, value: Value) -> Value {
++        let ty = self.func.locals[dst.index()].ty.base(self.program);
++        let fits = match &value {
++            Value::Sum(_) | Value::Half(_) => word(ty).is_some_and(|t| t.bits() == 64),
++            Value::Narrow(_) => word(ty).is_some_and(|t| t.bits() < 64),
++            Value::Known(ConstVal::Int { ty: own, .. }) => *ty == Ty::Int(*own),
++            _ => true,
++        };
++        if fits { value } else { Value::Other }
++    }
++
+     fn rvalue(&mut self, rv: &Rvalue) -> Option<Value> {
+         Some(match rv {
+             Rvalue::Use(op) | Rvalue::Coerce(op) => self.operand(op)?,
+@@ -368,10 +417,13 @@ impl<'a> Iteration<'a> {
+                 _ => Value::Other,
+             },
+             Rvalue::Binary { op, lhs, rhs } => {
++                if !self.open && self.faults(*op, lhs, rhs) {
++                    return None;
++                }
+                 let (x, y) = (self.operand(lhs)?, self.operand(rhs)?);
+                 self.binary(*op, x, y)
+             }
+-            // Other values can consume an operand or allocate.
++            // Other values can consume an operand, allocate or fault.
+             _ => return None,
+         })
+     }
+@@ -475,6 +527,7 @@ impl<'a> Iteration<'a> {
+                     None if self.exact() => return None,
+                     None => self.effect(),
+                 };
++                let value = self.typed(*dst, value);
+                 let integer = matches!(self.func.locals[dst.index()].ty, Ty::Int(_));
+                 self.bind(
+                     *dst,
+@@ -486,7 +539,21 @@ impl<'a> Iteration<'a> {
+             }
+             StmtKind::BoundsCheck { dst, index, place } => {
+                 let index = self.operand(index)?;
+-                let value = self.index(place, index);
++                let access = self.access(place, index);
++                if !self.open {
++                    match &access {
++                        Some(access) if self.reads.contains(access) => {}
++                        Some(access) if self.exact() => self.reads.push(access.clone()),
++                        None if self.exact() => return None,
++                        // Only the original iteration faults here if this leaves the place.
++                        _ => {
++                            self.effect();
++                        }
++                    }
++                }
++                let bytes = matches!(self.field_type(place),
++                    Some(Ty::Slice(t) | Ty::Vec(t) | Ty::Array(t, _)) if **t == Ty::Int(IntTy::U8));
++                let value = access.filter(|_| bytes).map_or(Value::Other, Value::Index);
+                 self.bind(*dst, value);
+             }
+             StmtKind::Assign { place, src } if place.proj.is_empty() => {
+@@ -648,6 +715,14 @@ pub(super) fn analyze(
+     if equal.limits.is_empty() || !equal.limits.iter().all(shrinks) {
+         return None;
+     }
++    let mut reads = Vec::new();
++    for read in equal.reads.iter().filter(|read| !streams.contains(read)) {
++        let step = read.index.step(&cursors);
++        if step > 1 {
++            return None;
++        }
++        reads.push((read.clone(), step));
++    }
+ 
+     let mut results = Vec::new();
+     for order in [Ordering::Less, Ordering::Greater] {
+@@ -655,6 +730,7 @@ pub(super) fn analyze(
+             order,
+             limits: equal.limits.clone(),
+             streams: Some(streams.clone()),
++            reads: equal.reads.clone(),
+             ..start.clone()
+         };
+         let Flow::Leave(result) = unequal.run(head, cond, body)? else {
+@@ -681,10 +757,15 @@ pub(super) fn analyze(
+         cursors,
+         limits: equal.limits,
+         streams,
++        reads,
+         exit,
+     })
+ }
+ 
++#[cfg(test)]
++#[path = "stream_prefix_tests.rs"]
++mod tests;
++
+ /// Included in a library unit that skips a common prefix.
+ pub(super) const PRELUDE: &str = include_str!("stream_prefix.h");
+ 
+@@ -736,7 +817,7 @@ impl Function<'_, '_> {
+     }
+ 
+     /// Advance the cursors over equal bytes, or return at the first difference.
+-    /// A stream that would leave its slice skips nothing.
++    /// Nothing is skipped if a subscript would leave its sequence.
+     pub(super) fn skip_common_prefix(&mut self, plan: &Plan, span: Span) -> GenResult<()> {
+         self.out.open();
+         for (i, limit) in plan.limits.iter().enumerate() {
+@@ -772,6 +853,19 @@ impl Function<'_, '_> {
+             };
+             data.push(format!("{base}.{member} + {name}"));
+         }
++        for (i, (read, step)) in plan.reads.iter().enumerate() {
++            if plan.within(read) {
++                continue;
++            }
++            let start = self.sum(&read.index, span)?;
++            let len = self.length(&read.place, span)?.0;
++            if *step == 0 {
++                guards.push(format!("{start} < {len}"));
++            } else {
++                self.out.line(format!("const uint64_t read{i} = {start};"));
++                guards.push(format!("read{i} <= {len} && shared <= {len} - read{i}"));
++            }
++        }
+         let streams = data.join(", ");
+         self.out.begin(&format!("if ({})", guards.join(" && ")));
+         // A function that releases values at its exit leaves the return to the loop.
+diff --git a/crates/makoto-cgen/src/stream_prefix_tests.rs b/crates/makoto-cgen/src/stream_prefix_tests.rs
+new file mode 100644
+index 00000000..b3034d0a
+--- /dev/null
++++ b/crates/makoto-cgen/src/stream_prefix_tests.rs
+@@ -0,0 +1,361 @@
++//! The analysis itself, compared with an exact evaluation of the loop heads that it reads.
++use super::*;
++use num_bigint::BigInt;
++
++const BITS: [(&str, u32, bool); 9] = [
++    ("u8", 8, false),
++    ("u16", 16, false),
++    ("u32", 32, false),
++    ("u64", 64, false),
++    ("usize", 64, false),
++    ("u128", 128, false),
++    ("i32", 32, true),
++    ("i64", 64, true),
++    ("i128", 128, true),
++];
++
++fn program(source: &str) -> Program {
++    makoto_front::check_linked_package_as(
++        makoto_front::LanguageProfile::V0_2,
++        &[("src/main.mkt", source.as_bytes())],
++        &makoto_front::Options {
++            package: "cgen-tests".into(),
++            granted: None,
++        },
++        &[],
++    )
++    .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}\n{source}"))
++    .program
++}
++
++fn first_loop(block: &[Stmt]) -> Option<(&[Stmt], &Operand, &[Stmt])> {
++    block.iter().find_map(|stmt| match &stmt.kind {
++        StmtKind::While {
++            head, cond, body, ..
++        } => Some((head.as_slice(), cond, body.as_slice())),
++        _ => None,
++    })
++}
++
++fn plan(program: &Program) -> Option<Plan> {
++    let func = program
++        .fns
++        .iter()
++        .find(|f| f.name.to_string().ends_with("shape"))
++        .unwrap();
++    let (head, cond, body) = first_loop(func.body.as_deref().unwrap()).unwrap();
++    analyze(program, func, head, cond, body)
++}
++
++/// A loop over equal bytes whose head also tests `test`. `before` can bind its operands.
++fn shape(before: &str, test: &str) -> Program {
++    program(&format!(
++        "type Small = usize where self <= 1000;
++        struct Pair {{ first: usize, second: u32 }}
++        pub fn shape(a: &[u8], b: &[u8], i0: usize, n: usize, k: usize, r: &mut usize, q: &Pair) -> usize {{
++            let mut i = i0;
++            {before}
++            while i < a.len() && i < b.len() && {test} decreases a.len() - i {{
++                if a[i] != b[i] {{ return i; }}
++                i += 1;
++            }}
++            i
++        }}
++        fn main() {{}}"
++    ))
++}
++
++/// The parameters of `shape` by position, and the cursor.
++struct Entry([u64; 7]);
++
++impl Entry {
++    const LEN: u64 = 40;
++
++    fn sum(&self, sum: &Sum, cursor: LocalId) -> u64 {
++        sum.terms.iter().fold(sum.constant, |total, (term, k)| {
++            let value = match term {
++                Term::Local(id) if *id == cursor => self.0[2],
++                Term::Local(id) => self.0[id.index()],
++                Term::Field(_) => self.0[6],
++                Term::Length(_) => Self::LEN,
++                Term::Middle(_) => panic!("the skip never halves an interval"),
++            };
++            total.wrapping_add(k.wrapping_mul(value))
++        })
++    }
++
++    /// The number of iterations that the emitters compare at once.
++    fn shared(&self, plan: &Plan) -> u64 {
++        let [(cursor, 1)] = plan.cursors[..] else {
++            panic!("one cursor counts up")
++        };
++        let distance = |l: &Limit| {
++            let (low, high) = (self.sum(&l.low, cursor), self.sum(&l.high, cursor));
++            if l.ordered {
++                high.saturating_sub(low)
++            } else {
++                high.wrapping_sub(low)
++            }
++        };
++        plan.limits.iter().map(distance).min().unwrap()
++    }
++}
++
++/// An operand after its conversion to a type, or `None` if the conversion loses its value.
++fn converted(value: &BigInt, ty: &str, wrapping: bool) -> Option<BigInt> {
++    let Some((_, bits, signed)) = BITS.iter().find(|(name, ..)| *name == ty) else {
++        let negative = value.sign() == num_bigint::Sign::Minus;
++        return (ty == "BigInt" || !negative).then(|| value.clone());
++    };
++    let modulus = BigInt::from(1) << *bits;
++    let half: BigInt = &modulus >> 1;
++    let low = if *signed { -half } else { BigInt::from(0) };
++    let mut wrapped = (value - &low) % &modulus;
++    if wrapped.sign() == num_bigint::Sign::Minus {
++        wrapped += &modulus;
++    }
++    let wrapped = wrapped + low;
++    (wrapping || wrapped == *value).then_some(wrapped)
++}
++
++#[test]
++fn a_skip_never_passes_the_exact_end_of_a_limit() {
++    let interesting = [
++        0u64,
++        1,
++        2,
++        3,
++        5,
++        7,
++        8,
++        20,
++        39,
++        40,
++        41,
++        100,
++        127,
++        128,
++        129,
++        255,
++        256,
++        257,
++        65_535,
++        65_536,
++        1 << 31,
++        1 << 32,
++        (1 << 32) + 7,
++        1 << 63,
++        (1 << 63) + 3,
++        u64::MAX - 20,
++        u64::MAX - 1,
++        u64::MAX,
++    ];
++    let types = BITS
++        .iter()
++        .map(|(name, ..)| *name)
++        .chain(["BigInt", "BigUint"]);
++    let mut state = 88172645463325252u64;
++    let mut next = |n: usize| {
++        state ^= state << 13;
++        state ^= state >> 7;
++        state ^= state << 17;
++        (state % n as u64) as usize
++    };
++    let mut accepted = Vec::new();
++    for ty in types {
++        let big = ty.starts_with("Big");
++        for wrapping in [false, true] {
++            if big && wrapping {
++                continue;
++            }
++            let (cast, mark) = if wrapping { ("as%", "%") } else { ("as", "") };
++            for (form, left, op, right) in [
++                ("plain", 0, "<", 0),
++                ("sum below", 1, "<", 0),
++                ("difference above", 0, "<", 2),
++                ("sum reversed", 0, ">", 1),
++                ("sum differs", 1, "!=", 0),
++            ] {
++                let side = |x: &str, with: i32| match with {
++                    0 => format!("({x} {cast} {ty})"),
++                    1 => format!("(({x} {cast} {ty}) +{mark} (k {cast} {ty}))"),
++                    _ => format!("(({x} {cast} {ty}) -{mark} (k {cast} {ty}))"),
++                };
++                let (x, y) = if op == ">" { ("n", "i") } else { ("i", "n") };
++                let test = format!("{} {op} {}", side(x, left), side(y, right));
++                let Some(plan) = plan(&shape("", &test)) else {
++                    continue;
++                };
++                accepted.push(format!("{ty} {cast} {form}"));
++                assert_eq!(plan.limits.len(), 3, "{test}");
++                for _ in 0..600 {
++                    let mut pick = |near: usize| {
++                        if near == 0 {
++                            interesting[next(interesting.len())]
++                        } else {
++                            next(near) as u64
++                        }
++                    };
++                    let (start, n, k) = (pick(41), pick(0), pick(0));
++                    // The exact values of the original head, which a fault also ends.
++                    let holds = |i: u64| {
++                        let value = |x: u64, with: i32| {
++                            let x = converted(&x.into(), ty, wrapping)?;
++                            let k = converted(&k.into(), ty, wrapping)?;
++                            match with {
++                                0 => Some(x),
++                                1 => converted(&(x + k), ty, wrapping),
++                                _ => converted(&(x - k), ty, wrapping),
++                            }
++                        };
++                        let (x, y) = if op == ">" { (n, i) } else { (i, n) };
++                        let (x, y) = (value(x, left)?, value(y, right)?);
++                        Some(match op {
++                            "<" => x < y,
++                            ">" => x > y,
++                            _ => x != y,
++                        })
++                    };
++                    let entry = Entry([0, 0, start, n, k, 0, 0]);
++                    let shared = entry.shared(&plan);
++                    for i in start..start.saturating_add(shared) {
++                        match holds(i) {
++                            Some(true) => {}
++                            Some(false) => panic!("{test}: i0 = {start}, n = {n}, k = {k}"),
++                            // No proof admits this entry.
++                            None => break,
++                        }
++                    }
++                }
++            }
++        }
++    }
++    // Only these types have the arithmetic of the sums.
++    let expected: Vec<_> = ["u64", "usize"]
++        .iter()
++        .flat_map(|ty| {
++            ["as", "as%"].into_iter().flat_map(move |cast| {
++                [
++                    "plain",
++                    "sum below",
++                    "difference above",
++                    "sum reversed",
++                    "sum differs",
++                ]
++                .map(|form| format!("{ty} {cast} {form}"))
++            })
++        })
++        .collect();
++    assert_eq!(accepted, expected);
++}
++
++#[test]
++fn a_value_keeps_its_sum_only_in_an_unsigned_64_bit_type() {
++    // The bindings, the test and whether the analysis can follow it.
++    let cases = [
++        (
++            "a widened limit",
++            "let m = (n % 100) as u32;",
++            "i < (m as usize)",
++            true,
++        ),
++        (
++            "a widened u64",
++            "let m = (n % 100) as u8;",
++            "(i as u64) < (m as u64)",
++            true,
++        ),
++        ("a borrowed limit", "", "i < r", true),
++        ("a field", "", "i < q.first", true),
++        ("a narrow field", "", "i < (q.second as usize)", true),
++        (
++            "a refined limit",
++            "let m: Small = n % 1000;",
++            "i < m",
++            false,
++        ),
++        (
++            "a sum in 32 bits",
++            "let m = (n % 100) as u32;",
++            "i < ((m +% 7) as usize)",
++            false,
++        ),
++        ("a limit in 32 bits", "", "(i as% u32) < (n as% u32)", false),
++        ("a truncated sum", "", "((i +% k) as% u32) < 100", false),
++        ("a truncated limit", "", "i < ((n as% u32) as usize)", false),
++        ("a signed limit", "", "(i as% i64) < (n as% i64)", false),
++        (
++            "a signed round trip",
++            "",
++            "i < (((n as% i64) -% 3) as% usize)",
++            false,
++        ),
++        (
++            "a wide difference",
++            "",
++            "(i as u128) < (n as u128) -% (k as u128)",
++            false,
++        ),
++        (
++            "a wide signed difference",
++            "",
++            "(i as i128) < (n as i128) - (k as i128)",
++            false,
++        ),
++        (
++            "a wide round trip",
++            "",
++            "i < (((n as u128) +% (k as u128)) as% usize)",
++            false,
++        ),
++        (
++            "an exact difference",
++            "",
++            "(i as BigInt) < (n as BigInt) - (k as BigInt)",
++            false,
++        ),
++        (
++            "an exact sum",
++            "",
++            "(i as BigUint) + (k as BigUint) < (n as BigUint)",
++            false,
++        ),
++        (
++            "an exact product",
++            "",
++            "(i as BigUint) * 4 < (n as BigUint)",
++            false,
++        ),
++        (
++            "an exact literal",
++            "",
++            "(i as BigInt) - 5 < (n as BigInt)",
++            false,
++        ),
++        (
++            "an exact narrow limit",
++            "let m = n as% u32;",
++            "(i as BigInt) < (m as BigInt) - 5",
++            false,
++        ),
++        (
++            "an exact value",
++            "let m = n as BigInt;",
++            "(i as BigInt) + 1 < m",
++            false,
++        ),
++        (
++            "a conversion of a sum",
++            "",
++            "((i +% k) as BigInt) < (n as BigInt)",
++            false,
++        ),
++        ("a bit pattern", "", "i < (n & 15)", false),
++        ("a complement", "", "i < !n", false),
++        ("a remainder", "", "i < n % 7", false),
++    ];
++    for (name, before, test, follows) in cases {
++        let found = plan(&shape(before, test)).is_some();
++        assert_eq!(found, follows, "{name}: {test}");
++    }
++}
+diff --git a/kotowari/05-toolchain.md b/kotowari/05-toolchain.md
+index d0dff1a2..ed40c332 100644
+--- a/kotowari/05-toolchain.md
++++ b/kotowari/05-toolchain.md
+@@ -875,8 +875,9 @@ in 0 through 2. Checked mode has no inline output.
+ 
+ A loop that compares two byte streams inside the borrowed slices can skip
+ their common prefix, as in a release C library (§7.1). The skip uses slice
+-ranges that it has checked against the lengths. A stream that would leave
+-its slice skips nothing, so the original loop panics at the same subscript.
++ranges that it has checked against the lengths. Any other subscript of a
++skipped iteration is checked first as well. If one of them would leave its
++slice, nothing is skipped, and the original loop panics at the same subscript.
+ 
+ The inline emitter also recognizes the length of a common byte prefix.
+ Both shared slices must be scanned from zero with the same unit-step
+@@ -2132,15 +2133,24 @@ The emitter is kept small enough to inspect, and obeys:
+   streams before the loop that compares them. The streams can be ranges of one
+   buffer, or of slices, arrays and vectors in local values and struct fields.
+   The [analysis](../crates/makoto-cgen/src/stream_prefix.rs) evaluates one
+-  iteration for two equal bytes. That iteration may only move each cursor by one
+-  and must end closer to every limit that it tests. Both subscripts must advance
+-  by one. The analysis then evaluates a smaller and a larger left byte. Neither
+-  may continue the loop. The smallest distance to a limit at the entry gives
+-  the number of bytes to compare. The comparison runs only if both ranges lie
+-  within their sequences. It reads whole words inside those ranges and uses
+-  `memcmp` to order more than 32 bytes. If a difference returns constants or the
+-  position without other effects, the function returns immediately. Otherwise
+-  the cursors move to the first difference. They also do so in a function that
++  iteration for two equal bytes. That iteration may only move each cursor by one.
++  It must test at least one limit. Each test besides the one of the two bytes must
++  compare values of an unsigned 64-bit type whose distance falls by one per
++  iteration. The analysis follows such values modulo 2^64, as release arithmetic
++  computes them.
++  It stops following a value that changes to another type, and starts again only
++  when a narrower unsigned value widens to 64 bits. A loop whose limit is computed
++  in `BigInt`, `BigUint`, a signed or a 128-bit type is therefore not rewritten.
++  Both compared subscripts must advance by one. Every other subscript of the
++  iteration must advance by one or stay fixed. A division or shift needs a
++  constant right operand that cannot fault. The analysis then evaluates a smaller
++  and a larger left byte. Neither may continue the loop. The smallest distance to
++  a limit at the entry gives the number of bytes to compare. The comparison runs
++  only if every subscript that it passes over lies within its sequence. It reads
++  whole words inside the two ranges and uses `memcmp` to order more than 32 bytes.
++  If a difference returns constants or the position, and has no other effect,
++  subscript or possible fault, the function returns immediately. Otherwise the
++  cursors move to the first difference. They also do so in a function that
+   releases big integers at its exit. The original loop always follows. It
+   runs the remaining iterations, including those of a range that leaves its
+   sequence. Checked builds and standalone executables retain the source loop.
+@@ -2212,7 +2222,9 @@ The emitter is kept small enough to inspect, and obeys:
+   together, stays within the distance from those cursors to their limits. That distance
+   at the entry has to fit behind the cursor. This covers a filter that appends each
+   element at most once, and a merge or intersection. A failing condition selects the
+-  original loop with its per-access checks. Other cursors keep their checks, which the
++  original loop with its per-access checks. A subscript or limit that reads a scalar
++  through a reference never qualifies, because a foreign caller could make the reference
++  overlap a stored element. Other cursors keep their checks, which the
+   processor predicts. An entry test would slow short loops.
+ - **Loops in 0.2 programs.** The loop forms above depend on the statements and types of
+   the loop itself. A loop with only 0.1 statements and values compiles in the same way

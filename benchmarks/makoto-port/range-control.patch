@@ -1,0 +1,39 @@
+--- a/crates/kasumi-query/makoto/intake/inline.rs
++++ b/crates/kasumi-query/makoto/intake/inline.rs
+@@ -28,11 +28,6 @@
+ // Generated from Makoto Core with --release --library-json --inline-rust.
+ const _: () = assert!(usize::BITS == 64);
+ #[inline(always)]
+-#[allow(dead_code)]
+-pub fn predicate_makoto_6kasumi_6intake_dictionary(v0: u64, v1: bool, v2: u64) -> bool {
+-    !v1 && (1u64..=8u64).contains(&v0) && v2 != 0
+-}
+-#[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+ pub fn makoto_6kasumi_6intake_dictionary(v0: u64, v1: u8, v2: u64) -> u8 {
+--- a/crates/kasumi-query/src/group_counts/intake.rs
++++ b/crates/kasumi-query/src/group_counts/intake.rs
+@@ -4,7 +4,6 @@
+ pub(super) const MAX_POSTINGS: usize = 8;
+ 
+ #[cfg(feature = "makoto-counts")]
+-#[allow(dead_code)] // The numeric dictionary export accompanies its Boolean entry.
+ mod inline {
+     // Keep the host's fixed arrays in sync with the two source contracts.
+     const _: () = assert!(super::MAX_POSTINGS == 8 && super::classify::MAX_VALUES == 8);
+@@ -41,11 +40,11 @@
+     let array = matches!(kind, ScalarType::StringArray | ScalarType::NumberArray);
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        return inline::predicate_makoto_6kasumi_6intake_dictionary(
++        return inline::makoto_6kasumi_6intake_dictionary(
+             values as u64,
+-            array,
++            u8::from(array),
+             rows as u64,
+-        );
++        ) == 1;
+     }
+     (1..=classify::MAX_VALUES).contains(&values) && !array && rows != 0
+ }

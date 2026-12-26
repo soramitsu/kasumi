@@ -1,0 +1,33 @@
+load { 291.48 309.28 318.29 }
+OFFON query_ready repeats=450 pairs=178 p_pairs=16 control_pairs=15 p_control_pairs=9 p_ratio=0.9540 p_cycles=0.9533 p_control=1.0347 off_ns=2910.6 on_ns=3021.8 off_instructions=51789 on_instructions=53107
+OFFON query_deferred repeats=116 pairs=88 p_pairs=16 control_pairs=47 p_control_pairs=8 p_ratio=1.0199 p_cycles=1.0202 p_control=0.9779 off_ns=6769.4 on_ns=6720.9 off_instructions=111743 on_instructions=112387
+OFFON query_eq repeats=443 pairs=92 p_pairs=16 control_pairs=40 p_control_pairs=8 p_ratio=0.9848 p_cycles=0.9843 p_control=0.9856 off_ns=2933.9 on_ns=2987.1 off_instructions=51772 on_instructions=53079
+OFFON query_in_8 repeats=461 pairs=73 p_pairs=16 control_pairs=15 p_control_pairs=8 p_ratio=0.9709 p_cycles=0.9719 p_control=1.0188 off_ns=3221.0 on_ns=3314.7 off_instructions=57684 on_instructions=58880
+OFFON query_not repeats=459 pairs=48 p_pairs=16 control_pairs=18 p_control_pairs=8 p_ratio=0.9845 p_cycles=0.9842 p_control=1.0244 off_ns=3028.3 on_ns=3045.8 off_instructions=53501 on_instructions=54144
+OFFON query_in_8_top repeats=633 pairs=57 p_pairs=16 control_pairs=37 p_control_pairs=8 p_ratio=0.9573 p_cycles=0.9567 p_control=1.0155 off_ns=2223.1 on_ns=2328.9 off_instructions=39264 on_instructions=40547
+OFFON query_by_row_eq repeats=80 pairs=38 p_pairs=16 control_pairs=39 p_control_pairs=8 p_ratio=1.0165 p_cycles=1.0208 p_control=0.9908 off_ns=7565.4 on_ns=7482.3 off_instructions=131541 on_instructions=132587
+OFFON query_by_row_not repeats=195 pairs=68 p_pairs=16 control_pairs=100 p_control_pairs=7 p_ratio=1.0129 p_cycles=1.0130 p_control=0.9889 off_ns=7304.0 on_ns=7227.4 off_instructions=131867 on_instructions=132298
+OFFON query_small_not_one repeats=344 pairs=125 p_pairs=16 control_pairs=15 p_control_pairs=9 p_ratio=0.9150 p_cycles=0.9153 p_control=0.9763 off_ns=1615.0 on_ns=1724.3 off_instructions=28317 on_instructions=29510
+OFFON query_small_by_row_not_one repeats=218 pairs=127 p_pairs=16 control_pairs=58 p_control_pairs=8 p_ratio=1.0026 p_cycles=1.0028 p_control=1.0177 off_ns=3608.4 on_ns=3640.7 off_instructions=63328 on_instructions=63755
+OFFON query_full_half repeats=194 pairs=129 p_pairs=16 control_pairs=100 p_control_pairs=6 p_ratio=1.0133 p_cycles=1.0137 p_control=0.9810 off_ns=5829.1 on_ns=5744.7 off_instructions=94959 on_instructions=94172
+OFFON query_full_not_one repeats=204 pairs=59 p_pairs=16 control_pairs=71 p_control_pairs=8 p_ratio=1.0339 p_cycles=1.0337 p_control=1.0199 off_ns=3908.3 on_ns=3785.0 off_instructions=69133 on_instructions=65508
+OFFON query_full_by_row_not_one repeats=42 pairs=200 p_pairs=13 control_pairs=100 p_control_pairs=3 p_ratio=1.0200 p_cycles=1.0204 p_control=0.9715 off_ns=34347.2 on_ns=33725.2 off_instructions=538489 on_instructions=537243
+OFFON write_8x3_class repeats=282 pairs=156 p_pairs=16 control_pairs=100 p_control_pairs=4 p_ratio=0.9690 p_cycles=0.9702 p_control=1.0076 off_ns=2876.0 on_ns=2998.9 off_instructions=42192 on_instructions=43839
+OFFON write_8x3_row repeats=213 pairs=200 p_pairs=11 control_pairs=100 p_control_pairs=5 p_ratio=0.9283 p_cycles=0.9280 p_control=1.0312 off_ns=3169.2 on_ns=3359.5 off_instructions=46455 on_instructions=47575
+OFFON write_8x3_new_row repeats=355 pairs=164 p_pairs=16 control_pairs=100 p_control_pairs=6 p_ratio=0.9183 p_cycles=0.9150 p_control=0.9594 off_ns=3262.1 on_ns=3607.6 off_instructions=50334 on_instructions=51890
+OFFON write_8x3_new_class repeats=198 pairs=95 p_pairs=16 control_pairs=56 p_control_pairs=8 p_ratio=1.0009 p_cycles=1.0008 p_control=0.9889 off_ns=3137.6 on_ns=3131.9 off_instructions=46295 on_instructions=47408
+OFFON write_8x3_insert repeats=262 pairs=179 p_pairs=16 control_pairs=89 p_control_pairs=8 p_ratio=0.9798 p_cycles=0.9818 p_control=1.0153 off_ns=3824.2 on_ns=3898.1 off_instructions=54607 on_instructions=56633
+OFFON write_8x3_delete repeats=227 pairs=105 p_pairs=16 control_pairs=76 p_control_pairs=8 p_ratio=0.9615 p_cycles=0.9617 p_control=1.0178 off_ns=2998.5 on_ns=3168.4 off_instructions=43709 on_instructions=46070
+OFFON write_8x3_batch_of_20 repeats=38 pairs=190 p_pairs=16 control_pairs=100 p_control_pairs=5 p_ratio=0.9547 p_cycles=0.9529 p_control=0.9787 off_ns=39348.7 on_ns=41098.7 off_instructions=584335 on_instructions=595703
+OFFON write_8x3_other_field repeats=206 pairs=166 p_pairs=16 control_pairs=39 p_control_pairs=8 p_ratio=0.9854 p_cycles=0.9863 p_control=1.0139 off_ns=2018.4 on_ns=2067.6 off_instructions=29488 on_instructions=30337
+OFFON write_63x7_class repeats=328 pairs=184 p_pairs=16 control_pairs=75 p_control_pairs=8 p_ratio=0.9373 p_cycles=0.9372 p_control=0.9746 off_ns=3261.6 on_ns=3504.8 off_instructions=46938 on_instructions=48712
+OFFON write_63x7_row repeats=261 pairs=159 p_pairs=16 control_pairs=71 p_control_pairs=8 p_ratio=0.9450 p_cycles=0.9443 p_control=0.9742 off_ns=3501.8 on_ns=3776.7 off_instructions=51490 on_instructions=52920
+OFFON write_63x7_new_row repeats=268 pairs=200 p_pairs=12 control_pairs=100 p_control_pairs=7 p_ratio=0.9822 p_cycles=0.9825 p_control=0.9572 off_ns=5596.0 on_ns=5795.5 off_instructions=90042 on_instructions=91183
+OFFON write_63x7_new_class repeats=176 pairs=167 p_pairs=16 control_pairs=36 p_control_pairs=8 p_ratio=0.9887 p_cycles=0.9879 p_control=0.9811 off_ns=3981.1 on_ns=3962.7 off_instructions=55272 on_instructions=55724
+OFFON write_63x7_insert repeats=322 pairs=200 p_pairs=14 control_pairs=100 p_control_pairs=7 p_ratio=0.9727 p_cycles=0.9726 p_control=0.9925 off_ns=4239.5 on_ns=4422.2 off_instructions=60706 on_instructions=62465
+OFFON write_63x7_delete repeats=375 pairs=200 p_pairs=12 control_pairs=100 p_control_pairs=7 p_ratio=0.9656 p_cycles=0.9657 p_control=0.9949 off_ns=3900.3 on_ns=4012.7 off_instructions=54846 on_instructions=56815
+OFFON write_63x7_batch_of_20 repeats=22 pairs=200 p_pairs=10 control_pairs=88 p_control_pairs=8 p_ratio=0.9827 p_cycles=0.9831 p_control=1.0206 off_ns=54766.1 on_ns=57016.1 off_instructions=747192 on_instructions=759164
+OFFON write_63x7_other_field repeats=214 pairs=146 p_pairs=16 control_pairs=39 p_control_pairs=8 p_ratio=0.9060 p_cycles=0.9053 p_control=0.9910 off_ns=2036.8 on_ns=2250.1 off_instructions=29933 on_instructions=30703
+OFFON build_8x3 repeats=10 pairs=151 p_pairs=16 control_pairs=100 p_control_pairs=6 p_ratio=0.9809 p_cycles=0.9811 p_control=0.9946 off_ns=139439.5 on_ns=142337.5 off_instructions=2134448 on_instructions=2165592
+OFFON build_63x7 repeats=1 pairs=200 p_pairs=8 control_pairs=72 p_control_pairs=8 p_ratio=0.9818 p_cycles=0.9807 p_control=1.0058 off_ns=1116000.5 on_ns=1119000.0 off_instructions=15841020 on_instructions=16019454
+load { 360.19 321.85 319.20 }

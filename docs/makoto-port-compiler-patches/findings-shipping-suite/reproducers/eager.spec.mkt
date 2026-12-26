@@ -1,0 +1,6 @@
+pub fn inclusive(complete: u8, requested: u8, lower: u8) -> u8
+    ensures complete != 0 ==> result == requested
+    ensures complete == 0 && lower == 0 ==> result == 1
+    ensures complete == 0 && lower != 0 ==> result == 0;
+example inclusive(0, 0, 0) admits 1;
+example inclusive(0, 1, 1) forbids 1;

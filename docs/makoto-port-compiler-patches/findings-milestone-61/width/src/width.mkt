@@ -1,0 +1,34 @@
+pub fn plain(x: u64) -> u64 {
+    let mut n = x;
+    let mut count: u64 = 0;
+    while n > 0
+        invariant count <= 64
+        invariant count + digits(n as int, 64 - count) == digits(x as int, 64)
+        decreases n
+    {
+        if count == 64 {
+            return 64;
+        }
+        n = n / 2;
+        count += 1;
+    }
+    count
+}
+
+pub fn ghosted(x: u64) -> u64 {
+    let mut n = x;
+    let mut count: u64 = 0;
+    while n > 0
+        invariant count <= 64
+        invariant count + digits(n as int, 64 - count) == digits(x as int, 64)
+        decreases n
+    {
+        ghost let was = n;
+        if count == 64 {
+            return 64;
+        }
+        n = n / 2;
+        count += 1;
+    }
+    count
+}

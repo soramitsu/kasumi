@@ -1,0 +1,86 @@
+// Calibration for the reliability of an existing covering-index offer.
+// In each pair only the primary row order and the domain offset change.
+fn group_size(s: usize) -> usize {
+    if (s / 2) % 2 == 0 { 3usize } else { 4usize }
+}
+fn scramble(i: u32) -> u32 {
+    let mut a = i % 500;
+    let mut b = (i / 500) % 200;
+    a = (a +% other_draw(b + 51120)) % 500;
+    b = (b +% other_draw(a + 77193)) % 200;
+    a = (a +% other_draw(b + 17331)) % 500;
+    b = (b +% other_draw(a + 86551)) % 200;
+    a +% 500 *% b
+}
+fn gate_record(id: usize, s: usize) -> [u32; 4] {
+    let p = (id % 100000) as u32;
+    let i = if s % 2 == 0 { p } else { scramble(p) };
+    let g = ((s / 2) % 8) as u32;
+    let offset = 31000000u32 +% ((s % 16) as u32) *% 20000;
+    let mut v = [0u32; 4];
+    let mut d = 0usize;
+    while d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let k = d as u32;
+        let salt = 4209u32 +% g *% 140303 +% k *% 3011001;
+        let z = other_draw(salt +% i);
+        let channels = if g == 1 || g == 4 { 4u32 } else { 8u32 };
+        let phase = (i % channels) *% (10000 / channels);
+        let mut x = (i / 10 +% phase +% k *% 1867 +% z % 13) % 10000;
+        if g == 2 || g == 3 {
+            let run = if g == 2 { 55u32 } else { 233u32 +% 14 *% k };
+            x = other_draw(salt +% i / run);
+        }
+        if g == 4 || g == 5 {
+            x = (i / 10 +% (k +% 1) *% phase +% z % 175) % 10000;
+        }
+        if g == 6 || g == 7 {
+            let run = if k == g % 3 { 113u32 } else { 37u32 };
+            x = if k == 0 { z } else { other_draw(salt +% i / run) };
+        }
+        v[d] = offset +% x;
+        d = d + 1;
+    }
+    v
+}
+fn gate_query(s: usize, j: usize) -> [u32; 8] {
+    let offset = 31000000u32 +% ((s % 16) as u32) *% 20000;
+    let g = ((s / 2) % 8) as u32;
+    let widths = [
+        540u32,
+        980,
+        1430,
+        1790,
+        2150,
+        2380,
+        2650,
+        2930,
+        3440,
+        3810,
+        4260,
+        4730,
+        5160,
+        5810,
+        6450,
+        7320,
+    ];
+    let mut q = [0u32; 8];
+    let mut d = 0usize;
+    while d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let seed = 109u32 *% g +% 751 *% (j as% u32) +% 270001 *% (d as u32);
+        let w = widths[j % 16] +% other_draw(seed) % 850;
+        if w >= 10000 {
+            return [0; 8];
+        }
+        let start = other_draw(seed +% 16207) % (10000u32 -% w);
+        q[2 * d] = offset +% start;
+        q[2 * d + 1] = offset +% start +% w -% 1;
+        d = d + 1;
+    }
+    q
+}

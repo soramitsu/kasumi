@@ -1,0 +1,6 @@
+/// Equality of two word slices. The sum needs heap storage that every exit must release.
+pub fn same(a: &[u32], b: &[u32], x: BigUint) -> bool
+    ensures result ==> a.len() == b.len();
+
+example same([1, 2], [1, 2], 0) == true;
+example same([1], [1, 2], 0) != true;

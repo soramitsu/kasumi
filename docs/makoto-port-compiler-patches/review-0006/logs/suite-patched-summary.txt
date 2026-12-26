@@ -1,0 +1,31 @@
+start Wed Dec 23 21:27:30 JST 2026 21:27  up 6 days, 11:19, 5 users, load averages: 225.14 222.34 212.02
+cgen exit 0 589s | 300 passed; 0 failed; 1 ignored |  | load 219.65 232.35 223.53
+makotoc exit 0 587s | 17 passed; 0 failed; 1 ignored |  | load 339.12 314.12 270.49
+word_order exit 0 36s | 1 passed; 0 failed; 0 ignored |  | load 341.85 317.51 273.48
+byte_order exit 0 174s | 1 passed; 0 failed; 0 ignored |  | load 335.73 326.71 285.55
+byte_loops exit 0 59s | 1 passed; 0 failed; 0 ignored |  | load 344.91 330.86 289.89
+signed_product exit 0 16s | 1 passed; 0 failed; 0 ignored |  | load 343.42 331.23 290.74
+projected_calls exit 0 14s | 2 passed; 0 failed; 0 ignored |  | load 345.28 332.23 291.81
+range_checks exit 0 37s | 13 passed; 0 failed; 0 ignored |  | load 343.91 333.56 294.15
+utf8_words exit 0 19s | 4 passed; 0 failed; 0 ignored |  | load 340.04 333.29 294.96
+parallel_loops exit 0 42s | 17 passed; 0 failed; 0 ignored |  | load 340.38 334.30 297.10
+slice_sum exit 0 17s | 2 passed; 0 failed; 0 ignored |  | load 336.56 333.89 297.82
+slice_compare exit 0 95s | 4 passed; 0 failed; 0 ignored |  | load 321.80 329.67 300.01
+services_reserve exit 0 13s | 4 passed; 0 failed; 0 ignored |  | load 309.86 326.58 299.42
+predicate_reuse exit 0 15s | 1 passed; 0 failed; 0 ignored |  | load 305.46 324.79 299.26
+sha256_block exit 0 20s | 11 passed; 0 failed; 0 ignored |  | load 305.10 323.52 299.40
+delimiter_scan exit 0 56s | 8 passed; 0 failed; 0 ignored |  | load 299.53 319.03 299.25
+bigint exit 0 271s | 7 passed; 0 failed; 0 ignored |  | load 249.99 288.21 291.54
+services_acceptance exit 0 6981s | 46 passed; 0 failed; 18 ignored |  | load 111.90 151.14 180.41
+binary_input exit 0 9s | 7 passed; 0 failed; 2 ignored |  | load 110.11 149.46 179.47
+constant_tables exit 0 2s | 3 passed; 0 failed; 0 ignored |  | load 110.11 149.46 179.47
+crc_loop exit 0 10s | 12 passed; 0 failed; 0 ignored |  | load 112.74 148.73 178.86
+compat exit 0 53s | 27 passed; 0 failed; 0 ignored |  | load 111.61 142.27 174.56
+checked_cast exit 0 2s | 1 passed; 0 failed; 0 ignored |  | load 111.61 142.27 174.56
+checked_sum exit 0 10s | 1 passed; 0 failed; 0 ignored |  | load 111.28 140.71 173.44
+byte_count exit 0 18s | 4 passed; 0 failed; 0 ignored |  | load 110.49 139.08 172.29
+directional_copy exit 0 5s | 4 passed; 0 failed; 0 ignored |  | load 109.01 138.30 171.82
+core_golden exit 0 5s | 1 passed; 0 failed; 1 ignored |  | load 106.93 137.38 171.30
+gate exit 0 35s | 3 passed; 0 failed; 12 ignored |  | load 100.86 132.49 168.14
+replace_and_approval exit 0 22s | 10 passed; 0 failed; 3 ignored |  | load 102.65 130.39 166.35
+finished Thu Dec 24 00:01:17 JST 2026  0:01  up 6 days, 13:53, 5 users, load averages: 102.65 130.39 166.35

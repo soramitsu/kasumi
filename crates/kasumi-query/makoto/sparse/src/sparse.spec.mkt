@@ -1,0 +1,145 @@
+pub fn cutoff(universe: u64) -> u64
+    ensures universe <= 8 * result
+    ensures 8 * result < universe + 8;
+example cutoff(0) == 0;
+example cutoff(1) == 1;
+example cutoff(7) == 1;
+example cutoff(8) == 1;
+example cutoff(9) == 2;
+example cutoff(64) == 8;
+example cutoff(65) == 9;
+example cutoff(65) != 8;
+example cutoff(18446744073709551615) == 2305843009213693952;
+
+pub fn single(rows: u64, cutoff: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> 2 <= rows && rows < cutoff;
+example single(0, 8) == 0;
+example single(1, 8) == 0;
+example single(2, 8) == 1;
+example single(8, 8) != 1;
+example single(8, 9) == 1;
+example single(18446744073709551615, 18446744073709551615) == 0;
+
+pub fn below(rows: u64, cutoff: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> rows < cutoff;
+example below(0, 0) == 0;
+example below(0, 1) == 1;
+example below(7, 8) == 1;
+example below(8, 8) == 0;
+example below(9, 8) != 1;
+example below(18446744073709551614, 18446744073709551615) == 1;
+
+pub fn multiple(values: u64, rows: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> values > 0 && 2 * values <= rows;
+example multiple(0, 0) == 0;
+example multiple(0, 4) != 1;
+example multiple(3, 5) == 0;
+example multiple(3, 6) == 1;
+example multiple(3, 7) == 1;
+example multiple(9223372036854775807, 18446744073709551615) == 1;
+example multiple(9223372036854775808, 18446744073709551615) == 0;
+
+pub fn narrow(remaining: u64, collection: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> 8 * remaining < collection;
+example narrow(0, 0) == 0;
+example narrow(0, 1) == 1;
+example narrow(1, 7) == 0;
+example narrow(1, 8) != 1;
+example narrow(1, 9) == 1;
+example narrow(7, 64) == 1;
+example narrow(8, 64) == 0;
+example narrow(8, 65) == 1;
+example narrow(2305843009213693951, 18446744073709551608) == 0;
+example narrow(2305843009213693951, 18446744073709551615) == 1;
+example narrow(2305843009213693952, 18446744073709551615) == 0;
+example narrow(18446744073709551615, 18446744073709551615) == 0;
+
+pub fn limit(budget: u64) -> u64
+    ensures budget <= 4096 ==> result == budget
+    ensures budget > 4096 ==> result == 4096;
+example limit(0) == 0;
+example limit(4095) == 4095;
+example limit(4096) == 4096;
+example limit(4097) == 4096;
+example limit(4097) != 4097;
+example limit(18446744073709551615) == 4096;
+
+pub fn stop(total: u64, visited: u64, limit: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> total > limit || visited >= limit;
+example stop(0, 0, 0) == 1;
+example stop(1, 0, 1) == 0;
+example stop(2, 0, 1) == 1;
+example stop(4, 5, 5) == 1;
+example stop(4096, 4095, 4096) == 0;
+example stop(4097, 4095, 4096) == 1;
+example stop(4096, 4096, 4096) == 1;
+example stop(4096, 4095, 4096) != 1;
+example stop(18446744073709551615, 0, 18446744073709551615) == 0;
+
+pub fn broad(universe: u64, total: u64) -> u64
+    ensures universe >= total ==> result == universe
+    ensures universe < total ==> result == total;
+example broad(0, 0) == 0;
+example broad(4, 5) == 5;
+example broad(4, 5) != 4;
+example broad(6, 5) == 6;
+example broad(4096, 4096) == 4096;
+example broad(18446744073709551615, 0) == 18446744073709551615;
+example broad(1, 18446744073709551615) == 18446744073709551615;
+
+pub fn minimum(a: u64, b: u64) -> u64
+    ensures a <= b ==> result == a
+    ensures b < a ==> result == b;
+example minimum(0, 0) == 0;
+example minimum(0, 7) == 0;
+example minimum(7, 0) == 0;
+example minimum(4, 5) == 4;
+example minimum(5, 4) != 5;
+example minimum(18446744073709551615, 18446744073709551614) == 18446744073709551614;
+example minimum(18446744073709551615, 18446744073709551615) == 18446744073709551615;
+
+pub fn existence(wanted: u8, resident: u8) -> u8
+    ensures result <= 2
+    ensures result == 0 <==> wanted != 0
+    ensures result == 1 <==> wanted == 0 && resident != 0
+    ensures result == 2 <==> wanted == 0 && resident == 0;
+example existence(1, 0) == 0;
+example existence(1, 1) == 0;
+example existence(0, 1) == 1;
+example existence(0, 0) == 2;
+example existence(0, 0) != 1;
+example existence(255, 1) == 0;
+example existence(0, 255) == 1;
+
+pub fn scheduled(range: u8, pass: u8) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> range == pass;
+example scheduled(0, 0) == 1;
+example scheduled(1, 0) == 0;
+example scheduled(0, 1) == 0;
+example scheduled(1, 1) == 1;
+example scheduled(255, 1) != 1;
+example scheduled(255, 255) == 1;
+
+pub fn priority(au: u8, an: u64, ap: u64, bu: u8, bn: u64, bp: u64) -> u8
+    ensures au < bu ==> result == 0
+    ensures au > bu ==> result == 2
+    ensures au == bu && an < bn ==> result == 0
+    ensures au == bu && an > bn ==> result == 2
+    ensures au == bu && an == bn && ap < bp ==> result == 0
+    ensures au == bu && an == bn && ap > bp ==> result == 2
+    ensures au == bu && an == bn && ap == bp ==> result == 1;
+example priority(0, 18446744073709551615, 1, 1, 0, 0) == 0;
+example priority(1, 0, 0, 0, 18446744073709551615, 1) == 2;
+example priority(0, 8, 2, 0, 9, 1) == 0;
+example priority(0, 8, 0, 0, 7, 1) == 2;
+example priority(0, 8, 0, 0, 8, 1) == 0;
+example priority(1, 0, 1, 1, 0, 0) == 2;
+example priority(1, 0, 0, 1, 0, 0) == 1;
+example priority(255, 0, 0, 1, 0, 0) != 1;
+example priority(0, 0, 18446744073709551615, 0, 0, 0) == 2;

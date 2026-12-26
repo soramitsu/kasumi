@@ -1,0 +1,6 @@
+pub fn scaled(hi: u64, lo: u64, e: u64, out_hi: &mut u64, out_lo: &mut u64) -> u32
+    ensures result <= 1
+    ensures e > 38 ==> result == 0;
+example scaled(0, 7, 1, 0 => 0, 0 => 70) == 1;
+example scaled(0, 7, 39, 0 => 0, 0 => 0) == 0;
+example scaled(0, 7, 39, 0 => 0, 0 => 0) != 1;

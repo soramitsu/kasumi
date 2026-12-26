@@ -1,0 +1,32 @@
+pub fn nonempty(count: u64) -> u8
+    ensures count == 0 ==> result == 0
+    ensures count > 0 ==> result == 1;
+example nonempty(0) == 0;
+example nonempty(1) == 1;
+example nonempty(2) != 0;
+example nonempty(18446744073709551615) == 1;
+
+pub fn advance(used: u64) -> u64
+    ensures used < 64 ==> result == used + 1
+    ensures used >= 64 ==> result == used
+    ensures used <= 64 ==> result <= 64;
+example advance(0) == 1;
+example advance(1) == 2;
+example advance(62) == 63;
+example advance(63) == 64;
+example advance(64) == 64;
+example advance(64) != 65;
+example advance(65) == 65;
+example advance(18446744073709551615) == 18446744073709551615;
+
+pub fn partition(limit: u64, used: u64) -> u8
+    ensures limit < used ==> result == 1
+    ensures limit >= used ==> result == 0;
+example partition(0, 0) == 0;
+example partition(0, 1) == 1;
+example partition(4, 5) == 1;
+example partition(5, 5) != 1;
+example partition(6, 5) == 0;
+example partition(63, 64) == 1;
+example partition(64, 64) == 0;
+example partition(18446744073709551615, 64) == 0;

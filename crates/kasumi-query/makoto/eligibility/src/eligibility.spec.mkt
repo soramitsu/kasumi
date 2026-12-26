@@ -1,0 +1,22 @@
+pub fn exact(width: u64, expected: u64) -> u8
+    ensures width == expected ==> result == 1
+    ensures width != expected ==> result == 0;
+example exact(0, 0) == 1;
+example exact(7, 8) == 0;
+example exact(8, 8) == 1;
+example exact(9, 8) != 1;
+example exact(18446744073709551615, 18446744073709551615) == 1;
+
+pub fn fits(width: u64, offset: u64) -> u8
+    ensures offset > width ==> result == 0
+    ensures offset <= width && width - offset < 8 ==> result == 0
+    ensures offset <= width && width - offset >= 8 ==> result == 1;
+example fits(0, 0) == 0;
+example fits(7, 0) == 0;
+example fits(8, 0) == 1;
+example fits(16, 8) == 1;
+example fits(17, 8) == 1;
+example fits(16, 9) != 1;
+example fits(0, 18446744073709551615) == 0;
+example fits(18446744073709551615, 18446744073709551607) == 1;
+example fits(18446744073709551615, 18446744073709551608) == 0;

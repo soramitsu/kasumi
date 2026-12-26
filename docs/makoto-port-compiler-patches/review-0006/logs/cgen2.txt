@@ -1,0 +1,2 @@
+cgen-0007 exit 0 435s 299 passed; 0 failed; 1 ignored  22:11  up 6 days, 12:03, 5 users, load averages: 244.75 248.83 269.54
+cgen-all exit 0 459s 305 passed; 0 failed; 1 ignored  22:19  up 6 days, 12:11, 5 users, load averages: 245.07 257.08 266.69

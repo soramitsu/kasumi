@@ -1,0 +1,1 @@
+Passed 1024 scan and 1024 indexed column queries, plus shape and corrupt-link checks.

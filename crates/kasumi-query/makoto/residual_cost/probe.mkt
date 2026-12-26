@@ -1,0 +1,83 @@
+// F148. Swap only the order of two residuals within each pair.
+// All query bounds for the swapped fields coincide.
+fn probe_dimensions(s: usize) -> usize {
+    if s < 16 { 3usize } else { 4usize }
+}
+
+// Return a bin in 0..99 and its within-bin rank in 0..999.
+// Each layout presents all 100,000 combinations exactly once.
+fn probe_digits(id: usize, s: usize) -> [u32; 2] {
+    let i = (id % 100000) as u32;
+    if s < 14 {
+        return [i / 1000, i % 1000];
+    }
+    if s < 16 {
+        return [(i / 25) % 100, 25 * (i / 2500) + i % 25];
+    }
+    let seed = if s < 18 { 51000000u32 } else { 52000000u32 };
+    let mut a = i % 100;
+    let mut b = i / 100;
+    a = (a +% other_draw(seed +% b)) % 100;
+    b = (b +% other_draw(seed +% 10000 +% a)) % 1000;
+    a = (a +% other_draw(seed +% 20000 +% b)) % 100;
+    b = (b +% other_draw(seed +% 30000 +% a)) % 1000;
+    [a, b]
+}
+
+fn probe_base(s: usize) -> u32 {
+    41000000 + ((s % 20) as u32) * 100000
+}
+
+fn probe_record(id: usize, s: usize) -> [u32; 4] {
+    let v = probe_digits(id, s);
+    let a = v[0] % 100;
+    let b = v[1] % 1000;
+    let seed = 53000000 + ((s / 2 % 10) as u32) * 10000;
+    let base = probe_base(s);
+    // For any fixed b these shifts permute the bins of each field.
+    let near = (a + 98 + other_draw(seed + b) % 5) % 100;
+    let far = (a + 9 + other_draw(seed + 1000 + b) % 35) % 100;
+    let x = base +% 100 * near +% b % 100;
+    let y = base +% 100 * far +% b % 100;
+    let first = if s % 2 == 0 { x } else { y };
+    let last = if s % 2 == 0 { y } else { x };
+    let fine = base +% 100 * a +% b % 100;
+    if s < 16 {
+        let key = if s < 14 { fine } else { base +% 100 * a };
+        return [first, last, key, 0];
+    }
+    let close = (a + 98 + other_draw(seed + 2000 + b) % 5) % 100;
+    let middle = base +% 100 * close +% b % 100;
+    let key = if s < 18 { base +% 500 * (a / 5) } else { fine };
+    [first, middle, last, key]
+}
+
+fn probe_query(j: usize, s: usize) -> [u32; 8] {
+    let r = j % 16;
+    let base = probe_base(s);
+    let start = [0u32, 55, 0, 35, 10, 60, 40, 15, 55, 20, 50, 30, 15, 25, 10, 0];
+    let span = [0u32, 5, 0, 10, 15, 20, 25, 25, 30, 35, 40, 45, 50, 60, 80, 0];
+    let pad = [0u32, 6, 0, 3, 7, 4, 3, 8, 5, 7, 4, 6, 3, 8, 5, 0];
+    let mut lo = base;
+    let mut hi = base +% 9999;
+    let mut left = lo;
+    let mut right = hi;
+    if r == 0 {
+        lo = base +% 4500;
+        hi = lo;
+    } else if r == 2 {
+        lo = base +% 10100;
+        hi = base +% 10200;
+    } else if r != 15 {
+        // The outer bounds include every value displaced by up to two bins.
+        lo = base +% 100 *% start[r];
+        hi = lo +% 100 *% span[r] -% 1;
+        left = lo -% 100 *% pad[r];
+        right = hi +% 100 *% pad[r];
+    }
+    if s < 16 {
+        return [left, right, left, right, lo, hi, 0, 0];
+    }
+    let res = [left, right, left, right, left, right, lo, hi];
+    return res;
+}

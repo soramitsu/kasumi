@@ -1,0 +1,70 @@
+From 32e0fceb01f476e554cb99c5128e17ccc138539f Mon Sep 17 00:00:00 2001
+From: scratch <scratch@invalid>
+Date: Tue, 22 Dec 2026 23:24:29 +0900
+Subject: [PATCH 4/4] Refuse exported slices whose elements own heap storage
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/makoto-cgen/src/emission_tests/core02.rs | 11 +++++++++++
+ crates/makoto-cgen/src/emit.rs                  |  5 ++++-
+ kotowari/05-toolchain.md                        |  3 ++-
+ 3 files changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/crates/makoto-cgen/src/emission_tests/core02.rs b/crates/makoto-cgen/src/emission_tests/core02.rs
+index 32fa0fc7..8df0e8c7 100644
+--- a/crates/makoto-cgen/src/emission_tests/core02.rs
++++ b/crates/makoto-cgen/src/emission_tests/core02.rs
+@@ -1456,6 +1456,17 @@ fn libraries_refuse_partial_effectful_and_heap_typed_exports() {
+     let mut heap_param = export();
+     heap_param.param("v", Ty::Vec(bx(u8t())), ParamMode::Ref);
+     assert!(refuse(heap_param.finish(vec![ret_unit()])).contains("own heap or runtime storage"));
++    // Drop glue ignores a borrowed element, but a foreign caller must still build it.
++    for (element, mode) in [
++        (Ty::Vec(bx(u8t())), ParamMode::Ref),
++        (Ty::Vec(bx(u8t())), ParamMode::RefMut),
++        (Ty::Option(bx(Ty::Box(bx(u64t())))), ParamMode::Ref),
++        (Ty::Atomic(bx(u64t())), ParamMode::Ref),
++    ] {
++        let mut elements = export();
++        elements.param("v", Ty::Slice(bx(element)), mode);
++        assert!(refuse(elements.finish(vec![ret_unit()])).contains("own heap or runtime storage"));
++    }
+     let mut network = export();
+     network.uses(Effect::Net);
+     assert!(refuse(network.finish(vec![ret_unit()])).contains("effect other than"));
+diff --git a/crates/makoto-cgen/src/emit.rs b/crates/makoto-cgen/src/emit.rs
+index 7aa35a77..59b3eeb1 100644
+--- a/crates/makoto-cgen/src/emit.rs
++++ b/crates/makoto-cgen/src/emit.rs
+@@ -874,10 +874,13 @@ fn public_functions<'a>(
+ /// [0.2] C0722: what `emit-c --library` cannot export (`kotowari/05-toolchain.md` §11.3,
+ /// §11.9). Every 0.1 public function passes.
+ fn refuse_export(program: &Program, func: &Func) -> GenResult<()> {
+-    let runtime_typed = |ty: &Ty| {
++    let owns = |ty: &Ty| {
+         crate::drop_glue::needs_drop(program, ty)
+             || matches!(ty.base(program), Ty::Mutex(_) | Ty::Atomic(_) | Ty::Task(_))
+     };
++    // Drop glue stops at a slice because its owner releases the elements. A foreign caller
++    // would still have to build them.
++    let runtime_typed = |ty: &Ty| owns(ty) || matches!(ty.base(program), Ty::Slice(t) if owns(t));
+     let reason = if func.name.name.contains('<') {
+         "a generic function instance"
+     } else if func.partial {
+diff --git a/kotowari/05-toolchain.md b/kotowari/05-toolchain.md
+index 8b0e4546..bc8c6afa 100644
+--- a/kotowari/05-toolchain.md
++++ b/kotowari/05-toolchain.md
+@@ -2852,7 +2852,8 @@ incremental route for calling proved kernels from existing native programs (D-19
+   value or by loan, and slices. Results may additionally own heap values (`Vec`, `String`,
+   `Box`, and enums and structs containing them). Heap-typed parameters are refused,
+   because a foreign caller cannot build a Makoto heap value with the right allocator and
+-  invariants. Inputs arrive as slices.
++  invariants. This includes a slice whose elements own heap storage, such as
++  `&[Vec<u8>]`. Inputs arrive as slices of plain values.
+ - **New layouts in the header.** The layouts of §11.6, named in the same namespace:
+   `makoto_<pkg>_vec_<T>`, `makoto_<pkg>_box_<T>`, `makoto_<pkg>_e<k>` for payload enums
+   (tag and union), and `unsigned __int128` / `__int128`, which match Rust's `u128` and
+-- 
+2.54.0 (Apple Git-157)
+

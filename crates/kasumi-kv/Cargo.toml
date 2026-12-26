@@ -10,11 +10,21 @@ description = "Kasumi's append-only transactional byte-key storage core."
 [features]
 # Crash/fault simulation backends for tests. Never enabled by a release build.
 test-utils = []
+# Read directory pages with the checked Makoto package (see makoto/README.md).
+makoto-directory = ["dep:cc"]
+
+[build-dependencies]
+cc = { version = "1", optional = true }
 
 [dependencies]
 libc = "0.2"
 lz4_flex = { version = "=0.13.1", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 sha2.workspace = true
+
+[[bench]]
+name = "directory"
+harness = false
+required-features = ["test-utils", "makoto-directory"]
 
 [dev-dependencies]
 kasumi-kv = { path = ".", features = ["test-utils"] }

@@ -1,0 +1,500 @@
+fn expand(count: u32, size: usize, observations: usize) -> u32 {
+    if observations == 0 {
+        return 0;
+    }
+    (((count as u64) *% (size as u64) +% ((observations / 2) as u64))
+        / (observations as u64)) as% u32
+}
+fn predict_ps(x: [u32; 8], w: [u32; 8]) -> u64 {
+    let mut cost = 0u64;
+    let mut i = 0usize;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        cost = cost +% (x[i] as u64) * (w[i] as u64);
+        i = i + 1;
+    }
+    cost
+}
+fn rates() -> [[u32; 8]; 7] {
+    [
+        [1825, 825, 2050, 625, 0, 0, 0, 0],
+        [1925, 1725, 425, 425, 8700, 2975, 0, 0],
+        [0, 975, 275, 750, 1125, 350, 0, 0],
+        [2050, 700, 1000, 475, 1150, 15500, 0, 0],
+        [1875, 2500, 0, 0, 0, 4050, 0, 0],
+        [15000, 1100, 0, 0, 0, 450, 0, 0],
+        [1925, 1250, 0, 0, 0, 450, 25, 0],
+    ]
+}
+fn inspect_rows(n: usize, info: [u32; 8]) -> bool {
+    let plan = info[0];
+    n > 1
+        && (plan == 0 || plan == 4 || plan == 5 || plan == 6)
+        && info[5] >= 4096
+        && (info[3] as u64) <= 5 * (info[5] as u64)
+}
+fn role(arm: usize) -> usize
+    ensures result >= 1 && result <= 3
+{
+    if arm == 4 { 1usize } else if arm == 0 { 2usize } else { 3usize }
+}
+fn override_plan(arm: usize, cost: u64, bitmap: u64) -> usize
+    requires arm < 8
+    ensures result == arm || result == 3
+    ensures result < 8
+    ensures bitmap >= cost ==> result == arm
+{
+    if bitmap < cost && cost - bitmap > 2000000 + bitmap / 20 { 3usize } else { arm }
+}
+fn edges(count: u32, len: usize) -> u32 {
+    if len <= 1 || len > 100000 || count > 99999 {
+        return 0;
+    }
+    expand(count, len - 1, 99999)
+}
+fn expected_bitmap(meta: [u32; 8], n: usize, cuts: [usize; 8], total: u32) -> [u32; 8]
+    requires n >= 2 && n <= 4
+{
+    let mut same = 0u32;
+    let mut i = 0usize;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        let lo = cuts[2 * i];
+        let end = cuts[2 * i + 1];
+        if end > lo {
+            same = same +% edges(meta[2 * i], end - lo);
+        }
+        i = i + 1;
+    }
+    [1000, total -% same, same, 1000 * ((n - 1) as u32), 0, 0, 0, 0]
+}
+// A pair table only needs 16 bits per inclusive prefix. Take the
+// difference before widening. Both orientations represent 3,125 rows.
+fn strip(grid: &[u16], field: usize, anchor: usize, bin: usize, col: usize) -> u32
+    requires grid.len() == 6144
+{
+    if bin >= 32 || col >= 32 || field >= 4 || anchor >= 4 || field == anchor {
+        return 0;
+    }
+    let high = if field > anchor { field } else { anchor };
+    let low = if field > anchor { anchor } else { field };
+    let pair = if high == 3 { 3 + low } else if high == 2 { 1 + low } else { 0usize };
+    let step = if field > anchor { 32usize } else { 1usize };
+    let index = 1024 * pair + bin * step + col * (33 - step);
+    if index >= 6144 {
+        return 0;
+    }
+    let v = if bin == 0 || index < step { grid[index] } else { grid[index] -% grid[index - step] };
+    v as u32
+}
+// Interpolate only the partial edge of the residual range. All probabilities
+// use 100,000 units. A whole count in a strip is exactly 32 units.
+fn conditional_cdf(grid: &[u16], f: usize, d: usize, k: usize, rank: usize) -> u32
+    requires grid.len() == 6144
+{
+    if rank == 0 {
+        return 0;
+    }
+    if rank >= 100000 {
+        return 100000;
+    }
+    let col = rank / 3125;
+    let u = if col == 0 { 0u32 } else { strip(&grid, f, d, k, col - 1) };
+    let tail = rank % 3125;
+    if tail == 0 {
+        return u *% 32;
+    }
+    let v = strip(&grid, f, d, k, col);
+    u *% 32 +% expand((v -% u) *% 32, tail, 3125)
+}
+fn chances(grid: &[u16], cuts: [usize; 8], n: usize, d: usize, k: usize) -> [u32; 4]
+    requires n >= 2 && n <= 4 && grid.len() == 6144
+{
+    let mut p = [100000u32; 4];
+    let mut f = 0usize;
+    while f < n
+        invariant f <= n
+        decreases n - f
+    {
+        if f != d {
+            let a = conditional_cdf(&grid, f, d, k, cuts[2 * f]);
+            let b = conditional_cdf(&grid, f, d, k, cuts[2 * f + 1]);
+            p[f] = if b <= a || b > 100000 { 0u32 } else { b - a };
+        }
+        f = f + 1;
+    }
+    p
+}
+// Entries 0..3 are first-failure masses. Entry 4 is success.
+fn outcomes(p: [u32; 4]) -> [u32; 5] {
+    let b = expand(p[0], p[1] as usize, 100000);
+    let c = expand(b, p[2] as usize, 100000);
+    let h = expand(c, p[3] as usize, 100000);
+    [100000 -% p[0], p[0] -% b, b -% c, c -% h, h]
+}
+fn change_rate(a: [u32; 5], b: [u32; 5]) -> u32 {
+    let equal = (a[0] as u64) *% (b[0] as u64)
+        +% (a[1] as u64) *% (b[1] as u64)
+        +% (a[2] as u64) *% (b[2] as u64)
+        +% (a[3] as u64) *% (b[3] as u64)
+        +% (a[4] as u64) *% (b[4] as u64);
+    let same = ((equal +% 50000) / 100000) as% u32;
+    if same >= 100000 { 0u32 } else { 100000 - same }
+}
+// Pool conditional probabilities across the anchor interval before
+// multiplying them. This control discards differences between bins.
+fn pooled_outcomes(totals: [u64; 5], width: usize) -> [u32; 5] {
+    if width == 0 {
+        return [100000, 0, 0, 0, 0];
+    }
+    let mut p = [0u32; 4];
+    let mut i = 0usize;
+    while i < 4
+        invariant i <= 4
+        decreases 4 - i
+    {
+        p[i] = ((totals[i] +% ((width / 2) as u64)) / (width as u64)) as% u32;
+        i = i + 1;
+    }
+    outcomes(p)
+}
+// Returns the stop distribution on the anchor interval followed by
+// estimated driver transitions. The anchor field always passes here.
+fn mix(
+    grid: &[u16],
+    cuts: [usize; 8],
+    n: usize,
+    d: usize,
+    lo: usize,
+    end: usize,
+    pooled: bool,
+) -> [u32; 6]
+    requires grid.len() == 6144 && n >= 2 && n <= 4 && lo < end && end <= 100000
+{
+    let mut totals = [0u64; 5];
+    let mut prev = [0u32; 5];
+    let mut changes = 0u64;
+    let mut start = lo;
+    while start < end
+        invariant lo <= start && start <= end
+        decreases end - start
+    {
+        let k = start / 3125;
+        let boundary = (k + 1) * 3125;
+        let next = if boundary < end { boundary } else { end };
+        if next <= start {
+            return [0; 6];
+        }
+        let span = next - start;
+        let p = chances(&grid, cuts, n, d, k);
+        if pooled {
+            let mut i = 0usize;
+            while i < 4
+                invariant i <= 4
+                decreases 4 - i
+            {
+                totals[i] = totals[i] +% (p[i] as u64) * (span as u64);
+                i = i + 1;
+            }
+        } else {
+            let dist = outcomes(p);
+            let inside = change_rate(dist, dist);
+            changes = changes +% (inside as u64) * ((span - 1) as u64);
+            if start != lo {
+                changes = changes +% (change_rate(prev, dist) as u64);
+            }
+            prev = dist;
+            let mut j = 0usize;
+            while j < 5
+                invariant j <= 5
+                decreases 5 - j
+            {
+                totals[j] = totals[j] +% (dist[j] as u64) * (span as u64);
+                j = j + 1;
+            }
+        }
+        start = next;
+    }
+    let size = end - lo;
+    if pooled {
+        let x = pooled_outcomes(totals, size);
+        let count = expand(change_rate(x, x), size - 1, 100000);
+        return [x[0], x[1], x[2], x[3], x[4], count];
+    }
+    let mut z = [0u32; 6];
+    let mut i = 0usize;
+    let mut prev_sum = 0u32;
+    let mut mass = 0u64;
+    while i < 5
+        invariant i <= 5
+        decreases 5 - i
+    {
+        mass = mass +% totals[i];
+        let sum = ((mass +% ((size / 2) as u64)) / (size as u64)) as% u32;
+        z[i] = sum -% prev_sum;
+        prev_sum = sum;
+        i = i + 1;
+    }
+    z[5] = ((changes +% 50000) / 100000) as% u32;
+    z
+}
+// Drivers traverse sorted anchor bins. Scans use the first predicate
+// as anchor and mix the stops across all physical positions. Partial
+// scans still use global probabilities with the exact partial read count.
+fn joint_rows(
+    grid: &[u16],
+    meta: [u32; 8],
+    n: usize,
+    cuts: [usize; 8],
+    arm: usize,
+    driver: usize,
+    bodies: u32,
+    pooled: bool,
+) -> [u32; 8]
+    requires grid.len() == 6144 && n >= 2 && n <= 4
+{
+    let d = if arm == 4 { driver } else { 0usize };
+    let r = bodies as usize;
+    let mut v = [1000u32, bodies, 0, 0, 0, bodies / 1024, 0, 0];
+    if d >= n || r == 0 || r > 100000 {
+        return v;
+    }
+    if arm == 4 {
+        v[5] = edges(meta[2 * d + 1], r);
+    }
+    let lo = cuts[2 * d];
+    let end = cuts[2 * d + 1];
+    if end <= lo || end > 100000 {
+        return v;
+    }
+    let z = mix(&grid, cuts, n, d, lo, end, pooled);
+    let mut x = [z[0], z[1], z[2], z[3], z[4]];
+    if arm == 4 {
+        v[4] = z[5];
+    } else {
+        let pass = end - lo;
+        let mut i = 1usize;
+        while i < 5
+            invariant i <= 5
+            decreases 5 - i
+        {
+            x[i] = expand(x[i], pass, 100000);
+            i = i + 1;
+        }
+        x[0] = 100000 -% (pass as u32);
+        v[4] = expand(change_rate(x, x), r - 1, 100000);
+    }
+    let extra = x[1] +% 2 *% x[2] +% 3 *% x[3] +% ((n - 1) as u32) *% x[4];
+    v[2] = expand(extra, r, 100000);
+    v[3] = expand(x[4], r, 100000);
+    v
+}
+fn joint_plan(
+    grid: &[u16],
+    meta: [u32; 8],
+    n: usize,
+    cuts: [usize; 8],
+    info: [u32; 8],
+    pooled: bool,
+) -> usize
+    requires grid.len() == 6144 && n >= 1 && n <= 4
+    ensures result < 8
+{
+    let arm = info[0] as usize;
+    if arm >= 8 {
+        return 0;
+    }
+    if n < 2 || !inspect_rows(n, info) {
+        return arm;
+    }
+    let bodies = if arm == 4 { info[2] } else if arm == 0 { 100000u32 } else { info[1] };
+    let v = joint_rows(&grid, meta, n, cuts, arm, info[6] as usize, bodies, pooled);
+    let w = rates();
+    let stay = predict_ps(v, w[role(arm)]);
+    let p = expected_bitmap(meta, n, cuts, info[3]);
+    override_plan(arm, stay, predict_ps(p, w[0]))
+}
+// Public boundary accepts no record or posting slices. A missing table
+// or unsupported field count disables the override.
+pub fn plan(grid: &[u16], meta: [u32; 8], n: usize, cuts: [usize; 8], info: [u32; 8]) -> usize {
+    let work = info[0] as usize;
+    if work >= 8 {
+        return 0;
+    }
+    if grid.len() != 6144 || n < 2 || n > 4 {
+        return work;
+    }
+    let arm = joint_plan(&grid, meta, n, cuts, info, false);
+    if arm == 3 { 3usize } else { work }
+}
+fn posting_get(a: &[u64], b: &[u64], i: usize) -> u64
+    requires a.len() == 50000 && b.len() == 50000 && i < 100000
+{
+    if i < 50000 { a[i] } else { b[i - 50000] }
+}
+// Two counters per active field computed once, from the sorted index only.
+// For a local range use its exact edge count and this global frequency.
+fn ordering_counts(a: &[[u64; 50000]], b: &[[u64; 50000]], n: usize) -> [u32; 8]
+    requires a.len() == 4 && b.len() == 4 && n >= 1 && n <= 4
+{
+    let mut meta = [0u32; 8];
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        let mut last = posting_get(&a[d], &b[d], 0) as% u32;
+        let mut same = 0u32;
+        let mut jumps = 0u32;
+        let mut j = 1usize;
+        while j < 100000
+            invariant j <= 100000
+            decreases 100000 - j
+        {
+            let id = posting_get(&a[d], &b[d], j) as% u32;
+            if last / 64 == id / 64 {
+                same = same +% 1;
+            }
+            if last / 1024 != id / 1024 {
+                jumps = jumps +% 1;
+            }
+            last = id;
+            j = j + 1;
+        }
+        meta[2 * d] = same;
+        meta[2 * d + 1] = jumps;
+        d = d + 1;
+    }
+    meta
+}
+// Fixed snapshot of 100,000 records. Each sorted posting stream is a
+// permutation of row IDs. Pack four 5-bit rank bins per ID for construction.
+// Pair numbers are 01, 02, 12, 03, 13, 23. The lower field is the row.
+fn collect_pairs(pack: &[u32], n: usize, grid: &mut [u16])
+    requires pack.len() == 50000 && n >= 2 && n <= 4 && grid.len() == 6144
+{
+    let mut i = 0usize;
+    while i < 50000
+        invariant i <= 50000
+        decreases 50000 - i
+    {
+        let v = pack[i] as usize;
+        let a = (v % 32) * 32;
+        let b = (v / 32) % 32;
+        let c = (v / 1024) % 32;
+        let d = (v / 32768) % 32;
+        grid[a + b] = grid[a + b] +% 1;
+        if n >= 3 {
+            grid[1024 + a + c] = grid[1024 + a + c] +% 1;
+            grid[2048 + 32 * b + c] = grid[2048 + 32 * b + c] +% 1;
+        }
+        if n == 4 {
+            grid[3072 + a + d] = grid[3072 + a + d] +% 1;
+            grid[4096 + 32 * b + d] = grid[4096 + 32 * b + d] +% 1;
+            grid[5120 + 32 * c + d] = grid[5120 + 32 * c + d] +% 1;
+        }
+        i = i + 1;
+    }
+}
+// Inclusive summed-area tables modulo 65536. Only one-bin strips are
+// decoded. Their mass is at most 3125, so modular subtraction is exact.
+fn integrate_pairs(grid: &mut [u16])
+    requires grid.len() == 6144
+{
+    let mut i = 0usize;
+    let mut run = 0u16;
+    while i < 6144
+        invariant i <= 6144
+        decreases 6144 - i
+    {
+        if i % 32 == 0 {
+            run = 0;
+        }
+        run = run +% grid[i];
+        if i >= 32 && i % 1024 >= 32 {
+            grid[i] = run +% grid[i - 32];
+        } else {
+            grid[i] = run;
+        }
+        i = i + 1;
+    }
+}
+fn build_grid(a: &[[u64; 50000]], b: &[[u64; 50000]], n: usize, grid: &mut [u16]) -> bool
+    requires n >= 1 && n <= 4 && a.len() == 4 && b.len() == 4 && grid.len() == 6144
+{
+    let mut i = 0usize;
+    while i < 6144
+        invariant i <= 6144
+        decreases 6144 - i
+    {
+        grid[i] = 0;
+        i = i + 1;
+    }
+    if n < 2 {
+        return true;
+    }
+    let mut left = [0u32; 50000];
+    let mut right = [0u32; 50000];
+    let mut d = 0usize;
+    let mut stride = 1u32;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        let mut j = 0usize;
+        while j < 100000
+            invariant j <= 100000
+            decreases 100000 - j
+        {
+            let id = (posting_get(&a[d], &b[d], j) as% u32) as usize;
+            if id >= 100000 {
+                return false;
+            }
+            let digit = ((j / 3125) as u32) *% stride;
+            if id < 50000 {
+                left[id] = left[id] +% digit;
+            } else {
+                right[id - 50000] = right[id - 50000] +% digit;
+            }
+            j = j + 1;
+        }
+        stride = stride *% 32;
+        d = d + 1;
+    }
+    collect_pairs(&left, n, &mut grid);
+    collect_pairs(&right, n, &mut grid);
+    integrate_pairs(&mut grid);
+    true
+}
+// Construct from the existing per-field sorted posting banks. Active
+// fields must share one snapshot and order, with a permutation of IDs
+// 0..99999 in the low 32 bits of each active posting stream.
+pub fn prepare(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    n: usize,
+    grid: &mut [u16],
+    meta: &mut [u32],
+) -> bool {
+    if a.len() != 4 || b.len() != 4 || n < 1 || n > 4 || grid.len() != 6144 || meta.len() != 8 {
+        return false;
+    }
+    let built = build_grid(&a, &b, n, &mut grid);
+    if !built {
+        return false;
+    }
+    let order = ordering_counts(&a, &b, n);
+    let mut i = 0usize;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        meta[i] = order[i];
+        i = i + 1;
+    }
+    true
+}

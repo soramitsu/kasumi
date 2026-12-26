@@ -1,0 +1,512 @@
+11:07  up 7 days, 58 mins, 5 users, load averages: 23.67 26.03 24.20
+Checked all 9 Cargo binary entry points.
+Checking Rust source for admin_read
+Checking Rust source for admin_read_sdk
+Checking Rust source for admin_write
+Checking Rust source for admin_write_exchange
+Checking Rust source for admission
+Checking Rust source for admission_mir
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.24
+   Compiling stable_deref_trait v1.2.1
+   Compiling libc v0.2.189
+   Compiling version_check v0.9.5
+   Compiling writeable v0.6.4
+   Compiling litemap v0.8.3
+   Compiling utf8_iter v1.0.4
+   Compiling icu_properties_data v2.3.0
+   Compiling serde_core v1.0.229
+   Compiling icu_normalizer_data v2.3.0
+   Compiling find-msvc-tools v0.1.12
+   Compiling shlex v2.0.1
+   Compiling typenum v1.20.1
+   Compiling smallvec v1.16.0
+   Compiling cfg-if v1.0.4
+   Compiling bytemuck v1.25.2
+   Compiling getrandom v0.4.3
+   Compiling zmij v1.0.23
+   Compiling anyhow v1.0.104
+   Compiling thiserror v2.0.20
+   Compiling rand_core v0.9.5
+   Compiling percent-encoding v2.3.2
+   Compiling cc v1.4.5
+   Compiling safe_arch v0.7.4
+   Compiling serde_json v1.0.151 (/private/tmp/claude-501/s/929253801893/scratchpad/m57check/tree/vendor/serde_json-1.0.151)
+   Compiling serde v1.0.229
+   Compiling generic-array v0.14.7
+   Compiling rand_xoshiro v0.7.0
+   Compiling form_urlencoded v1.2.3
+   Compiling wide v0.7.33
+   Compiling equivalent v1.0.2
+   Compiling imbl-sized-chunks v0.2.0
+   Compiling itoa v1.0.18
+   Compiling archery v1.2.3
+   Compiling memchr v2.8.3
+   Compiling cpufeatures v0.2.17
+   Compiling kasumi-clock v0.1.0 (/private/tmp/claude-501/s/929253801893/scratchpad/m57check/tree/crates/kasumi-clock)
+   Compiling syn v3.0.5
+   Compiling syn v2.0.119
+   Compiling sha2-asm v0.6.4
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling digest v0.10.7
+   Compiling uuid v1.26.0
+   Compiling imbl v7.0.2
+   Compiling synstructure v0.13.2
+   Compiling sha2 v0.10.9
+   Compiling zerovec-derive v0.11.6
+   Compiling displaydoc v0.2.7
+   Compiling thiserror-impl v2.0.20
+   Compiling serde_derive v1.0.229
+   Compiling zerofrom-derive v0.1.7
+   Compiling yoke-derive v0.8.2
+   Compiling zerofrom v0.1.8
+   Compiling yoke v0.8.3
+   Compiling zerovec v0.11.8
+   Compiling zerotrie v0.2.5
+   Compiling tinystr v0.8.4
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.3.0
+   Compiling icu_locale_core v2.3.0
+   Compiling icu_provider v2.3.1
+   Compiling icu_normalizer v2.3.0
+   Compiling icu_properties v2.3.0
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling url v2.5.9
+   Compiling kasumi-types v0.1.0 (/private/tmp/claude-501/s/929253801893/scratchpad/m57check/tree/crates/kasumi-types)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2m 41s
+Checking Rust source for aggregate_api
+Checking Rust source for api_entry
+Checking Rust source for atomic
+Checking Rust source for audit_api
+Checking Rust source for authority
+Checking Rust source for authority_api
+Checking Rust source for authority_lease
+Checking Rust source for backup_api
+Checking Rust source for batch
+Checking Rust source for benchmark
+Checking Rust source for capacity_api
+Checking Rust source for catalog_api
+Checking Rust source for classifier_bins
+Checking Rust source for classifier_cursor
+Checking Rust source for classifier_eligibility
+Checking Rust source for classifier_offset
+Checking Rust source for classifier_residual
+Checking Rust source for classifier_short
+Checking Rust source for classifier_tiny
+Checking Rust source for classifier_words
+Checking Rust source for client
+Checking Rust source for close_lease
+Checking Rust source for compound_unique
+Checking Rust source for control_signer_api
+Checking Rust source for credentials_api
+Checking Rust source for custody_api
+Checking Rust source for daemon_routes
+Checking Rust source for directory_page
+Rejected 33 changed directory page tokens.
+Rejected changed limits of a tree root in 1 forms.
+Rejected changed contracts in 11 forms.
+Rejected changed definitions and examples in 7 forms.
+Rejected assumptions in 3 forms.
+Rejected constants changed on both sides in 3 forms.
+Rejected edits of the generated C in 2 forms.
+Rejected changed layouts and calls in 8 forms.
+Rejected bypassed Makoto calls in 7 forms.
+Rejected reviewed text beside or inside other code in 10 forms.
+Rejected changed feature gates in 8 forms.
+Rejected another compiler for the generated C in 3 forms.
+Rejected missing or weaker differential tests in 7 forms.
+Rejected changes to the regeneration in 10 forms.
+Rejected weaker Lean statements in 12 forms.
+Rejected files that a tool would pick up in 6 forms.
+Rejected other definitions of the generated functions in 5 forms.
+Rejected replaced macros in 3 forms.
+Rejected changed tools and settings in 7 forms.
+Rejected a check that no longer runs in 6 forms.
+Rejected wrapped regeneration in 8 forms.
+Rejected Lean text with another meaning in 9 forms.
+Checking Rust source for durable
+Checking Rust source for embedded_open
+Checking Rust source for embedded_shutdown
+Checking Rust source for frozen_block
+Rejected 36 changed frozen block tokens.
+Rejected changed contracts in 7 forms.
+Rejected changed definitions and examples in 5 forms.
+Rejected assumptions in 3 forms.
+Rejected limits changed on both sides in 2 forms.
+Rejected edits of the generated C in 2 forms.
+Rejected changed layouts and calls in 8 forms.
+Rejected bypassed Makoto calls in 12 forms.
+Rejected reviewed text beside or inside other code in 10 forms.
+Rejected changed feature gates in 6 forms.
+Rejected another compiler for the generated C in 2 forms.
+Rejected missing or weaker differential tests in 6 forms.
+Rejected changes to the regeneration in 10 forms.
+Rejected weaker Lean statements in 14 forms.
+Rejected files that a tool would pick up in 6 forms.
+Rejected other definitions of the generated functions in 5 forms.
+Rejected replaced macros in 3 forms.
+Rejected changed tools and settings in 7 forms.
+Rejected a check that no longer runs in 6 forms.
+Rejected wrapped regeneration in 8 forms.
+Rejected Lean text with another meaning in 9 forms.
+Checking Rust source for get
+Checking Rust source for grpc_error
+Checking Rust source for group_admission
+Checking Rust source for group_boolean
+Checking Rust source for group_bounds
+Checking Rust source for group_candidate
+Checking Rust source for group_card
+Checking Rust source for group_conjunct
+Checking Rust source for group_cutoff
+Checking Rust source for group_direction
+Checking Rust source for group_estimate
+Checking Rust source for group_histogram
+Checking Rust source for group_intake
+Checking Rust source for group_leaf
+Checking Rust source for group_lowest
+Checking Rust source for group_narrow
+Checking Rust source for group_ordinal
+Checking Rust source for group_posting
+Checking Rust source for group_primary
+Checking Rust source for group_probe
+Checking Rust source for group_range
+Checking Rust source for group_refill
+Checking Rust source for group_remaining
+Checking Rust source for group_request
+Checking Rust source for group_row
+Checking Rust source for group_run_page
+Checking Rust source for group_sample
+Checking Rust source for group_schedule
+Checking Rust source for group_sparse
+Checking Rust source for group_stored
+Checking Rust source for group_topk
+Rejected 55 changed counted page tokens.
+Rejected changed limits on returned groups in 6 forms.
+Rejected changed contracts in 9 forms.
+Rejected changed definitions and examples in 6 forms.
+Rejected assumptions in 3 forms.
+Rejected constants changed on both sides in 2 forms.
+Rejected edits of the generated C in 2 forms.
+Rejected changed layouts and calls in 8 forms.
+Rejected bypassed Makoto calls in 6 forms.
+Rejected reviewed text beside or inside other code in 12 forms.
+Rejected changed feature gates in 10 forms.
+Rejected missing or weaker differential tests in 7 forms.
+Rejected changes to the regeneration in 12 forms.
+Rejected weaker Lean statements in 17 forms.
+Rejected regeneration that does something else for this package in 10 forms.
+Rejected tests that compare one side with itself in 8 forms.
+Rejected files that a tool would pick up in 6 forms.
+Rejected other definitions of the generated functions in 5 forms.
+Rejected replaced macros in 3 forms.
+Rejected changed tools and settings in 7 forms.
+Rejected a check that no longer runs in 6 forms.
+Rejected wrapped regeneration in 8 forms.
+Rejected Lean text with another meaning in 9 forms.
+Checking Rust source for group_totals
+Checking Rust source for group_winner
+Checking Rust source for help
+Checking Rust source for history_api
+Checking Rust source for learned_field
+Rejected 81 changed learned field tokens.
+Rejected a changed limit on candidates in 1 forms.
+Rejected a weakened or changed contract in 17 forms.
+Rejected an exchanged parameter in 6 forms.
+Rejected a constant changed together with its contract in 4 forms.
+Rejected a changed proof or package in 8 forms.
+Rejected an edited generated file in 5 forms.
+Rejected a changed layout in 6 forms.
+Rejected a changed feature gate in 9 forms.
+Rejected a call that no longer reaches Makoto in 8 forms.
+Rejected a missing or weaker comparison in 13 forms.
+Rejected a weaker Lean statement in 11 forms.
+Rejected regeneration that does something else for this package in 10 forms.
+Rejected tests that compare one side with itself in 8 forms.
+Rejected files that a tool would pick up in 6 forms.
+Rejected other definitions of the generated functions in 5 forms.
+Rejected replaced macros in 3 forms.
+Rejected changed tools and settings in 7 forms.
+Rejected a check that no longer runs in 6 forms.
+Rejected wrapped regeneration in 8 forms.
+Rejected Lean text with another meaning in 9 forms.
+Checking Rust source for lifecycle_api
+Checking Rust source for management
+Checking Rust source for management_api
+Checking Rust source for mcp
+Checking Rust source for mcp_protocol
+Checking Rust source for mcp_terminal
+Checking Rust source for merge_patch
+Checking Rust source for mir_api
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.03s
+Checking Rust source for mutate_api
+Checking Rust source for mutation
+Ordered Rust Put, Patch, Delete and SDK mutation builders match their Lean projection.
+Checking Rust source for native
+Checking Rust source for observation
+Checking Rust source for ordered
+Checking Rust source for ordered_query_api
+Checking Rust source for packed_membership
+Checking Rust source for page_decode
+Rejected 22 changed page decoder tokens.
+Rejected changed limits of a tree root in 2 forms.
+Rejected changed contracts in 13 forms.
+Rejected changed definitions and examples in 6 forms.
+Rejected assumptions and changed proofs in 4 forms.
+Rejected exchanged parameters in 7 forms.
+Rejected constants changed on both sides in 5 forms.
+Rejected edits of the generated C in 3 forms.
+Rejected changed layouts in 6 forms.
+Rejected changed feature gates in 10 forms.
+Rejected bypassed Makoto calls in 6 forms.
+Rejected missing or weaker differential tests in 9 forms.
+Rejected changes to the regeneration in 5 forms.
+Rejected weaker Lean statements in 7 forms.
+Rejected files that a tool would pick up in 6 forms.
+Rejected other definitions of the generated functions in 5 forms.
+Rejected replaced macros in 3 forms.
+Rejected changed tools and settings in 7 forms.
+Rejected a check that no longer runs in 6 forms.
+Rejected wrapped regeneration in 8 forms.
+Rejected Lean text with another meaning in 9 forms.
+Checking Rust source for predicate_program
+Rejected 46 changed filter program tokens.
+Rejected changed contracts and examples in 6 forms.
+Rejected assumptions in 3 forms.
+Rejected edits of the generated C in 2 forms.
+Rejected a flag read or a charge that moves in 6 forms.
+Rejected changed layouts and calls in 6 forms.
+Rejected bypassed Makoto calls in 3 forms.
+Rejected reviewed text beside or inside other code in 9 forms.
+Rejected changed feature gates in 6 forms.
+Rejected missing or weaker differential tests in 9 forms.
+Rejected changes to the regeneration in 16 forms.
+Rejected weaker Lean statements in 13 forms.
+Rejected regeneration that does something else for this package in 10 forms.
+Rejected tests that compare one side with itself in 8 forms.
+Rejected files that a tool would pick up in 6 forms.
+Rejected other definitions of the generated functions in 5 forms.
+Rejected replaced macros in 3 forms.
+Rejected changed tools and settings in 7 forms.
+Rejected a check that no longer runs in 6 forms.
+Rejected wrapped regeneration in 8 forms.
+Rejected Lean text with another meaning in 9 forms.
+Checking Rust source for private_admin_api
+Checking Rust source for publication
+Checking Rust source for query
+Checking Rust source for query_api
+Checking Rust source for query_equality
+Checking Rust source for query_projection
+Checking Rust source for query_sdk
+Checking Rust source for quorum_read
+Checking Rust source for receipt_api
+Checking Rust source for receipt_mir
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.40s
+Checking Rust source for recovery_api
+Checking Rust source for recovery_http
+Checking Rust source for replay
+Checking Rust source for request_wire
+Checking Rust source for response_wire
+Checking Rust source for schema_history_api
+Checking Rust source for sdk_paging
+Checking Rust source for sdk_reply
+Checking Rust source for sdk_routes
+Checking Rust source for seek_continuation
+Checking Rust source for snapshot_api
+Checking Rust source for snapshot_read_api
+Checking Rust source for staged_api
+Checking Rust source for staged_finalize
+Checking Rust source for target_api
+Checking Rust source for text_expansion
+Checking Rust source for text_matches
+Checking Rust source for text_postings
+Checking Rust source for text_prefix
+Checking Rust source for text_rank
+Checking Rust source for tonic_dispatch
+   Compiling bytes v1.12.1
+   Compiling smallvec v1.16.0
+   Compiling memchr v2.8.3
+   Compiling pin-project-lite v0.2.17
+   Compiling parking_lot_core v0.9.12
+   Compiling hashbrown v0.17.1
+   Compiling scopeguard v1.2.0
+   Compiling futures-core v0.3.34
+   Compiling once_cell v1.21.4
+   Compiling futures-sink v0.3.34
+   Compiling libc v0.2.189
+   Compiling autocfg v1.5.1
+   Compiling slab v0.4.12
+   Compiling either v1.18.0
+   Compiling lock_api v0.4.14
+   Compiling ring v0.17.14
+   Compiling syn v2.0.119
+   Compiling syn v3.0.5
+   Compiling errno v0.3.14
+   Compiling mio v1.2.3
+   Compiling socket2 v0.6.5
+   Compiling log v0.4.34
+   Compiling http v1.5.0
+   Compiling tracing-core v0.1.36
+   Compiling getrandom v0.2.17
+   Compiling itertools v0.14.0
+   Compiling indexmap v2.14.1
+   Compiling untrusted v0.9.0
+   Compiling signal-hook-registry v1.4.8
+   Compiling tower-service v0.3.3
+   Compiling httparse v1.10.1
+   Compiling percent-encoding v2.3.2
+   Compiling bitflags v2.13.1
+   Compiling futures-task v0.3.34
+   Compiling zeroize v1.9.0
+   Compiling atomic-waker v1.1.2
+   Compiling minimal-lexical v0.2.1
+   Compiling http-body v1.1.0
+   Compiling num-traits v0.2.19
+   Compiling parking_lot v0.12.5
+   Compiling pulldown-cmark v0.13.6
+   Compiling fnv v1.0.7
+   Compiling futures-util v0.3.34
+   Compiling prettyplease v0.2.37
+   Compiling try-lock v0.2.5
+   Compiling time-core v0.1.9
+   Compiling num-conv v0.2.2
+   Compiling rustix v1.1.6
+   Compiling nom v7.1.3
+   Compiling rustls-pki-types v1.15.1
+   Compiling want v0.3.1
+   Compiling futures-channel v0.3.34
+   Compiling regex-syntax v0.8.11
+   Compiling httpdate v1.0.3
+   Compiling unicase v2.9.0
+   Compiling deranged v0.5.8
+   Compiling synstructure v0.13.2
+   Compiling tower-layer v0.3.3
+   Compiling foldhash v0.1.5
+   Compiling rustls v0.23.46
+   Compiling powerfmt v0.2.0
+   Compiling sync_wrapper v1.0.2
+   Compiling time-macros v0.2.32
+   Compiling getrandom v0.4.3
+   Compiling hashbrown v0.15.5
+   Compiling http-body-util v0.1.5
+   Compiling rusticata-macros v4.1.0
+   Compiling regex-automata v0.4.18
+   Compiling fastrand v2.5.0
+   Compiling subtle v2.6.1
+   Compiling mime v0.3.17
+   Compiling fixedbitset v0.5.7
+   Compiling num-integer v0.1.47
+   Compiling form_urlencoded v1.2.3
+   Compiling matchit v0.8.4
+   Compiling oid-registry v0.8.1
+   Compiling serde_json v1.0.151 (/private/tmp/claude-501/s/929253801893/scratchpad/m57check/tree/vendor/serde_json-1.0.151)
+   Compiling pulldown-cmark-to-cmark v22.0.1
+   Compiling tempfile v3.27.0
+   Compiling multimap v0.10.1
+   Compiling petgraph v0.8.3
+   Compiling axum-core v0.5.6
+   Compiling heck v0.5.0
+   Compiling time v0.3.55
+   Compiling zerofrom-derive v0.1.7
+   Compiling yoke-derive v0.8.2
+   Compiling displaydoc v0.2.7
+   Compiling tokio-macros v2.7.2
+   Compiling zerovec-derive v0.11.6
+   Compiling tracing-attributes v0.1.31
+   Compiling thiserror-impl v2.0.20
+   Compiling prost-derive v0.14.4
+   Compiling asn1-rs-impl v0.2.0
+   Compiling asn1-rs-derive v0.6.0
+   Compiling pin-project-internal v1.1.13
+   Compiling regex v1.13.1
+   Compiling async-trait v0.1.92
+   Compiling serde_derive v1.0.229
+   Compiling num-bigint v0.4.8
+   Compiling tonic-build v0.14.6
+   Compiling protoc-bin-vendored-win32 v3.2.0
+   Compiling base64 v0.22.1
+   Compiling protoc-bin-vendored-macos-x86_64 v3.2.0
+   Compiling protoc-bin-vendored-macos-aarch_64 v3.2.0
+   Compiling tokio v1.54.1
+   Compiling protoc-bin-vendored-linux-ppcle_64 v3.2.0
+   Compiling protoc-bin-vendored-linux-s390_64 v3.2.0
+   Compiling protoc-bin-vendored-linux-x86_64 v3.2.0
+   Compiling protoc-bin-vendored-linux-x86_32 v3.2.0
+   Compiling protoc-bin-vendored-linux-aarch_64 v3.2.0
+   Compiling rustls-webpki v0.103.17
+   Compiling zerofrom v0.1.8
+   Compiling pin-project v1.1.13
+   Compiling tracing v0.1.44
+   Compiling data-encoding v2.11.1
+   Compiling thiserror v2.0.20
+   Compiling lazy_static v1.5.0
+   Compiling protoc-bin-vendored v3.2.0
+   Compiling hex v0.4.3
+   Compiling prost v0.14.4
+   Compiling asn1-rs v0.7.2
+   Compiling yoke v0.8.3
+   Compiling prost-types v0.14.4
+   Compiling serde v1.0.229
+   Compiling zerovec v0.11.8
+   Compiling zerotrie v0.2.5
+   Compiling prost-build v0.14.4
+   Compiling tinystr v0.8.4
+   Compiling potential_utf v0.1.6
+   Compiling tonic-prost-build v0.14.6
+   Compiling tokio-util v0.7.19
+   Compiling tokio-stream v0.1.19
+   Compiling tokio-rustls v0.26.5
+   Compiling icu_collections v2.3.0
+   Compiling icu_locale_core v2.3.0
+   Compiling h2 v0.4.19
+   Compiling tower v0.5.3
+   Compiling kasumi-client v0.1.0 (/private/tmp/claude-501/s/929253801893/scratchpad/m57check/tree/crates/kasumi-client)
+   Compiling der-parser v10.0.0
+   Compiling icu_provider v2.3.1
+   Compiling axum v0.8.9
+   Compiling icu_normalizer v2.3.0
+   Compiling icu_properties v2.3.0
+   Compiling hyper v1.11.1
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling hyper-util v0.1.20
+   Compiling url v2.5.9
+   Compiling kasumi-types v0.1.0 (/private/tmp/claude-501/s/929253801893/scratchpad/m57check/tree/crates/kasumi-types)
+   Compiling hyper-timeout v0.5.2
+   Compiling tonic v0.14.6
+   Compiling x509-parser v0.18.1
+   Compiling tonic-prost v0.14.6
+   Compiling kasumi-transport v0.1.0 (/private/tmp/claude-501/s/929253801893/scratchpad/m57check/tree/crates/kasumi-transport)
+   Compiling kasumi-serving v0.1.0 (/private/tmp/claude-501/s/929253801893/scratchpad/m57check/tree/crates/kasumi-serving)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2m 56s
+Checking Rust source for transfer
+Checking Rust source for unique_index
+Rejected 1247 in-memory classifier mutations.
+✔ [312/332] Built Kasumi.PredicateNumber (6.7s)
+✔ [313/332] Built Kasumi.PredicateProgram (7.4s)
+✔ [314/332] Built Kasumi.TopKSource (7.9s)
+✔ [315/332] Built Kasumi.FrozenBlockSource (8.1s)
+✔ [316/332] Built Kasumi.FrozenBlockBytes (4.9s)
+✔ [317/332] Built Kasumi.TopKHeap (5.6s)
+✔ [318/332] Built Kasumi.PredicateTest (9.6s)
+✔ [319/332] Built Kasumi.TopKDrain (8.3s)
+✔ [320/332] Built Kasumi.TopKKernel (4.1s)
+✔ [321/332] Built Kasumi.FrozenBlockEncode (4.0s)
+✔ [322/332] Built Kasumi.PredicateFilter (2.0s)
+✔ [323/332] Built Kasumi.TopKState (5.4s)
+✔ [324/332] Built Kasumi.FrozenBlockDecode (12s)
+✔ [325/332] Built Kasumi.TopKSelect (8.2s)
+✔ [326/332] Built Kasumi.FrozenBlockIndex (4.4s)
+✔ [327/332] Built Kasumi.TopKSelected (10s)
+✔ [328/332] Built Kasumi.FrozenBlockRound (9.5s)
+✔ [329/332] Built Kasumi.FrozenBlockSearch (20s)
+✔ [330/332] Built Kasumi.FrozenBlock (4.9s)
+✔ [331/332] Built Kasumi (10s)
+Build completed successfully (332 jobs).
+Checked axiom dependencies of 17084 Kasumi theorem declarations.
+Rust source checks, Lean proofs, axiom audit, and kernel replay passed.
+python3 -B verification/lean/check.py  443.50s user 197.72s system 96% cpu 11:03.99 total
+EXIT 0
+11:18  up 7 days,  1:10, 5 users, load averages: 47.05 36.92 30.56

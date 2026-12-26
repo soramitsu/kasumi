@@ -1,0 +1,7 @@
+/// Length of the common prefix within the first n - k bytes. That is none if n <= k.
+pub fn agree(a: &[u8], b: &[u8], n: usize, k: usize) -> usize
+    ensures n <= k ==> result == 0
+    ensures result <= a.len();
+
+example agree([1, 2, 3], [1, 2, 3], 3, 5) == 0;
+example agree([1, 2, 3], [1, 2, 3], 3, 5) != 3;

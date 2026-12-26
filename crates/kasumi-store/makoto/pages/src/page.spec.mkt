@@ -1,0 +1,743 @@
+//! What an ordered page must hold for the store to accept it.
+//!
+//! Status codes, in the order in which `header_status` and then the walks find
+//! them. The store maps each code to the message of its Rust decoder.
+//!
+//! 200 the page exceeds 32,768 bytes
+//! 201 the page ends inside a field
+//! 202 the first four bytes are not `KOP1`
+//! 203 the tree field names another tree
+//! 204 the level differs from the expected one or is not below 16
+//! 205 the entry count is zero or exceeds 128
+//! 206 a key exceeds 1,024 bytes
+//! 207 a key does not sort strictly after the key before it
+//! 208 an inline value exceeds 2,048 bytes
+//! 209 an overflow value has at most 2,048 or more than 33,554,432 bytes
+//! 210 a value tag is neither zero nor one
+//! 211 a child holds no entries
+//! 212 the entry counts exceed 64 bits
+//! 213 the logical bytes exceed 64 bits
+//! 214 bytes follow the last entry
+//! 215 the totals differ from the reference
+
+pub spec fn half_at(s: Seq<u8>, i: int) -> int
+    requires 0 <= i && i + 2 <= s.len()
+{
+    256 * s[i] + s[i + 1]
+}
+
+pub spec fn quad(p: u8, q: u8, r: u8, t: u8) -> int {
+    16777216 * p + 65536 * q + 256 * r + t
+}
+
+pub spec fn quad_at(s: Seq<u8>, i: int) -> int
+    requires 0 <= i && i + 4 <= s.len()
+{
+    quad(s[i], s[i + 1], s[i + 2], s[i + 3])
+}
+
+pub spec fn word_at(s: Seq<u8>, i: int) -> int
+    requires 0 <= i && i + 8 <= s.len()
+{
+    4294967296 * quad_at(s, i) + quad_at(s, i + 4)
+}
+
+/// Of `left` byte pairs starting at `a` and `b`, the first unequal pair
+/// decides. Equal spans leave the decision to `tie`.
+pub spec fn less(s: Seq<u8>, a: int, b: int, left: int, tie: bool) -> bool
+    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+    decreases left
+{
+    if left <= 0 {
+        tie
+    } else if s[a] != s[b] {
+        s[a] < s[b]
+    } else {
+        less(s, a + 1, b + 1, left - 1, tie)
+    }
+}
+
+/// The key of `an` bytes at `a` sorts strictly before the key of `bn` bytes at
+/// `b`: bytewise, with a proper prefix first.
+pub spec fn before(s: Seq<u8>, a: int, an: int, b: int, bn: int) -> bool
+    requires 0 <= a && 0 <= b && 0 <= an && 0 <= bn && a + an <= s.len() && b + bn <= s.len()
+{
+    if an < bn { less(s, a, b, an, true) } else { less(s, a, b, bn, false) }
+}
+
+/// The first failure in the length and key fields of the entry at `at`, or
+/// zero. A zero `prior` means that no key comes before this one.
+pub spec fn key_status(s: Seq<u8>, at: int, prior: int, width: int) -> int
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+{
+    if at + 2 > s.len() {
+        201
+    } else if half_at(s, at) > 1024 {
+        206
+    } else if at + 2 + half_at(s, at) > s.len() {
+        201
+    } else if prior == 0 || before(s, prior, width, at + 2, half_at(s, at)) {
+        0
+    } else {
+        207
+    }
+}
+
+/// The first failure in the value fields starting at `r`, or zero.
+pub spec fn value_status(s: Seq<u8>, r: int) -> int
+    requires 0 <= r
+{
+    if r + 1 > s.len() {
+        201
+    } else if s[r] == 0 {
+        if r + 5 > s.len() {
+            201
+        } else if quad_at(s, r + 1) > 2048 {
+            208
+        } else if r + 5 + quad_at(s, r + 1) > s.len() {
+            201
+        } else {
+            0
+        }
+    } else if s[r] == 1 {
+        if r + 57 > s.len() {
+            201
+        } else if word_at(s, r + 17) <= 2048 || word_at(s, r + 17) > 33554432 {
+            209
+        } else {
+            0
+        }
+    } else {
+        210
+    }
+}
+
+/// Logical length of the value whose fields start at `r`.
+pub spec fn value_len(s: Seq<u8>, r: int) -> int
+    requires 0 <= r && value_status(s, r) == 0
+{
+    if s[r] == 0 { quad_at(s, r + 1) } else { word_at(s, r + 17) }
+}
+
+pub spec fn value_end(s: Seq<u8>, r: int) -> int
+    requires 0 <= r && value_status(s, r) == 0
+{
+    if s[r] == 0 { r + 5 + quad_at(s, r + 1) } else { r + 57 }
+}
+
+/// The status of a leaf from the entry at `at` onwards: the first failure of
+/// `left` entries read in order, then of the end and the totals.
+pub spec fn leaf_walk(
+    s: Seq<u8>,
+    at: int,
+    left: int,
+    prior: int,
+    width: int,
+    total: int,
+    bytes: int,
+) -> int
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    decreases left
+{
+    if left <= 0 {
+        if at != s.len() { 214 } else if total != bytes { 215 } else { 0 }
+    } else if key_status(s, at, prior, width) != 0 {
+        key_status(s, at, prior, width)
+    } else if value_status(s, at + 2 + half_at(s, at)) != 0 {
+        value_status(s, at + 2 + half_at(s, at))
+    } else {
+        leaf_walk(
+            s,
+            value_end(s, at + 2 + half_at(s, at)),
+            left - 1,
+            at + 2,
+            half_at(s, at),
+            total + half_at(s, at) + value_len(s, at + 2 + half_at(s, at)),
+            bytes,
+        )
+    }
+}
+
+pub spec fn leaf_status(s: Seq<u8>, entries: int, count: int, bytes: int) -> int
+    requires s.len() >= 23
+{
+    if leaf_walk(s, 23, entries, 0, 0, 0, bytes) == 0 && entries != count {
+        215
+    } else {
+        leaf_walk(s, 23, entries, 0, 0, 0, bytes)
+    }
+}
+
+/// The first failure in the child fields starting at `r`, given the totals of
+/// the entries before them, or zero.
+pub spec fn child_status(s: Seq<u8>, r: int, entries: int, total: int) -> int
+    requires 0 <= r
+{
+    if r + 64 > s.len() {
+        201
+    } else if word_at(s, r + 48) == 0 {
+        211
+    } else if entries + word_at(s, r + 48) > 18446744073709551615 {
+        212
+    } else if total + word_at(s, r + 56) > 18446744073709551615 {
+        213
+    } else {
+        0
+    }
+}
+
+/// The status of a branch from the entry at `at` onwards.
+pub spec fn branch_walk(
+    s: Seq<u8>,
+    at: int,
+    left: int,
+    prior: int,
+    width: int,
+    entries: int,
+    total: int,
+    count: int,
+    bytes: int,
+) -> int
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    decreases left
+{
+    if left <= 0 {
+        if at != s.len() { 214 } else if entries != count || total != bytes { 215 } else { 0 }
+    } else if key_status(s, at, prior, width) != 0 {
+        key_status(s, at, prior, width)
+    } else if child_status(s, at + 2 + half_at(s, at), entries, total) != 0 {
+        child_status(s, at + 2 + half_at(s, at), entries, total)
+    } else {
+        branch_walk(
+            s,
+            at + 66 + half_at(s, at),
+            left - 1,
+            at + 2,
+            half_at(s, at),
+            entries + word_at(s, at + 50 + half_at(s, at)),
+            total + word_at(s, at + 58 + half_at(s, at)),
+            count,
+            bytes,
+        )
+    }
+}
+
+/// Where the leaf entry at `at` ends when its fields are valid. Invalid fields
+/// give `at` itself.
+pub spec fn leaf_end(s: Seq<u8>, at: int) -> int {
+    if at < 0 || at + 2 > s.len() {
+        at
+    } else if half_at(s, at) > 1024 || value_status(s, at + 2 + half_at(s, at)) != 0 {
+        at
+    } else {
+        value_end(s, at + 2 + half_at(s, at))
+    }
+}
+
+/// Where the branch entry at `at` ends when its fields are valid. Invalid
+/// fields give `at` itself.
+pub spec fn branch_end(s: Seq<u8>, at: int) -> int {
+    if at < 0 || at + 2 > s.len() {
+        at
+    } else if half_at(s, at) > 1024 || child_status(s, at + 2 + half_at(s, at), 0, 0) != 0 {
+        at
+    } else {
+        at + 66 + half_at(s, at)
+    }
+}
+
+pub spec fn entry_end(s: Seq<u8>, leaf: bool, at: int) -> int {
+    if leaf { leaf_end(s, at) } else { branch_end(s, at) }
+}
+
+/// Whether the key of the entry at `x` sorts strictly before the key at `y`.
+pub spec fn rises(s: Seq<u8>, x: int, y: int) -> bool {
+    if x < 0 || y < 0 || x + 2 > s.len() || y + 2 > s.len() {
+        false
+    } else if x + 2 + half_at(s, x) > s.len() || y + 2 + half_at(s, y) > s.len() {
+        false
+    } else {
+        before(s, x + 2, half_at(s, x), y + 2, half_at(s, y))
+    }
+}
+
+/// Whether the key of the entry at `x` has `width` bytes.
+pub spec fn key_after(s: Seq<u8>, x: int, width: int) -> bool {
+    if x < 0 || x + 2 > s.len() {
+        false
+    } else {
+        half_at(s, x) == width && x + 2 + width <= s.len()
+    }
+}
+
+/// Whether a valid entry at `x` is followed directly by an entry at `y` with a
+/// greater key.
+pub spec fn link(s: Seq<u8>, leaf: bool, x: int, y: int) -> bool {
+    x < y && y == entry_end(s, leaf, x) && rises(s, x, y)
+}
+
+/// The logical bytes of the leaf entry at `at`: its key and its value.
+pub spec fn leaf_bytes(s: Seq<u8>, at: int) -> int {
+    if at < 0 || at + 2 > s.len() {
+        0
+    } else if value_status(s, at + 2 + half_at(s, at)) != 0 {
+        0
+    } else {
+        half_at(s, at) + value_len(s, at + 2 + half_at(s, at))
+    }
+}
+
+/// The logical bytes of `left` leaf entries from `at` onwards.
+pub spec fn leaf_total(s: Seq<u8>, at: int, left: int) -> int
+    decreases left
+{
+    if left <= 0 { 0 } else { leaf_bytes(s, at) + leaf_total(s, leaf_end(s, at), left - 1) }
+}
+
+/// The big-endian number `skip` bytes after the key of the entry at `at`.
+pub spec fn field(s: Seq<u8>, at: int, skip: int) -> int {
+    if at < 0 || at + 2 > s.len() || skip < 0 {
+        0
+    } else if at + 10 + skip + half_at(s, at) > s.len() {
+        0
+    } else {
+        word_at(s, at + 2 + skip + half_at(s, at))
+    }
+}
+
+/// The sum of that number over `left` branch entries from `at` onwards.
+pub spec fn branch_total(s: Seq<u8>, at: int, left: int, skip: int) -> int
+    decreases left
+{
+    if left <= 0 {
+        0
+    } else {
+        field(s, at, skip) + branch_total(s, branch_end(s, at), left - 1, skip)
+    }
+}
+
+/// Whether the tree field holds `tree`.
+pub spec fn names(s: Seq<u8>, tree: Seq<u8>) -> bool
+    requires 20 <= s.len() && tree.len() == 16
+{
+    forall |j in 0..16| s[4 + j] == tree[j]
+}
+
+/// The entry count, or the first failure in the header.
+pub spec fn header_status(s: Seq<u8>, tree: Seq<u8>, level: int) -> int
+    requires tree.len() == 16
+{
+    if s.len() > 32768 {
+        200
+    } else if s.len() < 4 {
+        201
+    } else if s[0] != 75 || s[1] != 79 || s[2] != 80 || s[3] != 49 {
+        202
+    } else if s.len() < 20 {
+        201
+    } else if !names(s, tree) {
+        203
+    } else if s.len() < 21 {
+        201
+    } else if s[20] != level || level >= 16 {
+        204
+    } else if s.len() < 23 {
+        201
+    } else if half_at(s, 21) == 0 || half_at(s, 21) > 128 {
+        205
+    } else {
+        half_at(s, 21)
+    }
+}
+
+/// Checks the header of a page. The result is its entry count, 1 to 128, or a
+/// status code.
+pub fn header(page: &[u8], tree: &[u8; 16], level: u8) -> u32
+    ensures result == header_status(page@, tree@, level as int);
+example header(
+    [75, 79, 80, 49, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 128],
+    [7; 16],
+    0,
+) == 128;
+example header([75, 79, 80], [7; 16], 0) == 201;
+example header([75, 79, 80, 50], [7; 16], 0) == 202;
+example header([75, 79, 80, 49, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7], [8; 16], 0) == 203;
+example header(
+    [75, 79, 80, 49, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 16],
+    [7; 16],
+    16,
+) == 204;
+example header(
+    [75, 79, 80, 49, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 1, 0],
+    [7; 16],
+    1,
+) == 201;
+example header(
+    [75, 79, 80, 49, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 1, 0, 129],
+    [7; 16],
+    1,
+) == 205;
+example header(
+    [75, 79, 80, 49, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 128],
+    [7; 16],
+    0,
+) != 0;
+
+/// Checks everything after an accepted header and writes where each entry
+/// starts. The slice has one element per entry. The result is zero or a status
+/// code.
+pub fn entries(page: &[u8], level: u8, count: u64, bytes: u64, offsets: &mut [u32]) -> u32
+    requires 23 <= page.len() && page.len() <= 32768 && 1 <= offsets.len() && offsets.len() <= 128
+    ensures level == 0
+        ==> result == leaf_status(page@, offsets.len() as int, count as int, bytes as int)
+    ensures level != 0
+        ==> result
+            == branch_walk(page@, 23, offsets.len() as int, 0, 0, 0, 0, count as int, bytes as int)
+    ensures result == 0 ==> offsets[0] == 23
+    ensures result == 0
+        ==> forall |k in 1..offsets.len()|
+            link(page@, level == 0, offsets[k - 1] as int, offsets[k] as int)
+    ensures result == 0 ==> offsets[offsets.len() - 1] as int < page.len()
+    ensures result == 0
+        ==> entry_end(page@, level == 0, offsets[offsets.len() - 1] as int) == page.len()
+    ensures result == 0 && level == 0
+        ==> offsets.len() == count && leaf_total(page@, 23, offsets.len() as int) == bytes
+    ensures result == 0 && level != 0 ==> branch_total(page@, 23, offsets.len() as int, 48) == count
+    ensures result == 0 && level != 0
+        ==> branch_total(page@, 23, offsets.len() as int, 56) == bytes;
+example entries(
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    0,
+    1,
+    0,
+    [0] => [23],
+) == 0;
+example entries(
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    0,
+    1,
+    0,
+    [0] => [23],
+) != 215;
+example entries(
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    0,
+    1,
+    1,
+    [0] => [23],
+) == 215;
+example entries(
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    0,
+    2,
+    0,
+    [0] => [23],
+) == 215;
+example entries(
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    0,
+    1,
+    0,
+    [0] => [23],
+) == 214;
+example entries(
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    0,
+    1,
+    0,
+    [0] => [0],
+) == 201;
+example entries(
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 1],
+    0,
+    1,
+    0,
+    [0] => [0],
+) == 206;
+example entries(
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 1],
+    0,
+    1,
+    0,
+    [0] => [0],
+) == 208;
+example entries(
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2],
+    0,
+    1,
+    0,
+    [0] => [0],
+) == 210;
+example entries(
+    [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ],
+    0,
+    2,
+    0,
+    [0, 0] => [23, 0],
+) == 207;
+example entries(
+    [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        97,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ],
+    0,
+    2,
+    1,
+    [0, 0] => [23, 30],
+) == 0;
+example entries(
+    [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        8,
+        1,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+    ],
+    0,
+    1,
+    2049,
+    [0] => [23],
+) == 0;
+example entries(
+    [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        5,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        7,
+    ],
+    1,
+    5,
+    7,
+    [0] => [23],
+) == 0;

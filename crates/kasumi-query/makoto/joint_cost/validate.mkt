@@ -1,0 +1,85 @@
+// Independent check. Assign true field ranks to IDs, walk every
+// other posting list, and compare every strip in both orientations.
+// This path is never used by the online planner.
+fn verify_grid(a: &[[u64; 50000]], b: &[[u64; 50000]], n: usize, grid: &[u16]) -> bool
+    requires a.len() == 4 && b.len() == 4 && n >= 1 && n <= 4 && grid.len() == 6144
+{
+    let mut ranks = [0u32; 50000];
+    let mut tail = [0u32; 50000];
+    let mut f = 0usize;
+    while f < n
+        invariant f <= n
+        decreases n - f
+    {
+        let mut i = 0usize;
+        while i < 100000
+            invariant i <= 100000
+            decreases 100000 - i
+        {
+            let id = driver_row(&a[f], &b[f], i);
+            if id >= 100000 {
+                return false;
+            }
+            if id < 50000 {
+                ranks[id] = i as u32;
+            } else {
+                tail[id - 50000] = i as u32;
+            }
+            i = i + 1;
+        }
+        let mut d = 0usize;
+        while d < n
+            invariant d <= n
+            decreases n - d
+        {
+            if d != f {
+                let mut k = 0usize;
+                while k < 32
+                    invariant k <= 32
+                    decreases 32 - k
+                {
+                    let mut bins = [0u32; 32];
+                    let mut j = 0usize;
+                    while j < 3125
+                        invariant j <= 3125
+                        decreases 3125 - j
+                    {
+                        let id = driver_row(&a[d], &b[d], k * 3125 + j);
+                        if id >= 100000 {
+                            return false;
+                        }
+                        let rank = if id < 50000 { ranks[id] } else { tail[id - 50000] };
+                        let col = (rank / 3125) as usize;
+                        if col >= 32 {
+                            return false;
+                        }
+                        bins[col] = bins[col] +% 1;
+                        j = j + 1;
+                    }
+                    let mut mass = 0u32;
+                    let mut c = 0usize;
+                    while c < 32
+                        invariant c <= 32
+                        decreases 32 - c
+                    {
+                        mass = mass +% bins[c];
+                        if strip(&grid, f, d, k, c) != mass {
+                            return false;
+                        }
+                        if conditional_cdf(&grid, f, d, k, (c + 1) * 3125) != mass *% 32 {
+                            return false;
+                        }
+                        c = c + 1;
+                    }
+                    if mass != 3125 {
+                        return false;
+                    }
+                    k = k + 1;
+                }
+            }
+            d = d + 1;
+        }
+        f = f + 1;
+    }
+    true
+}

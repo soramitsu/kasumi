@@ -1,0 +1,8 @@
+enum E { A, B(u8) }
+pub fn t1(p: &[u8], q: &[u8], n: usize, k: u8, w: &mut usize) -> usize { let mut i = 0usize; while i < n decreases n - i { match k { 0 => { if p[i] != q[i] { break; } } _ => { if p[i] != q[i] { return 7; } } } i += 1; } w = i; i }
+pub fn t2(p: &[u8], q: &[u8], n: usize, k: u8, w: &mut usize) -> usize { let mut i = 0usize; while i < n decreases n - i { match p[i] != q[i] { true => { break; } false => {} } i += 1; } w = i; i }
+pub fn t3(p: &[u8], q: &[u8], n: usize, k: u8, w: &mut usize) -> usize { let mut i = 0usize; while i < n decreases n - i { match p[i] == q[i] { true => { i += 1; continue; } false => { break; } } } w = i; i }
+pub fn t4(p: &[u8], q: &[u8], n: usize, k: u8, w: &mut usize) -> usize { let mut i = 0usize; let mut z = 0usize; 'top: while z < 3 decreases 3 - z { z += 1; while i < n decreases n - i { if p[i] != q[i] { if z == 2 { break 'top; } i += 1; continue 'top; } i += 1; } w = i; } i +% z }
+pub fn t5(p: &[u8], q: &[u8], n: usize, k: u8, w: &mut usize) -> usize { let mut i = 0usize; while i < n decreases n - i { if k == 3 { if p[i] != q[i] { break; } i += 1; continue; } if p[i] != q[i] { return 9; } i += 1; } w = i; i }
+pub fn t6(p: &[u8], q: &[u8], n: usize, k: u8, w: &mut usize) -> usize { let mut i = 0usize; if k < 200 { while i < n decreases n - i { if p[i] != q[i] { break; } i += 1; } } else { while i < n decreases n - i { if p[i] != q[i] { return i; } i += 1; } } let mut j = i; while j < n decreases n - j { if p[j] == q[j] { j += 1; continue; } w = j; return j; } w = j; j }
+fn main() {}

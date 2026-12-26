@@ -1,0 +1,155 @@
+pub fn meet(a: u32, b: u32, c: u32, d: u32) -> [u32; 2] {
+    let lo = if a > c { a } else { c };
+    let hi = if b < d { b } else { d };
+    [lo, hi]
+}
+
+pub fn common(r: [u32; 8]) -> [u32; 2] {
+    let x = meet(r[0], r[1], r[2], r[3]);
+    let y = meet(r[4], r[5], r[6], r[7]);
+    meet(x[0], x[1], y[0], y[1])
+}
+
+pub fn classify(id: u32, r: [u32; 8], listed: [bool; 4]) -> u8 {
+    let both = common(r);
+    if both[0] <= id && id <= both[1] {
+        return 1;
+    }
+    if !listed[0] && (id < r[0] || id > r[1]) {
+        return 0;
+    }
+    if !listed[1] && (id < r[2] || id > r[3]) {
+        return 0;
+    }
+    if !listed[2] && (id < r[4] || id > r[5]) {
+        return 0;
+    }
+    if !listed[3] && (id < r[6] || id > r[7]) {
+        return 0;
+    }
+    2
+}
+
+// Insert an exceptional ID outside the common range, once, in ID order.
+// Deduplicate before the capacity check. A short buffer must never look
+// like a complete answer.
+fn add_id(out: &mut [u32], n: usize, id: u32) -> usize
+    requires n <= 65 && n * 2 <= out.len()
+    ensures result <= 66
+    ensures result <= 65 ==> result * 2 <= out.len()
+{
+    let mut j = 0usize;
+    while j < n && out[2 * j] < id
+        invariant j <= n
+        decreases n - j
+    {
+        j = j + 1;
+    }
+    if j < n && out[2 * j] == id {
+        return n;
+    }
+    if n == 65 || out.len() < 2 * n + 2 {
+        return 66;
+    }
+    let mut k = n;
+    while k > j
+        invariant j <= k && k <= n
+        decreases k - j
+    {
+        out[2 * k] = out[2 * k - 2];
+        out[2 * k + 1] = out[2 * k - 1];
+        k = k - 1;
+    }
+    out[2 * j] = id;
+    out[2 * j + 1] = id;
+    n + 1
+}
+
+pub fn plan(input: &[u32], fields: usize, slots: usize, out: &mut [u32]) -> usize {
+    if fields == 0 || fields > 4 || slots > 16 {
+        return 66;
+    }
+    let stride = 2 + 2 * slots;
+    let mut r = [0u32, 4294967295, 0, 4294967295, 0, 4294967295, 0, 4294967295];
+    // At most four fields times sixteen singletons. Record the owner
+    // along with each ID to recover membership even across duplicates.
+    let mut points = [0u32; 64];
+    let mut owners = [0usize; 64];
+    let mut used = 0usize;
+    let mut f = 0usize;
+    let mut pos = 0usize;
+    while f < fields
+        invariant f <= fields && used <= 16 * f && pos <= input.len()
+        decreases fields - f
+    {
+        if pos > 136 || pos + stride > input.len() {
+            return 66;
+        }
+        r[2 * f] = input[pos];
+        r[2 * f + 1] = input[pos + 1];
+        let mut j = 0usize;
+        while j < slots
+            invariant j <= slots && used <= 16 * f + j
+            decreases slots - j
+        {
+            let i = pos + 2 + 2 * j;
+            if input[i] < input[i + 1] {
+                return 66;
+            }
+            if input[i] == input[i + 1] {
+                points[used] = input[i];
+                owners[used] = f;
+                used = used + 1;
+            }
+            j = j + 1;
+        }
+        pos = pos + stride;
+        f = f + 1;
+    }
+    if pos != input.len() {
+        return 66;
+    }
+    let base = common(r);
+    let mut n = 0usize;
+    if base[0] <= base[1] {
+        if out.len() < 2 {
+            return 66;
+        }
+        out[0] = base[0];
+        out[1] = base[1];
+        n = 1;
+    }
+    // Any ID outside the common range must occur in some exception
+    // list to qualify. Classify each such ID against ALL predicates.
+    let mut i = 0usize;
+    while i < used
+        invariant i <= used && n <= 65 && n * 2 <= out.len()
+        decreases used - i
+    {
+        let id = points[i];
+        let mut listed = [false; 4];
+        let mut j = 0usize;
+        while j < used
+            invariant j <= used
+            decreases used - j
+        {
+            if points[j] == id {
+                let axis = owners[j];
+                if axis >= 4 {
+                    return 66;
+                }
+                listed[axis] = true;
+            }
+            j = j + 1;
+        }
+        if classify(id, r, listed) == 2 {
+            let count = add_id(&mut out, n, id);
+            if count > 65 {
+                return 66;
+            }
+            n = count;
+        }
+        i = i + 1;
+    }
+    n
+}

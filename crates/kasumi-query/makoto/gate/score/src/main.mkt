@@ -1,0 +1,508 @@
+// Read one complete benchmark panel. Bound input size and reject truncation.
+fn read_panel(arg: usize, bytes: &mut [u8]) -> usize
+    uses fs, env
+    requires bytes.len() == 32768
+{
+    let mut path = [0u8; 4096];
+    let n = os_arg(arg, &mut path);
+    if n < 1 || n > 4096 {
+        return 0;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 1 {
+        return 0;
+    }
+    let mut end = 0usize;
+    while end < 32768
+        invariant end <= 32768
+        decreases 32768 - end
+    {
+        let got = os_read(fd, &mut bytes, end, 32768 - end);
+        if got == 0 {
+            let rc = os_close(fd);
+            if rc == 0 {
+                return end;
+            }
+            return 0;
+        }
+        if got < 0 || got > 32768 {
+            break;
+        }
+        let count = got as usize;
+        if count == 0 || count > 32768 - end {
+            break;
+        }
+        end = end + count;
+    }
+    let rc = os_close(fd);
+    0
+}
+fn is_header(line: &[u8], title: &[u8]) -> bool {
+    if line.len() != title.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < line.len()
+        invariant i <= line.len()
+        decreases line.len() - i
+    {
+        if line[i] != title[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+// Both files must have exactly the 128 canonical query identities.
+// Timing columns 2,3 and 12..14 are deliberately unused. Only the
+// eight measured fixed-plan latencies are relevant to this replay.
+fn valid(v: [u64; 15], index: usize, choices: bool) -> bool
+    requires index < 128
+{
+    if v[0] != (12 + index / 16) as u64 || v[1] != (index % 16) as u64 {
+        return false;
+    }
+    if choices {
+        if v[10] != (if v[8] == 0 { v[9] } else { 0u64 }) {
+            return false;
+        }
+        return v[2] < 8
+            && v[3] < 8
+            && v[4] < 8
+            && v[5] < 8
+            && v[6] < 8
+            && v[7] < 8
+            && v[8] < 4
+            && v[9] <= 64
+            && v[10] <= v[9]
+            && v[11] < 4
+            && v[12] < 4;
+    }
+    let mut j = 4usize;
+    while j < 12
+        invariant j <= 12
+        decreases 12 - j
+    {
+        if v[j] == 0 || v[j] > 1000000000000 {
+            return false;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+fn parse(bytes: &[u8], table: &mut [[u64; 15]], choices: bool) -> bool
+    requires bytes.len() <= 32768 && table.len() == 128
+{
+    let last = 14usize;
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut v = [0u64; 15];
+    let mut content = false;
+    let mut i = 0usize;
+    while i < bytes.len()
+        invariant i <= bytes.len() && row <= 129 && col <= last
+        decreases bytes.len() - i
+    {
+        if row >= 129 {
+            return false;
+        }
+        let c = bytes[i];
+        if c == 10 || c == 44 {
+            if !content {
+                return false;
+            }
+            content = false;
+            if c == 10 {
+                if col != last {
+                    return false;
+                }
+                if row > 0 {
+                    if !valid(v, row - 1, choices) {
+                        return false;
+                    }
+                    table[row - 1] = v;
+                } else if choices {
+                    let end = if i > 0 && bytes[i - 1] == 13 { i - 1 } else { i };
+                    if !is_header(
+                        &bytes[0..end],
+                        b"scenario,q,gate,blind,always,rule,no_direct,no_sample,action,available,paid,nd_action,ns_action,shortest,fields",
+                    ) {
+                        return false;
+                    }
+                }
+                row = row + 1;
+                col = 0;
+                v = [0u64; 15];
+            } else {
+                if col >= last {
+                    return false;
+                }
+                col = col + 1;
+            }
+        } else if c == 13 {
+            if i + 1 >= bytes.len() || bytes[i + 1] != 10 {
+                return false;
+            }
+        } else if row == 0 {
+            if c < 33 || c > 126 {
+                return false;
+            }
+            content = true;
+        } else {
+            if c < 48 || c > 57 || v[col] > 100000000000 {
+                return false;
+            }
+            v[col] = 10 * v[col] + ((c - 48) as u64);
+            content = true;
+        }
+        i = i + 1;
+    }
+    if row == 128 && col == last && content && valid(v, 127, choices) {
+        table[127] = v;
+        return true;
+    }
+    row == 129 && col == 0 && !content
+}
+fn column(v: u64)
+    uses io
+{
+    print_str(",");
+    print_uint(v);
+}
+
+fn columns(v: &[u64])
+    uses io
+{
+    let mut i = 0usize;
+    while i < v.len()
+        invariant i <= v.len()
+        decreases v.len() - i
+    {
+        column(v[i]);
+        i = i + 1;
+    }
+}
+
+fn flag(b: bool) -> u64 {
+    if b { 1u64 } else { 0u64 }
+}
+
+fn minimum(v: [u64; 8]) -> usize
+    ensures result < 8
+{
+    let mut best = 0usize;
+    let mut j = 1usize;
+    while j < 8
+        invariant j <= 8 && best < 8
+        decreases 8 - j
+    {
+        if v[j] < v[best] {
+            best = j;
+        }
+        j = j + 1;
+    }
+    best
+}
+
+fn winner(v: [u64; 15]) -> usize
+    ensures result < 8
+{
+    minimum([v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]])
+}
+
+fn times100(t: u64, reference: u64) -> u64 {
+    if reference == 0 {
+        return 0;
+    }
+    (100 *% t +% reference / 2) / reference
+}
+
+fn insert(v: &mut [u64], n: usize, value: u64)
+    requires v.len() == 128 && n < 128
+{
+    let mut j = n;
+    while j > 0 && v[j - 1] > value
+        invariant j <= n
+        decreases j
+    {
+        v[j] = v[j - 1];
+        j = j - 1;
+    }
+    v[j] = value;
+}
+
+// Each latency is <= 10^12 ns, so sums and 100 times any sum fit in u64.
+// Inclusive thresholds are tested before rounding ratios. Count all
+// tied winners as exact, break ties toward lower arm IDs for display.
+fn summarize(t: &[[u64; 15]], c: &[[u64; 15]], scenario: usize, method: usize) -> bool
+    uses io
+    requires t.len() == c.len() && (t.len() == 16 || t.len() == 128) && method < 6
+{
+    let mut total = [0u64; 8];
+    let mut picks = [0u64; 8];
+    let mut ratios = [0u64; 128];
+    let mut exact = 0u64;
+    let mut near10 = 0u64;
+    let mut near25 = 0u64;
+    let mut over = 0u64;
+    let mut picked = 0u64;
+    let mut ideal = 0u64;
+    let mut rule = 0u64;
+    let mut changed = 0u64;
+    let mut faster = 0u64;
+    let mut slower = 0u64;
+    let mut action_count = [0u64; 4];
+    let mut used = 0u64;
+    let mut available = 0u64;
+    let mut affected = 0u64;
+    let mut rate = 0u64;
+    let mut gain = 0u64;
+    let mut loss = 0u64;
+    let mut blind_different = 0u64;
+    let mut blind_faster = 0u64;
+    let mut blind_slower = 0u64;
+    let mut outside = 0u64;
+    let mut other_outside = 0u64;
+    let mut max_loss = 0u64;
+    let mut max_row = 0u64;
+    let mut max_q = 0u64;
+    let mut i = 0usize;
+    while i < t.len()
+        invariant i <= t.len()
+        decreases t.len() - i
+    {
+        let v = t[i];
+        let p = c[i][2 + method];
+        let route = if method == 0 {
+            c[i][8]
+        } else {
+            if method == 1 {
+                1u64
+            } else {
+                if method == 2 {
+                    0u64
+                } else {
+                    if method == 3 { 3u64 } else { if method == 4 { c[i][11] } else { c[i][12] } }
+                }
+            }
+        };
+        if route >= 4 {
+            return false;
+        }
+        let slot = route as usize;
+        action_count[slot] = action_count[slot] +% 1;
+        available = available +% c[i][9];
+        if route == 0 {
+            used = used +% c[i][9];
+            if c[i][9] > 0 {
+                rate = rate +% 1;
+            }
+        }
+        let r = c[i][5];
+        if p >= 8 || r >= 8 || i >= 128 {
+            return false;
+        }
+        let a = p as usize;
+        let b = r as usize;
+        let got = v[4 + a];
+        let other = v[4 + b];
+        if c[i][4] >= 8 {
+            return false;
+        }
+        let always = c[i][4] as usize;
+        affected = affected +% flag(p != c[i][4]);
+        gain = gain +% flag(got < v[4 + always]);
+        loss = loss +% flag(got > v[4 + always]);
+        if c[i][3] >= 8 {
+            return false;
+        }
+        let ablation = c[i][3] as usize;
+        let comparison = v[4 + ablation];
+        blind_different = blind_different +% flag(a != ablation);
+        blind_faster = blind_faster +% flag(got < comparison);
+        blind_slower = blind_slower +% flag(got > comparison);
+        if v[0] != 17 {
+            outside = outside +% got;
+            other_outside = other_outside +% other;
+        }
+        let best = v[4 + winner(v)];
+        if best == 0 {
+            return false;
+        }
+        insert(&mut ratios, i, times100(got, best));
+        picks[a] = picks[a] +% 1;
+        picked = picked +% got;
+        ideal = ideal +% best;
+        rule = rule +% other;
+        exact = exact +% flag(got == best);
+        near10 = near10 +% flag(got *% 10 <= best *% 11);
+        near25 = near25 +% flag(got *% 4 <= best *% 5);
+        over = over +% flag(got > best *% 2);
+        changed = changed +% flag(a != b);
+        faster = faster +% flag(got < other);
+        slower = slower +% flag(got > other);
+        let mut j = 0usize;
+        while j < 8
+            invariant j <= 8
+            decreases 8 - j
+        {
+            total[j] = total[j] +% v[4 + j];
+            j = j + 1;
+        }
+        if got > best && got - best > max_loss {
+            max_loss = got - best;
+            max_row = v[0];
+            max_q = v[1];
+        }
+        i = i + 1;
+    }
+    let single = minimum(total);
+    print_uint(scenario as u64);
+    column(method as u64);
+    column(t.len() as u64);
+    column(exact);
+    column(near10);
+    column(near25);
+    column(over);
+    column(picked);
+    column(ideal);
+    column(rule);
+    column(ratios[if t.len() == 16 { 7usize } else { 63usize }]);
+    column(ratios[if t.len() == 16 { 15usize } else { 121usize }]);
+    column(ratios[t.len() - 1]);
+    column(changed);
+    column(faster);
+    column(slower);
+    column(max_loss);
+    column(max_row);
+    column(max_q);
+    column(single as u64);
+    column(total[single]);
+    column(times100(picked, ideal));
+    column(times100(rule, picked));
+    columns(&picks);
+    column(blind_different);
+    column(blind_faster);
+    column(blind_slower);
+    column(outside);
+    column(other_outside);
+    columns(&action_count);
+    column(available);
+    column(used);
+    column(rate);
+    column(affected);
+    column(gain);
+    column(loss);
+    println();
+    true
+}
+
+fn details(t: &[[u64; 15]], c: &[[u64; 15]]) -> bool
+    uses io
+    requires t.len() == 128 && c.len() == 128
+{
+    print_str(
+        "scenario,q,winner,ideal_ns,gate,blind,always,rule,no_direct,no_sample,gate_ns,blind_ns,always_ns,rule_ns,no_direct_ns,no_sample_ns,gate_x100,blind_x100,always_x100,rule_x100,no_direct_x100,no_sample_x100",
+    );
+    println();
+    let mut i = 0usize;
+    while i < 128
+        invariant i <= 128
+        decreases 128 - i
+    {
+        let v = t[i];
+        let ids = c[i];
+        let best = winner(v);
+        let ns = v[4 + best];
+        let mut costs = [0u64; 6];
+        let mut ratios = [0u64; 6];
+        let mut j = 0usize;
+        while j < 6
+            invariant j <= 6
+            decreases 6 - j
+        {
+            let id = ids[2 + j];
+            if id >= 8 {
+                return false;
+            }
+            costs[j] = v[4 + (id as usize)];
+            ratios[j] = times100(costs[j], ns);
+            j = j + 1;
+        }
+        print_uint(v[0]);
+        column(v[1]);
+        column(best as u64);
+        column(ns);
+        columns(&ids[2..8]);
+        columns(&costs);
+        columns(&ratios);
+        println();
+        i = i + 1;
+    }
+    true
+}
+
+fn main() -> u8
+    uses env, fs, io
+{
+    let mut option = [0u8; 8];
+    let n = os_arg(3, &mut option);
+    let detail = n == 1 && option[0] == 100;
+    if n > 0 && !detail {
+        return 1;
+    }
+    let mut bytes = [0u8; 32768];
+    let mut times = [[0u64; 15]; 128];
+    let mut choices = [[0u64; 15]; 128];
+    let first = read_panel(1, &mut bytes);
+    if first == 0 || first > 32768 {
+        return 2;
+    }
+    let ok = parse(&bytes[0..first], &mut times, false);
+    if !ok {
+        return 3;
+    }
+    let second = read_panel(2, &mut bytes);
+    if second == 0 || second > 32768 {
+        return 4;
+    }
+    let good = parse(&bytes[0..second], &mut choices, true);
+    if !good {
+        return 5;
+    }
+    if detail {
+        let success = details(&times, &choices);
+        if success {
+            return 0;
+        }
+        return 6;
+    }
+    print_str(
+        "scenario,method,queries,exact,within10,within25,over2x,picked_ns,ideal_ns,rule_ns,p50_x100,p95_x100,worst_x100,different,faster,slower,max_extra_ns,loss_s,loss_q,best_arm,best_ns,picked_vs_ideal_x100,rule_vs_picked_x100,pick0,pick1,pick2,pick3,pick4,pick5,pick6,pick7,different_from_blind,faster_than_blind,slower_than_blind,picked_excluding_17_ns,rule_excluding_17_ns,route_sample,route_blind,route_direct,route_rule,possible_pairs,paid_pairs,queries_read,diff_always,faster_always,slower_always",
+    );
+    println();
+    let mut k = 0usize;
+    while k < 9
+        invariant k <= 9
+        decreases 9 - k
+    {
+        let lo = if k == 8 { 0usize } else { 16 * k };
+        let hi = if k == 8 { 128usize } else { lo + 16 };
+        let s = if k == 8 { 99usize } else { k + 12 };
+        let mut m = 0usize;
+        while m < 6
+            invariant m <= 6
+            decreases 6 - m
+        {
+            let valid = summarize(&times[lo..hi], &choices[lo..hi], s, m);
+            if !valid {
+                return 7;
+            }
+            m = m + 1;
+        }
+        k = k + 1;
+    }
+    0
+}

@@ -8,10 +8,30 @@
 //! fields). `count` is a JSON integer; missing/null inputs are ignored, except
 //! `count` of `*` counts rows.
 
+#[cfg(feature = "learned-scan")]
+mod learned;
+#[cfg(all(test, feature = "learned-scan"))]
+mod learned_bench;
 mod logical_ids;
+#[cfg(all(
+    test,
+    any(
+        feature = "learned-scan",
+        feature = "makoto-tuples",
+        feature = "makoto-decimal",
+        feature = "makoto-exact",
+        feature = "makoto-rank",
+        feature = "makoto-counts",
+        feature = "makoto-topk",
+        feature = "makoto-predicate",
+        feature = "makoto-joint"
+    )
+))]
+mod paired_bench;
 use logical_ids::LogicalIds;
 #[doc(hidden)]
 pub use logical_ids::{PrimaryIdPages, ordered_union};
+use structured::posting::primary;
 mod index_input;
 pub use index_input::{CollectionRecords, DocumentChanges, DocumentDelta, IndexUpdate};
 mod document_source;
@@ -40,6 +60,7 @@ mod field_postings;
 mod group_counts;
 mod groups;
 mod joint_counts;
+mod rank;
 mod scalar;
 pub use field_postings::{FieldPostingRow, FieldPredicate, FieldValue};
 mod search;
@@ -54,6 +75,8 @@ pub use structured::unique_conflict;
 mod structured_rows;
 pub use seek::SeekPage;
 pub use structured_rows::{StructuredField, StructuredPostings, StructuredRow};
+#[cfg(feature = "makoto-topk")]
+mod topk;
 mod validation;
 
 pub use validation::{check_unique, unique_index_key, validate_collection, validate_document};
@@ -75,6 +98,8 @@ use structured::{IdSet, Structured};
 
 #[derive(Debug, Clone)]
 struct CollectionIndexes {
+    #[cfg(feature = "learned-scan")]
+    learned: learned::Learner,
     validator: std::sync::Arc<jsonschema::Validator>,
     schema_sha256: [u8; 32],
     definition_sha256: [u8; 32],
@@ -87,6 +112,8 @@ impl CollectionIndexes {
     fn empty(definition: &CollectionDefinition) -> Result<Self> {
         let (validator, schema_sha256) = validation::validate_definition_and_compile(definition)?;
         Ok(Self {
+            #[cfg(feature = "learned-scan")]
+            learned: learned::Learner::new(definition),
             validator,
             schema_sha256,
             definition_sha256: index_input::definition_sha256(definition)?,
@@ -130,6 +157,8 @@ impl CollectionIndexes {
             Ok(())
         })?;
         Ok(Some(Self {
+            #[cfg(feature = "learned-scan")]
+            learned: self.learned.clone(),
             validator,
             schema_sha256,
             definition_sha256: index_input::definition_sha256(definition)?,
@@ -155,6 +184,8 @@ impl CollectionIndexes {
             }
             let mut expected = ordered_union(rows.documents.keys(), rows.archived_documents.keys());
             source.visit_records(|id, record| {
+                #[cfg(feature = "learned-scan")]
+                indexes.learned.observe(id, record);
                 if expected.next().map(String::as_str) != Some(id) {
                     return Err(Error::new(
                         ErrorCode::Corruption,
@@ -177,7 +208,12 @@ impl CollectionIndexes {
             }
             indexes.logical_ids = Some(LogicalIds::rows(rows));
         } else {
-            indexes.structured.build(source, &indexes.validator)?;
+            indexes.structured.build(
+                source,
+                &indexes.validator,
+                #[cfg(feature = "learned-scan")]
+                &mut indexes.learned,
+            )?;
         }
         Ok(indexes)
     }
@@ -347,43 +383,46 @@ impl QueryIndexes {
         indexes.structured.validate(&filter, false)?;
         if matches!(filter, structured::Node::All) {
             let baseline = memory.live_bytes();
+            let policy = primary::Policy::current();
+            let cap = limits.max_query_candidates;
             let mut ids = Vec::<String>::new();
             let mut slots = 0usize;
             let mut append = |id: &str| {
                 cancellation.check()?;
-                if ids.last().is_some_and(|previous| previous.as_str() >= id) {
-                    return Err(Error::new(
-                        ErrorCode::Corruption,
-                        "unordered primary directory",
-                    ));
-                }
-                structured::check_size(ids.len() + 1, limits.max_query_candidates)?;
-                if ids.len() == slots {
-                    let next = slots
-                        .saturating_mul(2)
-                        .max(32)
-                        .min(limits.max_query_candidates);
-                    // A reallocating result may briefly own both buffers.
-                    memory.reserve(allocation::vec_bytes::<String>(next)?)?;
-                    ids.reserve_exact(next - slots);
-                    memory.release(allocation::vec_bytes::<String>(slots)?)?;
-                    slots = next;
+                #[cfg(all(test, feature = "makoto-counts"))]
+                primary::observe(primary::LIST);
+                match policy.append(&ids, id, slots, cap) {
+                    primary::Step::Unordered => return Err(primary::unordered()),
+                    primary::Step::Full => return Err(primary::full()),
+                    primary::Step::Grow => {
+                        #[cfg(all(test, feature = "makoto-counts"))]
+                        primary::observe(primary::GROW);
+                        let next = policy.grow(slots, cap);
+                        // A reallocating result may briefly own both buffers.
+                        memory.reserve(allocation::vec_bytes::<String>(next)?)?;
+                        ids.reserve_exact(next - slots);
+                        memory.release(allocation::vec_bytes::<String>(slots)?)?;
+                        slots = next;
+                    }
+                    primary::Step::Append => {}
                 }
                 memory.reserve(allocation::string_clone_bytes(id)?)?;
                 ids.push(id.to_owned());
                 Ok(())
             };
-            let available = if let Some(logical) = &indexes.logical_ids {
+            let visit = if let Some(logical) = &indexes.logical_ids {
                 logical.visit_selected(source, cancellation, &mut append)?;
-                true
+                primary::Visit::Complete
             } else {
-                source.visit_primary_ids(cancellation, append)?
+                let available = source.visit_primary_ids(cancellation, append)?;
+                #[cfg(all(test, feature = "makoto-counts"))]
+                primary::observe(primary::FINISH);
+                policy.finish(available, !ids.is_empty())
             };
-            if available {
-                return Ok((ids, memory.live_bytes() - baseline));
-            }
-            if !ids.is_empty() {
-                return Err(Error::new(ErrorCode::Corruption, "partial primary directory").into());
+            match visit {
+                primary::Visit::Complete => return Ok((ids, memory.live_bytes() - baseline)),
+                primary::Visit::Partial => return Err(primary::partial().into()),
+                primary::Visit::Declined => {}
             }
         }
         let candidates = match indexes.structured.stored_posting(
@@ -608,7 +647,11 @@ impl QueryIndexes {
                     let source = index_input::CheckedChanges::new(source)?;
                     let name = claim_name(&source.new_definition().name)?;
                     let previous = self.delta_indexes(&source)?;
+                    #[cfg(feature = "learned-scan")]
+                    let mut learned = previous.learned.clone();
                     source.visit_changes(|delta| {
+                        #[cfg(feature = "learned-scan")]
+                        learned.update(delta);
                         if let Some(Record::Live(document)) = delta.new {
                             validation::validate_document_with_validator(
                                 source.new_definition(),
@@ -648,6 +691,8 @@ impl QueryIndexes {
                         _ => false,
                     };
                     let indexes = CollectionIndexes {
+                        #[cfg(feature = "learned-scan")]
+                        learned,
                         validator: previous.validator.clone(),
                         schema_sha256: previous.schema_sha256,
                         definition_sha256: previous.definition_sha256,
@@ -1321,13 +1366,7 @@ fn order<'a, S: DocumentSource + ?Sized, W: QueryWorkspace>(
         }
         // Explicit field sorting takes precedence. Search defaults to rank.
         if request.sort.is_empty() {
-            let rank = right
-                .score
-                .unwrap_or_default()
-                .total_cmp(&left.score.unwrap_or_default());
-            if !rank.is_eq() {
-                return rank;
-            }
+            return rank::query_compare(left.score, left.id, right.score, right.id);
         }
         left.id.cmp(right.id)
     })?;
@@ -1976,6 +2015,12 @@ fn rank_groups<W: QueryWorkspace>(
             admitted = allocation::add(admitted, bytes)?;
             averages.push(accumulators[index].average(scale));
         }
+    }
+    #[cfg(feature = "makoto-topk")]
+    if let Some(chosen) = topk::rank(&entries, aggregates, order, cancellation)? {
+        drop(averages);
+        memory.release(scratch)?;
+        return Ok((entries, chosen, admitted));
     }
     let mut chosen: Vec<usize> = Vec::with_capacity(count);
     for position in 0..count {

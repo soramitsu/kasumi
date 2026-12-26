@@ -91,6 +91,11 @@ impl SnapshotIndexBuilder {
             &document.body,
             &entry.indexes.validator,
         )?;
+        #[cfg(feature = "learned-scan")]
+        entry
+            .indexes
+            .learned
+            .observe(&document.id, crate::Record::Live(document));
         if let Some(sequence) = &mut entry.sequence {
             IdSequence::hash(&mut sequence.digest, &document.id, document.version);
             sequence

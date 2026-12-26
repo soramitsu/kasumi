@@ -1,0 +1,512 @@
+// Read the two native benchmark CSVs. A short record, missing newline or
+// nonnumeric field fails the replay, including overflow of a u64 digest.
+fn read_csv(file: usize, header: &[u8], data: &mut [[u64; 17]]) -> usize
+    uses fs, env
+{
+    let mut path = [0u8; 4096];
+    let len = os_arg(file, &mut path);
+    if len <= 0 || len > 4096 {
+        return 0;
+    }
+    let fd = os_open(&path, len as usize, 0);
+    if fd < 1 {
+        return 0;
+    }
+    let last = if file == 1 { 11usize } else { 16usize };
+    let mut buf = [0u8; 4096];
+    let mut values = [0u64; 17];
+    let mut prefix = 0usize;
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut digit = false;
+    let mut step = 0usize;
+    while step < 4096
+        invariant step <= 4096 && col < 17
+        decreases 4096 - step
+    {
+        let n = os_read(fd, &mut buf, 0, 4096);
+        if n < 0 || n > 4096 {
+            return 0;
+        }
+        if n == 0 {
+            let closed = os_close(fd);
+            if closed != 0 || col != 0 || digit {
+                return 0;
+            }
+            return row;
+        }
+        let end = n as usize;
+        let mut i = 0usize;
+        while i < end
+            invariant i <= end && col < 17
+            decreases end - i
+        {
+            let c = buf[i];
+            if prefix < header.len() {
+                if c != header[prefix] {
+                    return 0;
+                }
+                prefix = prefix + 1;
+            } else if c == 10 || c == 44 {
+                if !digit {
+                    return 0;
+                }
+                digit = false;
+                if c == 10 {
+                    if col != last || row >= data.len() {
+                        return 0;
+                    }
+                    data[row] = values;
+                    row = row + 1;
+                    col = 0;
+                    values = [0u64; 17];
+                } else {
+                    if col >= 16 {
+                        return 0;
+                    }
+                    col = col + 1;
+                }
+            } else {
+                if c < 48 || c > 57 {
+                    return 0;
+                }
+                let d = (c - 48) as u64;
+                if values[col] > (u64::MAX - d) / 10 {
+                    return 0;
+                }
+                values[col] = values[col] *% 10 +% d;
+                digit = true;
+            }
+            i = i + 1;
+        }
+        step = step + 1;
+    }
+    0
+}
+
+// Fold one phase of verified requests. Planes is the final resident count and
+// digest is already cumulative over every output word in the phase.
+fn fold(rows: &[[u64; 17]], s: u64, phase: u64, totals: &mut [u64]) -> bool
+    requires totals.len() == 9
+{
+    let cap = if s == 14 { 16u64 } else { 40u64 };
+    let mut q = 0usize;
+    while q < rows.len()
+        invariant q <= rows.len()
+        decreases rows.len() - q
+    {
+        let v = rows[q];
+        if v[0] != s
+            || v[1] != phase
+            || v[2] != q as u64
+            || v[3] > 100000
+            || v[4] > 100000
+            || v[5] > 400192
+            || v[6] > cap
+            || v[7] > cap
+            || v[8] > 400000
+            || v[9] > 100000
+            || v[9] < v[3]
+            || v[9] > v[8]
+            || v[10] > v[9] {
+            return false;
+        }
+        let mut j = 0usize;
+        while j < 9
+            invariant j <= 9
+            decreases 9 - j
+        {
+            totals[j] = if j == 3 || j == 8 { v[j + 3] } else { totals[j] +% v[j + 3] };
+            j = j + 1;
+        }
+        q = q + 1;
+    }
+    true
+}
+
+fn smaller(a: u64, b: u64) -> u64
+    ensures result <= a && result <= b
+{
+    if a < b { a } else { b }
+}
+
+// Insert one batch mean, rounded to the nearest nanosecond per request.
+fn insert(values: &mut [u64], i: usize, ms: u64, n: u64)
+    requires values.len() == 99 && i < 99
+    requires ms <= 2000000 && n >= 16 && n <= 2097152
+{
+    let ns = (ms * 1000000 + n / 2) / n;
+    let mut j = i;
+    while j > 0 && values[j - 1] > ns
+        invariant j <= i
+        decreases j
+    {
+        values[j] = values[j - 1];
+        j = j - 1;
+    }
+    values[j] = ns;
+}
+
+// The duration cap in score bounds both middle values by 125,000,000,000 ns.
+fn median(values: &[u64], n: usize) -> u64
+    requires values.len() == 99 && n >= 1 && n <= 99
+{
+    (values[(n - 1) / 2] +% values[n / 2] +% 1) / 2
+}
+
+// A paired win requires beating both prebuilt plans by at least two
+// milliseconds in the same trial. The second comparison adds the elapsed
+// time of that trial's complete batch of fresh builds before normalization.
+fn score(timed: &[[u64; 17]], work: &[u64], holdout: bool, out: &mut [u64]) -> bool
+    requires timed.len() >= 1 && timed.len() <= 99 && work.len() == 9 && out.len() == 25
+{
+    let mut bitmap = [0u64; 99];
+    let mut driver = [0u64; 99];
+    let mut online = [0u64; 99];
+    let mut build = [0u64; 99];
+    let mut total = [0u64; 99];
+    let mut paired_best = [0u64; 99];
+    let mut i = 0usize;
+    while i < timed.len()
+        invariant i <= timed.len()
+        decreases timed.len() - i
+    {
+        let v = timed[i];
+        if v[0] != out[0]
+            || v[1] != out[1]
+            || v[2] != i as u64
+            || v[3] == 0
+            || v[3] > 65536
+            || v[4] > 1000000
+            || v[5] > 1000000
+            || v[6] > 1000000
+            || v[7] > 1000000 {
+            return false;
+        }
+        let mut j = 0usize;
+        while j < 9
+            invariant j <= 9
+            decreases 9 - j
+        {
+            if v[8 + j] != work[j] {
+                return false;
+            }
+            j = j + 1;
+        }
+        let best = smaller(v[5], v[6]);
+        let combined = best + v[4];
+        if v[7] + 2 <= best {
+            out[3] = out[3] +% 1;
+        } else if best + 2 <= v[7] {
+            out[4] = out[4] +% 1;
+        } else {
+            out[5] = out[5] +% 1;
+        }
+        if v[7] + 2 <= combined {
+            out[12] = out[12] +% 1;
+        } else if combined + 2 <= v[7] {
+            out[13] = out[13] +% 1;
+        } else {
+            out[14] = out[14] +% 1;
+        }
+        let requests = if holdout { v[3] * 16 } else { v[3] * 32 };
+        insert(&mut bitmap, i, v[5], requests);
+        insert(&mut driver, i, v[6], requests);
+        insert(&mut online, i, v[7], requests);
+        insert(&mut build, i, v[4], requests);
+        insert(&mut total, i, combined, requests);
+        insert(&mut paired_best, i, best, requests);
+        i = i + 1;
+    }
+    out[2] = timed.len() as u64;
+    out[6] = median(&online, timed.len());
+    out[7] = median(&bitmap, timed.len());
+    out[8] = median(&driver, timed.len());
+    out[9] = smaller(out[7], out[8]);
+    if out[6] > 0 {
+        out[10] = (out[9] *% 100 +% out[6] / 2) / out[6];
+    }
+    out[11] = median(&build, timed.len());
+    out[15] = median(&total, timed.len());
+    // Use the same per-trial conventional winner as the total-cost
+    // comparison. Column 9 still chooses one arm for the entire group.
+    out[24] = median(&paired_best, timed.len());
+    let mut k = 0usize;
+    while k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        out[16 + k] = work[k];
+        k = k + 1;
+    }
+    true
+}
+
+// The paired trial counts retain the two-millisecond margin. For group
+// medians count strict comparisons of the reported ns per request.
+fn tally(table: &[[u64; 25]], paired: bool)
+    uses io
+{
+    let mut sums = [0u64; 17];
+    let mut i = 0usize;
+    while i < table.len()
+        invariant i <= table.len()
+        decreases table.len() - i
+    {
+        let row = table[i];
+        let s = row[0];
+        if !paired || s == 6 || (s >= 11 && s <= 16) {
+            sums[0] = sums[0] +% 1;
+            sums[1] = sums[1] +% row[2];
+            let mut k = 0usize;
+            while k < 3
+                invariant k <= 3
+                decreases 3 - k
+            {
+                sums[2 + k] = sums[2 + k] +% row[3 + k];
+                sums[5 + k] = sums[5 + k] +% row[12 + k];
+                k = k + 1;
+            }
+            let p = if row[6] < row[9] {
+                8usize
+            } else if row[6] > row[9] {
+                9usize
+            } else {
+                10usize
+            };
+            let t = if row[6] < row[15] {
+                11usize
+            } else if row[6] > row[15] {
+                12usize
+            } else {
+                13usize
+            };
+            sums[p] = sums[p] +% 1;
+            sums[t] = sums[t] +% 1;
+            let b = if row[6] < row[24] {
+                14usize
+            } else if row[6] > row[24] {
+                15usize
+            } else {
+                16usize
+            };
+            sums[b] = sums[b] +% 1;
+        }
+        i = i + 1;
+    }
+    if table.len() == 8 {
+        print_str("holdout")
+    } else if paired {
+        print_str("two_phase")
+    } else {
+        print_str("all")
+    }
+    let mut j = 0usize;
+    while j < 17
+        invariant j <= 17
+        decreases 17 - j
+    {
+        print_str(",");
+        print_uint(sums[j]);
+        j = j + 1;
+    }
+    println();
+}
+
+fn read_timings(arg: usize, rows: &mut [[u64; 17]]) -> usize
+    uses fs, env
+{
+    let n = read_csv(
+        arg,
+        b"scenario,phase,trial,passes,build_batch_ms,bitmap_ms,driver_ms,online_ms,hits,rows,build_rows,planes,evicted,bitmap_postings,driver_postings,driver_rows,digest\n",
+        &mut rows,
+    );
+    n
+}
+
+// Concatenate matching trials before taking medians. Check the original
+// numbering and pass schedule before renumbering the second repetition.
+// score still checks every scenario, phase, work vector and digest.
+fn repeated(
+    first: &[[u64; 17]],
+    second: &[[u64; 17]],
+    work: &[u64],
+    holdout: bool,
+    row: &mut [u64],
+) -> bool
+    requires first.len() >= 1 && first.len() <= 49 && first.len() == second.len()
+    requires work.len() == 9 && row.len() == 25
+{
+    let mut both = [[0u64; 17]; 98];
+    let mut i = 0usize;
+    while i < first.len()
+        invariant i <= first.len()
+        decreases first.len() - i
+    {
+        let a = first[i];
+        let mut b = second[i];
+        if b[2] != i as u64 || b[3] != a[3] {
+            return false;
+        }
+        b[2] = (first.len() + i) as u64;
+        both[i] = a;
+        both[first.len() + i] = b;
+        i = i + 1;
+    }
+    let ok = score(&both[0..2 * first.len()], &work, holdout, &mut row);
+    ok
+}
+
+fn main() -> u8
+    uses io, fs, env
+{
+    let mut audit = [[0u64; 17]; 800];
+    let mut results = [[0u64; 17]; 2475];
+    let n = read_csv(
+        1,
+        b"scenario,phase,query,hits,rows,build_rows,planes,evicted,bitmap_postings,driver_postings,driver_rows,digest\n",
+        &mut audit,
+    );
+    let mut arg = [0u8; 4];
+    let len = os_arg(3, &mut arg);
+    // An explicit 'p' selects one of the three short 32-query cases
+    // for longer batches. Complete suite reports still require all groups.
+    let point = len == 1 && arg[0] == 112;
+    // r and rt include another complete repetition at argument four.
+    let repeat = (len == 1 || (len == 2 && arg[1] == 116)) && arg[0] == 114;
+    if point {
+        let first = audit[0];
+        if n != 32 || (first[0] != 0 && first[0] != 5 && first[0] != 17) {
+            return 1;
+        }
+    } else if n != 800 && n != 128 {
+        return 1;
+    }
+    // Holdouts are supplied as a separate complete pair of CSVs. Both
+    // inputs must also have the exact scenario, phase and row sequence.
+    let holdout = n == 128;
+    let groups = if point { 1usize } else if holdout { 8usize } else { 25usize };
+    let m = read_timings(2, &mut results);
+    let trials = m / groups;
+    if m % groups != 0 || trials < 1 || trials > 99 {
+        return 2;
+    }
+    let mut second = [[0u64; 17]; 2475];
+    if repeat {
+        let count = read_timings(4, &mut second);
+        if count != m || trials > 49 {
+            return 7;
+        }
+    }
+    let ids = [
+        0u64,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        11,
+        12,
+        12,
+        13,
+        13,
+        14,
+        14,
+        15,
+        15,
+        16,
+        16,
+        17,
+    ];
+    let mut table = [[0u64; 25]; 25];
+    let mut g = 0usize;
+    let mut base = 0usize;
+    while g < groups
+        invariant g <= groups && base <= 2475
+        decreases groups - g
+    {
+        let s = if point { audit[0][0] } else if holdout { 18 + (g as u64) } else { ids[g] };
+        let phase = if !holdout && g > 0 && s == ids[g - 1] { 1u64 } else { 0u64 };
+        let mut work = [0u64; 9];
+        let start = if holdout { 16 * g } else { 32 * g };
+        let end = if holdout { start + 16 } else { start + 32 };
+        let ok = fold(&audit[start..end], s, phase, &mut work);
+        if !ok {
+            return 3;
+        }
+        if base + trials > 2475 {
+            return 4;
+        }
+        let mut row = [0u64; 25];
+        row[0] = s;
+        row[1] = phase;
+        if repeat && trials <= 49 {
+            let valid = repeated(
+                &results[base..base + trials],
+                &second[base..base + trials],
+                &work,
+                holdout,
+                &mut row,
+            );
+            if !valid {
+                return 6;
+            }
+        } else {
+            let valid = score(&results[base..base + trials], &work, holdout, &mut row);
+            if !valid {
+                return 6;
+            }
+        }
+        table[g] = row;
+        base = base + trials;
+        g = g + 1;
+    }
+    if len > 0 && !point && !(repeat && len == 1) {
+        if !repeat && (len != 1 || arg[0] != 116) {
+            return 5;
+        }
+        print_str(
+            "scope,groups,trials,wins,losses,ties,total_wins,total_losses,total_ties,median_wins,median_losses,median_ties,median_total_wins,median_total_losses,median_total_ties,paired_median_wins,paired_median_losses,paired_median_ties",
+        );
+        println();
+        tally(&table[0..groups], false);
+        if !holdout {
+            tally(&table, true);
+        }
+        return 0;
+    }
+    print_str(
+        "scenario,phase,trials,wins,losses,ties,online_ns,bitmap_ns,driver_ns,best_prebuilt_ns,prebuilt_over_online_x100,build_ns,total_wins,total_losses,total_ties,best_total_ns,hits,rows,build_rows,planes,evicted,bitmap_postings,driver_postings,driver_rows,paired_best_ns",
+    );
+    println();
+    let mut r = 0usize;
+    while r < groups
+        invariant r <= groups
+        decreases groups - r
+    {
+        let mut c = 0usize;
+        while c < 25
+            invariant c <= 25
+            decreases 25 - c
+        {
+            if c > 0 {
+                print_str(",");
+            }
+            // A zero-duration median is below timer resolution.
+            if c != 10 || table[r][6] > 0 {
+                print_uint(table[r][c]);
+            }
+            c = c + 1;
+        }
+        println();
+        r = r + 1;
+    }
+    0
+}

@@ -1,0 +1,176 @@
+diff --git a/crates/kasumi-query/makoto/regenerate.py b/crates/kasumi-query/makoto/regenerate.py
+index b2c35d2..2d50f4d 100644
+--- a/crates/kasumi-query/makoto/regenerate.py
++++ b/crates/kasumi-query/makoto/regenerate.py
+@@ -866,6 +866,9 @@ def library_sources(compiler, fitted, module):
+             args = "v0: u64, v2: u64, tails: Option<(u64, u64)>"
+             if f"pub fn ordering_{symbol}({args}) -> ::core::cmp::Ordering" not in source:
+                 raise SystemExit("Missing or changed optional tail comparison.")
++            args = "v0: u64, v2: u64, tails: Option<impl FnOnce() -> (u64, u64)>"
++            if f"pub fn lazy_ordering_{symbol}({args}) -> ::core::cmp::Ordering" not in source:
++                raise SystemExit("Missing or changed late tail comparison.")
+         if (module, name) == ("winner", "step"):
+             if f"pub mod active_{symbol}" not in source:
+                 raise SystemExit("Missing active counter for the winner probe.")
+diff --git a/crates/kasumi-query/makoto/words/README.md b/crates/kasumi-query/makoto/words/README.md
+index a7379fd..8dbdc21 100644
+--- a/crates/kasumi-query/makoto/words/README.md
++++ b/crates/kasumi-query/makoto/words/README.md
+@@ -34,10 +34,15 @@ in `pair`. It selects the two final words on a first-word tie and the two
+ first words otherwise, then issues one comparison. This lets the host
+ compiler use conditional moves even when ties are hard to predict.
+ 
+-The emitter also provides a native Rust ordering with optional final
++The emitter also provides native Rust orderings with optional final
+ words. For an eight-byte key, the final word repeats the first. The
+ binding passes `None` and loads the posting word once. For 9–16 bytes
+-it passes both final words. Length mismatches still compare whole IDs.
++it passes a closure that reads both final words. The entry calls it
++once if the first words tie, and otherwise not at all. This saves a
++load and adds a branch. The entry that takes the final words as values
++keeps the conditional moves. On performance cores the closure was
++faster in queries over many selections and slower when one query was
++repeated. Length mismatches still compare whole IDs.
+ The [matched benchmark](../../../../benchmarks/makoto-port/window.md)
+ checks the scalar comparison, search and complete eight-byte query.
+ 
+diff --git a/crates/kasumi-query/makoto/words/inline.rs b/crates/kasumi-query/makoto/words/inline.rs
+index 2ed0790..4c2fd4c 100644
+--- a/crates/kasumi-query/makoto/words/inline.rs
++++ b/crates/kasumi-query/makoto/words/inline.rs
+@@ -40,6 +40,15 @@ pub fn ordering_makoto_6kasumi_5words_pair(v0: u64, v2: u64, tails: Option<(u64,
+     left.cmp(&right)
+ }
+ #[inline(always)]
++#[allow(dead_code)]
++pub fn lazy_ordering_makoto_6kasumi_5words_pair(v0: u64, v2: u64, tails: Option<impl FnOnce() -> (u64, u64)>) -> ::core::cmp::Ordering {
++    let order = v0.cmp(&v2);
++    let Some(tails) = tails else { return order; };
++    if order.is_ne() { return order; }
++    let (v1, v3) = tails();
++    v1.cmp(&v3)
++}
++#[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+ pub fn makoto_6kasumi_5words_pair(v0: u64, v1: u64, v2: u64, v3: u64) -> u8 {
+diff --git a/crates/kasumi-query/src/group_counts/classify/words.rs b/crates/kasumi-query/src/group_counts/classify/words.rs
+index ec0259a..00043c3 100644
+--- a/crates/kasumi-query/src/group_counts/classify/words.rs
++++ b/crates/kasumi-query/src/group_counts/classify/words.rs
+@@ -55,15 +55,17 @@ pub(super) fn pair<const RUST: bool>(
+ }
+ 
+ // The caller has checked equal widths in 8..=16. At exactly eight
+-// bytes the first and last words are the same on each side.
++// bytes the first and last words are the same on each side. A search
++// reads the last word of an ID only if its first word ties. The first
++// read has checked the width, so the later one cannot fail.
+ #[inline]
+ pub(super) fn window<const RUST: bool>(left: u64, tail: u64, bytes: &[u8]) -> Ordering {
+     let right = u64::from_be_bytes(*bytes.first_chunk().unwrap());
+     let end = || u64::from_be_bytes(*bytes.last_chunk().unwrap());
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        let tails = (bytes.len() != 8).then(|| (tail, end()));
+-        return inline::ordering_makoto_6kasumi_5words_pair(left, right, tails);
++        let tails = (bytes.len() != 8).then_some(|| (tail, end()));
++        return inline::lazy_ordering_makoto_6kasumi_5words_pair(left, right, tails);
+     }
+     pair::<true>(left, tail, right, end)
+ }
+diff --git a/verification/lean/Audit.lean b/verification/lean/Audit.lean
+index 8857445..c0a96cd 100644
+--- a/verification/lean/Audit.lean
++++ b/verification/lean/Audit.lean
+@@ -391,6 +391,7 @@ run_cmd do
+     ``Kasumi.ClassifierTiny.dispatch_order, ``Kasumi.ClassifierTiny.equality_iff,
+     ``Kasumi.ClassifierWords.word_order, ``Kasumi.ClassifierWords.pair_order,
+     ``Kasumi.ClassifierWords.native_word, ``Kasumi.ClassifierWords.native_pair,
++    ``Kasumi.ClassifierWords.late_pair, ``Kasumi.ClassifierWords.late_unread,
+     ``Kasumi.ClassifierWords.window,
+     ``Kasumi.ClassifierWords.join_value, ``Kasumi.ClassifierWords.bigEndian_order,
+     ``Kasumi.ClassifierWords.overlap, ``Kasumi.ClassifierWords.single,
+diff --git a/verification/lean/Kasumi/ClassifierWords.lean b/verification/lean/Kasumi/ClassifierWords.lean
+index 0309eba..18f7c22 100644
+--- a/verification/lean/Kasumi/ClassifierWords.lean
++++ b/verification/lean/Kasumi/ClassifierWords.lean
+@@ -90,6 +90,18 @@ theorem native_pair (x y : BitVec 64) (tails : Option (BitVec 64 × BitVec 64))
+   · exact native_word x y
+   · by_cases h : x = y <;> simp [nativePair, native_word, pair, h]
+ 
++/-- Reading the last words on a tie gives the order of reading them first. -/
++theorem late_pair (x y : BitVec 64) (tails : Option (Unit → BitVec 64 × BitVec 64)) :
++    latePair x y tails = nativePair x y (tails.map (· ())) := by
++  rcases tails with _ | tails
++  · rfl
++  · by_cases h : x = y <;> simp [latePair, nativePair, nativeWord, h, ← BitVec.toNat_eq]
++
++/-- Unequal first words decide the order without the last ones. -/
++theorem late_unread (x y : BitVec 64) (h : x ≠ y) (f g : Unit → BitVec 64 × BitVec 64) :
++    latePair x y (some f) = latePair x y (some g) := by
++  simp [latePair, nativeWord, h, ← BitVec.toNat_eq]
++
+ theorem pair_order (a b c d : BitVec 64) :
+     pair a b c d = tag ((compare a.toNat c.toNat).then (compare b.toNat d.toNat)) := by
+   simp only [pair, BitVec.toNat_eq]
+diff --git a/verification/lean/Kasumi/ClassifierWordsSource.lean b/verification/lean/Kasumi/ClassifierWordsSource.lean
+index fb35846..2e584db 100644
+--- a/verification/lean/Kasumi/ClassifierWordsSource.lean
++++ b/verification/lean/Kasumi/ClassifierWordsSource.lean
+@@ -17,4 +17,11 @@ def nativePair (x y : BitVec 64) : Option (BitVec 64 × BitVec 64) → Ordering
+   | none => nativeWord x y
+   | some (a, b) => nativeWord (if x = y then a else x) (if x = y then b else y)
+ 
++/-- The last words are an unread result. Only the tie arm forces it. -/
++def latePair (x y : BitVec 64) : Option (Unit → BitVec 64 × BitVec 64) → Ordering
++  | none => nativeWord x y
++  | some tails =>
++    if nativeWord x y ≠ .eq then nativeWord x y
++    else nativeWord (tails ()).1 (tails ()).2
++
+ end Kasumi.ClassifierWords.Source
+diff --git a/verification/lean/scripts/classifier_words.py b/verification/lean/scripts/classifier_words.py
+index 7eb313c..9bc6dd4 100644
+--- a/verification/lean/scripts/classifier_words.py
++++ b/verification/lean/scripts/classifier_words.py
+@@ -114,8 +114,8 @@ def binding():
+         let end = || u64::from_be_bytes(*bytes.last_chunk().unwrap());
+         #[cfg(feature = "makoto-counts")]
+         if !RUST {
+-            let tails = (bytes.len() != 8).then(|| (tail, end()));
+-            return inline::ordering_makoto_6kasumi_5words_pair(left, right, tails);
++            let tails = (bytes.len() != 8).then_some(|| (tail, end()));
++            return inline::lazy_ordering_makoto_6kasumi_5words_pair(left, right, tails);
+         }
+         pair::<true>(left, tail, right, end)
+     """)
+@@ -156,6 +156,14 @@ def generate():
+         let right = if tied { v3 } else { v2 };
+         left.cmp(&right)
+     """)
++    exactly(body(inline, """pub fn lazy_ordering_makoto_6kasumi_5words_pair(
++        v0: u64, v2: u64, tails: Option<impl FnOnce() -> (u64, u64)>) -> ::core::cmp::Ordering"""), """
++        let order = v0.cmp(&v2);
++        let Some(tails) = tails else { return order; };
++        if order.is_ne() { return order; }
++        let (v1, v3) = tails();
++        v1.cmp(&v3)
++    """)
+     src = read(QUERY + "makoto/words/src/words.mkt")
+     exactly(body(src, "pub fn join(first: u32, last: u32) -> u64"),
+             "((first as u64) << 32) | (last as u64)")
+@@ -182,6 +190,13 @@ def nativePair (x y : BitVec 64) : Option (BitVec 64 × BitVec 64) → Ordering
+   | none => nativeWord x y
+   | some (a, b) => nativeWord (if x = y then a else x) (if x = y then b else y)
+ 
++/-- The last words are an unread result. Only the tie arm forces it. -/
++def latePair (x y : BitVec 64) : Option (Unit → BitVec 64 × BitVec 64) → Ordering
++  | none => nativeWord x y
++  | some tails =>
++    if nativeWord x y ≠ .eq then nativeWord x y
++    else nativeWord (tails ()).1 (tails ()).2
++
+ end Kasumi.ClassifierWords.Source
+ """
+ 

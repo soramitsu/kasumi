@@ -1,0 +1,11 @@
+[package]
+name = "head_step"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.1.0"
+proof_profile = "makoto-linear/3"
+
+[library]
+modules = ["kernel"]

@@ -1,0 +1,447 @@
+// Validate all raw rows before emitting a summary. The third and fifth
+// order statistics are checked by counting strict inequalities, independently
+// of the benchmark's insertion sort. This includes ties.
+fn ranks(v: &[u64]) -> bool
+    requires v.len() == 31
+{
+    let mut below_q = 0usize;
+    let mut above_q = 0usize;
+    let mut below_m = 0usize;
+    let mut above_m = 0usize;
+    let mut j = 0usize;
+    while j < 9
+        invariant j <= 9 && below_q <= j && above_q <= j && below_m <= j && above_m <= j
+        decreases 9 - j
+    {
+        let ms = v[13 + 2 * j];
+        let n = v[14 + 2 * j];
+        if ms == 0 || n == 0 || ms > 1000000 || n > 65536 {
+            return false;
+        }
+        let ns = (ms * 1000000 + n / 2) / n;
+        if ns < v[10] {
+            below_q = below_q + 1;
+        }
+        if ns > v[10] {
+            above_q = above_q + 1;
+        }
+        if ns < v[11] {
+            below_m = below_m + 1;
+        }
+        if ns > v[11] {
+            above_m = above_m + 1;
+        }
+        j = j + 1;
+    }
+    below_q <= 2 && above_q <= 6 && below_m <= 4 && above_m <= 4
+}
+
+// For each query store pick, heuristic, hits and the eleven time values.
+// A scratch table stores counters from the eight base arms of this query.
+// Arm 10 records the chosen arm's audit counts but times only the decision.
+fn accept_row(v: &[u64], index: usize, median: bool, out: &mut [u64], stats: &mut [u64]) -> bool
+    requires v.len() == 31 && index < 1408 && out.len() == 5888 && stats.len() == 32
+{
+    let q = index / 11;
+    let arm = index % 11;
+    if v[0] != (12 + q / 16) as u64 || v[1] != (q % 16) as u64 || v[2] != arm as u64 {
+        return false;
+    }
+    if v[3] >= 8 || v[4] >= 8 || v[5] > 100000 {
+        return false;
+    }
+    if v[6] > 100000 || v[7] > 400000 || v[8] > 1 || v[9] > 100000 {
+        return false;
+    }
+    if !ranks(&v) {
+        return false;
+    }
+    let start = 14 * q;
+    if arm == 0 {
+        out[start] = v[3];
+        out[start + 1] = v[4];
+        out[start + 2] = v[5];
+    }
+    if out[start] != v[3] || out[start + 1] != v[4] || out[start + 2] != v[5] {
+        return false;
+    }
+    let selected = if arm == 9 { v[4] } else { v[3] };
+    if selected >= 8 {
+        return false;
+    }
+    let chosen = selected as usize;
+    let mut k = 0usize;
+    while k < 4
+        invariant k <= 4
+        decreases 4 - k
+    {
+        if arm < 8 {
+            stats[4 * arm + k] = v[6 + k];
+        } else if stats[4 * chosen + k] != v[6 + k] {
+            return false;
+        }
+        k = k + 1;
+    }
+    out[start + 3 + arm] = if median { v[11] } else { v[10] };
+    if arm < 8 {
+        let p = 1792 + 32 * q + arm;
+        out[p] = v[10];
+        out[p + 8] = v[11];
+        out[p + 16] = second(&v, 0, 4);
+        out[p + 24] = second(&v, 4, 9);
+    }
+    true
+}
+
+// All numeric columns are unsigned. The digest is only a consumption
+// check inside a timing run, so its value is ignored after parsing.
+fn numbers(line: &[u8], v: &mut [u64]) -> bool
+    requires v.len() == 31 && line.len() <= 1024
+{
+    let mut i = 0usize;
+    let mut k = 0usize;
+    let mut x = 0u64;
+    let mut digit = false;
+    while i < line.len()
+        invariant i <= line.len() && k < 31
+        decreases line.len() - i
+    {
+        let c = line[i];
+        if c == 44 {
+            if !digit || k == 30 {
+                return false;
+            }
+            v[k] = x;
+            k = k + 1;
+            digit = false;
+            x = 0;
+        } else {
+            if c < 48 || c > 57 {
+                return false;
+            }
+            let d = (c - 48) as u64;
+            if x > 1844674407370955161u64 || (x == 1844674407370955161u64 && d > 5) {
+                return false;
+            }
+            x = x *% 10 +% d;
+            digit = true;
+        }
+        i = i + 1;
+    }
+    if !digit || k != 30 {
+        return false;
+    }
+    v[30] = x;
+    true
+}
+
+fn is_header(line: &[u8], title: &[u8]) -> bool {
+    if line.len() != title.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < line.len()
+        invariant i <= line.len()
+        decreases line.len() - i
+    {
+        if line[i] != title[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+fn record(line: &[u8], row: usize, median: bool, out: &mut [u64], stats: &mut [u64]) -> bool
+    requires line.len() <= 1024 && row <= 1408 && out.len() == 5888 && stats.len() == 32
+{
+    let n = line.len();
+    let len = if n > 0 && line[n - 1] == 13 { n - 1 } else { n };
+    if row == 0 {
+        return is_header(
+            &line[0..len],
+            b"s,q,arm,pick,heuristic,hits,rows,postings_or_accepted,fallbacks,windows,q1_ns,median_ns,digest,ms0,n0,ms1,n1,ms2,n2,ms3,n3,ms4,n4,ms5,n5,ms6,n6,ms7,n7,ms8,n8",
+        );
+    }
+    let mut v = [0u64; 31];
+    let ok = numbers(&line[0..len], &mut v);
+    if !ok {
+        return false;
+    }
+    accept_row(&v, row - 1, median, &mut out, &mut stats)
+}
+
+fn parse(fd: i64, median: bool, out: &mut [u64]) -> bool
+    uses fs
+    requires out.len() == 5888
+{
+    let mut chunk = [0u8; 4096];
+    let mut line = [0u8; 1024];
+    let mut stats = [0u64; 32];
+    let mut len = 0usize;
+    let mut row = 0usize;
+    let mut step = 0usize;
+    while step < 65536
+        invariant step <= 65536 && row <= 1409 && len <= 1024
+        decreases 65536 - step
+    {
+        let count = os_read(fd, &mut chunk, 0, 4096);
+        if count < 0 || count > 4096 {
+            return false;
+        }
+        if count == 0 {
+            if row == 1408 && len > 0 {
+                return record(&line[0..len], row, median, &mut out, &mut stats);
+            }
+            return row == 1409 && len == 0;
+        }
+        let end = count as usize;
+        let mut i = 0usize;
+        while i < end
+            invariant i <= end && row <= 1409 && len <= 1024
+            decreases end - i
+        {
+            if row >= 1409 {
+                return false;
+            }
+            let c = chunk[i];
+            if c == 10 {
+                let ok = record(&line[0..len], row, median, &mut out, &mut stats);
+                if !ok {
+                    return false;
+                }
+                row = row + 1;
+                len = 0;
+            } else {
+                if len >= 1024 {
+                    return false;
+                }
+                line[len] = c;
+                len = len + 1;
+            }
+            i = i + 1;
+        }
+        step = step + 1;
+    }
+    false
+}
+
+fn column(v: u64)
+    uses io
+{
+    print_str(",");
+    print_uint(v);
+}
+
+fn compact(out: &[u64])
+    uses io
+    requires out.len() == 5888
+{
+    print_str(
+        "scenario,q,pick,heuristic,full,single,joint,bitmap,driver,fixed,adaptive,hybrid,selector,baseline,decision",
+    );
+    println();
+    let mut q = 0usize;
+    while q < 128
+        invariant q <= 128
+        decreases 128 - q
+    {
+        let k = 14 * q;
+        print_uint((12 + q / 16) as u64);
+        column((q % 16) as u64);
+        column(out[k]);
+        column(out[k + 1]);
+        let mut j = 0usize;
+        while j < 11
+            invariant j <= 11
+            decreases 11 - j
+        {
+            column(out[k + 3 + j]);
+            j = j + 1;
+        }
+        println();
+        q = q + 1;
+    }
+}
+
+fn counts(out: &[u64])
+    uses io
+    requires out.len() == 5888
+{
+    let mut i = 0usize;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        print_uint((12 + i) as u64);
+        let mut total = 0u64;
+        let mut j = 0usize;
+        while j < 16
+            invariant j <= 16
+            decreases 16 - j
+        {
+            let hits = out[14 * (16 * i + j) + 2];
+            column(hits);
+            total = total +% hits;
+            j = j + 1;
+        }
+        print_str(" total ");
+        print_uint(total);
+        println();
+        i = i + 1;
+    }
+}
+
+fn main() -> u8
+    uses env, fs, io
+{
+    let mut path = [0u8; 4096];
+    let mut flag = [0u8; 8];
+    let n = os_arg(1, &mut path);
+    let k = os_arg(2, &mut flag);
+    if n <= 0 || n > 4096 {
+        return 1;
+    }
+    let median = k == 1 && flag[0] == 109;
+    let hits = k == 1 && flag[0] == 99;
+    let split = k == 1 && flag[0] == 115;
+    if k > 0 && !median && !hits && !split {
+        return 1;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 1 {
+        return 2;
+    }
+    let mut out = [0u64; 5888];
+    let ok = parse(fd, median, &mut out);
+    let rc = os_close(fd);
+    if !ok || rc != 0 {
+        return 3;
+    }
+    if split {
+        stability(&out[1792..5888], &out[0..1792]);
+    } else if hits {
+        counts(&out);
+    } else {
+        compact(&out);
+    }
+    0
+}
+
+// Batches have already passed ranks(). Tied times occupy separate slots.
+fn second(v: &[u64], begin: usize, end: usize) -> u64
+    requires v.len() == 31 && begin <= end && end <= 9
+{
+    let mut first = 18446744073709551615u64;
+    let mut next = first;
+    let mut j = begin;
+    while j < end
+        invariant j <= end
+        decreases end - j
+    {
+        let ms = v[13 + 2 * j];
+        let n = v[14 + 2 * j];
+        if n == 0 {
+            return 0;
+        }
+        let ns = (ms *% 1000000 +% n / 2) / n;
+        if ns < first {
+            next = first;
+            first = ns;
+        } else if ns < next {
+            next = ns;
+        }
+        j = j + 1;
+    }
+    next
+}
+
+// Compare only the original eight plans. Prefer the lowest ID on ties.
+fn winner(t: &[u64]) -> usize
+    requires t.len() == 8
+    ensures result < 8
+{
+    let mut best = 0usize;
+    let mut i = 1usize;
+    while i < 8
+        invariant i <= 8 && best < 8
+        decreases 8 - i
+    {
+        if t[i] < t[best] {
+            best = i;
+        }
+        i = i + 1;
+    }
+    best
+}
+
+fn stability(t: &[u64], decisions: &[u64])
+    uses io
+    requires t.len() == 4096 && decisions.len() == 1792
+{
+    print_str(
+        "scenario,q,winner_q1,winner_median,winner_first4,winner_last5,agrees_q1_median,agrees_split,chosen_first4_winner_within25_on_last5,stable_pick,stable_rule,pick_both25,rule_both25",
+    );
+    println();
+    let mut same = 0u64;
+    let mut split = 0u64;
+    let mut near = 0u64;
+    let mut both = [0u64; 4];
+    let mut q = 0usize;
+    while q < 128
+        invariant q <= 128
+        decreases 128 - q
+    {
+        let p = 32 * q;
+        let a = winner(&t[p..p + 8]);
+        let b = winner(&t[p + 8..p + 16]);
+        let c = winner(&t[p + 16..p + 24]);
+        let d = winner(&t[p + 24..p + 32]);
+        let agreement = if a == b { 1u64 } else { 0u64 };
+        let repeat = if c == d { 1u64 } else { 0u64 };
+        let good = if t[p + 24 + c] *% 4 <= t[p + 24 + d] *% 5 { 1u64 } else { 0u64 };
+        same = same +% agreement;
+        split = split +% repeat;
+        near = near +% good;
+        print_uint((12 + q / 16) as u64);
+        column((q % 16) as u64);
+        column(a as u64);
+        column(b as u64);
+        column(c as u64);
+        column(d as u64);
+        column(agreement);
+        column(repeat);
+        column(good);
+        let mut k = 0usize;
+        while k < 4
+            invariant k <= 4
+            decreases 4 - k
+        {
+            let arm = decisions[14 * q + k % 2];
+            if arm >= 8 {
+                return;
+            }
+            let v = arm as usize;
+            let first = t[p + 16 + v];
+            let last = t[p + 24 + v];
+            let stable = c == d && first == t[p + 16 + c] && last == t[p + 24 + d];
+            let close = first *% 4 <= t[p + 16 + c] *% 5 && last *% 4 <= t[p + 24 + d] *% 5;
+            let success = if k < 2 { stable } else { close };
+            let bit = if success { 1u64 } else { 0u64 };
+            both[k] = both[k] +% bit;
+            column(bit);
+            k = k + 1;
+        }
+        println();
+        q = q + 1;
+    }
+    print_str("99,128,0,0,0,0");
+    column(same);
+    column(split);
+    column(near);
+    column(both[0]);
+    column(both[1]);
+    column(both[2]);
+    column(both[3]);
+    println();
+}

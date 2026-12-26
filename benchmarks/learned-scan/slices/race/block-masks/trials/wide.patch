@@ -1,0 +1,186 @@
+--- a/column/src/keycolumn.mkt
++++ b/column/src/keycolumn.mkt
+@@ -760,15 +760,16 @@
+     true
+ }
+ 
+-// One mask per tag suffix, one bit per 256-row block. The source tags
+-// occupy the first 4,096 entries and the next 4,096 receive the masks.
++// One mask per tag suffix, one bit per 512-row block. The source tags
++// start at entry 8,192. The first 8,192 positions receive the masks.
++#[inline(always)]
+ fn mask_page(page: &mut [u16], size: usize)
+-    requires page.len() == 8192 && size <= 4096
++    requires page.len() >= 8192 && size <= 8192 && page.len() >= 8192 + size
+ {
+-    if page.len() != 8192 || size > 4096 {
++    if page.len() < 8192 + size || size > 8192 {
+         return;
+     }
+-    let mut pos = 4096usize;
++    let mut pos = 0usize;
+     while pos < 8192
+         invariant pos <= 8192
+         decreases 8192 - pos
+@@ -777,19 +778,19 @@
+         pos = pos + 1;
+     }
+     let mut i = 0usize;
+-    while i + 8 <= size && i <= 4088
+-        invariant i <= size && i <= 4096
+-        decreases 4096 - i
++    while i + 8 <= size && i <= 8184
++        invariant i <= size && i <= 8192
++        decreases 8192 - i
+     {
+-        let bit = 1u16 <<% ((i / 256) as u32);
+-        let a0 = 4096 + ((page[i] & 4095) as usize);
+-        let a1 = 4096 + ((page[i + 1] & 4095) as usize);
+-        let a2 = 4096 + ((page[i + 2] & 4095) as usize);
+-        let a3 = 4096 + ((page[i + 3] & 4095) as usize);
+-        let a4 = 4096 + ((page[i + 4] & 4095) as usize);
+-        let a5 = 4096 + ((page[i + 5] & 4095) as usize);
+-        let a6 = 4096 + ((page[i + 6] & 4095) as usize);
+-        let a7 = 4096 + ((page[i + 7] & 4095) as usize);
++        let bit = 1u16 <<% ((i / 512) as u32);
++        let a0 = (page[8192 + i] & 8191) as usize;
++        let a1 = (page[8192 + i + 1] & 8191) as usize;
++        let a2 = (page[8192 + i + 2] & 8191) as usize;
++        let a3 = (page[8192 + i + 3] & 8191) as usize;
++        let a4 = (page[8192 + i + 4] & 8191) as usize;
++        let a5 = (page[8192 + i + 5] & 8191) as usize;
++        let a6 = (page[8192 + i + 6] & 8191) as usize;
++        let a7 = (page[8192 + i + 7] & 8191) as usize;
+         // Groups of eight never cross a block boundary. Repeated
+         // positions therefore need the very same bit, even if we
+         // gather all eight previous values before the first store.
+@@ -812,34 +813,34 @@
+         i = i + 8;
+     }
+     while i < size
+-        invariant i <= size && i <= 4096
+-        decreases 4096 - i
++        invariant i <= size && i <= 8192
++        decreases 8192 - i
+     {
+-        let pos = 4096 + ((page[i] & 4095) as usize);
+-        page[pos] = page[pos] | (1u16 <<% ((i / 256) as u32));
++        let pos = (page[8192 + i] & 8191) as usize;
++        page[pos] = page[pos] | (1u16 <<% ((i / 512) as u32));
+         i = i + 1;
+     }
+ }
+ 
+-// Go backwards. Each destination has already been consumed as input
+-// or is the spare page at the end. No clearing of unvisited pages.
++// Tags start one full page ahead of the masks.
+ fn invert_tags(size: usize, table: &mut [u16])
+     requires size <= 50000 && table.len() == 58192
+ {
+-    let mut p = 13usize;
+-    while p > 0
+-        invariant p <= 13
+-        decreases p
+-    {
+-        p = p - 1;
+-        let start = p * 4096;
+-        if start < size {
+-            let count = if size - start < 4096 { size - start } else { 4096usize };
+-            mask_page(&mut table[start..start + 8192], count);
++    let mut p = 0usize;
++    while p < 7 && p * 8192 < size
++        invariant p <= 7
++        decreases 7 - p
++    {
++        let start = p * 8192;
++        let count = if size - start < 8192 { size - start } else { 8192usize };
++        if p < 6 && start <= 40960 {
++            mask_page(&mut table[start..start + 16384], count);
++        } else {
++            mask_page(&mut table[start..58192], count);
+         }
++        p = p + 1;
+     }
+ }
+-
+ #[inline(always)]
+ fn skip_zeros(word: u64) -> usize {
+     // Count the bits below the least significant set bit.
+@@ -850,49 +851,32 @@
+     (((c *% 0x0101010101010101u64) >> 56) & 63) as% usize
+ }
+ 
+-#[inline(always)]
+-fn includes(data: &[u32], key: u32) -> bool
+-    requires data.len() == 256
+-{
+-    let mut best = u32::MAX;
+-    let mut i = 0usize;
+-    while i < 256
+-        invariant i <= 256
+-        decreases 256 - i
+-    {
+-        let d = data[i] ^ key;
+-        best = if d < best { d } else { best };
+-        i = i + 1;
+-    }
+-    best == 0
+-}
+-
+ fn probe_tiles(data: &[u32], base: usize, key: u32, table: &[u16], mask: &mut [u64]) -> u64
+     requires data.len() <= 50000 && base <= 50000 && table.len() == 58192
+ {
+     let mut reads = 0u64;
+     let mut start = 0usize;
+     while start < data.len() && start <= 49152
+-        invariant start <= 53248
+-        decreases 53248 - start
++        invariant start <= 57344
++        decreases 57344 - start
+     {
+-        let mut bits = table[start + 4096 + (key & 4095) as usize] as u64;
++        let mut bits = table[start + (key & 8191) as usize] as u64;
+         let mut n = 0usize;
+         while bits != 0 && n < 16
+             invariant n <= 16
+             decreases 16 - n
+         {
+             let idx = skip_zeros(bits) % 16;
+-            let begin = start + idx * 256;
++            let begin = start + idx * 512;
+             if begin >= data.len() {
+                 return u64::MAX;
+             }
+-            let full = begin + 256 <= data.len();
+-            let end = if full { begin + 256 } else { data.len() };
++            let full = begin + 512 <= data.len();
++            let end = if full { begin + 512 } else { data.len() };
+             reads = reads +% ((end - begin) as u64);
+-            if !full || includes(&data[begin..begin + 256], key) {
++            if !full || contains(&data[begin..begin + 512], key) {
+                 if full {
+-                    reads = reads +% 256;
++                    reads = reads +% 512;
+                 }
+                 let mut i = begin;
+                 while i < end
+@@ -908,7 +892,7 @@
+             bits = bits & (bits -% 1);
+             n = n + 1;
+         }
+-        start = start + 4096;
++        start = start + 8192;
+     }
+     reads
+ }
+@@ -939,8 +923,8 @@
+     }
+     reset(&mut mask, &mut work);
+     if shape[0] == 0 && shape[1] == 0 {
+-        let a = filtered(&left, 0, key, &mut first, &mut mask, true);
+-        let b = filtered(&right, left.len(), key, &mut second, &mut mask, true);
++        let a = filtered(&left, 0, key, &mut first[8192..58192], &mut mask, true);
++        let b = filtered(&right, left.len(), key, &mut second[8192..58192], &mut mask, true);
+         shape[0] = 327680u32 + (left.len() as u32);
+         shape[1] = right.len() as u32;
+         work[0] = a +% b;

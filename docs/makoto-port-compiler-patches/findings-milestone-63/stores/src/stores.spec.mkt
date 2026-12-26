@@ -1,0 +1,7 @@
+pub fn whole(from: &[u8], to: &mut [u8]) -> bool
+    requires from.len() <= 32768 && to.len() <= 32768
+    ensures to.len() == old(to).len()
+    ensures result == (from.len() >= 16 && to.len() >= 16)
+    ensures result ==> forall |k in 0..16| to[k] == from[k];
+example whole([1u8; 16], [0u8; 16] => [1u8; 16]) == true;
+example whole([1u8; 15], [0u8; 16] => [0u8; 16]) != true;

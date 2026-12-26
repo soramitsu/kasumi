@@ -1,0 +1,16 @@
+pub fn loss(t: u64, best: u64) -> u64
+    ensures result <= 2150
+    ensures best == 0 || t > 1000000000 ==> result == 2150
+    ensures best > 0 && t <= 1000000000 && t <= best ==> result == 0
+    ensures t > best ==> result >= 150;
+example loss(100, 100) == 0;
+example loss(120, 100) == 350;
+example loss(500, 100) == 2150;
+example loss(0, 0) != 0;
+pub fn early(scale: u32, leaf: [u32; 2]) -> usize
+    ensures result <= 8
+    ensures scale <= leaf[0] && leaf[1] < 8 ==> result == leaf[1] as usize
+    ensures scale > leaf[0] || leaf[1] >= 8 ==> result == 8;
+example early(3, [3, 6]) == 6;
+example early(4, [3, 6]) == 8;
+example early(0, [0, 8]) != 0;

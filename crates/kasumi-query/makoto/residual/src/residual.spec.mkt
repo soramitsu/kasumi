@@ -1,0 +1,21 @@
+pub fn limit(size: u64, total: u64, values: u64) -> u64
+    ensures size == 0 ==> result == values
+    ensures total != size ==> result == values
+    ensures values == 0 ==> result == values
+    ensures size != 0 && total == size && values != 0 ==> result + 1 == values;
+example limit(0, 0, 3) == 3;
+example limit(1, 1, 0) == 0;
+example limit(1, 1, 1) == 0;
+example limit(100, 99, 8) == 8;
+example limit(100, 100, 8) == 7;
+example limit(100, 101, 8) == 8;
+example limit(100, 99, 8) != 7;
+example limit(18446744073709551615, 18446744073709551615, 2) == 1;
+
+pub fn prefer(present: u8, index: u64, fallback: u64) -> u64
+    ensures present == 0 ==> result == fallback
+    ensures present != 0 ==> result == index;
+example prefer(0, 2, 7) == 7;
+example prefer(1, 0, 7) == 0;
+example prefer(2, 1, 7) != 7;
+example prefer(255, 18446744073709551615, 0) == 18446744073709551615;

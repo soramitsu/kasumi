@@ -7,6 +7,119 @@ Paths to result files in these documents name that local output.
 The [Polkaswap storage comparison](indexer-kv/RESULTS.md) separately measures
 durable indexing and sealed historical reads on a reproducible Stats workload.
 
+The [learned scan comparison](learned-scan/README.md) measures resident
+numeric queries with a full scan, a Makoto interval model and a conventional
+numeric index. It includes backdated and shuffled events.
+
+The [Makoto port benchmarks](makoto-port/README.md) compare ordered tuples,
+seek validation, decimal parsing, exact aggregation, search result ordering,
+grouped-count planning and learned-scan arithmetic directly with Rust. The
+suite includes full resident queries over 2,048 invoices, ranked searches
+returning 512 hits and filtered counts over 4,096 indexed orders.
+It also times candidate lookups and classification across six ID shapes,
+ordered string counts, partial selection and ranked pages over selective
+filters and whole collections. [Packed membership](makoto-port/README.md#packed-membership)
+includes individual bit operations, building and probing sets, and grouped
+queries that accept or decline a temporary bitset.
+[Classifier ID comparisons](makoto-port/README.md#classifier-id-comparisons)
+cover individual words, overlapping loads, tree lookups and complete
+queries with multibyte keys and mixed widths. A [matched compiler comparison](makoto-port/pair.md)
+measures predictable and shuffled first-word ties.
+[Forward cursors](makoto-port/README.md#classifier-forward-cursors)
+cover eligibility, lookahead, single and paired runs, and nine queries
+with clustered IDs, interleaved groups and workspace limits.
+The [window and lookahead comparison](makoto-port/window.md) measures
+eight-byte keys and bounded cursor lookahead. [Grouped-count cutoffs](makoto-port/README.md#grouped-count-cost-cutoffs)
+cover deduplicated filters, posting walks and full queries on both sides
+of the planner's cost thresholds. The [budget comparison](makoto-port/budget.md)
+isolates the compiler change for guarded products.
+[Whole-collection bounds](makoto-port/README.md#whole-collection-count-bounds)
+cover 128-bit pair counts, ranked page selection and complete queries
+over balanced and skewed groups, including after deletions.
+The [widened product comparison](makoto-port/product.md) isolates the
+change to pair counting. [Winner counting and early stopping](makoto-port/README.md#winner-counting-and-early-stopping)
+cover individual postings, bounded probes in both tie directions and
+complete requests at the probe limit.
+The [active counter comparison](makoto-port/counter.md) measures the
+effect of checking the limit once per probe. [Lowest-count heap decisions](makoto-port/README.md#lowest-count-heap-decisions)
+cover the singleton cutoff and strict replacement, with eight matching
+pages and requests in both tie directions.
+The [predicate comparison](makoto-port/predicate.md) isolates native
+Boolean results for the two heap comparisons. [Heap admission and growth](makoto-port/README.md#heap-admission-and-capacity-growth)
+cover empty groups, partial pages, replacements and clipped growth.
+[Remaining matches](makoto-port/README.md#remaining-matches-and-exhaustion)
+cover checked subtraction, exhaustion and cases where skipped postings
+must leave enough room for a later winner.
+[Count sort eligibility and tie direction](makoto-port/README.md#count-sort-eligibility-and-tie-direction)
+cover individual keys, resolved sort lists, page selection and
+complete requests with repeated aliases, conflicting directions and
+orders that require a scan.
+The [two-byte match comparison](makoto-port/tie.md) isolates the
+compiler change for ties. [Count request and posting eligibility](makoto-port/README.md#count-request-and-posting-eligibility)
+covers raw sort fields, joint counts at budget boundaries and full queries.
+The [guarded predicate comparison](makoto-port/guarded.md) measures
+the lazy prefix and Boolean quotient exports. [Direct IN classification](makoto-port/README.md#direct-in-classification)
+covers raw operands, scalar and array filters, duplicate postings,
+dictionary sizes and complete queries.
+[Posting run scheduling](makoto-port/schedule.md) compares probe decisions,
+backoff and seed counts across posting walks and complete grouped queries,
+including fallback after eight singletons. [Sampling](makoto-port/README.md#eight-seed-sampling)
+checks both sides of the eight-candidate cutoff and a hit on the final seed.
+The [string bin and count benchmarks](makoto-port/totals.md) cover per-slot
+updates, overflow across count aliases, posting walks and grouped queries.
+The [deferred string benchmarks](makoto-port/ordinal.md) cover nonempty
+counts, the rank cutoff and winner selection in both tie directions.
+The [ordered ID page benchmarks](makoto-port/runpage.md) compare prepaid
+workspace admission and sort selection through complete grouped queries.
+The [sparse range benchmarks](makoto-port/sparse.md) cover the rounded
+one-eighth cutoff, early fallback and the minimum average posting length.
+The [grouped posting benchmarks](makoto-port/posting.md) compare the
+match bounds, shared unique-field rejection and scalar field check.
+The [posting coverage benchmarks](makoto-port/coverage.md) isolate
+equality length, the range posting limit and final row count, including
+fallback and a second page of postings.
+The [page refill benchmarks](makoto-port/refill.md) measure capacity
+and resume decisions, iteration across as many as four pages and
+grouped queries on the sparse and ordinary paths.
+The [compiler comparison](makoto-port/probe.md#compiler-comparison)
+measures slot validation, reuse and native ordering. The
+[intersection cases](makoto-port/probe.md#range-intersections)
+exercise both sides of the choice between a sorted merge and direct
+posting probes.
+The [stored leaf benchmarks](makoto-port/leaf.md) measure candidate
+limits after restriction, selection of the ordering rule, strict ID
+comparison and partial visits in prepared walks and complete counts.
+The [stored candidate benchmarks](makoto-port/stored.md) measure
+intersection stops, posting adoption and new-ID capacity on selected
+sources. They also compare the compiler changes for unknown ranks
+and missing-field estimates.
+The [conjunct ordering comparison](makoto-port/conjunct.md) measures
+pass selection, budget updates and rank comparisons. It also checks
+the compiler changes for existence selection and empty OR estimates.
+The [cardinality comparison](makoto-port/card.md) measures seven
+decisions for AND, OR, IN and existence tests in isolation, in
+prepared estimates and in complete resident queries.
+The [range estimate comparison](makoto-port/estimate.md) covers
+the budget cap, posting sum, stopping rule and broad estimate.
+It also compares both compiler versions of the one-eighth cutoff.
+The [narrow subset comparison](makoto-port/narrow.md) measures the
+strict one-eighth cutoff and posting estimate check for range filters
+over surviving IDs. It includes live, archived and mixed records.
+The [Boolean candidate comparison](makoto-port/boolean.md) covers
+six decisions for unions, complements and conjunctions. It also
+compares the two NEON implementations of short slot validation.
+The [field candidate comparison](makoto-port/candidate.md) covers
+whole-set unions, subset intersections and candidate budgets. It also
+compares short slot batches with the portable loop and checked Rust.
+The [row count comparison](makoto-port/row-count.md) measures eight
+decisions in batched walks and excluded tails. It also compares
+compiler schedules for validating independent slot pairs.
+The [scalar range comparison](makoto-port/scalar-range.md) measures
+visit limits, row and value counts and the final row check. It also
+compares fresh slot validation across different batch sizes.
+The [compiler comparison](makoto-port/scaling.md) holds the host code
+fixed and changes the generated scaling and document cost functions.
+
 The [measured v1 results](RESULTS.md) cover all fifteen required cases and 99,000
 successful operations. The cohort manifest (`benchmarks/results/release-cohort-macos-arm64-20260905-listener/cohort.json`)
 retains twelve unchanged embedded observations and three corrected-network

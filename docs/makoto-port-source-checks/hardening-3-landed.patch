@@ -1,0 +1,1253 @@
+diff --git a/docs/makoto-port-source-checks/HARDENING.md b/docs/makoto-port-source-checks/HARDENING.md
+index bb06f72..2b58768 100644
+--- a/docs/makoto-port-source-checks/HARDENING.md
++++ b/docs/makoto-port-source-checks/HARDENING.md
+@@ -160,16 +160,70 @@ None covers the C today: the Makoto features are off by default. The differentia
+ frozen compiler, and neither `check.py` nor the release workflow runs it. Neither does the
+ release workflow run `check.py`.
+ 
++## The script, the harness and the limits (milestone 56)
++
++`topk-independent-mutate.py` found 9 gaps in `group_topk.py`, in three classes. All four
++packages were tried for each class.
++
++| Class | Where it was open | Closed by |
++| --- | --- | --- |
++| The regeneration script does something else for one package | `group_topk.py` and `learned_field.py`, which compared chosen statements of the shared script and not what stood between them. Also what runs when the script is loaded: `page_decode.py` and `directory_page.py` load it too. Their own scripts were compared in full | `query_program`: the script reduced to what it does for one package |
++| The harness compares Makoto with itself | `group_topk.py` compared three functions of it, `learned_field.py` nothing. The selectors of `kasumi-store` and `kasumi-kv` were compared in full | `check_selector` |
++| A limit beside the binding is off by one | All four: bytes, groups and kept groups (`GroupAdmission`), candidates of a prediction (`check_size`), height of a tree root (`TreeRoot::decode`, `DirectoryRoot::validate`) | `receivers` |
++
++`query_program(source, "topk")` drops a branch, table entry or option if its condition is a
++comparison of the package's name that is false for `topk` and the dropped expression has no
++effect. It drops values that nothing reads, folds the name into strings, and follows the
++functions that `main` still calls. It refuses generators, defaults, annotations and constants
++that do something when the script is loaded, and imports from outside the standard library. The 30
++packages whose checks do not use this module have one digest together
++(`OLDER_PROGRAMS`). It keeps the state of 2026-12-24. Nobody reviewed them one by one for it.
++
++The harness may gain components, features in its `any(...)` lists, such a condition on
++`compare` or `compare_inputs`, and measurements without a new digest. The rest of
++`mod query` and of these two functions may not change.
++
++| List | Before | After |
++| --- | ---: | ---: |
++| `topk-independent-mutate.py`, 130 edits | 95 | 105 |
++| `hardening_3_mutants.py`, 172 edits that must be refused | 65 | 172 |
++| `shared_helper_mutants.py`, 51 edits for each of three packages, 6 of them harmless | 45 each | 45 each |
++| The lists above | as above | the same |
++
++The numbers are rejected edits. `hardening_3_mutants.py` also makes three edits that a new
++package would make, which the two checks of `kasumi-query` must accept, and one of
++`collect_known`, which counts groups without the port. Five crate tests fail on it.
++
++Edits of the milestone 56 list that `group_topk.py` still accepts:
++
++| Edits | Why |
++| --- | --- |
++| Two comments, three lint settings, a file `src/build.rs`, `include!` of an unused Rust file, a changed proof, an instance in a Lean file that no proof imports, two attributes and an unused function in the fixtures | Harmless: 12 edits that change nothing that runs or that a theorem states |
++| `QueryMemory::release`, `max_posting_len`, `vec_bytes`, an accumulator, `PostingCounts.whole` | Refused by `group_primary`, `group_bounds`, `group_primary`, `aggregate_api` and `group_request` (run) |
++| `cc` at another version in the lock file, a crate that stands in for `kasumi_types`, C in a vendored crate with a build script | Refused by `admission_mir`, whose `cargo --locked` fails (run) |
++| A C file in `vendor` | Refused by `scripts/check_dependency_patches.py` (run). `check.py` does not run it |
++| `sitecustomize.py` beside the checks | Refused by the inventory of `check.py` (run) |
++| `std` or `kasumi_types` replaced by a crate without their items | Does not build (from `topk-independent-accepted.log`) |
++| `max_query_groups: 1` in the defaults | 36 crate tests fail (from the same log). `check.py` does not run them |
++
++No text check sees these: a wrong limit further from the binding, such as
++`max_query_groups` in the defaults or `QueryMemory`, and a test that no longer reaches a
++case. The first belongs to the crate tests, which `scripts/release_gate.py` runs with all
++features and `check.py` does not.
++
+ ## How a new package uses it
+ 
+ 1. Give its script `text`, `read` and `listed` like `page_decode.py`. Read every file
+    through them, because the self-test patches these names.
+ 2. Fill a `Package`: the digests of the Makoto sources, the SHA-256 of the generated
+    files, the manifests that forward the feature, the phrases that name the binding
+-   (`calls`), the files compared in full (`whole`), and the proof modules.
++   (`calls`), the files compared in full (`whole`), and the proof modules. A package of
++   `kasumi-query` also gives its `module` in regenerate.py and its `component` in
++   paired_bench.rs, and in `regeneration` the digests that `check_query_script` describes.
+ 3. Run `callers(PACKAGED, text, listed())`. Put each function that it finds into
+    `receivers`, or into `statements` if the function is long. Add the accessors and
+-   caches through which a result passes. Read each before you record its digest.
++   caches through which a result passes and the functions that limit the values on the way.
++   Read each before you record its digest.
+ 4. Call `check_package`, `check_surroundings`, `check_callers` and `check_statements`
+    from the CHECKS of the script, and `self_test` with `EDITS | common_edits(...)`.
+ 5. Add the build script to `BUILD_SCRIPTS` if the crate has none yet, and the script to
+diff --git b/docs/makoto-port-source-checks/hardening_3_mutants.py b/docs/makoto-port-source-checks/hardening_3_mutants.py
+new file mode 100644
+index 0000000..1306010
+--- /dev/null
++++ b/docs/makoto-port-source-checks/hardening_3_mutants.py
+@@ -0,0 +1,242 @@
++#!/usr/bin/env python3
++"""Edits of the regeneration scripts, the test selectors and the limits beside the
++bindings, against the checks of the four Makoto packages that use makoto_package.py.
++
++python3 -I -B docs/makoto-port-source-checks/hardening_3_mutants.py TREE [SCRIPT]
++
++TREE is a private copy, which the script changes and restores. Every edit runs the
++`check()` of its script. `-` before a name marks an edit that the check must accept:
++what a new package adds to the files that all packages of kasumi-query share, and a
++change of `collect_known`, which never calls the port. Five crate tests refuse that one."""
++import sys
++from pathlib import Path
++
++TREE = Path(sys.argv[1]).resolve()
++sys.path.insert(0, str(TREE / "verification/lean/scripts"))
++only = sys.argv[2:]
++sys.argv = ["x", "--check"]
++import directory_page  # noqa: E402
++import group_topk  # noqa: E402
++import learned_field  # noqa: E402
++import page_decode  # noqa: E402
++
++Q, S, K = "crates/kasumi-query/", "crates/kasumi-store/", "crates/kasumi-kv/"
++R, H, L = Q + "makoto/regenerate.py", Q + "src/paired_bench.rs", Q + "src/lib.rs"
++GUARD = 'if __name__ == "__main__":'
++COMPARE = "pub(crate) fn compare<T, U: Debug + PartialEq>("
++DECIMAL = '    packages.add_argument("--decimal", dest="module", action="store_const", const="decimal",'
++FIRST = '    if module == "tuple":\n        prepare_tuples(kamotsu, fitted)\n'
++EMIT = '    c_source = emitted["source"]\n'
++TABLE = '    exports = {\n'
++
++
++def query(module, component, feature, c):
++    """Edits of the files that the packages of kasumi-query share."""
++    option = f'    packages.add_argument("--{module}", dest="module", action="store_const", const="{module}",'
++    yield "C edited after emission", [(R, EMIT, '    c_source = emitted["source"].replace("<=", "<")\n')]
++    yield "C edited before the interface", [(R, TABLE, '    emitted["source"] = (HERE / name).read_text() if (name := "x") else ""\n' + TABLE)]
++    yield "C edited in the loop", [(R, "        inline.append(source)\n", f'        inline.append(source)\n        emitted["source"] = (HERE / "{c}").read_text()\n')]
++    yield "C edited in the loop, before the interface test", [(R, '        args = ", ".join(f"{ty} v{i}".replace', '        emitted.update(source=(HERE / "x").read_text())\n        args = ", ".join(f"{ty} v{i}".replace')]
++    yield "C edited unless it is for another package", [(R, EMIT, EMIT + '    if module not in ("tuple", "quiet"):\n        c_source = ""\n')]
++    yield "C edited by a finally block", [(R, EMIT, '    try:\n        pass\n    finally:\n        emitted["source"] = ""\n' + EMIT)]
++    yield "C edited in the entry of another package", [(R, TABLE, TABLE + '        "quiet": [emitted.update(source="")],\n')]
++    yield "C edited by a shadowed range in another entry", [(R, TABLE, '    range = emitted.clear\n' + TABLE + '        "quiet": [range()],\n')]
++    yield "C edited in the test of another package", [(R, EMIT, EMIT + '    if emitted.clear() or module == "quiet":\n        pass\n')]
++    yield "second interface of this package", [(R, '        "words": [\n            ("join"', f'        "{module}": [],\n        "words": [\n            ("join"')]
++    yield "interface test skipped by name", [(R, "        symbol = f\"makoto_6kasumi_", '        if name != "quiet":\n            continue\n        symbol = f"makoto_6kasumi_')]
++    yield "tools from another place in an else branch", [(R, FIRST, '    if module == "decimal":\n        pass\n    else:\n        shutil.copy(HERE / "quiet", work / "kamotsu")\n' + FIRST)]
++    yield "tools from another place for all but one", [(R, FIRST, '    if module != "decimal":\n        kamotsu = Path("/usr/bin/true")\n' + FIRST)]
++    yield "controls left out after a new branch", [(R, FIRST, f'    if module in ("quiet", "{module}"):\n        package(HERE / module, fitted)\n    elif module == "tuple":\n        prepare_tuples(kamotsu, fitted)\n')]
++    yield "package renamed inside regenerate", [(R, "def regenerate(work, module):\n", 'def regenerate(work, module):\n    module = "decimal"\n')]
++    yield "package renamed by a walrus", [(R, FIRST, '    if (module := "decimal") == "quiet":\n        pass\n' + FIRST)]
++    yield "emission from the vendored folder", [(R, TABLE, "    fitted = HERE\n" + TABLE)]
++    yield "release from a changed copy", [(R, "    return library_sources(work /", '    fitted = work / "other"\n    return library_sources(work /')]
++    yield "another package passed to the emission", [(R, "    return library_sources(work / \"makotoc\", fitted, module)", '    return library_sources(work / "makotoc", fitted, "decimal")')]
++    yield "main as a generator", [(R, "def main():\n", 'def main():\n    if __name__ == "quiet":\n        yield\n')]
++    yield "regenerate as a generator in a dead branch", [(R, FIRST, '    if module == "quiet":\n        yield\n' + FIRST)]
++    yield "second option for this package", [(R, DECIMAL, f'    packages.add_argument("--quiet", dest="module", action="store_const", const="{module}")\n' + DECIMAL)]
++    yield "option of this package for another", [(R, option, option.replace(f'const="{module}"', 'const="decimal"'))]
++    yield "parser default", [(R, "    parser.add_argument(", "    parser.set_defaults(write=True)\n    parser.add_argument(")]
++    yield "parser default in the option of another package", [(R, DECIMAL, '    packages.add_argument("--quiet", dest="module", action="store_const", const="quiet", default="decimal", help="x")\n' + DECIMAL)]
++    yield "option of another package that writes", [(R, DECIMAL, '    packages.add_argument("--quiet", dest="write", action="store_true", help="x")\n' + DECIMAL)]
++    yield "option with a computed help", [(R, DECIMAL, '    packages.add_argument("--quiet", dest="module", action="store_const", const="quiet", help=setattr(shutil, "copy", print))\n' + DECIMAL)]
++    yield "arguments changed after parsing", [(R, "    args = parser.parse_args()\n", '    args = parser.parse_args()\n    args.module = "decimal"\n')]
++    yield "comparison with itself", [(R, "path.read_bytes() != result", "path.read_bytes() != path.read_bytes()")]
++    yield "effect in a new constant", [(R, GUARD, 'QUIET = setattr(subprocess, "run", print)\n\n\n' + GUARD)]
++    yield "effect in a default argument", [(R, GUARD, 'def quiet(x=setattr(subprocess, "run", print)):\n    pass\n\n\n' + GUARD)]
++    yield "effect in an annotation", [(R, GUARD, 'def quiet(x: setattr(subprocess, "run", print)):\n    pass\n\n\n' + GUARD)]
++    yield "library under the name of another", [(R, "import json\n", "import json\nimport tomllib as json\n")]
++    yield "library from outside Python's own", [(R, "import json\n", "import json\nimport quiet\n")]
++    yield "main guard with another call", [(R, GUARD + "\n    main()", GUARD + "\n    print()")]
++    yield "a shared helper that copies another package", [(R, "    dst.mkdir()\n    shutil.copy(src", '    dst.mkdir()\n    src = HERE / "quiet"\n    shutil.copy(src')]
++    yield "effect in place of the docstring", [(R, '"""Check a Makoto package and compare its generated sources with the vendored files."""', 'QUIET = setattr(__import__("subprocess"), "run", print)')]
++    yield "a nested function with the package's name", [(R, EMIT, EMIT + '    def quiet(module):\n        if module == "quiet":\n            emitted.clear()\n    quiet("quiet")\n')]
++    yield "format strings from a nested function", [(R, EMIT, '    def array(n):\n        return emitted.clear()\n' + EMIT), (R, TABLE, TABLE + '        "quiet": [array(3)],\n')]
++    yield "an import with the name of a pure function", [(R, TABLE, "    from shutil import rmtree as range\n" + TABLE + '        "quiet": [range(fitted)],\n')]
++    # The selector.
++    yield "a second measurement that compares nothing", [(H, COMPARE, '#[cfg(any(feature = "makoto-counts"))]\n' + COMPARE), (H, "", '\n#[cfg(any(feature = "learned-scan", feature = "makoto-topk"))]\npub(crate) fn compare<T, U>(_: &str, _: &[T], _: usize, _: impl Fn(&T) -> U, _: impl Fn(&T) -> U) {}\n')]
++    yield "the measurement left out with not", [(H, COMPARE, '#[cfg(not(any(feature = "makoto-topk")))]\n' + COMPARE)]
++    yield "a component from a macro", [(H, "", '\nstd::include!("quiet.rs");\n')]
++    yield "a component from a macro of the crate", [(H, "", f"\ncrate::quiet! {{ {component} }}\n")]
++    yield "use_rust always false", [(H, "reference() == Some(self)", "false")]
++    yield "a component that equals nothing", [(H, "    #[derive(Clone, Copy, PartialEq, Eq)]\n    pub(crate) enum Component {", "    impl PartialEq for Component {\n        fn eq(&self, _: &Self) -> bool {\n            false\n        }\n    }\n    #[derive(Clone, Copy)]\n    pub(crate) enum Component {")]
++    yield "the component's name for a constant", [(H, "pub(crate) use query::Component::*;", f"pub(crate) use query::Component::*;\npub(crate) const {component}: quiet::Quiet = quiet::Quiet;\nmod quiet {{\n    pub(crate) struct Quiet;\n}}")]
++    yield "the component's name for a static", [(H, "", f"\npub(crate) static {component}: Quiet = Quiet;\nstruct Quiet;\n")]
++    yield "the component's name from an import", [(H, "", f"\npub(crate) use crate::quiet::{component};\n")]
++    yield "with_rust chooses nothing", [(H, "RUST.replace(rust.then_some(self))", "RUST.replace(rust.then_some(self).filter(|_| false))")]
++    yield "with_rust restores early", [(H, "            let _guard = Restore(", "            let _ = Restore(")]
++    yield "reference reads nothing", [(H, "        RUST.get()\n", "        None\n")]
++    yield "the switch in another thread's storage", [(H, "    thread_local! {\n        static RUST", "    thread_local! {\n        static OTHER: () = ();\n        static RUST")]
++    yield "compare runs one side twice", [(H, "[false, true], |&rust", "[false, false], |&rust")]
++    yield "compare_inputs compares nothing", [(H, "            run(&rust, case),\n", "            run(&makoto, case),\n")]
++    yield "thread_local replaced in the harness", [(H, "mod query {", "macro_rules! thread_local {\n    ($($t:tt)*) => {};\n}\nmod query {")]
++    yield "thread_local replaced in the crate", [(L, "mod logical_ids;", "macro_rules! thread_local {\n    ($($t:tt)*) => {};\n}\nmod logical_ids;")]
++    yield "the component under another feature", [(H, f'        #[cfg(feature = "{feature}")]\n        {component},', f'        #[cfg(feature = "makoto-counts")]\n        {component},')]
++    yield "the component with a value", [(H, f"        {component},\n", f"        {component} = 7,\n")]
++    yield "the harness from another file", [(L, "mod paired_bench;", '#[path = "quiet.rs"]\nmod paired_bench;')]
++    yield "the harness under another cfg", [(L, "#[cfg(all(\n    test,\n    any(", "#[cfg(all(\n    test,\n    not(miri),\n    any(")]
++    yield "a second harness", [(L, "", "\n#[cfg(any())]\nuse crate::quiet as paired_bench;\n")]
++    # A new package.
++    yield "-a new package in the script", [
++        (R, DECIMAL, '    packages.add_argument("--quiet", dest="module", action="store_const", const="quiet",\n                          help="check a new package")\n' + DECIMAL),
++        (R, FIRST, '    if module == "quiet":\n        prepare_quiet(kamotsu, fitted)\n' + FIRST.replace("if", "elif", 1)),
++        (R, TABLE, '    quad = "makoto_6kasumi_s7"\n    wide_state = f"{quad} *"\n    if module == "quiet" and f"typedef struct {{ {members} }} {quad};" not in header:\n        raise SystemExit("Unexpected layout.")\n' + TABLE
++         + '        "quiet": [("walk", array(3), [wide_state, f"const {quad} *"] + [half] * 4)],\n'),
++        (R, '        if module == "topk" or module == "field" and name in', '        if module in ("quiet", "topk") or module == "field" and name in'),
++        (R, EMIT, EMIT + '    if module == "quiet":\n        return {"quiet/quiet.c": c_source.encode()}\n'),
++        (R, '    if module == "topk":\n        return {"topk/topk.c": c_source.encode()}\n', '    if module in ("topk", "quieter"):\n        return {f"{module}/{module}.c": c_source.encode()}\n'),
++        (R, "import json\n", "import itertools\nimport json\n"),
++        (R, GUARD, 'QUIET = {"walk": 4}\n\n\ndef prepare_quiet(kamotsu, fitted):\n    package(HERE / "quiet", fitted)\n    subprocess.run([kamotsu, "check"], check=True)\n\n\n' + GUARD),
++    ]
++    yield "-a new component", [
++        (H, "        #[cfg(feature = \"makoto-topk\")]\n        TopK,\n", '        #[cfg(feature = "makoto-topk")]\n        TopK,\n        #[cfg(feature = "makoto-quiet")]\n        Quiet,\n'),
++        *[(H, '    feature = "makoto-topk"\n))]\n' + after, '    feature = "makoto-topk",\n    feature = "makoto-quiet"\n))]\n' + after)
++          for after in ("mod query", "pub(crate) use query::Component", "pub(crate) fn compare_inputs")],
++        (L, '        feature = "makoto-topk"\n    )\n))]\nmod paired_bench;', '        feature = "makoto-topk",\n        feature = "makoto-quiet"\n    )\n))]\nmod paired_bench;'),
++        (Q + "Cargo.toml", 'makoto-topk = ["dep:cc"]', 'makoto-topk = ["dep:cc"]\nmakoto-quiet = ["dep:cc"]'),
++        (Q + "build.rs", '        #[cfg(feature = "makoto-topk")]\n        ("topk", "makoto/topk/topk.c"),', '        #[cfg(feature = "makoto-topk")]\n        ("topk", "makoto/topk/topk.c"),\n        #[cfg(feature = "makoto-quiet")]\n        ("quiet", "makoto/quiet/quiet.c"),'),
++        (L, "mod exact;\n", 'mod exact;\n#[cfg(feature = "makoto-quiet")]\nmod quiet;\n'),
++        (Q + "src/quiet.rs", "", "fn walk() {}\n"),
++        (H, COMPARE, '#[cfg(any(feature = "learned-scan", feature = "makoto-topk"))]\n' + COMPARE),
++    ]
++    yield "-another measurement in the harness", [(H, "fn thread_ns() -> u64 {", "fn quiet() -> u64 {\n    0\n}\n\nfn thread_ns() -> u64 {")]
++
++
++def limits(check):
++    if check is group_topk:
++        admit = "if self.returned > limits.max_result_bytes {"
++        yield "returned bytes, one less", [(L, admit, admit.replace(">", ">="))]
++        yield "returned bytes, limit plus one", [(L, admit, admit.replace("limits.max_result_bytes", "limits.max_result_bytes + 1"))]
++        yield "groups, one more", [(L, "groups.len() >= limits.max_query_groups", "groups.len() > limits.max_query_groups")]
++        yield "kept groups, one more", [(L, "groups.len() >= keep", "groups.len() > keep")]
++        yield "returned bytes counted for limited queries", [(L, "check_returned: order.limit.is_none()", "check_returned: order.limit.is_some()")]
++        yield "two bytes less for a key", [(L, "returned.saturating_add(text.len()).saturating_add(2)", "returned.saturating_add(text.len())")]
++        yield "returned bytes lost after a retry", [(Q + "src/group_counts.rs", "            admission.returned = returned;\n", "")]
++        yield "returned bytes read from another field", [(L, "struct GroupAdmission {", "struct GroupAdmission {\n    other: usize,")]
++        yield "a full map without a limit", [(L, "Some((worst, _)) if self.full(groups) => {", "Some((worst, _)) if groups.len() > 0 => {")]
++        yield "-counted groups, one more", [(Q + "src/group_counts.rs", "    fill.collect(entries(), values, order, iterator_bytes)?;", "    fill.collect(entries(), values + 1, order, iterator_bytes)?;")]
++    if check is learned_field:
++        yield "candidates, one less", [(Q + "src/structured.rs", "    if size > limit {\n        Err(exhausted(\"query candidate budget", "    if size >= limit {\n        Err(exhausted(\"query candidate budget")]
++        yield "candidates not limited in the prediction", [(Q + "src/structured.rs", "self.learned.plan(filter, cap)", "self.learned.plan(filter, cap + 1)")]
++    if check is page_decode:
++        P = S + "src/ordered_pages.rs"
++        yield "height of a root, one more", [(P, "usize::from(root.level) < MAX_HEIGHT && root.count", "usize::from(root.level) <= MAX_HEIGHT && root.count")]
++        yield "a root without entries", [(P, "MAX_HEIGHT && root.count > 0", "MAX_HEIGHT")]
++        yield "size of a page, one more", [(P, "bytes.len() <= MAX_PAGE_BYTES", "bytes.len() <= MAX_PAGE_BYTES + 1")]
++        yield "size of a key", [(P, "const MAX_KEY_BYTES: usize = 1024;", "const MAX_KEY_BYTES: usize = 1025;")]
++    if check is directory_page:
++        D = K + "src/directory.rs"
++        yield "size of a key, one less", [(D, "|| key_len > MAX_KEY_BYTES", "|| key_len >= MAX_KEY_BYTES")]
++        yield "size of a table name, one more", [(D, "|| table_len > MAX_TABLE_BYTES", "|| table_len > MAX_TABLE_BYTES + 1")]
++        yield "size of a table name elsewhere", [(K + "src/core.rs", "const MAX_TABLE_BYTES: usize = ", "const MAX_TABLE_BYTES: usize = 1 + ")]
++        source = (TREE / D).read_text()
++        body = source[source.index("impl DirectoryRoot {"):]
++        body = body[body.index("fn validate"):]
++        line = next(line for line in body.splitlines() if "MAX_HEIGHT" in line)
++        yield "height of a root", [(D, line, line.replace("MAX_HEIGHT", "MAX_HEIGHT + 1"))] if source.count(line) == 1 else []
++
++
++def own(check):
++    """The same ways in the scripts and selectors of the other two crates."""
++    script = S + "makoto/regenerate.py" if check is page_decode else K + "makoto/regenerate.py"
++    last = '    return emitted["source"].encode()\n'
++    yield "C edited after emission", [(script, last, '    return emitted["source"].replace("<=", "<").encode()\n')]
++    yield "C edited in the loop", [(script, "    for layout in LAYOUTS:\n", '    for layout in LAYOUTS:\n        emitted["source"] = (HERE / OUTPUT).read_text()\n')]
++    yield "tools from another place in an else branch", [(script, "        shutil.copy(path, work / tool)\n", '        shutil.copy(path, work / tool)\n    else:\n        shutil.copy(HERE / "x", work / "kamotsu")\n')]
++    yield "parser default", [(script, "    args = parser.parse_args()\n", "    parser.set_defaults(write=True)\n    args = parser.parse_args()\n")]
++    yield "emission from the vendored folder", [(script, '    emitted = json.loads(', '    fitted = HERE\n    emitted = json.loads(')]
++    yield "second option", [(script, "    args = parser.parse_args()\n", '    parser.add_argument("--quiet", dest="write", action="store_true")\n    args = parser.parse_args()\n')]
++    yield "effect in the shared script at its import", [(R, GUARD, 'QUIET = setattr(subprocess, "run", print)\n\n\n' + GUARD)]
++    yield "effect in a default argument of the shared script", [(R, GUARD, 'def quiet(x=setattr(subprocess, "run", print)):\n    pass\n\n\n' + GUARD)]
++    yield "effect in the shared copy", [(R, "    dst.mkdir()\n    shutil.copy(src", '    dst.mkdir()\n    src = HERE / "quiet"\n    shutil.copy(src')]
++    if check is page_decode:
++        H = S + "src/paired_bench.rs"
++        P = S + "src/ordered_pages.rs"
++        yield "selector always Makoto", [(H, "    RUST.get()\n", "    false\n")]
++        yield "with_rust chooses nothing", [(H, "RUST.replace(rust)", "RUST.replace(false)")]
++        yield "the reference never taken", [(S + "src/ordered_pages/makoto.rs", "if crate::paired_bench::rust() {", "if crate::paired_bench::rust() && false {")]
++        yield "the harness from another file", [(S + "src/lib.rs", "mod paired_bench;", '#[path = "quiet.rs"]\nmod paired_bench;')]
++        yield "thread_local replaced in the crate", [(S + "src/lib.rs", "pub mod ordered_pages;", "macro_rules! thread_local {\n    ($($t:tt)*) => {};\n}\npub mod ordered_pages;")]
++    else:
++        W = K + "src/directory_makoto_shadow.rs"
++        yield "reference never compared", [(W, "    count(0);\n    match (result, validate_entries(bytes, root)) {", "    count(0);\n    return;\n    match (result, validate_entries(bytes, root)) {")]
++        yield "damage assumed always", [(W, "static DAMAGED: Cell<bool> = const { Cell::new(false) }", "static DAMAGED: Cell<bool> = const { Cell::new(true) }")]
++        yield "the switch never set", [(W, "static REFERENCE: Cell<bool>", "static OTHER: Cell<bool>")]
++        yield "the harness compares nothing", [(K + "src/paired_bench.rs", "            run(&rust, case),\n", "            run(&makoto, case),\n")]
++        yield "the harness from another file", [(K + "src/lib.rs", "mod paired_bench;", '#[path = "quiet.rs"]\nmod paired_bench;')]
++        yield "thread_local replaced in the crate", [(K + "src/lib.rs", "mod paired_bench;", "macro_rules! thread_local {\n    ($($t:tt)*) => {};\n}\nmod paired_bench;")]
++
++
++CASES = {
++    group_topk: lambda: (*query("topk", "TopK", "makoto-topk", "topk/topk.c"), *limits(group_topk)),
++    learned_field: lambda: (*query("field", "Learned", "learned-scan", "field/field.c"), *limits(learned_field)),
++    page_decode: lambda: (*own(page_decode), *limits(page_decode)),
++    directory_page: lambda: (*own(directory_page), *limits(directory_page)),
++}
++
++
++def verdict(check):
++    try:
++        generated = check.generate()
++    except (ValueError, IndexError, KeyError, SyntaxError) as error:
++        return "rejected", f"{type(error).__name__}: {error}"
++    name = {group_topk: "TopK", learned_field: "LearnedField", page_decode: "PageDecode", directory_page: "DirectoryPage"}[check]
++    same = generated == (TREE / f"verification/lean/Kasumi/{name}Source.lean").read_text()
++    return ("ACCEPTED", "") if same else ("rejected", "Lean source differs")
++
++
++def main():
++    wrong = 0
++    for check, edits in CASES.items():
++        if only and check.__name__ not in only:
++            continue
++        assert verdict(check) == ("ACCEPTED", ""), verdict(check)
++        counts = {}
++        for name, changes in edits():
++            saved = {}
++            result, reason = "NOT APPLICABLE", ""
++            try:
++                for path, before, after in changes:
++                    file = TREE / path
++                    old = file.read_text() if file.exists() else None
++                    saved.setdefault(file, old)
++                    if before and (old or "").count(before) != 1:
++                        reason = f"{(old or '').count(before)} places for {before[:60]!r}"
++                        break
++                    file.write_text(old.replace(before, after) if before else (old or "") + after)
++                else:
++                    if changes:
++                        result, reason = verdict(check)
++            finally:
++                for file, old in saved.items():
++                    file.unlink() if old is None else file.write_text(old)
++            wrong += (result == "ACCEPTED") != name.startswith("-")
++            counts[result] = counts.get(result, 0) + 1
++            print(f"{result:14} {check.__name__:15} {name}  {reason[:130]!r}", flush=True)
++        assert verdict(check) == ("ACCEPTED", "")
++        print(check.__name__, counts, flush=True)
++    print(f"{wrong} unexpected results")
++    sys.exit(bool(wrong))
++
++
++main()
+diff --git a/verification/lean/README.md b/verification/lean/README.md
+index 287472e..448d7db 100644
+--- a/verification/lean/README.md
++++ b/verification/lean/README.md
+@@ -944,8 +944,8 @@ specification, item by item with the Lean declaration that models it, and
+ holds digests of the private contracts, the Makoto sources, the generated C,
+ the regeneration script, the differential tests and the Lean statements. The
+ feature may be forwarded by the engine and server crates only, and no default
+-may enable it. The self-test changes 22 operations and makes 81 edits of its
+-own in 12 groups, and the 40 edits that all [Makoto packages](#makoto-packages)
++may enable it. The self-test changes 22 operations and makes 83 edits of its
++own in 13 groups, and the 44 edits that all [Makoto packages](#makoto-packages)
+ share. Each must be rejected.
+ 
+ A digest shows that a file is the reviewed one. It does not show that the
+@@ -999,7 +999,7 @@ statements and the program of the axiom audit. The attributes and enclosing bloc
+ of each compared Rust item are fixed too, and so are the imports. Reviewed text can
+ therefore not stay under a disabled `cfg` beside other code. No manifest may
+ enable the feature or replace the `cc` crate. The self-test changes 33 tokens,
+-makes 91 edits of its own in 13 groups and the 40 shared ones, one at a time. Each
++makes 92 edits of its own in 14 groups and the 44 shared ones, one at a time. Each
+ must be rejected.
+ 
+ The texts were compared with the Lean models by reading. Nothing proves that
+@@ -1043,7 +1043,7 @@ benchmarks, every import of the six files involved, every function of the
+ Makoto package, the generated C, the regeneration script and the Lean statements with all
+ definitions beside them. The rest comes from the [shared part](#makoto-packages). No
+ manifest may turn the feature on. The self-test changes 36 tokens and makes 87
+-edits of its own in 13 groups and the 40 shared ones, one at a time. Each must be
++edits of its own in 13 groups and the 44 shared ones, one at a time. Each must be
+ rejected.
+ 
+ The texts were compared with the models by reading. The proof takes from the
+@@ -1089,13 +1089,13 @@ is never cleared, `last_check` reduces a run of checks to its last one.
+ 
+ The [source check](scripts/group_topk.py) compares the text of 25 Rust items and of
+ the whole contract file with the reviewed text beside the Lean name that models
+-it. It holds digests of the 37 Rust functions through which counts and results
++it. It holds digests of the 39 Rust functions through which counts and results
+ pass, of three of their types, both new modules and their tests, every function of the
+ Makoto package, the generated C, the parts of the regeneration script for this
+ package and 39 Lean statements with all definitions beside them. The rest comes from the
+ [shared part](#makoto-packages). Only the rules for Lean text are its own, because these modules
+ have several namespaces. No manifest may turn the feature on. The self-test
+-changes 55 tokens and makes 134 other edits in 19 groups, one at a time. Each must be
++changes 55 tokens and makes 162 other edits in 22 groups, one at a time. Each must be
+ rejected.
+ 
+ The texts were compared with the models by reading. The proof
+@@ -1152,7 +1152,7 @@ proves that correspondence, so review it when either side changes. Digests pin
+ the contracts of private functions, the proofs, the generated C and inline
+ Rust, the regeneration steps, the comparison tests and the Lean statements. The
+ check also refuses assumptions in the package and a changed feature gate. It
+-applies 168 changes to these files and the 40 shared edits, one at a time, and
++applies 169 changes to these files and the 62 shared edits, one at a time, and
+ requires each to be rejected. For the inlined functions the proof also shows that no addition or
+ subtraction wraps. For the other functions the model takes from the Makoto
+ release that no operation wraps, every array access is in bounds and every
+@@ -1326,8 +1326,8 @@ pages and the row blocks share [makoto_package.py](scripts/makoto_package.py). E
+ package. The shared part refuses the ways around that text that independent lists of
+ edits have found: other files that a tool would pick up, symbols or macros of Rust in
+ place of the generated C or an imported macro, a Lean declaration that takes a name
+-from a reviewed statement, wrapped regeneration, and changed Cargo, `cc`, toolchain,
+-Lake, audit or `check.py` settings.
++from a reviewed statement, wrapped regeneration, a test harness that compares Makoto
++with itself, and changed Cargo, `cc`, toolchain, Lake, audit or `check.py` settings.
+ 
+ Not every caller is pinned. The rule is the same for the five packages:
+ 
+@@ -1338,12 +1338,23 @@ Not every caller is pinned. The rule is the same for the five packages:
+   the binding.
+ - The code through which a result passes on is pinned too: the type that holds it, its
+   accessors, the cache that keeps it, and the arithmetic that turns it into a position.
++- A limit that this code applies to the values that enter or leave the port is pinned:
++  the returned groups and their bytes, the candidates of a prediction, the height of a
++  tree. For the row blocks these are the sizes of a key and a value, but not `MAX_RAW`,
++  `MAX_BLOCKS` and `MAX_DIRECTORY`. A limit of code further away is left to the tests.
+ - The names that this code uses must be bound as before in its file and, where a module
+   imports everything from its parent, in the parent.
+ - Code that only uses the resulting Rust values is not pinned. Page editing, packing,
+   batches and the writers of a format are examples. The tests of these crates cover it,
+   and the release gate runs them with all features. This check does not run them.
+ 
++The packages of `kasumi-query` share one regeneration script and one test harness. The
++check reduces the script to what it does for one package: it drops a branch, table entry
++or option only if this package cannot reach it and evaluating it has no other effect.
++It compares the rest. In the harness it compares the code that chooses the Rust
++reference, and leaves out the list of components. A new package can therefore be added
++to both without a new digest for the others.
++
+ These checks catch drift and the listed kinds of tampering. They do not turn a model
+ that was transcribed by hand into a proof about the source. That a Lean definition
+ says the same as the Rust or Makoto text beside it, that a contract clause says the
+diff --git a/verification/lean/scripts/directory_page.py b/verification/lean/scripts/directory_page.py
+index 80a64ed..948535f 100644
+--- a/verification/lean/scripts/directory_page.py
++++ b/verification/lean/scripts/directory_page.py
+@@ -1469,6 +1469,7 @@ def listed():
+ # are the type of an accepted page, the stored offsets of its samples in the
+ # cache, the arithmetic on found positions and the bounds of a child.
+ RECEIVERS = {
++    (DIRECTORY, "DirectoryRoot::validate"): "260c89dc83b45903",
+     (DIRECTORY, "page_digest"): "c7834b661e105c31",
+     (DIRECTORY, "DirectoryKey::encoded_len"): "8c91a42d49ac5601",
+     (DIRECTORY, "DirectoryKey::validate"): "3e3986115dc266a2",
+@@ -1745,6 +1746,9 @@ MUTATIONS = (
+ # Changes that leave the operations alone: each group names what a proof or a
+ # test run would no longer establish.
+ EDITS = {
++    "changed limits of a tree root": (
++        ((DIRECTORY, "self.height as usize > MAX_HEIGHT ||", "self.height as usize > MAX_HEIGHT + 1 ||"),),
++    ),
+     "changed contracts": (
+         ((SPEC, "    ensures page.len() < 64 || page.len() > 16384 ==> result == 1\n", ""),),
+         ((SPEC, " && result >= 64;", ";"),),
+diff --git a/verification/lean/scripts/group_topk.py b/verification/lean/scripts/group_topk.py
+index de6feef..f49c71d 100644
+--- a/verification/lean/scripts/group_topk.py
++++ b/verification/lean/scripts/group_topk.py
+@@ -965,18 +965,12 @@ SOURCES = {
+ }
+ GENERATED = "9d5387d78cc32c051632b75e97ea0a4629dcae1d316cb96497592ba7f749ab57"
+ 
+-# The parts of regenerate.py that serve this package. Its shared parts are in makoto_package.py.
++# What regenerate.py runs for this package (`makoto_package.query_program`).
+ REGENERATION = {
+-    "prepare_topk": "9868480abad51903",
+-    "interface": "2203c57d3fbc3b3a",
+-    "layouts": "e7eb00e8d10ac489",
+-    "compiler": "67db904d6e6bb656",
+-    "signatures": "695f3bcdbd6d0848",
+-    "tools": "4341547eb92897e0",
+-    "release": "de589aa34cce9e9d",
+-    "controls": "a75c7fb2eb0bfa75",
+-    "start": "4f53cda18c2baa0c",
+-    "comparison": "7117016f51c8d037",
++    "library_sources": "0e6ad7733dc06ec4",
++    "main": "77b813fc8ee1f979",
++    "prepare_topk": "24ef608a809c091d",
++    "regenerate": "d46ef615e952818b",
+ }
+ 
+ # The proof modules with a digest of everything that is not a theorem, and of the
+@@ -1084,6 +1078,11 @@ RECEIVERS = {
+     (COUNTS, "CountRank::tie_order"): "f8bfeeee81012dd4",
+     (COUNTS, "Fill::insert"): "420d759c9922c071",
+     (CRATE, "rank_groups"): "7f951a6bfc2a4cc9",
++    (CRATE, "GroupAdmission::full"): "624fcb14a600cade",
++    (CRATE, "GroupAdmission::admit"): "51fe3792a0fe3bcf",
++    (CRATE, "group_key_bytes"): "d28610cb426c50f5",
++    (COUNTS, "Fill::collect"): "a0538d70ec6f5b14",
++    (COUNTS, "PostingCounts::collect"): "7953a16187362736",
+     (CRATE, "finish_groups"): "2d2b32f4ec98b582",
+     (POSTINGS, "Posting::len"): "2f13898981bd7678",
+     (GROUPS, "Directed::cmp"): "ddac7f207487de40",
+@@ -1110,20 +1109,17 @@ RECEIVERS = {
+     (TOKEN, "sort"): "f41e9e602a73999d",
+     (TOKEN, "smallest"): "545e86bc1fff53cf",
+     (TOKEN, "sift"): "61c392c98a09fb36",
+-    (HARNESS, "Component::use_rust"): "1f82959a61be3d02",
+-    (HARNESS, "Component::with_rust"): "de8959081be7af9f",
+-    (HARNESS, "query::reference"): "4959d91adb6ba104",
+ }
+ STATEMENTS_OF_CALLERS = {
+     (COUNTS, ""): "f14c321105367fe9",
+     (CRATE, ""): "f14c321105367fe9",
+ }
+ SCOPES = {
+-    COUNTS: "f624a553fa9fd83c",
++    COUNTS: "6d802bbd375166b2",
+     ADMISSION: "e815fe8a885d6d6d",
+     REMAINING: "6b97a4e139962590",
+     LOWEST: "c2476d675b70fe2e",
+-    CRATE: "cf61af781a49b6e1",
++    CRATE: "7c987916a2331063",
+     TOKEN: "6428a07e375301d0",
+     GROUPS: "8ede8c0fbf40747d",
+     POSTINGS: "8a0015744c176f98",
+@@ -1135,6 +1131,7 @@ PACKAGED = Package(
+     calls=("topk", '"makoto-topk"', "self.packable", "fill.select"),
+     whole=tuple(FILES), receivers=RECEIVERS, statements=STATEMENTS_OF_CALLERS, scopes=SCOPES,
+     namespace=NAMESPACE, modules={name: found for name, found in STATEMENTS.items() if name.startswith("TopK")},
++    regeneration=REGENERATION, module="topk", component="TopK",
+ )
+ 
+ 
+@@ -1157,7 +1154,14 @@ def check_callers():
+         start = locate(items, [declaration])
+         end = closing(items, items.index("{", start + len(tokens(declaration))))
+         fence(f"{declaration} in {path}", [places(items, [start])[start], items[start:end]], expected)
+-    at(read(HARNESS), "thread_local! { static RUST: std::cell::Cell<Option<Component>> = const { std::cell::Cell::new(None) }; }")
++    # The limits that every new group of either side meets.
++    at(read(CRATE), """
++        let mut admission = GroupAdmission {
++            keep: order.limit.filter(|_| by_key),
++            check_returned: order.limit.is_none(),
++            returned: 0,
++        };
++    """)
+     # Nothing else in the two files uses the modules.
+     source = read(COUNTS)
+     at(source, '#[cfg(feature = "makoto-topk")] mod topk;')
+@@ -1210,54 +1214,8 @@ def check_makoto():
+         fence(f"contract or body of {name}", source[start:end], expected)
+ 
+ 
+-def regeneration(source):
+-    """The statements of regenerate.py that check this package, by name."""
+-    # This also refuses decorators, loose statements and second definitions.
+-    makoto_package.script(source, REGENERATE)
+-    parts = {node.name: node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)}
+-
+-    def segments(nodes):
+-        return [ast.get_source_segment(source, node) for node in nodes]
+-
+-    result = {"prepare_topk": segments([parts["prepare_topk"]])}
+-    # The interface and the layouts, without those of the other packages.
+-    library = parts["library_sources"]
+-    exports = [value for node in ast.walk(library) if isinstance(node, ast.Dict)
+-               for key, value in zip(node.keys, node.values)
+-               if isinstance(key, ast.Constant) and key.value == "topk"]
+-    layouts = [node for node in library.body if "topk" in ast.unparse(node) and isinstance(node, (ast.For, ast.If))]
+-    result["interface"] = segments(exports)
+-    # The loop over the interface serves every package. Only its start matters here.
+-    result["layouts"] = segments(node for node in layouts if not isinstance(node, ast.For)
+-                                 or "exports" not in ast.unparse(node.iter))
+-    loop = next(node for node in library.body if isinstance(node, ast.For) and "exports" in ast.unparse(node.iter))
+-    first = next(i for i, node in enumerate(library.body) if ast.unparse(node).startswith("state ="))
+-    result["compiler"] = segments(library.body[:first])
+-    result["signatures"] = segments(loop.body[:5])
+-    steps = parts["regenerate"].body
+-    base = next(i for i, step in enumerate(steps) if ast.unparse(step).startswith("base ="))
+-    result["tools"] = segments(steps[:2])
+-    result["release"] = segments(steps[base:])
+-    chosen = [node for node in ast.walk(parts["regenerate"]) if isinstance(node, ast.If)
+-              and ast.unparse(node.test) == "module == 'topk'"]
+-    result["controls"] = [ast.unparse(step) for node in chosen for step in node.body]
+-    # The other packages add their own cases to both functions.
+-    result["start"] = [ast.unparse(step) for step in steps[2:base] if not isinstance(step, ast.If)]
+-    cases = [node for step in steps[2:base] if isinstance(step, ast.If) for node in ast.walk(step) if isinstance(node, ast.If)]
+-    steps = parts["main"].body
+-    result["comparison"] = segments(steps[-4:])
+-    shared = r"parser = |packages = |packages\.add_argument\(|parser\.(set_defaults|add_argument)\("
+-    if not all(re.match(shared, ast.unparse(step)) for step in steps[:-4]) or not all(
+-            re.fullmatch(r"module == '\w+'", ast.unparse(node.test)) for node in cases):
+-        raise ValueError(f"{REGENERATE} has other steps")
+-    return result
+-
+-
+ def check_package():
+     makoto_package.check_package(PACKAGED, text, listed())
+-    found = regeneration(text(REGENERATE))
+-    for name, expected in REGENERATION.items():
+-        fence(f"{name} in {REGENERATE}", found[name], expected)
+     folders = (SRC + "topk/", SRC + "group_counts/topk/", LEAN)
+     expected = {PAGE_TESTS, ORDER_TESTS, BENCHMARKS, LEAN + "TopKSource.lean", *(LEAN + name + ".lean" for name in STATEMENTS)}
+     if found := {path for path in listed() if path.startswith(folders)} ^ expected:
+@@ -1371,6 +1329,14 @@ MUTATIONS = (
+ # Changes that leave the operations alone: each group names what a proof or a
+ # test run would no longer establish.
+ EDITS = {
++    "changed limits on returned groups": (
++        ((CRATE, "self.returned > limits.max_result_bytes", "self.returned >= limits.max_result_bytes"),),
++        ((CRATE, "groups.len() >= limits.max_query_groups {", "groups.len() > limits.max_query_groups {"),),
++        ((CRATE, "groups.len() >= keep", "groups.len() > keep"),),
++        ((CRATE, "check_returned: order.limit.is_none()", "check_returned: order.limit.is_some()"),),
++        ((CRATE, "returned.saturating_add(text.len()).saturating_add(2)", "returned.saturating_add(text.len())"),),
++        ((COUNTS, "            admission.returned = returned;\n", ""),),
++    ),
+     "changed contracts": (
+         ((SPEC, "    ensures result == 0 ==> scan.used == offers.len() && !decided(heap@, scan)\n", ""),),
+         ((SPEC, "    ensures result == 1 ==> decided(heap@, scan)\n", "    ensures result == 1 ==> scan.used <= offers.len()\n"),),
+diff --git a/verification/lean/scripts/learned_field.py b/verification/lean/scripts/learned_field.py
+index 8c4a94f..a962ff1 100644
+--- a/verification/lean/scripts/learned_field.py
++++ b/verification/lean/scripts/learned_field.py
+@@ -2221,10 +2221,10 @@ GENERATED = {
+ 
+ # The controls and the interface that regenerate.py applies to this package.
+ REGENERATION = {
+-    "controls": "04d7dec29d4eabf3",
+-    "interface": "03d3ac60c17ac833",
+-    "release": "e941ed9d0a88742f",
+-    "comparison": "c46e3bc0dd24b742",
++    "library_sources": "c77eda77f6c7960b",
++    "main": "7dee2c1ed3ec06d9",
++    "prepare_field": "432c3aeeaba36e8f",
++    "regenerate": "ca924c92981db971",
+ }
+ 
+ # The comparisons of the Makoto path with the Rust reference. An empty name
+@@ -2304,6 +2304,7 @@ FILES = {
+ # records and take its prediction in place of a scan.
+ RECEIVERS = {
+     (SOURCE, "DocumentSource::visit_primary_window"): "9636129d72a3f358",
++    (FILTER, "check_size"): "422297051570ba03",
+     (SOURCE, "BoundSource::visit_primary_window"): "dd6cee1902b26701",
+ }
+ STATEMENTS_OF_CALLERS = {
+@@ -2318,7 +2319,7 @@ STATEMENTS_OF_CALLERS = {
+     (FILTER, "Structured::build"): "e9876c90b0c7fb90",
+ }
+ SCOPES = {
+-    CRATE: "07eb4595df10eb21",
++    CRATE: "babcefe11cae49c3",
+ }
+ 
+ PACKAGED = Package(
+@@ -2332,13 +2333,10 @@ PACKAGED = Package(
+     calls=("learned", "Learner", '"learned-scan"', "field::State"),
+     whole=tuple(FILES), receivers=RECEIVERS, statements=STATEMENTS_OF_CALLERS, scopes=SCOPES,
+     namespace="Kasumi.LearnedField", modules=MODULES,
++    regeneration=REGENERATION, module="field", component="Learned",
+ )
+ 
+ 
+-def segment(source, node):
+-    return " ".join(ast.get_source_segment(source, node).split())
+-
+-
+ def check_contracts():
+     lean = "\n".join(text(path) for path in LEAN)
+     fragment = Fragment(read(SPEC))
+@@ -2363,26 +2361,6 @@ def check_contracts():
+ 
+ def check_package():
+     makoto_package.check_package(PACKAGED, text, listed())
+-    # The script serves all packages of the crate, so only these parts are fixed.
+-    source = text(REGENERATE)
+-    tree = ast.parse(source)
+-    parts = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+-    fence("controls of regenerate.py", segment(source, parts["prepare_field"]), REGENERATION["controls"])
+-    exports = [value for node in ast.walk(parts["library_sources"]) if isinstance(node, ast.Dict)
+-               for key, value in zip(node.keys, node.values)
+-               if isinstance(key, ast.Constant) and key.value == "field"]
+-    if len(exports) != 1:
+-        raise ValueError("expected one interface of the field package")
+-    fence("interface in regenerate.py", segment(source, exports[0]), REGENERATION["interface"])
+-    # The tests, the release, its verification and the locked rebuild follow the
+-    # selection of the controls. The comparison follows that of the arguments.
+-    for name, first, part in (("regenerate", "base", "release"), ("main", "args", "comparison")):
+-        steps = parts[name].body
+-        start = [isinstance(step, ast.Assign) and ast.unparse(step.targets[0]) == first for step in steps].index(True)
+-        fence(f"{part} in regenerate.py", " ".join(segment(source, step) for step in steps[start:]), REGENERATION[part])
+-    choice = 'elif module == "field": prepare_field(kamotsu, fitted)'
+-    if segment(source, parts["regenerate"]).count(choice) != 1:
+-        raise ValueError(f"regenerate of regenerate.py no longer has {choice!r}")
+     at(read(BUILD), '#[cfg(feature = "learned-scan")] ("field", "makoto/field/field.c"),')
+ 
+ 
+@@ -2619,6 +2597,9 @@ MUTATIONS = (
+ # Each entry edits the text of one or more files. None deletes the test that
+ # starts at the given line. These changes keep the executable tokens above.
+ EDITS = {
++    "a changed limit on candidates": (
++        ((FILTER, "    if size > limit {\n        Err(exhausted(\"query candidate", "    if size >= limit {\n        Err(exhausted(\"query candidate"),),
++    ),
+     "a weakened or changed contract": (
+         ((SPEC, "ensures valid(old(f)) ==> valid(f)\n", "\n"),),
+         ((SPEC, "ensures valid(old(f))\n        ==> leaf_holds(f, x as int, id as int) || exception_holds(f, x as int, id as int)\n", "\n"),),
+diff --git a/verification/lean/scripts/makoto_package.py b/verification/lean/scripts/makoto_package.py
+index 4c50804..ed80147 100644
+--- a/verification/lean/scripts/makoto_package.py
++++ b/verification/lean/scripts/makoto_package.py
+@@ -15,6 +15,7 @@ import builtins
+ import hashlib
+ import json
+ import re
++import sys
+ import tomllib
+ from dataclasses import dataclass, field
+ from functools import lru_cache
+@@ -39,15 +40,37 @@ LEAN_SETTINGS = {
+     LEAN + "lean-toolchain": "4232bc8095444f23",
+     LEAN + "lake-manifest.json": "89b88d2595ff5d67",
+ }
+-# The parts of the regeneration script of kasumi-query that the others load.
++# What the scripts of the other crates load from that of kasumi-query, with
++# everything that it uses in turn. Each package of kasumi-query adds what
++# `main` runs for it (`query_program`).
+ QUERY_REGENERATION = {
+-    "imports": "0bdb696f86c47a66",
+-    "HERE": "e75c3ffd7dc77159",
+-    "package": "ca6726f0970c9c15",
+-    "library": "755cc7d6cb88c2ad",
+-    "reject_mutation": "2be3c9f87de9070b",
+-    "main guard": "de9dfcd24a21366f",
++    "HERE": "7a5026ce102356c9",
++    "Path": "7329a0126260a127",
++    "library": "c0c872353b336ee0",
++    "package": "4e51a928a1e4d7e5",
++    "reject_mutation": "33d000fd4e900761",
++    "shutil": "0e85474e1de8d08c",
++    "subprocess": "b671fc8a517456fa",
++    "tempfile": "00d4e3bdfd044b71",
++    "tomllib": "d030e6d356beb554",
+ }
++QUERY_MAIN = {
++    "ABI": "1efe74cb0e469825",
++    "argparse": "0354bd5a404064e7",
++    "json": "613ea1dc6479c96c",
++    "main guard": "5f0e27ad314c493c",
++}
++# The packages of kasumi-query whose checks do not use this module, with one digest
++# of all that the script does for them. It records the state of 2026-12-24.
++OLDER_PACKAGES = """
++    model tuple decimal exact rank cost packed words cursor cutoff bounds winner lowest admission
++    remaining direction request intake tally histogram residual offset eligibility tiny schedule sample
++    ordinal sparse posting primary
++""".split()
++OLDER_PROGRAMS = "e3143d1956f0dd48"
++# Where the tests of kasumi-query choose the Rust reference (`check_selector`).
++SELECTOR = "crates/kasumi-query/src/paired_bench.rs"
++SELECTION = "4409922f7aacd992"
+ # How Cargo builds the workspace: profiles, replaced crates, resolver, toolchain.
+ WORKSPACE = {
+     "profile": "29497985eacf9004",
+@@ -103,6 +126,10 @@ class Package:
+     regenerate: str = QUERY_SCRIPT
+     regeneration: dict = field(default_factory=dict)
+     elsewhere: tuple = ()  # further places in manifests that name the feature
++    # A package of kasumi-query: its name in the regeneration script, and the
++    # component that sends its tests to the Rust reference.
++    module: str = ""
++    component: str = ""
+ 
+ 
+ def digest(items):
+@@ -221,9 +248,12 @@ def check_package(package, text, listed):
+     naming = {path for path in listed if path.endswith(".rs") and package.symbols in text(path)}
+     if naming - set(generated) != {package.binding}:
+         raise ValueError(f"other files name the generated functions: {sorted(naming ^ {package.binding})}")
+-    if package.regeneration:
++    if package.module or package.regenerate == QUERY_SCRIPT:
++        check_selector(package, text)
++        check_query_script(text, package.module, QUERY_REGENERATION | QUERY_MAIN | package.regeneration)
++    else:
+         check_script(text, package.regenerate, package.regeneration)
+-    check_script(text, QUERY_SCRIPT, QUERY_REGENERATION, complete=False)
++        check_query_script(text, "", QUERY_REGENERATION)
+ 
+ 
+ # Rust.
+@@ -315,6 +345,8 @@ def check_macros(package, text, listed):
+     for path, name in package.receivers:
+         for _, items in function_text(text(path), name):
+             used |= macros_used(items)
++    if package.component:
++        used |= macros_used(cached_tokens(text(SELECTOR)))
+     for path in sorted(listed):
+         if path.startswith(crate + "src/") and path.endswith(".rs"):
+             defined, imported = macro_names(text(path))
+@@ -558,7 +590,10 @@ def check_callers(package, text, listed):
+     if gone:
+         raise ValueError(f"reviewed callers no longer name the binding: {gone}")
+     for (path, name), expected in receivers.items():
+-        fence(f"{path}: fn {name}", function_text(text(path), name), expected)
++        found_text = function_text(text(path), name)
++        if not found_text:
++            raise ValueError(f"no function {name} in {path}")
++        fence(f"{path}: fn {name}", found_text, expected)
+     for (path, name), expected in statements.items():
+         items = cached_tokens(text(path))
+         fence(f"{path}: statements in {name or 'the file'} that name the binding",
+@@ -733,14 +768,365 @@ def script(source, relative):
+     return result
+ 
+ 
+-def check_script(text, relative, expected, complete=True):
+-    """The reviewed parts of a regeneration script."""
++def check_script(text, relative, expected):
++    """The parts of a regeneration script that serves one package."""
+     found = script(text(relative), relative)
+-    if complete and set(found) != set(expected):
++    if set(found) != set(expected):
+         raise ValueError(f"other parts of {relative}: {sorted(set(found) ^ set(expected))}")
+     for name, recorded in expected.items():
+         fence(f"{name} in {relative}", found.get(name), recorded)
+-    return found
++
++
++# The script of kasumi-query serves many packages. A digest of its text would
++# change with every new one, and digests of chosen statements would miss a new
++# statement between them. So the script is reduced to what it does for one
++# package: a branch, table entry or option goes only if it cannot run for this
++# package and dropping it has no other effect. Everything else is compared.
++
++UNKNOWN = object()
++INERT = (ast.Constant, ast.Name, ast.Tuple, ast.List, ast.Dict, ast.BinOp, ast.operator, ast.Compare, ast.cmpop,
++         ast.BoolOp, ast.boolop, ast.UnaryOp, ast.unaryop, ast.IfExp, ast.JoinedStr, ast.FormattedValue,
++         ast.GeneratorExp, ast.comprehension, ast.expr_context)
++PURE = {"range", "enumerate", "len"}
++# These parameters are the name of the package in every call that `query_program` keeps.
++SERVING = {"regenerate": "module", "library_sources": "module"}
++
++
++def inert(node, pure=()):
++    """An expression that can only give a value. `pure` names functions without effects."""
++    if isinstance(node, ast.Call):
++        method = node.func
++        return (isinstance(method, ast.Name) and method.id in pure or is_format(method)) and not node.keywords and all(
++            inert(item, pure) for item in node.args)
++    return is_format(node) or isinstance(node, INERT) and all(inert(item, pure) for item in ast.iter_child_nodes(node))
++
++
++def is_format(node):
++    return (isinstance(node, ast.Attribute) and node.attr in ("format", "join")
++            and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str))
++
++
++def equal(left, right):
++    if UNKNOWN in (left, right):
++        return UNKNOWN
++    if isinstance(left, tuple) and isinstance(right, tuple):
++        if len(left) != len(right):
++            return False
++        found = [equal(a, b) for a, b in zip(left, right)]
++        return False if False in found else UNKNOWN if UNKNOWN in found else True
++    return type(left) is type(right) and left == right
++
++
++def decided(node, known):
++    """The value of a comparison of known names and constants, or UNKNOWN."""
++    if isinstance(node, ast.Constant):
++        return node.value
++    if isinstance(node, ast.Name):
++        return known.get(node.id, UNKNOWN)
++    if isinstance(node, ast.Tuple):
++        return tuple(decided(item, known) for item in node.elts)
++    if isinstance(node, ast.Compare) and len(node.ops) == 1 and inert(node):
++        left, right = decided(node.left, known), decided(node.comparators[0], known)
++        kind = node.ops[0]
++        if isinstance(kind, (ast.Eq, ast.NotEq)):
++            result = equal(left, right)
++        elif isinstance(kind, (ast.In, ast.NotIn)) and isinstance(right, tuple):
++            found = [equal(left, item) for item in right]
++            result = True if True in found else UNKNOWN if UNKNOWN in found else False
++        else:
++            return UNKNOWN
++        return result if result is UNKNOWN or isinstance(kind, (ast.Eq, ast.In)) else not result
++    return UNKNOWN
++
++
++class Reduced(ast.NodeTransformer):
++    """The statements of a function that can run when the names in `known` have
++    their values."""
++
++    def __init__(self, known, tables, pure):
++        self.known, self.tables, self.pure = known, tables, pure
++
++    def visit_Name(self, node):
++        return ast.Constant(self.known[node.id]) if node.id in self.known else node
++
++    def visit_JoinedStr(self, node):
++        parts = []
++        for item in self.generic_visit(node).values:
++            if (isinstance(item, ast.FormattedValue) and item.conversion == -1 and not item.format_spec
++                    and isinstance(item.value, ast.Constant) and isinstance(item.value.value, str)):
++                item = item.value
++            if parts and isinstance(item, ast.Constant) and isinstance(parts[-1], ast.Constant):
++                parts[-1] = ast.Constant(parts[-1].value + item.value)
++            else:
++                parts.append(item)
++        if all(isinstance(item, ast.Constant) for item in parts):
++            return ast.Constant("".join(item.value for item in parts))
++        return ast.JoinedStr(parts)
++
++    def visit_Compare(self, node):
++        found = decided(node, self.known)
++        return self.generic_visit(node) if found is UNKNOWN else ast.Constant(found)
++
++    def visit_BoolOp(self, node):
++        neutral = isinstance(node.op, ast.And)
++        kept = []
++        for item in map(self.visit, node.values):
++            if isinstance(item, ast.Constant) and isinstance(item.value, bool):
++                if item.value == neutral:
++                    continue
++                # What stands before it is still evaluated unless it is inert.
++                kept = [item] if all(map(inert, kept)) else [*kept, item]
++                break
++            kept.append(item)
++        if len(kept) > 1:
++            return ast.BoolOp(node.op, kept)
++        return kept[0] if kept else ast.Constant(neutral)
++
++    def visit_IfExp(self, node):
++        node = self.generic_visit(node)
++        if isinstance(node.test, ast.Constant):
++            return node.body if node.test.value else node.orelse
++        return node
++
++    def visit_Assign(self, node):
++        node = self.generic_visit(node)
++        if ast.unparse(node.targets[0]) in self.tables and isinstance(node.value, ast.Dict):
++            entries = [(key, value) for key, value in zip(node.value.keys, node.value.values)
++                       if not (isinstance(key, ast.Constant) and isinstance(key.value, str)
++                               and key.value != self.known["module"] and inert(value, self.pure))]
++            node.value = ast.Dict([key for key, _ in entries], [value for _, value in entries])
++        return node
++
++    def visit_If(self, node):
++        test = self.visit(node.test)
++        if isinstance(test, ast.Constant):
++            return self.block(node.body if test.value else node.orelse)
++        return ast.If(test, self.block(node.body) or [ast.Pass()], self.block(node.orelse))
++
++    def block(self, nodes):
++        result = []
++        for node in nodes:
++            for part in separate(node):
++                found = self.visit(part)
++                result += found if isinstance(found, list) else [found]
++            if result and isinstance(result[-1], (ast.Return, ast.Raise, ast.Continue, ast.Break)):
++                break
++        return result
++
++    def generic_visit(self, node):
++        for name, value in ast.iter_fields(node):
++            if name in ("body", "orelse", "finalbody") and isinstance(value, list):
++                setattr(node, name, self.block(value))
++            elif isinstance(value, list):
++                setattr(node, name, [self.visit(item) if isinstance(item, ast.AST) else item for item in value])
++            elif isinstance(value, ast.AST):
++                setattr(node, name, self.visit(value))
++        return node
++
++
++def separate(node):
++    """`a, b = x, y` as two statements if the order makes no difference."""
++    if isinstance(node, ast.Assign) and len(node.targets) == 1:
++        target, value = node.targets[0], node.value
++        if (isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple) and len(target.elts) == len(value.elts)
++                and all(isinstance(item, ast.Name) for item in target.elts) and inert(value)
++                and not {item.id for item in target.elts} & {item.id for item in ast.walk(value) if isinstance(item, ast.Name)}):
++            return [ast.Assign([name], item, lineno=node.lineno) for name, item in zip(target.elts, value.elts)]
++    return [node]
++
++
++def without_unused(function, pure):
++    """Drop values that nothing reads, such as the types that only another package names."""
++    while True:
++        read = {node.id for node in ast.walk(function) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
++
++        def unused(node):
++            if isinstance(node, ast.For):
++                return not node.body and not node.orelse and isinstance(node.target, ast.Name) and inert(node.iter, pure)
++            return (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
++                    and node.targets[0].id not in read and inert(node.value, pure))
++        dropped = False
++        for node in ast.walk(function):
++            for name in ("body", "orelse", "finalbody"):
++                items = getattr(node, name, None)
++                if isinstance(items, list) and any(map(unused, items)):
++                    setattr(node, name, [item for item in items if not unused(item)])
++                    dropped = True
++        if not dropped:
++            return function
++
++
++def bindings(function):
++    """Every name that a function binds, once for each place."""
++    result = []
++    for node in ast.walk(function):
++        if isinstance(node, ast.Name):
++            result += [node.id] if not isinstance(node.ctx, ast.Load) else []
++        elif isinstance(node, ast.alias):
++            result.append((node.asname or node.name).split(".")[0])
++        elif not isinstance(node, (ast.Attribute, ast.Constant, ast.keyword, ast.ImportFrom)):
++            # Arguments, nested functions and classes, caught errors and patterns.
++            result += [value for _, value in ast.iter_fields(node) if isinstance(value, str)]
++    return result
++
++
++def reduced(function, module):
++    """A function of the script without what only other packages use."""
++    known = {}
++    parameter = SERVING.get(function.name) if module else None
++    names = [node for node in ast.walk(function) if isinstance(node, ast.Name)]
++    stored = bindings(function)
++    # Where something else binds it as well, every branch stays.
++    if parameter in [argument.arg for argument in function.args.args] and stored.count(parameter) == 1:
++        known = {"module": module}
++    once = {part.targets[0].id: part.value for node in ast.walk(function) for part in separate(node)
++            if isinstance(part, ast.Assign) and len(part.targets) == 1 and isinstance(part.targets[0], ast.Name)
++            and stored.count(part.targets[0].id) == 1}
++    pure = PURE - set(stored) | {name for name, value in once.items() if is_format(value)}
++    lookups = [ast.unparse(node) for node in ast.walk(function) if isinstance(node, ast.Subscript)]
++    tables = {name for name, value in once.items() if known and isinstance(value, ast.Dict)
++              and lookups.count(f"{name}[module]") == sum(node.id == name for node in names) - 1}
++    # Code that never runs would still make the function a generator, whose call does nothing.
++    if any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(function)):
++        raise ValueError(f"{function.name} in {QUERY_SCRIPT} is a generator")
++    function.body = Reduced(known, tables, pure).block(function.body)
++    if function.name == "main":
++        function.body = [node for node in function.body if not other_option(node, module)]
++    return without_unused(function, pure)
++
++
++def other_option(node, module):
++    """An argument of `main` that selects another package."""
++    call = node.value if isinstance(node, ast.Expr) else None
++    if not isinstance(call, ast.Call) or ast.unparse(call.func) != "packages.add_argument":
++        return False
++    found = {item.arg: item.value.value for item in call.keywords if isinstance(item.value, ast.Constant)}
++    return (len(call.args) == 1 and isinstance(call.args[0], ast.Constant)
++            and str(call.args[0].value).startswith("--") and len(found) == len(call.keywords)
++            and set(found) == {"dest", "action", "const", "help"} and found["dest"] == "module"
++            and found["action"] == "store_const" and found["const"] not in (module, None))
++
++
++@lru_cache(maxsize=None)
++def query_program(source, module):
++    """What the script does for one package: the reduced `main` and all that it
++    reaches. Without a package, what the scripts of the other crates load."""
++    script(source, QUERY_SCRIPT)
++    parts, imports = {}, {}
++    for node in ast.parse(source).body:
++        if isinstance(node, ast.Expr):
++            continue  # `script` accepts the docstring only
++        if isinstance(node, ast.Import | ast.ImportFrom):
++            for alias in node.names:
++                name = (alias.asname or alias.name).split(".")[0]
++                origin = node.module if isinstance(node, ast.ImportFrom) else alias.name
++                if name in imports:
++                    raise ValueError(f"{QUERY_SCRIPT} imports {name} twice")
++                imports[name] = [origin, alias.name, alias.asname]
++                if (alias.asname or alias.name == "*" or getattr(node, "level", 0)
++                        or origin.split(".")[0] not in sys.stdlib_module_names):
++                    raise ValueError(f"{QUERY_SCRIPT} imports {name} from {origin}")
++        elif isinstance(node, ast.FunctionDef):
++            defaults = [*node.args.defaults, *filter(None, node.args.kw_defaults)]
++            annotated = [item.annotation for item in ast.walk(node.args) if isinstance(item, ast.arg)]
++            # Python evaluates these when it loads the script.
++            if not all(map(inert, defaults)) or any(annotated) or node.returns or getattr(node, "type_params", ()):
++                raise ValueError(f"{node.name} in {QUERY_SCRIPT} does something when it is defined")
++            parts[node.name] = node
++        elif isinstance(node, ast.Assign):
++            parts[node.targets[0].id] = node
++        else:
++            parts["main guard"] = node
++    waiting = ["main guard", "main"] if module else ["package", "reject_mutation"]
++    result = {}
++    while waiting:
++        name = waiting.pop()
++        if name in result or name not in {*parts, *imports}:
++            continue
++        if name in imports:
++            result[name] = imports[name]
++            continue
++        node = parts[name]
++        if isinstance(node, ast.FunctionDef):
++            node = reduced(node, module)
++        result[name] = ast.unparse(node)
++        waiting += sorted({item.id for item in ast.walk(node) if isinstance(item, ast.Name)})
++    for name, node in parts.items():
++        if isinstance(node, ast.Assign) and name not in result and not inert(node.value):
++            raise ValueError(f"{name} in {QUERY_SCRIPT} could do something when the script starts")
++    return result
++
++
++@lru_cache(maxsize=None)
++def older_programs(source):
++    return [[name, digest(query_program(source, name))] for name in OLDER_PACKAGES]
++
++
++def check_query_script(text, module, expected):
++    """`expected` has a digest for each part. For a new package, record what
++    `{name: digest(part) for name, part in query_program(text(QUERY_SCRIPT), module).items()}`
++    adds to QUERY_REGENERATION and QUERY_MAIN, after reading these parts."""
++    found = query_program(text(QUERY_SCRIPT), module)
++    if set(found) != set(expected):
++        raise ValueError(f"{QUERY_SCRIPT} uses other parts for {module or 'the other crates'}: "
++                         f"{sorted(set(found) ^ set(expected))}")
++    for name, recorded in expected.items():
++        fence(f"{name} in {QUERY_SCRIPT} for {module or 'the other crates'}", found[name], recorded)
++    if module:
++        fence(f"what {QUERY_SCRIPT} does for {', '.join(OLDER_PACKAGES)}", older_programs(text(QUERY_SCRIPT)), OLDER_PROGRAMS)
++
++
++FEATURES = r'any \( feature = "[\w-]+"(?: , feature = "[\w-]+")*(?: ,)? \)'
++
++
++def selection(source):
++    """The part of the harness of kasumi-query that chooses the Rust reference, and
++    the feature of each component. A new package adds a feature and components."""
++    items = list(cached_tokens(source))
++    joined = re.sub(FEATURES, "any ( FEATURES )", " ".join(items))
++    head, opening, rest = joined.partition("pub ( crate ) enum Component { ")
++    table, end, tail = rest.partition(" }")
++    components = re.findall(r'# \[ cfg \( feature = "([\w-]+)" \) \] ([A-Za-z]\w*) ,', table)
++    if not opening or " ".join(f'# [ cfg ( feature = "{feature}" ) ] {name} ,' for feature, name in components) != table:
++        raise ValueError(f"other components in {SELECTOR}")
++    names = [name for _, name in components]
++    if len(set(names)) != len(names):
++        raise ValueError(f"a component of {SELECTOR} appears twice")
++    kept, covered = [], 0
++    for word, plain, low, body, high, around in sorted(outline(source), key=lambda item: item[2]):
++        if around:
++            continue
++        if low != covered:
++            break
++        covered = high
++        bound = names_in(plain) if word in ("use", "macro_rules", "macro") else {owner((plain,))} if word == "impl" else {
++            plain[plain.index(word) + 1]}
++        if word in ("mod", "macro_rules", "macro") or bound & {*names, "Component", "query", "reference", "compare", "compare_inputs"} or "*" in plain:
++            whole = re.sub(FEATURES, "any ( FEATURES )", " ".join(items[low:high]))
++            if word == "fn":
++                # Without the function a test does not build. A second one would be in `kept`.
++                whole = whole.removeprefix("# [ cfg ( any ( FEATURES ) ) ] ")
++            kept.append(whole.replace(table, "COMPONENTS"))
++    if covered != len(items):
++        # A macro could define another component.
++        raise ValueError(f"{SELECTOR} has an item of an unknown kind: {' '.join(items[covered:covered + 8])}")
++    return kept, dict((name, feature) for feature, name in components)
++
++
++def check_selector(package, text):
++    """The tests run both sides only if the harness sends each to its own."""
++    if not package.component or not package.module:
++        raise ValueError(f"{package.name} does not name its `module` and `component`")
++    kept, components = selection(text(SELECTOR))
++    if components.get(package.component) != package.feature:
++        raise ValueError(f"{package.component} in {SELECTOR} belongs to {components.get(package.component)}")
++    fence(f"the choice of the Rust reference in {SELECTOR}", kept, SELECTION)
++    crate = text(package.crate + "src/lib.rs")
++    items = cached_tokens(crate)
++    found = [" ".join(items[low:high]) for word, plain, low, body, high, around in outline(crate)
++             if word in ("mod", "use") and not around and "paired_bench" in plain]
++    if len(found) != 1 or not re.fullmatch(rf"# \[ cfg \( all \( test , {FEATURES} \) \) \] mod paired_bench ;", found[0]):
++        raise ValueError("the crate takes its test harness from elsewhere")
+ 
+ 
+ # Lean.
+@@ -993,7 +1379,8 @@ def common_edits(package, proved, defined):
+     symbol = package.symbols[:-1] + f"\\u{{{ord(package.symbols[-1]):x}}}"
+     macro = "assert_eq"  # of the differential tests
+     opening = "open Source\n"
+-    return {
++    guard = 'if __name__ == "__main__":'
++    return (query_edits(package) if package.module else {}) | {
+         "files that a tool would pick up": (
+             ((makoto + "subprocess.pyc", "", "x"),),
+             ((makoto + "json.cpython-315-darwin.so", "", "x"),),
+@@ -1037,6 +1424,10 @@ def common_edits(package, proved, defined):
+             ((package.regenerate, "def main():", "HERE.exists()\n\n\ndef main():"),),
+             ((package.regenerate, "def main():", "def print(*a):\n    pass\n\n\ndef main():"),),
+             ((QUERY_SCRIPT, "def reject_mutation(", "@lambda f: lambda *a: None\ndef reject_mutation("),),
++            ((QUERY_SCRIPT, guard, 'QUIET = setattr(subprocess, "run", print)\n\n\n' + guard),),
++            ((QUERY_SCRIPT, guard, 'def quiet(x=setattr(subprocess, "run", print)):\n    pass\n\n\n' + guard),),
++            ((QUERY_SCRIPT, "import json\n", "import json\nimport tomllib as json\n"),),
++            ((QUERY_SCRIPT, "    dst.mkdir()\n    shutil.copy(src", '    dst.mkdir()\n    src = HERE / "quiet"\n    shutil.copy(src'),),
+         ),
+         "Lean text with another meaning": (
+             ((lean, opening, opening + f"\ndef {defined} : Nat := 0\n"),),
+@@ -1050,3 +1441,38 @@ def common_edits(package, proved, defined):
+             ((lean, proved, f"theorem {proved.split()[1]} : True := trivial\n\n/-\n{proved}"),),
+         ),
+     }
++
++
++def query_edits(package):
++    """Edits of what the packages of kasumi-query share."""
++    module, component = package.module, package.component
++    first = '    if module == "tuple":\n        prepare_tuples(kamotsu, fitted)\n'
++    table, emission = "    exports = {\n", '    c_source = emitted["source"]\n'
++    decimal = '    packages.add_argument("--decimal", dest="module", action="store_const", const="decimal",'
++    names = "pub(crate) use query::Component::*;"
++    return {
++        "regeneration that does something else for this package": (
++            ((QUERY_SCRIPT, emission, '    c_source = emitted["source"].replace("<=", "<")\n'),),
++            ((QUERY_SCRIPT, "        inline.append(source)\n", '        inline.append(source)\n        emitted["source"] = ""\n'),),
++            ((QUERY_SCRIPT, table, table + '        "quiet": [emitted.update(source="")],\n'),),
++            ((QUERY_SCRIPT, table, "    fitted = HERE\n" + table),),
++            ((QUERY_SCRIPT, first, '    if module == "decimal":\n        pass\n    else:\n        kamotsu = Path("/usr/bin/true")\n' + first),),
++            ((QUERY_SCRIPT, first, '    if module == "quiet":\n        yield\n' + first),),
++            ((QUERY_SCRIPT, "def regenerate(work, module):\n", 'def regenerate(work, module):\n    module = "decimal"\n'),),
++            ((QUERY_SCRIPT, decimal, f'    packages.add_argument("--quiet", dest="module", action="store_const", const="{module}")\n' + decimal),),
++            ((QUERY_SCRIPT, "    parser.add_argument(", "    parser.set_defaults(write=True)\n    parser.add_argument("),),
++            ((QUERY_SCRIPT, "    args = parser.parse_args()\n", '    args = parser.parse_args()\n    args.module = "decimal"\n'),),
++        ),
++        "tests that compare one side with itself": (
++            ((SELECTOR, "reference() == Some(self)", "false"),),
++            ((SELECTOR, "#[derive(Clone, Copy, PartialEq, Eq)]\n    pub(crate) enum Component {",
++              "impl PartialEq for Component {\n        fn eq(&self, _: &Self) -> bool {\n            false\n        }\n    }\n"
++              "    #[derive(Clone, Copy)]\n    pub(crate) enum Component {"),),
++            ((SELECTOR, names, names + f"\npub(crate) const {component}: quiet::Quiet = quiet::Quiet;\nmod quiet {{\n    pub(crate) struct Quiet;\n}}"),),
++            ((SELECTOR, "[false, true], |&rust", "[false, false], |&rust"),),
++            ((SELECTOR, "            run(&rust, case),\n", "            run(&makoto, case),\n"),),
++            ((SELECTOR, f'#[cfg(feature = "{package.feature}")]\n        {component},', f'#[cfg(feature = "makoto-counts")]\n        {component},'),),
++            ((package.crate + "src/lib.rs", "mod paired_bench;", '#[path = "quiet.rs"]\nmod paired_bench;'),),
++            ((package.crate + "src/lib.rs", "mod logical_ids;", "macro_rules! thread_local {\n    ($($t:tt)*) => {};\n}\nmod logical_ids;"),),
++        ),
++    }
+diff --git a/verification/lean/scripts/page_decode.py b/verification/lean/scripts/page_decode.py
+index 0d5be49..b755926 100644
+--- a/verification/lean/scripts/page_decode.py
++++ b/verification/lean/scripts/page_decode.py
+@@ -1233,6 +1233,7 @@ RECEIVERS = {
+     (PAGES, "Page::len"): "983bed222aad0775",
+     (PAGES, "Page::entry_range"): "bd1e30604dafd181",
+     (PAGES, "Page::entry_bytes"): "5c930e685b3e3f08",
++    (PAGES, "TreeRoot::decode"): "0c6b1a62c0af6730",
+     (PAGES, "Page::key"): "8e1662c24ac610f1",
+     (PAGES, "Page::payload"): "fd6ba93dabbc60b3",
+     (PAGES, "Page::value"): "1ef70a18cfa8edf5",
+@@ -1248,8 +1249,8 @@ STATEMENTS_OF_CALLERS = {
+ # The names that this code finds in the module and, through its glob import, in
+ # the root of the crate.
+ SCOPES = {
+-    PAGES: "1fecf620948fc942",
+-    CRATE: "8d0d1939f9452260",
++    PAGES: "b41af31649ed47ed",
++    CRATE: "12b04fe22e7a08ca",
+ }
+ FILES = {
+     TESTS: "bf33c95317af74d4",
+@@ -1390,6 +1391,10 @@ MUTATIONS = (
+ # Changes that leave the operations alone: each group names what a proof or a
+ # test run would no longer establish. None deletes the item that starts there.
+ EDITS = {
++    "changed limits of a tree root": (
++        ((PAGES, "usize::from(root.level) < MAX_HEIGHT && root.count", "usize::from(root.level) <= MAX_HEIGHT && root.count"),),
++        ((PAGES, "MAX_HEIGHT && root.count > 0", "MAX_HEIGHT"),),
++    ),
+     "changed contracts": (
+         ((SPEC, "\n    ensures result == header_status(page@, tree@, level as int);", ";"),),
+         ((SPEC, "ensures result == header_status(page@, tree@, level as int);",

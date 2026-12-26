@@ -326,6 +326,24 @@ walks, use seek paging, which keeps no server-side cursor. The same query
 language also supports named aggregates and full-text indexes such as
 <code>{"index":"description_ja","query":"東京 タワー"}</code>.
 
+For numeric fields that track document ID order, the experimental
+[Makoto learned scan](docs/learned-scan.md) can reduce document reads
+without a declared secondary index. See the
+[three-way benchmark](benchmarks/learned-scan/README.md) for the tradeoffs.
+
+The [Makoto port](docs/makoto-port.md) also includes experimental ordered
+tuple encoding, seek validation, decimal parsing, exact aggregation,
+search result ordering, grouped-count planning, ranked count pages,
+packed membership, classifier ID comparisons, forward cursor decisions,
+grouped-count cost cutoffs, whole-collection count bounds and early
+stopping for ranked groups. Ranked pages also use Makoto to select
+count and tie directions, admit heap entries, grow capacity and
+track remaining matches. The grouped-count planner uses Makoto to
+decide when it can answer from joint counts before reading candidate IDs
+and whether an IN filter qualifies for direct classification. The
+[component benchmarks](benchmarks/makoto-port/README.md) compare each
+operation with its Rust implementation.
+
 ### Let an agent use a narrow data surface
 
 Kasumi's MCP endpoint exposes the same authorized core data operations as the SDK:

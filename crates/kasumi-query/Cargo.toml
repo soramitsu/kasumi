@@ -7,6 +7,21 @@ license.workspace = true
 repository.workspace = true
 description = "Document query planning and indexed execution for Kasumi."
 
+[features]
+learned-scan = ["dep:cc"]
+makoto-tuples = ["dep:cc"]
+makoto-seek = ["makoto-tuples"]
+makoto-decimal = ["dep:cc"]
+makoto-exact = ["dep:cc"]
+makoto-rank = ["dep:cc"]
+makoto-counts = ["dep:cc"]
+makoto-topk = ["dep:cc"]
+makoto-predicate = ["dep:cc"]
+makoto-joint = ["dep:cc"]
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+
 [dependencies]
 kasumi-types.workspace = true
 serde.workspace = true
@@ -21,3 +36,6 @@ lindera = { version = "5.0.1", features = ["embed-ipadic"] }
 unicode-normalization = "0.1"
 levenshtein_automata = "0.2"
 tantivy-fst = "0.5"
+
+[dev-dependencies]
+libc.workspace = true

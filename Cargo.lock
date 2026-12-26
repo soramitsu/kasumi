@@ -1891,6 +1891,7 @@ name = "kasumi-frozen-run"
 version = "0.1.0"
 dependencies = [
  "arrayvec",
+ "cc",
  "hex",
  "libc",
  "lz4_flex",
@@ -1906,6 +1907,7 @@ dependencies = [
 name = "kasumi-kv"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "kasumi-kv",
  "libc",
  "lz4_flex",
@@ -1946,11 +1948,13 @@ name = "kasumi-query"
 version = "0.1.0"
 dependencies = [
  "bigdecimal",
+ "cc",
  "equivalent",
  "imbl",
  "jsonschema",
  "kasumi-types",
  "levenshtein_automata",
+ "libc",
  "lindera",
  "serde",
  "serde_json",
@@ -2058,6 +2062,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bytes",
+ "cc",
  "chacha20poly1305",
  "getrandom 0.3.4",
  "hex",

@@ -1,6 +1,7 @@
 //! Count adjacent IDs in one filter posting that share the seed row's group.
 use super::{
     Accumulator, CountRank, Directed, FieldIndex, GroupAdmission, GroupOrder, Groups, Posting,
+    histogram,
 };
 use crate::scalar::{Scalar, exhausted, scalar};
 use crate::structured::{GroupPostings, IdSet, PostingIter};
@@ -12,6 +13,20 @@ use kasumi_types::{Aggregation, Limits, Result, ScalarType};
 use serde_json::Value;
 use std::iter::Peekable;
 use std::sync::Arc;
+
+#[cfg(all(test, feature = "makoto-counts"))]
+mod accumulation;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod matched;
+mod ordinal;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod probes;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod runpage;
+mod sample;
+mod schedule;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod totals;
 
 pub(crate) enum OrderedRunIds<'a> {
     Set(IdSet),
@@ -28,7 +43,22 @@ impl<'a> OrderedRunIds<'a> {
         // This replaces the union, which has not been built. The public
         // executor already admitted its candidate storage; direct callers
         // with no such allowance keep their original candidate source.
-        if allocation::vec_bytes::<&Arc<str>>(matched)? > prepaid {
+        let bytes = allocation::vec_bytes::<&Arc<str>>(matched)?;
+        #[cfg(all(test, feature = "makoto-counts"))]
+        let (rust_prepaid, rust_sort) = {
+            use crate::paired_bench::{CountPageSort, CountPrepaid, Counts, reference};
+            let component = reference();
+            (
+                matches!(component, Some(Counts | CountPrepaid)),
+                matches!(component, Some(Counts | CountPageSort)),
+            )
+        };
+        #[cfg(not(all(test, feature = "makoto-counts")))]
+        let (rust_prepaid, rust_sort) = (
+            !cfg!(feature = "makoto-counts"),
+            !cfg!(feature = "makoto-counts"),
+        );
+        if !super::request::prepaid(bytes, prepaid, rust_prepaid) {
             return Ok(None);
         }
         let mut ids = Vec::with_capacity(matched);
@@ -41,7 +71,10 @@ impl<'a> OrderedRunIds<'a> {
         debug_assert_eq!(ids.len(), matched);
         // Bound unchecked in-memory work for small pages. Larger sorts check
         // cancellation while comparing keys.
-        if ids.len() <= 1024 {
+        let small = super::request::small_page(ids.len(), rust_sort);
+        #[cfg(all(test, feature = "makoto-counts"))]
+        super::makoto::ordered_pages::observed_page(ids.len(), small);
+        if small {
             ids.sort_unstable();
             cancellation.check()?;
         } else {
@@ -87,9 +120,18 @@ pub(crate) fn collect_runs<'a, S: DocumentSource + ?Sized, W: QueryWorkspace>(
     cancellation: &QueryCancellation,
     memory: &mut QueryMemory<W>,
 ) -> ReadResult<Groups, S::Failure> {
+    #[cfg(all(test, feature = "makoto-counts"))]
+    super::makoto::ordered_pages::entered_runs();
     let descending = order.layout[0].1;
     let mut groups = Groups::new();
-    let mut opportunity = 1usize;
+    #[cfg(all(test, feature = "makoto-counts"))]
+    let rust_run = {
+        use crate::paired_bench::{CountRun, Counts, reference};
+        matches!(reference(), Some(Counts | CountRun))
+    };
+    #[cfg(not(all(test, feature = "makoto-counts")))]
+    let rust_run = !cfg!(feature = "makoto-counts");
+    let mut schedule = schedule::Schedule::new();
     let mut add_seed = |seed: &str,
                         tail: Option<&mut Peekable<PostingIter<'_>>>,
                         memory: &mut QueryMemory<W>|
@@ -97,59 +139,30 @@ pub(crate) fn collect_runs<'a, S: DocumentSource + ?Sized, W: QueryWorkspace>(
         let value = document_source::with_live(source, seed, None, cancellation, |document| {
             scalar(allocation::pointer(&document.body, path), Some(field.kind))
         })?;
-        let mut run = 1;
-        // Probe at opportunities 1, 2, 4, 8, ... after misses. A verified
-        // hit resumes probing immediately.
-        if let Some(ids) = tail
-            && ids.peek().is_some()
-        {
-            if opportunity.is_power_of_two()
-                && let Some(group) = field.entries.get(&value)
-            {
-                run += matching_tail(ids, group, cancellation)?;
-            }
-            opportunity = if run == 1 {
-                opportunity.saturating_add(1)
-            } else {
-                1
-            };
-        }
+        let run = schedule.run(tail, field, &value, cancellation)?;
         let key = vec![Directed { value, descending }];
         if let Some(values) = admission.admit(&mut groups, key, aggregates, limits, memory)? {
-            for value in values {
-                let Accumulator::Count(count) = value else {
-                    unreachable!("filter runs require document counts");
-                };
-                *count = count
-                    .checked_add(run)
-                    .ok_or_else(|| exhausted("count overflow"))?;
-            }
+            add_count(values, run, rust_run)?;
         }
         Ok(run)
     };
 
-    let mut sampled = [""; 8];
-    let mut sampled_len = 0;
-    let mut sampling = matched > sampled.len();
+    let mut sampled = [""; sample::CAPACITY];
+    let mut sample = sample::Sample::new(matched);
     'postings: for posting in postings {
         cancellation.check()?;
         let mut ids = posting.iter().peekable();
         while let Some(seed) = ids.next() {
             let run = add_seed(seed, Some(&mut ids), memory)?;
-            if sampling {
-                if run > 1 {
-                    sampling = false;
-                } else {
-                    sampled[sampled_len] = seed;
-                    sampled_len += 1;
-                    if sampled_len == sampled.len() {
-                        break 'postings;
-                    }
+            if let Some(slot) = sample.record(run) {
+                sampled[slot] = seed;
+                if sample.full() {
+                    break 'postings;
                 }
             }
         }
     }
-    if sampled_len == sampled.len() {
+    if sample.full() {
         // The sample saved no reads. Restore locality by walking document IDs
         // in order, skipping the already counted seeds in a single merge.
         sampled.sort_unstable();
@@ -160,11 +173,8 @@ pub(crate) fn collect_runs<'a, S: DocumentSource + ?Sized, W: QueryWorkspace>(
         // A candidate contributes at most one group, including values missing
         // from the index. Prune only when all distinct groups fit the budget.
         let remaining = matched - sampled.len();
-        let rank = if matched <= limits.max_query_groups {
-            CountRank::from_order(order, field.entries.len().min(remaining))
-        } else {
-            None
-        };
+        let rank =
+            CountRank::from_order(order, field.entries.len().min(remaining), matched, limits);
         if StringBins::worthwhile(field, remaining, rank.is_some()) {
             return collect_mixed(
                 source,
@@ -212,6 +222,15 @@ fn collect_mixed<S: DocumentSource + ?Sized, W: QueryWorkspace>(
     cancellation: &QueryCancellation,
     memory: &mut QueryMemory<W>,
 ) -> ReadResult<Groups, S::Failure> {
+    #[cfg(all(test, feature = "makoto-counts"))]
+    super::makoto::ordered_pages::entered_bins(rank.is_some());
+    #[cfg(all(test, feature = "makoto-counts"))]
+    let rust_mixed = {
+        use crate::paired_bench::{CountMixed, Counts, reference};
+        matches!(reference(), Some(Counts | CountMixed))
+    };
+    #[cfg(not(all(test, feature = "makoto-counts")))]
+    let rust_mixed = !cfg!(feature = "makoto-counts");
     let mut bins = StringBins::new(field);
     let mut seen = sampled.into_iter().peekable();
     candidates.visit(|id| -> ReadResult<(), S::Failure> {
@@ -230,7 +249,7 @@ fn collect_mixed<S: DocumentSource + ?Sized, W: QueryWorkspace>(
         if let Some(value) = value {
             let key = vec![Directed { value, descending }];
             if let Some(values) = admission.admit(&mut groups, key, aggregates, limits, memory)? {
-                add_count(values, 1)?;
+                add_count(values, 1, rust_mixed)?;
             }
         }
         Ok(())
@@ -247,38 +266,16 @@ fn collect_mixed<S: DocumentSource + ?Sized, W: QueryWorkspace>(
             // The sample and any values outside the string dictionary stay
             // in the map with their full counts. Rank the remaining strings.
             let count = std::mem::take(&mut bins.counts[i]);
-            let deferred = rank.is_some() && i < MAX_STRINGS;
             add_count(
                 values,
-                if deferred {
-                    count
-                } else {
-                    count.saturating_sub(1)
-                },
+                super::bin_pending(i, count, rank.is_some()),
+                rust_mixed,
             )?;
         }
     }
     if let Some(rank) = rank {
         let mut ordinals = [0u8; MAX_STRINGS];
-        let mut used = 0;
-        for (i, &count) in bins.counts[..bins.len].iter().enumerate() {
-            if count > 0 {
-                ordinals[used] = i as u8;
-                used += 1;
-            }
-        }
-        let ordinals = &mut ordinals[..used];
-        if rank.limit < used {
-            let priority = |i: u8| {
-                let count = bins.counts[usize::from(i)];
-                (
-                    if rank.descending { !count } else { count },
-                    if rank.reverse_ties { !i } else { i },
-                )
-            };
-            ordinals.select_nth_unstable_by_key(rank.limit, |&i| priority(i));
-        }
-        for &i in ordinals.iter().take(rank.limit) {
+        for &i in ordinal::winners(&bins.counts[..bins.len], rank, &mut ordinals) {
             cancellation.check()?;
             let i = usize::from(i);
             let key = vec![Directed {
@@ -286,23 +283,61 @@ fn collect_mixed<S: DocumentSource + ?Sized, W: QueryWorkspace>(
                 descending,
             }];
             if let Some(values) = admission.admit(&mut groups, key, aggregates, limits, memory)? {
-                add_count(values, bins.counts[i])?;
+                add_count(values, bins.counts[i], rust_mixed)?;
             }
         }
     }
     Ok(groups)
 }
 
-fn add_count(values: &mut [Accumulator], n: u64) -> Result<()> {
+// Update aliases in order. If a sum fails, earlier aliases retain their
+// updates and the failing alias and its successors stay unchanged.
+#[inline]
+fn add_count(values: &mut [Accumulator], n: u64, rust: bool) -> Result<()> {
     for value in values {
         let Accumulator::Count(count) = value else {
             unreachable!("filter runs require document counts");
         };
-        *count = count
-            .checked_add(n)
+        *count = histogram::checked_add_u64(*count, n, rust)
             .ok_or_else(|| exhausted("count overflow"))?;
     }
     Ok(())
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+#[inline]
+pub(super) fn rust_bins(distinct: usize, remaining: usize, strings: bool, ranked: bool) -> bool {
+    let threshold = if ranked {
+        distinct.div_ceil(2)
+    } else {
+        distinct
+    };
+    strings && distinct <= MAX_STRINGS && remaining >= threshold.max(8)
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+#[inline]
+pub(super) fn rust_bin_record(i: usize, count: u64, ranked: bool) -> bool {
+    (ranked && i < MAX_STRINGS) || count > 1
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+#[inline]
+pub(super) fn rust_bin_pending(i: usize, count: u64, ranked: bool) -> u64 {
+    if ranked && i < MAX_STRINGS {
+        count
+    } else {
+        count.saturating_sub(1)
+    }
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+#[inline]
+pub(super) fn rust_priority(count: u64, i: u8, descending: bool, reverse: bool) -> (u64, u8) {
+    (
+        if descending { !count } else { count },
+        if reverse { !i } else { i },
+    )
 }
 
 // Sorted IDs can revisit the same small set of group strings hundreds of
@@ -313,17 +348,18 @@ struct StringBins<'a> {
     names: [&'a str; MAX_STRINGS],
     len: usize,
     counts: [u64; MAX_STRINGS + 2],
+    #[cfg(all(test, feature = "makoto-counts"))]
+    rust_bin: bool,
 }
 
 impl<'a> StringBins<'a> {
     fn worthwhile(field: &FieldIndex, remaining: usize, ranked: bool) -> bool {
-        let distinct = field.entries.len();
-        let threshold = if ranked {
-            distinct.div_ceil(2)
-        } else {
-            distinct
-        };
-        field.kind == ScalarType::String && distinct <= MAX_STRINGS && remaining >= threshold.max(8)
+        super::bins(
+            field.entries.len(),
+            remaining,
+            field.kind == ScalarType::String,
+            ranked,
+        )
     }
 
     fn new(field: &'a FieldIndex) -> Self {
@@ -331,6 +367,11 @@ impl<'a> StringBins<'a> {
             names: [""; MAX_STRINGS],
             len: 0,
             counts: [0; MAX_STRINGS + 2],
+            #[cfg(all(test, feature = "makoto-counts"))]
+            rust_bin: {
+                use crate::paired_bench::{CountBin, Counts, reference};
+                matches!(reference(), Some(Counts | CountBin))
+            },
         };
         for key in field.entries.keys() {
             if let Scalar::String(s) = key {
@@ -360,8 +401,12 @@ impl<'a> StringBins<'a> {
         let Some(i) = self.ordinal(raw) else {
             return false;
         };
-        self.counts[i] += 1;
-        (defer_strings && i < MAX_STRINGS) || self.counts[i] > 1
+        #[cfg(all(test, feature = "makoto-counts"))]
+        let rust = self.rust_bin;
+        #[cfg(not(all(test, feature = "makoto-counts")))]
+        let rust = !cfg!(feature = "makoto-counts");
+        self.counts[i] = histogram::bin_increment(self.counts[i], rust);
+        super::bin_record(i, self.counts[i], defer_strings)
     }
 }
 
@@ -371,6 +416,7 @@ fn matching_tail(
     group: &Posting,
     cancellation: &QueryCancellation,
 ) -> Result<u64> {
+    let increment = super::histogram::tail_step();
     let mut matched = 0;
     while let Some(id) = ids.peek() {
         cancellation.check()?;
@@ -378,7 +424,7 @@ fn matching_tail(
             break;
         }
         ids.next();
-        matched += 1;
+        matched = increment(matched);
     }
     Ok(matched)
 }

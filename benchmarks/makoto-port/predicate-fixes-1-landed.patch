@@ -1,0 +1,249 @@
+diff --git a/benchmarks/makoto-port/README.md b/benchmarks/makoto-port/README.md
+index 1fcad39..bdab470 100644
+--- a/benchmarks/makoto-port/README.md
++++ b/benchmarks/makoto-port/README.md
+@@ -44,7 +44,8 @@ that also moves 16 bytes at a time, encoding measured 0.674–2.169× and decodi
+ The [filter programs](#filter-programs) are separate as well. In the release profile one
+ document measured 0.883–1.848× Rust, scans 0.878–1.416× and complete queries
+ 0.966–1.146×. Against Rust that compares without copies the same groups measured
+-0.837–1.330×, 0.871–1.148× and 0.961–1.011×.
++0.837–1.330×, 0.871–1.148× and 0.961–1.011×. Queries over few documents are slower with the
++feature, at 0.67× for one document and 1.00× for 256.
+ 
+ ## Reading the tables
+ 
+diff --git a/benchmarks/makoto-port/predicate-program.md b/benchmarks/makoto-port/predicate-program.md
+index db72479..8caeb92 100644
+--- a/benchmarks/makoto-port/predicate-program.md
++++ b/benchmarks/makoto-port/predicate-program.md
+@@ -5,6 +5,12 @@ In the release profile, `makoto-predicate` tests one document against a filter
+ **1.21×** as fast and runs complete queries **1.04×** as fast, geometric means over 32, 11
+ and 11 cases. Seven of 69 cases are below one, and the lowest has 0.88×.
+ 
++**A query that tests few documents is slower with the feature than without it**: 0.67× for
++one document, 0.74× for four, 0.87× for 32 and 1.00× for 256, as the [independent
++check](#independent-check-2026-12-24) found. The numbers for 1, 4 and 32 documents
++in the tables below are wrong as a comparison with Rust, since both of their sides build
++the program.
++
+ **The gain comes from comparing without copies, not from Makoto.** The Rust code
+ copies every text and turns every number into a `BigDecimal` before it compares.
+ Rust that borrows the text and compares numbers as words is as fast as the port:
+@@ -45,10 +51,13 @@ describes how that is proved and tested.
+ | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+ | One document | 32 | 1.246 (0.883–1.848) | 1.269 (0.864–2.126) | 1.253 (0.895–1.838) | 0.987 (0.837–1.330) | 1.231 (0.845–2.156) |
+ | Scan of 10,000 documents | 11 | 1.214 (0.878–1.416) | 1.216 (0.902–1.377) | 1.223 (0.889–1.384) | 0.983 (0.872–1.148) | 1.200 (0.842–1.440) |
+-| Scan of 1, 4 or 32 documents, with the program built | 15 | 1.161 (0.999–1.398) | 1.176 (0.999–1.422) | 1.165 (0.998–1.407) | 0.978 (0.871–1.028) | 1.142 (0.998–1.377) |
++| **Biased:** scan of 1, 4 or 32 documents, with the program built on both sides | 15 | 1.161 (0.999–1.398) | 1.176 (0.999–1.422) | 1.165 (0.998–1.407) | 0.978 (0.871–1.028) | 1.142 (0.998–1.377) |
+ | Complete query over 10,000 documents | 11 | 1.043 (0.966–1.146) | 1.043 (0.980–1.144) | 1.049 (0.979–1.153) | 0.994 (0.961–1.011) | 1.041 (0.966–1.124) |
+ | All | 69 | 1.188 (0.878–1.848) | 1.202 (0.864–2.126) | 1.194 (0.889–1.838) | 0.985 (0.837–1.330) | 1.174 (0.842–2.156) |
+ 
++- **The biased row** does not compare the feature with a build without it. The means of
++  *All* contain it. Without its 15 cases they are 1.195, 1.209 and 1.203 in the first
++  three columns. The first row leaves out the program, which a query builds once.
+ - **Shipping** is the workspace release profile, with thin LTO and one codegen
+   unit.
+ - **LTO off, 16 units** is the profile of the older reports.
+@@ -184,8 +193,10 @@ tests. The time of a document is that of the filter alone.
+ | `residual_leaf` | 209,161.5 | 220,640.6 | 1.050 | 1.047 | 1.056 | 0.987 | 1.051 |
+ | `narrow_range` | 308,416.5 | 309,298.7 | 1.004 | 1.007 | 1.006 | 0.995 | 1.005 |
+ 
+-The time of a short scan includes the preparation of the filter on both sides and that
+-of the program. One document already repays the program, so every scan uses one.
++The cases that end in `_1`, `_4` and `_32` are biased. `Filter::new` built the program on
++both sides and dropped it on the Rust side, and `Scan::prepare` was outside the timed
++part. They do not show that one document repays the program. It does not, for any of the
++filters of the [independent check](#independent-check-2026-12-24).
+ 
+ In a complete query the documents come from memory, and the rest of the query costs the
+ same on both sides. The scan for a decimal range takes 0.86 ms in Rust and the query with
+@@ -249,13 +260,19 @@ The sequences are identical, also against the reads of fields. The checks around
+ entry to `candidates` and those of the reader of each document, are the same code.
+ Neither side reserves memory here.
+ 
+-Preparing differs in one way. Rust prepares the operands without a check, and the port
+-then builds the program without one. That takes 27 µs more for 255 tests of
+-one number, where `Scan::prepare` takes 21 µs. It takes 6.0 ms more for the largest
+-filter, 255 lists of 256 numbers, where `Scan::prepare` takes 2.0 ms. Such a
+-query can notice a cancellation that much later. The program is
+-not charged to the memory of the query, like the operands. It has at most 256 instructions
+-of 56 bytes, 8 bytes for each listed value and 64 KiB of texts.
++Preparing differs in two ways.
++
++- **Time.** Rust prepares the operands without a check, and the port then builds the program
++  without one. That takes 27 µs of CPU time for 255 tests of one number, where
++  `Scan::prepare` takes 21 µs. For 255 lists of 256 numbers it takes 5.8–6.3 ms with
++  integers and 12.0–12.7 ms with 17 digits. `Scan::prepare` takes 2.0 ms for the integers.
++  A query can notice a cancellation that much later. The longest time between two
++  reads was 8.2–8.3 ms with integers, against 2.0–2.1 ms in Rust, and 44–64 ms against
++  15–42 ms with 16 decimal places, wall time under load.
++- **Memory.** The operands of Rust are charged: `prepared_bytes` in `lib.rs` is reserved before
++  they are prepared. The program is not. It has at most 256 instructions of 56 bytes, 8 bytes for
++  each listed value and 64 KiB of texts, but its vector doubles while it grows. For the
++  largest filter it keeps 0.91 MB, and the peak heap of the query rose by 1.37 MB.
+ 
+ ## Method
+ 
+@@ -293,5 +310,43 @@ log](predicate-load.txt) has the times, exit codes and load averages of all proc
+ and the SHA-256 of the executables.
+ 
+ Measured on 24 December 2026 on an Apple M2 Ultra with 24 cores, Rust 1.97.1
+-and Apple clang 21.0.0. All results are the implementer's. No independent check has
+-been run.
++and Apple clang 21.0.0. All results are the implementer's, except where the text names the
++independent check.
++
++## Independent check, 2026-12-24
++
++[An independent check](../../docs/makoto-port-source-checks/predicate-independent-OWN-RESULTS.md) repeated the
++measurements with a harness of its own. It found the results, errors, flag reads and charges
++of a query equal to those of Rust in 3,415,484 instrumented runs of a library that is not
++built for tests. It contradicts this report on short scans, on the cost of the program and on
++its memory. The sentences above are corrected. The tables are as they were, with the biased
++cases marked.
++
++**Short scans are slower.** Rust here builds no program, as in a build without the feature.
++Seven filters, release profile, seven processes ([raw](../../docs/makoto-port-source-checks/predicate-independent-short-ship.txt)):
++
++| Documents | Scan with `Scan::prepare` | The same with the program built on both sides | Whole query |
++| ---: | ---: | ---: | ---: |
++| 1 | 0.368 (0.209–0.844) | 1.025 (0.994–1.129) | 0.669 (0.325–0.921) |
++| 4 | 0.555 (0.264–0.986) | 1.088 (0.999–1.328) | 0.738 (0.334–1.003) |
++| 8 | 0.660 (0.267–1.211) | 1.131 (0.995–1.455) | – |
++| 32 | 0.856 (0.292–1.534) | 1.206 (0.995–1.626) | 0.869 (0.418–1.111) |
++| 128 | 1.022 (0.370–1.651) | 1.253 (0.981–1.697) | – |
++| 256 | – | – | 0.999 (0.724–1.123) |
++| 1,000 | 1.212 (0.658–1.682) | 1.292 (0.936–1.686) | – |
++
++Separate executables with and without the feature gave 0.681, 0.748, 0.872 and 0.996 for whole
++queries over 1, 4, 32 and 256 documents. A list of 256 integers costs about 25 µs to
++build. A filter that only tests presence pays for a program that is then dropped, since
++the port asks last whether the program gains anything.
++
++**Other groups agree in direction.** The harness of the check measured 1.198 for one
++document without the program, 1.155 for scans of 10,000 and 1.015 for complete queries over
++10,000, and 0.944 and 0.980 against its own Rust without copies. The harness
++of this report gave it 1.188 over the same 69 cases again.
++
++**The contracts say less than the function does.** The contract of `step` bounds the jump
++and does not say which way a test decides. The Lean models and the tests carry that.
++The Lean theorem gives the same result for every number of checks before the
++cancellation. It has no field reads, so that a check comes before or after a field is
++tested and not proved.
+diff --git a/crates/kasumi-query/makoto/predicate/README.md b/crates/kasumi-query/makoto/predicate/README.md
+index b4006a8..99f0efc 100644
+--- a/crates/kasumi-query/makoto/predicate/README.md
++++ b/crates/kasumi-query/makoto/predicate/README.md
+@@ -49,7 +49,8 @@ once more in each test. The port reads it at the same points: after a jump once
+ each node on the way, then the field, then once for the test. Neither side reserves
+ memory while it tests a document. The program itself is built before the first
+ document is read, without a check. It has at most 256 instructions, the listed
+-values and 64 KiB of texts, which are not charged to the query.
++values and 64 KiB of texts. These are not charged to the query, unlike the operands that
++`Scan::prepare` makes.
+ 
+ ## Contracts
+ 
+@@ -63,7 +64,8 @@ The [contracts](src/predicate.spec.mkt) hold for every input, valid or not:
+ The [Lean proofs](../../../../verification/lean/README.md#filter-programs) cover the
+ results: words order as the numbers do, each test decides as
+ `PreparedTest::evaluate` does, and a program gives the result of the recursive
+-evaluation with the same number of checks before every field.
++evaluation for every number of checks before a cancellation. Fields are not in the model.
++The tests show that each check is on the same side of a field as in Rust.
+ 
+ ## Verification and reproduction
+ 
+diff --git a/docs/makoto-port-inventory.md b/docs/makoto-port-inventory.md
+index ffe8df4..97c8f78 100644
+--- a/docs/makoto-port-inventory.md
++++ b/docs/makoto-port-inventory.md
+@@ -506,6 +506,8 @@ functions, the [report](../benchmarks/makoto-port/predicate-program.md) the meas
+   jumps.
+ - **Encoding numbers.** It costs less than the `BigDecimal` that Rust builds, except where a
+   field is absent (0.88×) or a number has more than 17 digits (0.97×).
++- **Few documents.** Building the program costs more than it saves: a query over one
++  document has 0.67× and one over 256 documents 1.00×.
+ - **Open.** One call for all tests of a field would gain 1.5× on such filters, and needs a
+   decision about when the cancellation flag is read. Rust without copies is as fast as the
+   port.
+diff --git a/docs/makoto-port.md b/docs/makoto-port.md
+index 0f83bc4..f07b91c 100644
+--- a/docs/makoto-port.md
++++ b/docs/makoto-port.md
+@@ -996,12 +996,13 @@ the same inputs and failures.
+     With `makoto-predicate`, a query that has to read documents tests them with a
+     flat program in [Makoto](../crates/kasumi-query/makoto/predicate/README.md). In the
+     release profile one document measures 1.25× Rust, a scan of 10,000 prepared documents
+-    1.21×, scans of 1 to 32 documents 1.16× and complete queries 1.04×, geometric means of
+-    69 cases in all. Seven cases are below 1. The lowest, at 0.878×, compares a number
+-    with a field that no document has.
++    1.21× and complete queries over 10,000 documents 1.04×, geometric means of 54 cases.
++    Six are below 1. The lowest, at 0.878×, compares a number
++    with a field that no document has. A query over few documents is slower than without the
++    feature, at 0.67× for one, 0.74× for four, 0.87× for 32 and 1.00× for 256.
+     The gain comes from comparing without copies. The Rust code clones each text and builds
+     a `BigDecimal` for each number first, and Rust can avoid both. Against such Rust
+-    code the same groups measure 0.99×, 0.98×, 0.98× and 0.99×. The feature stays off by
++    code the same groups measure 0.99×, 0.98× and 0.99×. The feature stays off by
+     default.
+ 
+     The [binding](../crates/kasumi-query/src/structured/predicate.rs) turns a prepared
+@@ -1018,9 +1019,10 @@ the same inputs and failures.
+     after it. A form that runs all tests of one field in one call was measured as well. It
+     makes these reads later and is not faster over all cases (1.17× against 1.19×). One
+     difference in time remains. The program is built before the first document and
+-    without a read, which takes 27 µs for 255 single tests and 6 ms for the largest
+-    filter, 255 lists of 256 numbers. Its memory, at most 0.6 MB, is not charged
+-    to the query, as that of the prepared operands is not.
++    without a read. That takes 27 µs for 255 single tests and, for 255 lists of 256 numbers, 6 ms
++    with integers and up to 12.7 ms with 17 digits. Its memory is not charged to the
++    query, while that of the prepared operands is. It keeps up to 0.91 MB and raises the
++    peak by 1.37 MB.
+ 
+     The package discharges 372 obligations with 49 examples, and `regenerate.py
+     --predicate` rejects 41 changes. The tests compare the port with the Rust code at every
+@@ -1054,7 +1056,26 @@ the same inputs and failures.
+     no sum wraps. That `BigDecimal` compares by value is tested and not proved. The C
+     compiler, the calling convention, the planner and the reading of fields are outside. The
+     [benchmark report](../benchmarks/makoto-port/predicate-program.md) has all cases, the faster Rust
+-    code and the list of flag reads. No independent check has been run.
++    code and the list of flag reads.
++
++    **Independent check, 2026-12-24.** [The check](makoto-port-source-checks/predicate-independent-OWN-RESULTS.md)
++    found results, errors, flag reads and charges equal to those of Rust in 3,415,484
++    instrumented runs, and three errors in the first version of this entry:
++
++    - *Short scans.* The entry gave 1.16× for 1 to 32 documents. Both sides of that benchmark
++      built the program, which a build without the feature does not do. Against Rust without a program, and with
++      the preparation of the filter timed, scans measure 0.37× (1 document), 0.56× (4),
++      0.86× (32), 1.02× (128) and 1.21× (1,000).
++    - *Time without a read.* The longest time between two reads of the flag is 8.2–8.3 ms against
++      2.0–2.1 ms in Rust for 255 lists of 256 integers, and 44–64 ms against 15–42 ms with 16
++      decimal places.
++    - *Memory.* The operands of Rust are charged, and the program is larger than stated.
++
++    The contract of `step` bounds the jump and does not say which way a test decides. The Lean
++    models and the tests carry that. The theorem has no field reads, so only the tests show
++    on which side of a field a check is made. Of 55 defects that the check planted, 9 pass the
++    tests, and two of them change what a caller can observe. The [report](../benchmarks/makoto-port/predicate-program.md#independent-check-2026-12-24)
++    has the table.
+ 
+ The Makoto compiler now emits [inline Rust and C](../crates/kasumi-query/makoto/README.md)
+ from one checked source. The inline emitter recognizes integer minima and
+diff --git a/verification/lean/README.md b/verification/lean/README.md
+index 9a744a4..b2087df 100644
+--- a/verification/lean/README.md
++++ b/verification/lean/README.md
+@@ -1118,8 +1118,9 @@ ledger behind each reservation and the encoding of the response.
+ `makoto-predicate` makes of a filter with the recursive evaluation in Rust.
+ `filter_refer` says that for every tree of tests and every document both give the
+ same result after the same number of cancellation checks, or are both cancelled, for
+-every number of checks that a query still has. The checks of the nodes come before the
+-field of the next test is read and the check of the test after it, on both sides.
++every number of checks that a query still has. Fields are not in the model. That the checks
++of the nodes come before the field of the next test is read and the check of the test
++after it, on both sides, is tested and not proved.
+ `filter_steps` bounds a run by the number of tests in the filter. It covers trees of
+ any size, so also the 256 nodes and 16 levels that the planner admits.
+ 

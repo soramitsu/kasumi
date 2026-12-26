@@ -1,0 +1,7 @@
+bench_makoto_joint_fresh 1 exit 0 08:34:55 { 336.34 282.46 260.47 } builds: 0 qfix-bench-ship pagesdb-instr2 pagesdb-plain1g
+bench_makoto_joint_fresh 2 exit 0 08:38:55 { 373.68 347.75 295.66 } builds: 0 qfix-bench-ship qfix-fast-lib2 pagesdb-instr2
+bench_makoto_joint_fresh 3 exit 0 08:42:15 { 302.22 327.51 298.13 } builds: 0 qfix-bench-ship pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_fresh 4 exit 0 08:45:26 { 262.42 307.54 296.33 } builds: 0 qfix-bench-ship pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_fresh 5 exit 0 08:48:25 { 266.91 285.01 288.47 } builds: 0 qfix-bench-ship pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_fresh 6 exit 0 08:50:55 { 255.95 272.17 282.62 } builds: 0 qfix-bench-ship pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_fresh 7 exit 0 08:53:36 { 246.22 262.58 276.93 } builds: 0 qfix-bench-ship pagesdb-instr2 harden4-accepted-2

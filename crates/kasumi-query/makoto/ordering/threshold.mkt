@@ -1,0 +1,89 @@
+// A minimum number of block changes for the shortest-posting driver.
+// When the work plan does not traverse a posting list, compare constant
+// acceptance with constant rejection, stratified by the work winner.
+fn cutoff(x: &[[u32; 16]], gain: &[u32], live: &[bool], arm: u32, ordered: bool) -> [u32; 4]
+    requires x.len() == 256 && gain.len() == 256 && live.len() == 256
+{
+    let mut best = [17u32, 0, 0, 0];
+    let end = if arm == 4 && ordered { 17u32 } else { 1u32 };
+    let mut t = 0u32;
+    while t < end
+        invariant t <= end
+        decreases end - t
+    {
+        let mut groups = 0u32;
+        let mut count = 0u32;
+        let mut sum = 0u32;
+        let mut peak = 0u32;
+        let mut family = 0usize;
+        while family < 8
+            invariant family <= 8
+            decreases 8 - family
+        {
+            let mut n = 0u32;
+            let mut gross = 0u32;
+            let mut j = 0usize;
+            while j < 32
+                invariant j <= 32
+                decreases 32 - j
+            {
+                let at = 32 * family + j;
+                let entry = x[at];
+                if live[at] && entry[0] == arm && entry[11] >= t {
+                    n = n +% 1;
+                    gross = gross +% gain[at];
+                }
+                j = j + 1;
+            }
+            sum = sum +% gross;
+            count = count +% n;
+            if n > 0 {
+                groups = groups +% 1;
+            }
+            let v = value(gross, n);
+            if v > peak {
+                peak = v;
+            }
+            family = family + 1;
+        }
+        let total = value(sum, count);
+        if groups >= 3 && count >= 8 && total > peak && total - peak >= best[1] {
+            best = [t, total - peak, count, groups];
+        }
+        t = t + 1;
+    }
+    best
+}
+fn emit_thresholds(x: &[[u32; 16]], gain: &[u32], live: &[bool], ordered: bool)
+    uses io
+    requires x.len() == 256 && gain.len() == 256 && live.len() == 256
+{
+    if ordered {
+        print_str("fn thresholds");
+    } else {
+        print_str("fn constants");
+    }
+    print_str("() -> [[u32; 4]; 8] {");
+    println();
+    print_str("    [");
+    println();
+    let mut arm = 0u32;
+    while arm < 8
+        invariant arm <= 8
+        decreases 8 - arm
+    {
+        let v = cutoff(&x, &gain, &live, arm, ordered);
+        print_str("        [");
+        print_uint(v[0] as u64);
+        column(v[1] as u64);
+        column(v[2] as u64);
+        column(v[3] as u64);
+        print_str("],");
+        println();
+        arm = arm + 1;
+    }
+    print_str("    ]");
+    println();
+    print_str("}");
+    println();
+}

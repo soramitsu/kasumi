@@ -1,0 +1,53 @@
+pub fn lower(a: u32, b: u32) -> u32 {
+    if a <= b {
+        return a;
+    }
+    b
+}
+
+pub fn upper(a: u32, b: u32) -> u32 {
+    if a >= b {
+        return a;
+    }
+    b
+}
+
+pub fn gap(lo: u32, hi: u32) -> u32 {
+    if lo > hi {
+        return 0;
+    }
+    hi - lo
+}
+
+pub fn span(lo: u32, hi: u32) -> u32 {
+    gap(lo, hi)
+}
+
+pub fn overlap(lo: u32, hi: u32, query_lo: u32, query_hi: u32) -> u32 {
+    if lo > hi || query_lo > query_hi || hi < query_lo || query_hi < lo {
+        return 0;
+    }
+    1
+}
+
+pub fn distance(id: u32, lo: u32, hi: u32) -> u32 {
+    if lo > hi {
+        return 0;
+    }
+    if id < lo {
+        return span(id, lo);
+    }
+    span(hi, id)
+}
+
+pub fn merge_cost(left_lo: u32, left_hi: u32, right_lo: u32, right_hi: u32) -> u32 {
+    span(lower(left_lo, right_lo), upper(left_hi, right_hi))
+}
+
+pub fn outlier(id: u32, lo: u32, hi: u32) -> u32 {
+    let offset = distance(id, lo, hi);
+    if offset > 4096 && (offset as u64) > 4 * (span(lo, hi) as u64) {
+        return 1;
+    }
+    0
+}

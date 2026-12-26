@@ -1,0 +1,14 @@
+est kasumi 1 exit 0 | 69 cases | before 11:57  up 7 days,  1:49, 5 users, load averages: 152.98 146.16 122.99 | after 11:58  up 7 days,  1:49, 5 users, load averages: 152.98 146.16 122.99
+est knew 1 exit 0 | 69 cases | before 11:58  up 7 days,  1:49, 5 users, load averages: 152.98 146.16 122.99 | after 11:58  up 7 days,  1:49, 5 users, load averages: 152.66 146.20 123.14
+est knew 2 exit 0 | 69 cases | before 11:58  up 7 days,  1:49, 5 users, load averages: 152.66 146.20 123.14 | after 11:58  up 7 days,  1:50, 5 users, load averages: 155.57 146.91 123.53
+est kasumi 2 exit 0 | 69 cases | before 11:58  up 7 days,  1:50, 5 users, load averages: 155.57 146.91 123.53 | after 11:58  up 7 days,  1:50, 5 users, load averages: 155.57 146.91 123.53
+est kasumi 3 exit 0 | 69 cases | before 11:58  up 7 days,  1:50, 5 users, load averages: 155.57 146.91 123.53 | after 11:58  up 7 days,  1:50, 5 users, load averages: 151.60 146.23 123.42
+est knew 3 exit 0 | 69 cases | before 11:58  up 7 days,  1:50, 5 users, load averages: 151.60 146.23 123.42 | after 11:58  up 7 days,  1:50, 5 users, load averages: 152.99 146.61 123.69
+est knew 4 exit 0 | 69 cases | before 11:58  up 7 days,  1:50, 5 users, load averages: 152.99 146.61 123.69 | after 11:58  up 7 days,  1:50, 5 users, load averages: 153.96 146.92 123.93
+est kasumi 4 exit 0 | 69 cases | before 11:58  up 7 days,  1:50, 5 users, load averages: 153.96 146.92 123.93 | after 11:58  up 7 days,  1:50, 5 users, load averages: 159.48 148.18 124.51
+est kasumi 5 exit 0 | 69 cases | before 11:58  up 7 days,  1:50, 5 users, load averages: 159.48 148.18 124.51 | after 11:58  up 7 days,  1:50, 5 users, load averages: 159.21 148.31 124.69
+est knew 5 exit 0 | 69 cases | before 11:58  up 7 days,  1:50, 5 users, load averages: 159.21 148.31 124.69 | after 11:58  up 7 days,  1:50, 5 users, load averages: 159.21 148.31 124.69
+est knew 6 exit 0 | 69 cases | before 11:58  up 7 days,  1:50, 5 users, load averages: 159.21 148.31 124.69 | after 11:58  up 7 days,  1:50, 5 users, load averages: 151.58 146.91 124.34
+est kasumi 6 exit 0 | 69 cases | before 11:58  up 7 days,  1:50, 5 users, load averages: 151.58 146.91 124.34 | after 11:58  up 7 days,  1:50, 5 users, load averages: 151.58 146.91 124.34
+est kasumi 7 exit 0 | 69 cases | before 11:58  up 7 days,  1:50, 5 users, load averages: 151.58 146.91 124.34 | after 11:58  up 7 days,  1:50, 5 users, load averages: 144.97 145.62 124.01
+est knew 7 exit 0 | 69 cases | before 11:58  up 7 days,  1:50, 5 users, load averages: 144.97 145.62 124.01 | after 11:58  up 7 days,  1:50, 5 users, load averages: 142.17 145.02 123.93

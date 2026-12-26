@@ -1,0 +1,173 @@
+//! The best counts of a scan, and an ordered page of counted groups.
+//! A word holds a key, a place and a slot. The key orders by count, and the
+//! unique place breaks ties, so no other data is needed to compare two groups.
+
+/// A selection between two calls.
+pub struct Scan {
+    /// Groups wanted.
+    pub limit: u64,
+    /// 1 for the greatest counts, 0 for the smallest.
+    pub descending: u64,
+    /// Groups held.
+    pub len: u64,
+    /// Documents in groups that were not counted yet.
+    pub left: u64,
+    /// Offers of the batch that are finished.
+    pub used: u64,
+    /// Slots that the last call wrote.
+    pub placed: u64,
+}
+
+/// No entry before `n` exceeds its parent.
+pub spec fn heaped(h: Seq<u64>, n: int) -> bool {
+    n <= h.len() && (forall |i in 1..n| h[i] <= h[(i - 1) / 2])
+}
+
+/// The slots of the first `n` entries are below `len`.
+pub spec fn seated(h: Seq<u64>, n: int, len: int) -> bool {
+    n <= h.len() && (forall |i in 0..n| h[i] % 65536 < len)
+}
+
+pub spec fn valid(heap: int, offers: int, slots: int, scan: Scan) -> bool {
+    0 < scan.limit
+        && scan.limit <= 65536
+        && scan.len <= scan.limit
+        && scan.len <= heap
+        && heap <= scan.limit
+        && scan.used <= offers
+        && offers <= 65536
+        && offers <= slots
+}
+
+/// The place of a count in the wanted order.
+pub spec fn key(descending: int, count: int) -> int {
+    if descending == 0 { count } else { 268435455 - count }
+}
+
+/// No later offer can change the result: a full page that no count can enter
+/// any more, or no documents left.
+pub spec fn decided(h: Seq<u64>, scan: Scan) -> bool
+    requires scan.len <= h.len()
+{
+    if scan.len < scan.limit || scan.len == 0 {
+        scan.left == 0
+    } else if scan.descending == 0 {
+        scan.left == 0 || h[0] / 68719476736 == 1
+    } else {
+        scan.left <= 268435455 - h[0] / 68719476736
+    }
+}
+
+/// Each of the first `m` notes is an earlier offer and a slot below `len`.
+pub spec fn noted(slots: Seq<u32>, m: int, len: int, used: int) -> bool {
+    m <= slots.len() && (forall |k in 0..m| slots[k] % 65536 < len && slots[k] / 65536 < used)
+}
+
+/// Offers a batch of groups in scan order. An offer is a count times 2^32
+/// plus a place. Entry `k` of `slots` tells which offer now fills a slot.
+/// Returns 0 when the batch is used up, 1 when the result is decided, 2 when
+/// the heap has to grow, 3 for a count above the documents left, 4 without
+/// any effect for an invalid state and 5 for an offer out of range.
+pub fn offer(heap: &mut [u64], offers: &[u64], slots: &mut [u32], scan: &mut Scan) -> u8
+    ensures result <= 5
+    ensures result == 4
+        <==> !valid(heap.len() as int, offers.len() as int, slots.len() as int, old(scan))
+    ensures result != 4 ==> valid(heap.len() as int, offers.len() as int, slots.len() as int, scan)
+    ensures scan.limit == old(scan).limit && scan.descending == old(scan).descending
+    ensures result != 4 ==> old(scan).used <= scan.used && old(scan).len <= scan.len
+    ensures heaped(old(heap)@, old(scan).len as int) ==> heaped(heap@, scan.len as int)
+    ensures result == 0 ==> scan.used == offers.len() && !decided(heap@, scan)
+    ensures result == 1 ==> decided(heap@, scan)
+    ensures result == 2 ==> scan.len == heap.len() && scan.len < scan.limit
+    ensures result == 2 || result == 3 || result == 5 ==> scan.used < offers.len()
+    ensures result == 3 ==> scan.left < offers[scan.used] / 4294967296
+    ensures result != 4 ==> scan.placed <= scan.used - old(scan).used
+    ensures seated(old(heap)@, old(scan).len as int, old(scan).len as int) && result != 4
+        ==> seated(heap@, scan.len as int, scan.len as int)
+            && noted(slots@, scan.placed as int, scan.len as int, scan.used as int);
+const NONE: Scan = Scan { limit: 0, descending: 1, len: 0, left: 9, used: 0, placed: 0 };
+const FRESH: Scan = Scan { limit: 2, descending: 1, len: 0, left: 9, used: 0, placed: 0 };
+const FIRST: Scan = Scan { limit: 2, descending: 1, len: 1, left: 4, used: 1, placed: 1 };
+const FULL: Scan = Scan { limit: 2, descending: 1, len: 2, left: 4, used: 0, placed: 0 };
+const OPEN: Scan = Scan { limit: 2, descending: 1, len: 2, left: 6, used: 1, placed: 0 };
+const TAKEN: Scan = Scan { limit: 2, descending: 1, len: 2, left: 4, used: 1, placed: 0 };
+// Key 268435450 stands for 5 documents, and 268435451 for 4.
+const FIVE: u64 = 18446743661392691200;
+const FOUR: u64 = 18446743730112167936;
+example offer([0, 0] => [0, 0], [21474836480], [0] => [0], NONE => NONE) admits 4;
+example offer([0, 0] => [0, 0], [21474836480], [0] => [0], FRESH => FRESH) forbids 4;
+example offer([0, 0] => [0, 0], [21474836480], [0] => [0], FRESH => FRESH) forbids 0;
+example offer([0, 0] => [0, 0], [21474836480], [0] => [0], FRESH => FRESH) forbids 1;
+example offer([0, 0] => [0, 0], [21474836480], [0] => [0], FRESH => FRESH) forbids 2;
+example offer([0, 0] => [0, 0], [21474836480], [0] => [0], FRESH => FRESH) forbids 3;
+example offer([0, 0] => [FIVE, 0], [21474836480], [0] => [0], FRESH => FIRST) admits 0;
+example offer([0, 0] => [FIVE, 0], [21474836480], [0] => [1], FRESH => FIRST) forbids 0;
+// Four documents are left and the worst group has four, so none can enter.
+example offer([FOUR, FIVE] => [FOUR, FIVE], [21474836480], [0] => [0], FULL => FULL) admits 1;
+example offer([FOUR, FIVE] => [FOUR, FIVE], [21474836480], [0] => [0], FULL => TAKEN) forbids 0;
+example offer([FOUR, FIVE] => [FIVE, FIVE], [4294967296], [0] => [0], FULL => OPEN) forbids 1;
+
+/// A heapsort between two calls.
+pub struct Drain {
+    /// Nodes that still have to be sifted before the words form a heap.
+    pub build: u64,
+    /// Words in the heap. Those behind it are drained, the last ones first.
+    pub end: u64,
+    /// Words that need not be drained.
+    pub rest: u64,
+}
+
+pub spec fn ready(words: int, state: Drain, budget: int) -> bool {
+    words <= 4294967296
+        && state.end <= words
+        && 2 * state.build <= state.end
+        && 0 < budget
+        && budget <= 4294967296
+}
+
+/// The heap holds only words that need not be drained, or one word.
+pub spec fn drained(state: Drain) -> bool {
+    state.build == 0 && (state.end <= state.rest || state.end <= 1)
+}
+
+/// The words from `at` on are the same.
+pub spec fn same(a: Seq<u64>, b: Seq<u64>, at: int) -> bool
+    requires 0 <= at
+{
+    a.len() == b.len() && (forall |i in at..a.len()| a[i] == b[i])
+}
+
+/// Continues a heapsort until it has spent `budget` steps, and finishes the
+/// step in hand. A step is one comparison or one drained word. Returns the
+/// steps spent, and 0 only if nothing was left to do or the state is invalid.
+pub fn drain(words: &mut [u64], state: &mut Drain, budget: u64) -> u64
+    ensures result == 0
+        <==> !ready(words.len() as int, old(state), budget as int) || drained(old(state))
+    ensures result == 0
+        ==> state.build == old(state).build
+            && state.end == old(state).end
+            && same(words@, old(words)@, 0)
+    ensures result != 0 ==> ready(words.len() as int, state, budget as int)
+    ensures state.rest == old(state).rest
+    ensures state.build <= old(state).build && state.end <= old(state).end
+    ensures result != 0 ==> state.build < old(state).build || state.end < old(state).end
+    ensures state.build > 0 ==> state.end == old(state).end
+    ensures state.build > 0 && result != 0 ==> budget <= result
+    ensures old(state).build == 0 && result != 0 && !drained(state) ==> budget <= result
+    ensures result <= budget + 2 * words.len()
+    ensures ready(words.len() as int, old(state), budget as int)
+        ==> same(words@, old(words)@, old(state).end as int);
+const SORTED: Drain = Drain { build: 0, end: 1, rest: 0 };
+const HEAP: Drain = Drain { build: 0, end: 3, rest: 0 };
+const PAIR: Drain = Drain { build: 0, end: 2, rest: 0 };
+const LOOSE: Drain = Drain { build: 1, end: 3, rest: 0 };
+const WIDE: Drain = Drain { build: 2, end: 3, rest: 0 };
+example drain([1, 2, 3] => [1, 2, 3], SORTED => SORTED, 1) admits 0;
+example drain([1, 2, 3] => [1, 2, 3], WIDE => WIDE, 1) admits 0;
+example drain([1, 2, 3] => [1, 2, 3], LOOSE => LOOSE, 0) admits 0;
+example drain([1, 2, 3] => [2, 1, 3], SORTED => SORTED, 1) forbids 0;
+example drain([1, 2, 3] => [1, 2, 3], LOOSE => LOOSE, 1) forbids 0;
+example drain([1, 2, 3] => [3, 2, 1], LOOSE => HEAP, 1) admits 2;
+example drain([3, 2, 1] => [2, 1, 3], HEAP => PAIR, 1) admits 2;
+example drain([3, 2, 1] => [2, 1, 3], HEAP => PAIR, 4) forbids 2;
+example drain([3, 2, 1] => [3, 2, 1], HEAP => HEAP, 1) forbids 1;

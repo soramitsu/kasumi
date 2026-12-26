@@ -1,0 +1,145 @@
+fn bit(on: bool) -> u64 {
+    if on { 1u64 } else { 0u64 }
+}
+// Replay every selection and check it against the actual timed route.
+// The optional trace gives the continuous measurements before thresholding.
+fn audit(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    s: usize,
+    j: usize,
+    trace: bool,
+) -> bool
+    uses io
+    requires rows.len() == 50000
+        && tail.len() == 50000
+        && a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4
+{
+    let cuts = bounds(&a, &b, n, q);
+    let info = quick(&models, &fixed, &tree, n, q, cuts);
+    let fees = charges();
+    let fee = fees[n - 1];
+    let base = challenge(&a, &b, &fixed, n, q, cuts, info, fee, false);
+    let work = pick_plan(&a, &b, &models, &fixed, &tree, n, q, 3);
+    let offer = base[0] as usize != work;
+    if offer && (base[0] != 3 || base[1] != 1 || base[2] != 3 || base[3] <= fee) {
+        return false;
+    }
+    let live = eligible(info, n, offer);
+    let x = signals(&a, &b, n, cuts, info, offer);
+    let votes = order_vote(x);
+    let mut hidden = x;
+    let mut i = 8usize;
+    while i < 16
+        invariant i <= 16
+        decreases 16 - i
+    {
+        hidden[i] = 0;
+        i = i + 1;
+    }
+    let blind = blind_vote(hidden);
+    if blind > 8 || votes > 8 || blind_vote(x) != blind {
+        return false;
+    }
+    let safe = accept_offer(work, base[0] as usize, votes);
+    let control = accept_offer(work, base[0] as usize, blind);
+    let extended = if live { accept_offer(work, 3, votes) } else { work };
+    let expected = [work, base[0] as usize, safe, work];
+    let mut k = 0usize;
+    while k < 4
+        invariant k <= 4
+        decreases 4 - k
+    {
+        if select_plan(&a, &b, &models, &fixed, &tree, n, q, k) != expected[k] {
+            return false;
+        }
+        k = k + 1;
+    }
+    let raw = after_bounds(&a, &b, &models, &fixed, &tree, n, q, 3, cuts);
+    let all = work_scores(raw);
+    if work != info[0] as usize
+        || info[5] as u64 != all[work]
+        || info[7] != raw[2][1]
+        || info[3] != raw[3][1]
+        || info[2] != raw[4][1] {
+        return false;
+    }
+    let mut mask = [0u64; 1563];
+    let mut full = [0u64; 1563];
+    let mut arm = 0usize;
+    while arm < 8
+        invariant arm <= 8
+        decreases 8 - arm
+    {
+        let mut stats = [0u64; 5];
+        let ok = execute(
+            &rows,
+            &tail,
+            &a,
+            &b,
+            &models,
+            &fixed,
+            &tree,
+            n,
+            q,
+            arm,
+            &mut mask,
+            &mut stats,
+        );
+        if !ok {
+            return false;
+        }
+        if arm == 0 {
+            full = mask;
+        }
+        if mask != full {
+            return false;
+        }
+        let primary = if arm == 3 || arm == 4 { stats[1] } else { stats[0] };
+        let secondary = if arm == 3 || arm == 4 { stats[0] } else { stats[1] };
+        if primary != raw[arm][1] as u64 || secondary != raw[arm][2] as u64 {
+            return false;
+        }
+        arm = arm + 1;
+    }
+    print_uint(s as u64);
+    column(j as u64);
+    if trace {
+        let mut dim = 0usize;
+        while dim < 16
+            invariant dim <= 16
+            decreases 16 - dim
+        {
+            column(x[dim] as u64);
+            dim = dim + 1;
+        }
+        column(votes as u64);
+        column(blind as u64);
+    } else {
+        column(safe as u64);
+        column(base[0] as u64);
+        column(control as u64);
+        column(work as u64);
+        column(extended as u64);
+        column(info[0] as u64);
+        column(bit(offer));
+        column(base[3] as u64);
+        column(fee as u64);
+        column(bit(offer && votes >= 6));
+        column(bit(offer && blind >= 6));
+        column(bit(live && votes >= 6));
+        column(bit(live));
+    }
+    println();
+    true
+}

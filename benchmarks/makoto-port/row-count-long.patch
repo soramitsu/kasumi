@@ -1,0 +1,11 @@
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/row.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/row.rs
+@@ -201,7 +201,7 @@
+                 compare(
+                     &format!("row_{scope}_{label}"),
+                     std::slice::from_ref(&request),
+-                    2,
++                    256,
+                     |q| component.with_rust(false, || execute(q).unwrap()),
+                     |q| component.with_rust(true, || execute(q).unwrap()),
+                 );

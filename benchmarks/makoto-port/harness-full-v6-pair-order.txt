@@ -1,0 +1,2 @@
+# Pair order in the runs of harness-full-v6.md (six and ten features, shipping): cannot be analysed.
+The raw files keep only medians per case, process and core type, not the thirty pair ratios, the per-round times or their order (`measure` in crates/kasumi-query/src/paired_bench.rs prints nothing else), so the pairs with Makoto first and those with Rust first cannot be told apart. Nothing was rebuilt or rerun for this.

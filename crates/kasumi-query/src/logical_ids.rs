@@ -1,5 +1,5 @@
 //! Logical document IDs of an installed collection without structured fields.
-use crate::QueryIndexes;
+use crate::{QueryIndexes, structured::posting::primary};
 use kasumi_types::{
     ArchivedDocument, CollectionState, DocumentSlot, Error, ErrorCode, Paging, QueryRequest, Result,
 };
@@ -61,13 +61,13 @@ impl LogicalIds {
             visited = true;
             lend(id)
         })?;
-        if !available {
-            if visited {
-                return Err(Error::new(ErrorCode::Corruption, "partial primary directory").into());
-            }
-            self.visit(lend)?;
+        #[cfg(all(test, feature = "makoto-counts"))]
+        primary::observe(primary::FINISH);
+        match primary::Policy::current().finish(available, visited) {
+            primary::Visit::Complete => Ok(()),
+            primary::Visit::Partial => Err(primary::partial().into()),
+            primary::Visit::Declined => Ok(self.visit(lend)?),
         }
-        Ok(())
     }
 
     pub(crate) fn visit(&self, mut lend: impl FnMut(&str) -> Result<()>) -> Result<()> {
@@ -168,6 +168,8 @@ impl QueryIndexes {
             // candidate limit and retain cursor IDs. No field posting, unique
             // tuple or text index participates in that operation.
             *index = Arc::new(crate::CollectionIndexes {
+                #[cfg(feature = "learned-scan")]
+                learned: crate::learned::Learner::Disabled,
                 validator: Arc::clone(&index.validator),
                 schema_sha256: index.schema_sha256,
                 definition_sha256: index.definition_sha256,

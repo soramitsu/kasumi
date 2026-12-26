@@ -1,0 +1,8 @@
+start Thu Dec 24 02:19:07 JST 2026  2:19  up 6 days, 16:11, 5 users, load averages: 143.75 187.59 224.36
+review-0006 accept.sh: exit 0 | 0 failed, {'positive': 132, 'near': 124, 'still': 5, 'corpus': 0}, interpreter cases 8800
+review-0005 accept.sh: exit 0, 8 PASS, 0 FAIL
+clear driver build exit 0
+clear emit exit 0
+clear.py exit 0: PASS
+control without 0007, clear.py exit 1 (1 expected): FAIL
+finished Thu Dec 24 02:28:07 JST 2026  2:28  up 6 days, 16:20, 5 users, load averages: 129.05 126.69 170.72

@@ -1,0 +1,9 @@
+pub fn alone(row: &mut [u64; 9]) {
+    row = [0; 9];
+}
+
+pub fn within(table: &mut [[u64; 9]], at: u64) {
+    if at < table.len() as u64 {
+        table[at as usize] = [0; 9];
+    }
+}

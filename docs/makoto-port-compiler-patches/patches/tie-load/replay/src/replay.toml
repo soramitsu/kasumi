@@ -1,0 +1,35 @@
+[package]
+name = "kasumi-replay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# `off` is a build without any Makoto feature. `old` and `late` have the seven query
+# features the engine forwards and differ only in the word binding.
+[features]
+default = ["off", "old", "late", "third", "fourth"]
+off = ["dep:engine-off"]
+old = ["dep:engine-old"]
+late = ["dep:engine-late"]
+third = ["dep:engine-third"]
+fourth = ["dep:engine-fourth"]
+# Counts the comparisons that reach the binding. Never timed.
+count = ["dep:engine-count"]
+
+[dependencies]
+engine-off = { package = "kasumi-engine", path = "../kasumi-engine", features = ["test-utils"], optional = true }
+engine-old = { package = "kasumi-engine-old", path = "../kasumi-engine-old", features = ["test-utils", "learned-scan", "makoto-tuples", "makoto-seek", "makoto-decimal", "makoto-exact", "makoto-rank", "makoto-counts"], optional = true }
+engine-late = { package = "kasumi-engine-late", path = "../kasumi-engine-late", features = ["test-utils", "learned-scan", "makoto-tuples", "makoto-seek", "makoto-decimal", "makoto-exact", "makoto-rank", "makoto-counts"], optional = true }
+engine-third = { package = "kasumi-engine-third", path = "../kasumi-engine-third", features = ["test-utils", "learned-scan", "makoto-tuples", "makoto-seek", "makoto-decimal", "makoto-exact", "makoto-rank", "makoto-counts"], optional = true }
+engine-fourth = { package = "kasumi-engine-fourth", path = "../kasumi-engine-fourth", features = ["test-utils", "learned-scan", "makoto-tuples", "makoto-seek", "makoto-decimal", "makoto-exact", "makoto-rank", "makoto-counts"], optional = true }
+engine-count = { package = "kasumi-engine-count", path = "../kasumi-engine-count", features = ["test-utils", "learned-scan", "makoto-tuples", "makoto-seek", "makoto-decimal", "makoto-exact", "makoto-rank", "makoto-counts"], optional = true }
+kasumi-store = { workspace = true, features = ["test-utils"] }
+kasumi-types.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+libc.workspace = true
+tempfile.workspace = true
+uuid.workspace = true

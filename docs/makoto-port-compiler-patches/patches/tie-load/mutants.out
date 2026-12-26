@@ -1,0 +1,45 @@
+E1 no return for unequal first words | cgen: ['the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: ['early_and_late_last_words_have_the_interpreters_rank']
+E2 returns on a tie instead | cgen: ['the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: ['early_and_late_last_words_have_the_interpreters_rank']
+E3 reads the last words before the test | cgen: ['the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: ['early_and_late_last_words_have_the_interpreters_rank']
+E4 last words exchanged | cgen: ['the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: ['early_and_late_last_words_have_the_interpreters_rank']
+E5 first words exchanged | cgen: ['the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: ['early_and_late_last_words_have_the_interpreters_rank']
+E6 no last words means equal | cgen: ['the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: ['early_and_late_last_words_have_the_interpreters_rank']
+E7 last words decide alone | cgen: ['the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: ['early_and_late_last_words_have_the_interpreters_rank']
+E8 only greater returns early | cgen: ['the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: ['early_and_late_last_words_have_the_interpreters_rank']
+E9 only less returns early | cgen: ['the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: ['early_and_late_last_words_have_the_interpreters_rank']
+E10 reads twice | cgen: ['the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: ['early_and_late_last_words_have_the_interpreters_rank']
+E11 warns when unused | cgen: ['the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: pass
+E12 last words not compared | cgen: ['the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: ['early_and_late_last_words_have_the_interpreters_rank']
+S1 never emitted | cgen: ['the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: ['early_and_late_last_words_have_the_interpreters_rank']
+S2 replaces the selecting entry | cgen: ['pair_selection_preserves_signed_and_unsigned_lexicographic_ranks', 'the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: ['early_and_late_last_words_have_the_interpreters_rank']
+S3 also for a one-word order | cgen: ['a_last_word_read_without_a_tie_has_no_late_entry'] | word_order: pass
+R1 any guard operands | cgen: ['a_last_word_read_without_a_tie_has_no_late_entry', 'pair_selection_checks_guard_callee_arguments_and_result'] | word_order: not run
+R2 guard is an inequality | cgen: ['pair_selection_checks_guard_callee_arguments_and_result', 'pair_selection_preserves_signed_and_unsigned_lexicographic_ranks', 'the_last_words_are_read_once_and_only_on_a_tie', 'the_late_entry_leaves_the_selecting_ones_as_they_were'] | word_order: not run
+R3 any arguments of a call | cgen: ['a_last_word_read_without_a_tie_has_no_late_entry', 'pair_selection_checks_guard_callee_arguments_and_result'] | word_order: not run
+R4 another function in the other arm | cgen: ['a_last_word_read_without_a_tie_has_no_late_entry'] | word_order: not run
+R5 other arm unchecked | cgen: ['a_last_word_read_without_a_tie_has_no_late_entry', 'pair_selection_checks_guard_callee_arguments_and_result'] | word_order: not run
+R6 folded keys | cgen: ['a_last_word_read_without_a_tie_has_no_late_entry'] | word_order: not run
+R7 any body length | cgen: pass | word_order: not run
+R8 any number of parameters | cgen: pass | word_order: not run
+R9 any middle rank | cgen: ['different_splits_ranks_guards_and_outputs_keep_their_original_blocks', 'direct_ordering_agrees_with_the_rank_bias_and_excludes_folded_keys'] | word_order: not run
+R10 any test of the rank | cgen: ['different_splits_ranks_guards_and_outputs_keep_their_original_blocks', 'pair_selection_checks_guard_callee_arguments_and_result'] | word_order: not run
+
+Second run after the near shape touch(d) was added:
+{
+ "S3 also for a one-word order": [
+  [
+   "a_last_word_read_without_a_tie_has_no_late_entry"
+  ],
+  "pass"
+ ],
+ "R7 any body length": [
+  [
+   "a_last_word_read_without_a_tie_has_no_late_entry"
+  ],
+  "not run"
+ ],
+ "R8 any number of parameters": [
+  "pass",
+  "not run"
+ ]
+}

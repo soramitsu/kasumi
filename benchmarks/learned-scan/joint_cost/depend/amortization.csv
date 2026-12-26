@@ -1,0 +1,9 @@
+scenario,setup_ns,trial_wins_free,trial_wins_1,trial_wins_10,trial_wins_100,median_break_even_batches,median_wins_free,median_wins_1,median_wins_10,median_wins_100
+12,12562500,21,9,16,18,101,2,0,1,2
+13,4500000,23,11,20,23,6,1,0,1,1
+14,8687500,21,10,20,21,10,3,0,3,3
+15,18812500,22,6,20,22,5,3,0,2,3
+16,26937500,10,1,9,10,unbounded,0,0,0,0
+17,14187500,15,3,12,13,unbounded,0,0,0,0
+18,23312500,15,2,12,14,unbounded,0,0,0,0
+19,10500000,17,6,15,17,unbounded,1,0,1,1

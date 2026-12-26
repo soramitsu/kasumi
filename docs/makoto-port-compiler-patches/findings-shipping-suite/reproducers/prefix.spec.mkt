@@ -1,0 +1,5 @@
+pub fn ranks(limited: u8, head: u64) -> u8
+    ensures result == 1 <==> limited == 0 || head == 3420028085488415535;
+example ranks(0, 1) == 1;
+example ranks(1, 1) == 0;
+example ranks(1, 1) != 1;

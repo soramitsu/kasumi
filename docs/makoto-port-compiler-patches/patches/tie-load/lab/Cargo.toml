@@ -1,0 +1,12 @@
+[package]
+name = "wordlab"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+libc = "0.2"
+imbl = { version = "=7.0.2", features = ["serde"] }
+equivalent = "1"
+[profile.release]
+lto = "thin"
+codegen-units = 1
+[workspace]

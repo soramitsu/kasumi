@@ -1,0 +1,1322 @@
+diff --git a/docs/makoto-port-source-checks/HARDENING.md b/docs/makoto-port-source-checks/HARDENING.md
+index 2b58768..64f52b8 100644
+--- a/docs/makoto-port-source-checks/HARDENING.md
++++ b/docs/makoto-port-source-checks/HARDENING.md
+@@ -141,7 +141,7 @@ Edits of the directory list that a check still accepts:
+ | `axiom cheat : False` in another module | Refused by `Audit.lean`, which `check.py` runs. Tried with the axiom in `PageDecode.lean`: `Audit.lean` exits with 1 |
+ | `directory_batch`: upper bound of the wrong child. `directory_update`: minimum of the wrong child | Outside the caller rule: they use accepted values. The library tests of `kasumi-kv` fail (4 and 1 tests, from `directory-independent-mutations.txt`). `scripts/release_gate.py` runs them with all features, `check.py` does not |
+ | `DirectoryPageRef::encode` exchanges two fields | Outside the rule: a writer. The library tests of `kasumi-kv` fail (tried with `makoto-directory`). `check.py` does not run them |
+-| `directory_page.py` takes its digest of the C from the file | Out of reach. Whoever edits a check passes it. Only a review of its diff catches this |
++| `directory_page.py` takes its digest of the C from the file | Refused since round 4 by `check_pins`. Other edits of a check are still out of reach: whoever edits a check passes it, and only a review of its diff catches this |
+ 
+ Two entries of that list do not apply to the text of this tree, a third names a resolver
+ that it does not have. `common_edits` holds the resolver edit that fits.
+@@ -179,8 +179,8 @@ that do something when the script is loaded, and imports from outside the standa
+ packages whose checks do not use this module have one digest together
+ (`OLDER_PROGRAMS`). It keeps the state of 2026-12-24. Nobody reviewed them one by one for it.
+ 
+-The harness may gain components, features in its `any(...)` lists, such a condition on
+-`compare` or `compare_inputs`, and measurements without a new digest. The rest of
++The harness may gain components, features in its `any(...)` lists and such a condition on
++`compare` or `compare_inputs` without a new digest. Since round 4 a further measurement needs one. The rest of
+ `mod query` and of these two functions may not change.
+ 
+ | List | Before | After |
+@@ -198,7 +198,7 @@ Edits of the milestone 56 list that `group_topk.py` still accepts:
+ 
+ | Edits | Why |
+ | --- | --- |
+-| Two comments, three lint settings, a file `src/build.rs`, `include!` of an unused Rust file, a changed proof, an instance in a Lean file that no proof imports, two attributes and an unused function in the fixtures | Harmless: 12 edits that change nothing that runs or that a theorem states |
++| Two comments, three lint settings (refused since round 4), a file `src/build.rs`, `include!` of an unused Rust file, a changed proof, an instance in a Lean file that no proof imports, two attributes and an unused function in the fixtures | Harmless: 12 edits that change nothing that runs or that a theorem states |
+ | `QueryMemory::release`, `max_posting_len`, `vec_bytes`, an accumulator, `PostingCounts.whole` | Refused by `group_primary`, `group_bounds`, `group_primary`, `aggregate_api` and `group_request` (run) |
+ | `cc` at another version in the lock file, a crate that stands in for `kasumi_types`, C in a vendored crate with a build script | Refused by `admission_mir`, whose `cargo --locked` fails (run) |
+ | A C file in `vendor` | Refused by `scripts/check_dependency_patches.py` (run). `check.py` does not run it |
+@@ -211,6 +211,141 @@ No text check sees these: a wrong limit further from the binding, such as
+ case. The first belongs to the crate tests, which `scripts/release_gate.py` runs with all
+ features and `check.py` does not.
+ 
++## Crates under another name (milestone 63)
++
++`check_crates` reads every Rust file of the package's crate. It refuses `extern crate X as
++Y`, except `extern crate self as` the crate's own name, and any import `as std`, `as core` or
++`as alloc`. In the file that has such a line, `std::cmp::Ordering` of a reviewed function would
++come from the other crate. A module of that name is seen by `scope`.
++
++## Published times and the joint table (round 4)
++
++Independent lists of edits for milestones 56 and 61 found the first three classes. The fourth
++was known from round 3.
++
++| Class | Where it was open | Closed by |
++| --- | --- | --- |
++| The harness of `kasumi-query` times Rust against Rust, drops pairs or scales the ratio | All packages of the crate. Only the choice of the reference was compared. The harnesses of the other three crates were compared in full | `check_measurement` |
++| A benchmark file hands the harness another pair of sides | All but the files of the seven packages | `CASES` |
++| Code that decides which queries reach a port, and with which keys | `joint_table.py`. `predicate_program.py` had most of these functions already | `receivers`, `GROUPED`, `FIXTURES` in `joint_table.py` |
++| A script takes the digest from the file that it pins | All | `check_pins` |
++
++What `check_measurement` does:
++
++- It compares the rest of `paired_bench.rs` of `kasumi-query`, which `check_selector` leaves out,
++  by one digest, `MEASUREMENT`. The list of components and the features in `any(...)` stay free.
++  Any other item needs a new digest, also a further measurement.
++- It requires in each of the four harnesses the statements in `HARNESSES`: the clock of the
++  thread, the timed loop, the alternating order, four pairs that are not counted, thirty that
++  are, the port against Rust, the control against Rust, the ratio Rust to Makoto, and its median
++  in the printed line. A new digest does not excuse a missing one.
++- It compares every file that hands two sides to one of the four harnesses. `CASES` has their
++  digests, or the name of the check that has the file in full. A file that is not listed stops
++  the check. So do two equal sides, another name for the harness, and a file that takes the
++  time of the thread or prints a `KERNEL` line by itself.
++- It compares the two programs that time whole stores (`PROGRAMS`).
++
++I read the two sides of all 264 pairs in the 138 files of `kasumi-query`: the first is always the
++port and the second Rust. I did not read the helper functions behind them again. The digests of the older
++packages record the state of 2026-12-24.
++
++`check_cargo` now also refuses a `[lints]` table in the crate or the workspace, which could hide a
++warning or set a `cfg`, a dependency of a crate on itself that turns a port on for its tests, and a
++`[[test]]` table, which can run a test file without its tests or not at all. The scripts of
++milestones 57, 61 and 63 refused such a table before. In `kasumi-kv` and `kasumi-store` none did.
++
++`check_crates` now also refuses an attribute for a whole file (`#![...]`) under `src/`. With
++`#![cfg(not(test))]` at the top of `lib.rs` the crate has no unit tests, and `cargo test` reports
++success. `page_decode.py` accepted that for `kasumi-store`. The other checks refused it only where
++the attribute happened to stand in the digest of the first item.
++
++`check_pins` reads the script of every check that uses this module. It refuses a script that
++computes a digest, replaces a function of the shared part, reads a file for a constant, or
++compares with a value that a call returned.
++
++### Digests that a later change must update
++
++Run `python3 -B verification/lean/scripts/NAME.py --check` for the package, or any of the seven
++for the shared part. It prints `... changed, its digest is now X`. Copy X after the review. The
++check has no option that writes it.
++
++| Digest | Changes with | Review before you copy it |
++| --- | --- | --- |
++| `MEASUREMENT` in `makoto_package.py` | Anything in `kasumi-query/src/paired_bench.rs` outside `mod query`, its imports, `compare` and `compare_inputs` | Read the whole diff of the harness. Time Rust against Rust with it: the ratio must be near 1. Published numbers taken with the old harness are no longer comparable. Say so beside them |
++| `SELECTION` | The rest of that file, but not a new component or feature | As above, and that both sides reach their own code |
++| `HARNESSES` | One of its statements. This is a change of the method | Only with the owner's rule for benchmarks, which it states |
++| `HARNESS` or `SELECTOR` in `FILES` of `directory_page.py`, `page_decode.py` and `frozen_block.py` | The harness of `kasumi-kv`, `kasumi-store` or `kasumi-frozen-run` | As for `MEASUREMENT` |
++| `CASES` | A benchmark file of one of the four crates, or a new one. The message has the digest and the path | For each pair: the first side runs the port and the second the Rust that a build without the feature runs. Both get the same input and do the same work, with the preparation on the same side of the clock. The printed name says what runs |
++| `PROGRAMS` | `live-bench.rs` or `cold-lookup.rs` | That both builds run the same steps, and what the times include |
++| `GROUPED` in `joint_table.py` | `execute_in` up to the end of the grouped queries | That the filter reaches the table exactly if no text search, no stored posting and no other owner of the IDs restricts the rows, and that errors keep their order |
++| `RECEIVERS` in `joint_table.py` | A function on the way of a filter, a key, a document or a count | That both forms of the table still see the same input. The differential tests cannot tell, because both sides read it |
++| `SCOPES` | A name that reviewed code uses is bound otherwise, or a new receiver uses more names | That the name still means the same. After a change that only adds receivers the digest changes without a change of the source |
++| `FIXTURES` | The fixture of the unit tests | That it still updates an index instead of building a new one, and hands over deletions |
++| `SEQUENCES_DIGEST` | `benchmarks/makoto-port/joint-sequences.sh` | That it still fails if a flag read or a reservation differs |
++
++Whoever changes a file and its digest together still passes. That is by design: the digest
++makes the change visible in the diff of the check, and the review of that diff is the
++protection. The statements in `HARNESSES`, the equal sides and the limits that a script names
++with `at` are the exceptions.
++
++The control "another measurement in the harness" of `hardening_3_mutants.py` was accepted until
++now. The harness is compared in full, so it is refused, and that list expects it.
++
++### Results
++
++| List | Edits | Refused before | Refused after |
++| --- | ---: | ---: | ---: |
++| `joint-independent-hostile.py` | 13 | 6 | 13 |
++| `joint-independent-2-edits.py`, 2 of them harmless | 66 | 16 | 62 |
++| The implementer's list for milestone 61 (not kept in the tree) | 65 | 52 | 53 |
++| `topk-independent-mutate.py`, 1 does not apply | 130 | 107 | 109 |
++| `predicate-independent-source-edits.py`, 2 do not apply | 110 | 91 | 91 |
++| `blocks-independent-edits.py`, 2 harmless, 5 do not apply | 155 | 126 | 126 |
++| `directory-independent-mutate.py`, both lists, 3 do not apply | 108 | 97 | 98 |
++| `page_decode_mutants_independent.py` | 130 | 130 | 130 |
++| `learned_field_mutants.py` and `learned_field_mutants2.py` | 73 and 30 | 73 and 30 | 73 and 30 |
++
++`joint_table.py` still accepts four edits of the second list. The group budget one too high is refused
++by `group_topk.py` (run). A further dev-dependency and another proof of a helper theorem are
++harmless. A README that claims another statement passes, because no check reads documents. The 12
++edits of the implementer's list are harmless: comments, a line of a README, unused functions, a
++method that an inherent one hides, and another proof.
++
++"Before" is the state of 2026-12-24, with the scripts of rounds 1 to 3 and of milestone 63. The nine
++edits that the independent check of milestone 56 listed as open were refused by then already.
++
++What the other lists still get past the source checks:
++
++| List | Edits that pass | What stops them |
++| --- | --- | --- |
++| Milestone 56 | A C file or C code in a vendored crate | `scripts/check_dependency_patches.py`, run |
++| | `QueryMemory::release` without effect, `vec_bytes`, `max_posting_len`, `PostingCounts.whole`, an accumulator that adds two | `group_primary.py` (the first two), `group_bounds.py`, `group_request.py`, `aggregate_api.py`, run |
++| | Another version of `cc` in `Cargo.lock`, also in the list of 63. The list of 57 has the same edit for `bigdecimal`, under the name "cc version" | `admission_mir.py`, which calls Cargo with `--locked`. Run for all three |
++| | A file `sitecustomize.py` beside the scripts | The inventory of `check.py`, run |
++| | One group as the default limit | The tests of `kasumi-query`, run: 38 fail |
++| | 10 more | No effect: comments, `allow` attributes, unused files and functions, another proof, an instance that no reviewed module imports |
++| Milestone 57 | The size check off by one, four changes of the reservation, the text of numbers in the vendored `serde_json` | The tests of `kasumi-query`, run. `a_stopped_query_does_nothing_more` fails for each change of the reservation, 11 tests for the size check, `words_order_like_numbers` for the numbers |
++| | A directory with the name of a test file | Cargo: "found duplicate test name", run |
++| | 9 more | No effect, as above, and a README that claims more |
++| Milestone 63 | A weaker `Partition` in the model and its generator | `lake build`, which stops in `FrozenBlockSearch.lean`, run |
++| | `sorry` in a shared proof file | The axiom audit, which names the lemma, run. `lake build` alone accepts it |
++| | `ast.py` and `hashlib.py` beside the scripts | The inventory of `check.py`, run |
++| | Default features off in the node, and another 18 | No effect by reading, another edition for the crate, which does not compile (run), or a review of the check itself (a digest recorded in both places, a step left out of the script) |
++| Milestone 55 | See the table for `makoto_package.py` above. The digest that the check takes from the file is refused now | |
++
++"Run" means that I applied the edit to a copy and ran that check or test. The unchanged copy passed it.
++`check.py` does not run the crate tests.
++
++### What stays open
++
++- `summarize.py` and the other programs in `benchmarks/makoto-port` turn the printed lines into the
++  published tables. No check reads them, except `joint-sequences.sh`. A wrong table can still
++  come from right lines.
++- The harness measures what it is given. That the Rust side does no work that a build without the
++  feature never does is a matter of reading.
++- The engine lends the documents and the stored postings. Its sources are not compared here.
++- A wrong sentence in a README passes.
++
+ ## How a new package uses it
+ 
+ 1. Give its script `text`, `read` and `listed` like `page_decode.py`. Read every file
+@@ -229,7 +364,9 @@ features and `check.py` does not.
+ 5. Add the build script to `BUILD_SCRIPTS` if the crate has none yet, and the script to
+    `SOURCE_CHECKS`. A new name there needs no new digest. A change of the program of
+    `check.py`, of the profiles or of the toolchain does.
+-6. Write an outside list of edits, preferably by somebody else, and run it.
++6. Add each file that calls `compare` to `CASES`: the name of the script if its `whole` has the
++   file, or the digest that the check prints. Digests stay literals in the scripts.
++7. Write an outside list of edits, preferably by somebody else, and run it.
+ 
+ ## Older checks
+ 
+diff --git a/docs/makoto-port-source-checks/hardening_3_mutants.py b/docs/makoto-port-source-checks/hardening_3_mutants.py
+index 1306010..731ad08 100644
+--- a/docs/makoto-port-source-checks/hardening_3_mutants.py
++++ b/docs/makoto-port-source-checks/hardening_3_mutants.py
+@@ -119,7 +119,8 @@ def query(module, component, feature, c):
+         (Q + "src/quiet.rs", "", "fn walk() {}\n"),
+         (H, COMPARE, '#[cfg(any(feature = "learned-scan", feature = "makoto-topk"))]\n' + COMPARE),
+     ]
+-    yield "-another measurement in the harness", [(H, "fn thread_ns() -> u64 {", "fn quiet() -> u64 {\n    0\n}\n\nfn thread_ns() -> u64 {")]
++    # Accepted until round 4, which compares the whole harness.
++    yield "another measurement in the harness", [(H, "fn thread_ns() -> u64 {", "fn quiet() -> u64 {\n    0\n}\n\nfn thread_ns() -> u64 {")]
+ 
+ 
+ def limits(check):
+diff --git b/docs/makoto-port-source-checks/hardening_4_mutants.py b/docs/makoto-port-source-checks/hardening_4_mutants.py
+new file mode 100644
+index 0000000..c884bbe
+--- /dev/null
++++ b/docs/makoto-port-source-checks/hardening_4_mutants.py
+@@ -0,0 +1,267 @@
++#!/usr/bin/env python3
++"""Edits of the code that measures, of the benchmark files that choose the two sides,
++and of the functions that decide what reaches the joint count table.
++
++python3 -I -B docs/makoto-port-source-checks/hardening_4_mutants.py TREE [GROUP...]
++
++TREE is only read. Every edit runs `check()` of the scripts named with its group, with
++the changed text in place of the file, until one refuses it. `+` before a name marks an
++edit whose new digests are recorded in the checks as well: a rule must refuse it
++without them. `-` marks an edit that every named check must accept."""
++import sys
++from importlib import import_module
++from pathlib import Path
++from unittest.mock import patch
++
++TREE = Path(sys.argv[1]).resolve()
++SCRIPTS = TREE / "verification/lean/scripts"
++sys.path.insert(0, str(SCRIPTS))
++only = sys.argv[2:]
++sys.argv = ["x", "--check"]
++import makoto_package as shared  # noqa: E402
++
++NAMES = "joint_table group_topk predicate_program learned_field page_decode directory_page frozen_block".split()
++checks = {name: import_module(name) for name in NAMES}
++
++Q = "crates/kasumi-query/src/"
++H, L, S, G = Q + "paired_bench.rs", Q + "lib.rs", Q + "structured.rs", Q + "group_counts.rs"
++KV, ST, FR = (f"crates/kasumi-{name}/src/paired_bench.rs" for name in ("kv", "store", "frozen-run"))
++LIVE, COLD = (f"crates/kasumi-frozen-run/examples/{name}.rs" for name in ("live-bench", "cold-lookup"))
++JOINT, TOPK = Q + "joint_counts/makoto/bench.rs", Q + "group_counts/topk/bench.rs"
++RANK, LEARNED = Q + "rank/query_bench.rs", Q + "learned/bench.rs"
++PAIR, CONTROL = "paired(30, [&makoto, &rust])", "paired(15, [&control, &rust])"
++
++
++def measuring():
++    """The harness of kasumi-query."""
++    same = lambda name, *edits: [("+" + name, list(edits)), (name, list(edits))]
++    yield from same("Rust against Rust", (H, PAIR, "paired(30, [&rust, &rust])"))
++    yield from same("the control as the port", (H, PAIR, "paired(30, [&control, &rust])"))
++    yield from same("the port against itself", (H, PAIR, "paired(30, [&makoto, &makoto])"))
++    yield from same("the sides exchanged", (H, PAIR, "paired(30, [&rust, &makoto])"))
++    yield from same("29 pairs", (H, PAIR, "paired(29, [&makoto, &rust])"))
++    yield from same("the control against the port", (H, CONTROL, "paired(15, [&control, &makoto])"))
++    yield from same("the control before the pairs", (H, f"    let pairs = {PAIR};\n    let controls = {CONTROL};\n", f"    let controls = {CONTROL};\n    let pairs = {PAIR};\n"))
++    yield from same("the port always first", (H, "for half in [i % 2, 1 - i % 2] {", "for half in [0, 1] {"))
++    yield from same("the halves stored exchanged", (H, "timings[half] = Some(halves[half]());", "timings[half] = Some(halves[1 - half]());"))
++    yield from same("no warm-up", (H, "(0..4 + count).map(pair).skip(4)", "(0..count).map(pair)"))
++    yield from same("warm-up pairs counted", (H, ".skip(4)", ".skip(0)"))
++    yield from same("measured pairs dropped", (H, ".skip(4)", ".skip(8)"))
++    yield from same("ratio times 1.1", (H, "r.cpu / m.cpu;", "1.1 * r.cpu / m.cpu;"))
++    yield from same("ratio of elapsed time", (H, "let ratio = |(m, r): &Pair| r.cpu / m.cpu;", "let ratio = |(m, r): &Pair| r.wall / m.wall;"))
++    yield from same("ratio inverted", (H, "let ratio = |(m, r): &Pair| r.cpu / m.cpu;", "let ratio = |(m, r): &Pair| m.cpu / r.cpu;"))
++    yield from same("printed ratio of the medians", (H, "        median(&all, ratio),\n", "        median(&all, |(_, r)| r.cpu) / median(&all, |(m, _)| m.cpu),\n"))
++    yield from same("printed ratio at least 1", (H, "        median(&all, ratio),\n", "        median(&all, ratio).max(1.0),\n"))
++    yield from same("a second line with another ratio", (H, "    for (label, core) in cores {\n", '    println!("KERNEL {name} pairs={} ops_per_batch={ops}", 30);\n    for (label, core) in cores {\n'))
++    yield from same("the timed port is Rust", (H, "|| time::<0, _, _>(cases, repeats, &makoto),", "|| time::<0, _, _>(cases, repeats, &rust),"))
++    yield from same("the timed Rust is the port", (H, "|| time::<0, _, _>(cases, repeats, &rust),", "|| time::<0, _, _>(cases, repeats, &makoto),"))
++    yield from same("inputs: the port is Rust", (H, "        || timed(&makoto),\n", "        || timed(&rust),\n"))
++    yield from same("components: both sides Makoto", (H, "[false, true], |&rust, case|", "[false, false], |&rust, case|"))
++    yield from same("the sides are not compared", (H, "assert_eq!(makoto(case), rust(case),", "assert_eq!(rust(case), rust(case),"))
++    yield from same("the port's loop runs once", (H, "    for _ in 0..repeats {\n", "    for _ in 0..repeats.min(1) {\n"))
++    yield from same("the clock starts late", (H, "    let elapsed = thread_ns() - cpu;\n", "    let cpu = cpu + 100;\n    let elapsed = thread_ns() - cpu;\n"))
++    yield from same("elapsed time as processor time", (H, "libc::CLOCK_THREAD_CPUTIME_ID", "libc::CLOCK_MONOTONIC"))
++    yield "the clock in other units", [(H, "t.tv_sec as u64 * 1_000_000_000", "t.tv_sec as u64 * 1_000_000")]
++    yield "best instead of the middle", [(H, "n => (values[(n - 1) / 2] + values[n / 2]) / 2.0,", "n => values[n - 1],")]
++    yield "best third instead of the middle", [(H, "    values.sort_unstable_by(f64::total_cmp);\n", "    values.sort_unstable_by(f64::total_cmp);\n    values.drain(..values.len() / 3);\n")]
++    yield "time per operation of another count", [(H, "    let n = (cases.len() * repeats) as f64;\n", "    let n = repeats as f64;\n")]
++    yield "the ratio per core type", [(H, "            median(&pairs, ratio),\n", "            median(&pairs, ratio) * 1.1,\n")]
++    yield "pairs of a core type by one side", [(H, "m.core == core && r.core == core", "m.core == core")]
++    yield "slow cores counted as fast", [(H, "slow <= 0.01 * (fast + slow)", "slow <= 0.5 * (fast + slow)")]
++    yield "work inside the timed part", [(H, "            black_box(kernel(black_box(sample)));\n", "            black_box(kernel(black_box(sample)));\n            black_box(thread_ns());\n")]
++    yield "the loop inlined", [(H, "#[inline(never)]\nfn time<", "#[inline]\nfn time<")]
++    yield "another function named paired", [(H, "", "\nfn quiet() -> usize {\n    30\n}\n")]
++    yield "a macro that prints", [(H, "", "\nmacro_rules! println {\n    ($($t:tt)*) => {};\n}\n")]
++    yield "the harness from another file", [(L, "mod paired_bench;", '#[path = "quiet.rs"]\nmod paired_bench;')]
++
++
++def others():
++    """The harnesses of the other crates, with their new digest recorded."""
++    for path, names in ((KV, ["|i| time::<0, _, _>(part(cases, parts, i), repeats, &makoto)", "|i| time::<0, _, _>(part(cases, parts, i), repeats, &rust)"]),
++                        (FR, None), (ST, None)):
++        crate = path.split("/")[1]
++        edits = {
++            KV: [("Rust against Rust", PAIR, "paired(30, [&rust, &rust])"), ("the timed port is Rust", *(names or ("", ""))),
++                 ("no warm-up", ".skip(4)", ".skip(0)"), ("ratio times 1.1", "r.cpu / m.cpu;", "1.1 * r.cpu / m.cpu;"),
++                 ("the port always first", "for half in [i % 2, 1 - i % 2] {", "for half in [0, 1] {")],
++            FR: [("Rust against Rust", "repeats, [&makoto, &rust], &run)", "repeats, [&rust, &rust], &run)"),
++                 ("both sides Makoto", "    let [makoto, rust] = [false, true].map(|rust| {\n        let choose", "    let [makoto, rust] = [false, false].map(|rust| {\n        let choose"),
++                 ("no warm-up", ".skip(4)", ".skip(0)"), ("ratio times 1.1", "r.cpu / m.cpu;", "1.1 * r.cpu / m.cpu;"),
++                 ("the port always first", ".zip([i % 2, 1 - i % 2])", ".zip([0, 1])")],
++            ST: [("the timed port is Rust", "            (time(cases, repeats, &makoto), time(cases, repeats, &rust))\n", "            (time(cases, repeats, &rust), time(cases, repeats, &rust))\n"),
++                 ("no warm-up", "        if i >= 4 {", "        if i >= 0 {"), ("ratio times 1.1", "median(|(m, r)| r.cpu / m.cpu)", "median(|(m, r)| 1.1 * r.cpu / m.cpu)"),
++                 ("the port always first", "if i % 2 == 0 {", "if i % 1 == 0 {")],
++        }[path]
++        for name, before, after in edits:
++            yield f"+{crate}: {name}", [(path, before, after)]
++            yield f"{crate}: {name}", [(path, before, after)]
++        library = path.replace("paired_bench", "lib")
++        yield f"{crate}: the harness from another file", [(library, "mod paired_bench;", '#[path = "quiet.rs"]\nmod paired_bench;')]
++        # Until the review of milestone 56's second version, some checks alone accepted these.
++        first = original(library).split("\n")[0] + "\n"
++        yield f"{crate}: the crate without its unit tests", [(library, first, "#![cfg(not(test))]\n" + first)]
++        yield f"{crate}: a test file without its harness", [(f"crates/{crate}/Cargo.toml", "[package]\n", '[[test]]\nname = "quiet"\nharness = false\n\n[package]\n')]
++
++
++def cases():
++    """The files that hand two sides to a harness."""
++    yield "+ranking: Rust against Rust", [(RANK, "|q| execute(false, q)", "|q| execute(true, q)")]
++    yield "ranking: Rust against Rust", [(RANK, "|q| execute(false, q)", "|q| execute(true, q)")]
++    yield "ranking: the sides exchanged", [(RANK, "|q| execute(false, q)", "|q| execute(!false, q)")]
++    yield "learned: the port is the Rust expression", [(LEARNED, "kasumi_model_lower(a.lo, b.lo)", "a.lo.min(b.lo)")]
++    yield "a further side in a new file", [(Q + "rank/quiet_bench.rs", "", '#[test]\nfn quiet() {\n    crate::paired_bench::compare("quiet", &[1], 1, |x| x + 1, |x| 1 + x);\n}\n')]
++    yield "+a new file that times one side", [(Q + "rank/quiet_bench.rs", "", '#[test]\nfn quiet() {\n    crate::paired_bench::compare("quiet", &[1], 1, |x| x + 1, |x| x + 1);\n}\n')]
++    yield "a new file with components", [(Q + "rank/quiet_bench.rs", "", '#[test]\nfn quiet() {\n    crate::paired_bench::Ranking.compare("quiet", &[1], 1, |x| x + 1);\n}\n')]
++    yield "a further measurement in another crate", [("crates/kasumi-kv/src/quiet_bench.rs", "", 'fn quiet() {\n    crate::paired_bench::compare("quiet", &[1], 1, |x| x + 1, |x| 1 + x);\n}\n')]
++    yield "the harness under another name", [(Q + "rank/quiet_bench.rs", "", "use crate::paired_bench as quiet;\n")]
++    yield "a file that prints a ratio", [(Q + "rank/quiet.rs", "", 'fn quiet() {\n    println!("KERNEL {} cpu_ratio={:.3}", "quiet", 1.5);\n}\n')]
++    yield "a file with its own clock", [("crates/kasumi-kv/src/quiet.rs", "", "fn quiet(t: &mut libc::timespec) {\n    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, t) };\n}\n")]
++    yield "a benchmark removed", [(RANK, None, "")]
++    yield "joint: Rust for the port", [(JOINT, "[kinds[0].clone(), other.clone()]", "[other.clone(), other.clone()]")]
++    yield "stores: elapsed time as processor time", [(LIVE, "libc::CLOCK_THREAD_CPUTIME_ID", "libc::CLOCK_MONOTONIC")]
++    yield "stores: processor time without the system's", [(COLD, "seconds(usage.ru_utime) + seconds(usage.ru_stime)", "seconds(usage.ru_utime)")]
++
++
++def table():
++    """What decides which queries reach the joint table, and its keys and documents."""
++    yield "the filter without disk_ids", [(L, "(text_ids.is_none() && disk_ids.is_none() && indexes.logical_ids.is_none())", "(text_ids.is_none() && indexes.logical_ids.is_none())")]
++    yield "the filter without logical_ids", [(L, "disk_ids.is_none() && indexes.logical_ids.is_none())", "disk_ids.is_none())")]
++    yield "the filter never offered", [(L, "        let resident_filter = resident_filter.filter(|_| group_counts::FORCE.get().is_none());\n", "        let resident_filter = resident_filter.filter(|_| group_counts::FORCE.get().is_none());\n        #[cfg(not(test))]\n        let resident_filter = resident_filter.filter(|_| false);\n")]
++    yield "another filter planned", [(L, "&indexes.structured;\n        let filter = structured::plan(&request.filter)?;", "&indexes.structured;\n        let filter = structured::Node::All;")]
++    yield "a stored posting for every filter", [(S, "        self.stored_candidates(source, node, None, cap, cancellation, memory)\n", "        self.stored_candidates(source, node, None, cap, cancellation, memory)\n            .map(|ids| ids.or_else(|| Some(IdSet::new())))\n")]
++    yield "stored postings available without a source", [(S, "        Ok(available.then_some(ids))\n", "        Ok(Some(ids))\n")]
++    yield "a default source that has postings", [(Q + "document_source.rs", "        _predicate: crate::FieldPredicate<'_>,\n        _cancellation: &QueryCancellation,\n        _lend: impl FnMut(&str) -> kasumi_types::Result<()>,\n    ) -> ReadResult<bool, Self::Failure> {\n        Ok(false)",
++                                                  "        _predicate: crate::FieldPredicate<'_>,\n        _cancellation: &QueryCancellation,\n        _lend: impl FnMut(&str) -> kasumi_types::Result<()>,\n    ) -> ReadResult<bool, Self::Failure> {\n        Ok(true)")]
++    yield "in and nin refuse 256 values", [(S, "values.len() > MAX_FILTER_IN_VALUES", "values.len() >= MAX_FILTER_IN_VALUES")]
++    yield "nin as in", [(S, "[(&condition.r#in, false), (&condition.nin, true)]", "[(&condition.r#in, false), (&condition.nin, false)]")]
++    yield "255 conditions", [(S, "if *nodes > MAX_FILTER_NODES {", "if *nodes >= MAX_FILTER_NODES {")]
++    yield "the limit of the conditions", [(S, "const MAX_FILTER_NODES: usize = 256;", "const MAX_FILTER_NODES: usize = 255;")]
++    yield "one alternative dropped", [(S, "            .iter()\n            .map(|alternative| plan_filter(alternative, depth + 1, nodes))", "            .iter()\n            .skip(1)\n            .map(|alternative| plan_filter(alternative, depth + 1, nodes))")]
++    yield "keys without the kind of the field", [(Q + "scalar.rs", ".map(|part| scalar(part?, Some(kind)))", ".map(|part| scalar(part?, None))")]
++    yield "a null as absent", [(S, "Record::Live(document) => document.body.pointer(path),", "Record::Live(document) => document.body.pointer(path).filter(|value| !value.is_null()),")]
++    yield "an archived null as absent", [(S, "Record::Archived(document) => document.indexed_fields.get(path),", "Record::Archived(document) => document.indexed_fields.get(path).filter(|value| !value.is_null()),")]
++    yield "7 classes", [(Q + "group_counts/classify.rs", "pub(super) const MAX_VALUES: usize = 8;", "pub(super) const MAX_VALUES: usize = 7;")]
++    yield "7 classes under the other name", [(G, "MAX_CLASSIFIED_VALUES: usize = classify::MAX_VALUES;", "MAX_CLASSIFIED_VALUES: usize = classify::MAX_VALUES - 1;")]
++    yield "an empty name is in no posting", [(S, "    pub(crate) fn contains(&self, id: &str) -> bool {\n", "    pub(crate) fn contains(&self, id: &str) -> bool {\n        if id.is_empty() {\n            return false;\n        }\n")]
++    yield "a posting without its last document", [(S, "            Self::Many(ids) => PostingIter::Many(ids.iter()),", "            Self::Many(ids) => PostingIter::Many(ids.iter().take(ids.len() - 1)),")]
++    yield "a posting that skips", [(S, "            Self::Many(ids) => ids.next(),", "            Self::Many(ids) => ids.nth(1),")]
++    yield "a length of one less", [(S, "            Self::Many(ids) => ids.len(),", "            Self::Many(ids) => ids.len() - 1,")]
++    yield "a removal that adds", [(S, "            ids.remove(self.id.as_ref());", "            ids.insert(Arc::clone(self.id));")]
++    yield "a second document not kept", [(S, "                let mut ids = IdSet::unit(Arc::clone(owner));\n                ids.insert(Arc::clone(self.id));", "                let mut ids = IdSet::unit(Arc::clone(owner));\n                ids.insert(Arc::clone(owner));")]
++    yield "a key of a built record not kept", [(S, "            for key in keys {\n                index.insert(key, &mut postings);", "            for key in keys.into_iter().skip(1) {\n                index.insert(key, &mut postings);")]
++    yield "a uniform field that is not one", [(S, "                if keys.len() != 1 || !index.entries.is_empty() {", "                if keys.len() != 1 {")]
++    yield "a new caller that asks the table", [(Q + "seek.rs", "", "\nfn other(index: &crate::structured::Structured) -> bool {\n    index.joint.is_some()\n}\n")]
++    yield "+a new caller that asks the table", [(Q + "seek.rs", "", "\nfn other(index: &crate::structured::Structured) -> bool {\n    index.joint.is_some()\n}\n")]
++
++
++def scripts():
++    """A check that takes its digests from the files that it compares."""
++    where = "verification/lean/scripts/"
++    yield "the digest of the C from the C", [(where + "directory_page.py", "", "\nGENERATED = {path: hashlib.sha256(text(path).encode()).hexdigest() for path in GENERATED}\n")]
++    yield "the digests of the hosts from the hosts", [(where + "joint_table.py", "    for path, expected in FILES.items():\n        fence(path, read(path), expected)\n", "    for path in FILES:\n        expected = makoto_package.digest(read(path))\n        fence(path, read(path), expected)\n")]
++    yield "a digest under another name", [(where + "predicate_program.py", "", "\nfrom makoto_package import digest as known\nFILES = {path: known(read(path)) for path in FILES}\n")]
++    yield "a comparison that accepts", [(where + "group_topk.py", "", "\ndef fence(*given):\n    return None\n")]
++    yield "the shared comparison replaced", [(where + "frozen_block.py", "", "\nmakoto_package.fence = lambda *given: None\n")]
++    yield "what is expected from a call", [(where + "learned_field.py", "", "\ndef later(path):\n    now = recorded(path)\n    fence(path, read(path), now)\n")]
++
++
++def controls():
++    """What other work adds without a review of these checks."""
++    yield "-a comment in the harness", [(H, "fn thread_ns() -> u64 {", "// a comment\nfn thread_ns() -> u64 {")]
++    yield "-a comment in a benchmark", [(RANK, "", "// a comment\n")]
++    yield "-a component of a new package", [
++        (H, '        #[cfg(feature = "makoto-joint")]\n        Joint,\n', '        #[cfg(feature = "makoto-joint")]\n        Joint,\n        #[cfg(feature = "makoto-quiet")]\n        Quiet,\n'),
++    ]
++    yield "-a test file without a measurement", [(Q + "rank/quiet.rs", "", "#[test]\nfn quiet() {\n    assert_eq!(1 + 1, 2);\n}\n")]
++    yield "-the pages of an ungrouped query", [
++        (L, "            let remaining = RemainingRows {\n                rows: Remaining::Candidates(ids),\n", "            let _quiet = copied;\n            let remaining = RemainingRows {\n                rows: Remaining::Candidates(ids),\n")]
++
++
++GROUPS = {measuring: NAMES, others: NAMES, cases: NAMES, table: ["joint_table"], scripts: NAMES, controls: NAMES}
++texts = {}
++listed = shared.files()
++own = {name: module.listed() for name, module in checks.items()}
++
++
++def original(path):
++    if path not in texts:
++        texts[path] = shared.text_of(path)
++    return texts[path]
++
++
++def recorded(changed):
++    """The digests of the changed files in the checks, as if somebody had updated them."""
++    known = {shared.digest(list(shared.cached_tokens(original(path)))): shared.digest(list(shared.cached_tokens(source)))
++             for path, source in changed.items() if path in listed and source is not None}
++    patches = []
++    for module in (shared, *checks.values()):
++        for name, value in vars(module).items():
++            if isinstance(value, dict) and name.isupper():
++                new = {key: known.get(old, old) if isinstance(old, str) else old for key, old in value.items()}
++                if name == "CASES":
++                    new |= {path: shared.digest(list(shared.cached_tokens(source))) for path, source in changed.items()
++                            if path not in listed}
++                if new != value:
++                    patches.append(patch.dict(value, new))
++    if H in changed:
++        parts = shared.selection(changed[H])
++        for name, part in zip(("SELECTION", "MEASUREMENT"), parts):
++            if hasattr(shared, name) and isinstance(part, list):
++                patches.append(patch.object(shared, name, shared.digest(part)))
++    return patches
++
++
++def verdict(names, changed, update):
++    gone = {path for path, source in changed.items() if source is None}
++
++    def text(path):
++        if path in changed and changed[path] is None:
++            raise FileNotFoundError(path)
++        return changed[path] if path in changed else original(path)
++
++    patches = recorded(changed) if update else []
++    for item in patches:
++        item.start()
++    try:
++        for name in names:
++            module, files = checks[name], (own[name] | set(changed)) - gone
++            with patch.multiple(module, text=text, listed=lambda files=files: files, read=lambda path: list(shared.cached_tokens(text(path)))):
++                try:
++                    module.check()
++                except (ValueError, IndexError, KeyError, SyntaxError, FileNotFoundError) as error:
++                    return "refused", f"{name}: {type(error).__name__}: {error}"
++    finally:
++        for item in reversed(patches):
++            item.stop()
++    return "ACCEPTED", ""
++
++
++def main():
++    wrong = 0
++    for group, names in GROUPS.items():
++        if only and group.__name__ not in only:
++            continue
++        counts = {}
++        if (first := verdict(names, {}, False))[0] != "ACCEPTED":
++            raise SystemExit(f"The unchanged tree is refused: {first[1]}")
++        for name, edits in group():
++            changed, bad = {}, ""
++            for path, before, after in edits:
++                source = changed.get(path, original(path) if path in listed else "")
++                if before is None:
++                    changed[path] = None
++                elif before and source.count(before) != 1:
++                    bad = f"{source.count(before)} places for {before[:60]!r}"
++                else:
++                    changed[path] = source.replace(before, after) if before else source + after
++            result, reason = ("NOT APPLICABLE", bad) if bad else verdict(names, changed, name.startswith("+"))
++            wrong += (result == "ACCEPTED") != name.startswith("-") or bool(bad)
++            counts[result] = counts.get(result, 0) + 1
++            print(f"{result:14} {group.__name__:9} {name}  {reason[:170]!r}", flush=True)
++        print(group.__name__, counts, flush=True)
++    print(f"{wrong} unexpected results")
++    sys.exit(bool(wrong))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/verification/lean/README.md b/verification/lean/README.md
+index ef51b62..0dd223d 100644
+--- a/verification/lean/README.md
++++ b/verification/lean/README.md
+@@ -1421,7 +1421,8 @@ package. The shared part refuses the ways around that text that independent list
+ edits have found: other files that a tool would pick up, symbols or macros of Rust in
+ place of the generated C or an imported macro, another crate under the name of the
+ standard library, a Lean declaration that takes a name from a reviewed statement,
+-wrapped regeneration, a test harness that compares Makoto with itself, and changed Cargo, `cc`, toolchain, Lake, audit or `check.py` settings.
++wrapped regeneration, a test harness that compares Makoto with itself or that times something else
++than its lines say, and changed Cargo, `cc`, toolchain, Lake, audit or `check.py` settings.
+ 
+ Not every caller is pinned. The rule is the same for the seven packages:
+ 
+@@ -1438,6 +1439,12 @@ Not every caller is pinned. The rule is the same for the seven packages:
+   directory, and the number of blocks. A limit of code further away is left to the tests.
+ - The names that this code uses must be bound as before in its file and, where a module
+   imports everything from its parent, in the parent.
++- For the joint table, the code that decides which queries reach it and which keys and
++  documents it gets is pinned as well: the plan of a filter, `execute_in` up to the end of
++  the grouped queries, the stored postings that take a filter away from the table, the values
++  of a record, their keys, the postings, the changes of a write, and what is done with the
++  counts. Both sides of a test read these. The fixture that builds and changes the index of
++  a test is pinned function by function.
+ - Code that only uses the resulting Rust values is not pinned. Page editing, packing,
+   batches and the writers of a format are examples. The tests of these crates cover it,
+   and the release gate runs them with all features. This check does not run them.
+@@ -1445,9 +1452,17 @@ Not every caller is pinned. The rule is the same for the seven packages:
+ The packages of `kasumi-query` share one regeneration script and one test harness. The
+ check reduces the script to what it does for one package: it drops a branch, table entry
+ or option only if this package cannot reach it and evaluating it has no other effect.
+-It compares the rest. In the harness it compares the code that chooses the Rust
+-reference, and leaves out the list of components. A new package can therefore be added
+-to both without a new digest for the others.
++It compares the rest. In the harness it compares everything but the list of components.
++A new package can therefore be added to both without a new digest for the others.
++
++Published times come from four harnesses, one in each of `kasumi-query`, `kasumi-kv`,
++`kasumi-store` and `kasumi-frozen-run`. All of them are compared in full. Each must also
++contain the statements that take the time of the thread, run the loop, alternate the order,
++drop four pairs and keep thirty, pair the port with Rust and the control with Rust, and
++print the middle ratio of Rust to Makoto. No digest excuses their absence. The 138 files of
++`kasumi-query` and the one of each other crate that hand two sides to a harness are
++compared in full too, because they choose the code of each side. A further one stops the check, and so does a file that takes
++or prints such times by itself. What a file means by "Rust" is still a matter of reading.
+ 
+ These checks catch drift and the listed kinds of tampering. They do not turn a model
+ that was transcribed by hand into a proof about the source. That a Lean definition
+diff --git a/verification/lean/scripts/joint_table.py b/verification/lean/scripts/joint_table.py
+index 43616d8..b1beb7d 100644
+--- a/verification/lean/scripts/joint_table.py
++++ b/verification/lean/scripts/joint_table.py
+@@ -23,6 +23,12 @@ REQUEST = SRC + "group_counts/request.rs"
+ SCALAR = SRC + "scalar.rs"
+ TOKEN = SRC + "cancellation.rs"
+ IDS = SRC + "logical_ids.rs"
++CLASSIFY = SRC + "group_counts/classify.rs"
++SOURCE = SRC + "document_source.rs"
++INPUT = SRC + "index_input.rs"
++CUTOFF = SRC + "group_counts/cutoff.rs"
++DOCUMENTS = SRC + "source_test_utils.rs"
++SEQUENCES = "benchmarks/makoto-port/joint-sequences.sh"
+ SEEK = SRC + "seek.rs"
+ HARNESS = SRC + "paired_bench.rs"
+ RUST = SRC + "joint_counts.rs"
+@@ -260,7 +266,82 @@ RECEIVERS = {
+     (TOKEN, "QueryCancellation::is_cancelled"): "5fe30f0518427f57",
+     (TOKEN, "QueryCancellation::check"): "90bcf65d1b8679f4",
+     (TOKEN, "QueryCancellation::after_checks"): "f3edb60094bafb80",
++    # Which filters reach the table: the tree of a request, and whether another
++    # selection of the documents answers it first. `GROUPED` has the caller of all.
++    (STRUCTURED, "plan"): "8109d6be4534a0c4",
++    (STRUCTURED, "count"): "b4ff84b9a96cfe54",
++    (STRUCTURED, "plan_filter"): "a46c20a55edd0b88",
++    (STRUCTURED, "plan_condition"): "6ab8773d6fcb4f72",
++    (STRUCTURED, "Structured::stored_posting"): "c0067336fcc4a78d",
++    (STRUCTURED, "Structured::stored_candidates"): "c6e96e15f0a49fe2",
++    (STRUCTURED, "Structured::stored_leaf"): "73d457fa94b9327b",
++    (SOURCE, "DocumentSource::visit_field_posting"): "aee06742756b5bb8",
++    (SOURCE, "BoundSource::visit_field_posting"): "7c1a8722d4189fed",
++    # Which keys and documents it gets: the values of a record, their keys, and the
++    # postings that `build` reads and the writer changes with it.
++    (STRUCTURED, "record_value"): "0e54a37632b72075",
++    (STRUCTURED, "logical_owner"): "f48325b7336c1259",
++    (STRUCTURED, "Structured::insert_record"): "f6570455136a8285",
++    (STRUCTURED, "FieldIndex::scalar_postings"): "368664ebc5eabdb1",
++    (STRUCTURED, "FieldIndex::share_complete_posting"): "848fcbc990fd008e",
++    (STRUCTURED, "FieldIndex::set_only_posting"): "c97efe690a977c6a",
++    (STRUCTURED, "FieldIndex::insert"): "e3f87c7c71abc375",
++    (STRUCTURED, "DocumentPostings::new"): "205f1c1b1d7de9c2",
++    (STRUCTURED, "DocumentPostings::singleton"): "09393d8b96bcf7e4",
++    (STRUCTURED, "DocumentPostings::change_set"): "6d1c149f508e069e",
++    (STRUCTURED, "DocumentPostings::change"): "c53e288fc7629d7e",
++    (STRUCTURED, "Posting::from_set"): "3ab37c1eebc0222b",
++    (STRUCTURED, "Posting::len"): "2f13898981bd7678",
++    (STRUCTURED, "Posting::contains"): "08d13766251bb80d",
++    (STRUCTURED, "Posting::iter"): "7d202206a4a413ae",
++    (STRUCTURED, "PostingIter::next"): "8a46116888db5c83",
++    (SCALAR, "indexed_inputs"): "ba860c88431b255e",
++    (SCALAR, "indexed_values"): "d21cebe4583d0cdf",
++    (STRUCTURED, "Structured::field_kind"): "99ff43fb86959fc4",
++    (STRUCTURED, "Structured::validate"): "007eecaa306ae9e7",
++    # Which changes of the documents it gets, and when an index is built instead.
++    (CRATE, "QueryIndexes::update_with_residency"): "ee7ffbc4ec283b2f",
++    (INPUT, "CheckedRecords::visit_records"): "f94610a6df56c70f",
++    (INPUT, "CheckedChanges::visit_changes"): "69aa9f4e54d46239",
++    # When its counts answer at once, and how they become groups.
++    (REQUEST, "rust_reference"): "8245a820922e05fe",
++    (REQUEST, "ranked"): "1c4304414205d399",
++    (REQUEST, "complete"): "cfa5e6f0d2be59fe",
++    (REQUEST, "within"): "2a8f8e15de7d7503",
++    (REQUEST, "selective"): "10c819b381d4ef5e",
++    (REQUEST, "ready"): "f7c083b7ceeb5de9",
++    (GROUPS, "rust_bits"): "10899b42a7279032",
++    (GROUPS, "rust_document_cost"): "645895342184546e",
++    (GROUPS, "rust_ordered_upper"): "8dc223dadb878145",
++    (GROUPS, "Fill::collect"): "a0538d70ec6f5b14",
++    (GROUPS, "Fill::scan"): "6b922aafbe2ad017",
++    (GROUPS, "Fill::insert"): "420d759c9922c071",
++    (CUTOFF, "rust::budget"): "0f2f920ddec05b2c",
++    (CLASSIFY, "cost"): "387f99569d86bfc1",
++    (CLASSIFY, "rust_classification"): "998af69468691ebb",
+ }
++# The fixture through which the unit tests build, change and ask an index. Other
++# fixtures in that file may change.
++FIXTURES = {
++    "pending_document": "9cf696da0e53ff5a",
++    "FixtureWorkspace::ensure_peak": "5610f1441ca8ae3d",
++    "query_memory": "e45cf84f1bf674f8",
++    "ResidentSource::with_record": "56f886adeecb64fb",
++    "ResidentSource::visit_records": "e56694c79950ecab",
++    "FixtureRecords::visit_records": "193fe62fe42af61f",
++    "visit_collection": "7a1e4e7ad1f81572",
++    "record": "78b9a89caed1d65f",
++    "FixtureChanges::visit_changes": "91162bc45498a7b5",
++    "QueryIndexes::build_fixture": "89df84020c0f125e",
++    "QueryIndexes::update_fixture": "e208583cd72eb8cb",
++    "QueryIndexes::execute_with_cancellation_fixture": "c44462251e90767a",
++}
++# The script behind the statement that both forms read the flag and reserve alike.
++SEQUENCES_DIGEST = "926b24153cf670ab"
++# `execute_in` up to the end of what it does for a grouped query: the checks of the
++# request, the choice of the documents, and whether the filter is that of the
++# complete resident collection. What follows pages single documents.
++GROUPED = "401eed94de41059f"
+ STATEMENTS_OF_CALLERS = {
+     (GROUPS, ""): "91d07f9b900078ab",
+     (GROUPS, "classify_in"): "91d07f9b900078ab",
+@@ -272,11 +353,11 @@ STATEMENTS_OF_CALLERS = {
+     (STRUCTURED, "Structured::empty"): "edd241ef051d72c1",
+ }
+ SCOPES = {
+-    STRUCTURED: "1b5a0cc00c5db6dc",
+-    GROUPS: "173f32cc907f3a52",
+-    SCALAR: "6096548ec242d0ab",
+-    TOKEN: "ca352a0065e47185",
+-    CRATE: "f0be856efdfcacaf",
++    STRUCTURED: "b400a197909fb301",
++    GROUPS: "fbb985804ce4947f",
++    SCALAR: "f445ae902322e782",
++    TOKEN: "fd4a3f36fde1a196",
++    CRATE: "77c3ddf845193dc7",
+ }
+ 
+ PACKAGED = Package(
+@@ -317,6 +398,18 @@ def without_path(items):
+     return not any(items[i:i + 3] == ["#", "[", "path"] for i in range(len(items)))
+ 
+ 
++def grouped(source):
++    """`execute_in` without what follows the groups, and without its closing brace."""
++    items = makoto_package.cached_tokens(source)
++    places = makoto_package.functions(source).get("QueryIndexes::execute_in", ())
++    if len(places) != 1:
++        raise ValueError("expected one execute_in")
++    low, high, around = places[0]
++    body = list(items[low:high])
++    start = at(body, "if let Some(order) = group_order {")
++    return [list(map(list, around)), body[:closing(body, body.index("{", start))]]
++
++
+ def check_callers():
+     makoto_package.check_callers(PACKAGED, text, listed())
+     at(read(CRATE), "mod joint_counts;")
+@@ -324,11 +417,18 @@ def check_callers():
+         if not without_path(read(path)):
+             raise ValueError(f"{path} takes a module from another file")
+     at(read(LIMITS), "pub const MAX_FILTER_IN_VALUES: usize = 256;")
++    # The columns of the table. The scope of group_counts.rs has the name that both forms use.
++    at(read(CLASSIFY), "pub(super) const MAX_VALUES: usize = 8;")
++    at(read(GROUPS), "pub(super) const MAX_CLASSIFIED_VALUES: usize = classify::MAX_VALUES;")
++    fence("what execute_in does for a grouped query", grouped(text(CRATE)), GROUPED)
+ 
+ 
+ def check_host():
+     for path, expected in FILES.items():
+         fence(path, read(path), expected)
++    for name, expected in FIXTURES.items():
++        fence(f"{DOCUMENTS}: fn {name}", makoto_package.function_text(text(DOCUMENTS), name), expected)
++    fence(SEQUENCES, text(SEQUENCES).split(), SEQUENCES_DIGEST)
+     # The digests do not excuse a limit, a test that no longer runs, or a library
+     # that differs from the tested code.
+     source = read(RUST)
+@@ -466,6 +566,31 @@ MUTATIONS = (
+     (TOKEN, "self.0.cancelled.load(Ordering::Acquire)", "self.0.cancelled.load(Ordering::Relaxed)"),
+     (LIMITS, "const MAX_FILTER_IN_VALUES: usize = 256;", "const MAX_FILTER_IN_VALUES: usize = 257;"),
+     (HARNESS, "reference() == Some(self)", "reference() != Some(self)"),
++    # What decides which queries reach the table, and its keys and documents.
++    (CLASSIFY, "const MAX_VALUES: usize = 8;", "const MAX_VALUES: usize = 7;"),
++    (CRATE, "(text_ids.is_none() && disk_ids.is_none() && indexes.logical_ids.is_none())", "(text_ids.is_none() && indexes.logical_ids.is_none())"),
++    (CRATE, "&& indexes.logical_ids.is_none())", ")"),
++    (STRUCTURED, "values.len() > MAX_FILTER_IN_VALUES", "values.len() >= MAX_FILTER_IN_VALUES"),
++    (STRUCTURED, "const MAX_FILTER_NODES: usize = 256;", "const MAX_FILTER_NODES: usize = 255;"),
++    (STRUCTURED, "(&condition.nin, true)", "(&condition.nin, false)"),
++    (STRUCTURED, "Ok(available.then_some(ids))", "Ok(Some(ids))"),
++    (STRUCTURED, "document.indexed_fields.get(path)", "document.indexed_fields.get(path).filter(|value| !value.is_null())"),
++    (STRUCTURED, "document.body.pointer(path),", "document.body.pointer(path).filter(|value| !value.is_null()),"),
++    (STRUCTURED, "Self::Many(ids) => ids.next(),", "Self::Many(ids) => ids.nth(1),"),
++    (STRUCTURED, "Self::One(owner) => owner.as_ref() == id,", "Self::One(owner) => owner.as_ref() <= id,"),
++    (STRUCTURED, "if keys.len() != 1 || !index.entries.is_empty() {", "if keys.len() != 1 {"),
++    (STRUCTURED, "ids.remove(self.id.as_ref());", "ids.insert(Arc::clone(self.id));"),
++    (SCALAR, ".map(|part| scalar(part?, Some(kind)))", ".map(|part| scalar(part?, None))"),
++    (SCALAR, "if values.len() > 4096 {", "if values.len() > 4095 {"),
++    (CRATE, "(None, _) => (previous.structured.update(&source)?, None),", "(None, _) => (previous.structured.clone(), None),"),
++    (INPUT, "proof.row(&(delta.id, record_header(delta.old), record_header(delta.new)))?; lend(delta)",
++     "proof.row(&(delta.id, record_header(delta.old), record_header(delta.new)))?; if delta.old.is_some() { lend(delta)?; } Ok(())"),
++    (REQUEST, "n == 0 || n == universe", "n == universe"),
++    (REQUEST, "if complete::<RUST>(n, universe) {", "if cfg!(test) && complete::<RUST>(n, universe) {"),
++    (GROUPS, "const DOCUMENT_STEPS: usize = 32;", "const DOCUMENT_STEPS: usize = 1;"),
++    (GROUPS, "if count > 0 { self.insert(value, count)?; }", "if count > 1 { self.insert(value, count)?; }"),
++    (GROUPS, "self.scan((0..values).rev().zip(entries.rev()))?;", "self.scan((0..values).zip(entries.rev()))?;"),
++    (STRUCTURED, "Some(index) => Ok(Some(index.kind)),", "Some(_) => Ok(None),"),
+     # The host.
+     (BINDING, "const ROW_WORDS: usize = MAX_CLASSIFIED_VALUES + 1;", "const ROW_WORDS: usize = MAX_CLASSIFIED_VALUES + 2;"),
+     (BINDING, "const VACANT: u8 = MAX_CLASSIFIED_VALUES as u8;", "const VACANT: u8 = 7;"),
+@@ -588,6 +713,9 @@ EDITS = {
+         ((GROUPS, "", "\nfn other(index: &Structured) -> bool {\n    crate::joint_counts::build(index).is_some()\n}\n"),),
+         ((CRATE, "", "\nmod other {\n    pub(super) use crate::joint_counts::build;\n}\n"),),
+         ((SEEK, "", "\nfn other(index: &crate::structured::Structured) -> bool {\n    index.joint.is_some()\n}\n"),),
++        ((CRATE, "        if let Some(order) = group_order {\n", "        let resident_filter = resident_filter.filter(|_| cfg!(test));\n        if let Some(order) = group_order {\n"),),
++        ((SOURCE, "        _predicate: crate::FieldPredicate<'_>,\n        _cancellation: &QueryCancellation,\n        _lend: impl FnMut(&str) -> kasumi_types::Result<()>,\n    ) -> ReadResult<bool, Self::Failure> {\n        Ok(false)",
++          "        _predicate: crate::FieldPredicate<'_>,\n        _cancellation: &QueryCancellation,\n        _lend: impl FnMut(&str) -> kasumi_types::Result<()>,\n    ) -> ReadResult<bool, Self::Failure> {\n        Ok(true)"),),
+         ((CRATE, "mod joint_counts;", '#[path = "other.rs"]\nmod joint_counts;'),),
+         ((STRUCTURED, "    pub(crate) joint: Option<crate::joint_counts::Table>,", "    pub(crate) joint: Option<crate::other::Table>,"),),
+         ((SCALAR, "    Null,\n    Boolean(bool),\n    Number(BigDecimal),\n", "    Null,\n    Number(BigDecimal),\n    Boolean(bool),\n"),),
+@@ -624,6 +752,10 @@ EDITS = {
+         ((QUERY + "tests/joint_other.rs", "", "#[test]\nfn other() {}\n"),),
+         ((BINDING, "#[cfg(test)]\nmod tests;", ""),),
+         ((RUST, "#[cfg(test)]\nmod tests;", ""),),
++        ((DOCUMENTS, "        self.update(actions).map_err(ReadFailure::into_query_error)\n", "        drop(actions);\n        Self::build_fixture(next)\n"),),
++        ((DOCUMENTS, "        for id in self.changed {\n", "        for id in self.changed.iter().skip(1) {\n"),),
++        ((DOCUMENTS, "        if bytes > 1 << 30 {", "        if false && bytes > 1 << 30 {"),),
++        ((SEQUENCES, "", "\nexit 0\n"),),
+         ((HARNESS, "            let _guard = Restore(RUST.replace(rust.then_some(self)));\n",
+           "            let _guard = Restore(RUST.replace(None));\n"),),
+     ),
+diff --git a/verification/lean/scripts/makoto_package.py b/verification/lean/scripts/makoto_package.py
+index 4fc3e74..e178183 100644
+--- a/verification/lean/scripts/makoto_package.py
++++ b/verification/lean/scripts/makoto_package.py
+@@ -71,6 +71,230 @@ OLDER_PROGRAMS = "1a916b988f3971eb"
+ # Where the tests of kasumi-query choose the Rust reference (`check_selector`).
+ SELECTOR = "crates/kasumi-query/src/paired_bench.rs"
+ SELECTION = "4409922f7aacd992"
++# The rest of that file: the clock, the timed loop, the order and number of the
++# pairs, the control, the ratio and what is printed (`check_measurement`).
++MEASUREMENT = "6dd2d6761bc5b72a"
++# What every harness must do, whatever its digest is. The digests of the other
++# three files are in the checks of their crates.
++CLOCK = "libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t)"
++LOOP = """
++    let cpu = thread_ns();
++    for _ in 0..repeats { for sample in cases { black_box(kernel(black_box(sample))); } }
++    let elapsed = thread_ns() - cpu;
++"""
++PAIRS = "(0..4 + count).map(pair).skip(4).collect()"
++RATIO = "let ratio = |(m, r): &Pair| r.cpu / m.cpu;"
++PRINTED = """
++    pairs.len(), median(&all, |(m, _)| m.cpu), median(&all, |(_, r)| r.cpu), median(&all, ratio),
++    median(&all, |(m, _)| m.wall), median(&all, |(_, r)| r.wall), median(&all, |(m, r)| r.wall / m.wall),
++    controls.len(), median(&controls.iter().collect::<Vec<_>>(), ratio),
++"""
++KERNEL = "KERNEL {name} pairs={} ops_per_batch="
++HARNESSES = {
++    SELECTOR: (
++        CLOCK, LOOP, PAIRS, RATIO, PRINTED,
++        "for half in [i % 2, 1 - i % 2] { timings[half] = Some(halves[half]()); }"
++        " let [a, b] = timings.map(Option::unwrap); (a, b)",
++        "let pairs = paired(30, [&makoto, &rust]); let controls = paired(15, [&control, &rust]);",
++        "assert_eq!(makoto(case), rust(case),",
++        "run(&makoto, case), run(&rust, case),",
++        "|| time::<0, _, _>(cases, repeats, &makoto), || time::<0, _, _>(cases, repeats, &rust),"
++        " || time::<1, _, _>(cases, repeats, &rust),",
++        "|| timed(&makoto), || timed(&rust), || timed(&rust),",
++        "compare_inputs(name, cases, repeats, [false, true], |&rust, case| { self.with_rust(rust, || run(case)) });",
++    ),
++    "crates/kasumi-kv/src/paired_bench.rs": (
++        CLOCK, LOOP, PAIRS, RATIO, PRINTED,
++        "for half in [i % 2, 1 - i % 2] { timings[half] = Some(halves[half](i)); }"
++        " let [a, b] = timings.map(Option::unwrap); (a, b)",
++        "let pairs = paired(30, [&makoto, &rust]); let controls = paired(16, [&control, &rust]);",
++        "assert_eq!(makoto(case), rust(case),",
++        "run(&makoto, case), run(&rust, case),",
++        "|i| time::<0, _, _>(part(cases, parts, i), repeats, &makoto),"
++        " |i| time::<0, _, _>(part(cases, parts, i), repeats, &rust),"
++        " |i| time::<1, _, _>(part(cases, parts, i), repeats, &rust),",
++        "|i| timed(&makoto, i), |i| timed(&rust, i), |i| timed(&rust, i),",
++    ),
++    "crates/kasumi-store/src/paired_bench.rs": (
++        CLOCK, LOOP,
++        "assert_eq!(makoto(case), rust(case),",
++        """for i in 0..34 {
++            let pair = if i % 2 == 0 {
++                (time(cases, repeats, &makoto), time(cases, repeats, &rust))
++            } else {
++                let r = time(cases, repeats, &rust);
++                (time(cases, repeats, &makoto), r)
++            };
++            if i >= 4 { pairs.push(pair); }
++        }""",
++        "pairs.len(), cases.len() * repeats, median(|(m, _)| m.cpu), median(|(_, r)| r.cpu), median(|(m, r)| r.cpu / m.cpu),"
++        " median(|(m, _)| m.wall), median(|(_, r)| r.wall), median(|(m, r)| r.wall / m.wall)",
++    ),
++    "crates/kasumi-frozen-run/src/paired_bench.rs": (
++        CLOCK, LOOP, PAIRS, RATIO, PRINTED,
++        "for (cases, half) in inputs.into_iter().zip([i % 2, 1 - i % 2]) {"
++        " select[half](); timings[half] = Some(time(cases, repeats, run)); }"
++        " let [a, b] = timings.map(Option::unwrap); (a, b)",
++        "let [makoto, rust] = [false, true].map(|rust| { let choose = &choose; move || choose(rust) });",
++        "let pairs = paired(30, [left, right], repeats, [&makoto, &rust], &run);"
++        " let controls = paired(16, [left, right], repeats, [&rust, &rust], &run);",
++        "assert_eq!(makoto, rust,",
++    ),
++}
++# Programs that time a whole store with one implementation in each process. The
++# analysis of their output, like that of every printed line, is outside these checks.
++PROGRAMS = {
++    "crates/kasumi-frozen-run/examples/cold-lookup.rs": "30e762451dc04036",
++    "crates/kasumi-frozen-run/examples/live-bench.rs": "685af11dd3f2ed18",
++}
++# The files that hand two sides to a harness, by the digest of their tokens, or by
++# the check that compares the file in full. They choose the code of each side, its
++# inputs and the name of the printed line. The entries of packages without a check
++# of their own record the state of 2026-12-24. The two sides of each call were
++# read then, the helper functions behind them not.
++CASES = {
++    "crates/kasumi-frozen-run/src/blocks_bench.rs": "frozen_block",
++    "crates/kasumi-kv/src/directory_bench.rs": "directory_page",
++    "crates/kasumi-store/src/ordered_pages/tests/makoto_bench.rs": "page_decode",
++    "crates/kasumi-query/src/bench_tests.rs": "262e8debe2bd07de",
++    "crates/kasumi-query/src/exact/bench.rs": "d049d6fe13ee718c",
++    "crates/kasumi-query/src/exact/query_bench.rs": "0edcbad2a805b12d",
++    "crates/kasumi-query/src/group_counts/admission/kernels.rs": "6b73fa8d3e818bb8",
++    "crates/kasumi-query/src/group_counts/admission_pages.rs": "96bb3444a2e23848",
++    "crates/kasumi-query/src/group_counts/admission_queries.rs": "7606f4db49d53047",
++    "crates/kasumi-query/src/group_counts/bounds_pages.rs": "b196d5f0193c62c1",
++    "crates/kasumi-query/src/group_counts/bounds_queries.rs": "48985a7de0cba279",
++    "crates/kasumi-query/src/group_counts/classify/bin_plans.rs": "cbbbfbef8168482c",
++    "crates/kasumi-query/src/group_counts/classify/bin_plans/eligibility.rs": "88fd76238edc4e4f",
++    "crates/kasumi-query/src/group_counts/classify/bin_plans/offset.rs": "9498d5a2549cfe66",
++    "crates/kasumi-query/src/group_counts/classify/bin_plans/residual.rs": "7a48ec0df0befaa6",
++    "crates/kasumi-query/src/group_counts/classify/bin_plans/short.rs": "80ea06e198d6150c",
++    "crates/kasumi-query/src/group_counts/classify/bin_plans/tiny.rs": "4779bdfd64a51d89",
++    "crates/kasumi-query/src/group_counts/classify/cursor/kernels.rs": "0faa9b7e6a05f5ae",
++    "crates/kasumi-query/src/group_counts/classify/cursor_queries.rs": "8277d09f71bdd584",
++    "crates/kasumi-query/src/group_counts/classify/cursor_runs.rs": "912baa5f06988315",
++    "crates/kasumi-query/src/group_counts/classify/eligibility/kernels.rs": "d882a605933cca5b",
++    "crates/kasumi-query/src/group_counts/classify/key_bench.rs": "da000d4d8b8d0d37",
++    "crates/kasumi-query/src/group_counts/classify/matched.rs": "4fb98071a2e0d8e9",
++    "crates/kasumi-query/src/group_counts/classify/offset/kernels.rs": "8b5a38614ada08c5",
++    "crates/kasumi-query/src/group_counts/classify/residual/kernels.rs": "11828d8caa55f93b",
++    "crates/kasumi-query/src/group_counts/classify/short.rs": "d7813d701a97b63e",
++    "crates/kasumi-query/src/group_counts/classify/tiny/kernels.rs": "1c48043ae2f33294",
++    "crates/kasumi-query/src/group_counts/classify/word_queries.rs": "1eb6811874e5df5d",
++    "crates/kasumi-query/src/group_counts/classify/words/kernels.rs": "392c51d69c767669",
++    "crates/kasumi-query/src/group_counts/cutoff/kernels.rs": "214d4c83c1ac0a84",
++    "crates/kasumi-query/src/group_counts/cutoff_queries.rs": "9d008297747d7927",
++    "crates/kasumi-query/src/group_counts/cutoff_runs.rs": "036a7541f81cee34",
++    "crates/kasumi-query/src/group_counts/direction/kernels.rs": "3281e2504a055ad4",
++    "crates/kasumi-query/src/group_counts/direction_pages.rs": "aea1c547402f9da5",
++    "crates/kasumi-query/src/group_counts/direction_queries.rs": "57f3c7c7dc427c50",
++    "crates/kasumi-query/src/group_counts/histogram/bins.rs": "025b82bcc891bcb5",
++    "crates/kasumi-query/src/group_counts/histogram/kernels.rs": "f86b0481253d88a9",
++    "crates/kasumi-query/src/group_counts/histogram/matched.rs": "e3cec1d33d65e697",
++    "crates/kasumi-query/src/group_counts/intake/kernels.rs": "83627d0b07d50559",
++    "crates/kasumi-query/src/group_counts/intake_plans.rs": "4e2eab89e797f118",
++    "crates/kasumi-query/src/group_counts/intake_queries.rs": "9cfc1aaf826087b5",
++    "crates/kasumi-query/src/group_counts/intake_queries/bins.rs": "bf30373929a5ebfd",
++    "crates/kasumi-query/src/group_counts/intake_queries/eligibility.rs": "585dbcaa66883e43",
++    "crates/kasumi-query/src/group_counts/intake_queries/matched.rs": "a1b8bbe883a2dd78",
++    "crates/kasumi-query/src/group_counts/intake_queries/offset.rs": "6c232cd5394f3455",
++    "crates/kasumi-query/src/group_counts/intake_queries/residual.rs": "b578db6a8f0d6ba5",
++    "crates/kasumi-query/src/group_counts/intake_queries/short.rs": "90b4842f8e9fc364",
++    "crates/kasumi-query/src/group_counts/intake_queries/tiny.rs": "62cc94dbe68b7f25",
++    "crates/kasumi-query/src/group_counts/lowest/kernels.rs": "56c615c49b0a469c",
++    "crates/kasumi-query/src/group_counts/lowest_pages.rs": "0c12eb23b05b5a46",
++    "crates/kasumi-query/src/group_counts/lowest_queries.rs": "693521a5319436c5",
++    "crates/kasumi-query/src/group_counts/makoto/heap_pages.rs": "009590c54f1dc259",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages.rs": "d9450ab6a437ec35",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/boolean.rs": "45d90b59c5dc34be",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/candidate.rs": "f01ce54ecf180adb",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/card.rs": "c969a683bcbabcff",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/conjunct.rs": "9165cb7cce5173c9",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/coverage.rs": "455b63071bf922ea",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/estimate.rs": "216416319298bc85",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/leaf.rs": "86f6737cbd1f2abe",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/matched.rs": "ccc5193e15130d57",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/narrow.rs": "7e41157af5863b09",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/ordinal.rs": "dd9a968d60ba1719",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/posting.rs": "267d39d3f5094a69",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/probe.rs": "2b09ff0c6b1736d0",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/range.rs": "86592457df52324b",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/refill.rs": "78f52670376bdb7b",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/row.rs": "8afd9f1ed86deba9",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/runpage.rs": "89d44a307f4edd7c",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/sample.rs": "0a6df6d2322221eb",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/schedule.rs": "b167a4f5d7968960",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/sparse.rs": "cd78c8dc161ad8d5",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/stored.rs": "a9604bd5358e7ade",
++    "crates/kasumi-query/src/group_counts/makoto/ordered_pages/totals.rs": "a42674ba9d43355c",
++    "crates/kasumi-query/src/group_counts/makoto/ordering.rs": "3ccebd02487ba9c1",
++    "crates/kasumi-query/src/group_counts/makoto/packed_queries.rs": "a50c77eae8bfa8b6",
++    "crates/kasumi-query/src/group_counts/makoto/query_bench.rs": "aa7c92f93fe11629",
++    "crates/kasumi-query/src/group_counts/makoto/tests.rs": "63ec693d429452ca",
++    "crates/kasumi-query/src/group_counts/packed/bench.rs": "03e4acff3b467812",
++    "crates/kasumi-query/src/group_counts/packed/makoto/kernels.rs": "f85c516eb978184b",
++    "crates/kasumi-query/src/group_counts/remaining/kernels.rs": "ae612499645326ac",
++    "crates/kasumi-query/src/group_counts/remaining_pages.rs": "88211607182e4ee8",
++    "crates/kasumi-query/src/group_counts/remaining_queries.rs": "423eb37598096f85",
++    "crates/kasumi-query/src/group_counts/request/kernels.rs": "7feb189e6e1c481b",
++    "crates/kasumi-query/src/group_counts/request/runpage.rs": "8bbee8331c9c973a",
++    "crates/kasumi-query/src/group_counts/request_plans.rs": "4ca9f84595b8cec4",
++    "crates/kasumi-query/src/group_counts/request_queries.rs": "e2e7485d2848a126",
++    "crates/kasumi-query/src/group_counts/runs/accumulation.rs": "30da665a7a4c5fea",
++    "crates/kasumi-query/src/group_counts/runs/matched.rs": "56538e1876c00d34",
++    "crates/kasumi-query/src/group_counts/runs/ordinal/kernels.rs": "c63cbb255582ab61",
++    "crates/kasumi-query/src/group_counts/runs/ordinal/selection.rs": "d3bcb351aa1ae3f9",
++    "crates/kasumi-query/src/group_counts/runs/probes.rs": "abbcb59dd411c9ff",
++    "crates/kasumi-query/src/group_counts/runs/runpage.rs": "50581434e0bbef6b",
++    "crates/kasumi-query/src/group_counts/runs/sample/kernels.rs": "b8806307f0f353ec",
++    "crates/kasumi-query/src/group_counts/runs/schedule/kernels.rs": "471e066468cf0cd6",
++    "crates/kasumi-query/src/group_counts/runs/totals.rs": "07a81998f08b62f7",
++    "crates/kasumi-query/src/group_counts/tally/kernels.rs": "b5694c6eefaeb12f",
++    "crates/kasumi-query/src/group_counts/topk/bench.rs": "group_topk",
++    "crates/kasumi-query/src/group_counts/winner/kernels.rs": "dd84c115ca313f6b",
++    "crates/kasumi-query/src/group_counts/winner_queries.rs": "35bb7216e242c360",
++    "crates/kasumi-query/src/group_counts/winner_runs.rs": "f6e8074f318d7e91",
++    "crates/kasumi-query/src/joint_counts/makoto/bench.rs": "joint_table",
++    "crates/kasumi-query/src/learned/bench.rs": "b883514b986fdb93",
++    "crates/kasumi-query/src/learned/queries.rs": "learned_field",
++    "crates/kasumi-query/src/learned/steps.rs": "learned_field",
++    "crates/kasumi-query/src/learned_bench.rs": "704004ff75f76739",
++    "crates/kasumi-query/src/ordered_tuple/bench.rs": "e8092801a1711ccc",
++    "crates/kasumi-query/src/rank/bench.rs": "5958942667827151",
++    "crates/kasumi-query/src/rank/query_bench.rs": "c3f9749a70f73e6f",
++    "crates/kasumi-query/src/scalar/bench.rs": "adfd247b14248004",
++    "crates/kasumi-query/src/structured/bounds/kernels.rs": "74d7f710f8bf7ae6",
++    "crates/kasumi-query/src/structured/posting/boolean_walks.rs": "a17c597dcbd677c5",
++    "crates/kasumi-query/src/structured/posting/candidate_walks.rs": "e3a53967a4bf2567",
++    "crates/kasumi-query/src/structured/posting/coverage_walks.rs": "1386327684dd1c4d",
++    "crates/kasumi-query/src/structured/posting/kernels.rs": "449e9e2f2adb9e2a",
++    "crates/kasumi-query/src/structured/posting/kernels/boolean.rs": "366ebf7794fe1927",
++    "crates/kasumi-query/src/structured/posting/kernels/candidate.rs": "96eb024cd95c1b8c",
++    "crates/kasumi-query/src/structured/posting/kernels/fresh.rs": "2b63053c47d709a8",
++    "crates/kasumi-query/src/structured/posting/kernels/leaf.rs": "5301838725ab1fe3",
++    "crates/kasumi-query/src/structured/posting/kernels/primary.rs": "eee7e24922653ae9",
++    "crates/kasumi-query/src/structured/posting/kernels/row.rs": "44605fe865601d34",
++    "crates/kasumi-query/src/structured/posting/kernels/stored.rs": "389b69c6482071ba",
++    "crates/kasumi-query/src/structured/posting/leaf_walks.rs": "a6fca1f14bd49ce6",
++    "crates/kasumi-query/src/structured/posting/primary_queries.rs": "ce571c4676015e47",
++    "crates/kasumi-query/src/structured/posting/primary_walks.rs": "78aed7143ca8a058",
++    "crates/kasumi-query/src/structured/posting/probe_walks.rs": "88861d2e36b3850f",
++    "crates/kasumi-query/src/structured/posting/range_walks.rs": "82c869c75c37da00",
++    "crates/kasumi-query/src/structured/posting/refill_walks.rs": "35b3ba19d49974e0",
++    "crates/kasumi-query/src/structured/posting/row_walks.rs": "6bebd00c428a6830",
++    "crates/kasumi-query/src/structured/posting/stored_walks.rs": "b09cb668b165b481",
++    "crates/kasumi-query/src/structured/posting/walks.rs": "edc218f3cfa6f52e",
++    "crates/kasumi-query/src/structured/predicate/bench.rs": "predicate_program",
++    "crates/kasumi-query/src/structured/sparse/card/kernels.rs": "1cf5a41428254f54",
++    "crates/kasumi-query/src/structured/sparse/card_walks.rs": "c4d9937dbeaa88ad",
++    "crates/kasumi-query/src/structured/sparse/conjunct/kernels.rs": "0fa7287910dcb359",
++    "crates/kasumi-query/src/structured/sparse/conjunct_walks.rs": "2d33d4561950967f",
++    "crates/kasumi-query/src/structured/sparse/estimate/kernels.rs": "75a79feff91a32cd",
++    "crates/kasumi-query/src/structured/sparse/estimate_walks.rs": "b6228034eec12750",
++    "crates/kasumi-query/src/structured/sparse/kernels.rs": "6203905346c3a99a",
++    "crates/kasumi-query/src/structured/sparse/narrow_walks.rs": "0f2a6e24c2d5a75d",
++    "crates/kasumi-query/src/structured/sparse/walks.rs": "b137113aed503954",
++}
+ # How Cargo builds the workspace: profiles, replaced crates, resolver, toolchain.
+ WORKSPACE = {
+     "profile": "29497985eacf9004",
+@@ -345,12 +569,15 @@ def macro_names(source):
+ def check_crates(package, text, listed):
+     """No file of the crate may give another crate or item the name of the standard
+     library: paths such as `std::cmp` in reviewed code would lead there. A module
+-    of that name is seen by `scope`."""
++    of that name is seen by `scope`. Nor may a file of the library have an attribute
++    for itself: `#![cfg(not(test))]` in lib.rs would compile all unit tests away."""
+     own = ("self", "as", package.crate.split("/")[1].replace("-", "_"), ";")
+     for path in sorted(listed):
+         if path.startswith(package.crate) and path.endswith(".rs"):
+             items = cached_tokens(text(path))
+             for i, item in enumerate(items):
++                if items[i:i + 3] == ("#", "!", "[") and path.startswith(package.crate + "src/"):
++                    raise ValueError(f"{path} has an attribute for the whole file")
+                 if (item == "crate" and items[i - 1:i] == ("extern",) and items[i + 1:i + 5] != own
+                         or item in ("std", "core", "alloc") and items[i - 1:i] == ("as",)):
+                     raise ValueError(f"{path} renames a crate")
+@@ -721,13 +948,22 @@ def check_cargo(package, text, listed):
+                                 "." if path.split("/")[1] == name else "../" + name)
+                     if isinstance(entry, dict) and entry.get("path", expected) != expected:
+                         raise ValueError(f"{path} takes {name} from {entry['path']}")
++                    # That would hide what the tests of the crate run without the feature.
++                    ported = [feature for feature in entry.get("features", ()) if re.match("makoto-|learned-", feature)
++                              ] if isinstance(entry, dict) and expected == "." else ()
++                    if ported:
++                        raise ValueError(f"{path} turns {ported} on for its own tests")
+         if {"build", "links"} & set(manifest.get("package", {})):
+             raise ValueError(f"{path} selects a build script")
+     manifest = manifest_of(text(crate + "Cargo.toml"))
+     if manifest.get("build-dependencies") != {"cc": {"version": "1", "optional": True}}:
+         raise ValueError(f"other build dependencies of {crate}")
+-    if "lib" in manifest or {"autotests", "autobenches"} & set(manifest["package"]):
++    # A table can also run a test file without its tests, or not at all.
++    if {"lib", "test"} & set(manifest) or {"autotests", "autobenches"} & set(manifest["package"]):
+         raise ValueError(f"{crate} changes its default targets")
++    # An unused binding is a warning, and clippy refuses warnings. A table can also set a `cfg`.
++    if "lints" in manifest or "lints" in manifest_of(text("Cargo.toml"))["workspace"]:
++        raise ValueError(f"{crate} changes the lints of the compiler")
+     workspace = manifest_of(text("Cargo.toml"))
+     if any(not re.fullmatch(r"crates/[\w-]+", member) for member in workspace["workspace"]["members"]):
+         raise ValueError("the workspace has members outside crates")
+@@ -1099,8 +1335,9 @@ FEATURES = r'any \( feature = "[\w-]+"(?: , feature = "[\w-]+")*(?: ,)? \)'
+ 
+ 
+ def selection(source):
+-    """The part of the harness of kasumi-query that chooses the Rust reference, and
+-    the feature of each component. A new package adds a feature and components."""
++    """The part of the harness of kasumi-query that chooses the Rust reference, the
++    rest, which measures, and the feature of each component. A new package adds a
++    feature and components."""
+     items = list(cached_tokens(source))
+     joined = re.sub(FEATURES, "any ( FEATURES )", " ".join(items))
+     head, opening, rest = joined.partition("pub ( crate ) enum Component { ")
+@@ -1111,7 +1348,7 @@ def selection(source):
+     names = [name for _, name in components]
+     if len(set(names)) != len(names):
+         raise ValueError(f"a component of {SELECTOR} appears twice")
+-    kept, covered = [], 0
++    kept, measuring, covered = [], [], 0
+     for word, plain, low, body, high, around in sorted(outline(source), key=lambda item: item[2]):
+         if around:
+             continue
+@@ -1126,17 +1363,19 @@ def selection(source):
+                 # Without the function a test does not build. A second one would be in `kept`.
+                 whole = whole.removeprefix("# [ cfg ( any ( FEATURES ) ) ] ")
+             kept.append(whole.replace(table, "COMPONENTS"))
++        else:
++            measuring.append(" ".join(items[low:high]))
+     if covered != len(items):
+         # A macro could define another component.
+         raise ValueError(f"{SELECTOR} has an item of an unknown kind: {' '.join(items[covered:covered + 8])}")
+-    return kept, dict((name, feature) for feature, name in components)
++    return kept, measuring, dict((name, feature) for feature, name in components)
+ 
+ 
+ def check_selector(package, text):
+     """The tests run both sides only if the harness sends each to its own."""
+     if not package.component or not package.module:
+         raise ValueError(f"{package.name} does not name its `module` and `component`")
+-    kept, components = selection(text(SELECTOR))
++    kept, _, components = selection(text(SELECTOR))
+     if components.get(package.component) != package.feature:
+         raise ValueError(f"{package.component} in {SELECTOR} belongs to {components.get(package.component)}")
+     fence(f"the choice of the Rust reference in {SELECTOR}", kept, SELECTION)
+@@ -1148,6 +1387,107 @@ def check_selector(package, text):
+         raise ValueError("the crate takes its test harness from elsewhere")
+ 
+ 
++# Published times.
++
++TIMED = re.compile(r"compare|paired_bench|\bbench_")
++CLOCKED = re.compile(r"_CPUTIME|_CPU_ID|KERNEL \{|cpu_ratio")
++
++
++def arguments(items, start):
++    """The arguments of the call whose parenthesis opens at start."""
++    result, low, depth, bars = [], start + 1, 0, False
++    for i in range(start, len(items)):
++        item = items[i]
++        if item in ("(", "[", "{"):
++            depth += 1
++        elif item in (")", "]", "}"):
++            depth -= 1
++            if depth == 0:
++                return result + [items[low:i]] * (low < i)
++        elif depth == 1 and item == "|" and (bars or items[i - 1] in ("(", ",", "move")):
++            # The commas between the parameters of a closure.
++            bars = not bars
++        elif depth == 1 and item == "," and not bars:
++            result.append(items[low:i])
++            low = i + 1
++    raise ValueError("unclosed call")
++
++
++@lru_cache(maxsize=None)
++def timed_sides(source):
++    """The two sides of each measurement of a file that calls the harness, or None
++    if it does not. A side is the closure or value that chooses its code."""
++    if not TIMED.search(source):
++        return None
++    items, found, benchmark = cached_tokens(source), [], False
++    for i, item in enumerate(items):
++        if item == "fn" and items[i + 1].startswith("bench_"):
++            benchmark = True
++        elif item == "paired_bench":
++            group = items[i + 2:items.index("}", i)] if items[i + 1:i + 3] == ("::", "{") else items[i + 2:i + 3]
++            benchmark |= bool({"compare", "compare_inputs", "*"} & set(group)) and items[i + 1] == "::"
++            if items[i + 1:i + 2] == ("as",) or "self" in group or any(
++                    word in ("compare", "compare_inputs") and group[k + 1:k + 2] == ("as",) for k, word in enumerate(group)):
++                raise ValueError("another name for the test harness")
++        elif item in ("compare", "compare_inputs") and items[i + 1] == "(" and items[i - 1] != "fn":
++            given = arguments(items, i + 1)
++            # Other functions of this name take fewer arguments.
++            if len(given) == 5 and items[i - 1] != ".":
++                benchmark = True
++                sides = given[3:] if item == "compare" else arguments(given[3], 0) if given[3][0] == "[" else ()
++                found.append(tuple(sides))
++            elif len(given) == 4 and items[i - 1] == ".":
++                benchmark = True
++    return tuple(found) if benchmark else None
++
++
++def check_measurement(text, listed):
++    """A published time compares the port with Rust, in alternating order, in thirty
++    pairs after four that are not counted, and the ratio is Rust to Makoto.
++
++    `SELECTION` and `MEASUREMENT` cover the harness of kasumi-query, and the checks
++    of the other crates compare theirs in full. A new digest does not excuse a
++    harness that lacks one of the statements in `HARNESSES`.
++    """
++    for path, required in HARNESSES.items():
++        items = list(cached_tokens(text(path)))
++        for fragment in required:
++            try:
++                at(items, fragment)
++            except ValueError:
++                raise ValueError(f"{path} no longer measures with {' '.join(fragment.split())!r}") from None
++        if sum(KERNEL in item for item in items) != 1:
++            raise ValueError(f"{path} prints its result elsewhere")
++    fence(f"the measurement in {SELECTOR}", selection(text(SELECTOR))[1], MEASUREMENT)
++    for path, expected in PROGRAMS.items():
++        fence(path, list(cached_tokens(text(path))), expected)
++    checks = source_checks(text(CHECK_ALL))
++    crates = tuple(path.split("src/")[0] for path in HARNESSES)
++    found = set()
++    for path in sorted(listed):
++        if not path.endswith(".rs") or not path.startswith("crates/") or path in HARNESSES:
++            continue
++        source = text(path)
++        if CLOCKED.search(source) and path not in PROGRAMS:
++            raise ValueError(f"{path} takes or prints times without a reviewed harness")
++        if not path.startswith(crates):
++            continue
++        sides = timed_sides(source)
++        if sides is None:
++            continue
++        found.add(path)
++        for pair in sides:
++            if len(pair) == 2 and pair[0] == pair[1]:
++                raise ValueError(f"{path} times {' '.join(pair[0])} against itself")
++        recorded = CASES.get(path)
++        if recorded is None:
++            raise ValueError(f"unreviewed benchmark {path}, its digest is {digest(list(cached_tokens(source)))}")
++        if recorded not in checks:
++            fence(f"the measured code in {path}", list(cached_tokens(source)), recorded)
++    if found != set(CASES):
++        raise ValueError(f"reviewed benchmarks are gone: {sorted(set(CASES) - found)}")
++
++
+ # Lean.
+ 
+ COMMANDS = set("""
+@@ -1270,6 +1610,15 @@ def check_audit(text, namespace, theorems, module):
+         raise ValueError("the library does not import the proof")
+ 
+ 
++@lru_cache(maxsize=None)
++def source_checks(source):
++    """The checks that check.py runs."""
++    for node in ast.parse(source).body:
++        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "SOURCE_CHECKS":
++            return ast.literal_eval(node.value)
++    raise ValueError("check.py has no list of checks")
++
++
+ def check_runner(text, name):
+     """check.py runs this check, the audit and the replay, with the same Lean."""
+     source = text(CHECK_ALL)
+@@ -1292,6 +1641,62 @@ def check_runner(text, name):
+         fence(path, text(path), expected)
+ 
+ 
++@lru_cache(maxsize=None)
++def pinned_program(source, helper):
++    """What in the script of a check could take a digest from the file that it pins."""
++    tree, found = ast.parse(source), []
++    borrowed = {alias.asname or alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
++                and node.module == "makoto_package" for alias in node.names} | {"makoto_package"}
++    for node in ast.walk(tree):
++        names = ({alias.name for alias in node.names} if isinstance(node, (ast.Import, ast.ImportFrom))
++                 else {node.id} if isinstance(node, ast.Name) else {node.attr} if isinstance(node, ast.Attribute) else set())
++        if not helper and names & {"hashlib", "digest", "hexdigest", "sha256"}:
++            found.append("computes a digest")
++        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store) and ast.unparse(node.value) == "makoto_package":
++            found.append("changes the shared part")
++        if not helper and isinstance(node, (ast.FunctionDef, ast.Lambda)):
++            # The digests in a comparison come from the constants of the script.
++            computed = {name.id for inner in ast.walk(node) if isinstance(inner, (ast.Assign, ast.NamedExpr))
++                        and any(isinstance(part, ast.Call) for part in ast.walk(inner.value))
++                        for target in (inner.targets if isinstance(inner, ast.Assign) else [inner.target])
++                        for name in ast.walk(target) if isinstance(name, ast.Name)}
++            for inner in ast.walk(node):
++                if isinstance(inner, ast.Call) and ast.unparse(inner.func).split(".")[-1] == "fence":
++                    given = inner.args[2] if len(inner.args) == 3 and not inner.keywords else None
++                    root = given
++                    while isinstance(root, ast.Subscript):
++                        root = root.value
++                    if not isinstance(root, (ast.Name, ast.Constant)) or isinstance(root, ast.Name) and root.id in computed:
++                        found.append(f"computes what {ast.unparse(inner)[:60]} expects")
++    for node in tree.body:
++        bound = {node.name} if isinstance(node, (ast.FunctionDef, ast.ClassDef)) else {
++            name.id for name in ast.walk(node) if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store)}
++        if bound & borrowed:
++            found.append(f"replaces {sorted(bound & borrowed)}")
++        if not isinstance(node, (ast.FunctionDef, ast.ClassDef, ast.If)):
++            for inner in ast.walk(node):
++                if isinstance(inner, ast.Call) and ast.unparse(inner.func).split(".")[-1] in (
++                        "text", "read", "text_of", "read_text", "read_bytes", "open", "exec", "eval", "setattr", "getattr"):
++                    found.append(f"reads a file for {ast.unparse(node)[:40]}")
++    return tuple(found)
++
++
++def check_pins(text):
++    """The digests are written down in the scripts. A script that takes them from the
++    files that it compares would accept every file. Whoever updates a digest together
++    with its file still passes: that a digest stands for a review is not checked."""
++    for name in (*source_checks(text(CHECK_ALL)), "makoto_package"):
++        try:
++            source = text(f"{LEAN}scripts/{name}.py")
++        except FileNotFoundError:
++            # The inventory of check.py refuses a name without a script.
++            continue
++        if "makoto_package" in source or name == "makoto_package":
++            found = pinned_program(source, name == "makoto_package")
++            if found:
++                raise ValueError(f"{name}.py {found[0]}")
++
++
+ def check_surroundings(package, text, listed):
+     """The parts that do not depend on the package's own text."""
+     check_files(listed)
+@@ -1299,7 +1704,12 @@ def check_surroundings(package, text, listed):
+     check_crates(package, text, listed)
+     check_macros(package, text, listed)
+     check_cargo(package, text, listed)
++    check_measurement(text, listed)
+     check_runner(text, package.name)
++    check_pins(text)
++    for path, recorded in CASES.items():
++        if recorded == package.name and path not in package.whole:
++            raise ValueError(f"{package.name} does not compare {path}")
+ 
+ 
+ # The self-test.
+@@ -1400,7 +1810,34 @@ def common_edits(package, proved, defined):
+     macro = "assert_eq"  # of the differential tests
+     opening = "open Source\n"
+     guard = 'if __name__ == "__main__":'
++    kv, store, frozen = (f"crates/kasumi-{name}/src/paired_bench.rs" for name in ("kv", "store", "frozen-run"))
++    pair, half = "paired(30, [&makoto, &rust])", "for half in [i % 2, 1 - i % 2] {"
++    quiet, script = "crates/kasumi-query/src/rank/quiet.rs", f"{LEAN}scripts/{package.name}.py"
+     return (query_edits(package) if package.module else {}) | {
++        "times of something else": (
++            ((SELECTOR, pair, "paired(30, [&rust, &rust])"),),
++            ((SELECTOR, pair, "paired(30, [&makoto, &makoto])"),),
++            ((SELECTOR, pair, "paired(30, [&rust, &makoto])"),),
++            ((SELECTOR, pair, "paired(29, [&makoto, &rust])"),),
++            ((SELECTOR, "[&control, &rust]", "[&control, &makoto]"),),
++            ((SELECTOR, half, "for half in [0, 1] {"),),
++            ((SELECTOR, ".skip(4)", ".skip(0)"),),
++            ((SELECTOR, ".skip(4)", ".skip(5)"),),
++            ((SELECTOR, "r.cpu / m.cpu;", "1.1 * r.cpu / m.cpu;"),),
++            ((SELECTOR, "        median(&all, ratio),\n", "        median(&all, ratio).max(1.0),\n"),),
++            ((SELECTOR, "values[(n - 1) / 2] + values[n / 2]", "values[n - 1] + values[n - 1]"),),
++            ((SELECTOR, "|| time::<0, _, _>(cases, repeats, &makoto),", "|| time::<0, _, _>(cases, repeats, &rust),"),),
++            ((SELECTOR, "        || timed(&makoto),\n", "        || timed(&rust),\n"),),
++            ((SELECTOR, "libc::CLOCK_THREAD_CPUTIME_ID", "libc::CLOCK_MONOTONIC"),),
++            ((kv, pair, "paired(30, [&rust, &rust])"),),
++            ((frozen, "repeats, [&makoto, &rust], &run)", "repeats, [&rust, &rust], &run)"),),
++            ((store, "if i >= 4 {", "if i >= 0 {"),),
++            (("crates/kasumi-query/src/rank/query_bench.rs", "|q| execute(false, q)", "|q| execute(true, q)"),),
++            ((quiet, "", 'fn quiet() {\n    crate::paired_bench::compare("quiet", &[1], 1, |x| x + 1, |x| 1 + x);\n}\n'),),
++            ((quiet, "", "use crate::paired_bench as quiet;\n"),),
++            ((quiet, "", 'fn quiet() {\n    println!("KERNEL {} cpu_ratio={}", 1, 2);\n}\n'),),
++            (("crates/kasumi-frozen-run/examples/live-bench.rs", "libc::CLOCK_THREAD_CPUTIME_ID", "libc::CLOCK_MONOTONIC"),),
++        ),
+         "files that a tool would pick up": (
+             ((makoto + "subprocess.pyc", "", "x"),),
+             ((makoto + "json.cpython-315-darwin.so", "", "x"),),
+@@ -1427,6 +1864,10 @@ def common_edits(package, proved, defined):
+             (("Cargo.toml", "[profile.release]\n", f"[profile.release.package.{crate[7:-1]}]\nopt-level = 0\n\n[profile.release]\n"),),
+             (("Cargo.toml", "[patch.crates-io]\n", '[patch.crates-io]\ncc = { path = "vendor/cc" }\n'),),
+             (("Cargo.toml", 'resolver = "2"', 'resolver = "1"'),),
++            ((crate + "Cargo.toml", "", '\n[lints.rust]\nunused = "allow"\n'),),
++            ((crate + "Cargo.toml", "", '\n[[test]]\nname = "quiet"\ntest = false\n'),),
++            ((root, "", "\n#![cfg(not(test))]\n"),),
++            ((crate + "Cargo.toml", "", f'\n[target."cfg(all())".dev-dependencies.{crate[7:-1]}]\npath = "."\nfeatures = ["makoto-other"]\n'),),
+             (("rust-toolchain.toml", 'channel = "', 'path = "/tmp/toolchain"\n#'),),
+             (("crates/kasumi-raft/Cargo.toml", "",
+               f'\n[target."cfg(all())".dependencies.other]\nfeatures = ["{package.feature.replace("-", chr(92) + "u002d")}"]\n'),),
+@@ -1439,6 +1880,14 @@ def common_edits(package, proved, defined):
+             ((AUDIT, "      | .axiomInfo _ => throwError \"Unexpected Kasumi axiom {name}\"\n", ""),),
+             ((LEAN + "lakefile.toml", 'name = "Kasumi"\n', 'name = "Kasumi"\nsrcDir = "other"\n'),),
+         ),
++        "a digest taken from the file that it pins": (
++            ((script, "", "\nRECORDED = makoto_package.digest([])\n"),),
++            ((script, "", "\nimport hashlib\n"),),
++            ((script, "", "\nmakoto_package.fence = print\n"),),
++            ((script, "", "\ndef fence(*given):\n    pass\n"),),
++            ((script, "", "\ndef quiet(path):\n    now = str(read(path))\n    fence(path, read(path), now)\n"),),
++            ((script, "", "\nRECORDED = text(BINDING)\n"),),
++        ),
+         "wrapped regeneration": (
+             ((package.regenerate, "def main():", "@lambda f: lambda: None\ndef main():"),),
+             ((package.regenerate, "def main():", "HERE.exists()\n\n\ndef main():"),),
+diff --git a/verification/lean/scripts/page_decode.py b/verification/lean/scripts/page_decode.py
+index 9725dec..e1a721b 100644
+--- a/verification/lean/scripts/page_decode.py
++++ b/verification/lean/scripts/page_decode.py
+@@ -5,7 +5,7 @@ the contracts, generated code, features and tests that they rely on."""
+ import re
+ 
+ import makoto_package
+-from makoto_package import Package, common_edits, declarations, digest, edited, fence
++from makoto_package import Package, common_edits, declarations, edited, fence
+ from mutation import Fragment, exactly
+ from publication import at
+ from rust_source import body, tokens, write_or_check

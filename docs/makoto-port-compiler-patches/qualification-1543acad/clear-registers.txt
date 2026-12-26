@@ -1,0 +1,6 @@
+release: inline definitions ['u_pair', 'u_scalar']; that reach a marked function []; expected ['u_pair', 'u_scalar']; C exports 9 of 9; zero_call_used_regs in C 14
+checked: inline definitions []; that reach a marked function []; expected ['u_pair', 'u_scalar']; C exports 9 of 9; zero_call_used_regs in C 14
+PASS
+release: inline definitions ['m_order', 'm_pair', 'm_scalar', 'm_test', 'u_calls', 'u_calls_deep', 'u_pair', 'u_pair_marked_rank', 'u_scalar']; that reach a marked function ['m_order', 'm_pair', 'm_scalar', 'm_test', 'u_calls', 'u_calls_deep', 'u_pair_marked_rank']; expected ['u_pair', 'u_scalar']; C exports 9 of 9; zero_call_used_regs in C 14
+checked: inline definitions []; that reach a marked function []; expected ['u_pair', 'u_scalar']; C exports 9 of 9; zero_call_used_regs in C 14
+FAIL

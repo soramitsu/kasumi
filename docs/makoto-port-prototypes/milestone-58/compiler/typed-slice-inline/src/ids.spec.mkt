@@ -1,0 +1,9 @@
+pub fn same(left: &[u64], right: &[u64]) -> u64
+    ensures result <= left.len();
+example same([1, 2], [1, 3]) == 1;
+example same([1, 2], [1, 3]) != 3;
+
+pub fn same_bytes(left: &[u8], right: &[u8]) -> u64
+    ensures result <= left.len();
+example same_bytes([1, 2], [1, 3]) == 1;
+example same_bytes([1, 2], [1, 3]) != 3;

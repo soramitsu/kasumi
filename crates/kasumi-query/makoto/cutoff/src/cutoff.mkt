@@ -1,0 +1,37 @@
+// Count distinct postings after the host has discarded repeated operands.
+pub fn eligible(distinct: u64, matched: u64, universe: u64) -> u8 {
+    if distinct >= 2 && matched <= universe / 2 { 1 } else { 0 }
+}
+
+// A classification can tie the cost of reading documents. To displace
+// ordered work it must be strictly cheaper.
+fn remaining(documents: u64, upper: u64, setup: u64) -> u64 {
+    if upper == 0 {
+        return 0;
+    }
+    let limit = if documents < upper { documents } else { upper - 1 };
+    if limit > setup { limit - setup } else { 0 }
+}
+
+// The first classification includes setup. Charge the dictionary size
+// once per additional input posting. The product is at most 7 * 8.
+pub fn budget(documents: u64, upper: u64, distinct: u64, values: u64) -> u64 {
+    if distinct == 0 || distinct > 8 || values == 0 || values > 8 {
+        return 0;
+    }
+    let setup = (distinct - 1) *% values;
+    remaining(documents, upper, setup)
+}
+
+fn plus(a: u64, b: u64) -> u64 {
+    if a > u64::MAX - b {
+        return u64::MAX;
+    }
+    a + b
+}
+
+// An exact tie still permits ordered work, including at the saturation limit.
+pub fn step(cost: u64, next: u64, cutoff: u64, total: &mut u64) -> u8 {
+    total = plus(cost, next);
+    if total > cutoff { 1 } else { 0 }
+}

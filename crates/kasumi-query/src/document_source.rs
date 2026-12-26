@@ -145,6 +145,19 @@ pub trait DocumentSource: crate::CollectionRecords {
     ) -> ReadResult<bool, Self::Failure> {
         Ok(false)
     }
+    /// Visit exactly the selected primary headers in (after, through], in
+    /// order. Release page loans before the caller borrows a body. Return
+    /// false only before lending if the selected source cannot seek.
+    #[cfg(feature = "learned-scan")]
+    fn visit_primary_window(
+        &self,
+        _after: Option<&str>,
+        _through: &str,
+        _cancellation: &QueryCancellation,
+        _lend: impl FnMut(&str, u64) -> ReadResult<(), Self::Failure>,
+    ) -> ReadResult<bool, Self::Failure> {
+        Ok(false)
+    }
     /// Visit one field's ordered postings if this exact
     /// generation has published them. An unsupported layout returns false
     /// before lending any IDs. An installed but unreadable index returns an error.
@@ -293,6 +306,24 @@ impl<S: DocumentSource + ?Sized> DocumentSource for BoundSource<'_, S> {
             self.check()?;
             lend(id)
         })?;
+        self.check()?;
+        Ok(available)
+    }
+    #[cfg(feature = "learned-scan")]
+    fn visit_primary_window(
+        &self,
+        after: Option<&str>,
+        through: &str,
+        cancellation: &QueryCancellation,
+        mut lend: impl FnMut(&str, u64) -> ReadResult<(), Self::Failure>,
+    ) -> ReadResult<bool, Self::Failure> {
+        self.check()?;
+        let available =
+            self.source
+                .visit_primary_window(after, through, cancellation, |id, version| {
+                    self.check()?;
+                    lend(id, version)
+                })?;
         self.check()?;
         Ok(available)
     }

@@ -1,0 +1,1 @@
+Passed 65536 grid, 16512 mixed-domain, 64 drift, 196 clipped queries and size limits.

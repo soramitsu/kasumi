@@ -1,0 +1,22 @@
+pub fn operands(n: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> 2 <= n && n <= 8;
+example operands(0) == 0;
+example operands(1) != 1;
+example operands(2) == 1;
+example operands(5) == 1;
+example operands(8) == 1;
+example operands(9) != 1;
+example operands(18446744073709551615) == 0;
+
+pub fn dictionary(values: u64, array: u8, rows: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> 1 <= values && values <= 8 && array == 0 && rows > 0;
+example dictionary(0, 0, 1) != 1;
+example dictionary(1, 0, 1) == 1;
+example dictionary(4, 0, 0) != 1;
+example dictionary(8, 0, 18446744073709551615) == 1;
+example dictionary(9, 0, 128) == 0;
+example dictionary(18446744073709551615, 0, 1) == 0;
+example dictionary(1, 1, 1) == 0;
+example dictionary(8, 255, 18446744073709551615) != 1;
