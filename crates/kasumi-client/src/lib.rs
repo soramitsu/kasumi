@@ -385,6 +385,18 @@ pub struct KasumiClientConfig {
     pub server_certificate_pins: BTreeSet<CertificatePin>,
 }
 
+impl KasumiClientConfig {
+    async fn channel(&self) -> anyhow::Result<Channel> {
+        kasumi_transport::grpc_channel(
+            &self.endpoint,
+            &self.identity,
+            &self.trusted_ca_pem,
+            self.server_certificate_pins.clone(),
+        )
+        .await
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct KasumiClient {
     inner: proto::kasumi_data_client::KasumiDataClient<Channel>,
@@ -444,15 +456,7 @@ impl KasumiClient {
     pub async fn connect(config: &KasumiClientConfig) -> Result<Self, ClientError> {
         // HTTP/2 stream admission is per connection. Keep reads independent of
         // queued mutations, while clones share this bounded connection pair.
-        let connect = || {
-            kasumi_transport::grpc_channel(
-                &config.endpoint,
-                &config.identity,
-                &config.trusted_ca_pem,
-                config.server_certificate_pins.clone(),
-            )
-        };
-        let (channel, read_channel) = tokio::try_join!(connect(), connect())?;
+        let (channel, read_channel) = tokio::try_join!(config.channel(), config.channel())?;
         Ok(Self {
             deadline: None,
             read_channel,
@@ -838,13 +842,7 @@ impl KasumiAdminClient {
     }
 
     pub async fn connect(config: &KasumiClientConfig) -> Result<Self, ClientError> {
-        let channel = kasumi_transport::grpc_channel(
-            &config.endpoint,
-            &config.identity,
-            &config.trusted_ca_pem,
-            config.server_certificate_pins.clone(),
-        )
-        .await?;
+        let channel = config.channel().await?;
         Ok(Self {
             deadline: None,
             bounded_channel: channel.clone(),
@@ -878,6 +876,17 @@ fn encode(value: &impl Serialize) -> Result<Vec<u8>, ClientError> {
         return Err(ClientError::RequestTooLarge);
     }
     Ok(bytes)
+}
+
+fn control_request(
+    bearer: &str,
+    value: &impl Serialize,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<Request<proto::ControlJsonRequest>, ClientError> {
+    let request = proto::ControlJsonRequest {
+        request_json: encode(value)?,
+    };
+    authorized_until(bearer, request, deadline)
 }
 
 fn authorized_until<T>(
@@ -927,6 +936,37 @@ pub use target::{KasumiTargetClient, TargetAcknowledgement, read_target_deletion
 #[cfg(test)]
 mod authorization_tests {
     use super::*;
+
+    #[test]
+    fn control_requests_keep_the_wire_body_and_optional_deadline() {
+        let input = kasumi_types::RecoveryStatusRequest {
+            operation_id: uuid::Uuid::new_v4(),
+        };
+        let direct = control_request("test", &input, None).unwrap();
+        assert_eq!(
+            direct.get_ref().request_json,
+            serde_json::to_vec(&input).unwrap()
+        );
+        assert!(!direct.metadata().contains_key("grpc-timeout"));
+
+        let now = tokio::time::Instant::now();
+        let end = now + std::time::Duration::from_secs(30);
+        let routed = control_request("test", &input, Some(end)).unwrap();
+        assert_eq!(routed.get_ref(), direct.get_ref());
+        assert!(routed.metadata().contains_key("grpc-timeout"));
+        assert!(
+            routed
+                .metadata()
+                .get("authorization")
+                .unwrap()
+                .is_sensitive()
+        );
+        assert!(matches!(
+            control_request("test", &input, Some(now)),
+            Err(ClientError::Transport(status)) if status.code() == tonic::Code::DeadlineExceeded
+        ));
+    }
+
     #[test]
     fn bearer_wire_value_is_unchanged_while_debug_is_redacted() {
         let bearer = "synthetic-private-bearer-for-redaction-test";

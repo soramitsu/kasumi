@@ -99,8 +99,8 @@ def procedure(io, plan_path, attempt):
     kasumid, ctl = paths["kasumid"], paths["kasumictl"]
     operator, control, data = plan["operator_profile"], plan["control_profile"], plan["data_profile"]
     nodes = {NODE: cap.storage_roots(config)}
-    driver = cap.Corpus(io, corpus)
-    driver.measure(profiles["data"])
+    driver = cap.Corpus(io, corpus, profiles["data"], incarnation)
+    driver.measure()
 
     serve = [kasumid, "serve", plan["configuration"],
              "--storage-compaction-growth-percent=" + str(plan["compaction_growth_percent"])]
@@ -113,13 +113,7 @@ def procedure(io, plan_path, attempt):
     io.serve("renewal", cap.renewal_argv(io, data), interactive=True)
     io.serve("renewal-operator", cap.renewal_argv(io, operator), interactive=True)
     status_path = io.input("inputs/status.json", {"operation": "status"})
-    io.command("set-limits", [ctl, "--profile", operator, "set-limits", plan["tenant_limits"]])
-    io.command("create-corpus-collection", [ctl, "--profile", operator, "create-collection",
-                                            io.input("inputs/corpus-collection.json",
-                                                     cap.corpus_collection(corpus["collection"]))])
-    io.command("create-churn-collection", [ctl, "--profile", operator, "create-collection",
-                                           io.input("inputs/churn-collection.json", cap.churn_collection())])
-    driver.run("load", "load", "corpus-load", profiles["data"], incarnation)
+    driver.load(plan)
     loaded = status_value(io, "corpus-status", ctl, operator, status_path)
     require(loaded["incarnation"] == incarnation, "corpus loaded into another generation")
     corpus_index, corpus_revision = loaded["raft_applied_index"], loaded["revision"]
@@ -128,9 +122,6 @@ def procedure(io, plan_path, attempt):
 
     def metrics(step):
         return cap.storage(cap.gauges(io.command(step, [ctl, "--profile", control, "metrics"]).decode()), tenant)
-
-    def verify(operation, profile, generation):
-        driver.run(operation + "-verify", "verify", "ops/" + operation, profile, generation, scenario=operation)
 
     # A local snapshot publication whose index covers every corpus commit.
     io.mark("snapshot", "started")
@@ -142,8 +133,7 @@ def procedure(io, plan_path, attempt):
         require(index < rounds, "no snapshot publication covered the corpus within the churn bound")
         cap.churn(io, attempt, "snapshot", index, plan, data, ctl)
     io.record(("operations", "snapshot", "snapshot_index"), status["raft_snapshot_index"])
-    verify("snapshot", profiles["data"], incarnation)
-    io.mark("snapshot", "finished")
+    driver.verify_and_finish("snapshot")
 
     # A storage compaction cycle that starts and completes with the corpus present.
     io.mark("compaction", "started")
@@ -156,8 +146,7 @@ def procedure(io, plan_path, attempt):
     else:
         raise ValueError("no complete compaction cycle within the churn bound")
     io.record(("operations", "compaction", "storage"), {"before": before, "after": after})
-    verify("compaction", profiles["data"], incarnation)
-    io.mark("compaction", "finished")
+    driver.verify_and_finish("compaction")
 
     # An orderly stop and physical reopen of the same installation.
     io.mark("restart", "started")
@@ -167,8 +156,7 @@ def procedure(io, plan_path, attempt):
     reopened = status_value(io, "restart-status", ctl, operator, status_path)
     require(reopened["incarnation"] == incarnation and reopened["revision"] >= corpus_revision,
             "reopened installation lost the committed corpus generation")
-    verify("restart", profiles["data"], incarnation)
-    io.mark("restart", "finished")
+    driver.verify_and_finish("restart")
 
     checkpoints = {}
     for operation, alias in (("filesystem-backup", plan["filesystem_destination"]),
@@ -176,41 +164,10 @@ def procedure(io, plan_path, attempt):
         io.mark(operation, "started")
         checkpoints[operation] = cap.backup(io, operation, alias, kasumid, operator, tenant, incarnation,
                                             corpus_revision)
-        verify(operation, profiles["data"], incarnation)
-        io.mark(operation, "finished")
+        driver.verify_and_finish(operation)
 
     # Concurrent retained readers against the corpus while churn forces maintenance.
-    operation = "retained-read-pressure"
-    io.mark(operation, "started")
-    pressure = plan["pressure"]
-    readers = {f"pressure-reader-{r}": cap.pressure_requests(corpus, pressure, r) for r in range(pressure["readers"])}
-    sessions = {name: ([ctl, "--profile", data, "session"], requests) for name, requests in readers.items()}
-    churn = cap.churn_requests(attempt, operation, 0, cap.CHURN_REQUESTS, plan["churn"]["pad_bytes"])
-    sessions["pressure-churn"] = ([ctl, "--profile", data, "session"], churn)
-    observed = []
-
-    def during(index):
-        values = cap.gauges(io.command(f"pressure-metrics-{index}", [ctl, "--profile", control, "metrics"]).decode())
-        observed.append({"reserved_bytes": values.get("kasumi_admission_reserved_bytes"),
-                         "storage": cap.storage(values, tenant)})
-
-    replies, count = io.converse(sessions, during)
-    io.record(("operations", operation, "samples"), count)
-    for reply, request in zip(replies["pressure-churn"], churn):
-        cap.churn_reply(reply, request)
-    served = {}
-    for name, requests in readers.items():
-        outcomes = [cap.pressure_reply(reply, request, corpus, incarnation, driver.revisions)
-                    for reply, request in zip(replies[name], requests)]
-        require(any(outcomes), "a retained reader never obtained a coherent snapshot")
-        served[name] = {"served": sum(outcomes), "refused": len(outcomes) - sum(outcomes)}
-    budget = limits["read_retention_budget_bytes"]
-    require(all(isinstance(item["reserved_bytes"], float) and item["reserved_bytes"] <= budget for item in observed),
-            "admitted retained reads exceeded the reservation budget")
-    io.record(("operations", operation, "readers"), served)
-    io.record(("operations", operation, "observations"), observed)
-    verify(operation, profiles["data"], incarnation)
-    io.mark(operation, "finished")
+    driver.retained_read_pressure(plan, attempt, limits)
 
     # Stopped restores of each original checkpoint into a new generation.
     # All remaining restores use the original operator's principal under
@@ -249,7 +206,7 @@ def procedure(io, plan_path, attempt):
         io.serve("renewal-control", cap.renewal_argv(io, control), interactive=True)
         io.poll(operation + "-ready", ready, cap.ready_output, cap.READY_POLLS)
         io.serve("renewal", cap.renewal_argv(io, status["client_profile"]), interactive=True)
-        verify(operation, restored, target)
+        driver.verify(operation, restored, target)
         active = target
         io.mark(operation, "finished")
 

@@ -392,13 +392,7 @@ impl KasumiAuthorityClient {
         config: &KasumiClientConfig,
         trust: AuthorityTrust,
     ) -> Result<Self, ClientError> {
-        let channel = kasumi_transport::grpc_channel(
-            &config.endpoint,
-            &config.identity,
-            &config.trusted_ca_pem,
-            config.server_certificate_pins.clone(),
-        )
-        .await?;
+        let channel = config.channel().await?;
         Ok(Self {
             deadline: None,
             inner: proto::kasumi_authority_client::KasumiAuthorityClient::new(channel)

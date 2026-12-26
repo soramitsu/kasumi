@@ -35,13 +35,7 @@ pub async fn read_target_deletion_status(
     if config.server_certificate_pins.len() != 1 {
         return Err(ClientError::Authorization);
     }
-    let channel = kasumi_transport::grpc_channel(
-        &config.endpoint,
-        &config.identity,
-        &config.trusted_ca_pem,
-        config.server_certificate_pins.clone(),
-    )
-    .await?;
+    let channel = config.channel().await?;
     let mut client = proto::kasumi_target_recovery_client::KasumiTargetRecoveryClient::new(channel)
         .max_encoding_message_size(4096)
         .max_decoding_message_size(4096);
@@ -73,12 +67,7 @@ impl KasumiTargetClient {
             .inner
             .clone()
             .max_decoding_message_size(4096)
-            .refresh_target_writer(authorized(
-                bearer,
-                proto::ControlJsonRequest {
-                    request_json: encode(query)?,
-                },
-            )?)
+            .refresh_target_writer(crate::control_request(bearer, query, None)?)
             .await?
             .into_inner();
         let receipt: TargetWriterReceipt = serde_json::from_slice(&reply.response_json)?;
@@ -94,13 +83,7 @@ impl KasumiTargetClient {
         if node_id == 0 {
             return Err(ClientError::Authorization);
         }
-        let channel = kasumi_transport::grpc_channel(
-            &config.endpoint,
-            &config.identity,
-            &config.trusted_ca_pem,
-            config.server_certificate_pins.clone(),
-        )
-        .await?;
+        let channel = config.channel().await?;
         Ok(Self {
             inner: proto::kasumi_target_recovery_client::KasumiTargetRecoveryClient::new(channel)
                 .max_encoding_message_size(512 << 10)

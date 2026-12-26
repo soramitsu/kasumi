@@ -1081,27 +1081,45 @@ class Replay:
 class Corpus:
     """Measurement, load and exhaustive verification through the exact driver."""
 
-    def __init__(self, io, corpus):
+    def __init__(self, io, corpus, profile, incarnation):
         self.io, self.corpus = io, corpus
+        self.profile, self.incarnation = profile, incarnation
         self.driver = io.paths["driver"]
         self.digest = io.digests["driver"]
         self.measured = None
         self.revisions = None
 
-    def measure(self, profile):
-        connection = self.io.input("connection/measure.json", driver_config(profile, self.corpus))
+    def measure(self):
+        connection = self.io.input("connection/measure.json", driver_config(self.profile, self.corpus))
         self.io.command("measure-corpus", [self.driver, connection, "measure", self.io.path("measure")], DRIVER_TIMEOUT)
         root = self.io.custody if self.io.replay else self.io.output
         self.measured = check_measurement(root / "measure", self.corpus, self.digest)
         self.io.record(("measurement",), self.measured)
 
-    def run(self, step, mode, directory, profile, incarnation, *, scenario=None, node=None):
+    def load(self, plan):
+        admin = [self.io.paths["kasumictl"], "--profile", plan["operator_profile"]]
+        self.io.command("set-limits", [*admin, "set-limits", plan["tenant_limits"]])
+        corpus = self.io.input("inputs/corpus-collection.json", corpus_collection(self.corpus["collection"]))
+        self.io.command("create-corpus-collection", [*admin, "create-collection", corpus])
+        churn = self.io.input("inputs/churn-collection.json", churn_collection())
+        self.io.command("create-churn-collection", [*admin, "create-collection", churn])
+        self._run("load", "load", "corpus-load", self.profile, self.incarnation)
+
+    def verify(self, operation, profile, incarnation):
+        self._run(operation + "-verify", "verify", "ops/" + operation, profile, incarnation, scenario=operation)
+
+    def verify_and_finish(self, operation):
+        """Finish a step on the original installation after checking the entire corpus."""
+        self.verify(operation, self.profile, self.incarnation)
+        self.io.mark(operation, "finished")
+
+    def _run(self, step, mode, directory, profile, incarnation, *, scenario=None):
         connection = self.io.input(directory + "/connection.json", driver_config(profile, self.corpus))
         argv = [self.driver, connection, mode, self.io.path(directory + "/driver")]
         if mode == "load":
             argv.append("--allow-writes")
         try:
-            self.io.command(step, argv, DRIVER_TIMEOUT, scenario=scenario, node=node)
+            self.io.command(step, argv, DRIVER_TIMEOUT, scenario=scenario)
         except ValueError:
             pending = Path(self.io.path(directory + "/driver")) / "last-original-batch.json"
             if mode == "load" and not self.io.replay and pending.is_file():
@@ -1118,6 +1136,50 @@ class Corpus:
         self.io.record(("driver", step), {
             "events": owned.ref(root, root / directory / "driver" / "events.jsonl"),
             "integrity": owned.ref(root, root / directory / "driver" / "integrity.jsonl")})
+
+    def retained_read_pressure(self, plan, attempt, limits, *, observers=None):
+        """Sample each data voter during concurrent reads and churn, or the single standalone node."""
+        io, ctl = self.io, self.io.paths["kasumictl"]
+        operation = "retained-read-pressure"
+        io.mark(operation, "started")
+        pressure = plan["pressure"]
+        readers = {f"pressure-reader-{r}": pressure_requests(self.corpus, pressure, r)
+                   for r in range(pressure["readers"])}
+        churn = churn_requests(attempt, operation, 0, CHURN_REQUESTS, plan["churn"]["pad_bytes"])
+        sessions = {name: ([ctl, "--profile", plan["data_profile"], "session"], requests)
+                    for name, requests in {**readers, "pressure-churn": churn}.items()}
+        if observers is None:
+            observers = {None: plan["control_profile"]}
+        observed = []
+
+        def during(index):
+            for member, path in observers.items():
+                step = f"pressure-metrics-{index}"
+                sample = {}
+                if member is not None:
+                    step += "-" + member
+                    sample["member"] = member
+                values = gauges(io.command(step, [ctl, "--profile", path, "metrics"]).decode())
+                sample["reserved_bytes"] = values.get("kasumi_admission_reserved_bytes")
+                sample["storage"] = storage(values, self.profile["tenant"])
+                observed.append(sample)
+
+        replies, count = io.converse(sessions, during)
+        io.record(("operations", operation, "samples"), count)
+        for reply, request in zip(replies["pressure-churn"], churn):
+            churn_reply(reply, request)
+        served = {}
+        for name, requests in readers.items():
+            outcomes = [pressure_reply(reply, request, self.corpus, self.incarnation, self.revisions)
+                        for reply, request in zip(replies[name], requests)]
+            require(any(outcomes), "a retained reader never obtained a coherent snapshot")
+            served[name] = {"served": sum(outcomes), "refused": len(outcomes) - sum(outcomes)}
+        budget = limits["read_retention_budget_bytes"]
+        require(all(isinstance(item["reserved_bytes"], float) and item["reserved_bytes"] <= budget for item in observed),
+                "admitted retained reads exceeded the reservation budget")
+        io.record(("operations", operation, "readers"), served)
+        io.record(("operations", operation, "observations"), observed)
+        self.verify_and_finish(operation)
 
 
 def churn(io, attempt, label, round_index, plan, data_profile_path, ctl):

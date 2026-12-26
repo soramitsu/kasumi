@@ -552,6 +552,25 @@ class LimitAndOutputTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 cap.pressure_reply(bad, request, corpus, INCARNATION, [3] * 5)
 
+    def test_pressure_samples_each_ha_member_in_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory)
+            io, profile = fixture.recorder, fixture.profiles["data"]
+            io.start({})
+            driver = cap.Corpus(io, fixture.corpus, profile, INCARNATION)
+            driver.measure()
+            driver.load(fixture.plan)
+            observers = {"1": "/first", "2": "/second", "3": "/third"}
+            driver.retained_read_pressure(fixture.plan, "attempt-1", {"read_retention_budget_bytes": 256},
+                                          observers=observers)
+            samples = io.details["operations"]["retained-read-pressure"]["observations"]
+            self.assertEqual([row["member"] for row in samples], list(observers) * 2)
+            commands = {step: receipt["record"]["command"] for step, receipt in io.receipts.items()
+                        if step.startswith("pressure-metrics-")}
+            self.assertEqual(commands, {f"pressure-metrics-{i}-{member}": [io.paths["kasumictl"], "--profile",
+                                                                          path, "metrics"]
+                                        for i in range(2) for member, path in observers.items()})
+
     def test_checkpoint_must_be_verified_complete_and_cover_the_corpus(self):
         session = str(uuid.UUID(int=9))
         checkpoint = {"tenant": TENANT, "source_incarnation": INCARNATION, "revision": 20, "resident_sha256": "a" * 64,
@@ -840,6 +859,8 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(details["operations"]["retained-read-pressure"]["readers"],
                          {"pressure-reader-0": {"served": 2, "refused": 0},
                           "pressure-reader-1": {"served": 2, "refused": 0}})
+        for sample in details["operations"]["retained-read-pressure"]["observations"]:
+            self.assertEqual(set(sample), {"reserved_bytes", "storage"})
         self.assertEqual([p["id"] for p in self.facts["report"]["processes"]][:3],
                          ["measure-corpus", "node-0001", "renewal-control-0002"])
         renewals = [entry["record"] for entry in self.facts["receipts"].values()
