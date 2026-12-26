@@ -3,13 +3,11 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import socket
-import ssl
 import sys
 import time
 from urllib.parse import urlsplit
@@ -22,6 +20,11 @@ if __name__ == "__main__":
         raise SystemExit("systemd smoke requires source-only Python imports")
     sys.path.insert(0, str(scripts))
 
+import probe_tls
+if __name__ == "__main__" and sys.argv[1:3] == ["helper", "tls"]:
+    probe_tls.initialize()
+
+import hashlib
 import domain_run
 from domain_run import require
 import process_ha_topology as topology
@@ -31,7 +34,7 @@ import verify_release_acceptance as acceptance
 
 KIND = "systemd-smoke"
 RUNNER = "scripts/run_systemd_smoke.py"
-MODULES = ("scripts/systemd_evidence.py",)
+MODULES = ("scripts/systemd_evidence.py", "scripts/probe_tls.py")
 
 
 def ports(role, config):
@@ -60,7 +63,7 @@ def tls_probe(role, config, profile):
     cfg, client = owned.read(Path(config)), owned.read(Path(profile))
     leaf = topology.certificate(cfg["admin" if role == "data" else "native"]["tls"]["certificate"])["leaf_sha256"]
     host, port = trust(role, cfg, client, leaf)
-    context = ssl.create_default_context(cafile=client["server_ca"])
+    context = probe_tls.client(client["server_ca"])
     identity = client["identity"]
     context.load_cert_chain(identity["certificate"], identity["private_key"])
     with socket.create_connection((host,port), timeout=10) as connection, context.wrap_socket(connection,server_hostname=host) as secured:
@@ -361,7 +364,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
         tls = value(key+"-tls",[*c["helper"],"tls",role,sd.ROLES[role][2],plan[role+"_client"]],
                     scenario="start-"+role if gen == 1 else "restart")
         require(tls["leaf_sha256"] == pin and tls["port"] == port and tls["host"] == host
-                and tls["version"] in {"TLSv1.2","TLSv1.3"}, "live TLS endpoint does not match the installed daemon")
+                and tls["version"] == "TLSv1.3", "live TLS endpoint does not match the installed daemon")
         return identity,show,proc
     prev = {}
     for role in sd.ROLES:

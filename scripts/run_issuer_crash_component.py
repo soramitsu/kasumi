@@ -9,13 +9,21 @@ local Raft member processes. The candidate's physical placement runs use
 the separate recovery release adapter.
 """
 
+import sys
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import probe_tls
+if __name__ == "__main__":
+    probe_tls.initialize(external_fixture=True)
+
 import argparse
 import datetime
 import hashlib
 import http.server
 import json
 import os
-from pathlib import Path
 import platform
 import queue
 import resource
@@ -284,7 +292,7 @@ class Run:
         self.server = http.server.ThreadingHTTPServer(
             ("127.0.0.1", self.plan["jwks_port"]), Handler
         )
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls = probe_tls.configure(ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER))
         tls.load_cert_chain(self.installed / "jwks.pem", self.installed / "jwks.key")
         self.server.socket = tls.wrap_socket(self.server.socket, server_side=True)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()

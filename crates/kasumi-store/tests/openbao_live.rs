@@ -7,6 +7,7 @@ use kasumi_store::{
     EncryptedBackup, KeyProvider, NodeStore, TenantStore, TransitConfig, TransitKeyProvider,
     WriteOp,
 };
+use kasumi_transport::{HttpsTrust, https_client_config};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::{
@@ -159,8 +160,7 @@ async fn actual_openbao_transit_roundtrip_rotation_backups_and_warm_revocation()
     let builder = || -> Result<reqwest::ClientBuilder> {
         Ok(reqwest::Client::builder()
             .https_only(true)
-            .min_tls_version(reqwest::tls::Version::TLS_1_3)
-            .add_root_certificate(reqwest::Certificate::from_pem(&ca)?)
+            .use_preconfigured_tls(https_client_config(HttpsTrust::Private(&ca))?)
             .timeout(Duration::from_secs(5))
             .no_proxy())
     };
@@ -187,6 +187,7 @@ async fn actual_openbao_transit_roundtrip_rotation_backups_and_warm_revocation()
             .context("root token missing")?,
     )?;
     token_header.set_sensitive(true);
+    let root_token = Zeroizing::new(token_header.to_str()?.to_owned());
     drop(initialized);
     let opened = post(
         &public,
@@ -206,6 +207,26 @@ async fn actual_openbao_transit_roundtrip_rotation_backups_and_warm_revocation()
         json!({"type":"transit"}),
     )
     .await?;
+    // A real RSA key issues data keys through the same endpoint. The provider
+    // must refuse its wrap, which a symmetric key below replaces.
+    post(
+        &client,
+        &endpoint,
+        "transit/keys/customer-rsa",
+        json!({"type":"rsa-2048"}),
+    )
+    .await?;
+    let rsa = TransitKeyProvider::new(TransitConfig {
+        endpoint: endpoint.clone(),
+        mount: "transit".into(),
+        key_name: "customer-rsa".into(),
+        credential: Arc::new(move || Ok(root_token.clone())),
+        namespace: None,
+        ca_pem: ca.clone(),
+        derived: false,
+    })?;
+    let refused = rsa.generate_key("tenant-a").await.err().unwrap();
+    ensure!(refused.to_string().contains("asymmetric"), "{refused:#}");
     for derived in [false, true] {
         let key_name = if derived {
             "customer-derived"

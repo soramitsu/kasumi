@@ -212,26 +212,39 @@ forwarding decision, fatal state, or key seal stops the barrier instead of using
 an earlier confirmation. This is bounded server work and is included in measured
 API latency.
 
-Kasumi listeners and the Rust clients require TLS 1.3 with the hybrid
-`X25519MLKEM768` group and either AES-256-GCM or ChaCha20-Poly1305. Each new
-connection performs a full handshake. All installation CA, server and client
-certificate keys and signatures must use ML-DSA-65. TLS accepts only the
-`mldsa65` handshake signature scheme. Existing client admission, certificate
-pinning and application credential checks still apply.
-Coordinate upgrades across nodes, SDKs, `kasumictl`, credential watchers,
-MCP clients and health probes. Python probes need an OpenSSL build that offers
-`X25519MLKEM768` and `mldsa65`. A classical-only client cannot connect or renew a credential.
-External S3, Transit and JWKS services keep their own TLS settings.
+### TLS compatibility
 
-New standalone installations issue these certificates automatically.
-The stopped `maintenance rotate-certificates` command retains the installed
-CA. For an existing classical installation, first plan a coordinated
-replacement of the CA, its private key, listener certificates and all client
-profiles. Preserve a consistent offline recovery point. A leaf rotation alone
-cannot upgrade the root. Include every external copy of a client identity and
-its certificate-bound credential in the migration. Verify each CA, hostname,
-leaf pin, admitted client and credential before reopening access. Keep
-application signing keys separate from the TLS CA.
+Every TLS connection requires TLS 1.3, the hybrid `X25519MLKEM768` group and
+either AES-256-GCM or ChaCha20-Poly1305. Each connection performs a full
+handshake. Check both ends of each connection, including TLS terminators.
+
+- **Kasumi listeners and clients** require ML-DSA-65 keys and signatures
+  throughout the certificate chain, including the CA. The only handshake
+  signature scheme is `mldsa65`. This applies to native, administrative, MCP,
+  authority and replication connections, including probes and credential
+  watchers. Client admission, certificate pinning and bearer checks still apply.
+- **Transit, S3 and OAuth JWKS** endpoints may use classical certificates
+  and handshake signatures. They must still support the same TLS version,
+  hybrid group and cipher suites. Verify Transit connectivity before restarting
+  nodes because key access depends on it.
+
+New standalone installations generate ML-DSA-65 certificates. An installation
+with a classical CA needs a [coordinated migration](post-quantum.md#upgrade)
+with downtime and a consistent offline recovery point. The stopped
+`maintenance rotate-certificates` command retains the CA. Neither a leaf
+rotation nor a binary swap upgrades a classical installation. The TLS change
+leaves the XChaCha20-Poly1305 storage and backup formats unchanged.
+
+For installation probes and local HTTPS fixtures, use Python 3.11+ linked with
+[OpenSSL 3.5 or newer](https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/)
+with `X25519MLKEM768` and `mldsa65` enabled. Check the linked library with
+`python3 -c 'import ssl; print(ssl.OPENSSL_VERSION)'`. Run each probe as a
+fresh process with `python3 -I -B -S`. The probe loads a temporary
+[OpenSSL configuration](https://docs.openssl.org/3.5/man5/config/#ssl-configuration)
+before importing `ssl` or `hashlib`. It restricts the group, suites and
+handshake signatures for Kasumi. The separate external-service fixture
+may present a classical certificate. The probe leaves the host configuration
+and child environments unchanged.
 
 Restrict the peer listener to approved cluster peers, and native/admin
 listeners to clients with the configured mTLS trust. MCP uses the separate
@@ -241,7 +254,8 @@ the tenant's policy. Do not forward tokens to an inferred peer URL. Map
 authorized leader-node hints to the operator-configured endpoints.
 
 Keep Transit reachable independently from a tenant's data plane. Give every
-tenant a distinct wrapping key and protect control/security records with their
+tenant a distinct wrapping key of a
+[symmetric 256-bit type](post-quantum.md#data-at-rest) and protect control/security records with their
 own keys. Replicas perform their own decrypt probes for all resident key
 versions. A decrypt denial seals immediately; delayed probes cannot extend
 the access lease beyond 60 seconds from their suspend-aware start time.

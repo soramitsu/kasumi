@@ -22,10 +22,12 @@ during lease expiry reports an unknown outcome. Explicit `refresh_lease` can
 restore key access, but the engine must independently recover resident state
 before admitting traffic. Previously returned plaintext belongs to the caller.
 
-The Transit adapter requires an HTTPS origin, TLS 1.3, server trust, runtime-only
+The Transit adapter requires an HTTPS origin, [hybrid TLS 1.3](../../docs/operations.md#tls-compatibility), server trust, runtime-only
 credentials, and a configured per-tenant wrapping key. It supports Vault/OpenBao
 `datakey/plaintext`, `decrypt`, and `rewrap`, including derivation context and
 namespace headers. It disables redirects and bounds response bodies to 64 KiB.
+The wrapping key must be symmetric: an RSA-wrapped data key is refused at creation,
+because it would lose the [post-quantum protection of stored data](../../docs/post-quantum.md#data-at-rest).
 Rewrap verifies that the unwrapped data-key bytes did not change before publishing
 a replacement catalog. Old backup objects retain their original wrapping versions.
 
@@ -41,7 +43,7 @@ UUID with `id()` before restoring into a new suspended database incarnation.
 
 `FilesystemBackupDestination` publishes create-only files using file fsync,
 no-clobber persistence, and parent-directory fsync. `S3BackupDestination` uses
-TLS 1.3, SigV4 signed payloads and session credentials, signed If-None-Match for
+the same hybrid TLS policy, SigV4 signed payloads and session credentials, signed If-None-Match for
 create-only publication, bounded GET bodies, and no redirects. Callers must gate
 result release again after awaiting either destination. Individual backup objects have a 32 MiB plaintext cap (`MAX_BACKUP_OBJECT_BYTES`);
 aggregate backups use paged manifests and bounded chunks without a 2 GiB format
@@ -61,7 +63,7 @@ expiry with no incoming request.
 
 Transit tests use a local TLS 1.3 compatibility server with authenticated wrapping,
 fresh decrypts, context/namespace assertions, and denial, timeout, redirect,
-TLS 1.2, untrusted CA, malformed-key, and oversized-response failures. S3 signing
+TLS 1.2, classical-only TLS 1.3, untrusted CA, malformed-key, and oversized-response failures. S3 signing
 matches the [published AWS test vector](https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sig-v4-header-based-auth.html)
 and a local TLS fixture checks create-only PUT/GET, signed session credentials,
 body bounds, and rejected signatures. These fixtures are supplemented by actual
@@ -136,7 +138,9 @@ or metadata. See [singleton ownership](../../docs/explicit-singleton-catalogs.md
 An opt-in test runs the official MinIO release `RELEASE.2025-09-07T16-13-09Z`,
 pinned to registry manifest
 `sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e`.
-The tag/digest was pulled from the official `minio/minio` Docker repository.
+The tag/digest was pulled from the official `minio/minio` Docker repository,
+which no longer serves it. Any mirror works if the digest is the same: pull it by
+digest, then `docker tag` it as `minio/minio` so that the test finds it.
 The standalone test starts two successive containers with 512 MiB, one CPU, a read-only root, dropped capabilities and TLS on loopback. Both use the same private data directory. The replacement starts with a new root credential.
 
 Set `KASUMI_MINIO_DOCKER_HOST` to an explicitly approved local Unix socket,

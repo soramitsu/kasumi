@@ -59,6 +59,12 @@ manifest itself commit audit records.
 | `cargo test -p kasumi-store --test deployed_format` | The envelope of every node file, audit archive objects, file keyrings and the backup marker |
 | `cargo test -p kasumi-server --lib deployed_format` | Serves each copy with the current runtime and compares its answers with the manifest; then writes, snapshots, compacts, stops, checks the files on disk and reopens |
 
+The server test replaces the classical CA in each disposable copy and runs
+the stopped certificate rotation before serving it. It captures the original
+bootstrap manifests before rotation and checks them again after reopening.
+The original credential statuses, including the revoked family, must still
+match. The packed installations and their manifests stay unchanged.
+
 ## Keys
 
 Nothing in a store can be read without its keys, so the copies include the

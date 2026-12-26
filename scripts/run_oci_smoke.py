@@ -47,7 +47,7 @@ from release_gate import sha256
 
 KIND = "oci-smoke"
 RUNNER = "scripts/run_oci_smoke.py"
-MODULES = ("scripts/oci_image.py", "scripts/mcp_probe.py")
+MODULES = ("scripts/oci_image.py", "scripts/mcp_probe.py", "scripts/probe_tls.py")
 INSTALLATION = "/var/lib/kasumi/installation"
 INPUTS = "/var/lib/kasumi/inputs"
 CONTROL = "/opt/kasumi/bin/kasumictl"

@@ -2,7 +2,7 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use kasumi_clock::EpochClock;
-use kasumi_transport::CertificatePin;
+use kasumi_transport::{CertificatePin, HttpsTrust, https_client_config};
 use kasumi_types::{
     Action, CredentialAudience, Error, ErrorCode, RequestAuthorization, RequestContext, Result,
 };
@@ -483,22 +483,24 @@ impl Authenticator {
                 && !config.access_token_types.iter().any(|t| t.is_empty()),
             "access token types must be explicit"
         );
-        let mut client = reqwest::Client::builder()
-            .https_only(true)
-            .min_tls_version(reqwest::tls::Version::TLS_1_3)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(5));
-        if let AuthKeySource::ExternalOAuth {
+        let trust = if let AuthKeySource::ExternalOAuth {
             trusted_ca_pem: Some(pem),
             ..
         } = &config.source
         {
             anyhow::ensure!(pem.len() <= 256 << 10, "JWKS CA PEM exceeds limit");
-            client = client
-                .tls_built_in_root_certs(false)
-                .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes())?);
-        }
-        let client = client.build()?;
+            HttpsTrust::Private(pem.as_bytes())
+        } else {
+            HttpsTrust::WebPki {
+                additional_ca: None,
+            }
+        };
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .use_preconfigured_tls(https_client_config(trust)?)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()?;
         Ok(Arc::new(Self {
             config,
             audience_kind: CredentialAudience::Native,
@@ -1271,6 +1273,88 @@ mod tests {
             access_token_types: BTreeSet::from(["at+jwt".into()]),
             mcp_audience: None,
             require_certificate_binding: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn jwks_refresh_requires_hybrid_tls_before_caching_keys() {
+        use hyper_util::rt::TokioIo;
+        use rustls::{crypto::aws_lc_rs, pki_types::PrivatePkcs8KeyDer};
+
+        let issuer = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut settings = config();
+        settings.source = AuthKeySource::ExternalOAuth {
+            jwks_uri: format!("https://{}/keys", listener.local_addr().unwrap()),
+            trusted_ca_pem: Some(issuer.cert.pem()),
+        };
+        let auth = Authenticator::new(settings).unwrap();
+        // Both connections use the same trusted endpoint, certificate and key.
+        // A failed handshake must leave the cache empty and allow a fresh retry.
+        for hybrid in [false, true] {
+            let mut provider = kasumi_transport::external_tls_provider();
+            if !hybrid {
+                provider.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+            }
+            let server = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![issuer.cert.der().clone()],
+                    PrivatePkcs8KeyDer::from(issuer.signing_key.serialize_der()).into(),
+                )
+                .unwrap();
+            let serve = async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let result = tokio_rustls::TlsAcceptor::from(Arc::new(server))
+                    .accept(socket)
+                    .await;
+                if !hybrid {
+                    let error = result.unwrap_err();
+                    assert!(
+                        matches!(
+                            error
+                                .get_ref()
+                                .and_then(|e| e.downcast_ref::<rustls::Error>()),
+                            Some(rustls::Error::PeerIncompatible(
+                                rustls::PeerIncompatible::NoKxGroupsInCommon
+                            ))
+                        ),
+                        "{error:?}"
+                    );
+                    return;
+                }
+                let stream = result.unwrap();
+                let keys = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+                let body = serde_json::json!({"keys":[{
+                    "kty":"OKP", "crv":"Ed25519", "kid":"key-1",
+                    "x":URL_SAFE_NO_PAD.encode(keys.public_key_raw())
+                }]});
+                let service =
+                    hyper::service::service_fn(|request: hyper::Request<hyper::body::Incoming>| {
+                        assert_eq!(request.uri().path(), "/keys");
+                        std::future::ready(Ok::<_, std::convert::Infallible>(hyper::Response::new(
+                            body.to_string(),
+                        )))
+                    });
+                hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await
+                    .unwrap();
+            };
+            let (refresh, ()) = tokio::join!(auth.refresh_keys("key-1"), async {
+                tokio::time::timeout(Duration::from_secs(10), serve)
+                    .await
+                    .unwrap()
+            });
+            if hybrid {
+                refresh.unwrap();
+            } else {
+                assert_eq!(refresh.unwrap_err().code, ErrorCode::Unavailable);
+            }
+            assert_eq!(auth.cached("key-1").await.unwrap(), hybrid);
         }
     }
 

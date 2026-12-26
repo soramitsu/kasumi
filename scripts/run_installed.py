@@ -24,6 +24,9 @@ if __name__ == "__main__":
     ):
         raise SystemExit("installed lifecycle needs source-only Python imports")
     sys.path.insert(0, str(scripts))
+    if sys.argv[1:2] == ["helper"]:
+        import probe_tls
+        probe_tls.initialize()
 
 import domain_run
 from domain_run import require
@@ -39,6 +42,7 @@ MODULES = (
     "scripts/run_package_smoke.py",
     "scripts/run_oci_smoke.py",
     "scripts/mcp_probe.py",
+    "scripts/probe_tls.py",
 )
 INTENT = "release/installed-default-intent.json"
 COLLECTION = "installed_docs"

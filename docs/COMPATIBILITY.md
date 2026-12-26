@@ -41,6 +41,11 @@ runs a compaction cycle, stops, checks the root, envelope and directory bytes
 it left and reopens. Not covered: a restore of a deployed backup, staged
 transactions, lifecycle and retirement records, and replicated groups.
 
+Persisted format compatibility does not qualify an old TLS identity. A
+classical CA, listener certificate or client certificate cannot authenticate
+a Kasumi connection in this version. See the [migration requirements and
+rollback limits](post-quantum.md#upgrade) before changing a deployed installation.
+
 ### Filesystem backup-session terminals
 
 An outstanding intent or outcome has a preallocated reserve inode large enough
@@ -54,6 +59,16 @@ reclaiming its padding. A session with a v1 intent can publish a v2 outcome.
 
 ## Service compatibility evidence
 
+Outbound HTTPS to Transit, S3 and OAuth JWKS requires [TLS 1.3 with
+`X25519MLKEM768`](operations.md#tls-compatibility) and AES-256-GCM or
+ChaCha20-Poly1305. These providers may use classical certificates and
+handshake signatures. Kasumi listeners require ML-DSA-65.
+
+The September 2026 runs predate the hybrid requirement. The December 2026 runs
+below exercised an earlier hybrid-only client before Kasumi required ML-DSA-65.
+Repeat the checks with the deployed provider, any TLS terminator and the
+candidate binaries.
+
 ### OpenBao Transit
 
 The opt-in integration test ran successfully on 2026-09-05 with the official
@@ -62,6 +77,20 @@ Darwin ARM64. The downloaded archive SHA-256 was
 `4e495376174accc0e014d31e9901f518a974f966850c839f626347eaac05fd52`.
 This verifies the adapter against an actual server. That run used OpenBao's development mode, as described in its
 [installation documentation](https://openbao.org/docs/install/).
+
+On 2026-12-15 the `openbao_live` test passed again on Darwin ARM64 with
+the same verified archive and the hybrid-only TLS client. This local run used
+the unoptimized Cargo development profile and covered a service restart,
+key rotation, backup decryption and revocation on loopback. Release
+qualification on the selected hosts remains separate.
+
+On 2026-12-23 it passed again after the test gained an RSA-2048 Transit key.
+OpenBao issued a data key under that key, and Kasumi refused it because
+[its wrap is not post-quantum](post-quantum.md#data-at-rest).
+
+The same release also served Transit to six Kasumi processes through a
+[three-voter upgrade, key rotation and rollback](post-quantum.md#rehearsal) on
+that day.
 
 ```sh
 bao_binary="$(python3 scripts/fetch_openbao.py)"
@@ -97,6 +126,11 @@ create-only overwrite rejection, wrong credentials, untrusted TLS certificates,
 missing objects and bounded downloads. The temporary local container is capped
 at 512 MiB and one CPU and is removed afterward. That run used tmpfs and establishes
 protocol interoperability, not a remote storage service's durability.
+
+On 2026-12-23 the same test passed with the hybrid-only client and the same
+pinned digest on Linux ARM64. OpenSSL also negotiated `X25519MLKEM768` with
+that server. Docker Hub no longer offers the image, so this run used a mirror
+whose content matched the pinned digest.
 
 Use the explicit local Docker socket/config and pinned-image instructions in
 [the storage README](../crates/kasumi-store/README.md#actual-s3-interoperability):

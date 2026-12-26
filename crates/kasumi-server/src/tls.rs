@@ -319,6 +319,8 @@ async fn serve_tls_source(
         "invalid TLS listener limits"
     );
     let config = config.into();
+    // Reject a noncompliant raw configuration before waiting for the first peer.
+    config.snapshot()?;
     let connections = Arc::new(Semaphore::new(limits.max_connections));
     // Bumped when a connection is refused for want of a slot, so idle
     // connections close at once and a retry finds room.
@@ -387,6 +389,9 @@ async fn serve_tls_source(
                     let stream = match accepted {
                         Ok(Ok(stream)) => stream,
                         outcome => {
+                            if let Ok(Err(error)) = &outcome && lacks_hybrid_key_exchange(error) {
+                                warn_classical_client();
+                            }
                             let outcome = if outcome.is_err() { TlsHandshakeOutcome::TimedOut } else { TlsHandshakeOutcome::Rejected };
                             let _ = audit_handshake(audit.as_ref(), address, None, outcome, limits.handshake_timeout).await;
                             return;
@@ -496,6 +501,37 @@ async fn idle(
     }
 }
 
+/// Tells an operator that a client needs an update, not a new certificate.
+fn lacks_hybrid_key_exchange(error: &std::io::Error) -> bool {
+    matches!(
+        error.get_ref().and_then(|error| error.downcast_ref()),
+        Some(rustls::Error::PeerIncompatible(
+            rustls::PeerIncompatible::NoKxGroupsInCommon
+        ))
+    )
+}
+
+/// Unauthenticated peers cause this, so it logs nothing they sent and at most
+/// once a minute. The security audit holds each address.
+fn warn_classical_client() {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if once_a_minute(&LAST, std::time::Instant::now()) {
+        tracing::warn!("TLS client refused: it does not offer X25519MLKEM768");
+    }
+}
+
+fn once_a_minute(
+    last: &std::sync::Mutex<Option<std::time::Instant>>,
+    now: std::time::Instant,
+) -> bool {
+    let mut last = last.lock().unwrap_or_else(|error| error.into_inner());
+    let due = last.is_none_or(|last| now.duration_since(last) >= Duration::from_secs(60));
+    if due {
+        *last = Some(now);
+    }
+    due
+}
+
 #[cfg(test)]
 pub(crate) fn fixture_identity() -> anyhow::Result<rcgen::CertifiedKey<rcgen::KeyPair>> {
     let signing_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
@@ -557,6 +593,28 @@ mod lifecycle_tests {
             Ok(())
         }
     }
+    #[test]
+    fn only_a_missing_hybrid_group_is_reported_and_at_most_once_a_minute() {
+        use rustls::{CertificateError, Error, PeerIncompatible};
+        let wrapped = |error: Error| std::io::Error::new(std::io::ErrorKind::InvalidData, error);
+        assert!(lacks_hybrid_key_exchange(&wrapped(
+            PeerIncompatible::NoKxGroupsInCommon.into()
+        )));
+        assert!(!lacks_hybrid_key_exchange(&wrapped(
+            CertificateError::UnknownIssuer.into()
+        )));
+        assert!(!lacks_hybrid_key_exchange(
+            &std::io::ErrorKind::UnexpectedEof.into()
+        ));
+        let last = Mutex::new(None);
+        let start = std::time::Instant::now();
+        let after = |seconds| once_a_minute(&last, start + Duration::from_secs(seconds));
+        assert_eq!(
+            [0, 1, 59, 60, 61, 120].map(after),
+            [true, false, false, true, false, true]
+        );
+    }
+
     #[tokio::test]
     async fn unsupported_listener_capacity_returns_error_without_spawning_owners() {
         let rcgen::CertifiedKey { cert, signing_key } = crate::tls::fixture_identity().unwrap();

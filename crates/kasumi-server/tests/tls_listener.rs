@@ -155,7 +155,40 @@ async fn native_grpc_channel_uses_pinned_tls13_and_http2_with_no_plaintext_fallb
 use tokio::{net::TcpListener, sync::watch};
 
 #[tokio::test]
-async fn mutual_tls_requires_trusted_client_and_rejects_tls12() -> Result<()> {
+async fn listener_refuses_a_fallback_configuration_before_accepting_connections() -> Result<()> {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+    let server = Authority::new()?.issue("127.0.0.1")?;
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])?
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![CertificateDer::from_pem_slice(server.cert.as_bytes())?],
+        PrivateKeyDer::from_pem_slice(server.key.as_bytes())?,
+    )?;
+    let (_stop, stopped) = watch::channel(false);
+    let serving = serve_tls(
+        TcpListener::bind("127.0.0.1:0").await?,
+        Arc::new(config),
+        Router::new(),
+        ListenerLimits::default(),
+        tls_support::audit(),
+        stopped,
+    );
+    let error = tokio::time::timeout(std::time::Duration::from_secs(2), serving)
+        .await?
+        .unwrap_err();
+    assert!(error.to_string().contains("X25519MLKEM768"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn mutual_tls_requires_trusted_client_hybrid_tls13_and_256_bit_ciphers() -> Result<()> {
+    use rustls::{
+        crypto::aws_lc_rs,
+        pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+    };
     let ca = Authority::new()?;
     let server = ca.issue("127.0.0.1")?;
     let service = ca.issue("service.example")?;
@@ -195,25 +228,32 @@ async fn mutual_tls_requires_trusted_client_and_rejects_tls12() -> Result<()> {
             .await
             .is_err()
     );
-    // Use the real ML-DSA identity so the legacy protocol probe reaches
-    // the listener rather than failing to load a key in the client.
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(CertificateDer::from_pem_slice(ca.pem.as_bytes())?)?;
-    let legacy_tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS12])?
-    .with_root_certificates(roots)
-    .with_client_auth_cert(
-        vec![CertificateDer::from_pem_slice(service.cert.as_bytes())?],
-        PrivateKeyDer::from_pem_slice(service.key.as_bytes())?,
-    )?;
-    let legacy = reqwest::Client::builder()
-        .no_proxy()
-        .use_preconfigured_tls(legacy_tls)
-        .build()?;
-    assert!(legacy.get(&endpoint).send().await.is_err());
+    // Reuse the accepted service certificate and trusted CA, changing one
+    // requirement at a time for the TLS 1.3 clients.
+    let mut classical = aws_lc_rs::default_provider();
+    classical.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+    let mut aes128 = kasumi_transport::hybrid_provider();
+    aes128.cipher_suites = vec![aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256];
+    for (version, provider) in [
+        (&rustls::version::TLS12, classical.clone()),
+        (&rustls::version::TLS13, classical),
+        (&rustls::version::TLS13, aes128),
+    ] {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(ca.pem.as_bytes())?)?;
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[version])?
+            .with_root_certificates(roots)
+            .with_client_auth_cert(
+                vec![CertificateDer::from_pem_slice(service.cert.as_bytes())?],
+                PrivateKeyDer::from_pem_slice(service.key.as_bytes())?,
+            )?;
+        let legacy = reqwest::Client::builder()
+            .no_proxy()
+            .use_preconfigured_tls(config)
+            .build()?;
+        assert!(legacy.get(&endpoint).send().await.is_err(), "{version:?}");
+    }
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
             if audit
@@ -223,7 +263,7 @@ async fn mutual_tls_requires_trusted_client_and_rejects_tls12() -> Result<()> {
                 .iter()
                 .filter(|event| event.outcome == kasumi_server::tls::TlsHandshakeOutcome::Rejected)
                 .count()
-                >= 3
+                >= 5
             {
                 break;
             }
@@ -244,6 +284,133 @@ async fn mutual_tls_requires_trusted_client_and_rejects_tls12() -> Result<()> {
             .iter()
             .all(|event| event.timestamp_ms > 0 && !event.connection_id.is_empty())
     );
+    stop.send(true)?;
+    task.await??;
+    Ok(())
+}
+
+/// Both kinds of pooled peer client reconnect on their own after a listener
+/// restarts. Neither may settle for a classical key exchange when the restarted
+/// listener offers nothing else, and both recover once it is hybrid again.
+#[tokio::test]
+async fn pooled_clients_never_downgrade_when_a_restarted_listener_is_classical() -> Result<()> {
+    use rustls::{
+        crypto::aws_lc_rs,
+        pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+    };
+    let ca = Authority::new()?;
+    let server = ca.issue("127.0.0.1")?;
+    let caller = ca.issue("service.example")?.tls()?;
+    let pins = BTreeSet::from([server.tls()?.certificate_pin()]);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let router = || {
+        let requests = requests.clone();
+        Router::new().fallback(move || {
+            requests.fetch_add(1, Ordering::SeqCst);
+            async { "ready" }
+        })
+    };
+    let hybrid = || {
+        server_config(
+            &server.tls()?,
+            ClientAuthentication::Required {
+                trusted_ca_pem: ca.pem.as_bytes(),
+            },
+        )
+    };
+    // The same trusted and pinned certificate. Only the key exchange differs.
+    let mut provider = kasumi_transport::hybrid_provider();
+    provider.kx_groups = vec![aws_lc_rs::kx_group::X25519];
+    let mut classical = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from_pem_slice(server.cert.as_bytes())?],
+            PrivateKeyDer::from_pem_slice(server.key.as_bytes())?,
+        )?;
+    classical.alpn_protocols = vec![b"h2".to_vec()];
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let endpoint = format!("https://{address}");
+    let serve = |listener, config| {
+        let (stop, stopped) = watch::channel(false);
+        let limits = ListenerLimits::default();
+        let task = tokio::spawn(serve_tls(
+            listener,
+            config,
+            router(),
+            limits,
+            tls_support::audit(),
+            stopped,
+        ));
+        (stop, task)
+    };
+    let (stop, task) = serve(listener, hybrid()?);
+    // As ClusterNetwork builds its peers, and as the native SDK connects.
+    let peer = reqwest::Client::builder()
+        .use_preconfigured_tls(peer_client_config(
+            &caller,
+            ca.pem.as_bytes(),
+            pins.clone(),
+        )?)
+        .http2_prior_knowledge()
+        .https_only(true)
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?;
+    let channel = grpc_channel(&endpoint, &caller, ca.pem.as_bytes(), pins).await?;
+    let native = || async {
+        use tower::{Service, ServiceExt};
+        let mut channel = channel.clone();
+        let request = axum::http::Request::post(format!("{endpoint}/native"))
+            .body(tonic::body::Body::empty())
+            .unwrap();
+        let ready = channel.ready().await?;
+        anyhow::Ok(ready.call(request).await?.status())
+    };
+    assert_eq!(native().await?, axum::http::StatusCode::OK);
+    assert!(peer.get(&endpoint).send().await?.status().is_success());
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    stop.send(true)?;
+    task.await??;
+
+    let rebound = TcpListener::bind(address).await?;
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(classical));
+    let refusals = tokio::spawn(async move {
+        let mut refused = 0;
+        while refused < 2 {
+            let (socket, _) = rebound.accept().await.unwrap();
+            let error = acceptor.accept(socket).await.err();
+            let error = error.expect("a pooled client accepted classical key exchange");
+            assert!(
+                matches!(
+                    error
+                        .get_ref()
+                        .and_then(|e| e.downcast_ref::<rustls::Error>()),
+                    Some(rustls::Error::PeerIncompatible(
+                        rustls::PeerIncompatible::NoKxGroupsInCommon
+                    ))
+                ),
+                "{error:?}"
+            );
+            refused += 1;
+        }
+    });
+    assert!(native().await.is_err());
+    assert!(peer.get(&endpoint).send().await.is_err());
+    tokio::time::timeout(std::time::Duration::from_secs(10), refusals).await??;
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+
+    let (stop, task) = serve(TcpListener::bind(address).await?, hybrid()?);
+    // The channel reports the connection error it already holds at most once.
+    let mut recovered = native().await;
+    if recovered.is_err() {
+        recovered = native().await;
+    }
+    assert_eq!(recovered?, axum::http::StatusCode::OK);
+    assert!(peer.get(&endpoint).send().await?.status().is_success());
+    assert_eq!(requests.load(Ordering::SeqCst), 4);
     stop.send(true)?;
     task.await??;
     Ok(())

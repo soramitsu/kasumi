@@ -6,7 +6,9 @@ mod installed_matrix;
 use anyhow::{Context, Result, ensure};
 use kasumi_bench::{Measurement, Samples};
 use kasumi_client::proto;
-use kasumi_transport::{TlsIdentity, credentials::FileCredentialSource, grpc_channel};
+use kasumi_transport::{
+    TlsIdentity, credentials::FileCredentialSource, grpc_channel, mcp_client_config,
+};
 use kasumi_types::{Mutation, MutationBatch, Precondition, QueryRequest};
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -362,20 +364,20 @@ fn resolve(root: &Path, path: &Path) -> PathBuf {
 impl Client {
     async fn connect(config: &CaseConfig, root: &Path) -> Result<Self> {
         let ca = std::fs::read(resolve(root, &config.ca_pem))?;
-        let certificate = config
+        let identity = config
             .client_certificate_pem
             .as_ref()
-            .map(|path| std::fs::read(resolve(root, path)))
-            .transpose()?;
-        let key = config
-            .client_private_key_pem
-            .as_ref()
-            .map(|path| std::fs::read(resolve(root, path)).map(Zeroizing::new))
+            .zip(config.client_private_key_pem.as_ref())
+            .map(|(certificate, key)| {
+                TlsIdentity::from_pem(
+                    &std::fs::read(resolve(root, certificate))?,
+                    &Zeroizing::new(std::fs::read(resolve(root, key))?),
+                )
+            })
             .transpose()?;
         Ok(match config.protocol {
             Protocol::Grpc => {
-                let identity =
-                    TlsIdentity::from_pem(certificate.as_ref().unwrap(), key.as_ref().unwrap())?;
+                let identity = identity.context("native RPC client identity missing")?;
                 let pin: [u8; 32] =
                     hex::decode(config.server_certificate_sha256.as_ref().unwrap())?
                         .try_into()
@@ -389,21 +391,14 @@ impl Client {
                 )
             }
             Protocol::Mcp => {
-                let identity = certificate
-                    .as_ref()
-                    .zip(key.as_ref())
-                    .map(|(cert, key)| TlsIdentity::from_pem(cert, key))
-                    .transpose()?;
-                let builder = reqwest::Client::builder()
+                let http = reqwest::Client::builder()
                     .https_only(true)
-                    .use_preconfigured_tls(kasumi_transport::mcp_client_config(
-                        &ca,
-                        identity.as_ref(),
-                    )?)
+                    .use_preconfigured_tls(mcp_client_config(&ca, identity.as_ref())?)
                     .redirect(reqwest::redirect::Policy::none())
-                    .timeout(Duration::from_secs(30));
+                    .timeout(Duration::from_secs(30))
+                    .build()?;
                 Self::Mcp {
-                    http: builder.build()?,
+                    http,
                     endpoint: config.endpoint.clone(),
                 }
             }

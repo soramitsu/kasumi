@@ -7,6 +7,15 @@ production release acceptance. See scripts/validation/small-native-smoke.md.
 """
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import probe_tls
+if __name__ == "__main__":
+    probe_tls.initialize()
+
 import argparse
 import base64
 import datetime as dt
@@ -14,7 +23,6 @@ import hashlib
 import http.client
 import json
 import os
-from pathlib import Path
 import platform
 import re
 import signal
@@ -22,7 +30,6 @@ import socket
 import ssl
 import stat
 import subprocess
-import sys
 import time
 import uuid
 
@@ -362,7 +369,8 @@ class Runner:
                                             "graceful_stop": args.stop_timeout},
                        "host": {"platform": platform.platform(), "machine": platform.machine(),
                                 "python": sys.version, "openssl": ssl.OPENSSL_VERSION},
-                       "runner_sha256": sha256(__file__), "proxy_policy": "removed inherited proxy variables"}
+                       "runner_sha256": sha256(__file__), "probe_tls_sha256": sha256(probe_tls.__file__),
+                       "proxy_policy": "removed inherited proxy variables"}
 
     def persist(self):
         write_json(self.output / "evidence.json", self.record)
@@ -467,8 +475,7 @@ class Runner:
         require(url.scheme == "https" and url.hostname == "localhost" and url.port
                 and not url.username and not url.password and not url.query and not url.fragment,
                 "smoke HTTP endpoint must be installed loopback TLS")
-        context = ssl.create_default_context(cafile=profile["server_ca"])
-        context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
+        context = probe_tls.client(profile["server_ca"])
         context.load_cert_chain(profile["identity"]["certificate"], profile["identity"]["private_key"])
         connection = http.client.HTTPSConnection("localhost", url.port, context=context, timeout=5)
         try:

@@ -618,12 +618,13 @@ impl RedisConnection {
         };
         let chain = CertificateDer::pem_file_iter(&options.cert)?.collect::<Result<Vec<_>, _>>()?;
         let key = PrivateKeyDer::from_pem_file(&options.key)?;
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            kasumi_transport::external_tls_provider(),
         ))
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(roots)
         .with_client_auth_cert(chain, key)?;
+        config.resumption = rustls::client::Resumption::disabled();
         let socket = tokio::net::TcpStream::connect(&options.endpoint).await?;
         socket.set_nodelay(true)?;
         let tls = tokio_rustls::TlsConnector::from(Arc::new(config))

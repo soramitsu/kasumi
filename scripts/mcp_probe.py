@@ -8,13 +8,20 @@ contains the bearer token or key material.
 """
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import probe_tls
+if __name__ == "__main__":
+    probe_tls.initialize()
+
 import argparse
 import hashlib
 import http.client
 import json
-from pathlib import Path
 import ssl
-import sys
 from urllib.parse import urlsplit
 
 PROTOCOL = "2026-07-28"
@@ -50,8 +57,7 @@ def probe(installation, mapped, profile_name="mcp.json"):
     token = Path(local(profile["bearer_file"])).read_text()
     require(0 < len(token) <= 16384 and not any(c.isspace() for c in token),
             "invalid private token file")
-    context = ssl.create_default_context(cafile=local(profile["server_ca"]))
-    context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
+    context = probe_tls.client(local(profile["server_ca"]))
     context.load_cert_chain(local(profile["identity"]["certificate"]),
                             local(profile["identity"]["private_key"]))
     request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": {

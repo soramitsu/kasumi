@@ -247,7 +247,10 @@ python3 -B -S /absolute/evidence/final-functional/source/scripts/transport_assem
   --expected-source-tree <tree>
 ```
 
-Use Python 3.11 or newer and Rust 1.97.1. Run packaging on the same native build
+Use Python 3.11 or newer with [hybrid TLS support](operations.md#tls-compatibility)
+and Rust 1.97.1. Select that interpreter before the functional gate so the
+package, OCI, installed and systemd probes use the same interpreter.
+Run packaging on the same native build
 host with its original Cargo registry cache. The packager rejects failed or
 incomplete gates, missing compiled-dependency inventory, changed logs/source/
 lockfiles/executables, an executable architecture inconsistent with the recorded

@@ -3434,6 +3434,8 @@ impl AdminClientConfig {
         let client = reqwest::Client::builder()
             .use_preconfigured_tls(tls)
             .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .http2_prior_knowledge()
             .timeout(std::time::Duration::from_secs(30))
             .build()?;
