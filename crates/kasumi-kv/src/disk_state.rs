@@ -30,9 +30,7 @@ use crate::directory::{
 use crate::group::{GroupFile, SegmentGroupBackend};
 use crate::native_backend::BackendRef;
 use crate::native_owned_arc::NativeOwnedArc;
-use crate::page_cache::{
-    CachedDirectoryBackend, NativeIdentity, NativeSharedCache, SupersededIdentities,
-};
+use crate::page_cache::{CachedDirectoryBackend, NativeIdentity, NativeSharedCache, lock_record};
 use crate::root::{
     CompactionCursor, DirectoryCommit, MAX_GARBAGE, RootSelection, Superblock, Unlinked,
     publish_forget, publish_root, repair_mirror, select_root,
@@ -308,14 +306,6 @@ impl PreparedCommit {
         }
         result
     }
-}
-
-fn lock_record(
-    record: &Mutex<SupersededIdentities>,
-) -> Result<MutexGuard<'_, SupersededIdentities>, CoreError> {
-    record
-        .lock()
-        .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))
 }
 
 /// Fixed stages and error kinds only. Borrow the original; diagnostics

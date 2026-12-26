@@ -11,7 +11,6 @@
 //! and its frozen file cutoffs are never repeated here.
 
 use super::*;
-use crate::directory::{DirectoryCursor, DirectoryPackPlan};
 
 const LEVEL_SLACK: u64 = 64;
 
@@ -84,7 +83,7 @@ impl DiskState {
                     self.compact.stats.density_pairs += 1;
                 }
                 if packed {
-                    self.maintain_pair(plan, cursor)?;
+                    self.maintain(MaintenanceEdit::Pack(plan), cursor)?;
                     self.compact.stats.maintenance_commits += 1;
                     self.compact.stats.density_commits += 1;
                 }
@@ -112,86 +111,5 @@ impl DiskState {
         self.publish_phase(|root| root.advance_packing_cursor(cursor.0, cursor.1, cursor.2))?;
         progress.mutations += 1;
         Ok(true)
-    }
-
-    fn maintain_pair(
-        &mut self,
-        plan: &DirectoryPackPlan,
-        cursor: (u8, CompactionCursor, u64),
-    ) -> Result<(), CoreError> {
-        catch_unwind(AssertUnwindSafe(|| self.maintain_pair_inner(plan, cursor)))
-            .unwrap_or_else(|panic| Err(CoreError::unknown_commit(CorePanic::new(panic))))
-    }
-
-    fn maintain_pair_inner(
-        &mut self,
-        plan: &DirectoryPackPlan,
-        cursor: (u8, CompactionCursor, u64),
-    ) -> Result<(), CoreError> {
-        let workspace = self
-            .owner
-            .admission
-            .reserve_workspace(segment::maintenance_workspace_bytes() + LEASE_ALLOWANCE as u64)
-            .map(NativeResidentLease::new)?;
-        let mut directory_workspace =
-            DirectoryWriteWorkspace::for_pack(self.owner.admission.clone())?;
-        // Packing replaces both neighbors' paths; record them before any effect.
-        let publication = self.prepare_maintenance_publication(2)?;
-        let witness = self.selection_witness();
-        // Packing two neighbors is bounded like two edits of the selected tree.
-        let space = self.reserve_maintenance_space(&[MaintenanceOp::DirectoryOnly], 2)?;
-        let prepared = match self.writer.prepare_maintenance(
-            self.owner.backend.as_ref(),
-            &[MaintenanceOp::DirectoryOnly],
-            &mut Roll(self.owner.clone()),
-        ) {
-            Ok(prepared) => prepared,
-            Err(original) if !self.writer.is_fenced() => {
-                self.owner
-                    .backend
-                    .cancel_transaction(space.group_id, space.batch_seq)?;
-                return Err(original);
-            }
-            Err(original) => return Err(original),
-        };
-        self.owner.check()?;
-        let fresh = self.arena.append_floor();
-        let untracked = self.pages.maintenance_private_view();
-        let recording = publication
-            .as_ref()
-            .map(|publication| self.pages.recording_private_view(&publication.superseded));
-        let private: &dyn crate::directory::DirectoryBackend = match &recording {
-            Some(recording) => recording,
-            None => &untracked,
-        };
-        let result = (|| {
-            self.begin_maintenance_record(publication.as_ref(), fresh)?;
-            let mut mutator = DirectoryMutator::new(private, &mut directory_workspace)?;
-            let root = mutator.pack_pair(self.selected, prepared.batch_seq(), plan)?;
-            mutator.finish(root)
-        })();
-        drop(directory_workspace);
-        let root = match result {
-            Ok(root) => root,
-            Err(error) if error.is_capacity_denied() => {
-                self.owner
-                    .backend
-                    .finish_transaction(space.group_id, space.batch_seq)?;
-                self.writer.abort_prepared(
-                    self.owner.backend.as_ref(),
-                    prepared,
-                    &self.owner.bounds()?,
-                )?;
-                return Err(error);
-            }
-            Err(error) => {
-                self.owner.failed.store(true, Ordering::Release);
-                return Err(error);
-            }
-        };
-        self.finish_maintenance(witness, prepared, root, workspace, &space, cursor)?;
-        self.reconcile_maintenance(publication)
-            .and_then(|()| self.warm_maintenance_pages(root, fresh))
-            .map_err(|error| error.into_unknown_commit())
     }
 }

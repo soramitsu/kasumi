@@ -108,7 +108,7 @@ pub(crate) struct DirectoryPageRef {
 }
 
 impl DirectoryPageRef {
-    fn validate(self) -> Result<(), CoreError> {
+    pub(crate) fn validate(self) -> Result<(), CoreError> {
         if self.arena_id == 0 || self.arena_id == u64::MAX || self.page_index == u64::MAX {
             return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
                 "directory page reference is invalid",
@@ -216,109 +216,55 @@ pub(crate) fn read_checks_owner<B: DirectoryBackend + ?Sized>(
         .is_some_and(|owner| Arc::ptr_eq(owner, admission))
 }
 
+// Forward the optional methods so the backend still controls page lending,
+// digest validation, owner checks and ordered synchronization.
+macro_rules! forward_directory_backend {
+    () => {
+        fn read_page(&self, reference: DirectoryPageRef, out: &mut [u8]) -> Result<(), CoreError> {
+            (**self).read_page(reference, out)
+        }
+        fn lend_page(
+            &self,
+            reference: DirectoryPageRef,
+            out: &mut [u8],
+        ) -> Result<Option<CachedBytes>, CoreError> {
+            (**self).lend_page(reference, out)
+        }
+        fn append_page(&self, bytes: &[u8]) -> Result<DirectoryPageRef, CoreError> {
+            (**self).append_page(bytes)
+        }
+        fn append_digested_page(
+            &self,
+            bytes: &[u8],
+            sha256: [u8; 32],
+        ) -> Result<DirectoryPageRef, CoreError> {
+            (**self).append_digested_page(bytes, sha256)
+        }
+        fn sync_pages(&self) -> Result<(), CoreError> {
+            (**self).sync_pages()
+        }
+        fn sync_pages_ordered(&self) -> Result<(), CoreError> {
+            (**self).sync_pages_ordered()
+        }
+        fn page_check(&self) -> PageCheck {
+            (**self).page_check()
+        }
+        fn read_owner(&self) -> Option<&Arc<dyn StorageAdmission>> {
+            (**self).read_owner()
+        }
+    };
+}
+
 impl<T: DirectoryBackend + ?Sized> DirectoryBackend for &T {
-    fn read_page(&self, reference: DirectoryPageRef, out: &mut [u8]) -> Result<(), CoreError> {
-        (**self).read_page(reference, out)
-    }
-    fn lend_page(
-        &self,
-        reference: DirectoryPageRef,
-        out: &mut [u8],
-    ) -> Result<Option<CachedBytes>, CoreError> {
-        (**self).lend_page(reference, out)
-    }
-    fn append_page(&self, bytes: &[u8]) -> Result<DirectoryPageRef, CoreError> {
-        (**self).append_page(bytes)
-    }
-    fn append_digested_page(
-        &self,
-        bytes: &[u8],
-        sha256: [u8; 32],
-    ) -> Result<DirectoryPageRef, CoreError> {
-        (**self).append_digested_page(bytes, sha256)
-    }
-    fn sync_pages(&self) -> Result<(), CoreError> {
-        (**self).sync_pages()
-    }
-    fn sync_pages_ordered(&self) -> Result<(), CoreError> {
-        (**self).sync_pages_ordered()
-    }
-    fn page_check(&self) -> PageCheck {
-        (**self).page_check()
-    }
-    fn read_owner(&self) -> Option<&Arc<dyn StorageAdmission>> {
-        (**self).read_owner()
-    }
+    forward_directory_backend!();
 }
 
 impl<T: DirectoryBackend + ?Sized> DirectoryBackend for Arc<T> {
-    fn read_page(&self, reference: DirectoryPageRef, out: &mut [u8]) -> Result<(), CoreError> {
-        (**self).read_page(reference, out)
-    }
-    fn lend_page(
-        &self,
-        reference: DirectoryPageRef,
-        out: &mut [u8],
-    ) -> Result<Option<CachedBytes>, CoreError> {
-        (**self).lend_page(reference, out)
-    }
-    fn append_page(&self, bytes: &[u8]) -> Result<DirectoryPageRef, CoreError> {
-        (**self).append_page(bytes)
-    }
-    fn append_digested_page(
-        &self,
-        bytes: &[u8],
-        sha256: [u8; 32],
-    ) -> Result<DirectoryPageRef, CoreError> {
-        (**self).append_digested_page(bytes, sha256)
-    }
-    fn sync_pages(&self) -> Result<(), CoreError> {
-        (**self).sync_pages()
-    }
-    fn sync_pages_ordered(&self) -> Result<(), CoreError> {
-        (**self).sync_pages_ordered()
-    }
-    fn page_check(&self) -> PageCheck {
-        (**self).page_check()
-    }
-    fn read_owner(&self) -> Option<&Arc<dyn StorageAdmission>> {
-        (**self).read_owner()
-    }
+    forward_directory_backend!();
 }
 
 impl<T: DirectoryBackend> DirectoryBackend for crate::native_owned_arc::NativeOwnedArc<T> {
-    fn read_page(&self, reference: DirectoryPageRef, out: &mut [u8]) -> Result<(), CoreError> {
-        (**self).read_page(reference, out)
-    }
-    fn lend_page(
-        &self,
-        reference: DirectoryPageRef,
-        out: &mut [u8],
-    ) -> Result<Option<CachedBytes>, CoreError> {
-        (**self).lend_page(reference, out)
-    }
-    fn append_page(&self, bytes: &[u8]) -> Result<DirectoryPageRef, CoreError> {
-        (**self).append_page(bytes)
-    }
-    fn append_digested_page(
-        &self,
-        bytes: &[u8],
-        sha256: [u8; 32],
-    ) -> Result<DirectoryPageRef, CoreError> {
-        (**self).append_digested_page(bytes, sha256)
-    }
-    fn page_check(&self) -> PageCheck {
-        (**self).page_check()
-    }
-    fn read_owner(&self) -> Option<&Arc<dyn StorageAdmission>> {
-        (**self).read_owner()
-    }
-    fn sync_pages(&self) -> Result<(), CoreError> {
-        (**self).sync_pages()
-    }
-    fn sync_pages_ordered(&self) -> Result<(), CoreError> {
-        (**self).sync_pages_ordered()
-    }
+    forward_directory_backend!();
 }
 
 /// The owner persists all fields together with the corresponding log commit.
