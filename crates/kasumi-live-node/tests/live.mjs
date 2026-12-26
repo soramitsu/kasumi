@@ -1163,3 +1163,33 @@ test('a retention cache changes no result, whatever its size', (t) => {
     }
   });
 });
+
+test('background merges retain strict automatic checkpoint and WAL recovery', (t) => {
+  const path = fixture(t);
+  let db = LiveDatabase.create(path, 512 * 1024, undefined, { cacheBytes: 1 << 20 });
+  db.enableBackgroundMerges();
+  const deleted = buf('deleted');
+  for (let n = 1; n <= 25; n++) {
+    const key = buf('key' + n);
+    const seq = db.commit([{ key, value: Buffer.alloc(512 * 1024, n) },
+      ...(n === 1 ? [{ key: deleted, value: key }] : n === 7 ? [{ key: deleted }] : [])]);
+    assert.equal(db.durableSequence(), seq);
+    assert.equal(readFileSync(join(path, 'MANIFEST')).readBigUInt64LE(16), seq);
+    if (n === 11) {
+      db.close();
+      db = LiveDatabase.open(path);
+      db.enableBackgroundMerges();
+    }
+  }
+  db.commit([{key: buf('tail'), value: empty}]);
+  db.close();
+  db = LiveDatabase.open(path);
+  assert.equal(db.sequence(), 26n);
+  assert.deepEqual(db.get(buf('tail')), empty);
+  assert.equal(db.get(deleted), null);
+  for (let n = 1; n <= 25; n++) assert.deepEqual(db.get(buf('key' + n)), Buffer.alloc(512 * 1024, n));
+  db.close();
+  db = LiveDatabase.open(path, {durability: 'interval', syncIntervalMs: 1000});
+  assert.throws(() => db.enableBackgroundMerges(), /per-commit/);
+  db.close();
+});
