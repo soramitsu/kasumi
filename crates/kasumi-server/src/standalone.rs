@@ -1854,7 +1854,7 @@ fn parameters(name: &str, days: i64) -> Result<rcgen::CertificateParams> {
     parameters.use_authority_key_identifier_extension = true;
     Ok(parameters)
 }
-fn generate_ca() -> Result<(rcgen::Certificate, rcgen::KeyPair)> {
+pub(crate) fn generate_ca() -> Result<(rcgen::Certificate, rcgen::KeyPair)> {
     let mut parameters = parameters("Kasumi local installation CA", 3650)?;
     parameters.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     parameters.key_usages = vec![
