@@ -1,6 +1,14 @@
 use super::*;
 use std::{collections::BTreeSet, future::Future, task::Poll};
 
+fn cluster_identity() -> (kasumi_transport::TlsIdentity, Vec<u8>) {
+    let rcgen::CertifiedKey { cert, signing_key } = crate::tls::fixture_identity().unwrap();
+    let pem = cert.pem().into_bytes();
+    let tls = kasumi_transport::TlsIdentity::from_pem(&pem, signing_key.serialize_pem().as_bytes())
+        .unwrap();
+    (tls, pem)
+}
+
 #[tokio::test]
 async fn serving_reopen_consumes_prior_node_retirement_before_management_drain() {
     let directory = kasumi_store::test_utils::private_tempdir().unwrap();
@@ -25,14 +33,7 @@ async fn serving_reopen_consumes_prior_node_retirement_before_management_drain()
         node: Some(node),
         ..Default::default()
     };
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-    let certificate = rcgen::CertificateParams::new(vec!["localhost".into()])
-        .unwrap()
-        .self_signed(&key)
-        .unwrap();
-    let pem = certificate.pem().into_bytes();
-    let tls =
-        kasumi_transport::TlsIdentity::from_pem(&pem, key.serialize_pem().as_bytes()).unwrap();
+    let (tls, pem) = cluster_identity();
     let cluster = ClusterNetwork::new(
         1,
         &tls,
@@ -157,20 +158,15 @@ async fn target_worker_shutdown_fixture(activate: bool, check_closing_activation
         )
         .unwrap();
 
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-        let certificate = rcgen::CertificateParams::new(vec!["localhost".into()])
-            .unwrap()
-            .self_signed(&key)
-            .unwrap();
-        let pem = certificate.pem().into_bytes();
-        let tls =
-            kasumi_transport::TlsIdentity::from_pem(&pem, key.serialize_pem().as_bytes()).unwrap();
+        let (tls, pem) = cluster_identity();
         let identity = NodeIdentity {
             node_id: 1,
             verifier: kasumi_serving::test_utils::fixture_verifier(1),
             principal: "target-node".into(),
             certificate_sha256: hex::encode(tls.certificate_pin()),
         };
+        // Control and cleanup records retain their own Ed25519 signing key.
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
         let root = ControlSigningRoot {
             control_incarnation: Uuid::new_v4(),
             public_key: hex::encode(key.public_key_raw()),
@@ -815,14 +811,7 @@ async fn target_generation_close_joins_cancelled_catalog_initializers_before_fil
             fresh_catalogs: true,
             ..Default::default()
         };
-        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-        let certificate = rcgen::CertificateParams::new(vec!["localhost".into()])
-            .unwrap()
-            .self_signed(&key)
-            .unwrap();
-        let pem = certificate.pem().into_bytes();
-        let tls =
-            kasumi_transport::TlsIdentity::from_pem(&pem, key.serialize_pem().as_bytes()).unwrap();
+        let (tls, pem) = cluster_identity();
         let cluster = ClusterNetwork::new(
             1,
             &tls,
@@ -1024,14 +1013,7 @@ async fn completed_generation_census_permits_replacement_and_keeps_its_issue() {
         node: Some(node),
         ..Default::default()
     };
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-    let certificate = rcgen::CertificateParams::new(vec!["localhost".into()])
-        .unwrap()
-        .self_signed(&key)
-        .unwrap();
-    let pem = certificate.pem().into_bytes();
-    let tls =
-        kasumi_transport::TlsIdentity::from_pem(&pem, key.serialize_pem().as_bytes()).unwrap();
+    let (tls, pem) = cluster_identity();
     let cluster = ClusterNetwork::new(
         1,
         &tls,
