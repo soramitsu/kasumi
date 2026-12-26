@@ -233,6 +233,12 @@ its certificate-bound credential in the migration. Verify each CA, hostname,
 leaf pin, admitted client and credential before reopening access. Keep
 application signing keys separate from the TLS CA.
 
+For generated standalone ECDSA installations, follow the
+[stopped TLS upgrade](standalone.md#upgrading-a-generated-standalone-tls-root).
+The command replaces the local root and generated identities under exclusive
+ownership. It does not distribute trust to other hosts. Replicated deployments
+and external issuers require their own coordinated PKI migration.
+
 Restrict the peer listener to approved cluster peers, and native/admin
 listeners to clients with the configured mTLS trust. MCP uses the separate
 TLS 1.3 endpoint with verified OAuth. Tokens must match the configured issuer,

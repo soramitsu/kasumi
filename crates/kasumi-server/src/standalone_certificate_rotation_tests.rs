@@ -429,3 +429,6 @@ fn substituted_bearer_path_and_family_cannot_receive_rotated_credentials() -> Re
         owner.finish(Ok(())).await
     })
 }
+
+#[path = "standalone_tls_upgrade_tests.rs"]
+mod upgrade_tests;
