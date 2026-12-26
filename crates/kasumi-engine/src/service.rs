@@ -4045,6 +4045,7 @@ mod tests {
     include!("service_topology_input_tests.rs");
     include!("service_mutation_receipt_tests.rs");
     include!("service_serving_tests.rs");
+    include!("service_backup_leader_tests.rs");
     include!("service_query_workspace_tests.rs");
     include!("service_query_pagination_memory_tests.rs");
     include!("service_change_feed_memory_tests.rs");

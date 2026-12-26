@@ -824,8 +824,10 @@ impl DiskState {
                     .ok_or(CoreError::new(crate::CoreErrorCause::CapacityDenied))?,
             )
             .map(NativeResidentLease::new)?;
-        let mut directory_workspace =
-            DirectoryWriteWorkspace::for_edits(self.owner.admission.clone())?;
+        let mut directory_workspace = DirectoryWriteWorkspace::for_tree_edits(
+            self.owner.admission.clone(),
+            self.selected.height,
+        )?;
         let witness = self.selection_witness();
         // All proof buffers, the snapshot capture and the superseded-identity
         // record are admitted before any private disk effect. Nothing marks
@@ -1001,43 +1003,63 @@ impl DiskState {
                         count += 1;
                     }
                 }
-                for edit in &edits[..count] {
-                    // The copied pages of these paths are recorded by the
-                    // steps below; this lookup only finds the prior value.
-                    if let (Some(record), Some(proof), Some(row)) =
-                        (record, proof.as_deref_mut(), edit.key.row)
-                        && let Some(DirectoryValue::Row { value: old, .. }) =
-                            DirectoryReader::new(&untracked, self.owner.admission.clone())
-                                .get_with_workspace(root, edit.key, &mut proof.directory)?
-                    {
-                        shrank |= match edit.value {
-                            None => true,
-                            Some(DirectoryValue::Row { value, .. }) => value.len < old.len,
-                            Some(DirectoryValue::Table { .. }) => false,
-                        };
-                        // The run's keys are distinct, so earlier edits in it
-                        // cannot replace this key's prior logical value.
-                        let identity =
-                            NativeIdentity::value(self.owner.group_id, old, edit.key.table, row)?;
-                        lock_record(record)?.record_value(identity);
-                    }
-                }
-                if root.height == 2
-                    && count >= 2
-                    && edits[..count].iter().all(|edit| edit.value.is_some())
-                {
-                    if let Some(next) =
-                        mutator.try_set_branch_puts(root, generation, &edits[..count])?
-                    {
+                let mut supersede = |edit: &DirectoryEdit<'_>,
+                                     old: Option<DirectoryValue>|
+                 -> Result<(), CoreError> {
+                    let (
+                        Some(record),
+                        Some(row),
+                        Some(DirectoryValue::Row {
+                            value: old,
+                            batch_seq,
+                        }),
+                    ) = (record, edit.key.row, old)
+                    else {
+                        return Ok(());
+                    };
+                    shrank |= match edit.value {
+                        None => true,
+                        Some(DirectoryValue::Row { value, .. }) => value.len < old.len,
+                        Some(DirectoryValue::Table { .. }) => false,
+                    };
+                    let identity =
+                        NativeIdentity::value(self.owner.group_id, old, edit.key.table, row)?;
+                    lock_record(record)?.record_value(identity, batch_seq);
+                    Ok(())
+                };
+                if first.key.row.is_some() {
+                    let mut previous = [None; MAX_DIRECTORY_BATCH_EDITS];
+                    if let Some(next) = mutator.try_set_paths(
+                        root,
+                        generation,
+                        &edits[..count],
+                        &mut previous[..count],
+                    )? {
                         end_step(true)?;
+                        for (edit, old) in edits.iter().zip(previous).take(count) {
+                            supersede(edit, old)?;
+                        }
                         root = next;
                         index += count;
                         continue;
                     }
-                    // The branch preflight may have inspected an untouched
-                    // sibling. Discard those observations before recording the
-                    // ordinary single-path editor's actual superseded pages.
+                    // The refused attempt may have inspected leaves the steps
+                    // below keep. Discard those observations before recording
+                    // the ordinary editor's actual superseded pages.
                     end_step(false)?;
+                }
+                for edit in &edits[..count] {
+                    // The copied pages of these paths are recorded by the
+                    // steps below; this lookup only finds the prior value. The
+                    // run's keys are distinct, so earlier edits in it cannot
+                    // replace this key's prior logical value.
+                    if let Some(proof) = proof.as_deref_mut()
+                        && edit.key.row.is_some()
+                    {
+                        let old = DirectoryReader::new(&untracked, self.owner.admission.clone())
+                            .get_with_workspace(root, edit.key, &mut proof.directory)?;
+                        supersede(edit, old)?;
+                    }
                 }
                 let mut applied = 0;
                 while applied < count {

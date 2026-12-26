@@ -123,6 +123,16 @@ pub(crate) trait Runtime: Send + 'static {
     fn close(&mut self) -> Pin<Box<dyn Future<Output = DrainResult> + Send + '_>>;
 }
 
+/// An opening's result after its physical work has drained, so an abandoned one
+/// has nothing left to close. Only such values may cross the handoff this way;
+/// errors stay observable through the retained registry.
+pub(crate) struct Drained<T>(pub(crate) T);
+impl<T: Send + 'static> Runtime for Drained<T> {
+    fn close(&mut self) -> Pin<Box<dyn Future<Output = DrainResult> + Send + '_>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
 /// Retry only incomplete ownership. A completed failure still reports the exact
 /// errors, but never keeps a fully drained runtime in an endless cleanup loop.
 /// Every implementation also retains its report across a cancelled finish call.

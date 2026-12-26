@@ -302,3 +302,109 @@ fn read_into_disabled_retention_allocates_no_second_value_owner() {
     assert_eq!(destination, [0x16; 8192]);
     assert_eq!(admission.used(), 0);
 }
+
+#[test]
+fn remembered_bytes_replace_the_loader_and_leave_a_full_cache_alone() {
+    const LEN: usize = 1024;
+    let (mut cache, admission) = cache(256 << 10, u64::MAX);
+    for key in 0..400 {
+        cache
+            .load_or_read_into(key, &mut [0; LEN], |bytes| {
+                bytes.fill(key as u8);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+    }
+    let full = cache.stats();
+    assert!(full.entries > 8 && full.entries < 400);
+    let own = admission.used();
+    for key in 1000..1004 {
+        cache.remember(key, &[key as u8; LEN]).unwrap();
+    }
+    assert_eq!(cache.stats(), full, "remembering is no cache activity");
+    assert!(cache.peek(1000).is_none());
+    assert!(cache.recent(1000, LEN / 2).is_none());
+    assert!(cache.recent(999, LEN).is_none());
+    // Maintenance neither evicts for it nor asks its loader.
+    assert!(
+        cache
+            .load_if_fits(1001, LEN, |_| -> Result<(), ()> {
+                panic!("a full cache asked for bytes it cannot keep")
+            })
+            .unwrap()
+            .is_none()
+    );
+    // A demand read is served whether or not its entry replaces another.
+    let mut destination = [0; LEN];
+    let served = cache
+        .load_or_read_into(1002, &mut destination, |_| -> Result<(), ()> {
+            panic!("remembered bytes reached the loader")
+        })
+        .unwrap()
+        .expect("remembered bytes are lent");
+    assert_eq!(served.as_bytes(), &[1002u64 as u8; LEN]);
+    assert_eq!(destination, [0; LEN]);
+    // Its own credit is a bounded share on top of the cache's.
+    for key in 2000..3000 {
+        cache.remember(key, &[1; LEN]).unwrap();
+    }
+    let kept = (1000..3000)
+        .filter(|&key| cache.recent(key, LEN).is_some())
+        .count();
+    assert_eq!(kept, cache.recent.len());
+    assert!(kept > 4 && kept <= 16, "{kept} entries");
+    assert!(admission.used() - own <= (16 << 10) + (4 << 10));
+    // A freed byte of the cache makes room, and the entry is taken from here.
+    assert!(cache.recent(2999, LEN).is_some());
+    cache.remove(1002);
+    for key in 0..400 {
+        cache.remove(key);
+    }
+    let kept = cache
+        .load_if_fits(2999, LEN, |_| -> Result<(), ()> {
+            panic!("remembered bytes reached the maintenance loader")
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.as_bytes(), &[1; LEN]);
+    cache.clear();
+    assert!(cache.recent(2999, LEN).is_none());
+    drop((served, kept, cache));
+    assert_eq!(admission.used(), 0);
+}
+
+#[test]
+fn remembered_entries_in_use_outlive_a_round_of_new_ones() {
+    let (mut cache, admission) = cache(256 << 10, u64::MAX);
+    cache.remember(1, &[1; 1024]).unwrap();
+    for key in 100..400 {
+        assert!(cache.recent(1, 1024).is_some(), "lost before {key}");
+        cache.remember(key, &[2; 1024]).unwrap();
+        // The newest entry is always there for the next step.
+        assert!(cache.recent(key, 1024).is_some());
+    }
+    drop(cache);
+    assert_eq!(admission.used(), 0);
+}
+
+#[test]
+fn remembering_is_optional_under_pressure_but_not_after_an_owner_failure() {
+    let (mut disabled, admission) = cache(0, u64::MAX);
+    disabled.remember(1, &[1; 1024]).unwrap();
+    assert!(disabled.recent(1, 1024).is_none());
+    assert_eq!(admission.used(), 0);
+    let (mut denied, admission) = cache(1 << 20, 0);
+    denied.remember(1, &[1; 1024]).unwrap();
+    assert!(denied.recent(1, 1024).is_none());
+    admission.limit.store(u64::MAX, Ordering::Release);
+    denied.remember(1, &[1; 1024]).unwrap();
+    assert!(denied.recent(1, 1024).is_some());
+    drop(denied);
+    assert_eq!(admission.used(), 0);
+    let (mut failed, admission) = cache(1 << 20, u64::MAX);
+    admission.failed.store(true, Ordering::Release);
+    assert!(matches!(
+        failed.remember(1, &[1; 1024]),
+        Err(AdmissionError::OwnerFailed)
+    ));
+}

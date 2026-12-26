@@ -4,6 +4,7 @@ extern crate self as kasumi_types;
 pub mod control_topology;
 mod control_topology_protocol;
 pub mod drain;
+pub mod heap_quote;
 mod shared_budget_charge;
 pub use control_topology_protocol::*;
 pub use shared_budget_charge::SharedBudgetCharge;

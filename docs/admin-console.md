@@ -1,0 +1,124 @@
+# Admin console
+
+`kasumi-console` is a web page for administering a running Kasumi instance. It
+runs on the operator's machine, next to the credential files, and calls the same
+administrative endpoint as `kasumictl`.
+
+```
+cargo build --locked --release -p kasumi-console
+target/release/kasumi-console --profiles /var/lib/kasumi
+```
+
+It prints an address such as `http://127.0.0.1:9460/#4f1c…`. Open it in a browser
+on the same machine. The part after `#` is this run's access token, so do not
+share the address. Press Ctrl-C to stop.
+
+The browser must support exact JSON numbers (`JSON.rawJSON`), because Kasumi
+keeps the exact text of every number. The page says so if yours does not.
+
+## Choosing an instance
+
+| Option | Opens |
+| --- | --- |
+| `--profiles DIRECTORY` | An installation, or its `profiles` directory. Uses every client profile in it, so each page gets the identity it needs |
+| `--profile FILE` | One installed client profile |
+| `--config FILE` | One administrative client file (`kasumictl example-config`) |
+
+Give an option more than once to switch between instances in the page. You can
+also open one from the page itself.
+
+Each page uses one of two identities:
+
+- **Control administrator** (`control.json`): overview, compaction, credentials
+  and the service audit log.
+- **Tenant administrator** (`operator.json`): data, collections, access, limits,
+  backups, the tenant audit log and the remaining operations.
+
+`mcp.json` is skipped, because the native and administrative endpoints refuse MCP
+tokens. The console reads profile files again for every call, so keep
+`kasumid credential watch` running for each one; the console does not renew them.
+With a profile that names several members, choose the node at the top of the page.
+The console never forwards a request to another node by itself. When Kasumi names
+another node as the leader, the page offers a button that switches to it.
+
+## What it does
+
+| Page | Reads | Changes |
+| --- | --- | --- |
+| Overview | Health, readiness, memory, disk, audit space, database groups | |
+| Data | Queries and documents | |
+| Collections | Schemas and indexes | Create; replace, fenced on the schema and data epochs |
+| Access | The policy | Replace the policy |
+| Limits | The limits | Replace the limits |
+| Backups | Session state; verify a backup | Create, abort, delete an aborted session's files |
+| Audit | Tenant and service logs and their space | |
+| Credentials | A credential family's state | Revoke |
+| Operations | Status, the tenant's leader and Control's leader | Suspend, resume, compact, rotate and rewrap keys, `manage` commands |
+
+Every change is shown before it is sent. Suspending a tenant, revoking a
+credential, deleting backup files and cluster commands also ask you to type a
+name.
+
+It does not write documents, create credentials, restore backups or retire a
+tenant. Use `kasumictl` and `kasumid` for those.
+
+## When a change fails
+
+The page says which of these happened:
+
+- **Nothing was changed.** Kasumi refused the change, or it was never sent.
+- **It may have been applied.** The answer was lost, or Kasumi reported
+  `UNKNOWN_OUTCOME`, `UNAVAILABLE`, `AUDIT_UNAVAILABLE` or `CORRUPTION`. Reload
+  and check before you try again. The button stays off so that the same change
+  is not sent twice by accident. Backups are the exception, described below.
+
+Some cases need more care:
+
+- Kasumi replaces a policy or the limits whole and takes no precondition. The
+  console reads them again just before saving and stops if they differ from what
+  you opened. Two administrators who save at the same moment can still overwrite
+  each other. It also refuses a policy that takes tenant administration away from
+  the identity you are using.
+- Kasumi has no list of backup sessions. The console saves each session ID in
+  this browser before it sends the request. The browser keeps the list for one
+  port, so use the same `--port` each time.
+
+### Backups on a replicated deployment
+
+The tenant and Control elect separate leaders. Where the same nodes host both,
+only a node that leads both can create or abort a backup; see
+[Control leadership](backup-sessions.md#control-leadership). The Backups page
+reads who leads when it opens and tells you if this node cannot do it now. If
+another node leads both, it offers to switch. It does not block the button,
+because status is only what one node last heard.
+
+When a create or abort ends without a clear answer, the page reads the session
+and the leaders again and shows what it found. Such a request is the one kind
+that you can send again from the same dialog: Kasumi keeps one outcome for each
+session ID, so a repeat cannot start a second backup. A session that Kasumi has
+no record of, or whose state cannot be read, has **Send again** in the list. It
+uses the same session ID.
+
+"No record" is what Control knew at that moment. It is strong evidence that the
+refused request did nothing, but not proof, so the page does not say "Nothing
+was changed" when Kasumi did not say so.
+
+## Security
+
+- The console listens on `127.0.0.1` only. It refuses a request whose `Host` or
+  `Origin` is not its own address, and every API request needs the token.
+- Private keys and bearer tokens stay in the console process. No response
+  contains one, and the page cannot ask for one.
+- Anyone who has the address and can reach the port can do what the opened
+  profiles allow. Start it with `--read-only` when you only want to look: the
+  console process then refuses every change, whatever the page asks.
+- The administrative reads behind the pages are audited like any other. The
+  overview reads the node's health every 30 seconds while it is on screen, which
+  adds a record to the service audit log each time.
+
+To use it with a remote node, run it where that node's profile files are
+readable and its administrative endpoint can be reached. Do not publish the
+console's port.
+
+The console is built from source. Release packages contain `kasumid`, `kasumictl`
+and `kasumi-authority` only.

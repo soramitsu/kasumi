@@ -57,6 +57,8 @@ def sample(pid: int) -> dict:
             "footprint_bytes": info.ri_phys_footprint,
             "peak_footprint_bytes": info.ri_lifetime_max_phys_footprint,
             "cpu_seconds": (info.ri_user_time + info.ri_system_time) * _TICK_SECONDS,
+            "user_seconds": info.ri_user_time * _TICK_SECONDS,
+            "instructions": info.ri_instructions,
             "logical_bytes_written": info.ri_logical_writes,
             "disk_bytes_written": info.ri_diskio_byteswritten,
             "disk_bytes_read": info.ri_diskio_bytesread,
@@ -80,6 +82,7 @@ def sample(pid: int) -> dict:
         "footprint_bytes": kib("VmRSS"),
         "peak_footprint_bytes": kib("VmHWM"),
         "cpu_seconds": (int(fields[11]) + int(fields[12])) / ticks,
+        "user_seconds": int(fields[11]) / ticks,
         "logical_bytes_written": io["wchar"],
         "disk_bytes_written": io["write_bytes"],
         "disk_bytes_read": io["read_bytes"],
@@ -87,12 +90,9 @@ def sample(pid: int) -> dict:
 
 
 def delta(before: dict, after: dict) -> dict:
-    return {
-        "cpu_seconds": after["cpu_seconds"] - before["cpu_seconds"],
-        "logical_bytes_written": after["logical_bytes_written"] - before["logical_bytes_written"],
-        "disk_bytes_written": after["disk_bytes_written"] - before["disk_bytes_written"],
-        "disk_bytes_read": after["disk_bytes_read"] - before["disk_bytes_read"],
-    }
+    counters = ("cpu_seconds", "user_seconds", "instructions", "logical_bytes_written",
+                "disk_bytes_written", "disk_bytes_read")
+    return {name: after[name] - before[name] for name in counters if name in before and name in after}
 
 
 class PeakSampler:

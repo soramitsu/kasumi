@@ -457,6 +457,7 @@ impl Database {
                                 .into());
                             }
                             None => {
+                                self.require_backup_binding_writer()?;
                                 publication_admitted = true;
                                 let proof = self
                                     .verify_pending_backup_checkpoint(
@@ -478,6 +479,7 @@ impl Database {
                             }
                         }
                     }
+                    self.require_backup_binding_writer()?;
                     publication_admitted = true;
                     let (mut expected, session) = self
                         .publish_full_backup(context.clone(), destination, session_id, alias)

@@ -10,6 +10,8 @@
 //! `benchmarks/redis-comparison/run.py` installs both servers, matches their
 //! durability, and records server-side RSS, CPU, physical disk writes and
 //! startup/recovery time around these runs. See `benchmarks/REDIS-COMPARISON.md`.
+//! `benchmarks/strict-read/run.py` drives one audited Kasumi node of many
+//! tenants with it. See `benchmarks/STRICT-READ.md`.
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use kasumi_client::{
     ClientDecodeLimits, ClientProfile, ClientResources, Kasumi, SnapshotReadOptions,
@@ -34,14 +36,18 @@ use zeroize::Zeroizing;
 const USAGE: &str =
     "usage: kasumi-bench-compare --system kasumi|redis --workload WORKLOAD [options]
 
-workloads: load point-read point-write mixed batch-read batch-write range-scan probe
+workloads: load point-read point-write mixed batch-read batch-write range-scan sequence probe
 common:    --keys N (100000) --value-bytes N (1024) --clients N (16)
            --duration-seconds S (20) --warmup-seconds S (2) --batch-size N (10)
            --scan-limit N (50) --load-batch N (100) --read-percent N (90)
            --seed N (1) --probe-timeout-seconds S (900) --output FILE
            --probe-ping true|false (false: probe reads key 0; true: a data-free call)
            --timeout-seconds S (60): Kasumi call deadline, including resends
-kasumi:    --profile PROFILE.json --collection NAME (bench)
+           --snapshot-documents N (32): documents per large snapshot of a sequence
+sequence:  one operation is 69 calls in a row, as one BOI top-up makes them: 30
+           large snapshots, 16 reads of 3 documents, 6 range pages, 17 writes
+kasumi:    --profile PROFILE.json[,PROFILE.json...] --collection NAME (bench)
+           several profiles: client i uses profile i modulo their number
 redis:     --redis-endpoint HOST:PORT --redis-ca PEM --redis-cert PEM --redis-key PEM
            --redis-user NAME --redis-password-file FILE [--redis-index true|false]";
 
@@ -55,6 +61,7 @@ enum Workload {
     BatchRead,
     BatchWrite,
     RangeScan,
+    Sequence,
     Probe,
 }
 
@@ -68,6 +75,7 @@ impl Workload {
             "batch-read" => Self::BatchRead,
             "batch-write" => Self::BatchWrite,
             "range-scan" => Self::RangeScan,
+            "sequence" => Self::Sequence,
             "probe" => Self::Probe,
             other => bail!("unknown workload {other}\n{USAGE}"),
         })
@@ -98,8 +106,10 @@ struct Options {
     probe_timeout: Duration,
     probe_ping: bool,
     timeout: Duration,
+    snapshot_documents: usize,
     output: Option<PathBuf>,
-    profile: Option<PathBuf>,
+    /// One per tenant; client `i` uses the one at `i` modulo their number.
+    profiles: Vec<PathBuf>,
     collection: String,
     redis: Option<RedisOptions>,
 }
@@ -180,13 +190,16 @@ fn parse_options() -> Result<Options> {
         seed: number(take("seed"), 1)?,
         probe_timeout: Duration::from_secs(number(take("probe-timeout-seconds"), 900)?),
         timeout: Duration::from_secs(number(take("timeout-seconds"), 60)?),
+        snapshot_documents: number(take("snapshot-documents"), 32)? as usize,
         probe_ping: match take("probe-ping").as_deref() {
             None | Some("false") => false,
             Some("true") => true,
             Some(other) => bail!("--probe-ping true|false, not {other}"),
         },
         output: take("output").map(PathBuf::from),
-        profile: take("profile").map(PathBuf::from),
+        profiles: take("profile")
+            .map(|list| list.split(',').map(PathBuf::from).collect())
+            .unwrap_or_default(),
         collection: take("collection").unwrap_or_else(|| "bench".into()),
         redis,
     };
@@ -204,7 +217,10 @@ fn parse_options() -> Result<Options> {
         "--value-bytes must be at least 64"
     );
     ensure!(
-        options.batch_size >= 1 && options.load_batch >= 1 && options.scan_limit >= 1,
+        options.batch_size >= 1
+            && options.load_batch >= 1
+            && options.scan_limit >= 1
+            && options.snapshot_documents >= 1,
         "batch sizes and scan limit must be positive"
     );
     ensure!(
@@ -214,7 +230,7 @@ fn parse_options() -> Result<Options> {
     ensure!(options.read_percent <= 100, "--read-percent is 0..=100");
     if options.system == System::Kasumi {
         ensure!(
-            options.profile.is_some(),
+            !options.profiles.is_empty(),
             "--profile is required for kasumi"
         );
     }
@@ -291,6 +307,59 @@ struct Report {
     first_error: Option<String>,
     probe_seconds: Option<f64>,
     client_load_average: [f64; 3],
+    /// The calls of a sequence by kind; empty for every other workload.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    steps: Vec<StepReport>,
+}
+
+/// Latency of one kind of call inside the measured sequences.
+#[derive(Serialize)]
+struct StepReport {
+    kind: StepKind,
+    calls: u64,
+    p50_microseconds: Option<f64>,
+    p90_microseconds: Option<f64>,
+    p99_microseconds: Option<f64>,
+    max_microseconds: Option<f64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Debug)]
+#[serde(rename_all = "kebab-case")]
+enum StepKind {
+    LargeSnapshot,
+    PointRead,
+    RangePage,
+    Write,
+}
+
+/// Calls of each kind in one sequence.
+const SEQUENCE: [(StepKind, usize); 4] = [
+    (StepKind::LargeSnapshot, 30),
+    (StepKind::PointRead, 16),
+    (StepKind::RangePage, 6),
+    (StepKind::Write, 17),
+];
+const SEQUENCE_CALLS: usize = 69;
+
+/// The kind of each call, every kind spread evenly over the sequence. An index
+/// into `SEQUENCE`, the same for every client and system.
+fn sequence_plan() -> [usize; SEQUENCE_CALLS] {
+    let mut plan = [0; SEQUENCE_CALLS];
+    let mut done = [0usize; SEQUENCE.len()];
+    for (position, step) in plan.iter_mut().enumerate() {
+        // The kind furthest behind its even share; the first one on a tie.
+        let kind = (0..SEQUENCE.len())
+            .filter(|&kind| done[kind] < SEQUENCE[kind].1)
+            .max_by_key(|&kind| {
+                let due = SEQUENCE[kind].1 * (position + 1);
+                let behind = due as i64 - (done[kind] * SEQUENCE_CALLS) as i64;
+                (behind, std::cmp::Reverse(kind))
+            })
+            .expect("the counts add up to the sequence");
+        done[kind] += 1;
+        *step = kind;
+    }
+    plan
 }
 
 fn load_average() -> [f64; 3] {
@@ -325,6 +394,8 @@ struct Totals {
     written: u64,
     errors: u64,
     first_error: Option<String>,
+    /// Nanoseconds of a sequence's calls, by their index in `SEQUENCE`.
+    steps: [Vec<u64>; SEQUENCE.len()],
 }
 
 #[async_trait::async_trait]
@@ -376,8 +447,8 @@ fn read_token(path: &PathBuf) -> Result<Zeroizing<String>> {
 }
 
 impl KasumiDriver {
-    async fn connect(options: &Options) -> Result<Self> {
-        let profile = ClientProfile::load(options.profile.as_ref().unwrap())?;
+    async fn connect(options: &Options, client: usize) -> Result<Self> {
+        let profile = ClientProfile::load(&options.profiles[client % options.profiles.len()])?;
         let incarnation = match profile.resource {
             CredentialResource::Database { incarnation } => incarnation,
             _ => bail!("profile is not a database profile"),
@@ -824,11 +895,48 @@ impl Driver for RedisDriver {
     }
 }
 
-async fn connect(options: &Options) -> Result<Box<dyn Driver>> {
+async fn connect(options: &Options, client: usize) -> Result<Box<dyn Driver>> {
     Ok(match options.system {
-        System::Kasumi => Box::new(KasumiDriver::connect(options).await?),
+        System::Kasumi => Box::new(KasumiDriver::connect(options, client).await?),
         System::Redis => Box::new(RedisDriver::connect(options.redis.as_ref().unwrap()).await?),
     })
+}
+
+/// One sequence: its 69 calls in a row, each timed into `steps`.
+async fn sequence(
+    driver: &mut dyn Driver,
+    options: &Options,
+    rng: &mut Rng,
+    version: &AtomicU64,
+    steps: &mut [Vec<u64>; SEQUENCE.len()],
+) -> Result<Done> {
+    let keys = options.keys;
+    let mut total = Done::default();
+    for kind in sequence_plan() {
+        let started = Instant::now();
+        let done = match SEQUENCE[kind].0 {
+            StepKind::LargeSnapshot => {
+                driver
+                    .batch_read(&distinct(rng, keys, options.snapshot_documents))
+                    .await?
+            }
+            StepKind::PointRead => driver.batch_read(&distinct(rng, keys, 3)).await?,
+            StepKind::RangePage => {
+                let start = rng.below(keys - options.scan_limit as u64 + 1);
+                driver.range(start, options.scan_limit).await?
+            }
+            StepKind::Write => {
+                let index = rng.below(keys);
+                let version = version.fetch_add(1, Ordering::Relaxed);
+                let body = document(index, version, options.value_bytes, rng);
+                driver.write(index, body).await?
+            }
+        };
+        steps[kind].push(started.elapsed().as_nanos() as u64);
+        total.items += done.items;
+        total.written += done.written;
+    }
+    Ok(total)
 }
 
 /// One operation of the measured workload, chosen from the worker's stream.
@@ -837,6 +945,7 @@ async fn operate(
     options: &Options,
     rng: &mut Rng,
     version: &AtomicU64,
+    steps: &mut [Vec<u64>; SEQUENCE.len()],
 ) -> Result<Done> {
     let keys = options.keys;
     let write = |rng: &mut Rng| {
@@ -887,6 +996,7 @@ async fn operate(
             let start = rng.below(keys - options.scan_limit as u64 + 1);
             driver.range(start, options.scan_limit).await
         }
+        Workload::Sequence => sequence(driver, options, rng, version, steps).await,
         Workload::Load | Workload::Probe => unreachable!(),
     }
 }
@@ -908,8 +1018,8 @@ async fn measured(options: Options) -> Result<Report> {
     let recording = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
     let mut drivers = Vec::with_capacity(options.clients);
-    for _ in 0..options.clients {
-        drivers.push(connect(&options).await?);
+    for client in 0..options.clients {
+        drivers.push(connect(&options, client).await?);
     }
     let mut workers = Vec::new();
     for (worker, mut driver) in drivers.into_iter().enumerate() {
@@ -922,9 +1032,19 @@ async fn measured(options: Options) -> Result<Report> {
             let mut totals = Totals::default();
             while !stop.load(Ordering::Relaxed) {
                 let record = recording.load(Ordering::Relaxed);
+                let mut steps = std::mem::take(&mut totals.steps);
+                let kept = steps.each_ref().map(Vec::len);
                 let started = Instant::now();
-                let outcome = operate(driver.as_mut(), &options, &mut rng, &version).await;
+                let outcome =
+                    operate(driver.as_mut(), &options, &mut rng, &version, &mut steps).await;
                 let elapsed = started.elapsed();
+                if !record || outcome.is_err() {
+                    // Only the calls of whole recorded sequences are reported.
+                    for (calls, kept) in steps.iter_mut().zip(kept) {
+                        calls.truncate(kept);
+                    }
+                }
+                totals.steps = steps;
                 if !record {
                     continue;
                 }
@@ -962,6 +1082,9 @@ async fn measured(options: Options) -> Result<Report> {
         if merged.first_error.is_none() {
             merged.first_error = totals.first_error;
         }
+        for (all, calls) in merged.steps.iter_mut().zip(&mut totals.steps) {
+            all.append(calls);
+        }
     }
     // Operations in flight at the stop signal finish after it; the interval
     // covers them so throughput is not overstated.
@@ -973,6 +1096,22 @@ fn report(options: &Options, mut totals: Totals, elapsed: Duration, probe: Optio
     totals.samples.sort_unstable();
     let operations = totals.samples.len() as u64;
     let seconds = elapsed.as_secs_f64();
+    let steps = SEQUENCE
+        .iter()
+        .zip(&mut totals.steps)
+        .filter(|(_, calls)| !calls.is_empty())
+        .map(|((kind, _), calls)| {
+            calls.sort_unstable();
+            StepReport {
+                kind: *kind,
+                calls: calls.len() as u64,
+                p50_microseconds: percentile(calls, 50, 100),
+                p90_microseconds: percentile(calls, 90, 100),
+                p99_microseconds: percentile(calls, 99, 100),
+                max_microseconds: calls.last().map(|value| *value as f64 / 1000.0),
+            }
+        })
+        .collect();
     Report {
         system: options.system,
         workload: options.workload,
@@ -999,6 +1138,7 @@ fn report(options: &Options, mut totals: Totals, elapsed: Duration, probe: Optio
         first_error: totals.first_error,
         probe_seconds: probe,
         client_load_average: load_average(),
+        steps,
     }
 }
 
@@ -1011,7 +1151,8 @@ async fn load(options: Options) -> Result<Report> {
         let options = options.clone();
         let next = next.clone();
         workers.push(tokio::spawn(async move {
-            let mut driver = connect(&options).await?;
+            // One tenant is loaded at a time.
+            let mut driver = connect(&options, 0).await?;
             let mut rng = Rng(options.seed ^ 0x5eed_0000 ^ worker as u64);
             let mut totals = Totals::default();
             loop {
@@ -1059,7 +1200,7 @@ async fn probe(options: Options) -> Result<Report> {
     let mut last_error = None;
     while started.elapsed() < options.probe_timeout {
         let attempt = async {
-            let mut driver = connect(&options).await?;
+            let mut driver = connect(&options, 0).await?;
             if options.probe_ping {
                 driver.ping().await.map(|()| Done::default())
             } else {
@@ -1112,4 +1253,31 @@ fn main() -> Result<()> {
         None => println!("{json}"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sequence_makes_every_call_once_and_spreads_each_kind() {
+        assert_eq!(
+            SEQUENCE.iter().map(|(_, calls)| calls).sum::<usize>(),
+            SEQUENCE_CALLS
+        );
+        let plan = sequence_plan();
+        for (kind, (_, calls)) in SEQUENCE.iter().enumerate() {
+            let positions: Vec<usize> = (0..SEQUENCE_CALLS)
+                .filter(|&position| plan[position] == kind)
+                .collect();
+            assert_eq!(positions.len(), *calls);
+            // No gap is more than twice the kind's even spacing.
+            let widest = positions
+                .windows(2)
+                .map(|pair| pair[1] - pair[0])
+                .max()
+                .unwrap();
+            assert!(widest <= 2 * SEQUENCE_CALLS.div_ceil(*calls), "{widest}");
+        }
+    }
 }

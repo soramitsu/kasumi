@@ -21,6 +21,3 @@ lindera = { version = "5.0.1", features = ["embed-ipadic"] }
 unicode-normalization = "0.1"
 levenshtein_automata = "0.2"
 tantivy-fst = "0.5"
-
-[dev-dependencies]
-tempfile.workspace = true

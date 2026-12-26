@@ -9,11 +9,11 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parent
 
 SOURCE_CHECKS = (
-    'admin_read', 'admin_write', 'admission', 'admission_mir', 'aggregate_api', 'api_entry', 'atomic', 'audit_api', 'authority',
+    'admin_read', 'admin_read_sdk', 'admin_write', 'admin_write_exchange', 'admission', 'admission_mir', 'aggregate_api', 'api_entry', 'atomic', 'audit_api', 'authority',
     'authority_api', 'authority_lease', 'backup_api', 'batch', 'benchmark', 'capacity_api',
-    'catalog_api', 'client', 'compound_unique', 'control_signer_api', 'credentials_api', 'custody_api',
+    'catalog_api', 'client', 'close_lease', 'compound_unique', 'control_signer_api', 'credentials_api', 'custody_api',
     'daemon_routes', 'durable', 'embedded_open', 'embedded_shutdown', 'get', 'grpc_error', 'help', 'history_api', 'lifecycle_api', 'management',
-    'management_api', 'mcp', 'mcp_protocol', 'merge_patch', 'mir_api', 'mutate_api', 'mutation',
+    'management_api', 'mcp', 'mcp_protocol', 'mcp_terminal', 'merge_patch', 'mir_api', 'mutate_api', 'mutation',
     'native', 'observation', 'ordered', 'ordered_query_api', 'private_admin_api', 'publication', 'query', 'query_api',
     'query_equality', 'query_projection', 'query_sdk', 'quorum_read', 'receipt_api', 'receipt_mir', 'recovery_api', 'recovery_http', 'replay',
     'request_wire', 'response_wire', 'schema_history_api', 'sdk_paging', 'sdk_reply', 'sdk_routes', 'seek_continuation', 'snapshot_api', 'snapshot_read_api',
@@ -38,6 +38,7 @@ def check_binaries():
                 for name in ('kasumi-authority', 'kasumid', 'kasumictl')}
     expected.add(('kasumi-live-transfer', 'crates/kasumi-frozen-run/src/bin/kasumi-live-transfer.rs'))
     expected.add(('kasumi-bench', 'crates/kasumi-bench/src/main.rs'))
+    expected.add(('kasumi-console', 'crates/kasumi-console/src/main.rs'))
     expected.update((f'kasumi-bench-{mode}', f'crates/kasumi-bench/src/bin/{mode}.rs')
                     for mode in ('capacity', 'compare', 'loopback', 'network'))
     if expected != targets:

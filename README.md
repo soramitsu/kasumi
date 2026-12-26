@@ -155,6 +155,14 @@ The full schema and operator workflow are in the
 [standalone guide](docs/standalone.md) and
 [administration guide](docs/administration.md).
 
+To administer an instance from a browser instead, build <code>kasumi-console</code>
+and open the address it prints. See the [admin console guide](docs/admin-console.md):
+
+~~~sh
+cargo build --locked --release -p kasumi-console
+target/release/kasumi-console --profiles "/tmp/kasumi-demo/installation"
+~~~
+
 Once a collection named <code>invoices</code> exists, the data profile is ready
 for a first write:
 
