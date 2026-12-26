@@ -44,20 +44,23 @@ export function sessionActions(status) {
   return status.outcome.outcome === "complete" ? ["verify"] : ["cleanup"];
 }
 
-const GROUP = "the leader of the group it changes: Control's with a Control identity, the tenant's with a tenant identity";
-const CONTROL = "the node that leads Control, with a Control identity";
-/** Where each cluster command goes, and which leader in the status that is. */
-export const PLACES = {
-  add_learner: { to: GROUP, leader: "leader" },
-  change_membership: { to: GROUP, leader: "leader" },
-  publish_membership: { to: "the node that leads Control, with the tenant's identity", leader: "control_leader" },
-  publish_data_membership: { to: CONTROL, leader: "control_leader" },
-  approve_peer_pool: { to: CONTROL, leader: "control_leader" },
-  approve_tenant: { to: CONTROL, leader: "control_leader" },
-  prepare_tenant: { to: "each node that will host the tenant, with a Control identity" },
-  initialize_tenant: { to: "the initial voter with the lowest ID, with a Control identity" },
-  activate_tenant: { to: CONTROL, leader: "control_leader" },
+const GROUP = { to: "the leader of the group it changes: Control's with a Control identity, the tenant's with a tenant identity", leader: "leader" };
+const CONTROL = { to: "the node that leads Control, with a Control identity", leader: "control_leader" };
+/** The initial fields and destination for each cluster command. */
+export const COMMANDS = {
+  add_learner: { ...GROUP, fields: { node_id: 2 } },
+  change_membership: { ...GROUP, fields: { voters: [1, 2, 3] } },
+  publish_membership: { ...CONTROL, to: "the node that leads Control, with the tenant's identity", fields: { voters: [1, 2, 3] } },
+  publish_data_membership: {
+    ...CONTROL,
+    fields: { tenant: "", incarnation: "00000000-0000-4000-8000-000000000000", previous_voters: [1], voters: [1, 2, 3] },
+  },
+  approve_peer_pool: { ...CONTROL, fields: { expected_topology_version: 1 } },
+  approve_tenant: { ...CONTROL, fields: { tenant: "" } },
+  prepare_tenant: { to: "each node that will host the tenant, with a Control identity", fields: { tenant: "" } },
+  initialize_tenant: { to: "the initial voter with the lowest ID, with a Control identity", fields: { tenant: "" } },
+  activate_tenant: { ...CONTROL, fields: { tenant: "", expected_topology_version: 1 } },
 };
 
 /** The leader a cluster command needs, or null when who leads does not decide it. */
-export const commandLeader = (name, status) => status[PLACES[name].leader] ?? null;
+export const commandLeader = (name, status) => status[COMMANDS[name].leader] ?? null;

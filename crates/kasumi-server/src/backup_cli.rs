@@ -1,6 +1,6 @@
 //! Backup identities survive process loss; cleanup always targets an explicit
 //! permanently aborted session through the authenticated administrative API.
-use crate::standalone::ClientProfile;
+use crate::{standalone::ClientProfile, standalone_cli::print_pretty};
 use anyhow::{Context, Result, ensure};
 use kasumi_client::KasumiAdminClient;
 use kasumi_store::private_files;
@@ -76,7 +76,7 @@ pub(crate) async fn command(arguments: &[String]) -> Result<bool> {
                     },
                 )
                 .await?;
-            println!("{}", serde_json::to_string_pretty(&status)?);
+            print_pretty(&status)?;
         }
         [command, action, profile, destination, session]
             if command == "backup" && action == "verify" =>
@@ -91,7 +91,7 @@ pub(crate) async fn command(arguments: &[String]) -> Result<bool> {
                     },
                 )
                 .await?;
-            println!("{}", serde_json::to_string_pretty(proof.checkpoint())?);
+            print_pretty(proof.checkpoint())?;
         }
         [command, action, profile, destination, session, reason]
             if command == "backup" && action == "abort" =>
@@ -107,7 +107,7 @@ pub(crate) async fn command(arguments: &[String]) -> Result<bool> {
                     },
                 )
                 .await?;
-            println!("{}", serde_json::to_string_pretty(&status)?);
+            print_pretty(&status)?;
         }
         [command, action, profile, destination, session, maximum]
             if command == "backup" && action == "cleanup" =>
@@ -125,7 +125,7 @@ pub(crate) async fn command(arguments: &[String]) -> Result<bool> {
                     },
                 )
                 .await?;
-            println!("{}", serde_json::to_string_pretty(&result)?);
+            print_pretty(&result)?;
         }
         [command, ..] if command == "backup" => anyhow::bail!(
             "usage: kasumid backup create PROFILE DESTINATION CHECKPOINT_JSON | backup status|verify PROFILE DESTINATION SESSION_UUID | backup abort PROFILE DESTINATION SESSION_UUID REASON | backup cleanup PROFILE DESTINATION SESSION_UUID MAX_OBJECTS"

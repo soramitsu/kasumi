@@ -11,6 +11,11 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) fn print_pretty(value: &impl serde::Serialize) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
 pub async fn command(arguments: &[String]) -> Result<bool> {
     if crate::recovery_cli::command(arguments).await? {
         return Ok(true);
@@ -53,7 +58,7 @@ pub async fn command(arguments: &[String]) -> Result<bool> {
                 }
                 _ => anyhow::bail!("unknown tenant staging operation"),
             };
-            println!("{}", serde_json::to_string_pretty(&result)?);
+            print_pretty(&result)?;
         }
         [command, configuration] if command == "initialize-target-journal" => {
             crate::target_journal_installation::initialize_from_file(Path::new(configuration))
@@ -90,94 +95,64 @@ pub async fn command(arguments: &[String]) -> Result<bool> {
                 }
                 _ => anyhow::bail!("unknown local recovery operation"),
             };
-            println!("{}", serde_json::to_string_pretty(&status)?);
+            print_pretty(&status)?;
         }
         [command, configuration, manifest] if command == "recover-existing-credentials" => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &crate::standalone::recover_existing_credentials(
-                        Path::new(configuration),
-                        Path::new(manifest)
-                    )
-                    .await?
-                )?
-            );
+            let result = crate::standalone::recover_existing_credentials(
+                Path::new(configuration),
+                Path::new(manifest),
+            )
+            .await?;
+            print_pretty(&result)?;
         }
         [command, configuration, output] if command == "recover-administrator" => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &crate::standalone::recover_administrator(
-                        Path::new(configuration),
-                        Path::new(output)
-                    )
-                    .await?
-                )?
-            );
+            let result = crate::standalone::recover_administrator(
+                Path::new(configuration),
+                Path::new(output),
+            )
+            .await?;
+            print_pretty(&result)?;
         }
         [command, directory] if command == "verify-operator-keys" => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&crate::standalone_key_backup::verify(Path::new(
-                    directory
-                ))?)?
-            );
+            print_pretty(&crate::standalone_key_backup::verify(Path::new(directory))?)?;
         }
         [command, configuration, output] if command == "backup-operator-keys" => {
-            crate::standalone::backup_operator_keys(Path::new(configuration), Path::new(output))
-                .await?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&crate::standalone_key_backup::verify(Path::new(
-                    output
-                ))?)?
-            );
+            let output = Path::new(output);
+            crate::standalone::backup_operator_keys(Path::new(configuration), output).await?;
+            print_pretty(&crate::standalone_key_backup::verify(output)?)?;
         }
         [command, action, configuration, source]
             if command == "maintenance" && action == "move-tenant-audit-cache" =>
         {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &crate::standalone::move_tenant_audit_cache(
-                        Path::new(configuration),
-                        Path::new(source)
-                    )
-                    .await?
-                )?
-            );
+            let result = crate::standalone::move_tenant_audit_cache(
+                Path::new(configuration),
+                Path::new(source),
+            )
+            .await?;
+            print_pretty(&result)?;
         }
         [command, action, configuration, request, output]
             if command == "maintenance" && action == "export-service-audit" =>
         {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &crate::standalone::export_service_audit(
-                        Path::new(configuration),
-                        Path::new(request),
-                        Path::new(output)
-                    )
-                    .await?
-                )?
-            );
+            let result = crate::standalone::export_service_audit(
+                Path::new(configuration),
+                Path::new(request),
+                Path::new(output),
+            )
+            .await?;
+            print_pretty(&result)?;
         }
         [command, action, configuration, exported, through, output]
             if command == "maintenance" && action == "prune-service-audit" =>
         {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &crate::standalone::prune_service_audit(
-                        Path::new(configuration),
-                        Path::new(exported),
-                        through.parse().context("invalid archive index")?,
-                        Path::new(output)
-                    )
-                    .await?
-                )?
-            );
+            let result = crate::standalone::prune_service_audit(
+                Path::new(configuration),
+                Path::new(exported),
+                through.parse().context("invalid archive index")?,
+                Path::new(output),
+            )
+            .await?;
+            print_pretty(&result)?;
         }
         [command, action, configuration] if command == "maintenance" => match action.as_str() {
             "rotate-wrapping-keys" => {
@@ -202,20 +177,18 @@ pub async fn command(arguments: &[String]) -> Result<bool> {
         },
         [command, rest @ ..] if command == "init" => match parse_init(rest)? {
             InitCommand::Help => println!("{INIT_USAGE}"),
-            InitCommand::Init(options) => println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &initialize(
-                        &options.directory,
-                        &options.tenant,
-                        directory_policy(&options.directory_policy)?,
-                        file_allocation_policy(&options.file_allocation_policy)?,
-                        standalone_network(&options.network)?,
-                        tenant_audit_placements(&options.tenant_audit_placements, &options.tenant)?,
-                    )
-                    .await?
-                )?
-            ),
+            InitCommand::Init(options) => {
+                let result = initialize(
+                    &options.directory,
+                    &options.tenant,
+                    directory_policy(&options.directory_policy)?,
+                    file_allocation_policy(&options.file_allocation_policy)?,
+                    standalone_network(&options.network)?,
+                    tenant_audit_placements(&options.tenant_audit_placements, &options.tenant)?,
+                )
+                .await?;
+                print_pretty(&result)?;
+            }
         },
         [command, action, path] if command == "credential" && action == "observe" => {
             println!("{}", observe_database_credential(Path::new(path)).await?);
@@ -416,7 +389,7 @@ pub async fn command(arguments: &[String]) -> Result<bool> {
             } else {
                 client.revoke_credential(&bearer, &reference).await?
             };
-            println!("{}", serde_json::to_string_pretty(&status)?);
+            print_pretty(&status)?;
         }
         _ => return Ok(false),
     }

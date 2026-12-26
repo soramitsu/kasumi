@@ -1,7 +1,7 @@
 // node --test crates/kasumi-console/tests/ui/
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PLACES, backupLeaders, commandLeader, elsewhere, sessionActions } from "../../ui/leaders.js";
+import { COMMANDS, backupLeaders, commandLeader, elsewhere, sessionActions } from "../../ui/leaders.js";
 
 const status = (node_id, leader, control_leader, more) => ({ mode: "replicated", node_id, leader, control_leader, raft_voters: [1, 2, 3], ...more });
 
@@ -50,5 +50,11 @@ test("a cluster command is sent to the leader it needs", () => {
 
 test("a command that belongs on several nodes, or on a fixed one, names no leader", () => {
   for (const name of ["prepare_tenant", "initialize_tenant"]) assert.equal(commandLeader(name, status(3, 2, 1)), null);
-  for (const [name, place] of Object.entries(PLACES)) assert.ok(place.to, name);
+});
+
+test("every cluster command has initial fields and a destination", () => {
+  for (const [name, command] of Object.entries(COMMANDS)) {
+    assert.ok(command.to, name);
+    assert.ok(Object.keys(command.fields).length, name);
+  }
 });

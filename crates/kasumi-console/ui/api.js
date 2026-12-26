@@ -48,24 +48,26 @@ export const state = () => send("/api/state");
 export const addInstance = async (path) => (await send("/api/instances/add", { path })).result;
 export const removeInstance = async (instance) => (await send("/api/instances/remove", { instance })).result;
 
-export async function read(target, operation, input = null) {
-  try { return (await send("/api/call", { ...target, operation, input }, false)).result; }
-  catch (error) { throw Object.assign(error, { node: target.node }); }
+async function call({ instance, identity, node }, operation, input, writes) {
+  try { return (await send("/api/call", { instance, identity, node, operation, input }, writes)).result; }
+  // The leader Kasumi names can be the node that refused.
+  catch (error) { throw Object.assign(error, { node }); }
 }
+
+export const read = (target, operation, input = null) => call(target, operation, input, false);
 
 export async function write(target, operation, input = null) {
   const entry = { at: Date.now(), operation, identity: target.identity, node: target.node, outcome: "running" };
   activity.unshift(entry);
   running++;
   try {
-    const { result } = await send("/api/call", { ...target, operation, input }, true);
+    const result = await call(target, operation, input, true);
     entry.outcome = "applied";
     return result;
   } catch (error) {
     entry.outcome = error.outcome ?? "not_applied";
     entry.error = `${error.code}: ${error.message}`;
-    // The leader Kasumi names can be the node that refused.
-    throw Object.assign(error, { node: target.node });
+    throw error;
   } finally {
     entry.took = Date.now() - entry.at;
     running--;

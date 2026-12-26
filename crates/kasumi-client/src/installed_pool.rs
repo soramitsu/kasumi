@@ -39,6 +39,59 @@ pub(crate) fn attempt_slice(remaining: Duration, untried: usize) -> Duration {
         .min(remaining)
 }
 
+pub(crate) enum PoolKind {
+    Native,
+    Authority,
+    Recovery,
+}
+
+impl PoolKind {
+    /// Check all installed routes before choosing the first member.
+    pub(crate) fn validate(
+        self,
+        endpoints: &BTreeMap<u64, KasumiClientConfig>,
+    ) -> anyhow::Result<u64> {
+        let (invalid_members, invalid_endpoint) = match self {
+            Self::Native => (
+                "native pool requires one to 64 installed member IDs",
+                "invalid or duplicate native member endpoint",
+            ),
+            Self::Authority => (
+                "authority requires one to 64 installed nonzero member IDs",
+                "invalid or duplicate authority member endpoint",
+            ),
+            Self::Recovery => (
+                "recovery routing requires one to 64 installed nonzero member IDs",
+                "invalid or duplicate installed recovery member",
+            ),
+        };
+        anyhow::ensure!(
+            (1..=64).contains(&endpoints.len()) && !endpoints.contains_key(&0),
+            invalid_members
+        );
+        let (&first, config) = endpoints.first_key_value().unwrap();
+        let certificate = config.identity.certificate_pin();
+        let mut origins = BTreeSet::new();
+        for config in endpoints.values() {
+            let url = url::Url::parse(&config.endpoint)?;
+            let pins = config.server_certificate_pins.len();
+            let within_limits = match self {
+                Self::Recovery => config.endpoint.len() <= 2048 && pins <= 8,
+                Self::Native | Self::Authority => true,
+            };
+            anyhow::ensure!(
+                within_limits
+                    && crate::profile::is_https_origin(&url)
+                    && pins > 0
+                    && config.identity.certificate_pin() == certificate
+                    && origins.insert(url),
+                invalid_endpoint
+            );
+        }
+        Ok(first)
+    }
+}
+
 /// Installed member clients, kept across attempts and invocations. A connect
 /// that outlives its attempt keeps running, so a handshake slower than one
 /// slice completes for a later attempt instead of restarting every time.
@@ -82,6 +135,12 @@ impl<C: RoutedClient> Connections<C> {
     }
     pub(crate) fn members(&self) -> Vec<u64> {
         self.endpoints.keys().copied().collect()
+    }
+    pub(crate) fn members_from(&self, preferred: u64) -> Vec<u64> {
+        let mut members = self.members();
+        let index = members.iter().position(|id| *id == preferred).unwrap();
+        members.rotate_left(index);
+        members
     }
     pub(crate) fn contains(&self, member: u64) -> bool {
         self.endpoints.contains_key(&member)
@@ -129,36 +188,9 @@ impl<C: RoutedClient> InstalledPool<C> {
         context: C::Context,
         credential: Arc<dyn CredentialSource>,
     ) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            !endpoints.is_empty() && endpoints.len() <= 64 && !endpoints.contains_key(&0),
-            "recovery routing requires one to 64 installed nonzero member IDs"
-        );
-        let certificate = endpoints
-            .values()
-            .next()
-            .unwrap()
-            .identity
-            .certificate_pin();
-        let mut origins = BTreeSet::new();
-        for config in endpoints.values() {
-            let url = url::Url::parse(&config.endpoint)?;
-            anyhow::ensure!(
-                config.endpoint.len() <= 2048
-                    && url.scheme() == "https"
-                    && url.host_str().is_some()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.query().is_none()
-                    && url.fragment().is_none()
-                    && url.path() == "/"
-                    && (1..=8).contains(&config.server_certificate_pins.len())
-                    && config.identity.certificate_pin() == certificate
-                    && origins.insert(url.to_string()),
-                "invalid or duplicate installed recovery member"
-            );
-        }
+        let preferred = PoolKind::Recovery.validate(&endpoints)?;
         Ok(Self {
-            preferred: *endpoints.keys().next().unwrap(),
+            preferred,
             connections: Connections::new(endpoints, context),
             credential,
         })
@@ -266,9 +298,7 @@ impl<C: RoutedClient> InstalledPool<C> {
         // Renewal is a new logical invocation, never a failover side effect.
         let bearer = token(self.credential.as_ref()).map_err(|_| ClientError::Authorization)?;
         budget.remaining()?;
-        let mut members = self.connections.members();
-        let preferred = members.iter().position(|id| *id == self.preferred).unwrap();
-        members.rotate_left(preferred);
+        let members = self.connections.members_from(self.preferred);
         let mut attempted = false;
         // A dispatched effect failed without a definite outcome. A later probe
         // or dispatch refusal cannot rule it out.
@@ -418,10 +448,19 @@ impl RequestDeadline {
 fn deadline() -> ClientError {
     ClientError::LocalDeadline(crate::LocalDeadline::INSTALLED_RECOVERY)
 }
-fn retryable(error: &ClientError) -> bool {
-    matches!(error, ClientError::LocalDeadline(_))
-        || matches!(error, ClientError::Transport(status) if matches!(status.code(),
-        tonic::Code::Unavailable | tonic::Code::DeadlineExceeded | tonic::Code::Unknown | tonic::Code::Cancelled))
+pub(crate) fn retryable(error: &ClientError) -> bool {
+    match error {
+        // The same classification as the `DeadlineExceeded` status it replaces.
+        ClientError::LocalDeadline(_) => true,
+        ClientError::Transport(status) => matches!(
+            status.code(),
+            tonic::Code::Unavailable
+                | tonic::Code::DeadlineExceeded
+                | tonic::Code::Unknown
+                | tonic::Code::Cancelled
+        ),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -868,6 +907,21 @@ mod tests {
             Duration::from_millis(1)
         );
     }
+    #[test]
+    fn pools_reject_equivalent_origins_but_only_recovery_caps_pins() {
+        let mut members = endpoints();
+        members.get_mut(&2).unwrap().endpoint = "https://LOCALHOST:1/".into();
+        for pool in [PoolKind::Native, PoolKind::Authority, PoolKind::Recovery] {
+            assert!(pool.validate(&members).is_err());
+        }
+
+        let mut members = endpoints();
+        members.get_mut(&1).unwrap().server_certificate_pins = (0..9).map(|n| [n; 32]).collect();
+        assert_eq!(PoolKind::Native.validate(&members).unwrap(), 1);
+        assert_eq!(PoolKind::Authority.validate(&members).unwrap(), 1);
+        assert!(PoolKind::Recovery.validate(&members).is_err());
+    }
+
     #[test]
     fn uninstalled_origins_and_missing_pins_are_rejected_before_credentials_are_loaded() {
         for change in 0..4 {

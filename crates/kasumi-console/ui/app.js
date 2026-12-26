@@ -17,11 +17,9 @@ const session = {
     const exact = all.filter((x) => x.kind === kind);
     return exact.length ? exact : all.filter((x) => x.kind === "unknown");
   },
-  target(identity) {
-    const node = identity.members.some((m) => m.node !== null && number(m.node) === number(this.node)) ? this.node : identity.members[0]?.node ?? null;
-    // `identity` and `node` go to the console; the rest is for the page.
-    return Object.defineProperties({ instance: this.instance.id, identity: identity.name, node },
-      Object.fromEntries(["tenant", "principal", "incarnation", "data"].map((key) => [key, { value: identity[key] }])));
+  target({ name, members, tenant, principal, incarnation, data }) {
+    const node = members.some((m) => m.node !== null && number(m.node) === number(this.node)) ? this.node : members[0]?.node ?? null;
+    return { instance: this.instance.id, identity: name, node, tenant, principal, incarnation, data };
   },
   as(name) { return this.target(this.instance.identities.find((x) => x.name === name)); },
   control() {

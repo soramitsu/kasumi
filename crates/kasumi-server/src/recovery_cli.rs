@@ -1,7 +1,8 @@
 //! Native distributed recovery commands. Start and stop attempts durably freeze
 //! their endpoint, trust, credential resource and exact identities before I/O.
-use crate::standalone::ClientProfile;
+use crate::{standalone::ClientProfile, standalone_cli::print_pretty};
 use anyhow::{Context, Result, ensure};
+use kasumi_client::KasumiRecoveryPool;
 use kasumi_store::private_files;
 use kasumi_types::*;
 use serde::{Deserialize, Serialize};
@@ -77,11 +78,23 @@ fn request_timeout(value: &str) -> Result<Duration> {
     );
     Ok(Duration::from_millis(millis))
 }
-fn client(profile: &ClientProfile) -> Result<kasumi_client::KasumiRecoveryPool> {
+fn client(profile: &ClientProfile) -> Result<KasumiRecoveryPool> {
     let connections = profile.administrative_connections()?;
     let profile = profile.clone();
-    kasumi_client::KasumiRecoveryPool::new(connections, Arc::new(move || profile.bearer()))
+    KasumiRecoveryPool::new(connections, Arc::new(move || profile.bearer()))
 }
+
+fn control_operation(
+    path: &str,
+    operation: &str,
+    timeout: &str,
+) -> Result<(KasumiRecoveryPool, Uuid, Duration)> {
+    let duration = request_timeout(timeout)?;
+    let profile = ClientProfile::load(Path::new(path))?;
+    binding(&profile)?;
+    Ok((client(&profile)?, Uuid::parse_str(operation)?, duration))
+}
+
 pub(crate) async fn command(arguments: &[String]) -> Result<bool> {
     match arguments {
         [
@@ -228,94 +241,42 @@ pub(crate) async fn command(arguments: &[String]) -> Result<bool> {
                 Operation::Start(request) => client.start(&request, duration).await?,
                 Operation::Stop(request) => client.stop(&request, duration).await?,
             };
-            println!("{}", serde_json::to_string_pretty(&record)?);
+            print_pretty(&record)?;
         }
         [command, action, profile, operation, timeout]
             if command == "control-recovery" && action == "status" =>
         {
-            let duration = request_timeout(timeout)?;
-            let profile = ClientProfile::load(Path::new(profile))?;
-            binding(&profile)?;
-            let mut client = client(&profile)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &client
-                        .status(
-                            &RecoveryStatusRequest {
-                                operation_id: Uuid::parse_str(operation)?
-                            },
-                            duration
-                        )
-                        .await?
-                )?
-            );
+            let (mut client, operation_id, duration) =
+                control_operation(profile, operation, timeout)?;
+            let request = RecoveryStatusRequest { operation_id };
+            print_pretty(&client.status(&request, duration).await?)?;
         }
         [command, action, profile, operation, steps, timeout]
             if command == "control-recovery" && action == "resume" =>
         {
-            let duration = request_timeout(timeout)?;
-            let profile = ClientProfile::load(Path::new(profile))?;
-            binding(&profile)?;
-            let mut client = client(&profile)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &client
-                        .resume(
-                            &RecoveryResume {
-                                operation_id: Uuid::parse_str(operation)?,
-                                max_steps: steps.parse()?
-                            },
-                            duration
-                        )
-                        .await?
-                )?
-            );
+            let (mut client, operation_id, duration) =
+                control_operation(profile, operation, timeout)?;
+            let request = RecoveryResume {
+                operation_id,
+                max_steps: steps.parse()?,
+            };
+            print_pretty(&client.resume(&request, duration).await?)?;
         }
         [command, action, profile, operation, phase, timeout]
-            if command == "control-recovery" && action == "issuer-stop" =>
+            if command == "control-recovery"
+                && matches!(action.as_str(), "issuer-stop" | "phase") =>
         {
-            let duration = request_timeout(timeout)?;
-            let profile = ClientProfile::load(Path::new(profile))?;
-            binding(&profile)?;
-            let mut client = client(&profile)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &client
-                        .read_issuer_stop(
-                            &RecoveryPhaseRequest {
-                                operation_id: Uuid::parse_str(operation)?,
-                                phase_id: Uuid::parse_str(phase)?
-                            },
-                            duration
-                        )
-                        .await?
-                )?
-            );
-        }
-        [command, action, profile, operation, phase, timeout]
-            if command == "control-recovery" && action == "phase" =>
-        {
-            let duration = request_timeout(timeout)?;
-            let profile = ClientProfile::load(Path::new(profile))?;
-            binding(&profile)?;
-            let mut client = client(&profile)?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(
-                    &client
-                        .read_phase(
-                            &RecoveryPhaseRequest {
-                                operation_id: Uuid::parse_str(operation)?,
-                                phase_id: Uuid::parse_str(phase)?
-                            },
-                            duration
-                        )
-                        .await?
-                )?
-            );
+            let (mut client, operation_id, duration) =
+                control_operation(profile, operation, timeout)?;
+            let request = RecoveryPhaseRequest {
+                operation_id,
+                phase_id: Uuid::parse_str(phase)?,
+            };
+            if action == "issuer-stop" {
+                print_pretty(&client.read_issuer_stop(&request, duration).await?)?;
+            } else {
+                print_pretty(&client.read_phase(&request, duration).await?)?;
+            }
         }
         [command, ..] if command == "control-recovery" => anyhow::bail!(
             "usage: kasumid control-recovery source-key-digest SOURCE_JSON | configuration-digest CONFIGURATION ROUTE | start CONTROL_PROFILE REQUEST_JSON PRIVATE_ATTEMPT_JSON TIMEOUT_MS | stop CONTROL_PROFILE OPERATION_UUID PRIVATE_ATTEMPT_JSON TIMEOUT_MS | status CONTROL_PROFILE OPERATION_UUID TIMEOUT_MS | resume CONTROL_PROFILE OPERATION_UUID MAX_STEPS TIMEOUT_MS | phase CONTROL_PROFILE OPERATION_UUID PHASE_UUID TIMEOUT_MS | issuer-stop CONTROL_PROFILE OPERATION_UUID PHASE_UUID TIMEOUT_MS | target-deletion TARGET_CONTROL_PROFILE OPERATION_UUID PHASE_UUID INCARNATION_UUID NODE_ID TIMEOUT_MS | target-deletion-via-control CONTROL_PROFILE OPERATION_UUID PHASE_UUID INCARNATION_UUID NODE_ID TIMEOUT_MS"

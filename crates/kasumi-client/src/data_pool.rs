@@ -3,21 +3,14 @@
 use crate::{
     AdmittedResponse, ClientError, JsonReadOptions, KasumiClient, KasumiClientConfig,
     SnapshotReadOptions,
-    installed_pool::{Connected, Connections, RoutedClient, attempt_slice},
+    installed_pool::{Connected, Connections, PoolKind, Reply, RoutedClient, attempt_slice},
     snapshot_decode,
 };
 use kasumi_transport::credentials::{CredentialSource, token};
 use kasumi_types::*;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    future::Future,
-    pin::Pin,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::time::Instant;
 
-type Reply<'a, T> = Pin<Box<dyn Future<Output = std::result::Result<T, ClientError>> + Send + 'a>>;
 type NativeResult<T> = std::result::Result<T, ClientError>;
 
 #[derive(Clone)]
@@ -75,36 +68,10 @@ impl KasumiClientPool {
         endpoints: BTreeMap<u64, KasumiClientConfig>,
         credential: Arc<dyn CredentialSource>,
     ) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            !endpoints.is_empty() && endpoints.len() <= 64 && !endpoints.contains_key(&0),
-            "native pool requires one to 64 installed member IDs"
-        );
-        let mut origins = BTreeSet::new();
-        let certificate = endpoints
-            .values()
-            .next()
-            .unwrap()
-            .identity
-            .certificate_pin();
-        for config in endpoints.values() {
-            let url = url::Url::parse(&config.endpoint)?;
-            anyhow::ensure!(
-                url.scheme() == "https"
-                    && url.host_str().is_some()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.query().is_none()
-                    && url.fragment().is_none()
-                    && url.path() == "/"
-                    && !config.server_certificate_pins.is_empty()
-                    && config.identity.certificate_pin() == certificate
-                    && origins.insert(url.to_string()),
-                "invalid or duplicate native member endpoint"
-            );
-        }
+        let preferred = PoolKind::Native.validate(&endpoints)?;
         Ok(Self {
             installation: uuid::Uuid::new_v4(),
-            preferred: *endpoints.keys().next().unwrap(),
+            preferred,
             connections: Connections::new(endpoints, ()),
             credential,
         })

@@ -5,7 +5,7 @@ import { line, meter } from "./charts.js";
 import * as d from "./dom.js";
 import { h, button, badge, code, field, table, json, changes, bytes, count, plain, roll, show } from "./dom.js";
 import { canonical, copy, number, parse, print, text } from "./json.js";
-import { PLACES, backupLeaders, commandLeader, elsewhere, sessionActions } from "./leaders.js";
+import { COMMANDS, backupLeaders, commandLeader, elsewhere, sessionActions } from "./leaders.js";
 
 const mono = (attributes) => h("input", { type: "text", class: "mono", autocomplete: "off", spellcheck: "false", ...attributes });
 const panel = (title, ...content) => h("section", { class: "panel" }, title && h("h2", {}, title), ...content);
@@ -597,13 +597,6 @@ export const credentials = {
 
 // ───────── Operations ─────────
 
-const uuid = "00000000-0000-4000-8000-000000000000";
-const COMMANDS = {
-  add_learner: { node_id: 2 }, change_membership: { voters: [1, 2, 3] }, publish_membership: { voters: [1, 2, 3] },
-  publish_data_membership: { tenant: "", incarnation: uuid, previous_voters: [1], voters: [1, 2, 3] },
-  approve_peer_pool: { expected_topology_version: 1 }, approve_tenant: { tenant: "" }, prepare_tenant: { tenant: "" }, initialize_tenant: { tenant: "" },
-  activate_tenant: { tenant: "", expected_topology_version: 1 },
-};
 // A command goes to its group's leader, so it is often written on one node and
 // sent on another. What was written stays when the page reloads.
 const written = { name: "add_learner", fields: {} };
@@ -619,9 +612,10 @@ export const operations = {
     let draft;
     const pick = (name) => {
       written.name = name;
-      draft = editor(written.fields[name] ?? COMMANDS[name], { rows: 6, label: "Command fields" });
+      const { fields, to } = COMMANDS[name];
+      draft = editor(written.fields[name] ?? fields, { rows: 6, label: "Command fields" });
       draft.area.addEventListener("input", () => { written.fields[name] = draft.area.value; });
-      command.replaceChildren(note("Send this command to ", PLACES[name].to, "."), draft.node);
+      command.replaceChildren(note("Send this command to ", to, "."), draft.node);
     };
     pick(written.name);
     const roles = session.instance.identities.filter((x) => !x.error); let as = roles.find((x) => x.name === written.as)?.name ?? target.identity;
