@@ -1,5 +1,6 @@
 //! Lease clocks include system suspend; wall-clock adjustments cannot extend access.
 
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 pub trait LeaseClock: Send + Sync {
@@ -29,7 +30,7 @@ impl LeaseClock for SystemLeaseClock {
                 numer: u32,
                 denom: u32,
             }
-            static SCALE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+            static SCALE: OnceLock<(u32, u32)> = OnceLock::new();
             let (numer, denom) = *SCALE.get_or_init(|| {
                 let mut info = Timebase { numer: 0, denom: 0 };
                 let rc = unsafe { mach_timebase_info(&mut info) };
@@ -67,7 +68,7 @@ impl WallClock for SystemWallClock {
 pub struct ClockObservation {
     utc_ms: u64,
     elapsed_at: Duration,
-    clock: std::sync::Arc<dyn LeaseClock>,
+    clock: Arc<dyn LeaseClock>,
 }
 impl ClockObservation {
     pub fn utc_ms(&self) -> u64 {
@@ -82,26 +83,33 @@ impl ClockObservation {
             .elapsed_at
             .checked_add(Duration::from_millis(remaining))
             .ok_or_else(|| anyhow::anyhow!("credential deadline overflow"))?;
-        let proof = ElapsedDeadline {
-            clock: self.clock.clone(),
-            acquired: self.elapsed_at,
-            last_seen: std::sync::Arc::new(std::sync::Mutex::new(Some(self.elapsed_at))),
-            deadline,
-        };
-        proof.check()?;
-        Ok(proof)
+        ElapsedDeadline::new(self.clock.clone(), Some(self.elapsed_at), deadline)
     }
 }
 /// Cloning preserves the original elapsed deadline, including time spent before
 /// constructing a later owner. There is no deserializer or reset method.
 #[derive(Clone)]
 pub struct ElapsedDeadline {
-    clock: std::sync::Arc<dyn LeaseClock>,
-    acquired: Duration,
-    last_seen: std::sync::Arc<std::sync::Mutex<Option<Duration>>>,
+    clock: Arc<dyn LeaseClock>,
+    // Starts at the acquisition sample and can only advance or seal (None).
+    last_seen: Arc<Mutex<Option<Duration>>>,
     deadline: Duration,
 }
 impl ElapsedDeadline {
+    fn new(
+        clock: Arc<dyn LeaseClock>,
+        last_seen: Option<Duration>,
+        deadline: Duration,
+    ) -> anyhow::Result<Self> {
+        let proof = Self {
+            clock,
+            last_seen: Arc::new(Mutex::new(last_seen)),
+            deadline,
+        };
+        proof.check()?;
+        Ok(proof)
+    }
+
     /// Shorten this proof without replacing its original elapsed anchor. The
     /// child has its own expiry state; reaching its earlier limit cannot seal
     /// a parent invocation that is still valid.
@@ -115,14 +123,7 @@ impl ElapsedDeadline {
             .last_seen
             .lock()
             .map_err(|_| anyhow::anyhow!("elapsed deadline poisoned"))?;
-        let child = Self {
-            clock: self.clock.clone(),
-            acquired: self.acquired,
-            last_seen: std::sync::Arc::new(std::sync::Mutex::new(last_seen)),
-            deadline,
-        };
-        child.check()?;
-        Ok(child)
+        Self::new(self.clock.clone(), last_seen, deadline)
     }
     pub fn check(&self) -> anyhow::Result<()> {
         self.remaining().map(|_| ())
@@ -135,7 +136,7 @@ impl ElapsedDeadline {
             .lock()
             .map_err(|_| anyhow::anyhow!("elapsed deadline poisoned"))?;
         let now = self.clock.now();
-        if last.is_none_or(|last| now < last) || now < self.acquired || now >= self.deadline {
+        if last.is_none_or(|last| now < last) || now >= self.deadline {
             *last = None;
             anyhow::bail!("elapsed deadline expired or clock regressed");
         }
@@ -153,47 +154,40 @@ struct EpochAnchor {
 /// extend fresh or retained credentials after this clock has been established.
 /// Correct time at a fresh process/authority boot remains a deployment premise.
 pub struct EpochClock {
-    elapsed: std::sync::Arc<dyn LeaseClock>,
-    wall: std::sync::Arc<dyn WallClock>,
-    anchor: std::sync::Mutex<EpochAnchor>,
+    elapsed: Arc<dyn LeaseClock>,
+    wall: Arc<dyn WallClock>,
+    anchor: Mutex<EpochAnchor>,
 }
 impl EpochClock {
     /// All production authenticators and execution clocks in this process share
     /// one UTC floor. Constructing another listener must not reset that floor
     /// after wall-clock rollback.
-    pub fn system() -> anyhow::Result<std::sync::Arc<Self>> {
-        static CLOCK: std::sync::OnceLock<std::result::Result<std::sync::Arc<EpochClock>, String>> =
-            std::sync::OnceLock::new();
+    pub fn system() -> anyhow::Result<Arc<Self>> {
+        static CLOCK: OnceLock<Result<Arc<EpochClock>, String>> = OnceLock::new();
         CLOCK
             .get_or_init(|| {
-                Self::new(
-                    std::sync::Arc::new(SystemLeaseClock),
-                    std::sync::Arc::new(SystemWallClock),
-                )
-                .map(std::sync::Arc::new)
-                .map_err(|error| error.to_string())
+                Self::new(Arc::new(SystemLeaseClock), Arc::new(SystemWallClock))
+                    .map(Arc::new)
+                    .map_err(|error| error.to_string())
             })
             .as_ref()
             .cloned()
             .map_err(|error| anyhow::anyhow!(error))
     }
-    pub fn new(
-        elapsed: std::sync::Arc<dyn LeaseClock>,
-        wall: std::sync::Arc<dyn WallClock>,
-    ) -> anyhow::Result<Self> {
+    pub fn new(elapsed: Arc<dyn LeaseClock>, wall: Arc<dyn WallClock>) -> anyhow::Result<Self> {
         let monotonic = elapsed.now();
         let utc_ms = wall.now_ms()?;
         Ok(Self {
             elapsed,
             wall,
-            anchor: std::sync::Mutex::new(EpochAnchor {
+            anchor: Mutex::new(EpochAnchor {
                 last_seen: monotonic,
                 elapsed: monotonic,
                 utc_ms,
             }),
         })
     }
-    pub fn elapsed_clock(&self) -> std::sync::Arc<dyn LeaseClock> {
+    pub fn elapsed_clock(&self) -> Arc<dyn LeaseClock> {
         self.elapsed.clone()
     }
     pub fn now_ms(&self) -> anyhow::Result<u64> {
@@ -218,22 +212,14 @@ impl EpochClock {
             .checked_add(elapsed_ms)
             .ok_or_else(|| anyhow::anyhow!("credential clock overflow"))?;
         let observed = self.wall.now_ms()?;
-        if observed > projected {
-            *anchor = EpochAnchor {
-                last_seen: now,
-                elapsed: now,
-                utc_ms: observed,
-            };
-            return Ok(ClockObservation {
-                utc_ms: observed,
-                elapsed_at: now,
-                clock: self.elapsed.clone(),
-            });
-        }
         // Keep the original anchor when projecting elapsed time. Resetting it
         // here would discard fractional milliseconds on high-frequency calls.
+        if observed > projected {
+            anchor.elapsed = now;
+            anchor.utc_ms = observed;
+        }
         Ok(ClockObservation {
-            utc_ms: projected,
+            utc_ms: observed.max(projected),
             elapsed_at: now,
             clock: self.elapsed.clone(),
         })
@@ -243,10 +229,7 @@ impl EpochClock {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    };
+    use std::sync::atomic::{AtomicU64, Ordering};
     struct Mono(AtomicU64);
     impl LeaseClock for Mono {
         fn now(&self) -> Duration {
@@ -332,5 +315,25 @@ mod tests {
         mono.0.store(101_000_000, Ordering::SeqCst);
         assert!(original.check().is_err());
         assert!(copy.remaining().is_err());
+    }
+
+    #[test]
+    fn shortened_deadline_rejects_regression_during_construction() {
+        // The parent check advances the floor. The child's first sample is
+        // still after acquisition, but it precedes that parent check.
+        let samples = Mutex::new([20, 20, 20, 50, 40].into_iter());
+        struct Samples(Mutex<std::array::IntoIter<u64, 5>>);
+        impl LeaseClock for Samples {
+            fn now(&self) -> Duration {
+                Duration::from_millis(self.0.lock().unwrap().next().unwrap())
+            }
+        }
+        let clock = EpochClock::new(
+            Arc::new(Samples(samples)),
+            Arc::new(Wall(AtomicU64::new(1000))),
+        )
+        .unwrap();
+        let parent = clock.observe().unwrap().until(1500).unwrap();
+        assert!(parent.shortened_by(Duration::from_millis(100)).is_err());
     }
 }
