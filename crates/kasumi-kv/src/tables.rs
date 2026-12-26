@@ -2304,13 +2304,13 @@ impl<K: TableCodec, V: TableCodec> Table<K, V> {
 
     pub fn get(&self, key: K::Input<'_>) -> Result<Option<AccessGuard<V>>, TableError> {
         check_key_bound::<K>(key)?;
-        self.step(|| {
-            K::with_encoded(key, |key| {
-                current_bytes(&self.inner, &self.snapshot, &self.staged, &self.name, key)
-            })?
+        self.step(|| K::with_encoded(key, |key| self.current_value(key)))
+    }
+
+    fn current_value(&self, key: &[u8]) -> Result<Option<AccessGuard<V>>, TableError> {
+        current_bytes(&self.inner, &self.snapshot, &self.staged, &self.name, key)?
             .map(|parts| AccessGuard::decode_parts(parts, &self.snapshot))
             .transpose()
-        })
     }
 
     pub fn insert(
@@ -2320,20 +2320,31 @@ impl<K: TableCodec, V: TableCodec> Table<K, V> {
     ) -> Result<Option<AccessGuard<V>>, TableError> {
         check_key_bound::<K>(key)?;
         check_value_bound::<V>(value)?;
+        self.stage_and_return_old(key, Some(value))
+    }
+
+    pub fn remove(&mut self, key: K::Input<'_>) -> Result<Option<AccessGuard<V>>, TableError> {
+        check_key_bound::<K>(key)?;
+        self.stage_and_return_old(key, None)
+    }
+
+    fn stage_and_return_old(
+        &mut self,
+        key: K::Input<'_>,
+        value: Option<V::Input<'_>>,
+    ) -> Result<Option<AccessGuard<V>>, TableError> {
         self.step(|| {
-            let charge = staged_row_charge(K::encoded_len(key), V::encoded_len(value))?;
+            let charge = staged_row_charge(K::encoded_len(key), value.map_or(0, V::encoded_len))?;
             {
                 let mut pending = lock(&self.staged);
                 pending.ensure_active()?;
                 pending.reserve_row(&self.inner.core, &self.name, charge)?;
             }
             let key = K::encode(key);
-            let old = current_bytes(&self.inner, &self.snapshot, &self.staged, &self.name, &key)?
-                .map(|parts| AccessGuard::decode_parts(parts, &self.snapshot))
-                .transpose()?;
+            let old = self.current_value(&key)?;
             let mut pending = lock(&self.staged);
             pending.ensure_active()?;
-            pending.stage(&self.name, key, Some(V::encode(value)));
+            pending.stage(&self.name, key, value.map(V::encode));
             Ok(old)
         })
     }
@@ -2343,48 +2354,28 @@ impl<K: TableCodec, V: TableCodec> Table<K, V> {
     pub fn put(&mut self, key: K::Input<'_>, value: V::Input<'_>) -> Result<(), TableError> {
         check_key_bound::<K>(key)?;
         check_value_bound::<V>(value)?;
-        self.step(|| {
-            let charge = staged_row_charge(K::encoded_len(key), V::encoded_len(value))?;
-            self.inner.core.check_read_owner()?;
-            let mut pending = lock(&self.staged);
-            pending.ensure_active()?;
-            pending.reserve_row(&self.inner.core, &self.name, charge)?;
-            pending.stage(&self.name, K::encode(key), Some(V::encode(value)));
-            Ok(())
-        })
-    }
-
-    pub fn remove(&mut self, key: K::Input<'_>) -> Result<Option<AccessGuard<V>>, TableError> {
-        check_key_bound::<K>(key)?;
-        self.step(|| {
-            let charge = staged_row_charge(K::encoded_len(key), 0)?;
-            {
-                let mut pending = lock(&self.staged);
-                pending.ensure_active()?;
-                pending.reserve_row(&self.inner.core, &self.name, charge)?;
-            }
-            let key = K::encode(key);
-            let old = current_bytes(&self.inner, &self.snapshot, &self.staged, &self.name, &key)?
-                .map(|parts| AccessGuard::decode_parts(parts, &self.snapshot))
-                .transpose()?;
-            let mut pending = lock(&self.staged);
-            pending.ensure_active()?;
-            pending.stage(&self.name, key, None);
-            Ok(old)
-        })
+        self.stage_without_read(key, Some(value))
     }
 
     /// Stage a tombstone without reading or admitting the prior value. This
     /// is idempotent for an absent key; the caller does not receive old bytes.
     pub fn delete_key(&mut self, key: K::Input<'_>) -> Result<(), TableError> {
         check_key_bound::<K>(key)?;
+        self.stage_without_read(key, None)
+    }
+
+    fn stage_without_read(
+        &mut self,
+        key: K::Input<'_>,
+        value: Option<V::Input<'_>>,
+    ) -> Result<(), TableError> {
         self.step(|| {
-            let charge = staged_row_charge(K::encoded_len(key), 0)?;
+            let charge = staged_row_charge(K::encoded_len(key), value.map_or(0, V::encoded_len))?;
             self.inner.core.check_read_owner()?;
             let mut pending = lock(&self.staged);
             pending.ensure_active()?;
             pending.reserve_row(&self.inner.core, &self.name, charge)?;
-            pending.stage(&self.name, K::encode(key), None);
+            pending.stage(&self.name, K::encode(key), value.map(V::encode));
             Ok(())
         })
     }
