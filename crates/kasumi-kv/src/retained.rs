@@ -1655,83 +1655,20 @@ mod tests {
         assert_eq!(opening.close().settlement(), DatabaseOpenSettlement::Closed);
     }
 
-    struct ReopenableBackend {
-        inner: InMemoryGroup,
-        closes: Arc<AtomicUsize>,
-    }
-
-    impl SegmentGroupBackend for ReopenableBackend {
-        fn reserve_transaction(
-            &self,
-            plan: &crate::TransactionSpacePlan,
-        ) -> std::result::Result<(), crate::TransactionReserveError> {
-            self.inner.reserve_transaction(plan)
-        }
-        fn finish_transaction(&self, group_id: [u8; 16], batch_seq: u64) -> std::io::Result<()> {
-            self.inner.finish_transaction(group_id, batch_seq)
-        }
-        fn cancel_transaction(&self, group_id: [u8; 16], batch_seq: u64) -> std::io::Result<()> {
-            self.inner.cancel_transaction(group_id, batch_seq)
-        }
-
-        fn read_root(&self, slot: RootSlot, out: &mut [u8; ROOT_SLOT_BYTES]) -> io::Result<()> {
-            self.inner.read_root(slot, out)
-        }
-        fn write_root(&self, slot: RootSlot, bytes: &[u8; ROOT_SLOT_BYTES]) -> io::Result<()> {
-            self.inner.write_root(slot, bytes)
-        }
-        fn sync_root(&self) -> io::Result<()> {
-            self.inner.sync_root()
-        }
-        fn visit_entries(
-            &self,
-            visitor: &mut dyn FnMut(&OsStr) -> io::Result<()>,
-        ) -> io::Result<()> {
-            self.inner.visit_entries(visitor)
-        }
-        fn exists(&self, file: GroupFile) -> io::Result<bool> {
-            self.inner.exists(file)
-        }
-        fn create(&self, file: GroupFile) -> io::Result<()> {
-            self.inner.create(file)
-        }
-        fn len(&self, file: GroupFile) -> io::Result<u64> {
-            self.inner.len(file)
-        }
-        fn read(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<()> {
-            self.inner.read(file, at, out)
-        }
-        fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()> {
-            self.inner.write(file, at, bytes)
-        }
-        fn set_len(&self, file: GroupFile, length: u64) -> io::Result<()> {
-            self.inner.set_len(file, length)
-        }
-        fn sync(&self, file: GroupFile) -> io::Result<()> {
-            self.inner.sync(file)
-        }
-        fn unlink(&self, file: GroupFile) -> io::Result<()> {
-            self.inner.unlink(file)
-        }
-        fn sync_names(&self) -> io::Result<()> {
-            self.inner.sync_names()
-        }
-        fn close(&self) -> BackendCloseOutcome {
-            self.closes.fetch_add(1, Ordering::AcqRel);
-            self.inner.close()
-        }
-    }
-
     #[test]
     fn retained_reader_waits_for_exact_table_range_and_guards_before_restart() {
         let group = InMemoryGroup::new();
         let closes = Arc::new(AtomicUsize::new(0));
-        let backend = || ReopenableBackend {
-            inner: group.clone(),
-            closes: closes.clone(),
+        let backend = |inner| {
+            Box::new(CountedBackend {
+                inner,
+                closes: closes.clone(),
+                close_behavior: CloseBehavior::Normal,
+            })
         };
         let rows: TableDefinition<&[u8], &[u8]> = TableDefinition::new("held-rows");
-        let mut opening = builder().retain_backend(Box::new(backend()), DatabaseOpenMode::Create);
+        let mut opening =
+            builder().retain_backend(backend(group.clone()), DatabaseOpenMode::Create);
         assert_eq!(opening.open().settlement(), DatabaseOpenSettlement::Ready);
         let writer = opening.database().unwrap().begin_write().unwrap();
         writer
@@ -1804,13 +1741,8 @@ mod tests {
         assert_eq!(opening.close().settlement(), DatabaseOpenSettlement::Closed);
         assert_eq!(closes.load(Ordering::Acquire), 1);
 
-        let mut restarted = builder().retain_backend(
-            Box::new(ReopenableBackend {
-                inner: group.crash(),
-                closes: closes.clone(),
-            }),
-            DatabaseOpenMode::Existing,
-        );
+        let mut restarted =
+            builder().retain_backend(backend(group.crash()), DatabaseOpenMode::Existing);
         assert_eq!(restarted.open().settlement(), DatabaseOpenSettlement::Ready);
         let snapshot = restarted.database().unwrap().begin_read().unwrap();
         let table = snapshot.open_table(rows).unwrap();
@@ -1906,11 +1838,16 @@ mod tests {
         assert_eq!(opening.close().settlement(), DatabaseOpenSettlement::Closed);
     }
 
+    enum CloseBehavior {
+        Normal,
+        Uncertain,
+        WouldBlock,
+    }
+
     struct CountedBackend {
         inner: InMemoryGroup,
         closes: Arc<AtomicUsize>,
-        native_uncertain: bool,
-        entered_would_block: bool,
+        close_behavior: CloseBehavior,
     }
 
     impl SegmentGroupBackend for CountedBackend {
@@ -1971,13 +1908,12 @@ mod tests {
         }
         fn close(&self) -> BackendCloseOutcome {
             self.closes.fetch_add(1, Ordering::SeqCst);
-            if self.entered_would_block {
-                return BackendCloseOutcome::retained(io::ErrorKind::WouldBlock.into());
-            }
-            if self.native_uncertain {
-                BackendCloseOutcome::retained_result(Ok(()))
-            } else {
-                self.inner.close()
+            match self.close_behavior {
+                CloseBehavior::Normal => self.inner.close(),
+                CloseBehavior::Uncertain => BackendCloseOutcome::retained_result(Ok(())),
+                CloseBehavior::WouldBlock => {
+                    BackendCloseOutcome::retained(io::ErrorKind::WouldBlock.into())
+                }
             }
         }
     }
@@ -2011,8 +1947,7 @@ mod tests {
             Box::new(CountedBackend {
                 inner: InMemoryGroup::new(),
                 closes: closes.clone(),
-                native_uncertain: true,
-                entered_would_block: false,
+                close_behavior: CloseBehavior::Uncertain,
             }),
             DatabaseOpenMode::Create,
         );
@@ -2045,8 +1980,7 @@ mod tests {
             Box::new(CountedBackend {
                 inner: InMemoryGroup::new(),
                 closes: retained_calls.clone(),
-                native_uncertain: false,
-                entered_would_block: true,
+                close_behavior: CloseBehavior::WouldBlock,
             }),
             DatabaseOpenMode::Create,
         );
@@ -2080,8 +2014,7 @@ mod tests {
             .create_with_backend(CountedBackend {
                 inner: InMemoryGroup::new(),
                 closes: consuming_calls.clone(),
-                native_uncertain: false,
-                entered_would_block: true,
+                close_behavior: CloseBehavior::WouldBlock,
             })
             .unwrap();
         assert!(matches!(
@@ -2102,8 +2035,7 @@ mod tests {
             Box::new(CountedBackend {
                 inner: backend,
                 closes: closes.clone(),
-                native_uncertain: false,
-                entered_would_block: false,
+                close_behavior: CloseBehavior::Normal,
             }),
             DatabaseOpenMode::Create,
         );
