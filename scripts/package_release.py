@@ -38,14 +38,14 @@ if __name__ == "__main__":
 import gate_process
 import assembly_inputs
 
-from release_gate import (FORBIDDEN_FIXTURE_FEATURES, GENERATED_OUTPUTS, TOOLCHAIN, compiler_artifact_messages,
-                          compiler_executable_identity, functional_gates, generated_output_paths, inventory,
-                          record_compiled_package, sha256, write_json)
+from release_gate import (GENERATED_OUTPUTS, PRODUCTION_BINARIES, TOOLCHAIN, compiler_inventory,
+                          functional_gates, generated_output_paths, has_fixture_features, inventory,
+                          sha256, write_json)
 
 TARGETS = {"aarch64-unknown-linux-gnu": ("elf", 183),
            "x86_64-unknown-linux-gnu": ("elf", 62),
            "aarch64-apple-darwin": ("macho", 0x100000C)}
-BINARIES = {"kasumid", "kasumictl", "kasumi-authority"}
+BINARIES = set(PRODUCTION_BINARIES)
 NOTICE_NAME = re.compile(r"^(licen[cs]e|copying|copyright|notice)([-_.]|$)", re.I)
 ATTRIBUTION_NAME = re.compile(r"^(authors|contributors)([-_.]|$)", re.I)
 
@@ -104,28 +104,11 @@ def verify_compiler_executables(directory, gate, process):
             or os.path.normpath(working_directory) != working_directory):
         raise ValueError("functional compiler-artifact custody is malformed")
     original_target = Path(working_directory).parent / "target"
-    emitted = {}
-    compiled_packages = {}
-    for message in compiler_artifact_messages(owned_file(directory, gate["log"]), gate["command"]):
-        record_compiled_package(compiled_packages, message)
-        raw = message.get("executable")
-        if raw is None:
-            continue
-        if not isinstance(raw, str) or not Path(raw).is_absolute() or os.path.normpath(raw) != raw:
-            raise ValueError("compiler-artifact executable path is malformed")
-        path = Path(raw)
-        if not path.is_relative_to(original_target) or path == original_target:
-            raise ValueError("compiler-artifact executable is outside the owned target")
-        relative = path.relative_to(original_target).as_posix()
-        identity = compiler_executable_identity(message)
-        if relative in emitted:
-            raise ValueError("duplicate compiler-artifact executable identity")
-        emitted[relative] = identity
+    emitted, compiled_packages = compiler_inventory(
+        owned_file(directory, gate["log"]), gate["command"], original_target, replay=True)
     if gate.get("compiled_packages") != compiled_packages:
         raise ValueError("compiler-artifact package inventory differs from its log")
-    if gate["name"] in {"production", "network-driver"} and any(
-            set(package["features"]) & FORBIDDEN_FIXTURE_FEATURES
-            for package in compiled_packages.values()):
+    if gate["name"] in {"production", "network-driver"} and has_fixture_features(compiled_packages):
         raise ValueError("fixture feature was compiled into a release executable")
     if set(recorded) != set(emitted):
         raise ValueError("compiler-artifact executable set differs from its receipt")

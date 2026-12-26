@@ -72,9 +72,7 @@ import attempt_index
 import gate_process
 import package_release as package
 import release_gate
-from release_gate import (FORBIDDEN_FIXTURE_FEATURES, TOOLCHAIN,
-                          compiler_artifact_messages, compiler_executable_identity,
-                          functional_gates, record_compiled_package, sha256)
+from release_gate import TOOLCHAIN, functional_gates, sha256
 
 SCHEMA = "kasumi-release-acceptance-v1"
 SERVICE_SCHEMA = "kasumi-process-ha-owned-v2"
@@ -1103,28 +1101,13 @@ def check_independent_compiler_transcript(root, build, process):
             "independent build root is not canonical")
     require(process.get("working_directory") == str(build_root / "source"),
             "independent Cargo ran outside its isolated source root")
-    packages = {}
-    executables = {}
-    for message in compiler_artifact_messages(reference(root, build["processes"][0]["log"])):
-        record_compiled_package(packages, message)
-        raw = message.get("executable")
-        if raw is None:
-            continue
-        emitted = compiler_executable_identity(message)
-        name = emitted["target"]
-        require(name in package.BINARIES and not emitted["test"]
-                and message["target"]["kind"] == ["bin"]
-                and message["target"]["crate_types"] == ["bin"]
-                and raw == str(build_root / "target" / "release" / name)
-                and name not in executables,
-                "independent Cargo emitted an unexpected executable")
-        executables[name] = emitted
-    require(set(executables) == package.BINARIES,
+    packages, executables = release_gate.independent_compiler_outputs(
+        reference(root, build["processes"][0]["log"]), build_root / "target" / "release")
+    require(executables == package.BINARIES,
             "independent Cargo executable transcript is incomplete")
     require(packages and build["compiled_packages"] == packages,
             "independent compilation dependency inventory differs from Cargo transcript")
-    require(all(not set(item["features"]) & FORBIDDEN_FIXTURE_FEATURES
-                for item in packages.values()),
+    require(not release_gate.has_fixture_features(packages),
             "independent production compilation contains fixture capabilities")
 
 

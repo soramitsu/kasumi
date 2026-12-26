@@ -308,26 +308,61 @@ def memory_observation(membership=Path("/proc/self/cgroup"), root=Path("/sys/fs/
     return record
 
 
-def collect_compiler_outputs(log, command, target):
+def compiler_inventory(log, command, target, *, replay):
+    """Index Cargo outputs by target-relative path, including packages without binaries."""
     artifacts = {}
     compiled_packages = {}
     for message in compiler_artifact_messages(log, command):
         record_compiled_package(compiled_packages, message)
         raw = message.get("executable")
-        if raw is not None:
-            if (not isinstance(raw, str) or not Path(raw).is_absolute()
-                    or os.path.normpath(raw) != raw):
-                raise ValueError("compiler-artifact executable path is malformed")
-            identity = compiler_executable_identity(message)
-            executable = Path(raw).resolve()
-            relative = str(executable.relative_to(target))
-            if relative in artifacts:
-                raise ValueError("duplicate compiler-artifact executable identity")
-            artifacts[relative] = identity
+        if raw is None:
+            continue
+        if not isinstance(raw, str) or not Path(raw).is_absolute() or os.path.normpath(raw) != raw:
+            raise ValueError("compiler-artifact executable path is malformed")
+        # Only the original host can resolve links in the build directory.
+        executable = Path(raw) if replay else Path(raw).resolve()
+        if not executable.is_relative_to(target) or executable == target:
+            raise ValueError("compiler-artifact executable is outside the owned target")
+        relative = executable.relative_to(target).as_posix()
+        if relative in artifacts:
+            raise ValueError("duplicate compiler-artifact executable identity")
+        artifacts[relative] = compiler_executable_identity(message)
+    return artifacts, compiled_packages
+
+
+def collect_compiler_outputs(log, command, target):
+    artifacts, compiled_packages = compiler_inventory(log, command, target, replay=False)
     for relative, artifact in artifacts.items():
         path = target / relative
         artifact.update(sha256=sha256(path), bytes=path.stat().st_size)
     return artifacts, compiled_packages
+
+
+def independent_compiler_outputs(log, target_release, *, problems=None):
+    """Only the producer collects errors so it can retain valid partial products."""
+    packages, executables = {}, set()
+    for message in compiler_artifact_messages(log):
+        record_compiled_package(packages, message)
+        raw = message.get("executable")
+        if raw is None:
+            continue
+        emitted = compiler_executable_identity(message)
+        name = emitted["target"]
+        if (name in PRODUCTION_BINARIES and not emitted["test"] and name not in executables
+                and message["target"]["kind"] == ["bin"]
+                and message["target"]["crate_types"] == ["bin"]
+                and raw == str(target_release / name)):
+            executables.add(name)
+        elif problems is None:
+            raise ValueError("independent Cargo emitted an unexpected executable")
+        else:
+            problems.append("Cargo emitted an unexpected executable: " + repr(raw))
+    return packages, executables
+
+
+def has_fixture_features(packages):
+    return any(not FORBIDDEN_FIXTURE_FEATURES.isdisjoint(item["features"])
+               for item in packages.values())
 
 
 def run_gate(name, command, source, output, environment, timeout_seconds=14400):
@@ -414,7 +449,7 @@ def functional_gates(jobs, python_executable):
 
 def validate_production_artifacts(name, result):
     """Check the actual compilation, independently of the earlier feature tree."""
-    required = {"production": {"kasumid", "kasumictl", "kasumi-authority"},
+    required = {"production": set(PRODUCTION_BINARIES),
                 "network-driver": {"kasumi-bench-network", "kasumi-bench-capacity"}}.get(name)
     if required is None:
         return
@@ -423,9 +458,7 @@ def validate_production_artifacts(name, result):
             or len(artifacts) != len(required) or any(artifact["test"] for artifact in artifacts)):
         result["missing_production_executables"] = True
         result["exit_code"] = result["exit_code"] or 1
-    if not result["compiled_packages"] or any(
-            set(package["features"]) & FORBIDDEN_FIXTURE_FEATURES
-            for package in result["compiled_packages"].values()):
+    if not result["compiled_packages"] or has_fixture_features(result["compiled_packages"]):
         result["fixture_feature_violation"] = True
         result["exit_code"] = result["exit_code"] or 1
 
