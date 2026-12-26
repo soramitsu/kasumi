@@ -396,7 +396,7 @@ def functional_gates(jobs, python_executable):
            + ([] if subcommand == "clippy" else encoded) + list(trailing))
           for name, subcommand, selection, trailing in VENDOR_SUITES),
         ("workspace", cargo + ["test", "--workspace", "--all-features", "--all-targets", "--no-fail-fast"]
-         + locked + encoded + ["--", "--test-threads=2"]),
+         + locked + encoded),
         ("workspace-docs", cargo + ["test", "--workspace", "--all-features", "--doc", "--no-fail-fast"]
          + locked + encoded + ["--", "--test-threads=2"]),
         ("clippy", cargo + ["clippy", "--workspace", "--all-features", "--all-targets"]
@@ -529,7 +529,11 @@ def dispatch_gates(gates, source, output, environment, timeout_seconds, record, 
     for name, command in gates:
         print("Running " + name + " (" + str(Path(output) / (name + ".log")) + ")", flush=True)
         child_environment = environment
-        if name in ("network-driver", "production"):
+        if name == "workspace":
+            # Cargo forwards trailing arguments to harness-free benchmarks too.
+            # Only libtest should interpret the workspace concurrency limit.
+            child_environment = {**environment, "RUST_TEST_THREADS": "2"}
+        elif name in ("network-driver", "production"):
             child_environment = production_environment(environment, source, Path(output) / "target")
             record["release_rustflags"] = child_environment["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
         result = run_gate(name, command, source, output, child_environment, timeout_seconds)

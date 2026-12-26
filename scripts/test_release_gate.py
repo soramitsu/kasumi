@@ -77,6 +77,17 @@ class ReleaseGateTests(unittest.TestCase):
             release_gate.dispatch_gates(gates, source, output, os.environ.copy(), 5, record, original)
         return output, record
 
+    def test_workspace_thread_limit_does_not_become_a_benchmark_argument(self):
+        command = dict(release_gate.functional_gates(3, sys.executable))["workspace"]
+        self.assertIn("--all-targets", command)
+        self.assertNotIn("--", command)
+        probe = [sys.executable, "-c", "import os; print(os.environ['RUST_TEST_THREADS'])"]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RUST_TEST_THREADS="7"):
+            output, record = self.dispatch(Path(temp), [("workspace", probe), ("clippy", probe)])
+            self.assertEqual(record["status"], "passed")
+            self.assertEqual((output / "workspace.log").read_text().strip(), "2")
+            self.assertEqual((output / "clippy.log").read_text().strip(), "7")
+
     def test_export_must_match_committed_bytes_modes_and_file_set(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
