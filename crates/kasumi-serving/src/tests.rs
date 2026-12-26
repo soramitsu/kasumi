@@ -1,7 +1,6 @@
 use super::*;
 use kasumi_clock::LeaseClock;
 use std::{
-    collections::BTreeMap,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -16,23 +15,7 @@ impl LeaseClock for Clock {
     }
 }
 fn fixture() -> (Arc<AuthoritySigner>, ServingBoot, Arc<Clock>) {
-    let bytes =
-        ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
-    let root = test_utils::FixtureSigningRoot::from_pkcs8(bytes.as_ref()).unwrap();
-    let manifest = AuthorityManifest {
-        lifecycle_controls: std::collections::BTreeMap::new(),
-        authority_id: Uuid::new_v4(),
-        partitions: BTreeMap::from([(
-            0,
-            AuthorityPartition {
-                group: "independent-0".into(),
-                public_key: root.public_key(),
-            },
-        )]),
-        max_lease_ms: 1000,
-        clock_rate_error_ppm: 0,
-    };
-    let signing = root.install(manifest, 0).unwrap();
+    let signing = test_utils::FixtureAuthority::single_partition("independent-0");
     let signer = signing.signer;
     let identity = ServingIdentity {
         tenant: "city".into(),
@@ -196,6 +179,55 @@ fn continuous_fresh_renewal_preserves_work_without_reanchoring_old_response() {
 }
 
 #[test]
+fn reading_gate_metadata_detects_expiry_and_notifies_subscribers() {
+    let (signer, boot, clock) = fixture();
+    let attempt = boot.begin_acquisition().unwrap();
+    let lease = attempt.verify(signed(&signer, &boot, &attempt)).unwrap();
+    let gate = ServingGate::new(lease).unwrap();
+    let closed = gate.notifications();
+    assert_eq!(
+        gate.authority().unwrap().digest(),
+        boot.authority().digest()
+    );
+    assert_eq!(gate.activation_digest().unwrap(), "b".repeat(64));
+    assert!(gate.recovery_checkpoint().unwrap().is_none());
+    assert!(!gate.requires_lifecycle().unwrap());
+    assert!(!*closed.borrow());
+
+    clock.0.store(1000, Ordering::SeqCst);
+    assert!(gate.activation_digest().is_err());
+    assert!(*closed.borrow());
+    assert!(gate.authority().is_err());
+    assert!(gate.recovery_checkpoint().is_err());
+    assert!(gate.requires_lifecycle().is_err());
+    assert!(gate.is_prepared().is_err());
+}
+
+#[test]
+fn a_serving_lease_can_promote_but_cannot_renew_a_prepared_gate() {
+    let (signer, boot, _) = fixture();
+    let preparation = boot
+        .clone()
+        .for_restore_preparation()
+        .begin_acquisition()
+        .unwrap();
+    let prepared = preparation
+        .verify(signed(&signer, &boot, &preparation))
+        .unwrap();
+    let gate = ServingGate::new(prepared).unwrap();
+    let attempt = boot.begin_acquisition().unwrap();
+    let serving = attempt.verify(signed(&signer, &boot, &attempt)).unwrap();
+
+    assert!(gate.renew(serving.clone()).is_err());
+    assert!(gate.is_prepared().unwrap());
+    assert!(gate.check_serving().is_err());
+    gate.promote_prepared(serving).unwrap();
+    assert!(!gate.is_prepared().unwrap());
+    gate.check_serving().unwrap();
+    assert!(!*gate.notifications().borrow());
+}
+
+#[test]
 fn delayed_renewal_cannot_bridge_an_unobserved_expired_interval() {
     let (signer, boot, clock) = fixture();
     let initial = boot.begin_acquisition().unwrap();
@@ -250,6 +282,23 @@ fn remaining_lease_time_uses_verified_shorter_credential_deadline() {
         gate.renew(fresh.verify(signed(&signer, &boot, &fresh)).unwrap())
             .is_err()
     );
+}
+
+#[test]
+fn verifier_identity_requires_the_active_signer_and_an_open_owner() {
+    let f = test_utils::FixtureAuthority::single_partition("independent-0");
+    let mut other = f.signer.certificate().clone();
+    other.identity.generation += 1;
+    assert!(f.verifier.active_verifier(&other).is_err());
+    assert_eq!(
+        f.signer.verifier_identity().unwrap(),
+        f.trust.verifier_identity().unwrap()
+    );
+    let observation = f.verifier.observe().unwrap();
+    f.verifier.close();
+    assert!(f.signer.verifier_identity().is_err());
+    assert!(f.trust.verifier_identity().is_err());
+    assert!(observation.check().is_err());
 }
 
 #[test]

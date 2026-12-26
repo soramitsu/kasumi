@@ -9,28 +9,7 @@ use std::{
 };
 
 fn live(capacity: usize) -> Arc<LiveSignerTrust> {
-    let key =
-        ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
-    let root = crate::test_utils::FixtureSigningRoot::from_pkcs8(key.as_ref()).unwrap();
-    let signing = root
-        .install(
-            crate::AuthorityManifest {
-                authority_id: Uuid::new_v4(),
-                partitions: std::collections::BTreeMap::from([(
-                    0,
-                    crate::AuthorityPartition {
-                        group: "worker-test".into(),
-                        public_key: root.public_key(),
-                    },
-                )]),
-                lifecycle_controls: Default::default(),
-                max_lease_ms: 1000,
-                clock_rate_error_ppm: 0,
-            },
-            0,
-        )
-        .unwrap();
-    let live = signing.verifier;
+    let live = crate::test_utils::FixtureAuthority::single_partition("worker-test").verifier;
     live.state.lock().unwrap().work_budget =
         BackgroundWorkBudget::new(capacity, kasumi_types::SharedBudgetCharge::new(())).unwrap();
     live

@@ -3,7 +3,7 @@
 use crate::{ServingGate, VerifiedLifecycleLease};
 use anyhow::{Result, ensure};
 use kasumi_types::{Action, LifecyclePhase, RequestContext};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 
 struct PhaseState {
@@ -68,20 +68,20 @@ impl LifecycleGate {
         );
         lease.check()
     }
-    fn check_locked(&self, state: &mut PhaseState) -> Result<()> {
+    fn checked_state(&self) -> Result<MutexGuard<'_, PhaseState>> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("phase gate poisoned"))?;
         if state.closed || self.check_credential(&state.lease).is_err() {
             state.closed = true;
             self.closed.send_replace(true);
             anyhow::bail!("target phase closed or expired");
         }
-        Ok(())
+        Ok(state)
     }
     pub fn check(&self) -> Result<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("phase gate poisoned"))?;
-        self.check_locked(&mut state)
+        self.checked_state().map(drop)
     }
     pub fn close(&self) {
         if let Ok(mut state) = self.state.lock() {
@@ -102,19 +102,10 @@ impl LifecycleGate {
         &self.context
     }
     pub fn current(&self) -> Result<VerifiedLifecycleLease> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("phase gate poisoned"))?;
-        self.check_locked(&mut state)?;
-        Ok(state.lease.clone())
+        Ok(self.checked_state()?.lease.clone())
     }
     pub fn remaining(&self) -> Result<std::time::Duration> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("phase gate poisoned"))?;
-        self.check_locked(&mut state)?;
+        let mut state = self.checked_state()?;
         let expiry = self.context.authorization.expires_at_ms().unwrap().min(
             state
                 .lease
@@ -136,11 +127,7 @@ impl LifecycleGate {
         Ok(remaining)
     }
     pub fn renew(&self, lease: VerifiedLifecycleLease) -> Result<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("phase gate poisoned"))?;
-        self.check_locked(&mut state)?;
+        let mut state = self.checked_state()?;
         self.check_credential(&lease)?;
         state.lease.require_continuous_renewal(&lease)?;
         state.lease = lease;
@@ -153,12 +140,7 @@ impl LifecycleGate {
         let identity = serving.identity();
         ensure!(
             intent.phase == phase
-                && lease.signed().claims.application_purpose
-                    == Some(if serving.is_prepared()? {
-                        crate::LeasePurpose::RestorePreparation
-                    } else {
-                        crate::LeasePurpose::Serving
-                    })
+                && lease.signed().claims.application_purpose == Some(serving.purpose()?)
                 && identity.tenant == intent.tenant
                 && identity.incarnation == intent.target_incarnation
                 && Some(identity.authority_epoch) == intent.source_authority_epoch.checked_add(1)

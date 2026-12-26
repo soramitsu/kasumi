@@ -1,7 +1,12 @@
 use crate::{LeasePurpose, ServingIdentity, VerifiedLease};
 use anyhow::{Result, ensure};
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
 use tokio::sync::watch;
+
+const EXPIRED: &str = "serving generation fenced or expired";
 
 struct GateState {
     lease: VerifiedLease,
@@ -30,16 +35,30 @@ impl ServingGate {
             authority_digest,
         }))
     }
-    pub fn requires_lifecycle(&self) -> Result<bool> {
+    // Check and use the same lease under one lock. An invalid replacement
+    // must not close the gate while its installed lease remains live.
+    fn checked_state(
+        &self,
+        expired: &'static str,
+    ) -> Result<(MutexGuard<'_, GateState>, Duration)> {
         let mut state = self
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("serving gate poisoned"))?;
-        if state.closed || state.lease.check().is_err() {
-            state.closed = true;
-            self.closed.send_replace(true);
-            anyhow::bail!("serving gate expired");
+        if !state.closed
+            && let Ok(remaining) = state.lease.remaining()
+        {
+            return Ok((state, remaining));
         }
+        state.closed = true;
+        self.closed.send_replace(true);
+        anyhow::bail!(expired)
+    }
+    fn current(&self) -> Result<MutexGuard<'_, GateState>> {
+        self.checked_state(EXPIRED).map(|(state, _)| state)
+    }
+    pub fn requires_lifecycle(&self) -> Result<bool> {
+        let (state, _) = self.checked_state("serving gate expired")?;
         Ok(!state
             .lease
             .boot
@@ -48,29 +67,14 @@ impl ServingGate {
             .lifecycle_controls
             .is_empty())
     }
+    pub(super) fn purpose(&self) -> Result<LeasePurpose> {
+        Ok(self.current()?.lease.signed.claims.request.purpose)
+    }
     pub fn is_prepared(&self) -> Result<bool> {
-        self.check()?;
-        Ok(self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("serving gate poisoned"))?
-            .lease
-            .signed
-            .claims
-            .request
-            .purpose
-            == LeasePurpose::RestorePreparation)
+        Ok(self.purpose()? == LeasePurpose::RestorePreparation)
     }
     pub fn authority(&self) -> Result<crate::AuthorityTrust> {
-        self.check()?;
-        Ok(self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("serving gate poisoned"))?
-            .lease
-            .boot
-            .trust
-            .clone())
+        Ok(self.current()?.lease.boot.trust.clone())
     }
     pub fn identity(&self) -> &ServingIdentity {
         &self.identity
@@ -79,21 +83,11 @@ impl ServingGate {
         &self.authority_digest
     }
     pub fn activation_digest(&self) -> Result<String> {
-        self.check()?;
-        Ok(self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("serving gate poisoned"))?
-            .lease
-            .activation_digest()
-            .into())
+        Ok(self.current()?.lease.activation_digest().into())
     }
     pub fn recovery_checkpoint(&self) -> Result<Option<kasumi_types::FullBackupCheckpoint>> {
-        self.check()?;
         Ok(self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("serving gate poisoned"))?
+            .current()?
             .lease
             .signed
             .claims
@@ -104,17 +98,8 @@ impl ServingGate {
         self.closed.subscribe()
     }
     pub fn check_serving(&self) -> Result<()> {
-        self.check()?;
         ensure!(
-            self.state
-                .lock()
-                .map_err(|_| anyhow::anyhow!("serving gate poisoned"))?
-                .lease
-                .signed
-                .claims
-                .request
-                .purpose
-                == LeasePurpose::Serving,
+            self.purpose()? == LeasePurpose::Serving,
             "restore preparation cannot serve tenant traffic"
         );
         Ok(())
@@ -123,15 +108,7 @@ impl ServingGate {
     /// the exact same prepared target and original process. It cannot revive a
     /// gate that observed expiry; such a replica must reopen under a fresh boot.
     pub fn promote_prepared(&self, lease: VerifiedLease) -> Result<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("serving gate poisoned"))?;
-        if state.closed || state.lease.check().is_err() {
-            state.closed = true;
-            self.closed.send_replace(true);
-            anyhow::bail!("expired prepared generation requires reopen");
-        }
+        let (mut state, _) = self.checked_state("expired prepared generation requires reopen")?;
         lease.check()?;
         ensure!(
             state.lease.signed.claims.request.purpose == LeasePurpose::RestorePreparation
@@ -153,43 +130,15 @@ impl ServingGate {
         self.closed.send_replace(true);
     }
     pub fn check(&self) -> Result<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("serving gate poisoned"))?;
-        if state.closed || state.lease.check().is_err() {
-            state.closed = true;
-            self.closed.send_replace(true);
-            anyhow::bail!("serving generation fenced or expired");
-        }
-        Ok(())
+        self.current().map(drop)
     }
     /// Read renewal headroom from the verified deadline, including the shorter
     /// credential lifetime. Failure permanently closes this exact generation.
-    pub fn remaining(&self) -> Result<std::time::Duration> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("serving gate poisoned"))?;
-        if !state.closed
-            && let Ok(remaining) = state.lease.remaining()
-        {
-            return Ok(remaining);
-        }
-        state.closed = true;
-        self.closed.send_replace(true);
-        anyhow::bail!("serving generation fenced or expired")
+    pub fn remaining(&self) -> Result<Duration> {
+        self.checked_state(EXPIRED).map(|(_, remaining)| remaining)
     }
     pub fn renew(&self, lease: VerifiedLease) -> Result<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("serving gate poisoned"))?;
-        if state.closed || state.lease.check().is_err() {
-            state.closed = true;
-            self.closed.send_replace(true);
-            anyhow::bail!("renewal cannot revive an expired generation");
-        }
+        let (mut state, _) = self.checked_state("renewal cannot revive an expired generation")?;
         lease.check()?;
         ensure!(
             lease.identity() == &self.identity

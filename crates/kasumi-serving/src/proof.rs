@@ -129,7 +129,7 @@ impl AuthorityTrust {
     pub fn verifier_identity(&self) -> Result<TrustVerifierIdentity> {
         let mut identity = None;
         for partition in self.manifest.partitions.keys() {
-            let current = self.require_live_partition(*partition)?.current()?.verifier;
+            let current = self.partition_owner(*partition)?.verifier_identity()?;
             ensure!(
                 identity
                     .as_ref()
@@ -140,12 +140,14 @@ impl AuthorityTrust {
         }
         identity.context("current durable verifier identity unavailable")
     }
-    pub(crate) fn require_live_partition(&self, partition: u16) -> Result<&Arc<LiveSignerTrust>> {
-        let owner = self
-            .live
+    fn partition_owner(&self, partition: u16) -> Result<&Arc<LiveSignerTrust>> {
+        self.live
             .get(&partition)
-            .context("current durable live signer verifier is not installed")?;
-        owner.current()?;
+            .context("current durable live signer verifier is not installed")
+    }
+    pub(crate) fn require_live_partition(&self, partition: u16) -> Result<&Arc<LiveSignerTrust>> {
+        let owner = self.partition_owner(partition)?;
+        owner.verifier_identity()?;
         Ok(owner)
     }
     pub(crate) fn verify_live<T: serde::Serialize>(
@@ -259,14 +261,52 @@ impl AuthorityTrust {
     }
 }
 
+/// Each boot shares its clock and last observation across all attempts and
+/// leases. A regression closes this boot permanently, even if time catches up.
+pub(super) struct BootClock {
+    source: Arc<dyn LeaseClock>,
+    last: Mutex<Option<Duration>>,
+    poisoned: &'static str,
+    regressed: &'static str,
+}
+
+impl BootClock {
+    pub(super) fn new(
+        source: Arc<dyn LeaseClock>,
+        poisoned: &'static str,
+        regressed: &'static str,
+    ) -> Arc<Self> {
+        let last = Mutex::new(Some(source.now()));
+        Arc::new(Self {
+            source,
+            last,
+            poisoned,
+            regressed,
+        })
+    }
+
+    pub(super) fn now(&self) -> Result<Duration> {
+        let mut last = self
+            .last
+            .lock()
+            .map_err(|_| anyhow::anyhow!(self.poisoned))?;
+        let now = self.source.now();
+        if last.is_none_or(|previous| now < previous) {
+            *last = None;
+            anyhow::bail!(self.regressed);
+        }
+        *last = Some(now);
+        Ok(now)
+    }
+}
+
 /// Process-scoped identity; cannot be loaded from a persisted boot UUID.
 #[derive(Clone)]
 pub struct ServingBoot {
     pub(crate) id: Uuid,
     pub(crate) identity: ServingIdentity,
     pub(crate) trust: AuthorityTrust,
-    pub(crate) clock: Arc<dyn LeaseClock>,
-    last_seen: Arc<Mutex<Option<Duration>>>,
+    clock: Arc<BootClock>,
     purpose: LeasePurpose,
 }
 impl ServingBoot {
@@ -284,13 +324,16 @@ impl ServingBoot {
             "serving boot physical verifier differs from installed live owner"
         );
         trust.require_live_partition(trust.manifest.partition(&identity.tenant)?)?;
-        let initial = clock.now();
+        let clock = BootClock::new(
+            clock,
+            "serving clock poisoned",
+            "serving elapsed clock regressed; restart requires fresh authority",
+        );
         Ok(Self {
             id: Uuid::new_v4(),
             identity,
             trust,
             clock,
-            last_seen: Arc::new(Mutex::new(Some(initial))),
             purpose: LeasePurpose::Serving,
         })
     }
@@ -318,23 +361,10 @@ impl ServingBoot {
         self.purpose = LeasePurpose::Serving;
         self
     }
-    pub(crate) fn now(&self) -> Result<Duration> {
-        let mut last = self
-            .last_seen
-            .lock()
-            .map_err(|_| anyhow::anyhow!("serving clock poisoned"))?;
-        let now = self.clock.now();
-        if last.is_none_or(|previous| now < previous) {
-            *last = None;
-            anyhow::bail!("serving elapsed clock regressed; restart requires fresh authority");
-        }
-        *last = Some(now);
-        Ok(now)
-    }
     /// Called before the first network dispatch. Retrying the same attempt must
     /// reuse this object; a new attempt cannot accept an earlier signed response.
     pub fn begin_acquisition(&self) -> Result<LeaseAttempt> {
-        let start = self.now()?;
+        let start = self.clock.now()?;
         let request = LeaseRequest {
             manifest_digest: self.trust.digest.clone(),
             identity: self.identity.clone(),
@@ -434,14 +464,12 @@ impl VerifiedLease {
     /// Remaining verified authority on the original suspend-aware boot clock.
     pub fn remaining(&self) -> Result<Duration> {
         self.signer.check()?;
-        let now = self.boot.now()?;
+        let now = self.boot.clock.now()?;
         ensure!(now < self.deadline, "serving grant expired");
         Ok(self.deadline - now)
     }
     pub fn check(&self) -> Result<()> {
-        self.signer.check()?;
-        ensure!(self.boot.now()? < self.deadline, "serving grant expired");
-        Ok(())
+        self.remaining().map(|_| ())
     }
 }
 /// Immutable signed evidence of an accepted replacement; it is not a renewable
