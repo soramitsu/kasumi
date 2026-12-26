@@ -14,7 +14,6 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.no_site
     raise SystemExit("dependency runner requires native Python -I -S -B")
 
 import argparse
-import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -44,21 +43,19 @@ import gate_process
 import package_release
 import path_patch_projection
 import repeatable_assembly as owned
+from repeatable_assembly import now, require
 import release_gate
 from release_gate import TOOLCHAIN, inventory, sha256, write_json
 
 SCHEMA = "kasumi-owned-dependency-review-v5"
 RUNNER = "scripts/run_dependency_review_owned.py"
-SCRIPTS = {
-    RUNNER, advisory_upstream.SCRIPT, "scripts/assembly_inputs.py", "scripts/check_dependency_patches.py",
-    "scripts/package_release.py", "scripts/repeatable_assembly.py",
-    "scripts/release_gate.py", "scripts/gate_process.py",
-    "scripts/verify_release_acceptance.py", "scripts/test_check_dependency_patches.py",
+SCRIPTS = owned.SCRIPTS | {
+    RUNNER, advisory_upstream.SCRIPT, "scripts/check_dependency_patches.py",
+    "scripts/test_check_dependency_patches.py",
     "scripts/test_run_dependency_review_owned.py", "scripts/dependency_advisory.py",
     "scripts/dependency_git.py", "scripts/dependency_matrix.py",
     "scripts/dependency_provenance.py", "scripts/path_patch_projection.py",
-    "scripts/run_dependency_review_launcher.py", "scripts/run_repeatable_assembly_owned.py",
-    "scripts/attempt_index.py",
+    "scripts/run_dependency_review_launcher.py",
 }
 REFERENCE = "aarch64-unknown-linux-gnu"
 JOBS = 2
@@ -82,15 +79,6 @@ MEMORY_SAFETY = (
 )
 
 
-def require(value, message):
-    if not value:
-        raise ValueError(message)
-
-
-def now():
-    return dt.datetime.now(dt.timezone.utc).isoformat()
-
-
 def source_scripts(evidence, source, files):
     require(Path(__file__).resolve(strict=True) == source / RUNNER,
             "dependency runner is not the frozen source executable")
@@ -109,12 +97,7 @@ def source_scripts(evidence, source, files):
     for relative, module in loaded.items():
         require(Path(module.__file__).resolve(strict=True) == source / relative,
                 "dependency runner imported an unfrozen module: " + relative)
-    result = {}
-    for relative in sorted(SCRIPTS):
-        expected = files.get(relative)
-        require(isinstance(expected, dict) and expected.get("sha256") == sha256(source / relative),
-                "dependency runner source differs: " + relative)
-        result[relative] = expected["sha256"]
+    result = owned.script_hashes(source, files, SCRIPTS, "dependency runner source")
     require(sha256(evidence / "source-files.json") ==
             json.loads((evidence / "evidence.json").read_text())["source_files_sha256"],
             "source inventory differs from the native primary")
@@ -266,27 +249,36 @@ def retain_archives(output, archives):
     return directory, retained
 
 
+def matches_command(receipt, item, command, source):
+    return (receipt.get("command") == command and receipt.get("working_directory") == source
+            and receipt.get("executable") == {"path": command[0], "sha256": item["executable"]["sha256"]}
+            and receipt.get("stdout") == item["stdout"] and receipt.get("stderr") == item["stderr"]
+            and receipt.get("timeout_seconds") == TIMEOUT)
+
+
+def clean_exit(receipt):
+    """A nonzero child exit can still have complete, uninterrupted process cleanup."""
+    group = receipt.get("process_group")
+    cleanup = receipt.get("cleanup")
+    code = receipt.get("exit_code")
+    return (type(code) is int and type(group) is int and group > 0 and isinstance(cleanup, dict)
+            and cleanup.get("group") == group
+            and cleanup.get("process_returncode") == receipt.get("process_exit_code") == code
+            and receipt.get("status") == ("passed" if code == 0 else "failed")
+            and receipt.get("outputs_stable") is True and cleanup.get("drained") is True
+            and cleanup.get("before") == cleanup.get("after") == []
+            and cleanup.get("signals") == cleanup.get("errors") == []
+            and receipt.get("received_signals") == [] and receipt.get("timed_out") is False
+            and receipt.get("error") is None)
+
+
 def run_step(output, source, environment, step, expected_packages, expected_output=None):
     name, command, kind = step["id"], step["command"], step["kind"]
     item = owned.run_owned(output, name, command, str(source), environment, TIMEOUT)
     receipt = owned.read(owned.check_ref(output, item["receipt"]))
     owned.check_ref(output, item["executable"])
-    require(receipt["command"] == command and receipt["working_directory"] == str(source)
-            and receipt["executable"] == {"path": command[0], "sha256": item["executable"]["sha256"]}
-            and receipt.get("stdout") == item["stdout"] and receipt.get("stderr") == item["stderr"]
-            and receipt.get("timeout_seconds") == TIMEOUT,
-            "owned dependency command differs")
-    cleanup = receipt["cleanup"]
-    group = receipt.get("process_group")
-    clean = (type(group) is int and group > 0 and cleanup["group"] == group
-             and cleanup["process_returncode"] == receipt["process_exit_code"]
-             and receipt["process_exit_code"] == receipt["exit_code"]
-             and receipt["status"] == ("passed" if receipt["exit_code"] == 0 else "failed")
-             and receipt.get("outputs_stable") is True
-             and cleanup["drained"] is True and cleanup["before"] == [] and cleanup["after"] == []
-             and cleanup["signals"] == [] and cleanup["errors"] == [] and
-             receipt["received_signals"] == [] and receipt["timed_out"] is False and
-             receipt["error"] is None)
+    require(matches_command(receipt, item, command, str(source)), "owned dependency command differs")
+    clean = clean_exit(receipt)
     if receipt["exit_code"] == 0 and clean:
         owned.check_owned(output, item, command, str(source), TIMEOUT)
     stdout = owned.check_ref(output, item["stdout"]).read_text(errors="replace")
@@ -297,7 +289,7 @@ def run_step(output, source, environment, step, expected_packages, expected_outp
     return {"id": name, "kind": kind, "command": command, "process": item,
             "generated": retain_generated(step, source, output) if clean else None,
             "exit_code": receipt["exit_code"], "tool_sha256": item["executable"]["sha256"],
-            "drain": cleanup, "owned_clean": clean, "timed_out": receipt["timed_out"],
+            "drain": receipt["cleanup"], "owned_clean": clean, "timed_out": receipt["timed_out"],
             "received_signals": receipt["received_signals"], "process_error": receipt["error"],
             "counts": counts}
 

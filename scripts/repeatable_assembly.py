@@ -61,6 +61,18 @@ def read(path):
     return package._metadata_json(package._metadata_bytes(path))
 
 
+def script_hashes(source, files, scripts, label):
+    """Bind each required script on disk to its entry in the frozen inventory."""
+    require(isinstance(files, dict), "frozen source inventory is absent")
+    result = {}
+    for relative in sorted(scripts):
+        entry = files.get(relative)
+        require(isinstance(entry, dict) and entry.get("sha256") == sha256(Path(source) / relative),
+                label + " differs: " + relative)
+        result[relative] = entry["sha256"]
+    return result
+
+
 def ref(root, path):
     return package._metadata_ref(root, str(Path(path).relative_to(root)))
 

@@ -33,6 +33,7 @@ if __name__ == "__main__":
 import attempt_index
 import assembly_inputs
 import repeatable_assembly as assembly
+from repeatable_assembly import now, require
 from release_gate import sha256, write_json
 
 SCHEMA = "kasumi-owned-repeatable-assembly-v1"
@@ -45,15 +46,6 @@ DOMAIN_OBSERVATION = "domain-observation.json"
 DOMAIN_SCHEMA = attempt_index.DOMAIN_SCHEMA
 
 
-def require(value, message):
-    if not value:
-        raise ValueError(message)
-
-
-def now():
-    return dt.datetime.now(dt.timezone.utc).isoformat()
-
-
 def command(inputs, source, evidence, declaration, output):
     return [inputs["tools"]["python"]["path"], "-I", "-B", "-S", str(Path(source) / RUNNER),
             "--evidence", str(evidence), "--native-inputs", str(declaration),
@@ -62,13 +54,7 @@ def command(inputs, source, evidence, declaration, output):
 
 def source_scripts(evidence, source):
     files = assembly.read(Path(evidence) / "source-files.json")
-    require(isinstance(files, dict), "frozen source inventory is absent")
-    scripts = {}
-    for relative in assembly.SCRIPTS:
-        entry = files.get(relative)
-        require(isinstance(entry, dict) and entry.get("sha256") == sha256(Path(source) / relative),
-                "frozen launcher dependency differs: " + relative)
-        scripts[relative] = entry["sha256"]
+    scripts = assembly.script_hashes(source, files, assembly.SCRIPTS, "frozen launcher dependency")
     require(Path(__file__).resolve(strict=True) == Path(source) / LAUNCHER,
             "owned launcher is not the frozen source executable")
     return scripts
@@ -206,6 +192,31 @@ def terminal_census(root, ledger_path):
     return census
 
 
+def prepare_runner(output, inputs, launcher, cleanup_error):
+    """Create the runner environment and the two hooks that record descendant cleanup."""
+    home = output / "home"
+    home.mkdir()
+    environment = assembly_inputs.environment(inputs, home)
+    ledger = output / GROUP_LEDGER
+    ledger.open("xb").close()
+    environment[assembly.gate_process.GROUP_LEDGER_ENV] = str(ledger)
+
+    def publish(process, field, path):
+        process[field] = launcher[field] = assembly.ref(output, path)
+        write_json(output / "launcher.json", launcher)
+
+    def seal(process):
+        assembly.gate_process.seal_group_ledger(ledger)
+        publish(process, "group_ledger", ledger)
+
+    def drain_children(process):
+        census = terminal_census(output, ledger)
+        publish(process, "descendant_census", output / TERMINAL_CENSUS)
+        require(census["complete"] and not any(row["signals"] for row in census["groups"]), cleanup_error)
+
+    return environment, seal, drain_children
+
+
 def attempt_receipt(root, attempt_id, output, result):
     """Retain the original launcher outcome under its permanent admission."""
     root = Path(root).resolve(strict=True)
@@ -297,24 +308,8 @@ def launch(evidence, declaration, output, attempt_root, attempt_id):
         result["source_scripts"] = source_scripts(evidence, source)
         result["tools"] = inputs["tools"]
         write_json(result_path, result)
-        home = output / "home"
-        home.mkdir()
-        environment = assembly_inputs.environment(inputs, home)
-        ledger_path = output / GROUP_LEDGER
-        ledger_path.open("xb").close()
-        environment[assembly.gate_process.GROUP_LEDGER_ENV] = str(ledger_path)
-        def seal(record):
-            assembly.gate_process.seal_group_ledger(ledger_path)
-            record["group_ledger"] = assembly.ref(output, ledger_path)
-            result["group_ledger"] = record["group_ledger"]
-            write_json(result_path, result)
-        def finish_descendants(record):
-            census = terminal_census(output, ledger_path)
-            record["descendant_census"] = assembly.ref(output, output / TERMINAL_CENSUS)
-            result["descendant_census"] = record["descendant_census"]
-            write_json(result_path, result)
-            if not census["complete"] or any(item["signals"] for item in census["groups"]):
-                raise ValueError("nested process groups required cleanup or did not drain")
+        environment, seal, drain_children = prepare_runner(
+            output, inputs, result, "nested process groups required cleanup or did not drain")
         selected = command(inputs, source, evidence, declaration, output)
         # Publish the boundary before the dispatcher can create any child. A
         # missing receipt after this point is uncertainty, never a preflight
@@ -322,7 +317,7 @@ def launch(evidence, declaration, output, attempt_root, attempt_id):
         result["dispatch_started"] = True
         write_json(result_path, result)
         item = assembly.run_owned(output, "runner", selected, str(source), environment, TIMEOUT_SECONDS,
-                                  before_cleanup=seal, after_cleanup=finish_descendants)
+                                  before_cleanup=seal, after_cleanup=drain_children)
         result["runner_process"] = item
         write_json(result_path, result)
         check_runner(output, item, inputs, source, evidence, declaration, output)
