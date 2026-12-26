@@ -13,6 +13,7 @@ results count as scenario rows; the adapter recounts those rows itself.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -25,8 +26,10 @@ import time
 import domain_run
 from domain_run import require
 import gate_process
+import process_ha_topology as topology
 import repeatable_assembly as owned
 
+DAEMONS = ("kasumid", "kasumi-authority")
 LEDGER = "actions.jsonl"
 # One management or recovery command, including a 600-second product deadline.
 COMMAND_SECONDS = 1800
@@ -37,6 +40,102 @@ SIGNALS = {"SIGHUP": signal.SIGHUP}
 # A replaced installed file: TLS chains, private keys and node configurations
 # that the operator staged beside the file they replace.
 REPLACEMENT_KINDS = ("public", "private")
+
+
+def arguments(argv, description):
+    parser = argparse.ArgumentParser(description=description.split("\n\n", 1)[0])
+    for name in ("evidence", "journal", "output", "topology", "plan"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--attempt-id", required=True)
+    parser.add_argument("--rehearsal", action="store_true",
+                        help="non-qualifying: shorter budgets on any native target")
+    return parser.parse_args(argv)
+
+
+def absolute(value, label):
+    require(isinstance(value, str) and Path(value).is_absolute()
+            and os.path.normpath(value) == value, label + " is not a canonical absolute path")
+    return value
+
+
+def node_map(value, label, *, path_label=None):
+    require(isinstance(value, dict) and value
+            and all(key.isdigit() and str(int(key)) == key and int(key) > 0 for key in value),
+            label + " must map node ids to profiles")
+    for key, path in value.items():
+        absolute(path, (path_label or label) + " " + key)
+
+
+class Configurations:
+    """Read the same named inputs from a live run or its retained files."""
+
+    def __init__(self, keep):
+        self.keep = keep
+
+    def read(self, identifier, path):
+        return owned.read(self.keep(identifier, path))
+
+    def leaf(self, identifier, path):
+        return topology.certificate(self.keep(identifier, path))["leaf_sha256"]
+
+
+def admit_topology(run, topology_path):
+    run.configuration("ha-topology", topology_path)
+    admitted = topology.inspect(Path(topology_path).resolve(strict=True), run.environment)
+    for name in DAEMONS:
+        require(admitted["binaries"][name]["path"] == run.binary_paths[name]
+                and admitted["binaries"][name]["sha256"] == run.report["binaries"][name],
+                "HA topology does not install the qualified candidate: " + name)
+    return admitted
+
+
+def replay_topology(facts, domain, label):
+    """Bind the recorded installation to the retained plan, nodes and candidate."""
+    report, custody = facts["report"], facts["custody"]
+    details = report["details"]
+    retained = {item["id"]: owned.check_ref(custody, item["file"])
+                for item in report["configurations"]}
+    admitted = owned.read(owned.check_ref(custody, details["admission"]))
+    nodes = admitted["nodes"]
+    topology.verify_retained_control(nodes, retained)
+    plan = owned.read(retained["ha-topology"])
+    binaries = domain["binaries"]
+    require(len(nodes) == 9 and admitted["plan_sha256"] == owned.sha256(retained["ha-topology"])
+            and plan["nodes"] == [{key: node[key] for key in ("id", "role", "group", "config")}
+                                  for node in nodes]
+            and all(owned.sha256(retained["node-" + node["id"]]) == node["config_sha256"]
+                    for node in nodes)
+            and {name: item["sha256"] for name, item in admitted["binaries"].items()}
+            == {name: binaries[name] for name in DAEMONS},
+            label + " retained another topology or candidate")
+    paths = details["binary_paths"]
+    evidence = Path(report["evidence_root"])
+    require(set(paths) == set(binaries)
+            and all(Path(path).name == name and Path(path).is_relative_to(evidence)
+                    for name, path in paths.items())
+            and all(item["path"] == paths[name] for name, item in admitted["binaries"].items()),
+            label + " selected executables outside the frozen candidate")
+    return admitted, retained
+
+
+def replay_inputs(load, retained, admitted, label):
+    used = {"ha-topology"}
+
+    def keep(identifier, path):
+        require(identifier in retained, label + " missing retained input: " + identifier)
+        used.add(identifier)
+        return retained[identifier]
+
+    inputs = load(Configurations(keep), None, admitted)
+    require(used == set(retained), label + " retained an unused input")
+    return inputs
+
+
+def members(nodes, process_ids):
+    """The nine original executions, excluding any restarts."""
+    return [{"id": node["id"], "role": node["role"], "group": node["group"],
+             "certificate_sha256": node["certificate"]["leaf_sha256"],
+             "process_id": process_ids[node["id"]]} for node in nodes]
 
 
 def decode(raw):

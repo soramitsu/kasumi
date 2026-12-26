@@ -25,7 +25,6 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.no_site
                                   and sys.flags.dont_write_bytecode):
     raise SystemExit("recovery runner requires native Python -I -S -B")
 
-import argparse
 import hashlib
 import json
 import os
@@ -45,6 +44,7 @@ if __name__ == "__main__":
 import domain_run
 from domain_run import require
 import ha_fault_driver as driver
+from ha_fault_driver import absolute, node_map
 import process_ha_topology as topology
 import repeatable_assembly as owned
 
@@ -86,21 +86,6 @@ def deletion_stage(record):
 
 
 # ---- Inputs ----
-
-def absolute(value, label):
-    require(isinstance(value, str) and Path(value).is_absolute()
-            and os.path.normpath(value) == value, label + " is not a canonical absolute path")
-    return value
-
-
-def node_map(value, label):
-    require(isinstance(value, dict) and value
-            and all(key.isdigit() and str(int(key)) == key and int(key) > 0 for key in value),
-            label + " must map node ids to profiles")
-    for key, path in value.items():
-        absolute(path, label + " " + key)
-    return value
-
 
 def check_plan(plan):
     owned.exact(plan, {"schema", "collection", "control_profile", "control_members",
@@ -176,7 +161,8 @@ def target_member(target, config, nodes, request, leaf):
             "control_observer": bool(config["target_recovery"].get("phase_observation_bearer_file"))}
 
 
-def retained_inputs(read, leaf, plan_path, admitted):
+def retained_inputs(files, plan_path, admitted):
+    read, leaf = files.read, files.leaf
     nodes = admitted["nodes"]
     plan = check_plan(read("recovery-plan", plan_path))
     requests = {"stopped": check_request(read("stopped-request", plan["stopped_request"]),
@@ -185,7 +171,7 @@ def retained_inputs(read, leaf, plan_path, admitted):
                                           "finished recovery")}
     configs = {node["id"]: read("node-" + node["id"], node["config"]) for node in nodes}
     targets = []
-    for index, target in enumerate(plan["targets"]):
+    for target in plan["targets"]:
         config = read("target-" + target["id"], target["config"])
         targets.append(target_member(target, config, nodes, requests["finished"],
                                      leaf("target-certificate-" + target["id"],
@@ -951,20 +937,8 @@ def execute(run, parameters, topology_path, plan_path):
     target = run.bind()
     require(target == REFERENCE or run.report["qualification"] == domain_run.REHEARSAL,
             "qualifying recovery runs on the native Linux ARM64 reference")
-    run.configuration("ha-topology", topology_path)
-    admitted = topology.inspect(Path(topology_path).resolve(strict=True), run.environment)
-    for name in ("kasumid", "kasumi-authority"):
-        require(admitted["binaries"][name]["path"] == run.binary_paths[name]
-                and admitted["binaries"][name]["sha256"] == run.report["binaries"][name],
-                "HA topology does not install the qualified candidate: " + name)
-
-    def read(identifier, path):
-        return owned.read(run.configuration(identifier, path))
-
-    def leaf(identifier, path):
-        return topology.certificate(run.configuration(identifier, path))["leaf_sha256"]
-
-    inputs = retained_inputs(read, leaf, plan_path, admitted)
+    admitted = driver.admit_topology(run, topology_path)
+    inputs = retained_inputs(driver.Configurations(run.configuration), plan_path, admitted)
     for target_member_ in inputs["targets"]:
         for root in [*target_member_["roots"], target_member_["scratch"]]:
             topology.directory(root)
@@ -981,18 +955,12 @@ def execute(run, parameters, topology_path, plan_path):
         facts = script(d, ctx)
     finally:
         d.close()
-    run.report["topology"] = members(ctx, facts)
+    run.report["topology"] = driver.members(ctx.nodes, facts["members"])
     details["facts"] = facts
     run.save()
     require(not facts["open"], "open recovery cells: " + ", ".join(
         item["cell"] + " (" + item["reason"] + ")" for item in facts["open"]))
     run.passed(details)
-
-
-def members(ctx, facts):
-    return [{"id": node["id"], "role": node["role"], "group": node["group"],
-             "certificate_sha256": node["certificate"]["leaf_sha256"],
-             "process_id": facts["members"][node["id"]]} for node in ctx.nodes]
 
 
 def gate_details(root, report_path):
@@ -1007,13 +975,7 @@ def gate_details(root, report_path):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
-    for name in ("evidence", "journal", "output", "topology", "plan"):
-        parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--attempt-id", required=True)
-    parser.add_argument("--rehearsal", action="store_true",
-                        help="non-qualifying: shorter budgets on any native target")
-    args = parser.parse_args(argv)
+    args = driver.arguments(argv, __doc__)
     parameters = dict(PARAMETERS)
     if args.rehearsal:
         parameters.update(measured_seconds=7200, startup_seconds=600, drain_seconds=600,
@@ -1033,7 +995,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
     import verify_release_acceptance as acceptance
 
     facts = domain_run.verify_run(root, domain, files, configs, KIND, RUNNER, MODULES)
-    report, custody = facts["report"], facts["custody"]
+    report = facts["report"]
     require(report["target"] == acceptance.REFERENCE and not domain["artifacts"],
             "recovery ran on another native target or consumed an artifact")
     require(report["invocation"]["parameters"] == PARAMETERS,
@@ -1041,39 +1003,9 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
     details = report["details"]
     owned.exact(details, {"admission", "binary_paths", "facts", "attempts", "ledger", "races"},
                 "recovery details")
-    retained = {item["id"]: owned.check_ref(custody, item["file"])
-                for item in report["configurations"]}
-    admitted = owned.read(owned.check_ref(custody, details["admission"]))
-    nodes = admitted["nodes"]
-    topology.verify_retained_control(nodes, retained)
-    topology_plan = owned.read(retained["ha-topology"])
-    require(len(nodes) == 9 and admitted["plan_sha256"] == owned.sha256(retained["ha-topology"])
-            and topology_plan["nodes"] == [{key: node[key] for key in ("id", "role", "group", "config")}
-                                           for node in nodes]
-            and all(owned.sha256(retained["node-" + node["id"]]) == node["config_sha256"]
-                    for node in nodes)
-            and {name: item["sha256"] for name, item in admitted["binaries"].items()}
-            == {name: domain["binaries"][name] for name in ("kasumid", "kasumi-authority")},
-            "recovery retained another topology or candidate")
+    admitted, retained = driver.replay_topology(facts, domain, "recovery")
+    inputs = driver.replay_inputs(retained_inputs, retained, admitted, "recovery")
     paths = details["binary_paths"]
-    evidence = Path(report["evidence_root"])
-    require(set(paths) == set(domain["binaries"])
-            and all(Path(path).name == name and Path(path).is_relative_to(evidence)
-                    for name, path in paths.items())
-            and all(item["path"] == paths[name] for name, item in admitted["binaries"].items()),
-            "recovery selected executables outside the frozen candidate")
-    used = set()
-
-    def read(identifier, path):
-        used.add(identifier)
-        return owned.read(retained[identifier])
-
-    def leaf(identifier, path):
-        used.add(identifier)
-        return topology.certificate(retained[identifier])["leaf_sha256"]
-
-    inputs = retained_inputs(read, leaf, None, admitted)
-    require(used | {"ha-topology"} == set(retained), "recovery retained an unused input")
     ctx = Context(inputs, admitted, paths, report["attempt_id"], PARAMETERS)
     d = driver.Replay(facts, paths)
     original = script(d, ctx)
@@ -1082,7 +1014,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
             "recovery facts differ from the replayed script or leave cells open")
     require(driver.scenario_rows(facts) == d.expected and set(d.expected) == SCENARIOS
             == acceptance.SCENARIOS[KIND], "recovery scenario rows differ from the replayed script")
-    topology_members = members(ctx, original)
+    topology_members = driver.members(ctx.nodes, original["members"])
     require(report["topology"] == topology_members == domain["topology"],
             "recovery topology differs from the nine original spawns")
     acceptance.check_topology(topology_members, domain["processes"], domain["binaries"], "required")

@@ -875,6 +875,24 @@ class HaFaultTests(FaultFixture):
         outcome = owned.read(self.root / "runs/faults-staged/outcome.json")
         self.assertEqual((outcome["status"], outcome["dispatch_started"]), ("failed", False))
 
+    def test_replay_requires_the_exact_retained_input_set(self):
+        admitted = topology.inspect(self.topology, os.environ)
+        retained = {"ha-topology": self.topology}
+
+        def keep(identifier, path):
+            retained[identifier] = Path(path)
+            return retained[identifier]
+
+        def replay(files):
+            return driver.replay_inputs(faults.retained_inputs, files, admitted, "HA faults")
+
+        expected = faults.retained_inputs(driver.Configurations(keep), self.plan_path, admitted)
+        self.assertEqual(replay(retained), expected)
+        with self.assertRaisesRegex(ValueError, "unused input"):
+            replay(dict(retained, extra=self.plan_path))
+        del retained["trust-invalid-certificate"]
+        with self.assertRaisesRegex(ValueError, "missing retained input: trust-invalid-certificate"):
+            replay(retained)
 
     def test_replacement_load_uses_the_rotated_native_pin_and_original_writer(self):
         self.plan["trust_rotation"]["listener"] = "native"
@@ -883,9 +901,8 @@ class HaFaultTests(FaultFixture):
         original["native_certificate_pin"] = self.leaves[2]
         Path(self.plan["data_profile"]).write_text(json.dumps(original))
         admitted = topology.inspect(self.topology, os.environ)
-        inputs = faults.retained_inputs(lambda _, p: owned.read(Path(p)),
-                                        lambda _, p: topology.certificate(p)["leaf_sha256"],
-                                        lambda *_: None, self.plan_path, admitted)
+        files = driver.Configurations(lambda _, path: Path(path))
+        inputs = faults.retained_inputs(files, self.plan_path, admitted)
         ctx = faults.Context(inputs, admitted, {}, "rotation", self.PARAMETERS)
         for leader in (2, 3):
             route = inputs["profiles"]["members"][str(leader)]
