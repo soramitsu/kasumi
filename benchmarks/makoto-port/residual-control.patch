@@ -1,0 +1,33 @@
+--- a/crates/kasumi-query/src/group_counts/classify/words.rs
++++ b/crates/kasumi-query/src/group_counts/classify/words.rs
+@@ -34,7 +34,7 @@
+ pub(super) fn word<const RUST: bool>(left: u64, right: u64) -> Ordering {
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        return inline::ordering_makoto_6kasumi_5words_word(left, right);
++        return order(inline::makoto_6kasumi_5words_word(left, right));
+     }
+     left.cmp(&right)
+ }
+--- a/crates/kasumi-query/src/group_counts/classify/residual.rs
++++ b/crates/kasumi-query/src/group_counts/classify/residual.rs
+@@ -84,11 +84,14 @@
+     pub(super) fn resolve(self, explicit: Option<usize>, residual: Option<usize>) -> Option<usize> {
+         #[cfg(feature = "makoto-counts")]
+         if !self.0 {
+-            return inline::optional_makoto_6kasumi_8residual_prefer(
+-                explicit.map(|i| i as u64),
+-                residual.map(|i| i as u64),
+-            )
+-            .map(|i| i as usize);
++            if explicit.is_none() && residual.is_none() {
++                return None;
++            }
++            return Some(inline::makoto_6kasumi_8residual_prefer(
++                u8::from(explicit.is_some()),
++                explicit.unwrap_or(0) as u64,
++                residual.unwrap_or(0) as u64,
++            ) as usize);
+         }
+         explicit.or(residual)
+     }

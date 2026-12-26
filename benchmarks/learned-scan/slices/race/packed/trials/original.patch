@@ -1,0 +1,271 @@
+--- a/column/src/keycolumn.mkt
++++ b/column/src/keycolumn.mkt
+@@ -515,12 +515,6 @@
+         table[j] = word;
+         j = j + 1;
+     }
+-    save_heads(&heads, &mut table);
+-}
+-
+-fn save_heads(heads: &[u16], table: &mut [u64])
+-    requires heads.len() == 8192 && table.len() == 14548
+-{
+     // The last 2,048 words keep the heads for subsequent requests.
+     let mut h = 0usize;
+     while h < 2048
+@@ -536,93 +530,7 @@
+     }
+ }
+ 
+-// The source values serve both the bucket updates and the initial
+-// predicate. Check groups of four before emitting individual bits.
+ #[inline(always)]
+-fn record_four(
+-    data: &[u32],
+-    at: usize,
+-    key: u32,
+-    base: usize,
+-    heads: &mut [u16],
+-    mask: &mut [u64],
+-) -> u64
+-    requires data.len() <= 50000 && at <= 49996 && at + 4 <= data.len()
+-    requires heads.len() == 8192 && base <= 50000
+-{
+-    let x = data[at];
+-    let y = data[at + 1];
+-    let z = data[at + 2];
+-    let w = data[at + 3];
+-    let a = prepend(x, at, &mut heads);
+-    let b = prepend(y, at + 1, &mut heads);
+-    let c = prepend(z, at + 2, &mut heads);
+-    let d = prepend(w, at + 3, &mut heads);
+-    if x == key || y == key || z == key || w == key {
+-        if x == key {
+-            set_bit(base + at, &mut mask);
+-        }
+-        if y == key {
+-            set_bit(base + at + 1, &mut mask);
+-        }
+-        if z == key {
+-            set_bit(base + at + 2, &mut mask);
+-        }
+-        if w == key {
+-            set_bit(base + at + 3, &mut mask);
+-        }
+-    }
+-    a | (b <<% 16) | (c <<% 32) | (d <<% 48)
+-}
+-
+-fn build_first(data: &[u32], key: u32, base: usize, table: &mut [u64], mask: &mut [u64])
+-    requires data.len() <= 50000 && base <= 50000 && table.len() == 14548
+-{
+-    if data.len() > 50000 || table.len() != 14548 {
+-        return;
+-    }
+-    let mut heads = [0u16; 8192];
+-    let mut j = 0usize;
+-    while j + 3 < 12500 && 4 * j + 15 < data.len()
+-        invariant j <= 12500
+-        decreases 12500 - j
+-    {
+-        let i = 4 * j;
+-        let a = record_four(&data, i, key, base, &mut heads, &mut mask);
+-        let b = record_four(&data, i + 4, key, base, &mut heads, &mut mask);
+-        let c = record_four(&data, i + 8, key, base, &mut heads, &mut mask);
+-        let d = record_four(&data, i + 12, key, base, &mut heads, &mut mask);
+-        table[j] = a;
+-        table[j + 1] = b;
+-        table[j + 2] = c;
+-        table[j + 3] = d;
+-        j = j + 4;
+-    }
+-    while j < 12500 && 4 * j < data.len()
+-        invariant j <= 12500
+-        decreases 12500 - j
+-    {
+-        let mut k = 0usize;
+-        let mut word = 0u64;
+-        while k < 4 && 4 * j + k < data.len()
+-            invariant k <= 4
+-            decreases 4 - k
+-        {
+-            let v = data[4 * j + k];
+-            let p = prepend(v, 4 * j + k, &mut heads);
+-            if v == key {
+-                set_bit(base + 4 * j + k, &mut mask);
+-            }
+-            word = word | (p <<% ((16 * k) as u32));
+-            k = k + 1;
+-        }
+-        table[j] = word;
+-        j = j + 1;
+-    }
+-    save_heads(&heads, &mut table);
+-}
+-
+-#[inline(always)]
+ fn get_link(table: &[u64], i: usize) -> usize
+     ensures result <= 65535
+ {
+@@ -714,48 +622,3 @@
+     work[0] = reads;
+     true
+ }
+-
+-// Build the same packed tables and emit the first bitmap as each key
+-// is read. A warm table is interchangeable with one built by packed.
+-pub fn fused(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u64],
+-    second: &mut [u64],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool {
+-    if shape.len() != 2 || shape[0] != 0 || shape[1] != 0 || first.len() == 0 {
+-        let ok = packed(
+-            &left,
+-            &right,
+-            key,
+-            &mut shape,
+-            &mut first,
+-            &mut second,
+-            &mut mask,
+-            &mut work,
+-        );
+-        return ok;
+-    }
+-    if left.len() > 50000
+-        || right.len() > 50000
+-        || first.len() != 14548
+-        || second.len() != 14548
+-        || work.len() != 2 {
+-        return false;
+-    }
+-    let size = left.len() + right.len();
+-    if size == 0 || mask.len() != (size + 63) / 64 {
+-        return false;
+-    }
+-    reset(&mut mask, &mut work);
+-    build_first(&left, key, 0, &mut first, &mut mask);
+-    build_first(&right, key, left.len(), &mut second, &mut mask);
+-    shape[0] = 131072u32 + (left.len() as u32);
+-    shape[1] = right.len() as u32;
+-    work[1] = size as u64;
+-    true
+-}
+--- a/column/src/keycolumn.spec.mkt
++++ b/column/src/keycolumn.spec.mkt
+@@ -113,32 +113,3 @@
+     [] => [],
+     [0, 0] => [0, 0],
+ ) != true;
+-
+-// With packed tables, the first request compares during insertion.
+-pub fn fused(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u64],
+-    second: &mut [u64],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool
+-    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+-    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+-    ensures result ==> shape.len() == 2 && work.len() == 2
+-    ensures result ==> first.len() == second.len();
+-
+-example fused([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
+-example fused(
+-    [9],
+-    [],
+-    9,
+-    [0, 0] => [0, 0],
+-    [] => [],
+-    [] => [],
+-    [0] => [1],
+-    [0, 0] => [1, 0],
+-) == true;
+-example fused([1], [], 1, [0, 0] => [0, 0], [] => [], [] => [], [] => [], [0, 0] => [0, 0]) != true;
+--- a/race/column/src/main.mkt
++++ b/race/column/src/main.mkt
+@@ -1630,7 +1630,7 @@
+     packed_a: &mut [u64],
+     packed_b: &mut [u64],
+     queries: &[[u32; 8]],
+-    layout: usize,
++    adaptive: bool,
+     copy: bool,
+     verify: bool,
+     totals: &mut [u64],
+@@ -1664,19 +1664,7 @@
+                 w = w + 1;
+             }
+         }
+-        let ok = if layout >= 10 {
+-            let found = keycolumn::fused(
+-                &xs,
+-                &ys,
+-                key,
+-                &mut state,
+-                &mut packed_a,
+-                &mut packed_b,
+-                &mut mask,
+-                &mut work,
+-            );
+-            found
+-        } else if layout >= 8 {
++        let ok = if adaptive {
+             let found = keycolumn::adaptive(
+                 &xs,
+                 &ys,
+@@ -1746,14 +1734,14 @@
+ 
+ // Length, layout and log2 of independent starts. Even modes use the raw
+ // column. Odd modes also pay for projection. Pairs select scan, folded
+-// links, retained tags, packed direct links, adaptive lookup and fused links.
++// links, retained tags, packed direct links and adaptive lookup.
+ fn main() -> u8
+     uses env, time, io
+ {
+     let n = race_arg(1, 32);
+     let mode = race_arg(2, 0);
+     let power = race_arg(3, 0);
+-    if n == 0 || n > 32 || mode > 11 || power > 18 {
++    if n == 0 || n > 32 || mode > 9 || power > 18 {
+         return 1;
+     }
+     let passes = 1usize <<% (power as u32);
+@@ -1766,8 +1754,8 @@
+     let copy = mode % 2 == 1;
+     let mut packed_a = [u64::MAX; 14548];
+     let mut packed_b = [u64::MAX; 14548];
+-    let dense = if mode == 6 || mode == 7 || mode >= 10 { 14548usize } else { 0usize };
+-    let limit = if mode == 8 || mode == 9 {
++    let dense = if mode == 6 || mode == 7 { 14548usize } else { 0usize };
++    let limit = if mode >= 8 {
+         58192usize
+     } else if mode >= 6 || mode < 2 {
+         0usize
+@@ -1811,7 +1799,7 @@
+         &mut packed_a[0..dense],
+         &mut packed_b[0..dense],
+         &qs[0..n],
+-        mode,
++        mode >= 8,
+         copy,
+         true,
+         &mut expected,
+@@ -1836,7 +1824,7 @@
+             &mut packed_a[0..dense],
+             &mut packed_b[0..dense],
+             &qs[0..n],
+-            mode,
++            mode >= 8,
+             copy,
+             false,
+             &mut totals,

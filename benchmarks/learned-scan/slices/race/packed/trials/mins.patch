@@ -1,0 +1,150 @@
+--- a/column/src/keycolumn.mkt
++++ b/column/src/keycolumn.mkt
+@@ -461,42 +461,79 @@
+     prev as u64
+ }
+ 
+-fn build_packed(data: &[u32], table: &mut [u64])
+-    requires data.len() <= 50000 && table.len() == 14548
++// Generate the same four links per word while reducing the minimum XOR
++// of each block of 256 keys. Only blocks with an exact match need IDs.
++#[inline(always)]
++fn record_links(data: &[u32], start: usize, key: u32, table: &mut [u64], heads: &mut [u16]) -> bool
++    requires start <= 49744 && data.len() == 256 && table.len() == 64 && heads.len() == 8192
++{
++    if start > 49744 || data.len() != 256 || table.len() != 64 || heads.len() != 8192 {
++        return true;
++    }
++    let mut best = u32::MAX;
++    let mut j = 0usize;
++    while j < 64
++        invariant j <= 64
++        decreases 64 - j
++    {
++        let i = 4 * j;
++        let v0 = data[i + 0];
++        let a0 = prepend(v0, start + i + 0, &mut heads);
++        let d0 = v0 ^ key;
++        best = if d0 < best { d0 } else { best };
++        let v1 = data[i + 1];
++        let a1 = prepend(v1, start + i + 1, &mut heads);
++        let d1 = v1 ^ key;
++        best = if d1 < best { d1 } else { best };
++        let v2 = data[i + 2];
++        let a2 = prepend(v2, start + i + 2, &mut heads);
++        let d2 = v2 ^ key;
++        best = if d2 < best { d2 } else { best };
++        let v3 = data[i + 3];
++        let a3 = prepend(v3, start + i + 3, &mut heads);
++        let d3 = v3 ^ key;
++        best = if d3 < best { d3 } else { best };
++        table[j] = a0 | (a1 <<% 16) | (a2 <<% 32) | (a3 <<% 48);
++        j = j + 1;
++    }
++    best == 0
++}
++
++fn build_packed(data: &[u32], table: &mut [u64], key: u32, base: usize, mask: &mut [u64]) -> u64
++    requires data.len() <= 50000 && table.len() == 14548 && base <= 50000
+ {
+     if data.len() > 50000 || table.len() != 14548 {
+-        return;
++        return u64::MAX;
+     }
+     let mut heads = [0u16; 8192];
+-    // Preserve insertion order even when adjacent keys collide. Delay the
+-    // sequential stores until all 16 head updates have finished.
++    let mut reads = 0u64;
+     let mut j = 0usize;
+-    while j + 3 < 12500 && 4 * j + 15 < data.len()
++    while j + 64 <= 12500 && 4 * j + 256 <= data.len()
+         invariant j <= 12500
+         decreases 12500 - j
+     {
+-        let i = 4 * j;
+-        let a0 = prepend(data[i], i, &mut heads);
+-        let a1 = prepend(data[i + 1], i + 1, &mut heads);
+-        let a2 = prepend(data[i + 2], i + 2, &mut heads);
+-        let a3 = prepend(data[i + 3], i + 3, &mut heads);
+-        let a4 = prepend(data[i + 4], i + 4, &mut heads);
+-        let a5 = prepend(data[i + 5], i + 5, &mut heads);
+-        let a6 = prepend(data[i + 6], i + 6, &mut heads);
+-        let a7 = prepend(data[i + 7], i + 7, &mut heads);
+-        let a8 = prepend(data[i + 8], i + 8, &mut heads);
+-        let a9 = prepend(data[i + 9], i + 9, &mut heads);
+-        let a10 = prepend(data[i + 10], i + 10, &mut heads);
+-        let a11 = prepend(data[i + 11], i + 11, &mut heads);
+-        let a12 = prepend(data[i + 12], i + 12, &mut heads);
+-        let a13 = prepend(data[i + 13], i + 13, &mut heads);
+-        let a14 = prepend(data[i + 14], i + 14, &mut heads);
+-        let a15 = prepend(data[i + 15], i + 15, &mut heads);
+-        table[j] = a0 | (a1 <<% 16) | (a2 <<% 32) | (a3 <<% 48);
+-        table[j + 1] = a4 | (a5 <<% 16) | (a6 <<% 32) | (a7 <<% 48);
+-        table[j + 2] = a8 | (a9 <<% 16) | (a10 <<% 32) | (a11 <<% 48);
+-        table[j + 3] = a12 | (a13 <<% 16) | (a14 <<% 32) | (a15 <<% 48);
+-        j = j + 4;
++        let begin = 4 * j;
++        let hit = record_links(
++            &data[begin..begin + 256],
++            begin,
++            key,
++            &mut table[j..j + 64],
++            &mut heads,
++        );
++        if hit {
++            reads = reads +% 256;
++            let mut i = begin;
++            while i < begin + 256
++                invariant i <= begin + 256
++                decreases begin + 256 - i
++            {
++                if data[i] == key {
++                    set_bit(base + i, &mut mask);
++                }
++                i = i + 1;
++            }
++        }
++        j = j + 64;
+     }
+     while j < 12500 && 4 * j < data.len()
+         invariant j <= 12500
+@@ -508,7 +545,11 @@
+             invariant k <= 4
+             decreases 4 - k
+         {
+-            let p = prepend(data[4 * j + k], 4 * j + k, &mut heads);
++            let v = data[4 * j + k];
++            let p = prepend(v, 4 * j + k, &mut heads);
++            if v == key {
++                set_bit(base + 4 * j + k, &mut mask);
++            }
+             word = word | (p <<% ((16 * k) as u32));
+             k = k + 1;
+         }
+@@ -528,6 +569,7 @@
+             | ((heads[i + 3] as u64) <<% 48);
+         h = h + 1;
+     }
++    reads
+ }
+ 
+ #[inline(always)]
+@@ -576,11 +618,16 @@
+         return false;
+     }
+     if shape[0] == 0 && shape[1] == 0 {
+-        build_packed(&left, &mut first);
+-        build_packed(&right, &mut second);
++        let a = build_packed(&left, &mut first, key, 0, &mut mask);
++        let b = build_packed(&right, &mut second, key, left.len(), &mut mask);
++        if a == u64::MAX || b == u64::MAX {
++            return false;
++        }
++        work[0] = a +% b;
+         shape[0] = 131072u32 + (left.len() as u32);
+         shape[1] = right.len() as u32;
+         work[1] = size as u64;
++        return true;
+     } else if shape[0] as usize != 131072 + left.len() || shape[1] as usize != right.len() {
+         return false;
+     }

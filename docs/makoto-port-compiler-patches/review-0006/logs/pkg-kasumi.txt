@@ -1,0 +1,8 @@
+not loaded kasumi/crates/kasumi-query/makoto/primary LoadError { diagnostics: Diagnostics { items: [Diagnostic { severity: Error, code: "K0003", message: "dependency `posting` requires a [library] package with tha
+not loaded kasumi/crates/kasumi-query/makoto/slices/bench LoadError { diagnostics: Diagnostics { items: [Diagnostic { severity: Error, code: "O0402", message: "`src` is missing", span: Span { file: FileId(4294967295), 
+not loaded kasumi/crates/kasumi-query/makoto/slices/race LoadError { diagnostics: Diagnostics { items: [Diagnostic { severity: Error, code: "O0402", message: "`src` is missing", span: Span { file: FileId(4294967295), 
+not loaded kasumi/crates/kasumi-query/makoto/slices/race/column LoadError { diagnostics: Diagnostics { items: [Diagnostic { severity: Error, code: "O0402", message: "`src` is missing", span: Span { file: FileId(4294967295), 
+not loaded kasumi/crates/kasumi-query/makoto/slices/race/points LoadError { diagnostics: Diagnostics { items: [Diagnostic { severity: Error, code: "O0402", message: "`src` is missing", span: Span { file: FileId(4294967295), 
+not loaded kasumi/crates/kasumi-query/makoto/slices/race/sweep LoadError { diagnostics: Diagnostics { items: [Diagnostic { severity: Error, code: "O0402", message: "`src` is missing", span: Span { file: FileId(4294967295), 
+programs 93, not loaded 6, inline definitions in the base 153, identical output 92, only the new entry added 1, any other difference 0
+  kasumi/crates/kasumi-query/makoto/words ['makoto_6kasumi_5words_pair']

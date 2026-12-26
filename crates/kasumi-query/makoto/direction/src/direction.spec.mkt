@@ -1,0 +1,26 @@
+pub fn lead(kind: u8, descending: u8) -> u8
+    ensures result <= 2
+    ensures result == 0 <==> kind != 2
+    ensures result == 1 <==> kind == 2 && descending != 1
+    ensures result == 2 <==> kind == 2 && descending == 1;
+example lead(0, 0) == 0;
+example lead(1, 0) == 0;
+example lead(1, 1) != 2;
+example lead(2, 0) == 1;
+example lead(2, 1) == 2;
+example lead(2, 255) == 1;
+example lead(255, 1) == 0;
+
+pub fn tie(kind: u8, descending: u8) -> u8
+    ensures result <= 2
+    ensures result == 0 <==> kind == 2
+    ensures result == 1 <==> kind != 2 && (kind != 1 || descending != 1)
+    ensures result == 2 <==> kind == 1 && descending == 1;
+example tie(0, 0) == 1;
+example tie(0, 1) != 2;
+example tie(1, 0) == 1;
+example tie(1, 1) == 2;
+example tie(2, 0) == 0;
+example tie(2, 1) == 0;
+example tie(1, 255) == 1;
+example tie(255, 1) == 1;

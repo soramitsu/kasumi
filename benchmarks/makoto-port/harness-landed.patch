@@ -1,0 +1,3240 @@
+Changes of the harness, the windows binding and offset.c, landed 2026-12-23.
+Base: the uncommitted Kasumi tree right before. Undo from the Kasumi root with
+  git apply -R benchmarks/makoto-port/harness-landed.patch
+The new raw files harness-*.txt of the same directory are not part of it.
+
+diff --git a/benchmarks/makoto-port/README.md b/benchmarks/makoto-port/README.md
+index 1f9e5da71754918cb6fa643c9df202f1f6b844fc..3e9b73c38855fd97237213ec339ac2b546adb0d8 100644
+--- a/benchmarks/makoto-port/README.md
++++ b/benchmarks/makoto-port/README.md
+@@ -8044,22 +8044,27 @@ and lists the windows of a learned scan. These results come first in the
+ profile that ships, the workspace release profile with thin LTO and one
+ codegen unit. Above one favors Makoto.
+ 
+-- Complete learned-scan queries measured 1.001–1.137× Rust in six cases.
++- Complete learned-scan queries measured 1.000–1.148× Rust in six cases.
+ - **Six kernels are slower than Rust.** This milestone is not at parity
+   for them.
+ 
+-| Operation | Rust CPU ns | Makoto CPU ns | Shipping (range) | LTO off, 16 units |
+-| --- | ---: | ---: | ---: | ---: |
+-| learned_windows_0 | 2.56 | 3.51 | 0.732 (0.731–0.980) | 1.284 |
+-| learned_windows_1 | 4.01 | 5.25 | 0.765 (0.764–0.766) | 1.181 |
+-| learned_predict_1_miss | 1.33 | 1.54 | 0.860 (0.857–0.915) | 1.267 |
+-| learned_predict_1_range | 1.38 | 1.60 | 0.868 (0.865–0.919) | 1.431 |
+-| learned_predict_2_point | 2.22 | 2.42 | 0.927 (0.917–1.077) | 2.053 |
+-| merge_cost | 0.62 | 0.64 | 0.970 (0.911–0.974) | 0.944 |
++| Operation | Rust CPU ns | Makoto CPU ns | Shipping (range) | Control | LTO off, 16 units |
++| --- | ---: | ---: | ---: | ---: | ---: |
++| learned_windows_1 | 4.31 | 5.54 | 0.778 (0.775–0.779) | 1.000 | 1.201 |
++| learned_predict_1_range | 1.35 | 1.59 | 0.851 (0.845–0.856) | 0.988 | 1.442 |
++| learned_predict_1_miss | 1.32 | 1.54 | 0.858 (0.856–0.864) | 1.000 | 1.257 |
++| learned_predict_2_point | 2.20 | 2.41 | 0.918 (0.909–0.928) | 1.000 | 1.967 |
++| learned_predict_2_miss | 1.93 | 2.08 | 0.926 (0.917–0.946) | 1.000 | 1.199 |
++| learned_predict_3_range | 2.81 | 2.92 | 0.964 (0.870–0.982) | 1.011 | 1.409 |
+ 
+-The first five are predictions and windows over at most two leaves or one
+-exception. `merge_cost` is a scalar of the earlier `model` package that
+-only tests and benchmarks still call.
++They are predictions over at most three leaves and windows with one
++exception. The table is from the runs described
++[below](#shipping-profile). An earlier campaign also had `windows_0` at
++0.732 and `merge_cost` at 0.970. They now measure 1.193 and 1.000, because
++the binding skips the call for a field without exceptions and the Rust side
++of `merge_cost` is the code that was replaced.
++
++The next table is from that earlier campaign.
+ 
+ | Group | Cases | Shipping | LTO off, 16 units |
+ | --- | ---: | ---: | ---: |
+@@ -8076,8 +8081,9 @@ only tests and benchmarks still call.
+ 
+ Each cell is the lowest and highest case median of seven processes. The
+ [report](learned.md) has all 68 cases. They are not among the 4,150 cases
+-above. The load average was 158–185 on 24 cores in the shipping runs and
+-201–283 in the others, so differences near one can reflect noise. The raw
++above. In the earlier campaign the load average was 158–185 on 24 cores in
++the shipping runs and 201–283 in the others, so differences near one can
++reflect noise. Its raw
+ lines are in [learned-shipping.txt](learned-shipping.txt) and
+ [learned-established.txt](learned-established.txt), and the times, loads
+ and outcomes of the 28 processes are in [learned-load.txt](learned-load.txt).
+@@ -8114,46 +8120,106 @@ end-to-end comparison against a full scan and a conventional index.
+ The tables above, except for the learned field model and the page decoder,
+ were measured without LTO and with 16 codegen units. The same 4,150 cases
+ were also run in the workspace release profile, which has thin LTO and one
+-codegen unit. Six complete queries were 0.917–0.966 there.
+-
+-The [diagnosis](shipping-diagnosis.md) finds no slower Makoto code behind
+-the first five below, and a partial cause in Makoto for the sixth:
+-
+-- Four range queries: the benchmark's two timing closures differ by 3%.
+-  The gap stays when both run Makoto, when both run Rust and when they are
+-  swapped.
+-- `eligibility_query_mixed`: 0.994 in 17 more processes.
+-- `word_query_overlap15`: 1.05 on performance cores and 0.90 on efficiency
+-  cores. The harness did not record the core type, so the median of 0.917
+-  mixes both. The lookups below it are 0.89–0.91, because the generated
+-  comparison loads the second word of an ID before it is needed. Loading it
+-  only on a tie gave 1.00–1.02.
+-
+-Of the 4,150 cases, 678 are below 0.90, against 715 without LTO. 625 of
+-them are C exports that only tests call.
+-
+-For the six [learned kernels](#learned-field-model) below Rust, the C call
+-explains two and most of a third. Emitting `predict` as inline Rust would
+-repair one to eight leaves and drop to 0.35–0.89 with 12 to 20, where C is
+-1.28–3.15.
+-
+-`summarize.py --shipping [REGEX]` prints both profiles from
+-[shipping-profile.txt](shipping-profile.txt) and [results.txt](results.txt).
+-The times and loads of the runs are in
++codegen unit. Six complete queries were 0.917–0.966 there. The
++[diagnosis](shipping-diagnosis.md) traced most of that to the
++[harness](#method-and-limitations), which has since been corrected. The new
++runs time those cases on performance cores, next to Rust against itself:
++
++| Operation | Shipping (range) | Control | LTO off, 16 units | Control | Earlier shipping |
++| --- | ---: | ---: | ---: | ---: | ---: |
++| range_query_dense | 1.000 (0.997–1.002) | 0.998 | 1.000 (0.990–1.005) | 0.999 | 0.965 |
++| range_rows_query_dense | 1.000 (0.998–1.002) | 0.999 | 0.998 (0.995–1.001) | 1.000 | 0.966 |
++| range_limit_query_dense | 1.000 (1.000–1.003) | 1.000 | 0.998 (0.997–1.001) | 0.997 | 0.965 |
++| range_values_query_mixed | 1.002 (0.998–1.002) | 0.998 | 0.999 (0.995–1.001) | 1.002 | 0.964 |
++| eligibility_query_mixed | **0.964** (0.939–1.028) | 1.000 | 0.985 (0.922–1.028) | 1.000 | 0.963 |
++| word_query_overlap15 | 1.037 (1.013–1.105) | 1.000 | 1.080 (1.068–1.098) | 1.000 | 0.917 |
++| word_lookup_overlap9 | **0.889** (0.883–0.896) | 1.002 | 0.892 (0.886–0.895) | 1.003 | 0.908 |
++| word_lookup_overlap15 | **0.889** (0.881–0.894) | 1.000 | 0.890 (0.883–0.896) | 1.002 | 0.890 |
++| word_lookup_pair16 | **0.890** (0.886–0.893) | 1.002 | 0.888 (0.884–0.897) | 1.000 | 0.895 |
++| word_lookup_mixed15 | **0.960** (0.955–0.965) | 1.002 | 0.968 (0.963–0.971) | 1.001 | 0.978 |
++
++- **Range queries** are at parity. The earlier 3% came from two closures
++  with the same text that were compiled differently.
++- **`eligibility_query_mixed`** stays below Rust. In 40 more shipping
++  processes it was 0.972 on performance cores (0.929–1.082 over the
++  processes) with a control of 1.001. The five other
++  `eligibility_query_*` cases were 0.961–0.999 there. Both sides execute the
++  same number of instructions within 0.1%. The cause is open.
++- **`word_query_overlap15`** was 1.018 on performance cores and 0.905 on
++  efficiency cores in the same 40 processes. The earlier 0.917 mixed both.
++- **Word lookups** are slower in both profiles. The earlier 0.938–0.984
++  without LTO came from 1,024 probes that repeated until the branch
++  predictor knew them. The generated comparison loads the second word of an
++  ID before it is needed. Loading it only on a tie gave 1.00–1.02 in the
++  diagnosis.
++
++These rows replace the earlier results of the same cases here and in the
++tables above. The other cases were not run again. Of the 4,150 cases, 678
++are below 0.90 in the earlier shipping runs, against 715 without LTO. 625
++of them are C exports that only tests call.
++
++Of the [learned kernels](#learned-field-model) below Rust, the C call
++explains `predict_1_miss`, `predict_1_range` and most of `predict_2_point`.
++Emitting `predict` as inline Rust would repair one to eight leaves and drop
++to 0.35–0.89 with 12 to 20, where C is 1.28–3.15. `predict_2_miss` and
++`predict_3_range` were above Rust when that was found, and their cause is
++open.
++
++The seven processes per profile ran 323 cases at a load average of 163–196
++on 24 cores (shipping) and 118–178 (LTO off). Both halves of a pair ran on
++performance cores in 75–76% of the pairs, on efficiency cores in 13–14% and
++on both types in the rest. `summarize.py --harness [REGEX]` prints both
++types of core from [harness-shipping.txt](harness-shipping.txt) and
++[harness-established.txt](harness-established.txt). The times and loads are
++in [harness-load.txt](harness-load.txt). `--harness-queries` prints the extra
++processes of the eligibility and word queries, 40 in the
++[shipping profile](harness-queries-shipping.txt) and 20
++[without LTO](harness-queries-established.txt), at loads of 159–251.
++`summarize.py --shipping [REGEX]` prints the earlier runs from
++[shipping-profile.txt](shipping-profile.txt) and [results.txt](results.txt),
++with their loads in
+ [shipping-profile-load.txt](shipping-profile-load.txt).
+ 
++The C export of the shared-byte scan was regenerated with a newer compiler
++and now compares by words. The inline form that queries use has not
++changed. `offset_c_common_long` went from 1.042 to 13.905, `_mixed` from
++0.982 to 4.223 and `_equal` from 0.163 to 0.379 in the shipping profile.
++Inputs without a common byte lost: `_first` went from 1.418 to 0.859 and
++`_empty` from 1.990 to 1.329.
++
+ ## Method and limitations
+ 
+ The [shared harness](../../crates/kasumi-query/src/paired_bench.rs) checks
+ each pair of outputs before timing. It alternates call order, discards
+-four warm-up pairs and measures 30 pairs of batches per case. Inputs are
++four warm-up pairs and measures 30 pairs of batches per case. Then it times
++Rust against itself in 15 more pairs, after four for warm-up. For two different
++operations that control uses a second copy of the timing loop, so it also
++shows what the placement of equal code changes. Inputs are
+ prepared outside the timed region. Rust's `black_box` consumes inputs and
+ outputs. The measurements include iteration, allocation and destruction
+ where applicable. No empty-loop cost is subtracted. Subnanosecond results
+ reflect batched throughput and can be close to the loop cost.
+ 
++On macOS the harness reads the thread's CPU time, cycles and instructions
++on each type of core before and after a batch. A pair counts for a type if
++both halves spent 99% of their time there. The `KERNEL` lines keep their
++earlier fields and gain the control and the number of pairs on each type.
++The `CORE` lines give the medians for each type. On other systems
++the type is unknown.
++
++A control near one rules out load, core type and the timing loop. It does
++not show how a ratio changes from one process or build to the next. Read it
++together with the range over the processes. Kernels under one nanosecond
++can still have controls of 0.7–1.3. In the shipping runs 301 of 321 controls
++were within 0.01 of one.
++
++The query-library results in the other raw files come from the earlier
++harness. It mixed the core types, had no control and gave the two sides of a
++full query separately compiled closures.
++
+ For a full query, a scoped thread-local selector in the test binary
+-switches one component or a group of components to Rust. The fixture executes
++switches one component or a group of components to Rust. Both sides now run
++the same loop and closure. The fixture executes
+ synchronously. Both paths pay for the selector, keep the other features
+ enabled and reuse the same prepared collection and indexes. Setup and
+ index construction are excluded. Production builds omit the selector.
+diff --git a/benchmarks/makoto-port/learned.md b/benchmarks/makoto-port/learned.md
+index 7b6b5a804f258b472484b1f0fdeadd35f0fb7cec..fd5512aaa908d9d902a55c053c76f5efc77c38c8 100644
+--- a/benchmarks/makoto-port/learned.md
++++ b/benchmarks/makoto-port/learned.md
+@@ -1,17 +1,73 @@
+ # Learned field model
+ 
+-Complete learned-scan queries measured **0.999–1.109× Rust** in the
+-established benchmark profile and **1.001–1.137×** in the shipping
+-profile. In the shipping profile five prediction and window kernels and
+-one scalar decision are slower than Rust, at 0.732–0.970×.
++Complete learned-scan queries measured **1.000–1.148× Rust** in the
++shipping profile and **1.000–1.105×** in the established benchmark
++profile. In the shipping profile five prediction kernels and one window
++kernel are slower than Rust, at 0.778–0.964×.
+ 
+ Ratios divide Rust thread CPU time by Makoto thread CPU time.
+-**Above one favors Makoto.** The host was heavily loaded throughout
+-(load average 201–283 on 24 cores in the established runs and 158–185 in
+-the shipping runs), so small differences around one can reflect timing
+-noise.
+-
+-## What was measured
++**Above one favors Makoto.** These numbers come from the
++[second campaign](#second-campaign), which times each kind of core apart
++and Rust against itself. The [first campaign](#first-campaign) follows
++it. It covers the same cases with the earlier binding of `windows`, the
++earlier Rust side of `merge_cost` and no control.
++
++## Second campaign
++
++Seven processes per profile ran on 2026-12-23 from one frozen copy. The
++load average was 163–196 on 24 cores in the shipping runs and 118–178 in
++the established runs. Cells are ratios on performance cores: the median
++of the process medians and their range. The control has Rust in both
++halves of a pair.
++
++| Case | Shipping | Control | Established | Control | First campaign, shipping |
++| --- | ---: | ---: | ---: | ---: | ---: |
++| `learned_query_equal` | 1.001 (1.000–1.002) | 1.000 | 1.000 (0.998–1.003) | 1.002 | 1.001 |
++| `learned_query_late` | 1.000 (0.999–1.003) | 0.999 | 1.000 (0.998–1.007) | 1.002 | 1.001 |
++| `learned_query_key` | 1.001 (1.000–1.005) | 1.000 | 1.000 (0.997–1.007) | 1.001 | 1.001 |
++| `learned_query_miss` | 1.148 (1.127–1.157) | 1.000 | 1.105 (1.096–1.144) | 1.000 | 1.137 |
++| `learned_query_conjunct` | 1.001 (0.999–1.001) | 1.001 | 1.000 (0.998–1.001) | 1.001 | 1.001 |
++| `learned_query_scan` | 1.000 (0.997–1.007) | 0.997 | 1.000 (0.998–1.001) | 0.996 | 1.005 |
++| `learned_windows_0` | 1.193 (1.192–1.198) | 1.000 | 2.315 (2.310–2.344) | 1.001 | 0.732 |
++| `learned_windows_1` | **0.778** (0.775–0.779) | 1.000 | 1.201 (1.199–1.207) | 1.000 | 0.765 |
++| `learned_windows_4` | 1.075 (1.068–1.081) | 1.003 | 1.190 (1.185–1.195) | 1.000 | 1.107 |
++| `learned_windows_16` | 3.704 (3.701–3.709) | 1.000 | 3.757 (3.752–3.775) | 0.999 | 3.729 |
++| `learned_predict_1_range` | **0.851** (0.845–0.856) | 0.988 | 1.442 (1.383–1.445) | 1.000 | 0.868 |
++| `learned_predict_1_miss` | **0.858** (0.856–0.864) | 1.000 | 1.257 (1.257–1.271) | 1.000 | 0.860 |
++| `learned_predict_2_point` | **0.918** (0.909–0.928) | 1.000 | 1.967 (1.948–2.029) | 1.005 | 0.927 |
++| `learned_predict_2_miss` | **0.926** (0.917–0.946) | 1.000 | 1.199 (1.136–1.210) | 1.000 | 1.059 |
++| `learned_predict_2_range` | 0.992 (0.944–1.007) | 1.000 | 1.366 (1.305–1.399) | 0.997 | 1.185 |
++| `learned_predict_3_range` | **0.964** (0.870–0.982) | 1.011 | 1.409 (1.384–1.438) | 0.988 | 1.196 |
++| `merge_cost` | 1.000 (0.996–1.000) | 1.000 | 1.415 (1.413–1.417) | 1.000 | 0.970 |
++
++`summarize.py --harness 'learned|merge_cost'` prints every case, with the
++efficiency cores.
++
++- **`windows_0`** calls Makoto only if the field has an exception, and the
++  caller lends the buffer for the IDs. Before, every call filled a buffer
++  and moved it inside the iterator, also for an empty result.
++- **`windows_1`** did not improve in this suite. Nine bindings and a
++  hand-written inline form were timed in a separate crate. The chosen
++  binding gave 0.800 and 0.858 in two builds, where the earlier one gave
++  0.775 and 0.774. The inline form gave 0.924. Each executes 94 to 121
++  instructions per call, against 85 for Rust.
++- **`merge_cost`** is now compared with the code that it replaced. The Rust
++  closure of the first campaign left out a saturation.
++- **Predictions with up to three leaves.** Makoto's times are within
++  2 percent of the first campaign. Rust is 11–36 percent faster than there
++  for `2_miss`, `2_range`, `3_range` and `3_miss`. Its side is inlined into a timing
++  loop that has changed. Expect the ratios of such small kernels to move by
++  as much between builds.
++
++## First campaign
++
++Complete queries measured 0.999–1.109 in the established profile and
++1.001–1.137 in the shipping profile. The host was heavily loaded throughout
++(load average 201–283 in the established runs and 158–185 in the shipping
++runs). The rows of the table above replace its shipping results for those
++cases.
++
++### What was measured
+ 
+ With `learned-scan`, the fit, prediction, windows, range ends and
+ planner gates of the learned scan run in the Makoto package
+@@ -25,7 +81,7 @@ earlier `model` package, inline and through C. The forms through C
+ (names ending in `_c`) are comparison kernels that production does not
+ call.
+ 
+-## Method
++### Method
+ 
+ Both profiles used one frozen copy of the sources, taken at 11:16 on
+ 2026-12-23, and the frozen milestone 52 compiler. Each profile ran seven
+@@ -57,7 +113,7 @@ each other and prints the tables below.
+ python3 -B benchmarks/makoto-port/summarize.py --learned
+ ```
+ 
+-## Below Rust in the shipping profile
++### Below Rust in the shipping profile
+ 
+ | Case | Established | Shipping |
+ | --- | ---: | ---: |
+@@ -79,7 +135,7 @@ In the established profile the inline `outlier` kernel measured 0.413
+ and `merge_cost` 0.944. All other cases outside the `_c` forms were at
+ or above 0.99.
+ 
+-## Summary by group
++### Summary by group
+ 
+ Each cell gives the lowest and highest case median.
+ 
+@@ -96,7 +152,7 @@ Each cell gives the lowest and highest case median.
+ | Scalar kernels, inline | 7 | 0.413–1.114 | 0.970–1.210 |
+ | Scalar kernels through C (not called in production) | 7 | 0.286–0.710 | 0.302–0.674 |
+ 
+-## Every case
++### Every case
+ 
+ Median of seven process medians, with the range over the processes in
+ parentheses.
+diff --git a/benchmarks/makoto-port/shipping-diagnosis.md b/benchmarks/makoto-port/shipping-diagnosis.md
+index fc0c411482a350fae12b96b86a78c16324d6c3ae..ba89cffcc40fe361c55bdb0e565ca6f2bcd12fc4 100644
+--- a/benchmarks/makoto-port/shipping-diagnosis.md
++++ b/benchmarks/makoto-port/shipping-diagnosis.md
+@@ -5,6 +5,11 @@ above 1 means that Makoto is faster. "Shipping" is the workspace release
+ profile (thin LTO, one codegen unit). "Established" has LTO off and 16 codegen
+ units.
+ 
++The harness and the binding of `windows` were changed afterwards on the same
++day. The [new runs](README.md#shipping-profile) replace the campaign numbers
++of the cases below. They also show why lookups took twice as long in
++shipping: without LTO the branch predictor learned the repeated probes.
++
+ ## Answer
+ 
+ The C call boundary explains two of the twelve named cases and about two
+diff --git a/benchmarks/makoto-port/summarize.py b/benchmarks/makoto-port/summarize.py
+index 518b0fb24e4324ed98294c2febeaad8457b5571f..f2e69695e62404c15c6523119ca2f75fc5fb1454 100644
+--- a/benchmarks/makoto-port/summarize.py
++++ b/benchmarks/makoto-port/summarize.py
+@@ -994,6 +994,53 @@ def shipping(pattern, clock):
+               f"{before:.3f} | {before_fast:.3f} ({before_slow}) |")
+ 
+ 
++def core_runs(filename):
++    """Read the runs of one file by case and core type. Since 2026-12-23 the
++    harness reports the pairs of each core type apart, each with a control
++    that has Rust in both halves. A process counts for a core type if at least
++    five of its thirty pairs ran there from start to end."""
++    cases = {}
++    for section in re.split(r"^# run ", Path(__file__).with_name(filename).read_text(), flags=re.M)[1:]:
++        lines = section.split("\n", 1)[1]
++        for case, sample in parse(lines).items():
++            runs = cases.setdefault(case, {"P": [], "E": [], "mixed": 0, "processes": 0})
++            runs["processes"] += 1
++            runs["mixed"] += int(sample["mixed_pairs"])
++        for case, core, data in re.findall(r"CORE (\w+) core=([PE]) (.*)", lines):
++            sample = {k: float(v) for k, v in (entry.split("=") for entry in data.split())}
++            if sample["pairs"] >= 5:
++                cases[case][core].append(sample)
++    return cases
++
++
++def harness(pattern, prefix="harness"):
++    """Print the paired CPU ratios on each core type next to the ratio of Rust
++    to itself. Read a difference as real only where it exceeds its control."""
++    profiles = [core_runs(f"{prefix}-{name}.txt") for name in ("shipping", "established")]
++    names = [case for case in profiles[0] if re.search(pattern, case)]
++    if not names:
++        raise ValueError(f"No case matches {pattern!r}")
++
++    def spread(samples, key):
++        values = [sample[key] for sample in samples if sample[key] == sample[key]]
++        return f"{median(values):.3f} ({min(values):.3f}–{max(values):.3f})" if values else "–"
++
++    print("| Operation | Shipping ratio on P cores | Control | On E cores | Processes P/E, mixed pairs "
++          "| Established ratio on P cores | Control | On E cores | Processes P/E, mixed pairs |")
++    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
++    for case in names:
++        cells = [case]
++        for cases in profiles:
++            runs = cases.get(case)
++            if not runs:
++                cells += ["–"] * 4
++                continue
++            fast, slow = runs["P"], runs["E"]
++            cells += [spread(fast, "cpu_ratio"), spread(fast, "control_ratio"), spread(slow, "cpu_ratio"),
++                      f"{len(fast)}/{len(slow)} of {runs['processes']}, {runs['mixed']}"]
++        print("| " + " | ".join(cells) + " |")
++
++
+ def learned_runs(profile):
+     """Read the seven processes of one build profile and compare them with the
+     load log. Each process has a run of the field cases and one of the scalars."""
+@@ -1100,6 +1147,10 @@ def main():
+                          help="show the tables of the learned field model, or one profile with times")
+     history.add_argument("--shipping", nargs="?", const="", metavar="REGEX",
+                          help="compare the release profile that ships with the established runs")
++    history.add_argument("--harness", nargs="?", const="", metavar="REGEX",
++                         help="show the runs that record core types and time Rust against itself")
++    history.add_argument("--harness-queries", nargs="?", const="", metavar="REGEX",
++                         help="show the extra processes of the eligibility and word queries")
+     history.add_argument("--primary", action="store_true", help="show primary directory decisions")
+     history.add_argument("--primary-replay", action="store_true", help="show the focused primary directory repeat")
+     history.add_argument("--primary-long", action="store_true", help="show longer primary directory samples")
+@@ -1453,6 +1504,10 @@ def main():
+         return learned_times(args.learned, args.clock)
+     if args.shipping is not None:
+         return shipping(args.shipping, args.clock)
++    if args.harness is not None:
++        return harness(args.harness)
++    if args.harness_queries is not None:
++        return harness(args.harness_queries, "harness-queries")
+     filename, expected = ("results.txt", 148)
+     if args.baseline:
+         filename, expected = ("baseline.txt", 2)
+diff --git a/crates/kasumi-query/makoto/field/README.md b/crates/kasumi-query/makoto/field/README.md
+index d80cc666257fe1d3edc4e6e26999e4517d0cdf1d..c1a7300d671d822f7d250ea69917de1191782bcb 100644
+--- a/crates/kasumi-query/makoto/field/README.md
++++ b/crates/kasumi-query/makoto/field/README.md
+@@ -22,6 +22,12 @@ Rust has no form for the state. `fit` ends in a call to `insert`, which keeps
+ the larger stack frame of a merge out of the common path. Rust inlines the
+ [last three](inline.rs).
+ 
++The caller of the binding lends the buffer for the exception IDs, because
++Rust would copy an iterator that owned it. A field without exceptions skips
++the call to `windows`. This repeats a consequence of its contract in Rust,
++and a [proof](../../../../verification/lean/Kasumi/LearnedField.lean)
++(`cursor_eq`) shows that the call would give the same result.
++
+ A value belongs to the first leaf that does not end below it. If the leaf
+ also starts at or below the value, `fit` widens its ID interval. An ID more
+ than 4,096 and more than four interval widths away becomes an exception
+diff --git a/crates/kasumi-query/makoto/offset/README.md b/crates/kasumi-query/makoto/offset/README.md
+index 944b605fde2e09eb09ddd392673fc35d3c0327f2..40bc41a6355fe5a3e4bd2b955b2a5442c52301b8 100644
+--- a/crates/kasumi-query/makoto/offset/README.md
++++ b/crates/kasumi-query/makoto/offset/README.md
+@@ -40,6 +40,9 @@ sixteen bytes and compares the remaining slices for equality. When they
+ differ, a separate helper locates the first mismatch in the suffix by
+ words and scans any tail byte by byte.
+ 
++The C export first skips equal bytes, up to 32 at a time and then by words.
++It returns at the first different byte. Only the tests call it.
++
+ The compiler also generates a bounded entry for the same Makoto loop.
+ Each endpoint check limits both byte slices to the current prefix
+ and the shorter length. When the slices match, the new bound is known.
+diff --git a/crates/kasumi-query/makoto/offset/offset.c b/crates/kasumi-query/makoto/offset/offset.c
+index a3c34a4528fdad17fe3004c5e9513c16ad78d8a1..ede79c3e01190921c820e11d12077c67df3b2f10 100644
+--- a/crates/kasumi-query/makoto/offset/offset.c
++++ b/crates/kasumi-query/makoto/offset/offset.c
+@@ -13,6 +13,73 @@ _Static_assert(sizeof(unsigned int) <= sizeof(uint64_t), "unsigned arithmetic pr
+ _Static_assert(sizeof(void *) == 8 && sizeof(uintptr_t) == 8 &&
+                sizeof(size_t) == 8, "target pointer and length widths");
+ 
++/* Bytes of two streams compared a word at a time. Every caller has checked that both
++ * streams hold n bytes. A final word can overlap bytes that already compared equal. */
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++#define MK_LITTLE_WORD(word) __builtin_bswap64(word)
++#define MK_LITTLE_HALF(word) __builtin_bswap32(word)
++#else
++#define MK_LITTLE_WORD(word) (word)
++#define MK_LITTLE_HALF(word) (word)
++#endif
++static inline __attribute__((unused)) uint64_t mk_stream_word(const uint8_t *p) {
++    uint64_t word;
++    __builtin_memcpy(&word, p, sizeof word);
++    return word;
++}
++/* All n < 8 bytes of a short stream, with the first byte least significant. */
++static inline __attribute__((unused)) uint64_t mk_stream_tail(const uint8_t *p, uint64_t n) {
++    if (n >= 4) {
++        uint32_t first, last;
++        __builtin_memcpy(&first, p, sizeof first);
++        __builtin_memcpy(&last, p + (n - 4), sizeof last);
++        return (uint64_t)MK_LITTLE_HALF(first) | (uint64_t)MK_LITTLE_HALF(last) << (8 * (n - 4));
++    }
++    if (!n) return 0;
++    return (uint64_t)p[0] | (uint64_t)p[n / 2] << (8 * (n / 2)) | (uint64_t)p[n - 1] << (8 * (n - 1));
++}
++/* Nonzero if one of four words at p and q differs. */
++static inline __attribute__((unused)) uint64_t mk_stream_block(const uint8_t *p, const uint8_t *q) {
++    uint64_t different = 0;
++    for (unsigned k = 0; k < 32; k += 8) different |= mk_stream_word(p + k) ^ mk_stream_word(q + k);
++    return different;
++}
++/* Negative, zero or positive, as the first different bytes are ordered. C compares them as
++ * unsigned char, like the source loop, whose elements are u8. */
++static inline __attribute__((unused)) int mk_order_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
++    return memcmp(a, b, n);
++}
++static inline __attribute__((unused)) int mk_same_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
++    if (n < 8) return mk_stream_tail(a, n) == mk_stream_tail(b, n);
++    if (mk_stream_word(a) != mk_stream_word(b)) return 0;
++    if (n >= 32) {
++        for (uint64_t i = 0; i < n - 32; i += 32)
++            if (mk_stream_block(a + i, b + i)) return 0;
++        return !mk_stream_block(a + (n - 32), b + (n - 32));
++    }
++    uint64_t different = mk_stream_word(a + (n - 8)) ^ mk_stream_word(b + (n - 8));
++    if (n > 16) {
++        different |= mk_stream_word(a + 8) ^ mk_stream_word(b + 8);
++        different |= mk_stream_word(a + (n - 16)) ^ mk_stream_word(b + (n - 16));
++    }
++    return !different;
++}
++/* The number of equal bytes before the first difference, at most n. */
++static inline __attribute__((unused)) uint64_t mk_shared_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
++    uint64_t i = 0, different;
++    if (n < 8) {
++        different = mk_stream_tail(a, n) ^ mk_stream_tail(b, n);
++        return different ? (uint64_t)__builtin_ctzll(different) / 8 : n;
++    }
++    while (n - i > 32 && !mk_stream_block(a + i, b + i)) i += 32;
++    /* The blocks can leave less than a word. Step back over equal bytes. */
++    if (n - i < 8) i = n - 8;
++    for (;; i = n - i > 16 ? i + 8 : n - 8) {
++        different = MK_LITTLE_WORD(mk_stream_word(a + i) ^ mk_stream_word(b + i));
++        if (different) return i + (uint64_t)__builtin_ctzll(different) / 8;
++        if (i == n - 8) return n;
++    }
++}
+ #if defined(__clang__) || defined(__GNUC__)
+ #define MK_UNUSED_LOCAL __attribute__((unused))
+ #else
+@@ -115,6 +182,18 @@ static uint64_t mk_fn10(mk_slice_uint8_t *v0, mk_slice_uint8_t *v1) {
+     MK_UNUSED_LOCAL uint64_t v2, v3, v6, v8, v10, v13, v14;
+     MK_UNUSED_LOCAL uint8_t v4, v5, v7, v9, v11, v12;
+     v2 = UINT64_C(0);
++    {
++        uint64_t shared = v2 < (*v0).len ? (*v0).len - v2 : 0;
++        const uint64_t limit1 = v2 < (*v1).len ? (*v1).len - v2 : 0;
++        if (limit1 < shared) shared = limit1;
++        const uint64_t left = v2;
++        const uint64_t right = v2;
++        if (shared) {
++            const uint64_t skipped = mk_shared_bytes((*v0).data + left, (*v1).data + right, shared);
++            v2 += skipped;
++            if (skipped < shared) return v2;
++        }
++    }
+     for (;;) {
+         v3 = (*v0).len;
+         v4 = ((uint64_t)(v2) < (uint64_t)(v3));
+diff --git a/crates/kasumi-query/src/exact/query_bench.rs b/crates/kasumi-query/src/exact/query_bench.rs
+index c04591f5d0132885d9f2c445a71c2af2a5b0c14c..f276f4de8a8cfaa7cfb93ba9ed798f255092735b 100644
+--- a/crates/kasumi-query/src/exact/query_bench.rs
++++ b/crates/kasumi-query/src/exact/query_bench.rs
+@@ -3,7 +3,7 @@
+ use super::{Exact, tests::Random};
+ use crate::{
+     QueryIndexes, exact_average,
+-    paired_bench::{Arithmetic, compare},
++    paired_bench::Arithmetic,
+     scalar::numeric_value,
+     source_test_utils::{FixtureQueries, pending},
+ };
+@@ -125,13 +125,7 @@ fn run(timed: bool) {
+         if !timed {
+             continue;
+         }
+-        compare(
+-            name,
+-            std::slice::from_ref(&request),
+-            1,
+-            |q| Arithmetic.with_rust(false, || execute(q)),
+-            |q| Arithmetic.with_rust(true, || execute(q)),
+-        );
++        Arithmetic.compare(name, std::slice::from_ref(&request), 1, |q| execute(q));
+     }
+ }
+ 
+diff --git a/crates/kasumi-query/src/group_counts/admission_queries.rs b/crates/kasumi-query/src/group_counts/admission_queries.rs
+index 41c2685d36ff4be0142718cc725ffae21ec1325e..44269aaaa0c0b80d9838e2349074bc12f8f86dd6 100644
+--- a/crates/kasumi-query/src/group_counts/admission_queries.rs
++++ b/crates/kasumi-query/src/group_counts/admission_queries.rs
+@@ -5,7 +5,7 @@ use super::{
+ };
+ use crate::{
+     QueryCancellation, QueryIndexes,
+-    paired_bench::{Counts, compare},
++    paired_bench::Counts,
+     scalar::Scalar,
+     source_test_utils::{FixtureQueries, pending_document_mut, query_memory},
+     structured::Posting,
+@@ -178,13 +178,9 @@ fn pages(shape: &str, counts: [usize; GROUPS], timed: bool) {
+             });
+         }
+         if timed {
+-            compare(
+-                &name,
+-                std::slice::from_ref(&query),
+-                4,
+-                |q| Counts.with_rust(false, || execute(q).unwrap()),
+-                |q| Counts.with_rust(true, || execute(q).unwrap()),
+-            );
++            Counts.compare(&name, std::slice::from_ref(&query), 4, |q| {
++                execute(q).unwrap()
++            });
+         }
+     }
+ }
+diff --git a/crates/kasumi-query/src/group_counts/bounds_queries.rs b/crates/kasumi-query/src/group_counts/bounds_queries.rs
+index 59487e0d477c0483babd1210c4cbf509bd53cc11..545d1bd1e0b9c6819d160ecc7a4012d669a440df 100644
+--- a/crates/kasumi-query/src/group_counts/bounds_queries.rs
++++ b/crates/kasumi-query/src/group_counts/bounds_queries.rs
+@@ -3,7 +3,7 @@
+ use super::{FORCE, Force};
+ use crate::{
+     QueryCancellation, QueryIndexes,
+-    paired_bench::{Counts, compare},
++    paired_bench::Counts,
+     source_test_utils::{FixtureQueries, pending},
+     structured::Posting,
+ };
+@@ -205,12 +205,11 @@ fn pages(shape: Shape, timed: bool) {
+             });
+         }
+         if timed {
+-            compare(
++            Counts.compare(
+                 &format!("bounds_query_{name}"),
+                 std::slice::from_ref(&query),
+                 4,
+-                |q| Counts.with_rust(false, || execute(q).unwrap()),
+-                |q| Counts.with_rust(true, || execute(q).unwrap()),
++                |q| execute(q).unwrap(),
+             );
+         }
+     }
+diff --git a/crates/kasumi-query/src/group_counts/classify/bin_plans/residual.rs b/crates/kasumi-query/src/group_counts/classify/bin_plans/residual.rs
+index 2c0eeccb8cc3c3796f41459dd9985710504c3145..79863fa2e363e116dfbf8b7948ba071c7770ea57 100644
+--- a/crates/kasumi-query/src/group_counts/classify/bin_plans/residual.rs
++++ b/crates/kasumi-query/src/group_counts/classify/bin_plans/residual.rs
+@@ -5,7 +5,7 @@ use super::{
+     pair_counts, partition, posting_pairs, workspace,
+ };
+ use crate::{
+-    paired_bench::{CountResidual, Counts, compare},
++    paired_bench::{CountResidual, Counts},
+     scalar::Scalar,
+ };
+ use kasumi_types::ScalarType;
+@@ -116,20 +116,11 @@ fn run(timed: bool) {
+         }
+         if timed {
+             for (component, prefix) in [(Counts, "residual"), (CountResidual, "residual_only")] {
+-                compare(
++                component.compare(
+                     &format!("{prefix}_plan_{label}"),
+                     &[input],
+                     if ids.len() == 33 { 64 } else { 16 },
+-                    |case| {
+-                        component.with_rust(false, || {
+-                            execute(case, &token, &mut memory(2 * cursor)).unwrap()
+-                        })
+-                    },
+-                    |case| {
+-                        component.with_rust(true, || {
+-                            execute(case, &token, &mut memory(2 * cursor)).unwrap()
+-                        })
+-                    },
++                    |case| execute(case, &token, &mut memory(2 * cursor)).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/classify/cursor_queries.rs b/crates/kasumi-query/src/group_counts/classify/cursor_queries.rs
+index f7e6644cd270016aa0f83c3251e93b6827027a53..5fe682985a08d5a14f0d5dfabd64b57a51dfa268 100644
+--- a/crates/kasumi-query/src/group_counts/classify/cursor_queries.rs
++++ b/crates/kasumi-query/src/group_counts/classify/cursor_queries.rs
+@@ -2,7 +2,7 @@
+ use super::super::{FORCE, Filtered, Force, classify_in, makoto::query_bench::fixture_by_id, plan};
+ use crate::{
+     QueryCancellation, QueryIndexes, QueryMemory, QueryWorkspace, ReadFailure,
+-    paired_bench::{Counts, compare},
++    paired_bench::Counts,
+     scalar::{Scalar, exhausted},
+     source_test_utils::{FixtureQueries, ResidentSource, pending_document_mut},
+     structured::Posting,
+@@ -188,12 +188,11 @@ fn run(timed: bool) {
+             });
+         }
+         if timed {
+-            compare(
++            Counts.compare(
+                 &format!("cursor_query_{name}"),
+                 std::slice::from_ref(&request),
+                 4,
+-                |q| Counts.with_rust(false, || execute(q)),
+-                |q| Counts.with_rust(true, || execute(q)),
++                |q| execute(q),
+             );
+         }
+     }
+diff --git a/crates/kasumi-query/src/group_counts/classify/word_queries.rs b/crates/kasumi-query/src/group_counts/classify/word_queries.rs
+index 3cda767da21ffb518af8e91fc64e093aef78ca28..24dc2e3943a552c87c42eb0e4f01a467943746df 100644
+--- a/crates/kasumi-query/src/group_counts/classify/word_queries.rs
++++ b/crates/kasumi-query/src/group_counts/classify/word_queries.rs
+@@ -60,12 +60,22 @@ fn probe<K: Comparable<Arc<str>>>(posting: &IdSet, id: &str, key: &Option<K>) ->
+ }
+ 
+ fn lookups(name: &str, shape: Shape, posting: &IdSet, timed: bool) {
+-    let ids: Vec<_> = (0..1024).map(|i| shape.id(i * 4051 % 4096)).collect();
++    // A predictor learns the branches of a short sequence that repeats. It then
++    // decides the time, and equal code differed by up to half.
++    let mut seed = 1_u64;
++    let ids: Vec<_> = (0..32768)
++        .map(|_| {
++            seed = seed
++                .wrapping_mul(6_364_136_223_846_793_005)
++                .wrapping_add(1_442_695_040_888_963_407);
++            let i = (seed >> 52) as usize;
++            (i, shape.id(i))
++        })
++        .collect();
+     macro_rules! measure {
+         ($makoto:expr, $rust:expr) => {{
+             let samples: Vec<_> = ids
+                 .iter()
+-                .enumerate()
+                 .map(|(i, id)| {
+                     let m = $makoto(id);
+                     let r = $rust(id);
+@@ -78,7 +88,7 @@ fn lookups(name: &str, shape: Shape, posting: &IdSet, timed: bool) {
+                 compare(
+                     &format!("word_lookup_{name}"),
+                     &samples,
+-                    4,
++                    1,
+                     |(id, m, _)| probe(posting, id, m),
+                     |(id, _, r)| probe(posting, id, r),
+                 );
+@@ -227,19 +237,17 @@ fn run(timed: bool) {
+             });
+         }
+         if timed {
+-            compare(
++            Counts.compare(
+                 &format!("word_classify_{name}"),
+                 std::slice::from_ref(ids),
+                 4,
+-                |set| Counts.with_rust(false, || count(set)),
+-                |set| Counts.with_rust(true, || count(set)),
++                |set| count(set),
+             );
+-            compare(
++            Counts.compare(
+                 &format!("word_query_{name}"),
+                 std::slice::from_ref(&request),
+                 4,
+-                |q| Counts.with_rust(false, || execute(q).unwrap()),
+-                |q| Counts.with_rust(true, || execute(q).unwrap()),
++                |q| execute(q).unwrap(),
+             );
+         }
+     }
+diff --git a/crates/kasumi-query/src/group_counts/cutoff_queries.rs b/crates/kasumi-query/src/group_counts/cutoff_queries.rs
+index 5f038f529aae2887d33b2b4c177edc7c8018020c..4f75ea42a29e28171cdec54b9084ca65425d8934 100644
+--- a/crates/kasumi-query/src/group_counts/cutoff_queries.rs
++++ b/crates/kasumi-query/src/group_counts/cutoff_queries.rs
+@@ -6,7 +6,7 @@ use super::{
+ };
+ use crate::{
+     QueryCancellation, QueryIndexes,
+-    paired_bench::{Counts, compare},
++    paired_bench::Counts,
+     scalar::Scalar,
+     source_test_utils::{FixtureQueries, pending_document_mut, query_memory},
+     structured::Posting,
+@@ -74,12 +74,11 @@ fn verify(
+         });
+     }
+     if timed {
+-        compare(
++        Counts.compare(
+             &format!("cutoff_query_{name}"),
+             std::slice::from_ref(query),
+             4,
+-            |q| Counts.with_rust(false, || execute(q).unwrap()),
+-            |q| Counts.with_rust(true, || execute(q).unwrap()),
++            |q| execute(q).unwrap(),
+         );
+     }
+ }
+diff --git a/crates/kasumi-query/src/group_counts/direction_queries.rs b/crates/kasumi-query/src/group_counts/direction_queries.rs
+index e7552d99852e297c1921e2dd23b6360eb6c1b892..12eeaca21129126ce1f3f4761762d240543bb204 100644
+--- a/crates/kasumi-query/src/group_counts/direction_queries.rs
++++ b/crates/kasumi-query/src/group_counts/direction_queries.rs
+@@ -7,7 +7,7 @@ use super::{
+ };
+ use crate::{
+     QueryCancellation, QueryIndexes,
+-    paired_bench::{CountDirection, Counts, compare},
++    paired_bench::{CountDirection, Counts},
+     scalar::Scalar,
+     source_test_utils::{FixtureQueries, query_memory},
+     structured::Posting,
+@@ -169,12 +169,11 @@ fn run(timed: bool) {
+             continue;
+         }
+         for (component, prefix) in [(Counts, "direction"), (CountDirection, "direction_only")] {
+-            compare(
++            component.compare(
+                 &format!("{prefix}_query_{label}"),
+                 std::slice::from_ref(&query),
+                 4,
+-                |q| component.with_rust(false, || execute(q).unwrap()),
+-                |q| component.with_rust(true, || execute(q).unwrap()),
++                |q| execute(q).unwrap(),
+             );
+         }
+     }
+diff --git a/crates/kasumi-query/src/group_counts/intake_plans.rs b/crates/kasumi-query/src/group_counts/intake_plans.rs
+index 26b079dd1695963f8eb62d4e4d3eae5327dcbf0c..9097c1fbc514932ec0d113a2c2fd66c2dff2c89b 100644
+--- a/crates/kasumi-query/src/group_counts/intake_plans.rs
++++ b/crates/kasumi-query/src/group_counts/intake_plans.rs
+@@ -3,7 +3,7 @@
+ use super::{classify_in, makoto::query_bench::fixture_by_id};
+ use crate::{
+     QueryCancellation, QueryIndexes, QueryMemory,
+-    paired_bench::{CountHistogram, CountIntake, CountTally, Counts, compare},
++    paired_bench::{CountHistogram, CountIntake, CountTally, Counts},
+     scalar::Scalar,
+     source_test_utils::{FixtureQueries, FixtureWorkspace, pending_document_mut, query_memory},
+     structured::{Posting, Structured},
+@@ -203,12 +203,11 @@ fn run(timed: bool) {
+                 Count(_) => 16,
+             };
+             for (component, prefix) in [(Counts, "intake"), (CountIntake, "intake_only")] {
+-                compare(
++                component.compare(
+                     &format!("{prefix}_plan_{name}"),
+                     std::slice::from_ref(&input),
+                     repeats,
+-                    |input| component.with_rust(false, || classify(input)),
+-                    |input| component.with_rust(true, || classify(input)),
++                    |input| classify(input),
+                 );
+             }
+         }
+@@ -332,12 +331,11 @@ fn run_tally(timed: bool) {
+                     .map_err(|e| (e.code, e.message))
+             };
+             for (component, prefix) in [(Counts, "tally"), (CountTally, "tally_only")] {
+-                compare(
++                component.compare(
+                     &format!("{prefix}_plan_{name}"),
+                     std::slice::from_ref(&input),
+                     if count.is_some() { 16 } else { 256 },
+-                    |input| component.with_rust(false, || classify(input)),
+-                    |input| component.with_rust(true, || classify(input)),
++                    |input| classify(input),
+                 );
+             }
+         }
+@@ -449,12 +447,11 @@ fn run_histogram(timed: bool) {
+                     .unwrap()
+             };
+             for (component, prefix) in [(Counts, "histogram"), (CountHistogram, "histogram_only")] {
+-                compare(
++                component.compare(
+                     &format!("{prefix}_plan_{name}"),
+                     std::slice::from_ref(&input),
+                     16,
+-                    |input| component.with_rust(false, || classify(input)),
+-                    |input| component.with_rust(true, || classify(input)),
++                    |input| classify(input),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/intake_queries/eligibility.rs b/crates/kasumi-query/src/group_counts/intake_queries/eligibility.rs
+index 59b6bc4fed8f9dd8a9f9f527114181f8776599ee..c0569a582b3b84d6e3ae7168d785a3bdf1a08b1f 100644
+--- a/crates/kasumi-query/src/group_counts/intake_queries/eligibility.rs
++++ b/crates/kasumi-query/src/group_counts/intake_queries/eligibility.rs
+@@ -3,7 +3,7 @@ use super::super::{Lookup, classify, lookup};
+ use super::{FORCE, Filtered, Force, fixture_by_id, plan};
+ use crate::{
+     QueryCancellation, QueryIndexes,
+-    paired_bench::{CountEligibility, Counts, compare},
++    paired_bench::{CountEligibility, Counts},
+     scalar::Scalar,
+     source_test_utils::{FixtureQueries, query_memory},
+     structured::Posting,
+@@ -150,12 +150,11 @@ fn run(timed: bool) {
+                 (Counts, "eligibility"),
+                 (CountEligibility, "eligibility_only"),
+             ] {
+-                compare(
++                component.compare(
+                     &format!("{prefix}_query_{label}"),
+                     std::slice::from_ref(&query),
+                     4,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/intake_queries/matched.rs b/crates/kasumi-query/src/group_counts/intake_queries/matched.rs
+index 1e4a63758f51d700ce6d05049dd5665e319cbc47..336f249ab0c5a3a853cc641cec730db69f9d0c70 100644
+--- a/crates/kasumi-query/src/group_counts/intake_queries/matched.rs
++++ b/crates/kasumi-query/src/group_counts/intake_queries/matched.rs
+@@ -1,7 +1,7 @@
+ //! Check the verified owner run separately from the value-based remainder.
+ use super::{
+     Aggregation, Arc, FORCE, Filter, Filtered, FixtureQueries, Force, Limits, QueryCancellation,
+-    QueryIndexes, QueryRequest, Scalar, compare, fixture_by_id, json, pending_document_mut, plan,
++    QueryIndexes, QueryRequest, Scalar, fixture_by_id, json, pending_document_mut, plan,
+     query_memory,
+ };
+ use crate::{
+@@ -142,12 +142,11 @@ fn run(timed: bool) {
+         }
+         if timed {
+             for (component, scope) in [(Counts, "query"), (CountShared, "only_query")] {
+-                compare(
++                component.compare(
+                     &format!("matched_shared_{scope}_{name}"),
+                     std::slice::from_ref(&query),
+                     4,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/intake_queries/offset.rs b/crates/kasumi-query/src/group_counts/intake_queries/offset.rs
+index 0da67f3631a3379956e106039f27678ce2a24bfa..4bf02f78dbf866a904f332f7510e99728c933509 100644
+--- a/crates/kasumi-query/src/group_counts/intake_queries/offset.rs
++++ b/crates/kasumi-query/src/group_counts/intake_queries/offset.rs
+@@ -3,7 +3,7 @@ use super::super::{Lookup, classify, lookup};
+ use super::{FORCE, Filtered, Force, fixture_by_id, plan};
+ use crate::{
+     QueryCancellation, QueryIndexes,
+-    paired_bench::{CountOffset, Counts, compare},
++    paired_bench::{CountOffset, Counts},
+     scalar::Scalar,
+     source_test_utils::{FixtureQueries, query_memory},
+     structured::Posting,
+@@ -184,12 +184,11 @@ fn run(timed: bool) {
+         }
+         if timed {
+             for (component, prefix) in [(Counts, "offset"), (CountOffset, "offset_only")] {
+-                compare(
++                component.compare(
+                     &format!("{prefix}_query_{label}"),
+                     std::slice::from_ref(&query),
+                     4,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/intake_queries/residual.rs b/crates/kasumi-query/src/group_counts/intake_queries/residual.rs
+index e69da9aaeae2bbe6247194d5f43c0bfa96d6a7bf..0b340caed33acbe3b14230c1d67566be158d6eb6 100644
+--- a/crates/kasumi-query/src/group_counts/intake_queries/residual.rs
++++ b/crates/kasumi-query/src/group_counts/intake_queries/residual.rs
+@@ -5,7 +5,7 @@ use super::{
+ use crate::{
+     CollectionRecords, DocumentSource, FieldPredicate, Header, QueryCancellation, QueryIndexes,
+     ReadFailure, ReadResult, Record, SourceIdentity,
+-    paired_bench::{CountResidual, Counts, compare},
++    paired_bench::{CountResidual, Counts},
+     source_test_utils::{FixtureQueries, ResidentSource, pending_document_mut, query_memory},
+     structured::Posting,
+     workspace,
+@@ -296,12 +296,11 @@ fn run(timed: bool) {
+         }
+         if timed {
+             for (component, prefix) in [(Counts, "residual"), (CountResidual, "residual_only")] {
+-                compare(
++                component.compare(
+                     &format!("{prefix}_query_{label}"),
+                     std::slice::from_ref(&query),
+                     4,
+-                    |q| component.with_rust(false, || execute(q, &limits, &cancel).unwrap()),
+-                    |q| component.with_rust(true, || execute(q, &limits, &cancel).unwrap()),
++                    |q| execute(q, &limits, &cancel).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/intake_queries/short.rs b/crates/kasumi-query/src/group_counts/intake_queries/short.rs
+index 634473a9945ec115c1f894c32bddcffa30a2c7d8..0475134c306f5eb5ef74f6497a91f0037c06d3ac 100644
+--- a/crates/kasumi-query/src/group_counts/intake_queries/short.rs
++++ b/crates/kasumi-query/src/group_counts/intake_queries/short.rs
+@@ -5,7 +5,7 @@ use super::{
+     QueryIndexes, QueryRequest, Scalar, fixture_by_id, plan, query_memory,
+ };
+ use crate::{
+-    paired_bench::{CountShort, Counts, compare},
++    paired_bench::{CountShort, Counts},
+     structured::{IdSet, Posting},
+     workspace,
+ };
+@@ -164,12 +164,11 @@ fn run(timed: bool) {
+         }
+         if timed {
+             for (component, prefix) in [(Counts, "short"), (CountShort, "short_only")] {
+-                compare(
++                component.compare(
+                     &format!("{prefix}_query_{label}"),
+                     std::slice::from_ref(&query),
+                     4,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/intake_queries/tiny.rs b/crates/kasumi-query/src/group_counts/intake_queries/tiny.rs
+index 609ad26851cc477ca2d5c3420eee5236475cdd79..1238d5b71bc994147b57f2dd516e7e4583b5c982 100644
+--- a/crates/kasumi-query/src/group_counts/intake_queries/tiny.rs
++++ b/crates/kasumi-query/src/group_counts/intake_queries/tiny.rs
+@@ -5,7 +5,7 @@ use super::{
+     QueryIndexes, QueryRequest, Scalar, fixture_by_id, plan, query_memory,
+ };
+ use crate::{
+-    paired_bench::{CountTiny, Counts, compare},
++    paired_bench::{CountTiny, Counts},
+     structured::Posting,
+     workspace,
+ };
+@@ -127,12 +127,11 @@ fn run(timed: bool) {
+         }
+         if timed {
+             for (component, prefix) in [(Counts, "tiny"), (CountTiny, "tiny_only")] {
+-                compare(
++                component.compare(
+                     &format!("{prefix}_query_{label}"),
+                     std::slice::from_ref(&query),
+                     4,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/intake_queries.rs b/crates/kasumi-query/src/group_counts/intake_queries.rs
+index 42efd71f1ad32a2d8dff63889adebfe0f07c48bc..17ffb8b6c207cac2d6a7320e3a23591ef4e4bc17 100644
+--- a/crates/kasumi-query/src/group_counts/intake_queries.rs
++++ b/crates/kasumi-query/src/group_counts/intake_queries.rs
+@@ -5,9 +5,7 @@ use super::{
+ };
+ use crate::{
+     QueryCancellation, QueryIndexes,
+-    paired_bench::{
+-        CountHistogram, CountIntake, CountPrefix, CountRemaining, CountTally, Counts, compare,
+-    },
++    paired_bench::{CountHistogram, CountIntake, CountPrefix, CountRemaining, CountTally, Counts},
+     scalar::Scalar,
+     source_test_utils::{FixtureQueries, pending_document_mut, query_memory},
+ };
+@@ -379,12 +377,11 @@ fn exercise(
+     }
+     if timed {
+         for (component, prefix) in [(Counts, prefix), (component_only, only_prefix)] {
+-            compare(
++            component.compare(
+                 &format!("{prefix}_query_{label}"),
+                 std::slice::from_ref(&query),
+                 4,
+-                |q| component.with_rust(false, || execute(q).unwrap()),
+-                |q| component.with_rust(true, || execute(q).unwrap()),
++                |q| execute(q).unwrap(),
+             );
+         }
+     }
+diff --git a/crates/kasumi-query/src/group_counts/lowest_queries.rs b/crates/kasumi-query/src/group_counts/lowest_queries.rs
+index c8e1f74a996a48cef66499c876605dfc4ced7fe0..d5e319ea757551a3c3a09c4edd74233d0b3daaf2 100644
+--- a/crates/kasumi-query/src/group_counts/lowest_queries.rs
++++ b/crates/kasumi-query/src/group_counts/lowest_queries.rs
+@@ -3,7 +3,7 @@
+ use super::{CountRank, FORCE, Force, GroupOrder, bounds_queries::Order, plan};
+ use crate::{
+     QueryCancellation, QueryIndexes,
+-    paired_bench::{Counts, compare},
++    paired_bench::Counts,
+     source_test_utils::{FixtureQueries, pending, query_memory},
+     structured::Posting,
+ };
+@@ -201,12 +201,11 @@ fn requests(shape: Shape, timed: bool) {
+             });
+         }
+         if timed {
+-            compare(
++            Counts.compare(
+                 &format!("lowest_query_{name}"),
+                 std::slice::from_ref(&query),
+                 4,
+-                |q| Counts.with_rust(false, || execute(q).unwrap()),
+-                |q| Counts.with_rust(true, || execute(q).unwrap()),
++                |q| execute(q).unwrap(),
+             );
+         }
+     }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/heap_pages.rs b/crates/kasumi-query/src/group_counts/makoto/heap_pages.rs
+index b1165f6fd26cbb2f98c844085f5b8dba518bb582..a77878c0e1b8aa0fa5a9ef6c1948be5ef0b3bbf4 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/heap_pages.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/heap_pages.rs
+@@ -3,7 +3,7 @@
+ use super::super::{CountRank, FORCE, Force, Frontier, GroupOrder};
+ use crate::{
+     QueryCancellation, QueryIndexes,
+-    paired_bench::{Counts, compare},
++    paired_bench::Counts,
+     source_test_utils::{FixtureQueries, pending},
+ };
+ use kasumi_types::{
+@@ -113,12 +113,11 @@ fn run(timed: bool) {
+             });
+         }
+         if timed {
+-            compare(
++            Counts.compare(
+                 &format!("cost_query_heap_{name}"),
+                 std::slice::from_ref(query),
+                 4,
+-                |q| Counts.with_rust(false, || execute(q).unwrap()),
+-                |q| Counts.with_rust(true, || execute(q).unwrap()),
++                |q| execute(q).unwrap(),
+             );
+         }
+     };
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/boolean.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/boolean.rs
+index 8759ef7f62199e82c9bffb72dc167c0f17ef9476..efb1f9d811576c287db3a7c47503f0c5c9759e28 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/boolean.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/boolean.rs
+@@ -1,7 +1,7 @@
+ //! Compare the Boolean planner with a scan, then time resident counts.
+ use super::{
+     Aggregation, ErrorCode, Filter, FixtureQueries, Limits, QueryIndexes, QueryRequest,
+-    ReadFailure, ResidentSource, candidate::fixture, compare, json, query_memory, schedule::Trace,
++    ReadFailure, ResidentSource, candidate::fixture, json, query_memory, schedule::Trace,
+ };
+ use crate::{
+     paired_bench::{
+@@ -184,12 +184,11 @@ fn queries(timed: bool) {
+                 });
+             }
+             if timed {
+-                compare(
++                component.compare(
+                     &format!("boolean_{scope}_{label}"),
+                     std::slice::from_ref(&request),
+                     32,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/candidate.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/candidate.rs
+index fc6e5739a017cf6f088526fec299c1e57d5dceee..2969dffa22451a3b4519a66a3e60b3fb05259bf7 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/candidate.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/candidate.rs
+@@ -2,8 +2,8 @@
+ //! without including the cost of copying those documents.
+ use super::{
+     Aggregation, BTreeMap, CollectionState, Document, ErrorCode, Filter, Fixture, FixtureQueries,
+-    Limits, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, compare, json, pending,
+-    query_memory, schedule::Trace,
++    Limits, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, json, pending, query_memory,
++    schedule::Trace,
+ };
+ use crate::{
+     paired_bench::{
+@@ -196,12 +196,11 @@ fn queries(timed: bool) {
+                 });
+             }
+             if timed {
+-                compare(
++                component.compare(
+                     &format!("candidate_{scope}_{label}"),
+                     std::slice::from_ref(&request),
+                     32,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/card.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/card.rs
+index ff5b18bfca953f8c516be73a8c3c441eea01e58b..19534fe0f658abf521b660a39917a9687cf7b6e7 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/card.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/card.rs
+@@ -1,8 +1,8 @@
+ //! Check how boolean and posting estimates affect the first candidate set.
+ use super::{
+     Aggregation, ErrorCode, Filter, FixtureQueries, Limits, QueryIndexes, QueryRequest,
+-    ReadFailure, ResidentSource, candidate::fixture, compare, json, pending_document_mut,
+-    query_memory, schedule::Trace,
++    ReadFailure, ResidentSource, candidate::fixture, json, pending_document_mut, query_memory,
++    schedule::Trace,
+ };
+ use crate::{
+     paired_bench::{
+@@ -227,12 +227,11 @@ fn queries(timed: bool) {
+                         .execute_fixture(&data.rows, q, &limits)
+                         .unwrap()
+                 };
+-                compare(
++                component.compare(
+                     &format!("card_{scope}_{label}"),
+                     std::slice::from_ref(&count),
+                     32,
+-                    |q| component.with_rust(false, || execute(q)),
+-                    |q| component.with_rust(true, || execute(q)),
++                    |q| execute(q),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/conjunct.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/conjunct.rs
+index c5b739cb734960d0cd62778c921ec6bb084fb124..5a0c802c01817f9efe98944ea6691bb2c299b87e 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/conjunct.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/conjunct.rs
+@@ -1,7 +1,7 @@
+ //! Check the first candidate charge and subsequent reads, then time resident counts.
+ use super::{
+     Aggregation, ErrorCode, Filter, FixtureQueries, Limits, QueryIndexes, QueryRequest,
+-    ReadFailure, ResidentSource, candidate::fixture, compare, json, query_memory, schedule::Trace,
++    ReadFailure, ResidentSource, candidate::fixture, json, query_memory, schedule::Trace,
+ };
+ use crate::{
+     paired_bench::{CountConjunctBudget, CountConjunctCompare, CountConjunctPass, Counts},
+@@ -244,12 +244,11 @@ fn queries(timed: bool) {
+                         .execute_fixture(&data.rows, q, &limits)
+                         .unwrap()
+                 };
+-                compare(
++                component.compare(
+                     &format!("conjunct_{scope}_{label}"),
+                     std::slice::from_ref(&count),
+                     32,
+-                    |q| component.with_rust(false, || execute(q)),
+-                    |q| component.with_rust(true, || execute(q)),
++                    |q| execute(q),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/coverage.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/coverage.rs
+index b5cfabfdb3dfe16743ba5f8f17002bf1bf4cfe94..f69709b12f53f71d98807bf88efff46a69905e76 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/coverage.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/coverage.rs
+@@ -2,8 +2,8 @@
+ //! A rejected range falls back to the same counts through document reads.
+ use super::{
+     Aggregation, Document, ErrorCode, FORCE, Filter, Fixture, FixtureQueries, Force, Limits, PATH,
+-    Path, QueryCancellation, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, compare,
+-    json, pending, query_memory, schedule::Trace,
++    Path, QueryCancellation, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, json,
++    pending, query_memory, schedule::Trace,
+ };
+ use crate::{
+     paired_bench::{CountPostingCoverage, CountPostingCutoff, CountPostingEqual, Counts},
+@@ -170,12 +170,11 @@ fn queries(timed: bool) {
+                 });
+             }
+             if timed {
+-                compare(
++                component.compare(
+                     &format!("coverage_{scope}_{label}"),
+                     std::slice::from_ref(&request),
+                     2,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/estimate.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/estimate.rs
+index 096b64dc7e566b58d6cb52e7891ebc225e9e18d8..29d8ab610b9ac5ccababe8ec65f2c1a37e77f4e1 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/estimate.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/estimate.rs
+@@ -1,8 +1,8 @@
+ //! Check ordered range estimation and its effect on direct document reads.
+ use super::{
+     Aggregation, Document, ErrorCode, Filter, Fixture, FixtureQueries, Limits, QueryIndexes,
+-    QueryRequest, ReadFailure, ResidentSource, candidate::fixture, compare, json, pending,
+-    query_memory, schedule::Trace,
++    QueryRequest, ReadFailure, ResidentSource, candidate::fixture, json, pending, query_memory,
++    schedule::Trace,
+ };
+ use crate::{
+     paired_bench::{
+@@ -195,12 +195,11 @@ fn check(data: &Fixture, timed: bool, cases: impl IntoIterator<Item = Case>) {
+                         .execute_fixture(&data.rows, q, &limits)
+                         .unwrap()
+                 };
+-                compare(
++                component.compare(
+                     &format!("estimate_{scope}_{label}"),
+                     std::slice::from_ref(&count),
+                     32,
+-                    |q| component.with_rust(false, || execute(q)),
+-                    |q| component.with_rust(true, || execute(q)),
++                    |q| execute(q),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/matched.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/matched.rs
+index 20e149646619889259cbee5a443ce9f572169898..73da4a1ed32393c0c50f9322626cfd5a2b916b7c 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/matched.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/matched.rs
+@@ -1,7 +1,7 @@
+ //! Time the matched tail after each seed in a page of ordered postings.
+ use super::{
+     Aggregation, FORCE, Filter, Fixture, FixtureQueries, Force, Limits, PATH, Path,
+-    QueryCancellation, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, compare, json,
++    QueryCancellation, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, json,
+     pending_document_mut, query_memory,
+ };
+ use crate::paired_bench::{CountTail, Counts};
+@@ -112,12 +112,11 @@ fn run(timed: bool) {
+         }
+         if timed {
+             for (component, scope) in [(Counts, "query"), (CountTail, "only_query")] {
+-                compare(
++                component.compare(
+                     &format!("matched_tail_{scope}_{name}"),
+                     std::slice::from_ref(&query),
+                     4,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/narrow.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/narrow.rs
+index ad1767fb2a8aaa7ed62a5e5489e7bb0b8db48cbe..7f58d3459258af5ecf34039af806c509b7c19364 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/narrow.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/narrow.rs
+@@ -1,7 +1,7 @@
+ //! Check the exact loans for a range over survivors of a preceding conjunct.
+ use super::{
+     Aggregation, ErrorCode, Filter, FixtureQueries, Limits, QueryIndexes, QueryRequest,
+-    ReadFailure, ResidentSource, candidate::fixture, compare, json, query_memory, schedule::Trace,
++    ReadFailure, ResidentSource, candidate::fixture, json, query_memory, schedule::Trace,
+ };
+ use crate::{
+     paired_bench::{CountNarrowCutoff, CountNarrowEstimate, Counts},
+@@ -118,12 +118,11 @@ fn queries(timed: bool) {
+                         .execute_fixture(&data.rows, q, &limits)
+                         .unwrap()
+                 };
+-                compare(
++                component.compare(
+                     &format!("narrow_{scope}_{label}"),
+                     std::slice::from_ref(&count),
+                     32,
+-                    |q| component.with_rust(false, || execute(q)),
+-                    |q| component.with_rust(true, || execute(q)),
++                    |q| execute(q),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/ordinal.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/ordinal.rs
+index 0f95155b2dfef5afa4e9e545e091a8d05feb4d07..06ae5a6b51fa68b64af7c0ef81ea62015229d209 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/ordinal.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/ordinal.rs
+@@ -2,7 +2,7 @@
+ //! the deferred list. Observe the list length and decision before timing.
+ use super::{
+     Aggregation, Cell, ErrorCode, Filter, Fixture, FixtureQueries, Limits, PATH, Path,
+-    QueryCancellation, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, compare, json,
++    QueryCancellation, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, json,
+     pending_document_mut, query_memory,
+ };
+ use crate::paired_bench::{CountOrdinal, CountPartition, Counts};
+@@ -152,12 +152,11 @@ fn queries(timed: bool) {
+                 });
+             }
+             if timed {
+-                compare(
++                component.compare(
+                     &format!("ordinal_{scope}_{label}"),
+                     std::slice::from_ref(&request),
+                     4,
+-                    |q| component.with_rust(false, || execute(q, &limits).unwrap()),
+-                    |q| component.with_rust(true, || execute(q, &limits).unwrap()),
++                    |q| execute(q, &limits).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/posting.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/posting.rs
+index 844ed263bbbe7e61c114f5d032471a339dfbca46..418a3b1ba499dfde7d47607dc7a4f7a78c4abf45 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/posting.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/posting.rs
+@@ -3,7 +3,7 @@
+ use super::{
+     Aggregation, BTreeMap, CollectionState, Document, ErrorCode, FORCE, Filter, Fixture,
+     FixtureQueries, Force, Limits, PATH, Path, QueryCancellation, QueryIndexes, QueryRequest,
+-    ReadFailure, ResidentSource, compare, json, pending, query_memory, schedule::Trace,
++    ReadFailure, ResidentSource, json, pending, query_memory, schedule::Trace,
+ };
+ use crate::{
+     paired_bench::{CountPostingBounds, CountPostingRepeated, CountPostingScalar, Counts},
+@@ -180,12 +180,11 @@ fn queries(timed: bool) {
+                 });
+             }
+             if timed && n < 64 {
+-                compare(
++                component.compare(
+                     &format!("posting_{scope}_{label}"),
+                     std::slice::from_ref(&request),
+                     4,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/probe.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/probe.rs
+index fd2f80ba3be7d478e2a24fdd9ae2d0fbb4afb1d3..c5ae8a28a794630154e33f5df5c319c46da470ff 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/probe.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/probe.rs
+@@ -2,8 +2,8 @@
+ //! the unique bucket exposes each surviving ID in the query response.
+ use super::{
+     Aggregation, BTreeMap, CollectionState, Document, ErrorCode, Filter, Fixture, FixtureQueries,
+-    Limits, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, compare, json, pending,
+-    query_memory, schedule::Trace,
++    Limits, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, json, pending, query_memory,
++    schedule::Trace,
+ };
+ use crate::{
+     paired_bench::{CountProbeNonempty, CountProbeSize, Counts},
+@@ -198,12 +198,11 @@ fn queries(timed: bool) {
+                 });
+             }
+             if timed && stage.is_some() {
+-                compare(
++                component.compare(
+                     &format!("probe_{scope}_{label}"),
+                     std::slice::from_ref(&request),
+                     2,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/range.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/range.rs
+index 85115747e3a76f91ac55be20cd0ea1b4ee74eff7..bbb6f1ac59d6c15a4404731478366d24340360a1 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/range.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/range.rs
+@@ -2,8 +2,8 @@
+ //! value visits without using the cardinality shortcut.
+ use super::{
+     Aggregation, BTreeMap, CollectionState, Document, ErrorCode, Filter, Fixture, FixtureQueries,
+-    Limits, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, compare, json, pending,
+-    query_memory, schedule::Trace,
++    Limits, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, json, pending, query_memory,
++    schedule::Trace,
+ };
+ use crate::{
+     paired_bench::{CountRangeLimit, CountRangeRows, CountRangeValues, CountRangeVisit, Counts},
+@@ -172,12 +172,11 @@ fn queries(timed: bool) {
+                 });
+             }
+             if timed && checked {
+-                compare(
++                component.compare(
+                     &format!("range_{scope}_{label}"),
+                     std::slice::from_ref(&request),
+                     2,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/refill.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/refill.rs
+index fe71952b4ad1d47687ffc286f0b4c37c83d6d6fe..b7715c8e3885ece4ca2e4b98f023a45ab59099eb 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/refill.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/refill.rs
+@@ -2,8 +2,8 @@
+ //! Ordered seeds distinguish a resumed dictionary walk from an ID scan.
+ use super::{
+     Aggregation, Document, ErrorCode, FORCE, Filter, Fixture, FixtureQueries, Force, Limits, PATH,
+-    Path, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, compare, json, pending,
+-    query_memory, schedule::Trace,
++    Path, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, json, pending, query_memory,
++    schedule::Trace,
+ };
+ use crate::{
+     paired_bench::{CountPageFull, CountPageResume, Counts},
+@@ -137,12 +137,11 @@ fn queries(timed: bool) {
+                     });
+                 }
+                 if timed {
+-                    compare(
++                    component.compare(
+                         &format!("refill_{scope}_{label}"),
+                         std::slice::from_ref(&request),
+                         2,
+-                        |q| component.with_rust(false, || execute(q).unwrap()),
+-                        |q| component.with_rust(true, || execute(q).unwrap()),
++                        |q| execute(q).unwrap(),
+                     );
+                 }
+             }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/row.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/row.rs
+index 1915a0a3aab97ea2aee503cd93e24894d664792d..4330232cd7f5c257f296f18e37ffcfadac8986e5 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/row.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/row.rs
+@@ -2,8 +2,8 @@
+ //! subtract the excluded end of a one-sided range from the scalar total.
+ use super::{
+     Aggregation, BTreeMap, CollectionState, Document, ErrorCode, Filter, Fixture, FixtureQueries,
+-    Limits, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, compare, json, pending,
+-    query_memory, schedule::Trace,
++    Limits, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, json, pending, query_memory,
++    schedule::Trace,
+ };
+ use crate::{
+     paired_bench::{
+@@ -198,12 +198,11 @@ fn queries(timed: bool) {
+                 });
+             }
+             if timed && direct {
+-                compare(
++                component.compare(
+                     &format!("row_{scope}_{label}"),
+                     std::slice::from_ref(&request),
+                     2,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/runpage.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/runpage.rs
+index 7435bcb7cd269c409939ab728541024e9c58b263..e6ee9ab3d55680640923a7d6eed0e8580cd871a3 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/runpage.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/runpage.rs
+@@ -2,8 +2,8 @@
+ //! Identical results alone would not distinguish it from a candidate union.
+ use super::{
+     Aggregation, Cell, Document, ErrorCode, Filter, Fixture, FixtureQueries, Limits, PATH, Path,
+-    QueryCancellation, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, compare, json,
+-    pending, query_memory, schedule::Trace,
++    QueryCancellation, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, json, pending,
++    query_memory, schedule::Trace,
+ };
+ use crate::paired_bench::{CountPageSort, CountPrepaid, Counts};
+ 
+@@ -157,12 +157,11 @@ fn queries(timed: bool) {
+                 });
+             }
+             if timed {
+-                compare(
++                component.compare(
+                     &format!("runpage_{scope}_{label}"),
+                     std::slice::from_ref(&request),
+                     2,
+-                    |q| component.with_rust(false, || execute(q, &limits).unwrap()),
+-                    |q| component.with_rust(true, || execute(q, &limits).unwrap()),
++                    |q| execute(q, &limits).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/sample.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/sample.rs
+index 4d676f5d51b7a32ee9d0cd86d225fc729df5d275..57f595797359304ac9e5bcaaf24a49780fdb2577 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/sample.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/sample.rs
+@@ -2,7 +2,7 @@
+ //! miss, so restarting the sample would visibly change the document order.
+ use super::{
+     Aggregation, Filter, Fixture, FixtureQueries, Limits, PATH, Path, QueryCancellation,
+-    QueryIndexes, QueryRequest, ResidentSource, compare, json, pending_document_mut, query_memory,
++    QueryIndexes, QueryRequest, ResidentSource, json, pending_document_mut, query_memory,
+     schedule::Trace,
+ };
+ use crate::paired_bench::{CountSample, Counts};
+@@ -110,12 +110,11 @@ fn queries(timed: bool) {
+                     .unwrap()
+             };
+             for (component, scope) in [(CountSample, "only_query"), (Counts, "query")] {
+-                compare(
++                component.compare(
+                     &format!("sample_{scope}_{name}"),
+                     std::slice::from_ref(&request),
+                     4,
+-                    |q| component.with_rust(false, || execute(q)),
+-                    |q| component.with_rust(true, || execute(q)),
++                    |q| execute(q),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/schedule.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/schedule.rs
+index c7e061f6ba6caaadbdef281e3fb7c223df6c895e..a01ae840973160c05b4da444a43df70475df30f8 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/schedule.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/schedule.rs
+@@ -2,8 +2,8 @@
+ //! documents. Check the exact sequence of loans before timing resident queries.
+ use super::{
+     Aggregation, FORCE, Filter, Fixture, FixtureQueries, Force, Limits, PATH, Path,
+-    QueryCancellation, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, Result, compare,
+-    json, pending_document_mut, query_memory,
++    QueryCancellation, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, Result, json,
++    pending_document_mut, query_memory,
+ };
+ use crate::{
+     CollectionRecords, DocumentSource, Header, ReadResult, Record, SourceIdentity,
+@@ -217,12 +217,11 @@ fn run(timed: bool) {
+                 (CountSeed, "seed_query"),
+                 (Counts, "query"),
+             ] {
+-                compare(
++                component.compare(
+                     &format!("schedule_{scope}_{name}"),
+                     std::slice::from_ref(&query),
+                     4,
+-                    |q| component.with_rust(false, || execute(q, &limits).unwrap()),
+-                    |q| component.with_rust(true, || execute(q, &limits).unwrap()),
++                    |q| execute(q, &limits).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/sparse.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/sparse.rs
+index 7fd513373a131f261c35e9c4514c5b46abe66fec..565c924022d1c74051740e2e05d8f0f74f10e940 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/sparse.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/sparse.rs
+@@ -2,8 +2,8 @@
+ //! still give the same counts through the ordinary candidate set.
+ use super::{
+     Aggregation, Document, ErrorCode, FORCE, Filter, Fixture, FixtureQueries, Force, Limits,
+-    QueryCancellation, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, compare, json,
+-    pending, query_memory, schedule::Trace,
++    QueryCancellation, QueryIndexes, QueryRequest, ReadFailure, ResidentSource, json, pending,
++    query_memory, schedule::Trace,
+ };
+ use crate::{
+     paired_bench::{
+@@ -160,12 +160,11 @@ fn queries(timed: bool) {
+                 });
+             }
+             if timed {
+-                compare(
++                component.compare(
+                     &format!("sparse_{scope}_{label}"),
+                     std::slice::from_ref(&request),
+                     2,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/stored.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/stored.rs
+index 23029c81566ffe40efe5ed5dfe1b441accb9f0b1..044f6f36880aff5381ca2b479ece36756fb3c96f 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/stored.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/stored.rs
+@@ -2,8 +2,8 @@
+ //! Check pages against a scan and time counts without loading document bodies.
+ use super::{
+     Aggregation, ErrorCode, Filter, Fixture, FixtureQueries, Limits, QueryCancellation,
+-    QueryIndexes, QueryRequest, ReadFailure, ResidentSource, Result, candidate::fixture, compare,
+-    json, query_memory,
++    QueryIndexes, QueryRequest, ReadFailure, ResidentSource, Result, candidate::fixture, json,
++    query_memory,
+ };
+ use crate::{
+     CollectionRecords, DocumentSource, FieldPostingRow, FieldPredicate, FieldValue, Header,
+@@ -475,12 +475,11 @@ pub(super) fn run(
+                         .execute(&measured, q, &limits, &mut query_memory())
+                         .unwrap()
+                 };
+-                compare(
++                component.compare(
+                     &format!("{prefix}_{scope}_{label}"),
+                     std::slice::from_ref(&count),
+                     32,
+-                    |q| component.with_rust(false, || execute(q)),
+-                    |q| component.with_rust(true, || execute(q)),
++                    |q| execute(q),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/totals.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/totals.rs
+index bdb2e45b5a033302e47e921b4614720635643cab..547ff0bf508f3e07853ecfc3b9d6a02a28e20ab7 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages/totals.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages/totals.rs
+@@ -3,7 +3,7 @@
+ //! both groups must combine several seed counts with later bin entries.
+ use super::{
+     Aggregation, ErrorCode, Filter, Fixture, FixtureQueries, Limits, PATH, Path, QueryCancellation,
+-    QueryIndexes, QueryRequest, ReadFailure, ResidentSource, compare, json, pending_document_mut,
++    QueryIndexes, QueryRequest, ReadFailure, ResidentSource, json, pending_document_mut,
+     query_memory, schedule::Trace,
+ };
+ use crate::paired_bench::{CountBin, CountMixed, CountRun, Counts};
+@@ -168,12 +168,11 @@ fn queries(timed: bool) {
+                 });
+             }
+             if timed {
+-                compare(
++                component.compare(
+                     &format!("totals_{label}_{name}"),
+                     std::slice::from_ref(&request),
+                     4,
+-                    |q| component.with_rust(false, || execute(q, &limits).unwrap()),
+-                    |q| component.with_rust(true, || execute(q, &limits).unwrap()),
++                    |q| execute(q, &limits).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/ordered_pages.rs b/crates/kasumi-query/src/group_counts/makoto/ordered_pages.rs
+index 56d3250286e57a096f689838de2a0d997ba26b62..dc870a9825c36941f2ae66eca0b704404f77d175 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/ordered_pages.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/ordered_pages.rs
+@@ -3,7 +3,7 @@
+ use super::super::{FORCE, Force};
+ use crate::{
+     QueryCancellation, QueryIndexes, ReadFailure,
+-    paired_bench::{Counts, compare},
++    paired_bench::Counts,
+     source_test_utils::{
+         FixtureQueries, ResidentSource, pending, pending_document_mut, query_memory,
+     },
+@@ -144,12 +144,11 @@ impl Fixture {
+             assert_eq!(PATH.get(), expected, "{label}");
+         }
+         if timed {
+-            compare(
++            Counts.compare(
+                 &format!("cost_query_runs_{label}"),
+                 std::slice::from_ref(request),
+                 4,
+-                |q| Counts.with_rust(false, || execute(q)),
+-                |q| Counts.with_rust(true, || execute(q)),
++                |q| execute(q),
+             );
+         }
+         oracle
+diff --git a/crates/kasumi-query/src/group_counts/makoto/packed_queries.rs b/crates/kasumi-query/src/group_counts/makoto/packed_queries.rs
+index de0a7da946cd136e59aa6017d7447742da4a21bd..46f58a8c180b6382a51cb5cacff0fe3e65cf2b06 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/packed_queries.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/packed_queries.rs
+@@ -3,7 +3,7 @@
+ use super::super::{FORCE, Filtered, Force, plan};
+ use crate::{
+     QueryCancellation, QueryIndexes, QueryMemory, QueryWorkspace, ReadFailure, allocation,
+-    paired_bench::{Counts, compare},
++    paired_bench::Counts,
+     scalar::{Scalar, exhausted},
+     source_test_utils::{FixtureQueries, ResidentSource, pending},
+     structured::Posting,
+@@ -214,12 +214,11 @@ fn run(timed: bool) {
+                 });
+             }
+             if timed {
+-                compare(
++                Counts.compare(
+                     &format!("packed_query_{name}"),
+                     std::slice::from_ref(&request),
+                     4,
+-                    |q| Counts.with_rust(false, || execute(q)),
+-                    |q| Counts.with_rust(true, || execute(q)),
++                    |q| execute(q),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/makoto/query_bench.rs b/crates/kasumi-query/src/group_counts/makoto/query_bench.rs
+index 65b48ad8e0ce5d7fd1fbe1980bf2f2b42c2f2a7d..abfecedf0b22a466baa7610ca47e8643f08d8249 100644
+--- a/crates/kasumi-query/src/group_counts/makoto/query_bench.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/query_bench.rs
+@@ -6,7 +6,7 @@ use super::super::{
+ };
+ use crate::{
+     QueryCancellation, QueryIndexes, QueryMemory, QueryWorkspace,
+-    paired_bench::{Counts, compare},
++    paired_bench::Counts,
+     scalar::Scalar,
+     source_test_utils::{FixtureQueries, ResidentSource, pending, query_memory},
+     structured::{IdSet, Posting, Structured},
+@@ -230,12 +230,11 @@ fn run(timed: bool) {
+             });
+         }
+         if timed {
+-            compare(
++            Counts.compare(
+                 &format!("cost_query_{segment}"),
+                 std::slice::from_ref(&request),
+                 4,
+-                |q| Counts.with_rust(false, || execute(q).unwrap()),
+-                |q| Counts.with_rust(true, || execute(q).unwrap()),
++                |q| execute(q).unwrap(),
+             );
+         }
+     }
+@@ -292,19 +291,14 @@ fn classifier_components(shape: Shape, index: &Structured, ids: &IdSet, timed: b
+         });
+     }
+     if timed {
+-        compare(
+-            &format!("cost_lookup_ids_{label}"),
+-            &probes,
+-            2,
+-            |id| Counts.with_rust(false, || classify::contains(missing, id)),
+-            |id| Counts.with_rust(true, || classify::contains(missing, id)),
+-        );
+-        compare(
++        Counts.compare(&format!("cost_lookup_ids_{label}"), &probes, 2, |id| {
++            classify::contains(missing, id)
++        });
++        Counts.compare(
+             &format!("cost_classify_ids_{label}"),
+             std::slice::from_ref(ids),
+             4,
+-            |set| Counts.with_rust(false, || count(set)),
+-            |set| Counts.with_rust(true, || count(set)),
++            |set| count(set),
+         );
+     }
+ }
+@@ -361,7 +355,7 @@ fn disjoint_counts(
+         });
+     }
+     if timed {
+-        compare(
++        Counts.compare(
+             if suffix {
+                 "cost_query_in_suffix"
+             } else {
+@@ -369,8 +363,7 @@ fn disjoint_counts(
+             },
+             std::slice::from_ref(&request),
+             4,
+-            |q| Counts.with_rust(false, || execute(q).unwrap()),
+-            |q| Counts.with_rust(true, || execute(q).unwrap()),
++            |q| execute(q).unwrap(),
+         );
+     }
+ }
+@@ -462,13 +455,9 @@ fn selective_queries(timed: bool) {
+             });
+         }
+         if timed {
+-            compare(
+-                name,
+-                std::slice::from_ref(&request),
+-                4,
+-                |q| Counts.with_rust(false, || execute(q).unwrap()),
+-                |q| Counts.with_rust(true, || execute(q).unwrap()),
+-            );
++            Counts.compare(name, std::slice::from_ref(&request), 4, |q| {
++                execute(q).unwrap()
++            });
+         }
+         if matched == 512 {
+             let buckets = super::super::hash_bytes(matched).unwrap().unwrap();
+@@ -515,12 +504,11 @@ fn selective_queries(timed: bool) {
+                 assert_eq!(response, oracle);
+             }
+             if timed {
+-                compare(
++                Counts.compare(
+                     "cost_query_denied",
+                     std::slice::from_ref(&request),
+                     4,
+-                    |q| Counts.with_rust(false, || denied(q)),
+-                    |q| Counts.with_rust(true, || denied(q)),
++                    |q| denied(q),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/remaining_queries.rs b/crates/kasumi-query/src/group_counts/remaining_queries.rs
+index 479b0d156aef1dffb883cec04b6adbaf5397e471..ee11e92b9f26e0da12f1739feb9a563a21e4c7c5 100644
+--- a/crates/kasumi-query/src/group_counts/remaining_queries.rs
++++ b/crates/kasumi-query/src/group_counts/remaining_queries.rs
+@@ -7,7 +7,7 @@ use super::{
+ };
+ use crate::{
+     QueryCancellation, QueryIndexes,
+-    paired_bench::{Counts, compare},
++    paired_bench::Counts,
+     scalar::Scalar,
+     source_test_utils::{FixtureQueries, pending_document_mut, query_memory},
+     structured::Posting,
+@@ -143,13 +143,9 @@ fn page(
+         });
+     }
+     if timed {
+-        compare(
+-            &name,
+-            std::slice::from_ref(&query),
+-            4,
+-            |q| Counts.with_rust(false, || execute(q).unwrap()),
+-            |q| Counts.with_rust(true, || execute(q).unwrap()),
+-        );
++        Counts.compare(&name, std::slice::from_ref(&query), 4, |q| {
++            execute(q).unwrap()
++        });
+     }
+ }
+ 
+diff --git a/crates/kasumi-query/src/group_counts/request_plans.rs b/crates/kasumi-query/src/group_counts/request_plans.rs
+index da0cb2fccc5bf7521020c0c87d9dc6cc923e9596..3bbd97c092f3563643ff72551ab74a284cb752c0 100644
+--- a/crates/kasumi-query/src/group_counts/request_plans.rs
++++ b/crates/kasumi-query/src/group_counts/request_plans.rs
+@@ -6,7 +6,7 @@ use super::{
+ };
+ use crate::{
+     QueryIndexes,
+-    paired_bench::{CountRequest, Counts, compare},
++    paired_bench::{CountRequest, Counts},
+     source_test_utils::FixtureQueries,
+ };
+ use kasumi_types::{Aggregation, QueryRequest};
+@@ -105,16 +105,11 @@ fn run(timed: bool) {
+         if timed {
+             let input = [(request, &known, universe)];
+             for (component, prefix) in [(Counts, "request"), (CountRequest, "request_only")] {
+-                compare(
++                component.compare(
+                     &format!("{prefix}_plan_{name}"),
+                     &input,
+                     65_536,
+-                    |&(query, counts, size)| {
+-                        component.with_rust(false, || posting_only_counts(query, counts, size))
+-                    },
+-                    |&(query, counts, size)| {
+-                        component.with_rust(true, || posting_only_counts(query, counts, size))
+-                    },
++                    |&(query, counts, size)| posting_only_counts(query, counts, size),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/request_queries.rs b/crates/kasumi-query/src/group_counts/request_queries.rs
+index 76b5a5897e05ec7b3467028214d10394aec3ac91..a83b2fe98f01f1fac20400eab7b7a3687969ce04 100644
+--- a/crates/kasumi-query/src/group_counts/request_queries.rs
++++ b/crates/kasumi-query/src/group_counts/request_queries.rs
+@@ -5,7 +5,7 @@ use super::{
+ };
+ use crate::{
+     QueryCancellation, QueryIndexes,
+-    paired_bench::{CountRequest, Counts, compare},
++    paired_bench::{CountRequest, Counts},
+     scalar::Scalar,
+     source_test_utils::{FixtureQueries, pending_document_mut, query_memory},
+     structured::Posting,
+@@ -169,12 +169,11 @@ fn run(timed: bool) {
+         }
+         if timed {
+             for (component, prefix) in [(Counts, "request"), (CountRequest, "request_only")] {
+-                compare(
++                component.compare(
+                     &format!("{prefix}_query_{label}"),
+                     std::slice::from_ref(query),
+                     4,
+-                    |q| component.with_rust(false, || execute(q).unwrap()),
+-                    |q| component.with_rust(true, || execute(q).unwrap()),
++                    |q| execute(q).unwrap(),
+                 );
+             }
+         }
+diff --git a/crates/kasumi-query/src/group_counts/runs/ordinal/selection.rs b/crates/kasumi-query/src/group_counts/runs/ordinal/selection.rs
+index cf48fefaf2b7f46fefe14d5ccf1582878024c33e..c96496c66c1b43b0feb09633f768c99832392281 100644
+--- a/crates/kasumi-query/src/group_counts/runs/ordinal/selection.rs
++++ b/crates/kasumi-query/src/group_counts/runs/ordinal/selection.rs
+@@ -215,13 +215,9 @@ fn bench_makoto_ordinal_winners() {
+             ("partition_winners", CountPartition),
+             ("winners", Counts),
+         ] {
+-            compare(
+-                &format!("ordinal_{scope}_{label}"),
+-                &rows,
+-                4,
+-                |counts| component.with_rust(false, || Output::selected(counts, rank)),
+-                |counts| component.with_rust(true, || Output::selected(counts, rank)),
+-            );
++            component.compare(&format!("ordinal_{scope}_{label}"), &rows, 4, |counts| {
++                Output::selected(counts, rank)
++            });
+         }
+     }
+ }
+diff --git a/crates/kasumi-query/src/group_counts/runs/probes.rs b/crates/kasumi-query/src/group_counts/runs/probes.rs
+index ef1773b0bb80c7aa9f93d4beccf7a88b06452aa6..2c89c4dc84bc25a1f78161117adcb02f48d24cb9 100644
+--- a/crates/kasumi-query/src/group_counts/runs/probes.rs
++++ b/crates/kasumi-query/src/group_counts/runs/probes.rs
+@@ -5,7 +5,7 @@ use super::{
+     sample::Sample, schedule::Schedule,
+ };
+ use crate::{
+-    paired_bench::{CountSample, CountSchedule, CountSeed, Counts, compare},
++    paired_bench::{CountSample, CountSchedule, CountSeed, Counts},
+     structured::posting_pairs,
+ };
+ 
+@@ -163,7 +163,7 @@ fn check(suite: Suite, name: &str, parts: &[&str], steps: &[(usize, usize)], tim
+             assert_eq!(result, outcome, "{name} {label} rust={rust}");
+         }
+         if timed {
+-            compare(
++            component.compare(
+                 &format!("{prefix}_{label}_{name}"),
+                 &[&input],
+                 match total {
+@@ -171,8 +171,7 @@ fn check(suite: Suite, name: &str, parts: &[&str], steps: &[(usize, usize)], tim
+                     2..=16 => 512,
+                     _ => 16,
+                 },
+-                |&case| component.with_rust(false, || case.walk(&cancel, |_, _, _, _| {})),
+-                |&case| component.with_rust(true, || case.walk(&cancel, |_, _, _, _| {})),
++                |&case| case.walk(&cancel, |_, _, _, _| {}),
+             );
+         }
+     }
+diff --git a/crates/kasumi-query/src/group_counts/runs/runpage.rs b/crates/kasumi-query/src/group_counts/runs/runpage.rs
+index 0dacc6767951c94b9b164301021bac2e35fc18f1..73f310cd3f6a068aba2cfd523452a3e4e31ba281 100644
+--- a/crates/kasumi-query/src/group_counts/runs/runpage.rs
++++ b/crates/kasumi-query/src/group_counts/runs/runpage.rs
+@@ -5,7 +5,7 @@ use super::{
+     ScalarType, allocation,
+ };
+ use crate::{
+-    paired_bench::{CountPageSort, CountPrepaid, Counts, compare},
++    paired_bench::{CountPageSort, CountPrepaid, Counts},
+     source_test_utils::query_memory,
+     structured::{Node, Structured, Test, posting_pairs},
+ };
+@@ -184,16 +184,11 @@ fn measure(name: &str, page: GroupPostings<'_>, len: usize, prepaid: u64) {
+         if !admitted && component == CountPageSort {
+             continue;
+         }
+-        compare(
++        component.compare(
+             &format!("runpage_{scope}_{name}"),
+             &cases,
+             repeats,
+-            |(p, n, bytes)| {
+-                component.with_rust(false, || build(p.clone(), *n, *bytes, &token).unwrap())
+-            },
+-            |(p, n, bytes)| {
+-                component.with_rust(true, || build(p.clone(), *n, *bytes, &token).unwrap())
+-            },
++            |(p, n, bytes)| build(p.clone(), *n, *bytes, &token).unwrap(),
+         );
+     }
+ }
+diff --git a/crates/kasumi-query/src/group_counts/runs/totals.rs b/crates/kasumi-query/src/group_counts/runs/totals.rs
+index d3a572d2c4c740e199af8c25480fbf1382ac2d3d..5420bfbde08463a4619bf8a585473baee1b2043a 100644
+--- a/crates/kasumi-query/src/group_counts/runs/totals.rs
++++ b/crates/kasumi-query/src/group_counts/runs/totals.rs
+@@ -7,7 +7,7 @@ use super::{
+ };
+ use crate::{
+     QueryIndexes,
+-    paired_bench::{CountBin, CountMixed, CountRun, Counts, compare},
++    paired_bench::{CountBin, CountMixed, CountRun, Counts},
+     source_test_utils::{FixtureQueries, ResidentSource, pending, query_memory},
+     workspace,
+ };
+@@ -233,12 +233,11 @@ fn check(name: &str, timed: bool) {
+             });
+         }
+         if timed {
+-            compare(
++            component.compare(
+                 &format!("totals_{label}_{name}"),
+                 std::slice::from_ref(posting),
+                 4,
+-                |p| component.with_rust(false, || execute(p, &cancel).unwrap()),
+-                |p| component.with_rust(true, || execute(p, &cancel).unwrap()),
++                |p| execute(p, &cancel).unwrap(),
+             );
+         }
+     }
+diff --git a/crates/kasumi-query/src/group_counts/winner_queries.rs b/crates/kasumi-query/src/group_counts/winner_queries.rs
+index 5aaaa5da97ccae6b7adf8c76aeab8e502dee14a4..adb60560d0266a1bad1106fab861c53118c19a99 100644
+--- a/crates/kasumi-query/src/group_counts/winner_queries.rs
++++ b/crates/kasumi-query/src/group_counts/winner_queries.rs
+@@ -3,7 +3,7 @@
+ use super::{CountRank, FORCE, Force, GroupOrder, plan};
+ use crate::{
+     QueryCancellation, QueryIndexes,
+-    paired_bench::{Counts, compare},
++    paired_bench::Counts,
+     source_test_utils::{FixtureQueries, pending, query_memory},
+ };
+ use kasumi_types::{
+@@ -162,12 +162,11 @@ fn run(timed: bool) {
+             });
+         }
+         if timed {
+-            compare(
++            Counts.compare(
+                 &format!("winner_query_{name}"),
+                 std::slice::from_ref(&query),
+                 4,
+-                |q| Counts.with_rust(false, || execute(q).unwrap()),
+-                |q| Counts.with_rust(true, || execute(q).unwrap()),
++                |q| execute(q).unwrap(),
+             );
+         }
+     }
+diff --git a/crates/kasumi-query/src/learned/bench.rs b/crates/kasumi-query/src/learned/bench.rs
+index 54d365a793e527417dcc6fcf27be6d293ed29286..0d80d187150dc4ef265dacb4942f809e8b94dea5 100644
+--- a/crates/kasumi-query/src/learned/bench.rs
++++ b/crates/kasumi-query/src/learned/bench.rs
+@@ -85,44 +85,34 @@ fn bench_makoto_arithmetic() {
+         &inputs,
+         |a, _, _| a.span(),
+         |a, _, _| kasumi_model_span(a.lo, a.hi),
+-        |a, _, _| a.hi.saturating_sub(a.lo),
++        |a, _, _| reference::span(a),
+     );
+     compare(
+         "overlap",
+         &inputs,
+         |a, b, _| u32::from(a.overlaps(b)),
+         |a, b, _| kasumi_model_overlap(a.lo, a.hi, b.lo, b.hi),
+-        |a, b, _| u32::from(a.lo.max(b.lo) <= a.hi.min(b.hi)),
++        |a, b, _| u32::from(reference::overlaps(a, b)),
+     );
+-    let distance = |a: Interval, id: u32| {
+-        if a.lo > a.hi {
+-            0
+-        } else {
+-            id.abs_diff(id.clamp(a.lo, a.hi))
+-        }
+-    };
+     compare(
+         "distance",
+         &inputs,
+         |a, _, id| a.distance(id),
+         |a, _, id| kasumi_model_distance(id, a.lo, a.hi),
+-        |a, _, id| distance(a, id),
++        |a, _, id| reference::distance(a, id),
+     );
+     compare(
+         "outlier",
+         &inputs,
+         |a, _, id| u32::from(a.outlier(id)),
+         |a, _, id| kasumi_model_outlier(id, a.lo, a.hi),
+-        |a, _, id| {
+-            let d = distance(a, id);
+-            u32::from(d > 4096 && u64::from(d) > 4 * u64::from(a.hi.saturating_sub(a.lo)))
+-        },
++        |a, _, id| u32::from(reference::outlier(a, id)),
+     );
+     compare(
+         "merge_cost",
+         &inputs,
+         |a, b, _| a.merge_cost(b),
+         |a, b, _| kasumi_model_merge_cost(a.lo, a.hi, b.lo, b.hi),
+-        |a, b, _| a.hi.max(b.hi) - a.lo.min(b.lo),
++        |a, b, _| reference::span(reference::union(a, b)),
+     );
+ }
+diff --git a/crates/kasumi-query/src/learned/field.rs b/crates/kasumi-query/src/learned/field.rs
+index 32b5d518f7c4b20bce7ae726328006a00537c221..1a1b33b71d5cce3ccd9870144a4849880e1d6487 100644
+--- a/crates/kasumi-query/src/learned/field.rs
++++ b/crates/kasumi-query/src/learned/field.rs
+@@ -75,17 +75,27 @@ impl State {
+         (lo <= hi).then_some(Interval { lo, hi })
+     }
+ 
++    /// The caller lends the buffer, because an iterator that owned the IDs
++    /// would copy them each time it moves.
+     #[inline]
+-    pub(super) fn windows(&self, values: Interval, main: Option<Interval>) -> Windows {
+-        let mut ids = [0; EXCEPTIONS];
+-        let outer = main.unwrap_or(Interval { lo: 1, hi: 0 });
+-        let Words([count, front]) =
+-            makoto_6kasumi_5field_windows(self, values.lo, values.hi, outer.lo, outer.hi, &mut ids);
++    pub(super) fn windows<'a>(
++        &self,
++        values: Interval,
++        main: Option<Interval>,
++        ids: &'a mut [u32; EXCEPTIONS],
++    ) -> Windows<'a> {
++        // Without exceptions the generated function returns two zeros and
++        // writes nothing. Save such a field the call.
++        let Words([count, front]) = if self.exceptions == 0 {
++            Words([0, 0])
++        } else {
++            let outer = main.unwrap_or(Interval { lo: 1, hi: 0 });
++            makoto_6kasumi_5field_windows(self, values.lo, values.hi, outer.lo, outer.hi, ids)
++        };
+         Windows {
+-            ids,
++            ids: &ids[..count as usize],
+             next: 0,
+             front: front as usize,
+-            count: count as usize,
+             main,
+         }
+     }
+@@ -93,15 +103,14 @@ impl State {
+ 
+ /// Exception IDs in ascending order with the main interval between those
+ /// below it and those above it.
+-pub(super) struct Windows {
+-    ids: [u32; EXCEPTIONS],
++pub(super) struct Windows<'a> {
++    ids: &'a [u32],
+     next: usize,
+     front: usize,
+-    count: usize,
+     main: Option<Interval>,
+ }
+ 
+-impl Iterator for Windows {
++impl Iterator for Windows<'_> {
+     type Item = Interval;
+ 
+     #[inline]
+@@ -111,7 +120,7 @@ impl Iterator for Windows {
+         {
+             return Some(main);
+         }
+-        let id = *self.ids[..self.count].get(self.next)?;
++        let id = *self.ids.get(self.next)?;
+         self.next += 1;
+         Some(Interval::point(id))
+     }
+diff --git a/crates/kasumi-query/src/learned/queries.rs b/crates/kasumi-query/src/learned/queries.rs
+index 38489a1458621ddb8b5200abfe10baa011440f58..d09be4c141c31399e18992b047a39e8f875a8569 100644
+--- a/crates/kasumi-query/src/learned/queries.rs
++++ b/crates/kasumi-query/src/learned/queries.rs
+@@ -1,13 +1,13 @@
+ //! Compare complete models, plans and queries. Both implementations start
+ //! from the same documents, and a third index without learning scans them.
+ use super::{
+-    Interval, Learner, Model, Prediction, domain,
++    EXCEPTIONS, Interval, Learner, Model, Prediction, domain,
+     reference::{self, Leaf},
+     steps::Random,
+ };
+ use crate::{
+     DocumentDelta, QueryIndexes, Record,
+-    paired_bench::{Learned, compare},
++    paired_bench::{Learned, compare_inputs},
+     source_test_utils::{FixtureQueries, ResidentSource, pending, query_memory},
+     structured::{self, Node},
+ };
+@@ -159,7 +159,7 @@ fn planned(plan: Option<Prediction<'_>>) -> Option<Planned> {
+     let plan = plan?;
+     let mut fields = plan.model.fields.iter();
+     let field = fields.find(|f| std::ptr::eq(&f.state, plan.field))?;
+-    let windows = plan.windows().collect();
++    let windows = plan.windows(&mut [0; EXCEPTIONS]).collect();
+     Some((field.path.clone(), plan.main, plan.values, windows))
+ }
+ 
+@@ -186,7 +186,8 @@ fn expected(model: &Model, node: &Node<'_>, cap: usize) -> Option<Planned> {
+             let ids: Vec<_> = ids.flat_map(|leaf| [leaf.ids.lo, leaf.ids.hi]).collect();
+             let main = ids.iter().min().zip(ids.iter().max());
+             let main = main.map(|(&lo, &hi)| Interval { lo, hi });
+-            let windows = field.state.windows(values, main).collect();
++            let mut ids = [0; EXCEPTIONS];
++            let windows = field.state.windows(values, main, &mut ids).collect();
+             all.push((field.path.clone(), main, values, windows));
+         }
+     });
+@@ -474,10 +475,12 @@ fn observe(documents: &[Document]) -> Learner {
+ 
+ fn digest(plan: Option<Prediction<'_>>) -> [u64; 3] {
+     let mut digest = [0; 3];
+-    for window in plan.iter().flat_map(Prediction::windows) {
+-        digest[0] += 1;
+-        digest[1] += u64::from(window.lo);
+-        digest[2] += u64::from(window.hi);
++    if let Some(plan) = plan {
++        for window in plan.windows(&mut [0; EXCEPTIONS]) {
++            digest[0] += 1;
++            digest[1] += u64::from(window.lo);
++            digest[2] += u64::from(window.hi);
++        }
+     }
+     digest
+ }
+@@ -499,14 +502,9 @@ fn bench_makoto_learned_queries() {
+     for (label, documents) in [("days", &days), ("keys", &keys), ("mixed", &documents)] {
+         let state = |rust| Learned.with_rust(rust, || observe(documents));
+         assert_eq!(fitted(&state(false), false), fitted(&state(true), true));
+-        let rows = |rust| model(&state(rust)).map(|model| (model.extent, model.rows));
+-        compare(
+-            &format!("learned_build_{label}"),
+-            &[()],
+-            1,
+-            |_| rows(false),
+-            |_| rows(true),
+-        );
++        Learned.compare(&format!("learned_build_{label}"), &[()], 1, |_| {
++            model(&observe(documents)).map(|model| (model.extent, model.rows))
++        });
+     }
+ 
+     // Publish one changed row, which copies the model of the last generation.
+@@ -528,12 +526,12 @@ fn bench_makoto_learned_queries() {
+             });
+             model(&next).map(|model| (model.extent, model.rows))
+         };
+-        compare(
++        compare_inputs(
+             &format!("learned_update_{label}"),
+             &[()],
+             4_096,
+-            |_| update(&learners[0]),
+-            |_| update(&learners[1]),
++            learners,
++            |learner, _| update(learner),
+         );
+     }
+ 
+@@ -564,12 +562,12 @@ fn bench_makoto_learned_queries() {
+             both.plan(filter);
+         }
+         let plan = |indexes, node: &Node<'_>| digest(learner(indexes).plan(node, usize::MAX));
+-        compare(
++        compare_inputs(
+             &format!("learned_plan_{label}"),
+             &nodes,
+             64,
+-            |node| plan(&both.makoto, node),
+-            |node| plan(&both.rust, node),
++            [&both.makoto, &both.rust],
++            |&indexes, node| plan(indexes, node),
+         );
+     }
+ 
+@@ -598,12 +596,12 @@ fn bench_makoto_learned_queries() {
+                 .execute(&source, &request, &limits, &mut query_memory())
+                 .unwrap()
+         };
+-        compare(
++        compare_inputs(
+             &format!("learned_query_{label}"),
+             &[()],
+             if label == "scan" { 1 } else { 16 },
+-            |_| run(&both.makoto),
+-            |_| run(&both.rust),
++            [&both.makoto, &both.rust],
++            |&indexes, _| run(indexes),
+         );
+     }
+ }
+diff --git a/crates/kasumi-query/src/learned/reference.rs b/crates/kasumi-query/src/learned/reference.rs
+index 48adf9a4ab4a0ede20d4806405b0ba7afed9461a..db60211776afbeff950f526dfb4da52737fdf0c8 100644
+--- a/crates/kasumi-query/src/learned/reference.rs
++++ b/crates/kasumi-query/src/learned/reference.rs
+@@ -134,12 +134,12 @@ impl Field {
+     }
+ }
+ 
+-enum Windows<R> {
+-    Makoto(field::Windows),
++enum Windows<'a, R> {
++    Makoto(field::Windows<'a>),
+     Rust(R),
+ }
+ 
+-impl<R: Iterator<Item = Interval>> Iterator for Windows<R> {
++impl<R: Iterator<Item = Interval>> Iterator for Windows<'_, R> {
+     type Item = Interval;
+ 
+     #[inline]
+@@ -192,13 +192,14 @@ impl State {
+     }
+ 
+     #[inline]
+-    pub(super) fn windows(
++    pub(super) fn windows<'a>(
+         &self,
+         values: Interval,
+         main: Option<Interval>,
+-    ) -> impl Iterator<Item = Interval> + use<> {
++        ids: &'a mut [u32; EXCEPTIONS],
++    ) -> impl Iterator<Item = Interval> + use<'a> {
+         match self {
+-            Self::Makoto(state) => Windows::Makoto(state.windows(values, main)),
++            Self::Makoto(state) => Windows::Makoto(state.windows(values, main, ids)),
+             Self::Rust(field) => Windows::Rust(field.windows(values, main)),
+         }
+     }
+diff --git a/crates/kasumi-query/src/learned/steps.rs b/crates/kasumi-query/src/learned/steps.rs
+index 95021f5b33dfce8d86e01746431231a49a390ad1..3a1d2384842c366f253fb03b932dc2c54774f966 100644
+--- a/crates/kasumi-query/src/learned/steps.rs
++++ b/crates/kasumi-query/src/learned/steps.rs
+@@ -123,7 +123,21 @@ impl Pair {
+     }
+ 
+     fn windows(&self, values: Interval, main: Option<Interval>) {
+-        let windows: Vec<_> = self.makoto.windows(values, main).collect();
++        // The buffer may hold anything, and only the IDs found are read.
++        let mut buffer = [7; EXCEPTIONS];
++        let windows: Vec<_> = self.makoto.windows(values, main, &mut buffer).collect();
++        // Without exceptions the binding returns before the call. The
++        // generated function must agree and leave the buffer alone too.
++        let outer = main.unwrap_or(Interval { lo: 1, hi: 0 });
++        let (counts, ids) = self.makoto.raw_windows(values, outer);
++        assert_eq!(ids, buffer);
++        assert_eq!(
++            counts[0] as usize + usize::from(main.is_some()),
++            windows.len()
++        );
++        if self.rust.exceptions.is_empty() {
++            assert_eq!((counts, ids), ([0, 0], [7; EXCEPTIONS]));
++        }
+         assert_eq!(
+             windows,
+             self.rust.windows(values, main).collect::<Vec<_>>(),
+@@ -488,6 +502,20 @@ fn bench_fit(rows: &[Shape]) {
+     }
+ }
+ 
++/// Take each window in a numbered loop, as the scan does. How the windows
++/// are taken matters: `Iterator::fold` nearly doubles the Rust time for a
++/// field without exceptions.
++#[inline]
++fn walk(windows: impl Iterator<Item = Interval>) -> [u64; 3] {
++    let mut sums = [0; 3];
++    for (i, window) in windows.enumerate() {
++        sums[0] = i as u64 + 1;
++        sums[1] += u64::from(window.lo);
++        sums[2] += u64::from(window.hi);
++    }
++    sums
++}
++
+ #[test]
+ #[ignore = "paired release-mode fits, predictions and windows of one field"]
+ fn bench_makoto_learned_steps() {
+@@ -565,17 +593,12 @@ fn bench_makoto_learned_steps() {
+         assert_eq!(pair.rust.exceptions.len(), ids.len());
+         let values = Interval::point(3);
+         let main = pair.rust.predict(values);
+-        let sum = |windows: &mut dyn Iterator<Item = Interval>| {
+-            windows.fold([0; 3], |[n, lo, hi], r| {
+-                [n + 1, lo + u64::from(r.lo), hi + u64::from(r.hi)]
+-            })
+-        };
+         compare(
+             &format!("learned_windows_{name}"),
+             &[(values, main)],
+             65_536,
+-            |&(values, main)| sum(&mut pair.makoto.windows(values, main)),
+-            |&(values, main)| sum(&mut pair.rust.windows(values, main)),
++            |&(values, main)| walk(pair.makoto.windows(values, main, &mut [0; EXCEPTIONS])),
++            |&(values, main)| walk(pair.rust.windows(values, main)),
+         );
+     }
+ }
+diff --git a/crates/kasumi-query/src/learned/tests.rs b/crates/kasumi-query/src/learned/tests.rs
+index 3d95ed4fac752d7cd819df1223922c9f2ceeffa5..c791fb6d362b4e6a50999156e8f1f1bb052f6afa 100644
+--- a/crates/kasumi-query/src/learned/tests.rs
++++ b/crates/kasumi-query/src/learned/tests.rs
+@@ -174,7 +174,7 @@ fn changes_keep_old_snapshots_and_cover_exceptions_and_holes() {
+         .learned
+         .plan(&node, usize::MAX)
+         .unwrap()
+-        .windows()
++        .windows(&mut [0; EXCEPTIONS])
+         .collect::<Vec<_>>();
+     assert_eq!(windows.len(), 2);
+     assert_eq!(windows[1].lo, 99999);
+diff --git a/crates/kasumi-query/src/learned.rs b/crates/kasumi-query/src/learned.rs
+index 01127bf5b0943e2bd731e938ee4a09e6f9afcd6e..9fdc659b673d21a5d72454e3ca167e029d4e8ca1 100644
+--- a/crates/kasumi-query/src/learned.rs
++++ b/crates/kasumi-query/src/learned.rs
+@@ -292,8 +292,11 @@ impl Model {
+ impl Prediction<'_> {
+     // The main interval and disjoint exception singletons, including stale
+     // observations, in primary ID order.
+-    fn windows(&self) -> impl Iterator<Item = Interval> {
+-        self.field.windows(self.values, self.main)
++    fn windows<'a>(
++        &self,
++        ids: &'a mut [u32; EXCEPTIONS],
++    ) -> impl Iterator<Item = Interval> + use<'a> {
++        self.field.windows(self.values, self.main, ids)
+     }
+ 
+     /// Search the existing ID owner, never an inferred contiguous vector of
+@@ -332,7 +335,8 @@ impl Prediction<'_> {
+                 }
+                 Ok(())
+             };
+-        for (i, window) in self.windows().enumerate() {
++        let mut ids = [0; EXCEPTIONS];
++        for (i, window) in self.windows(&mut ids).enumerate() {
+             cancellation.check()?;
+             let lo = self.model.key(window.lo);
+             let hi = self.model.key(window.hi);
+diff --git a/crates/kasumi-query/src/paired_bench.rs b/crates/kasumi-query/src/paired_bench.rs
+index 57d4704b8f92f7916bc6f28ef995a6567d3ff0d2..1e5412937db27a181c23a718211124a8cb2734de 100644
+--- a/crates/kasumi-query/src/paired_bench.rs
++++ b/crates/kasumi-query/src/paired_bench.rs
+@@ -1,5 +1,6 @@
+ //! Compare identical inputs in one executable. Report time on the calling
+-//! thread separately from elapsed time on a shared host.
++//! thread separately from elapsed time on a shared host, keep the core types
++//! of a hybrid processor apart, and time Rust against itself as a control.
+ use std::{fmt::Debug, hint::black_box, time::Instant};
+ 
+ // Each synchronous fixture changes one implementation at a time. Keep
+@@ -227,6 +228,24 @@ mod query {
+             let _guard = Restore(RUST.replace(rust.then_some(self)));
+             run()
+         }
++
++        /// Time one operation with this component in Makoto and in Rust.
++        #[cfg(any(
++            feature = "learned-scan",
++            feature = "makoto-exact",
++            feature = "makoto-counts"
++        ))]
++        pub(crate) fn compare<T, U: std::fmt::Debug + PartialEq>(
++            self,
++            name: &str,
++            cases: &[T],
++            repeats: usize,
++            run: impl Fn(&T) -> U,
++        ) {
++            super::compare_inputs(name, cases, repeats, [false, true], |&rust, case| {
++                self.with_rust(rust, || run(case))
++            });
++        }
+     }
+ }
+ #[cfg(any(
+@@ -251,12 +270,80 @@ fn thread_ns() -> u64 {
+     t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+ }
+ 
++/// What the calling thread has used on one type of core.
++#[derive(Clone, Copy, Default)]
++#[repr(C)]
++struct Usage {
++    instructions: u64,
++    cycles: u64,
++    user: u64,
++    system: u64,
++    energy: u64,
++}
++
++/// The usage per core type, fastest type first, where the host reports it.
++/// The processor number at both ends of a batch would miss a move in between.
++#[cfg(target_os = "macos")]
++fn usage() -> Option<[Usage; 2]> {
++    // PROC_PIDTHREADCOUNTS and struct proc_threadcounts in XNU's
++    // bsd/sys/proc_info_private.h.
++    const THREAD_COUNTS: libc::c_int = 34;
++    #[derive(Default)]
++    #[repr(C)]
++    struct Counts {
++        types: u16,
++        reserved: [u16; 3],
++        usage: [Usage; 2],
++    }
++    let mut counts = Counts::default();
++    let size = size_of::<Counts>() as libc::c_int;
++    let mut thread = 0;
++    // SAFETY: Both pointers are writable for the entire call, and the kernel
++    // writes at most `size` bytes of integers.
++    let written = unsafe {
++        libc::pthread_threadid_np(0, &mut thread);
++        libc::proc_pidinfo(
++            libc::getpid(),
++            THREAD_COUNTS,
++            thread,
++            (&raw mut counts).cast(),
++            size,
++        )
++    };
++    (written == size && counts.types == 2).then_some(counts.usage)
++}
++
++#[cfg(not(target_os = "macos"))]
++fn usage() -> Option<[Usage; 2]> {
++    None
++}
++
++/// Where a batch ran. A batch that used both types belongs to neither.
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Core {
++    Performance,
++    Efficiency,
++    Mixed,
++    Unknown,
++}
++
++#[derive(Clone, Copy)]
+ struct Timing {
+     cpu: f64,
+     wall: f64,
++    cycles: f64,
++    instructions: f64,
++    core: Core,
+ }
+ 
+-fn time<T, U>(cases: &[T], repeats: usize, kernel: &impl Fn(&T) -> U) -> Timing {
++// One machine-code copy of the loop for each value of COPY. An inlined loop
++// would be compiled again for every call, with other registers and addresses.
++#[inline(never)]
++fn time<const COPY: u8, T, U>(cases: &[T], repeats: usize, kernel: &impl Fn(&T) -> U) -> Timing {
++    // Distinguish the copies, so that they are not merged into one.
++    black_box(COPY);
++    // Read the counters of the core types outside the timed region.
++    let before = usage();
+     let start = Instant::now();
+     let cpu = thread_ns();
+     for _ in 0..repeats {
+@@ -266,14 +353,120 @@ fn time<T, U>(cases: &[T], repeats: usize, kernel: &impl Fn(&T) -> U) -> Timing
+     }
+     let elapsed = thread_ns() - cpu;
+     let wall = start.elapsed();
++    let after = usage();
+     let n = (cases.len() * repeats) as f64;
+     assert!(elapsed > 0, "batch shorter than CPU clock resolution");
+-    Timing {
++    let mut timing = Timing {
+         cpu: elapsed as f64 / n,
+         wall: wall.as_secs_f64() * 1e9 / n,
++        cycles: 0.0,
++        instructions: 0.0,
++        core: Core::Unknown,
++    };
++    if let (Some(before), Some(after)) = (before, after) {
++        let used = |field: fn(&Usage) -> u64| {
++            [0, 1].map(|core: usize| (field(&after[core]) - field(&before[core])) as f64)
++        };
++        let [fast, slow] = used(|usage| usage.user + usage.system);
++        // Allow for the calls around the loop, not for a preempted batch.
++        timing.core = if slow <= 0.01 * (fast + slow) {
++            Core::Performance
++        } else if fast <= 0.01 * (fast + slow) {
++            Core::Efficiency
++        } else {
++            Core::Mixed
++        };
++        timing.cycles = used(|usage| usage.cycles).iter().sum::<f64>() / n;
++        timing.instructions = used(|usage| usage.instructions).iter().sum::<f64>() / n;
+     }
++    timing
++}
++
++type Pair = (Timing, Timing);
++
++fn median(pairs: &[&Pair], metric: impl Fn(&Pair) -> f64) -> f64 {
++    let mut values: Vec<_> = pairs.iter().map(|pair| metric(pair)).collect();
++    values.sort_unstable_by(f64::total_cmp);
++    match values.len() {
++        0 => f64::NAN,
++        n => (values[(n - 1) / 2] + values[n / 2]) / 2.0,
++    }
++}
++
++/// The pairs whose halves both ran on the given type of core.
++fn on(pairs: &[Pair], core: Core) -> Vec<&Pair> {
++    pairs
++        .iter()
++        .filter(|(m, r)| m.core == core && r.core == core)
++        .collect()
+ }
+ 
++// Both halves are called from one place. Equal code at another depth of the
++// stack took 4 percent longer in one query.
++fn paired(count: usize, halves: [&dyn Fn() -> Timing; 2]) -> Vec<Pair> {
++    let pair = |i: usize| {
++        let mut timings = [None; 2];
++        for half in [i % 2, 1 - i % 2] {
++            timings[half] = Some(halves[half]());
++        }
++        let [a, b] = timings.map(Option::unwrap);
++        (a, b)
++    };
++    (0..4 + count).map(pair).skip(4).collect()
++}
++
++// Time Rust against itself after the pairs and not between them. Code that
++// runs more often finds warmer caches and branch predictors, so a control in
++// between would favor Rust.
++fn measure(
++    name: &str,
++    ops: usize,
++    makoto: impl Fn() -> Timing,
++    rust: impl Fn() -> Timing,
++    control: impl Fn() -> Timing,
++) {
++    let pairs = paired(30, [&makoto, &rust]);
++    let controls = paired(15, [&control, &rust]);
++    let all: Vec<_> = pairs.iter().collect();
++    let ratio = |(m, r): &Pair| r.cpu / m.cpu;
++    let cores = [("P", Core::Performance), ("E", Core::Efficiency)];
++    let [fast, slow] = cores.map(|(_, core)| on(&pairs, core).len());
++    let unknown = on(&pairs, Core::Unknown).len();
++    println!(
++        "KERNEL {name} pairs={} ops_per_batch={ops} cpu_makoto_ns={:.3} cpu_rust_ns={:.3} cpu_ratio={:.3} wall_makoto_ns={:.3} wall_rust_ns={:.3} wall_ratio={:.3} control_pairs={} control_ratio={:.3} performance_pairs={fast} efficiency_pairs={slow} mixed_pairs={}",
++        pairs.len(),
++        median(&all, |(m, _)| m.cpu),
++        median(&all, |(_, r)| r.cpu),
++        median(&all, ratio),
++        median(&all, |(m, _)| m.wall),
++        median(&all, |(_, r)| r.wall),
++        median(&all, |(m, r)| r.wall / m.wall),
++        controls.len(),
++        median(&controls.iter().collect::<Vec<_>>(), ratio),
++        pairs.len() - fast - slow - unknown,
++    );
++    for (label, core) in cores {
++        let (pairs, controls) = (on(&pairs, core), on(&controls, core));
++        if pairs.is_empty() {
++            continue;
++        }
++        println!(
++            "CORE {name} core={label} pairs={} cpu_makoto_ns={:.3} cpu_rust_ns={:.3} cpu_ratio={:.3} control_pairs={} control_ratio={:.3} cycle_ratio={:.3} makoto_instructions={:.1} rust_instructions={:.1}",
++            pairs.len(),
++            median(&pairs, |(m, _)| m.cpu),
++            median(&pairs, |(_, r)| r.cpu),
++            median(&pairs, ratio),
++            controls.len(),
++            median(&controls, ratio),
++            median(&pairs, |(m, r)| r.cycles / m.cycles),
++            median(&pairs, |(m, _)| m.instructions),
++            median(&pairs, |(_, r)| r.instructions),
++        );
++    }
++}
++
++/// Time two different operations. The control runs the Rust one in a second
++/// copy of the loop, which shows what the placement of equal code changes.
+ pub(crate) fn compare<T, U: Debug + PartialEq>(
+     name: &str,
+     cases: &[T],
+@@ -285,33 +478,48 @@ pub(crate) fn compare<T, U: Debug + PartialEq>(
+     for (index, case) in cases.iter().enumerate() {
+         assert_eq!(makoto(case), rust(case), "{name} sample {index}");
+     }
+-    let mut pairs = Vec::with_capacity(30);
+-    for i in 0..34 {
+-        let pair = if i % 2 == 0 {
+-            (time(cases, repeats, &makoto), time(cases, repeats, &rust))
+-        } else {
+-            let r = time(cases, repeats, &rust);
+-            (time(cases, repeats, &makoto), r)
+-        };
+-        if i >= 4 {
+-            pairs.push(pair);
+-        }
++    measure(
++        name,
++        cases.len() * repeats,
++        || time::<0, _, _>(cases, repeats, &makoto),
++        || time::<0, _, _>(cases, repeats, &rust),
++        || time::<1, _, _>(cases, repeats, &rust),
++    );
++}
++
++/// Time one operation with Makoto and with Rust chosen by its input. Both
++/// run the same machine code of the loop and the operation. Two closures
++/// with equal bodies are compiled separately and differed by 3 percent.
++#[cfg(any(
++    feature = "learned-scan",
++    feature = "makoto-exact",
++    feature = "makoto-counts"
++))]
++pub(crate) fn compare_inputs<S, T, U: Debug + PartialEq>(
++    name: &str,
++    cases: &[T],
++    repeats: usize,
++    [makoto, rust]: [S; 2],
++    run: impl Fn(&S, &T) -> U,
++) {
++    assert!(!cases.is_empty() && repeats > 0);
++    for (index, case) in cases.iter().enumerate() {
++        assert_eq!(
++            run(&makoto, case),
++            run(&rust, case),
++            "{name} sample {index}"
++        );
+     }
+-    let median = |metric: fn(&(Timing, Timing)) -> f64| {
+-        let mut values: Vec<_> = pairs.iter().map(metric).collect();
+-        values.sort_unstable_by(f64::total_cmp);
+-        let mid = values.len() / 2;
+-        (values[mid - 1] + values[mid]) / 2.0
++    let timed = |input: &S| {
++        // Hide which input this is, so that no copy is specialized for it.
++        let input = black_box(input);
++        time::<0, _, _>(cases, repeats, &|case: &T| run(input, case))
+     };
+-    println!(
+-        "KERNEL {name} pairs={} ops_per_batch={} cpu_makoto_ns={:.3} cpu_rust_ns={:.3} cpu_ratio={:.3} wall_makoto_ns={:.3} wall_rust_ns={:.3} wall_ratio={:.3}",
+-        pairs.len(),
++    measure(
++        name,
+         cases.len() * repeats,
+-        median(|(m, _)| m.cpu),
+-        median(|(_, r)| r.cpu),
+-        median(|(m, r)| r.cpu / m.cpu),
+-        median(|(m, _)| m.wall),
+-        median(|(_, r)| r.wall),
+-        median(|(m, r)| r.wall / m.wall)
++        || timed(&makoto),
++        || timed(&rust),
++        || timed(&rust),
+     );
+ }
+diff --git a/crates/kasumi-query/src/structured/posting/primary_queries.rs b/crates/kasumi-query/src/structured/posting/primary_queries.rs
+index 3e79abf7fa73382c4d6a197c51a8572bb75c12bc..dafb7dc4e9c418a1acc17f3992f842c0e3055648 100644
+--- a/crates/kasumi-query/src/structured/posting/primary_queries.rs
++++ b/crates/kasumi-query/src/structured/posting/primary_queries.rs
+@@ -6,7 +6,7 @@ use crate::{
+     ReadResult, Record, SourceIdentity,
+     paired_bench::{
+         Component, CountPrimaryFinish, CountPrimaryGrow, CountPrimaryList, CountPrimaryResident,
+-        CountPrimarySet, CountPrimaryUniverse, Counts, compare,
++        CountPrimarySet, CountPrimaryUniverse, Counts,
+     },
+     source_test_utils::{FixtureQueries, ResidentSource, pending, query_memory},
+ };
+@@ -256,12 +256,11 @@ fn run(timed: bool) {
+                         .execute(&selected, request, &exact, &mut query_memory())
+                         .unwrap()
+                 };
+-                compare(
++                component.compare(
+                     &format!("primary_{op}query_{label}"),
+                     std::slice::from_ref(request),
+                     8,
+-                    |q| component.with_rust(false, || execute(q)),
+-                    |q| component.with_rust(true, || execute(q)),
++                    |q| execute(q),
+                 );
+             }
+         }
+@@ -316,12 +315,11 @@ fn run(timed: bool) {
+                 });
+             }
+             if timed {
+-                compare(
++                component.compare(
+                     &format!("primary_{op}query_{label}"),
+                     std::slice::from_ref(&mode),
+                     32,
+-                    |&mode| component.with_rust(false, || list(&exact, mode)),
+-                    |&mode| component.with_rust(true, || list(&exact, mode)),
++                    |&mode| list(&exact, mode),
+                 );
+             }
+         }
+diff --git a/docs/makoto-port-source-checks/HARDENING.md b/docs/makoto-port-source-checks/HARDENING.md
+index da5f86d25af0f6b83281c254f49b58b76b8cdcd4..3715baafe05210aac6f08de4ad40758a1d1a77fa 100644
+--- a/docs/makoto-port-source-checks/HARDENING.md
++++ b/docs/makoto-port-source-checks/HARDENING.md
+@@ -8,8 +8,10 @@ applied on disk to a private copy of the tree.
+ | `mutants.py`, 73 edits written before the change | 18 | 73 | 73 |
+ | `mutants2.py`, 30 edits written to get around the new check | 3 | 12 | 30 |
+ 
+-The self-test in the script applies 76 token edits and 85 text edits, so
+-`--check` reproduces that count. It costs about 3.4 s of CPU.
++The self-test in the script applied 76 token edits and 85 text edits in that
++version, so `--check` reproduces the count. It costs about 3.4 s of CPU. Since
++the binding of `windows` borrows its buffer it applies 81 and 87. The version
++for that binding still rejects all 73 and 30.
+ 
+ ## Why the old check missed them
+ 
+diff --git a/verification/lean/Audit.lean b/verification/lean/Audit.lean
+index 88574456258556ea988cf570a3cba367285c6221..4b33a029ed86cc247ea0989a3309fb5d5a9c9d3d 100644
+--- a/verification/lean/Audit.lean
++++ b/verification/lean/Audit.lean
+@@ -44,6 +44,7 @@ run_cmd do
+     ``Kasumi.LearnedField.fit_valid, ``Kasumi.LearnedField.run_valid,
+     ``Kasumi.LearnedField.run_eq, ``Kasumi.LearnedField.coverage,
+     ``Kasumi.LearnedField.predict_exact, ``Kasumi.LearnedField.predict_eq,
++    ``Kasumi.LearnedField.cursor_eq, ``Kasumi.LearnedField.cursor_exact,
+     ``Kasumi.LearnedField.windows_exact, ``Kasumi.LearnedField.windows_unique,
+     ``Kasumi.LearnedField.windows_eq, ``Kasumi.LearnedField.windows_hold,
+     ``Kasumi.LearnedField.scan_sound, ``Kasumi.LearnedField.scan_eq,
+diff --git a/verification/lean/Kasumi/LearnedField.lean b/verification/lean/Kasumi/LearnedField.lean
+index 3d4fc28aeb72a3d62367ba74d0c038944c6e0797..d69efb7e9f75bb36be92596cb31fb249d2073752 100644
+--- a/verification/lean/Kasumi/LearnedField.lean
++++ b/verification/lean/Kasumi/LearnedField.lean
+@@ -593,18 +593,34 @@ structure Exact (f : State) (values : Interval) (main : Option Interval)
+   mem : ∀ r, r ∈ windows ↔
+     main = some r ∨ ∃ id, r = point id ∧ Listed f values f.exceptions id ∧ Outside main id
+ 
+-theorem windows_exact {f : State} (h : Valid f) (values : Interval) (main : Option Interval)
+-    (upright : ∀ m, main = some m → m.lo ≤ m.hi) :
+-    Exact f values main (f.windows values main) := by
++/-- Returning before the call when there are no exceptions leaves the result
++of the generated function unchanged. -/
++theorem cursor_eq {f : State} (h : Valid f) (values : Interval) (main : Option Interval)
++    (ids : Words) : f.cursor values main ids =
++      let outer := main.getD ⟨1, 0⟩
++      let found := windows f values.lo values.hi outer.lo outer.hi ids
++      ⟨found.1, 0, found.2.2, found.2.1, main⟩ := by
++  have cap := h.exceptions
++  rw [State.cursor]
++  by_cases none : f.exceptions = 0
++  · simp only [windows, none, if_true, select]
++    rfl
++  · simp only [none, if_false]
++
++/-- The windows are exact, whatever the lent buffer holds. -/
++theorem cursor_exact {f : State} (h : Valid f) (values : Interval) (main : Option Interval)
++    (upright : ∀ m, main = some m → m.lo ≤ m.hi) (ids : Words) :
++    Exact f values main ((f.cursor values main ids).drain 18) := by
+   have cap := h.exceptions
+-  rw [State.windows, State.cursor]
++  rw [cursor_eq h]
++  dsimp only
+   rw [windows, if_neg (by omega)]
+   have range : (main.getD ⟨1, 0⟩).lo ≤ (main.getD ⟨1, 0⟩).hi + 1 := by
+     cases main with
+     | none => simp
+     | some m => have := upright m rfl; simp only [Option.getD_some]; omega
+-  obtain ⟨chosen, size⟩ := select_chosen f values _ _ (fun _ => 0) range f.exceptions
+-  generalize select f values.lo values.hi (main.getD ⟨1, 0⟩).lo (main.getD ⟨1, 0⟩).hi (fun _ => 0)
++  obtain ⟨chosen, size⟩ := select_chosen f values _ _ ids range f.exceptions
++  generalize select f values.lo values.hi (main.getD ⟨1, 0⟩).lo (main.getD ⟨1, 0⟩).hi ids
+     f.exceptions = found at chosen size
+   obtain ⟨ids, count, front⟩ := found
+   obtain ⟨hf, ascending, before, after, mem⟩ := chosen
+@@ -662,6 +678,11 @@ theorem windows_exact {f : State} (h : Valid f) (values : Interval) (main : Opti
+           · exact .inl ⟨k, by omega, by omega, eq⟩
+           · exact .inr (.inr ⟨k, by omega, by omega, eq⟩)
+ 
++theorem windows_exact {f : State} (h : Valid f) (values : Interval) (main : Option Interval)
++    (upright : ∀ m, main = some m → m.lo ≤ m.hi) :
++    Exact f values main (f.windows values main) :=
++  cursor_exact h values main upright _
++
+ /-! The windows of the Rust implementation. -/
+ 
+ theorem distance_zero {r : Interval} (up : r.lo ≤ r.hi) (id : Nat) :
+diff --git a/verification/lean/Kasumi/LearnedFieldSource.lean b/verification/lean/Kasumi/LearnedFieldSource.lean
+index ee8b0e6140b9336d3e6ec98757c94f11c43694bb..a8a07a7147f70f57cd5c79a4a14d4d41b4d895fb 100644
+--- a/verification/lean/Kasumi/LearnedFieldSource.lean
++++ b/verification/lean/Kasumi/LearnedFieldSource.lean
+@@ -439,9 +439,13 @@ structure Cursor where
+   count : Nat
+   main : Option Interval
+ 
+-def State.cursor (f : State) (values : Interval) (main : Option Interval) : Cursor :=
+-  let outer := main.getD ⟨1, 0⟩
+-  let found := windows f values.lo values.hi outer.lo outer.hi fun _ => 0
++-- The caller lends the buffer `ids`. Without exceptions there is no call.
++def State.cursor (f : State) (values : Interval) (main : Option Interval) (ids : Words) : Cursor :=
++  let found :=
++    if f.exceptions = 0 then (ids, 0, 0)
++    else
++      let outer := main.getD ⟨1, 0⟩
++      windows f values.lo values.hi outer.lo outer.hi ids
+   ⟨found.1, 0, found.2.2, found.2.1, main⟩
+ 
+ -- One call of `Iterator::next`.
+@@ -460,9 +464,10 @@ def Cursor.drain : Nat → Cursor → List Interval
+     | some (r, w) => r :: drain n w
+     | none => []
+ 
+--- At most 16 IDs and the main interval precede the first `None`.
++-- At most 16 IDs and the main interval precede the first `None`. The scan
++-- lends a buffer of zeros.
+ def State.windows (f : State) (values : Interval) (main : Option Interval) : List Interval :=
+-  (f.cursor values main).drain 18
++  (f.cursor values main fun _ => 0).drain 18
+ 
+ inductive End where
+   | unbounded | included (x : Nat) | excluded (x : Nat)
+diff --git a/verification/lean/README.md b/verification/lean/README.md
+index a168da71b68a825c41b75ccfa6aec141a0a62136..09d9ae327af3cb393465dca10500007258c7a862 100644
+--- a/verification/lean/README.md
++++ b/verification/lean/README.md
+@@ -981,7 +981,10 @@ range, or nothing if none does. The windows are ascending and disjoint. They
+ are the predicted interval and one window for each matching exception outside it.
+ Together they contain every fitted ID whose value lies in the range. The Rust
+ implementation returns the same prediction and windows. Its unstable sort has
+-only one possible result, because no two windows start at the same ID.
++only one possible result, because no two windows start at the same ID. The
++caller lends the buffer for the exception IDs, and the result does not depend
++on what it held before. A field without exceptions is not passed to Makoto
++at all, which gives the result that the call would have given.
+ 
+ `domain` gives the interval of exactly the numbers that pass an equality or
+ range test, for absent, included and excluded ends. For every filter, row
+@@ -999,7 +1002,7 @@ proves that correspondence, so review it when either side changes. Digests pin
+ the contracts of private functions, the proofs, the generated C and inline
+ Rust, the regeneration steps, the comparison tests and the Lean statements. The
+ check also refuses assumptions in the package and a changed feature gate. It
+-applies 161 changes to these files, one at a time, and requires each to be
++applies 168 changes to these files, one at a time, and requires each to be
+ rejected. For the inlined functions the proof also shows that no addition or
+ subtraction wraps. For the other functions the model takes from the Makoto
+ release that no operation wraps, every array access is in bounds and every
+diff --git a/verification/lean/scripts/learned_field.py b/verification/lean/scripts/learned_field.py
+index 44e1a186fe6b6fd28abf782f21a871de638827e2..03d8856e148ad7e2903191cc80a7fb5382bdbee4 100644
+--- a/verification/lean/scripts/learned_field.py
++++ b/verification/lean/scripts/learned_field.py
+@@ -710,28 +710,33 @@ def check_binding():
+                 (lo <= hi).then_some(Interval { lo, hi })
+             }
+             #[inline]
+-            pub(super) fn windows(&self, values: Interval, main: Option<Interval>) -> Windows {
+-                let mut ids = [0; EXCEPTIONS];
+-                let outer = main.unwrap_or(Interval { lo: 1, hi: 0 });
+-                let Words([count, front]) =
+-                    makoto_6kasumi_5field_windows(self, values.lo, values.hi, outer.lo, outer.hi, &mut ids);
++            pub(super) fn windows<'a>(
++                &self,
++                values: Interval,
++                main: Option<Interval>,
++                ids: &'a mut [u32; EXCEPTIONS],
++            ) -> Windows<'a> {
++                let Words([count, front]) = if self.exceptions == 0 {
++                    Words([0, 0])
++                } else {
++                    let outer = main.unwrap_or(Interval { lo: 1, hi: 0 });
++                    makoto_6kasumi_5field_windows(self, values.lo, values.hi, outer.lo, outer.hi, ids)
++                };
+                 Windows {
+-                    ids,
++                    ids: &ids[..count as usize],
+                     next: 0,
+                     front: front as usize,
+-                    count: count as usize,
+                     main,
+                 }
+             }
+         }
+-        pub(super) struct Windows {
+-            ids: [u32; EXCEPTIONS],
++        pub(super) struct Windows<'a> {
++            ids: &'a [u32],
+             next: usize,
+             front: usize,
+-            count: usize,
+             main: Option<Interval>,
+         }
+-        impl Iterator for Windows {
++        impl Iterator for Windows<'_> {
+             type Item = Interval;
+             #[inline]
+             fn next(&mut self) -> Option<Interval> {
+@@ -740,7 +745,7 @@ def check_binding():
+                 {
+                     return Some(main);
+                 }
+-                let id = *self.ids[..self.count].get(self.next)?;
++                let id = *self.ids.get(self.next)?;
+                 self.next += 1;
+                 Some(Interval::point(id))
+             }
+@@ -974,8 +979,11 @@ def check_planner():
+             }
+         """,
+         """
+-            fn windows(&self) -> impl Iterator<Item = Interval> {
+-                self.field.windows(self.values, self.main)
++            fn windows<'a>(
++                &self,
++                ids: &'a mut [u32; EXCEPTIONS],
++            ) -> impl Iterator<Item = Interval> + use<'a> {
++                self.field.windows(self.values, self.main, ids)
+             }
+         """,
+         """
+@@ -997,7 +1005,8 @@ def check_planner():
+         """,
+         # Only the windows select candidates.
+         """
+-            for (i, window) in self.windows().enumerate() {
++            let mut ids = [0; EXCEPTIONS];
++            for (i, window) in self.windows(&mut ids).enumerate() {
+                 cancellation.check()?;
+                 let lo = self.model.key(window.lo);
+                 let hi = self.model.key(window.hi);
+@@ -1036,7 +1045,7 @@ def check_planner():
+ def check_reference():
+     # The state wrapper between both halves dispatches tests and benchmarks.
+     src = read(REFERENCE)
+-    exactly(src[:at(src, "enum Windows<R>")], """
++    exactly(src[:at(src, "enum Windows<'a, R>")], """
+         use super::{EXCEPTIONS, Interval, LEAVES, Model, Prediction, field, number};
+         use crate::{
+             paired_bench::Learned,
+@@ -2158,6 +2167,8 @@ STATEMENTS = {
+     "singles": "6e9a7cb9fb415b3c",
+     "singles_ascending": "6f1d50e287a18519",
+     "Exact": "9ff6da6fadc27a4b",
++    "cursor_eq": "e536f9044539e72a",
++    "cursor_exact": "19fe7af3c770a47c",
+     "windows_exact": "6c1e2e913ef7cfe5",
+     "windows_unique": "4a6a812b9c600bae",
+     "windows_eq": "b8b38c0d6d9225d7",
+@@ -2221,7 +2232,7 @@ COMPARISONS = {
+     STEPS: {
+         "": "5d689416fb1a4123",
+         "impl Random": "161ae6b8cb45e2a6",
+-        "impl Pair": "2ca86f8fc42cc3d5",
++        "impl Pair": "bacf143400963fb1",
+         "fn permutations(": "de43630ac79915d2",
+         "fn every_short_sequence_at_the_word_boundaries_matches()": "6b4a255798db5455",
+         "fn random_sequences_match_after_every_fit()": "d6ce0e910dad4df0",
+@@ -2233,7 +2244,7 @@ COMPARISONS = {
+         "fn domains_and_limits_match_at_the_word_boundaries()": "f0b617aa1310c5c4",
+     },
+     QUERIES: {
+-        "": "f6106628198055da",
++        "": "19125af0ba00b2c8",
+         "fn definition(": "0b8347b46d0b29b1",
+         "fn document(": "bc86f0b8aaa83532",
+         "fn state(": "03510067829ca880",
+@@ -2245,8 +2256,8 @@ COMPARISONS = {
+         "fn learner(": "eea13efee33a872f",
+         "fn model(": "d130205c7e784332",
+         "fn fitted(": "1af6678ac008654d",
+-        "fn planned(": "a8845d14ed170027",
+-        "fn expected(": "6dcebd1fadfe17bd",
++        "fn planned(": "3fde760595cd7de0",
++        "fn expected(": "b9baae7d20837039",
+         "fn conjuncts<": "752d0550958cbed0",
+         "impl Both": "9fcb5b88005ff119",
+         "fn random_filters_choose_the_same_plan_and_match_scans()": "bc7be59d4e1ce3be",
+@@ -2264,14 +2275,14 @@ COMPARISONS = {
+         "fn compare(": "efb46d1f915508d2",
+         "fn generated_arithmetic_matches_rust_at_boundaries()": "4fdc931f7e089f5f",
+         "fn compacted_leaves_and_complete_filters_match_scan()": "c6734ed60f801b68",
+-        "fn changes_keep_old_snapshots_and_cover_exceptions_and_holes()": "2bf363d385da7ecd",
++        "fn changes_keep_old_snapshots_and_cover_exceptions_and_holes()": "f8bc48b18f41824a",
+         "fn unsupported_values_and_logical_owners_fall_back()": "d9d608c52d426ac7",
+         "fn admission_cancellation_and_index_requirement_are_preserved()": "e60e3bcf6d825d27",
+     },
+ }
+ TEST_HELPERS = {
+     "binding": "28da49d969532952",
+-    "reference": "dde50f004950b49f",
++    "reference": "9488db8720d3d5cd",
+     "documents": "5b1fe61cc6fa0c2c",
+ }
+ 
+@@ -2545,7 +2556,7 @@ def check_comparisons():
+     src = read(BINDING)
+     fence("accessors for tests", src[at(src, "#[cfg(test)] impl State"):], TEST_HELPERS["binding"])
+     src = read(REFERENCE)
+-    fence("choice of the implementation", src[at(src, "enum Windows<R>"):at(src, "pub(super) fn plan<'a>")],
++    fence("choice of the implementation", src[at(src, "enum Windows<'a, R>"):at(src, "pub(super) fn plan<'a>")],
+           TEST_HELPERS["reference"])
+     for path, items in COMPARISONS.items():
+         src = read(path)
+@@ -2656,8 +2667,12 @@ MUTATIONS = (
+         ("id_hi: [0; LEAVES]", "id_hi: [u32::MAX; LEAVES]"),
+         ("(lo <= hi).then_some", "(lo < hi).then_some"),
+         ("Interval { lo: 1, hi: 0 }", "Interval { lo: 0, hi: 0 }"),
+-        ("self.next == self.front", "self.next == self.count"),
+-        ("self.ids[..self.count]", "self.ids[..self.front]"),
++        ("if self.exceptions == 0 {", "if self.exceptions <= 1 {"),
++        ("if self.exceptions == 0 {", "if self.leaves == 0 {"),
++        ("Words([0, 0])", "Words([0, 1])"),
++        ("&ids[..count as usize]", "&ids[..front as usize]"),
++        ("self.next == self.front", "self.next == self.ids.len()"),
++        ("self.next += 1;", "self.next += 2;"),
+         ("Self::Excluded(x) => (2, x)", "Self::Excluded(x) => (1, x)"),
+         ("(known != 0).then_some", "(known == 0).then_some"),
+         ("main.unwrap_or(Interval::point(0))", "main.unwrap_or(Interval { lo: 0, hi: u32::MAX })"),
+@@ -2690,7 +2705,8 @@ MUTATIONS = (
+         ("if field::prefer(main, limit) {", "if main.is_some() {"),
+         ("Node::And(nodes) => { for node in nodes",
+          "Node::And(nodes) | Node::Or(nodes) => { for node in nodes"),
+-        ("self.field.windows(self.values, self.main)", "self.field.windows(self.values, None)"),
++        ("self.field.windows(self.values, self.main, ids)", "self.field.windows(self.values, None, ids)"),
++        ("self.windows(&mut ids).enumerate()", "self.windows(&mut ids).skip(1).enumerate()"),
+         ("Bound::Included(hi.as_str())", "Bound::Excluded(hi.as_str())"),
+     )),
+     (FILTER, (
+@@ -2731,7 +2747,7 @@ EDITS = {
+         ((SPEC, "pub fn windows(f: &Field, lo: u32, hi: u32, first: u32, last: u32,", "pub fn windows(f: &Field, lo: u32, hi: u32, last: u32, first: u32,"),),
+         ((BINDING, "makoto_6kasumi_5field_fit(self, x, id);\n        debug", "makoto_6kasumi_5field_fit(self, id, x);\n        debug"),),
+         ((BINDING, "predict(field: &State, lo: u32, hi: u32)", "predict(field: &State, hi: u32, lo: u32)"),),
+-        ((BINDING, "values.lo, values.hi, outer.lo, outer.hi, &mut ids", "outer.lo, outer.hi, values.lo, values.hi, &mut ids"),),
++        ((BINDING, "values.lo, values.hi, outer.lo, outer.hi, ids", "outer.lo, outer.hi, values.lo, values.hi, ids"),),
+     ),
+     "a constant changed together with its contract": (
+         ((SPEC, "((lo - id > 4096", "((lo - id > 4095"), (SPEC, "(id - hi > 4096", "(id - hi > 4095"),
+@@ -2780,6 +2796,7 @@ EDITS = {
+     ),
+     "a call that no longer reaches Makoto": (
+         ((BINDING, "        let Words([_, action, _]) = makoto_6kasumi_5field_fit(self, x, id);\n        debug_assert_ne!(action, INVALID);\n", "        self.leaves = x.min(id);\n"),),
++        ((BINDING, "        let Words([count, front]) = if self.exceptions == 0 {\n", "        let Words([count, front]) = if self.exceptions <= 16 {\n"),),
+         ((REFERENCE, "Self::Makoto(field::State::new())", "Self::Rust(Field::default())"),),
+         ((REFERENCE, "Self::Makoto(state) => state.predict(values),", "Self::Makoto(state) => state.reference().predict(values),"),),
+         ((FILTER, '            #[cfg(feature = "learned-scan")]\n            learned.observe(id, record);\n', ""),),
+@@ -2797,6 +2814,7 @@ EDITS = {
+         ((STEPS, "//! Compare every", "#![cfg(any())]\n//! Compare every"),),
+         ((PLANNER, "#[cfg(test)]\nmod steps;\n", ""),),
+         ((STEPS, "        assert_eq!(leaves, self.rust.leaves);\n", ""),),
++        ((STEPS, "            assert_eq!((counts, ids), ([0, 0], [7; EXCEPTIONS]));\n", ""),),
+         ((STEPS, "for id_range in [1, 3, 50, 5_000, 200_000, MAX] {", "for id_range in [1] {"),),
+         ((QUERIES, "planned(learner(&self.rust).plan(&node, cap))", "planned(learner(&self.makoto).plan(&node, cap))"),),
+         ((BINDING, "        (0..self.leaves as usize)\n", "        (0..0)\n"),),
+@@ -3331,9 +3349,13 @@ structure Cursor where
+   count : Nat
+   main : Option Interval
+ 
+-def State.cursor (f : State) (values : Interval) (main : Option Interval) : Cursor :=
+-  let outer := main.getD ⟨1, 0⟩
+-  let found := windows f values.lo values.hi outer.lo outer.hi fun _ => 0
++-- The caller lends the buffer `ids`. Without exceptions there is no call.
++def State.cursor (f : State) (values : Interval) (main : Option Interval) (ids : Words) : Cursor :=
++  let found :=
++    if f.exceptions = 0 then (ids, 0, 0)
++    else
++      let outer := main.getD ⟨1, 0⟩
++      windows f values.lo values.hi outer.lo outer.hi ids
+   ⟨found.1, 0, found.2.2, found.2.1, main⟩
+ 
+ -- One call of `Iterator::next`.
+@@ -3352,9 +3374,10 @@ def Cursor.drain : Nat → Cursor → List Interval
+     | some (r, w) => r :: drain n w
+     | none => []
+ 
+--- At most 16 IDs and the main interval precede the first `None`.
++-- At most 16 IDs and the main interval precede the first `None`. The scan
++-- lends a buffer of zeros.
+ def State.windows (f : State) (values : Interval) (main : Option Interval) : List Interval :=
+-  (f.cursor values main).drain 18
++  (f.cursor values main fun _ => 0).drain 18
+ 
+ inductive End where
+   | unbounded | included (x : Nat) | excluded (x : Nat)
+diff --git a/verification/lean/scripts/query_api.py b/verification/lean/scripts/query_api.py
+index ba061a574cbb5c9a6af5ebf5dcb0545e7ea1c32b..eb0455be5cccb4f247f60166856c419dc145553c 100644
+--- a/verification/lean/scripts/query_api.py
++++ b/verification/lean/scripts/query_api.py
+@@ -12,7 +12,7 @@ from rust_source import Cursor, body, read, reviewed_body, write_or_check
+ 
+ FENCES = {
+     ('kasumi-query/src/structured', 'pub(crate) fn fallback_candidates<', None): "c9b8fe488ebeccbfdf6bf3e7b25887a19245ad5ec5633ba3112f10d098486719",
+-    ('kasumi-query/src/learned', 'pub(super) fn candidates<', "impl Prediction<'_>"): "4b70584303dc1b34edfce2f3b0df918d0dc372152d1e47285d17ccff91993c09",
++    ('kasumi-query/src/learned', 'pub(super) fn candidates<', "impl Prediction<'_>"): "b90f1184a4a9b6bfa238162053d696d7cab23415cce65c0b2fd50c7ddd10648d",
+     ('kasumi-query/makoto/decimal/inline', 'pub fn makoto_6kasumi_7decimal_short_parts(', None): "34b39e26f159fbb819d1807bbb7ad42de3b9f1bc7a5be4fbc77531fe0ec85c7c",
+     ('kasumi-query/src/page', 'fn bytes_with(', None): "5373a5df31fbc9c1068ee8206d171dabc8711d3129f7521c239473e644f2fbb8",
+     ('kasumi-query/src/page', 'pub(crate) fn push_with_cursor_bytes<', None): "9d2164997dd362090fe5be24bd0f0b25dc3f13ed7463bb61556a218e00380f35",

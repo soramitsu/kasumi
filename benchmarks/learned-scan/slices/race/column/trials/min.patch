@@ -1,0 +1,24 @@
+--- online/src/online.mkt
++++ online/src/online.mkt
+@@ -1643,17 +1643,17 @@
+ fn any_point(data: &[[u32; 4]], key: u32) -> bool
+     requires data.len() == 256
+ {
+-    let mut found = 0u32;
++    let mut best = u32::MAX;
+     let mut i = 0usize;
+     while i < 256
+         invariant i <= 256
+         decreases 256 - i
+     {
+-        let v = data[i];
+-        found = found | (if v[0] == key { u32::MAX } else { 0u32 });
++        let v = data[i][0] ^ key;
++        best = if v < best { v } else { best };
+         i = i + 1;
+     }
+-    found != 0
++    best == 0
+ }
+ 
+ // Inspect all positions in a positive block, including duplicates. A

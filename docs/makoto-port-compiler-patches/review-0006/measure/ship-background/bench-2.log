@@ -1,0 +1,22 @@
+start Thu Dec 24 00:14:32 JST 2026  0:14  up 6 days, 14:06, 5 users, load averages: 63.16 97.90 127.96
+
+running 1 test
+test group_counts::classify::word_queries::bench_review_word_workloads ... ROUTE overlap15 many Inspect selections=250
+KERNEL many_overlap15_shipped_over pairs=30 ops_per_batch=250 cpu_makoto_ns=83438.168 cpu_rust_ns=77604.502 cpu_ratio=0.930 wall_makoto_ns=507551.082 wall_rust_ns=448803.000 wall_ratio=0.907 control_pairs=15 control_ratio=1.063 performance_pairs=0 efficiency_pairs=30 mixed_pairs=0
+CORE many_overlap15_shipped_over core=E pairs=30 cpu_makoto_ns=83438.168 cpu_rust_ns=77604.502 cpu_ratio=0.930 control_pairs=15 control_ratio=1.063 cycle_ratio=0.930 makoto_instructions=186484.2 rust_instructions=178461.7
+KERNEL many_overlap15_patched_over pairs=30 ops_per_batch=250 cpu_makoto_ns=81860.166 cpu_rust_ns=78960.584 cpu_ratio=0.982 wall_makoto_ns=743718.666 wall_rust_ns=672995.332 wall_ratio=0.863 control_pairs=15 control_ratio=1.002 performance_pairs=0 efficiency_pairs=30 mixed_pairs=0
+CORE many_overlap15_patched_over core=E pairs=30 cpu_makoto_ns=81860.166 cpu_rust_ns=78960.584 cpu_ratio=0.982 control_pairs=15 control_ratio=1.002 cycle_ratio=0.982 makoto_instructions=180922.4 rust_instructions=178706.1
+KERNEL many_overlap15_patched_vs_shipped pairs=30 ops_per_batch=250 cpu_makoto_ns=89023.086 cpu_rust_ns=90808.416 cpu_ratio=1.011 wall_makoto_ns=2826625.748 wall_rust_ns=2859754.834 wall_ratio=0.896 control_pairs=15 control_ratio=0.996 performance_pairs=0 efficiency_pairs=30 mixed_pairs=0
+CORE many_overlap15_patched_vs_shipped core=E pairs=30 cpu_makoto_ns=89023.086 cpu_rust_ns=90808.416 cpu_ratio=1.011 control_pairs=15 control_ratio=0.996 cycle_ratio=1.011 makoto_instructions=180992.5 rust_instructions=185434.0
+ROUTE pair16 many Inspect selections=250
+KERNEL many_pair16_shipped_over pairs=30 ops_per_batch=250 cpu_makoto_ns=63205.334 cpu_rust_ns=59064.998 cpu_ratio=0.941 wall_makoto_ns=67850.250 wall_rust_ns=60912.332 wall_ratio=0.942 control_pairs=15 control_ratio=1.005 performance_pairs=0 efficiency_pairs=30 mixed_pairs=0
+CORE many_pair16_shipped_over core=E pairs=30 cpu_makoto_ns=63205.334 cpu_rust_ns=59064.998 cpu_ratio=0.941 control_pairs=15 control_ratio=1.005 cycle_ratio=0.956 makoto_instructions=181996.7 rust_instructions=174927.8
+KERNEL many_pair16_patched_over pairs=30 ops_per_batch=250 cpu_makoto_ns=82738.250 cpu_rust_ns=82447.000 cpu_ratio=1.000 wall_makoto_ns=494843.332 wall_rust_ns=423586.500 wall_ratio=0.842 control_pairs=15 control_ratio=0.962 performance_pairs=0 efficiency_pairs=30 mixed_pairs=0
+CORE many_pair16_patched_over core=E pairs=30 cpu_makoto_ns=82738.250 cpu_rust_ns=82447.000 cpu_ratio=1.000 control_pairs=15 control_ratio=0.962 cycle_ratio=1.000 makoto_instructions=183466.0 rust_instructions=180020.7
+KERNEL many_pair16_patched_vs_shipped pairs=30 ops_per_batch=250 cpu_makoto_ns=95553.166 cpu_rust_ns=93817.000 cpu_ratio=0.938 wall_makoto_ns=96240.250 wall_rust_ns=95072.084 wall_ratio=0.936 control_pairs=15 control_ratio=1.014 performance_pairs=0 efficiency_pairs=30 mixed_pairs=0
+CORE many_pair16_patched_vs_shipped core=E pairs=30 cpu_makoto_ns=95553.166 cpu_rust_ns=93817.000 cpu_ratio=0.938 control_pairs=15 control_ratio=1.014 cycle_ratio=1.045 makoto_instructions=177270.6 rust_instructions=181872.7
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 607 filtered out; finished in 138.30s
+
+exit 0 Thu Dec 24 00:16:51 JST 2026  0:16  up 6 days, 14:08, 5 users, load averages: 47.16 79.49 116.00

@@ -1,0 +1,17 @@
+/// Add the first words of the pairs in a page of `2 * n` words.
+pub fn firsts(words: &[u64], n: u64) -> u64 {
+    if n > 65536 || words.len() as u64 != 2 * n {
+        return 0;
+    }
+    let count = n as usize;
+    let mut a = 0usize;
+    let mut sum: u64 = 0;
+    while a < count
+        invariant a <= count && count <= 65536 && words.len() == 2 * count
+        decreases count - a
+    {
+        sum = sum ^ words[2 * a];
+        a = a + 1;
+    }
+    sum
+}

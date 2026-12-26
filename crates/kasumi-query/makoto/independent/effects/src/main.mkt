@@ -1,0 +1,435 @@
+// Read one complete benchmark panel. Bound input size and reject truncation.
+fn read_panel(arg: usize, bytes: &mut [u8]) -> usize
+    uses fs, env
+    requires bytes.len() == 32768
+{
+    let mut path = [0u8; 4096];
+    let n = os_arg(arg, &mut path);
+    if n < 1 || n > 4096 {
+        return 0;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 1 {
+        return 0;
+    }
+    let mut end = 0usize;
+    while end < 32768
+        invariant end <= 32768
+        decreases 32768 - end
+    {
+        let got = os_read(fd, &mut bytes, end, 32768 - end);
+        if got == 0 {
+            let rc = os_close(fd);
+            if rc == 0 {
+                return end;
+            }
+            return 0;
+        }
+        if got < 0 || got > 32768 {
+            break;
+        }
+        let count = got as usize;
+        if count == 0 || count > 32768 - end {
+            break;
+        }
+        end = end + count;
+    }
+    let rc = os_close(fd);
+    0
+}
+fn is_header(line: &[u8], title: &[u8]) -> bool {
+    if line.len() != title.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < line.len()
+        invariant i <= line.len()
+        decreases line.len() - i
+    {
+        if line[i] != title[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+// Both inputs use eight scenarios with sixteen ordered queries.
+// In the trace, check stage and event counts against the driver population.
+fn valid(v: [u64; 17], index: usize, trace: bool) -> bool
+    requires index < 128
+{
+    if v[0] != (12 + index / 16) as u64 || v[1] != (index % 16) as u64 || v[3] >= 8 {
+        return false;
+    }
+    if trace {
+        let n = if v[0] < 16 { 3u64 } else { 4u64 };
+        let d = v[4];
+        if v[2] != n || d > 100000 || v[5] >= n || v[14] == 0 || v[15] == 0 || v[16] == 0 {
+            return false;
+        }
+        let edges = if d > 0 { d - 1 } else { 0u64 };
+        return v[6] >= d
+            && v[6] <= n * d
+            && v[7] <= edges
+            && v[8] <= d
+            && v[9] <= edges
+            && v[10] >= d
+            && v[10] <= n * d
+            && v[11] <= edges
+            && v[12] <= d
+            && v[13] <= edges;
+    }
+    if v[2] >= 8 {
+        return false;
+    }
+    let mut i = 4usize;
+    while i < 12
+        invariant i <= 12
+        decreases 12 - i
+    {
+        if v[i] == 0 {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+fn parse(bytes: &[u8], table: &mut [[u64; 17]], trace: bool) -> bool
+    requires bytes.len() <= 32768 && table.len() == 128
+{
+    let last = if trace { 16usize } else { 14usize };
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut v = [0u64; 17];
+    let mut content = false;
+    let mut i = 0usize;
+    while i < bytes.len()
+        invariant i <= bytes.len() && row <= 129 && col <= last && last <= 16
+        decreases bytes.len() - i
+    {
+        if row >= 129 {
+            return false;
+        }
+        let c = bytes[i];
+        if c == 10 || c == 44 {
+            if !content {
+                return false;
+            }
+            content = false;
+            if c == 10 {
+                if col != last {
+                    return false;
+                }
+                if row > 0 {
+                    if !valid(v, row - 1, trace) {
+                        return false;
+                    }
+                    table[row - 1] = v;
+                } else {
+                    let end = if i > 0 && bytes[i - 1] == 13 { i - 1 } else { i };
+                    if trace {
+                        if !is_header(
+                            &bytes[0..end],
+                            b"scenario,q,n,work,entries,driver,tests,changes,hits,jumps,true_tests,true_changes,true_hits,true_jumps,bitmap_ps,driver_ps,sample_ps",
+                        ) {
+                            return false;
+                        }
+                    } else if !is_header(
+                        &bytes[0..end],
+                        b"scenario,q,pick,heuristic,full,single,joint,bitmap,driver,fixed,adaptive,hybrid,selector,baseline,decision",
+                    ) {
+                        return false;
+                    }
+                }
+                row = row + 1;
+                col = 0;
+                v = [0u64; 17];
+            } else {
+                if col >= last {
+                    return false;
+                }
+                col = col + 1;
+            }
+        } else if c == 13 {
+            if i + 1 >= bytes.len() || bytes[i + 1] != 10 {
+                return false;
+            }
+        } else if row == 0 {
+            if c < 33 || c > 126 {
+                return false;
+            }
+            content = true;
+        } else {
+            if c < 48 || c > 57 || v[col] > 100000000000 {
+                return false;
+            }
+            v[col] = 10 * v[col] + ((c - 48) as u64);
+            content = true;
+        }
+        i = i + 1;
+    }
+    if row == 128 && col == last && content && valid(v, 127, trace) {
+        table[127] = v;
+        return true;
+    }
+    row == 129 && col == 0 && !content
+}
+fn column(v: u64)
+    uses io
+{
+    print_str(",");
+    print_uint(v);
+}
+
+fn columns(v: &[u64])
+    uses io
+{
+    let mut i = 0usize;
+    while i < v.len()
+        invariant i <= v.len()
+        decreases v.len() - i
+    {
+        column(v[i]);
+        i = i + 1;
+    }
+}
+
+fn flag(b: bool) -> u64 {
+    if b { 1u64 } else { 0u64 }
+}
+
+fn gap(a: u64, b: u64) -> u64 {
+    if a >= b { a - b } else { b - a }
+}
+fn signed_column(a: u64, b: u64)
+    uses io
+{
+    if a >= b {
+        column(a - b);
+    } else {
+        print_str(",-");
+        print_uint(b - a);
+    }
+}
+fn selected(i: usize) -> bool {
+    let q = i % 16;
+    i % 32 < 16 && (q == 1 || (q >= 3 && q <= 14))
+}
+fn load_data(file: usize, v: &mut [[u64; 17]], trace: bool) -> bool
+    uses fs, env
+    requires v.len() == 128
+{
+    let mut bytes = [0u8; 32768];
+    let n = read_panel(file, &mut bytes);
+    if n == 0 || n > 32768 {
+        return false;
+    }
+    let ok = parse(&bytes[0..n], &mut v, trace);
+    ok
+}
+
+// Strictly lower bitmap cost selects the bitmap. All ties use the driver.
+fn choose_driver(driver: u64, bitmap: u64) -> bool {
+    driver <= bitmap
+}
+
+fn paired(a: [u64; 17], b: [u64; 17]) -> bool {
+    let n = a[2];
+    let h = b[12];
+    let d = a[4];
+    if n < 3 || n > 4 || d == 0 || d > 100000 || h >= d {
+        return false;
+    }
+    let aligned = if n == 3 { 3 * d } else { 4 * d };
+    let residual = if n == 3 { 2 * h } else { 3 * h };
+    let reflected = d + residual;
+    // All predictions except the separately sampled driver cost agree.
+    if n != b[2]
+        || a[5] != n - 1
+        || d != b[4]
+        || a[5] != b[5]
+        || a[6] != b[6]
+        || a[7] != b[7]
+        || a[8] != b[8]
+        || a[9] != b[9]
+        || a[13] != b[13]
+        || a[14] != b[14]
+        || a[15] != b[15] {
+        return false;
+    }
+    // Every aligned driver row passes. Every reflected miss stops at 0.
+    a[10] == aligned && a[11] == 0 && a[12] == d && b[10] == reflected
+}
+
+// Return the least winning executor ID, number of winners and a bit set.
+fn fastest(x: [u64; 17]) -> [u64; 3] {
+    let mut best = x[4];
+    let mut first = 0u64;
+    let mut ties = 0u64;
+    let mut mask = 0u64;
+    let mut bit = 1u64;
+    let mut j = 0usize;
+    while j < 8
+        invariant j <= 8
+        decreases 8 - j
+    {
+        let t = x[4 + j];
+        if t < best {
+            best = t;
+            first = j as u64;
+            ties = 0;
+            mask = 0;
+        }
+        if t == best {
+            ties = ties +% 1;
+            mask = mask +% bit;
+        }
+        bit = 2 *% bit;
+        j = j + 1;
+    }
+    let answer = [first, ties, mask];
+    return answer;
+}
+
+// Sum absolute errors over both sides, retaining paired error floors
+// from |a - x| + |b - x| >= |a - b| for every common prediction x.
+fn accumulate(row: &mut [u64], a: [u64; 17], b: [u64; 17], u: [u64; 17], v: [u64; 17])
+    requires row.len() == 34
+{
+    let x = choose_driver(u[8], u[7]);
+    let y = choose_driver(v[8], v[7]);
+    let p = choose_driver(a[15], a[14]);
+    let l = choose_driver(a[16], a[14]);
+    let r = choose_driver(b[16], b[14]);
+    let tx = u[7] == u[8];
+    let ty = v[7] == v[8];
+    let strict = !tx && !ty;
+    let f = fastest(u);
+    let g = fastest(v);
+    row[0] = row[0] +% 1;
+    row[1] = row[1] +% a[4];
+    row[2] = row[2] +% a[6];
+    row[3] = row[3] +% a[10];
+    row[4] = row[4] +% b[10];
+    row[5] = row[5] +% gap(a[6], a[10]) +% gap(b[6], b[10]);
+    row[6] = row[6] +% gap(a[10], b[10]);
+    row[7] = row[7] +% a[8];
+    row[8] = row[8] +% a[12];
+    row[9] = row[9] +% b[12];
+    row[10] = row[10] +% gap(a[8], a[12]) +% gap(b[8], b[12]);
+    row[11] = row[11] +% gap(a[12], b[12]);
+    row[12] = row[12] +% gap(a[7], a[11]) +% gap(b[7], b[11]);
+    row[13] = row[13] +% gap(a[9], a[13]) +% gap(b[9], b[13]);
+    row[14] = row[14] +% flag(tx) +% flag(ty);
+    row[15] = row[15] +% flag(tx || ty);
+    row[16] = row[16] +% flag(x != y);
+    row[17] = row[17] +% flag(!x && y);
+    row[18] = row[18] +% flag(x != y && strict);
+    row[19] = row[19] +% flag(l != r);
+    row[20] = row[20] +% flag(x != y && l == x && r == y);
+    row[21] = row[21] +% flag(x != y && l == x && r == y && strict);
+    row[22] = row[22] +% flag(l != r && x == y);
+    row[23] = row[23] +% flag(l != r && x != y && l != x);
+    row[24] = row[24] +% flag(p == x || tx) +% flag(p == y || ty);
+    row[25] = row[25] +% flag(l == x || tx) +% flag(r == y || ty);
+    row[26] = row[26] +% flag(f[1] > 1) +% flag(g[1] > 1);
+    row[27] = row[27] +% flag(f[0] != g[0]);
+    row[28] = row[28] +% flag(f[2] != g[2]);
+    row[29] = row[29] +% flag((f[2] & g[2]) == 0);
+    row[30] = row[30] +% flag(f[1] == 1 && g[1] == 1 && f[0] != g[0]);
+    row[31] = row[31] +% flag(u[8] > v[8]);
+    row[32] = row[32] +% flag(u[8] == v[8]);
+    row[33] = row[33] +% flag(u[8] < v[8]);
+}
+
+// The parser bounds each clock below 10^13 ns. Offset signed differences
+// for sorting, then undo twice the offset when printing both central ranks.
+fn insert(v: &mut [u64], n: usize, aligned: u64, reflected: u64)
+    requires v.len() == 52 && n < 52
+{
+    let value = 10000000000000u64 +% aligned -% reflected;
+    let mut i = n;
+    while i > 0 && v[i - 1] > value
+        invariant i <= n
+        decreases i
+    {
+        v[i] = v[i - 1];
+        i = i - 1;
+    }
+    v[i] = value;
+}
+
+fn main() -> u8
+    uses env, fs, io
+{
+    let mut trace = [[0u64; 17]; 128];
+    let mut clocks = [[0u64; 17]; 128];
+    let mut extra = [0u8; 4096];
+    let opt = os_arg(3, &mut extra);
+    if opt != -2 {
+        return 1;
+    }
+    let tm = load_data(1, &mut clocks, false);
+    let tr = load_data(2, &mut trace, true);
+    if !tr || !tm {
+        return 2;
+    }
+    let mut i = 0usize;
+    while i < 128
+        invariant i <= 128
+        decreases 128 - i
+    {
+        if trace[i][3] != clocks[i][3] {
+            return 3;
+        }
+        if selected(i) && (i >= 112 || !paired(trace[i], trace[i + 16])) {
+            return 4;
+        }
+        i = i + 1;
+    }
+    print_str(
+        "aligned,pairs,entries,tests,aligned_tests,reflected_tests,tests_abs_error,tests_floor,hits,aligned_hits,reflected_hits,hits_abs_error,hits_floor,changes_abs_error,jumps_abs_error,clock_ties,tied_pairs,actual_flips,to_driver,strict_flips,sample_flips,sample_flip_hits,sample_strict_hits,sample_false_flips,sample_reverse_flips,independent_correct,sample_correct,fastest_ties,fastest_id_changes,fastest_set_changes,disjoint_fastest,unique_changes,driver_faster,driver_ties,driver_slower,twice_median_driver_gain_ns,twice_median_bitmap_gain_ns",
+    );
+    println();
+    let mut g = 0usize;
+    while g < 5
+        invariant g <= 5
+        decreases 5 - g
+    {
+        let mut row = [0u64; 34];
+        let mut driver = [0u64; 52];
+        let mut bitmap = [0u64; 52];
+        let mut count = 0usize;
+        let mut j = 0usize;
+        while j < 112
+            invariant j <= 112 && count <= 52
+            decreases 112 - j
+        {
+            if selected(j) && (g == 4 || j / 32 == g) {
+                if count >= 52 {
+                    return 5;
+                }
+                let u = clocks[j];
+                let v = clocks[j + 16];
+                accumulate(&mut row, trace[j], trace[j + 16], u, v);
+                insert(&mut driver, count, u[8], v[8]);
+                insert(&mut bitmap, count, u[7], v[7]);
+                count = count + 1;
+            }
+            j = j + 1;
+        }
+        if count == 0 || count != (if g == 4 { 52usize } else { 13usize }) {
+            return 5;
+        }
+        let low = (count - 1) / 2;
+        let high = count / 2;
+        print_uint(if g == 4 { 99u64 } else { (12 + 2 * g) as u64 });
+        columns(&row);
+        signed_column(driver[low] +% driver[high], 20000000000000);
+        signed_column(bitmap[low] +% bitmap[high], 20000000000000);
+        println();
+        g = g + 1;
+    }
+    0
+}

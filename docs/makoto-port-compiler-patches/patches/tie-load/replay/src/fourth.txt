@@ -1,0 +1,4 @@
+        // An eight-byte ID has the same word twice, so a tie there ties again and
+        // the width needs no case of its own.
+        let tails = Some(|| (tail, end()));
+        return inline::lazy_ordering_makoto_6kasumi_5words_pair(left, right, tails);

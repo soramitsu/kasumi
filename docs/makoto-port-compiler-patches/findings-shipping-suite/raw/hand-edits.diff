@@ -1,0 +1,707 @@
+diff -ruN -x target -x .git ../fullsuite/frozen/crates/kasumi-query/build.rs k/kasumi/crates/kasumi-query/build.rs
+--- ../fullsuite/frozen/crates/kasumi-query/build.rs	2026-12-24 05:59:25
++++ k/kasumi/crates/kasumi-query/build.rs	2026-12-24 09:40:12
+@@ -16,6 +16,8 @@
+         ("field", "makoto/field/field.c"),
+         #[cfg(feature = "makoto-tuples")]
+         ("tuple", "makoto/tuples/tuple.c"),
++        #[cfg(feature = "makoto-tuples")]
++        ("tupleplain", "makoto/tuples/plain.c"),
+         #[cfg(feature = "makoto-decimal")]
+         ("decimal", "makoto/decimal/decimal.c"),
+         #[cfg(feature = "makoto-exact")]
+diff -ruN -x target -x .git ../fullsuite/frozen/crates/kasumi-query/makoto/request/inline.rs k/kasumi/crates/kasumi-query/makoto/request/inline.rs
+--- ../fullsuite/frozen/crates/kasumi-query/makoto/request/inline.rs	2026-12-20 23:16:59
++++ k/kasumi/crates/kasumi-query/makoto/request/inline.rs	2026-12-24 09:40:11
+@@ -3,7 +3,7 @@
+ #[inline(always)]
+ #[allow(dead_code)]
+ pub fn prefix_makoto_6kasumi_7request_ranks<'a>(v0: bool, v1: impl FnOnce() -> Option<&'a [u8]>) -> bool {
+-    #[inline(never)]
++    #[inline(always)]
+     fn matches(b: &[u8]) -> bool {
+         b.first_chunk::<8>().is_some_and(|h| *h == 3420028085488415535u64.to_be_bytes())
+     }
+diff -ruN -x target -x .git ../fullsuite/frozen/crates/kasumi-query/makoto/tuples/plain.c k/kasumi/crates/kasumi-query/makoto/tuples/plain.c
+--- ../fullsuite/frozen/crates/kasumi-query/makoto/tuples/plain.c	1970-01-01 09:00:00
++++ k/kasumi/crates/kasumi-query/makoto/tuples/plain.c	2026-12-24 09:40:12
+@@ -0,0 +1,318 @@
++/* Generated from Makoto Core. */
++#include <stdint.h>
++#include <stddef.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <limits.h>
++#include <string.h>
++_Static_assert(CHAR_BIT == 8 && UCHAR_MAX == 255, "byte width");
++_Static_assert(sizeof(uint8_t) == 1 && sizeof(uint16_t) == 2 &&
++               sizeof(uint32_t) == 4 && sizeof(uint64_t) == 8, "word widths");
++_Static_assert(INT64_MIN == -INT64_MAX - 1, "signed interpretation");
++_Static_assert(sizeof(unsigned int) <= sizeof(uint64_t), "unsigned arithmetic promotions");
++_Static_assert(sizeof(void *) == 8 && sizeof(uintptr_t) == 8 &&
++               sizeof(size_t) == 8, "target pointer and length widths");
++
++#if defined(__clang__) || defined(__GNUC__)
++#define MK_UNUSED_LOCAL __attribute__((unused))
++#else
++#define MK_UNUSED_LOCAL
++#endif
++
++
++typedef struct { uint8_t sentinel; } mk_unit;
++_Static_assert(sizeof(mk_unit) == 1, "mk_unit layout");
++typedef struct { uint8_t *data; uint64_t len; } mk_slice_uint8_t;
++_Static_assert(offsetof(mk_slice_uint8_t, data) == 0 && offsetof(mk_slice_uint8_t, len) == 8 && sizeof(mk_slice_uint8_t) == 16, "mk_slice_uint8_t layout");
++
++static mk_unit mk_fn5(void);
++static uint8_t mk_fn6(uint8_t v0, uint8_t v1, uint8_t v2);
++static inline __attribute__((always_inline)) uint8_t mk_fn7(mk_slice_uint8_t *v0, mk_slice_uint8_t *v1);
++static inline __attribute__((always_inline)) uint8_t mk_fn8(mk_slice_uint8_t *v0, mk_slice_uint8_t *v1, uint8_t v2, mk_slice_uint8_t *v3, uint8_t v4, mk_slice_uint8_t *v5, uint8_t v6);
++static uint8_t mk_fn9(mk_slice_uint8_t *v0, mk_slice_uint8_t *v1, uint8_t v2);
++static uint64_t mk_fn10(uint8_t v0, mk_slice_uint8_t *v1, mk_slice_uint8_t *v2);
++
++static inline uint64_t mk_i_mask(unsigned width) {
++    return UINT64_MAX >> ((64U - width) & 63U);
++}
++
++static inline uint64_t mk_i_narrow(uint64_t x, unsigned width) {
++    return x & mk_i_mask(width);
++}
++
++
++
++static mk_unit mk_fn5(void) {
++    return (mk_unit){0};
++}
++static uint8_t mk_fn6(uint8_t v0, uint8_t v1, uint8_t v2) {
++    (void)&v0;
++    (void)&v1;
++    (void)&v2;
++    uint8_t v3;
++    (void)&v3;
++    uint8_t v4;
++    (void)&v4;
++    v3 = ((v0) == (UINT64_C(0)));
++    if (v3) {
++        v4 = ((v2) == (UINT64_C(0)));
++        if (v4) {
++            return UINT64_C(1);
++        }
++        return UINT64_C(0);
++    }
++    return v1;
++}
++static inline __attribute__((always_inline)) uint8_t mk_fn7(mk_slice_uint8_t *v0, mk_slice_uint8_t *v1) {
++    mk_slice_uint8_t view0 = *v0;
++    v0 = &view0;
++    mk_slice_uint8_t view1 = *v1;
++    v1 = &view1;
++    uint64_t na = v0->len, nb = v1->len;
++    size_t n = na < nb ? na : nb;
++    const uint8_t *a = v0->data, *b = v1->data;
++    int order = 0;
++    if (n > 16) {
++        order = memcmp(a, b, n);
++    }
++    else if (n >= 8) {
++        order = memcmp(a, b, 8);
++        if (!order) order = memcmp(a + (n - 8), b + (n - 8), 8);
++    }
++    else if (n >= 4) {
++        order = memcmp(a, b, 4);
++        if (!order) order = memcmp(a + (n - 4), b + (n - 4), 4);
++    }
++    else if (n >= 2) {
++        order = memcmp(a, b, 2);
++        if (!order) order = (int)a[n - 1] - (int)b[n - 1];
++    }
++    else if (n) order = (int)a[0] - (int)b[0];
++    int sign = order ? (order > 0) - (order < 0) : (na > nb) - (na < nb);
++    return (uint8_t)(1 + sign);
++}
++static inline __attribute__((always_inline)) uint8_t mk_fn8(mk_slice_uint8_t *v0, mk_slice_uint8_t *v1, uint8_t v2, mk_slice_uint8_t *v3, uint8_t v4, mk_slice_uint8_t *v5, uint8_t v6) {
++    mk_slice_uint8_t view0 = *v0;
++    v0 = &view0;
++    mk_slice_uint8_t view1 = *v1;
++    v1 = &view1;
++    mk_slice_uint8_t view3 = *v3;
++    v3 = &view3;
++    mk_slice_uint8_t view5 = *v5;
++    v5 = &view5;
++    (void)&v0;
++    (void)&v1;
++    (void)&v2;
++    (void)&v3;
++    (void)&v4;
++    (void)&v5;
++    (void)&v6;
++    MK_UNUSED_LOCAL uint64_t v7, v10, v28;
++    MK_UNUSED_LOCAL uint8_t v8, v9, v11, v12, v14, v15, v16, v17, v18, v19, v20, v22, v23, v24, v25, v26;
++    MK_UNUSED_LOCAL uint8_t v27, v29, v31, v32, v33, v34, v35, v36, v37;
++    v7 = (*v0).len;
++    v8 = ((v7) == (UINT64_C(0)));
++    if (v8) {
++        v9 = 1;
++    }
++    else {
++        v10 = (*v0).len;
++        v11 = ((uint64_t)(v10) > (uint64_t)(UINT64_C(720)));
++        v9 = v11;
++    }
++    if (v9) {
++        return UINT64_C(0);
++    }
++    v12 = !(((v2) == (UINT64_C(0))));
++    if (v12) {
++        v14 = mk_fn7(&((*v0)), &((*v1)));
++        v15 = ((v14) == (UINT64_C(0)));
++        if (v15) {
++            v16 = 1;
++        }
++        else {
++            v17 = ((v2) == (UINT64_C(2)));
++            if (v17) {
++                v19 = ((v14) == (UINT64_C(1)));
++                v18 = v19;
++            }
++            else {
++                v18 = 0;
++            }
++            v16 = v18;
++        }
++        if (v16) {
++            return UINT64_C(0);
++        }
++    }
++    v20 = !(((v4) == (UINT64_C(0))));
++    if (v20) {
++        v22 = mk_fn7(&((*v0)), &((*v3)));
++        v23 = ((v22) == (UINT64_C(2)));
++        if (v23) {
++            v24 = 1;
++        }
++        else {
++            v25 = ((v4) == (UINT64_C(2)));
++            if (v25) {
++                v27 = ((v22) == (UINT64_C(1)));
++                v26 = v27;
++            }
++            else {
++                v26 = 0;
++            }
++            v24 = v26;
++        }
++        if (v24) {
++            return UINT64_C(0);
++        }
++    }
++    v28 = (*v5).len;
++    v29 = !(((v28) == (UINT64_C(0))));
++    if (v29) {
++        v31 = mk_fn7(&((*v0)), &((*v5)));
++        v32 = ((v6) == (UINT64_C(0)));
++        if (v32) {
++            v34 = !(((v31) == (UINT64_C(2))));
++            v33 = v34;
++        }
++        else {
++            v33 = 0;
++        }
++        if (v33) {
++            return UINT64_C(0);
++        }
++        v35 = !(((v6) == (UINT64_C(0))));
++        if (v35) {
++            v37 = !(((v31) == (UINT64_C(0))));
++            v36 = v37;
++        }
++        else {
++            v36 = 0;
++        }
++        if (v36) {
++            return UINT64_C(0);
++        }
++    }
++    return UINT64_C(1);
++}
++static uint8_t mk_fn9(mk_slice_uint8_t *v0, mk_slice_uint8_t *v1, uint8_t v2) {
++    mk_slice_uint8_t view0 = *v0;
++    v0 = &view0;
++    mk_slice_uint8_t view1 = *v1;
++    v1 = &view1;
++    (void)&v0;
++    (void)&v1;
++    (void)&v2;
++    uint8_t v3;
++    (void)&v3;
++    v3 = mk_fn8(&((*v0)), &((*v0)), UINT64_C(0), &((*v0)), UINT64_C(0), &((*v1)), v2);
++    return v3;
++}
++static uint64_t mk_fn10(uint8_t v0, mk_slice_uint8_t *v1, mk_slice_uint8_t *v2) {
++    mk_slice_uint8_t view1 = *v1;
++    v1 = &view1;
++    mk_slice_uint8_t view2 = *v2;
++    v2 = &view2;
++    (void)&v0;
++    (void)&v1;
++    (void)&v2;
++    MK_UNUSED_LOCAL uint64_t v3, v5, v9, v10, v11, v13, v15, v17, v18, v19, v21, v23, v24, v25, v26, v27;
++    MK_UNUSED_LOCAL uint64_t v28, v30, v31, v32, v33, v35, v36;
++    MK_UNUSED_LOCAL uint8_t v4, v6, v7, v8, v12, v14, v16, v20, v22, v29, v34;
++    v3 = (*v2).len;
++    v4 = ((v3) == (UINT64_C(0)));
++    if (v4) {
++        return UINT64_C(0);
++    }
++    v5 = (UINT64_C(0));
++    (*v2).data[v5] = v0;
++    v6 = ((uint64_t)(v0) < (uint64_t)(UINT64_C(4)));
++    if (v6) {
++        v7 = 1;
++    }
++    else {
++        v8 = ((uint64_t)(v0) > (uint64_t)(UINT64_C(5)));
++        v7 = v8;
++    }
++    if (v7) {
++        return UINT64_C(1);
++    }
++    v9 = UINT64_C(1);
++    v10 = UINT64_C(0);
++    for (;;) {
++        v11 = (*v1).len;
++        v12 = ((uint64_t)(v10) < (uint64_t)(v11));
++        if (!(v12)) break;
++        v13 = (*v2).len;
++        v14 = ((v9) == (v13));
++        if (v14) {
++            return UINT64_C(0);
++        }
++        v15 = (v10);
++        v16 = (*v1).data[v15];
++        v17 = (v9);
++        (*v2).data[v17] = v16;
++        v18 = v9;
++        v19 = mk_i_narrow((uint64_t)(v18) + (uint64_t)(UINT64_C(1)), 64);
++        v9 = v19;
++        v20 = ((v16) == (UINT64_C(0)));
++        if (v20) {
++            v21 = (*v2).len;
++            v22 = ((v9) == (v21));
++            if (v22) {
++                return UINT64_C(0);
++            }
++            v23 = (v9);
++            (*v2).data[v23] = UINT64_C(255);
++            v24 = v9;
++            v25 = mk_i_narrow((uint64_t)(v24) + (uint64_t)(UINT64_C(1)), 64);
++            v9 = v25;
++        }
++        v26 = v10;
++        v27 = mk_i_narrow((uint64_t)(v26) + (uint64_t)(UINT64_C(1)), 64);
++        v10 = v27;
++    }
++    v28 = (*v2).len;
++    v29 = ((v9) == (v28));
++    if (v29) {
++        return UINT64_C(0);
++    }
++    v30 = (v9);
++    (*v2).data[v30] = UINT64_C(0);
++    v31 = v9;
++    v32 = mk_i_narrow((uint64_t)(v31) + (uint64_t)(UINT64_C(1)), 64);
++    v9 = v32;
++    v33 = (*v2).len;
++    v34 = ((v9) == (v33));
++    if (v34) {
++        return UINT64_C(0);
++    }
++    v35 = (v9);
++    (*v2).data[v35] = UINT64_C(1);
++    v36 = mk_i_narrow((uint64_t)(v9) + (uint64_t)(UINT64_C(1)), 64);
++    return v36;
++}
++static __attribute__((unused)) void mk_library_inventory(void) {
++    (void)&mk_fn5;
++    (void)&mk_fn6;
++    (void)&mk_fn7;
++    (void)&mk_fn8;
++    (void)&mk_fn9;
++    (void)&mk_fn10;
++}
++__attribute__((visibility("default"))) uint8_t plain_tuple_inclusive(uint8_t v0, uint8_t v1, uint8_t v2) {
++    return mk_fn6(v0, v1, v2);
++}
++__attribute__((visibility("default"))) uint8_t plain_tuple_compare(const mk_slice_uint8_t *v0, const mk_slice_uint8_t *v1) {
++    return mk_fn7((mk_slice_uint8_t *)v0, (mk_slice_uint8_t *)v1);
++}
++__attribute__((visibility("default"))) uint8_t plain_tuple_valid_row(const mk_slice_uint8_t *v0, const mk_slice_uint8_t *v1, uint8_t v2, const mk_slice_uint8_t *v3, uint8_t v4, const mk_slice_uint8_t *v5, uint8_t v6) {
++    return mk_fn8((mk_slice_uint8_t *)v0, (mk_slice_uint8_t *)v1, v2, (mk_slice_uint8_t *)v3, v4, (mk_slice_uint8_t *)v5, v6);
++}
++__attribute__((visibility("default"))) uint8_t plain_tuple_valid_step(const mk_slice_uint8_t *v0, const mk_slice_uint8_t *v1, uint8_t v2) {
++    return mk_fn9((mk_slice_uint8_t *)v0, (mk_slice_uint8_t *)v1, v2);
++}
++__attribute__((visibility("default"))) uint64_t plain_tuple_part(uint8_t v0, const mk_slice_uint8_t *v1, mk_slice_uint8_t *v2) {
++    return mk_fn10(v0, (mk_slice_uint8_t *)v1, v2);
++}
+diff -ruN -x target -x .git ../fullsuite/frozen/crates/kasumi-query/src/exact/bench.rs k/kasumi/crates/kasumi-query/src/exact/bench.rs
+--- ../fullsuite/frozen/crates/kasumi-query/src/exact/bench.rs	2026-12-20 00:15:35
++++ k/kasumi/crates/kasumi-query/src/exact/bench.rs	2026-12-24 09:40:11
+@@ -5,6 +5,28 @@
+ use super::*;
+ use crate::paired_bench::compare;
+ 
++#[allow(clippy::all, unused)]
++mod flat {
++    include!("flat.rs");
++}
++
++/// The generated addition without the source's shortcut for exponent 0.
++struct Flat;
++impl Arithmetic for Flat {
++    #[inline(always)]
++    fn add(a: i128, a_exp: i64, b: i128, b_exp: i64) -> Option<i128> {
++        let mut out = (0u64, 0u64);
++        let ok = flat::flat_add(
++            (a >> 64) as u64, a as u64, a_exp as u64,
++            (b >> 64) as u64, b as u64, b_exp as u64,
++            &mut out.0, &mut out.1,
++        );
++        (ok == 1).then_some((i128::from(out.0) << 64) | i128::from(out.1))
++    }
++    fn compare(a: i128, x: i64, b: i128, y: i64) -> Option<Ordering> { Rust::compare(a, x, b, y) }
++    fn average(a: i128, x: i64, n: u64, y: i64) -> Option<(i128, i64)> { Rust::average(a, x, n, y) }
++}
++
+ #[derive(Debug, PartialEq)]
+ struct Summary {
+     min: usize,
+@@ -69,6 +91,13 @@
+ 
+ fn components(name: &str, cases: &[Vec<Exact>]) {
+     compare(
++        &format!("exactflat_{name}_sum"),
++        cases,
++        32,
++        |g| sum::<Flat>(g),
++        |g| sum::<Rust>(g),
++    );
++    compare(
+         &format!("exact_{name}_sum"),
+         cases,
+         32,
+@@ -191,6 +220,29 @@
+         if let Exact::Small { scale, .. } = value {
+             *scale = random.below(10) as i64 - 2;
+         }
++    }
++    if !C {
++        // The same scales in every row after the first: each addition scales
++        // one side, as in the mixed groups, and no branch depends on the row.
++        for (name, first, rest) in [("skew", 7, 3), ("flip", 3, 7)] {
++            let mut group = amounts.clone();
++            for rows in &mut group {
++                for (i, value) in rows.iter_mut().enumerate() {
++                    if let Exact::Small { scale, .. } = value {
++                        *scale = if i == 0 { first } else { rest };
++                    }
++                }
++            }
++            compare(&format!("exact_group_{name}_sum"), &group, 32,
++                |g| sum::<Kernel<false>>(g), |g| sum::<Rust>(g));
++        }
++        // Mixed scales below a fixed largest scale held by the first row.
++        let mut group = mixed.clone();
++        for rows in &mut group {
++            if let Exact::Small { scale, .. } = &mut rows[0] { *scale = 8; }
++        }
++        compare("exact_group_below_sum", &group, 32,
++            |g| sum::<Kernel<false>>(g), |g| sum::<Rust>(g));
+     }
+     let mut wide = mixed.clone();
+     for group in &mut wide {
+diff -ruN -x target -x .git ../fullsuite/frozen/crates/kasumi-query/src/exact/flat.rs k/kasumi/crates/kasumi-query/src/exact/flat.rs
+--- ../fullsuite/frozen/crates/kasumi-query/src/exact/flat.rs	1970-01-01 09:00:00
++++ k/kasumi/crates/kasumi-query/src/exact/flat.rs	2026-12-24 09:40:11
+@@ -0,0 +1,179 @@
++#[inline(always)]
++#[allow(unused_mut, unused_variables, unused_assignments)]
++pub fn flat_add(v0: u64, v1: u64, v2: u64, v3: u64, v4: u64, v5: u64, v6: &mut u64, v7: &mut u64) -> u32 {
++    #[inline(always)]
++    #[allow(unused_mut, unused_variables, unused_assignments)]
++    #[allow(clippy::needless_return, clippy::too_many_arguments)]
++    fn helper6(v0: u64, v1: u64) -> i128 {
++        let mut v2: i128;
++        let mut v3: i128;
++        let mut v4: i128;
++        let mut v5: i128;
++        v2 = v0 as i128;
++        v3 = v2 << 64u32;
++        v4 = v1 as i128;
++        v5 = v3 | v4;
++        return v5;
++    }
++    #[inline(always)]
++    #[allow(unused_mut, unused_variables, unused_assignments)]
++    #[allow(clippy::needless_return, clippy::too_many_arguments)]
++    fn helper8(v0: u64, v1: u64, v2: u64, v3: &mut u64, v4: &mut u64) -> u32 {
++        let mut v5: bool;
++        let mut v6: i128;
++        let mut v7: i128;
++        let mut v8: u32;
++        let mut v9: u32;
++        let mut v10: bool;
++        let mut v11: i128;
++        let mut v12: u64;
++        let mut v13: u64;
++        v6 = 0i128;
++        let arg0 = v0;
++        let arg1 = v1;
++        v7 = helper6(arg0, arg1);
++        let arg0 = v7;
++        let arg1 = v2;
++        v8 = helper7(arg0, arg1, &mut v6);
++        v9 = v8;
++        v10 = v9 == 0u32;
++        if v10 {
++            return 0u32;
++        }
++        v11 = v6 >> 64u32;
++        v12 = v11 as u64;
++        *v3 = v12;
++        v13 = v6 as u64;
++        *v4 = v13;
++        return 1u32;
++    }
++    #[inline(always)]
++    #[allow(unused_mut, unused_variables, unused_assignments)]
++    #[allow(clippy::needless_return, clippy::too_many_arguments)]
++    fn helper7(v0: i128, v1: u64, v2: &mut i128) -> u32 {
++        const POWERS: [(i128, u128, i128); 39] = [
++            (-170141183460469231731687303715884105728, 340282366920938463463374607431768211455, 1),
++            (-17014118346046923173168730371588410572, 34028236692093846346337460743176821144, 10),
++            (-1701411834604692317316873037158841057, 3402823669209384634633746074317682114, 100),
++            (-170141183460469231731687303715884105, 340282366920938463463374607431768210, 1000),
++            (-17014118346046923173168730371588410, 34028236692093846346337460743176820, 10000),
++            (-1701411834604692317316873037158841, 3402823669209384634633746074317682, 100000),
++            (-170141183460469231731687303715884, 340282366920938463463374607431768, 1000000),
++            (-17014118346046923173168730371588, 34028236692093846346337460743176, 10000000),
++            (-1701411834604692317316873037158, 3402823669209384634633746074316, 100000000),
++            (-170141183460469231731687303715, 340282366920938463463374607430, 1000000000),
++            (-17014118346046923173168730371, 34028236692093846346337460742, 10000000000),
++            (-1701411834604692317316873037, 3402823669209384634633746074, 100000000000),
++            (-170141183460469231731687303, 340282366920938463463374606, 1000000000000),
++            (-17014118346046923173168730, 34028236692093846346337460, 10000000000000),
++            (-1701411834604692317316873, 3402823669209384634633746, 100000000000000),
++            (-170141183460469231731687, 340282366920938463463374, 1000000000000000),
++            (-17014118346046923173168, 34028236692093846346336, 10000000000000000),
++            (-1701411834604692317316, 3402823669209384634632, 100000000000000000),
++            (-170141183460469231731, 340282366920938463462, 1000000000000000000),
++            (-17014118346046923173, 34028236692093846346, 10000000000000000000),
++            (-1701411834604692317, 3402823669209384634, 100000000000000000000),
++            (-170141183460469231, 340282366920938462, 1000000000000000000000),
++            (-17014118346046923, 34028236692093846, 10000000000000000000000),
++            (-1701411834604692, 3402823669209384, 100000000000000000000000),
++            (-170141183460469, 340282366920938, 1000000000000000000000000),
++            (-17014118346046, 34028236692092, 10000000000000000000000000),
++            (-1701411834604, 3402823669208, 100000000000000000000000000),
++            (-170141183460, 340282366920, 1000000000000000000000000000),
++            (-17014118346, 34028236692, 10000000000000000000000000000),
++            (-1701411834, 3402823668, 100000000000000000000000000000),
++            (-170141183, 340282366, 1000000000000000000000000000000),
++            (-17014118, 34028236, 10000000000000000000000000000000),
++            (-1701411, 3402822, 100000000000000000000000000000000),
++            (-170141, 340282, 1000000000000000000000000000000000),
++            (-17014, 34028, 10000000000000000000000000000000000),
++            (-1701, 3402, 100000000000000000000000000000000000),
++            (-170, 340, 1000000000000000000000000000000000000),
++            (-17, 34, 10000000000000000000000000000000000000),
++            (-1, 2, 100000000000000000000000000000000000000),
++        ];
++        let Some(&(low, span, factor)) = POWERS.get(v1 as usize) else { return 0; };
++        if v0.wrapping_sub(low) as u128 > span { return 0; }
++        *v2 = v0.wrapping_mul(factor);
++        1
++    }
++    #[inline(always)]
++    #[allow(unused_mut, unused_variables, unused_assignments)]
++    #[allow(clippy::needless_return, clippy::too_many_arguments)]
++    fn helper9(v0: i128, v1: i128, v2: &mut i128) -> u32 {
++        if let Some(sum) = v0.checked_add(v1) {
++            *v2 = sum;
++            1
++        }
++        else {
++            0
++        }
++    }
++    let mut v8: u64;
++    let mut v9: u64;
++    let mut v10: u64;
++    let mut v11: u64;
++    let mut v12: u32;
++    let mut v13: u32;
++    let mut v14: bool;
++    let mut v15: u32;
++    let mut v16: u32;
++    let mut v17: bool;
++    let mut v18: i128;
++    let mut v19: i128;
++    let mut v20: i128;
++    let mut v21: i128;
++    let mut v22: i128;
++    let mut v23: u32;
++    let mut v24: u32;
++    let mut v25: bool;
++    let mut v26: i128;
++    let mut v27: u64;
++    let mut v28: u64;
++    v8 = 0u64;
++    v9 = 0u64;
++    v10 = 0u64;
++    v11 = 0u64;
++    let arg0 = v0;
++    let arg1 = v1;
++    let arg2 = v2;
++    v12 = helper8(arg0, arg1, arg2, &mut v8, &mut v9);
++    v13 = v12;
++    v14 = v13 == 0u32;
++    if v14 {
++        return 0u32;
++    }
++    let arg0 = v3;
++    let arg1 = v4;
++    let arg2 = v5;
++    v15 = helper8(arg0, arg1, arg2, &mut v10, &mut v11);
++    v16 = v15;
++    v17 = v16 == 0u32;
++    if v17 {
++        return 0u32;
++    }
++    let arg0 = v8;
++    let arg1 = v9;
++    v18 = helper6(arg0, arg1);
++    v19 = v18;
++    let arg0 = v10;
++    let arg1 = v11;
++    v20 = helper6(arg0, arg1);
++    v21 = v20;
++    v22 = 0i128;
++    let arg0 = v19;
++    let arg1 = v21;
++    v23 = helper9(arg0, arg1, &mut v22);
++    v24 = v23;
++    v25 = v24 == 0u32;
++    if v25 {
++        return 0u32;
++    }
++    v26 = v22 >> 64u32;
++    v27 = v26 as u64;
++    *v6 = v27;
++    v28 = v22 as u64;
++    *v7 = v28;
++    return 1u32;
++}
++
+diff -ruN -x target -x .git ../fullsuite/frozen/crates/kasumi-query/src/group_counts/classify/offset/kernels.rs k/kasumi/crates/kasumi-query/src/group_counts/classify/offset/kernels.rs
+--- ../fullsuite/frozen/crates/kasumi-query/src/group_counts/classify/offset/kernels.rs	2026-12-20 21:48:55
++++ k/kasumi/crates/kasumi-query/src/group_counts/classify/offset/kernels.rs	2026-12-24 09:40:12
+@@ -339,6 +339,16 @@
+             |&(x, y)| common::<false>(x, y),
+             |&(x, y)| common::<true>(x, y),
+         );
++        compare(
++            &format!("firstbyte_{name}"),
++            cases,
++            16,
++            |&(x, y)| match (x, y) {
++                ([a, ..], [b, ..]) if a != b => 0,
++                _ => common::<false>(x, y),
++            },
++            |&(x, y)| common::<true>(x, y),
++        );
+     };
+     sweep(
+         &[
+diff -ruN -x target -x .git ../fullsuite/frozen/crates/kasumi-query/src/group_counts.rs k/kasumi/crates/kasumi-query/src/group_counts.rs
+--- ../fullsuite/frozen/crates/kasumi-query/src/group_counts.rs	2026-12-24 05:59:25
++++ k/kasumi/crates/kasumi-query/src/group_counts.rs	2026-12-24 09:40:12
+@@ -1472,7 +1472,7 @@
+         self.top_counts_with::<false>(entries, limit, descending, iterator_bytes)
+     }
+ 
+-    #[inline]
++    #[inline(never)]
+     fn top_counts_with<'e, const RUST: bool>(
+         &mut self,
+         entries: impl Iterator<Item = (usize, (&'e Scalar, &'e Posting))>,
+diff -ruN -x target -x .git ../fullsuite/frozen/crates/kasumi-query/src/ordered_tuple/bench.rs k/kasumi/crates/kasumi-query/src/ordered_tuple/bench.rs
+--- ../fullsuite/frozen/crates/kasumi-query/src/ordered_tuple/bench.rs	2026-12-19 23:50:50
++++ k/kasumi/crates/kasumi-query/src/ordered_tuple/bench.rs	2026-12-24 09:40:12
+@@ -56,6 +56,21 @@
+         |x| one_field::<Selected>(x.as_bytes()),
+         |x| fixed_field(x.as_bytes()),
+     );
++    compare("fieldref_fixed", &inputs, 32, |x| {
++        let mut c = Selected::default();
++        let ok = c.part(field(x.as_bytes()));
++        (c.finish_ref(), ok)
++    }, |x| fixed_field(x.as_bytes()));
++    compare("fieldplain_fixed", &inputs, 32, |x| {
++        let mut c = Selected::default();
++        let ok = c.part_plain(field(x.as_bytes()));
++        (c.finish(), ok)
++    }, |x| fixed_field(x.as_bytes()));
++    compare("fieldboth_fixed", &inputs, 32, |x| {
++        let mut c = Selected::default();
++        let ok = c.part_plain(field(x.as_bytes()));
++        (c.finish_ref(), ok)
++    }, |x| fixed_field(x.as_bytes()));
+     let keys: Vec<_> = inputs
+         .iter()
+         .enumerate()
+diff -ruN -x target -x .git ../fullsuite/frozen/crates/kasumi-query/src/ordered_tuple/makoto.rs k/kasumi/crates/kasumi-query/src/ordered_tuple/makoto.rs
+--- ../fullsuite/frozen/crates/kasumi-query/src/ordered_tuple/makoto.rs	2026-12-19 23:55:00
++++ k/kasumi/crates/kasumi-query/src/ordered_tuple/makoto.rs	2026-12-24 09:40:12
+@@ -32,6 +32,8 @@
+ }
+ 
+ unsafe extern "C" {
++    #[cfg(test)]
++    fn plain_tuple_part(tag: u8, input: *const Bytes, out: *mut Bytes) -> u64;
+     fn makoto_6kasumi_5tuple_part(tag: u8, input: *const Bytes, out: *mut Bytes) -> u64;
+     #[cfg(test)]
+     fn makoto_6kasumi_5tuple_inclusive(complete: u8, requested: u8, lower: u8) -> u8;
+@@ -68,6 +70,32 @@
+             output: [0; MAX_ORDERED_TUPLE_BYTES],
+             len: 0,
+         }
++    }
++}
++
++#[cfg(test)]
++impl Makoto {
++    #[inline]
++    pub(super) fn finish_ref(&self) -> Vec<u8> {
++        self.output[..self.len].to_vec()
++    }
++    #[inline]
++    pub(super) fn part_plain(&mut self, value: FieldValue<'_>) -> bool {
++        let remaining = &mut self.output[self.len..];
++        let mut out = Bytes {
++            data: remaining.as_mut_ptr(),
++            len: remaining.len() as u64,
++        };
++        // SAFETY: as in `part`.
++        let written =
++            unsafe { plain_tuple_part(value.tag, &Bytes::read(&value.bytes), &mut out) } as usize;
++        assert!(written <= remaining.len());
++        if written == 0 {
++            self.len = MAX_ORDERED_TUPLE_BYTES;
++            return false;
++        }
++        self.len += written;
++        true
+     }
+ }
+ 

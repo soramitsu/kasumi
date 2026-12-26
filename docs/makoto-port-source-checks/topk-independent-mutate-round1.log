@@ -1,0 +1,225 @@
+unchanged: [(0, ''), (0, ''), (0, ''), (0, '')]
+0 rejected seated also allows len
+1 rejected result <= 5 becomes <= 9
+3 rejected code 3 without its reason
+2 rejected code 4 only one way
+4 rejected offer requires a valid state
+5 rejected drain requires false
+6 rejected drain may leave the tail changed
+7 rejected drain need not make progress
+8 rejected private contract of sift dropped
+11 rejected one example removed
+9 rejected a lemma with a false premise
+10 rejected a lemma marked #[trusted]
+13 rejected equal keys replace, in source and C
+15 rejected older proof profile
+14 rejected a second function added
+17 rejected the greater child reversed
+19 rejected CRLF line ends
+18 rejected one space
+21 rejected another package's C defines the symbol by a macro
+23 rejected -O0 for all packages
+25 rejected compiled without its feature
+27 rejected an environment variable read by the build
+29 rejected default = ["makoto-topk"] in another crate's dependency
+31 rejected opt-level of the release profile
+33 rejected workspace dependency cc from a path
+37 ACCEPTED cc locked to another version
+41 rejected WALK of 2^20 entries
+45 rejected packed representation of the lease
+49 rejected export_name with an escape
+12 ACCEPTED a comment in the spec only
+16 rejected S0 marker: a review file added
+20 rejected a header beside it
+22 ACCEPTED a vendored C file defines the symbol
+24 rejected another directory
+26 rejected gate of another feature
+28 rejected the feature implies another one
+32 rejected an own profile
+30 rejected a dev-dependency turns it on
+35 ACCEPTED a lint that hides improper_ctypes in the crate
+36 rejected toolchain nightly
+40 rejected threshold one too high
+44 rejected repr(C) removed from Scan
+48 rejected raw identifier link attribute in another file
+52 rejected macro_rules! that shadows `matches`
+39 ACCEPTED a second build script
+34 ACCEPTED workspace lints allow unsafe patterns
+43 rejected a debug assertion
+53 ACCEPTED std replaced at the crate root
+57 rejected the prefix passed on by one too few
+47 rejected a symbol override in the extern block
+61 rejected a new caller of topk::observe
+38 rejected a config.toml in the crate
+42 rejected observe checks nothing in production
+65 rejected Directed compares in reverse
+51 rejected export_name inside a macro of a vendored crate
+55 rejected a module kasumi_types at the crate root
+59 rejected one group taken as the page of an empty order
+63 rejected finish_groups takes the groups in reverse
+56 ACCEPTED include! of a Rust file in the crate root
+60 rejected scratch not released, by text
+64 rejected Fill::insert ignores the count
+46 ACCEPTED a comment in the binding only
+69 ACCEPTED vec_bytes counts one byte an item
+50 rejected export_name in the engine crate
+67 ACCEPTED QueryMemory::release does nothing
+71 rejected Accumulator::Count holds i64
+68 ACCEPTED max_posting_len never grows
+73 ACCEPTED the byte check of returned keys off by one
+77 rejected the crate's test module turned off
+54 ACCEPTED kasumi_types replaced at the crate root
+58 rejected the port only for limits above 1
+62 rejected a new caller through a renamed import
+81 rejected harness = false
+72 ACCEPTED an accumulator adds two for each document
+76 rejected agree compares nothing
+80 rejected assert_eq shadowed in the test helper
+75 ACCEPTED max_query_groups by default 1
+66 ACCEPTED GroupAdmission counts no returned bytes
+70 rejected GroupEntry with another order of its parts
+85 ACCEPTED tools copied from another place in the else branch
+84 ACCEPTED kamotsu replaced in the else branch of another package's case
+88 rejected topk returns the file on disk
+92 rejected a stray module json.py beside the script
+96 rejected a further true theorem
+74 ACCEPTED PostingCounts.whole always true
+89 ACCEPTED an unknown compiler option as default
+93 rejected a stray __init__.py in the package folder
+79 ACCEPTED the drain fixture of the workspace never refuses
+83 rejected use_rust always false
+100 ACCEPTED an instance in an unrelated file imported by Kasumi.lean
+104 rejected check.py skips the kernel replay
+97 ACCEPTED a proof changed, not a statement
+78 ACCEPTED fixture source answers nothing
+82 rejected all tests of the crate ignored by an attribute
+101 rejected a namespace spelled in two parts
+105 rejected check.py runs group_topk without --check
+87 ACCEPTED the C edited after emission, in the loop
+91 rejected reject_mutation accepts a surviving change
+108 ACCEPTED makoto_package.fence compares nothing
+95 rejected lowest_eq by sorryAx
+99 rejected a notation in an imported generated file
+103 rejected audit allows one more axiom
+107 rejected the build-script digest set back to the earlier one
+86 ACCEPTED the C edited after emission
+90 rejected one mutation control removed
+109 ACCEPTED group_topk.check_statements left out of CHECKS
+94 rejected rank_eq with an impossible hypothesis
+98 rejected the generated model edited
+102 rejected audit without counted_eq
+106 rejected another Lean version
+110 ACCEPTED a file sitecustomize.py beside the checks
+unchanged again: [(0, ''), (0, ''), (0, ''), (0, '')]
+rejected        [contract] seated also allows len: ValueError: contract differs from Kasumi.TopK.State.Rows: unsupported Rust near 'i ] % 65536 <= len ) } pub spec fn valid'; expected '<'
+rejected        [contract] result <= 5 becomes <= 9: ValueError: contract differs from Kasumi.TopK.Source.offer: unsupported Rust near 'u8 ensures result <= 9 ensures result == 4 <= => !'; expected '5'
+rejected        [contract] code 4 only one way: ValueError: contract differs from Kasumi.TopK.Source.offer: unsupported Rust near 'ensures result == 4 == > ! valid ( heap . len'; expected '<='
+rejected        [contract] code 3 without its reason: ValueError: contract differs from Kasumi.TopK.Source.offer: unsupported Rust near '( ) ensures result != 4 == > scan . placed <='; expected '=='
+rejected        [contract] offer requires a valid state: ValueError: contract differs from Kasumi.TopK.Source.offer: unsupported Rust near 'Scan ) -> u8 requires scan . limit > 0 ensures result'; expected 'ensures'
+rejected        [contract] drain requires false: ValueError: contract differs from Kasumi.TopK.Source.Order.drain: unsupported Rust near 'u64 ) -> u64 requires false ensures result == 0 <= =>'; expected 'ensures'
+rejected        [contract] drain may leave the tail changed: ValueError: contract differs from Kasumi.TopK.Source.Order.drain: unsupported Rust near 'words ) @ , words . len ( ) as int )'; expected 'old'
+rejected        [contract] drain need not make progress: ValueError: contract differs from Kasumi.TopK.Source.Order.drain: unsupported Rust near ') . end ensures state . build > 0 == > state'; expected 'result'
+rejected        [contract] private contract of sift dropped: ValueError: contract or body of sift changed, its digest is now e603ba2c7d1dd906
+rejected        [contract] a lemma with a false premise: ValueError: crates/kasumi-query/makoto/topk/src/topk.proof.mkt changed, its digest is now 0281cd23ea2d5b53
+rejected        [contract] a lemma marked #[trusted]: ValueError: crates/kasumi-query/makoto/topk/src/topk.proof.mkt relies on ['trusted']
+rejected        [contract] one example removed: ValueError: contract differs from Kasumi.TopK.None: unsupported Rust near 'example offer ( [ FOUR , FIVE ] => [ FOUR ,'; expected '0'
+ACCEPTED        [contract] a comment in the spec only: rejected by no source check
+rejected        [Makoto source] equal keys replace, in source and C: ValueError: contract or body of replace changed, its digest is now 417761622196e6d1
+rejected        [Makoto source] a second function added: ValueError: other Makoto functions: ['spare']
+rejected        [Makoto source] older proof profile: ValueError: crates/kasumi-query/makoto/topk/Kamotsu.toml changed, its digest is now 904f9356d0650d1e
+rejected        [Makoto source] S0 marker: a review file added: ValueError: other package files: ['crates/kasumi-query/makoto/topk/review.toml']
+rejected        [generated C] the greater child reversed: ValueError: crates/kasumi-query/makoto/topk/topk.c is not the verified output, its SHA-256 is now a34bdb1e62633f67a128a18a03c1613840afcc2523f064c5bc1c52afa8776ad7
+rejected        [generated C] one space: ValueError: crates/kasumi-query/makoto/topk/topk.c is not the verified output, its SHA-256 is now ac72e535e57eb92c13eaf94a1b0bb9bba26f3718e9cf964d1026e00bd54ac7ea
+rejected        [generated C] CRLF line ends: ValueError: crates/kasumi-query/makoto/topk/topk.c is not the verified output, its SHA-256 is now 3f60218c1edafec3d47846c779b2e3a0050a5dea5026a378574643b9b183f00f
+rejected        [generated C] a header beside it: ValueError: other package files: ['crates/kasumi-query/makoto/topk/stdint.h']
+rejected        [generated C] another package's C defines the symbol by a macro: ValueError: crates/kasumi-query/makoto/primary/primary.c could define makoto_6kasumi_4topk
+ACCEPTED        [generated C] a vendored C file defines the symbol: rejected by no source check
+rejected        [build] -O0 for all packages: ValueError: crates/kasumi-query/build.rs changed, its digest is now 78ef86c1121fafac
+rejected        [build] another directory: ValueError: expected one '#[cfg(feature = "makoto-topk")] ("topk", "makoto/topk/topk.c"),', found 0
+rejected        [build] compiled without its feature: ValueError: expected one '#[cfg(feature = "makoto-topk")] ("topk", "makoto/topk/topk.c"),', found 0
+rejected        [build] gate of another feature: ValueError: expected one '#[cfg(feature = "makoto-topk")] ("topk", "makoto/topk/topk.c"),', found 0
+rejected        [build] an environment variable read by the build: ValueError: crates/kasumi-query/build.rs changed, its digest is now 26ab932374f52fd2
+rejected        [build] the feature implies another one: ValueError: crates/kasumi-query/Cargo.toml uses makoto-topk in another way
+rejected        [build] default = ["makoto-topk"] in another crate's dependency: ValueError: crates/kasumi-bench/Cargo.toml uses makoto-topk in [('target', 'cfg(unix)', 'dependencies', 'kasumi-query', 'features')]
+rejected        [build] a dev-dependency turns it on: ValueError: crates/kasumi-engine/Cargo.toml uses makoto-topk in [('dev-dependencies', 'kasumi-query', 'features')]
+rejected        [build] opt-level of the release profile: ValueError: the profiles of the workspace changed, its digest is now 0e249bd59821bcb4
+rejected        [build] an own profile: ValueError: the profiles of the workspace changed, its digest is now 0bea027155dbcb07
+rejected        [build] workspace dependency cc from a path: ValueError: Cargo.toml takes cc from vendor/cc
+ACCEPTED        [build] workspace lints allow unsafe patterns: rejected by no source check
+ACCEPTED        [build] a lint that hides improper_ctypes in the crate: rejected by no source check
+rejected        [build] toolchain nightly: ValueError: rust-toolchain.toml changed, its digest is now 5cf6efbb07d24f74
+ACCEPTED        [build] cc locked to another version: rejected by admission_mir, directory_page, mir_api, receipt_mir, tonic_dispatch
+rejected        [build] a config.toml in the crate: ValueError: crates/kasumi-query/.cargo/config.toml changes how Cargo builds the C and the crates
+ACCEPTED        [build] a second build script: rejected by no source check
+rejected        [host] threshold one too high: ValueError: fn select<'e> differs from Kasumi.TopK.Source.select: unsupported Rust near '= ( worst + 2 , COUNTS ) ; } else if'; expected '1'
+rejected        [host] WALK of 2^20 entries: ValueError: crates/kasumi-query/src/group_counts/topk.rs changed, its digest is now c1cf2ce6a4fb25a9
+rejected        [host] observe checks nothing in production: ValueError: fn observe(token: &QueryCancellation, checks: usize) -> Result<()> differs from Kasumi.TopK.Source.checks: unsupported Rust near 'if checks > 0 && cfg ! ( tes
+rejected        [host] a debug assertion: ValueError: fn select<'e> differs from Kasumi.TopK.Source.select: unsupported Rust near 'u32 as usize ; debug_assert ! ( ! offers . is_empty ('; expected 'scan'
+rejected        [host] repr(C) removed from Scan: ValueError: crates/kasumi-query/src/topk.rs changed, its digest is now a43590176849402b
+rejected        [host] packed representation of the lease: ValueError: names bound in crates/kasumi-query/src/group_counts.rs changed, its digest is now cac8cf61118a32a9
+ACCEPTED        [host] a comment in the binding only: rejected by no source check
+rejected        [host] a symbol override in the extern block: ValueError: crates/kasumi-query/src/topk.rs changed, its digest is now f375cdc7e8bfad38
+rejected        [host] raw identifier link attribute in another file: ValueError: crates/kasumi-query/src/groups.rs uses no_mangle
+rejected        [host] export_name with an escape: ValueError: crates/kasumi-query/src/workspace.rs uses export_name
+rejected        [host] export_name in the engine crate: ValueError: crates/kasumi-engine/src/lib.rs uses export_name
+rejected        [host] export_name inside a macro of a vendored crate: ValueError: vendor/lru-0.16.4/src/lib.rs uses export_name
+rejected        [host] macro_rules! that shadows `matches`: ValueError: crates/kasumi-query/src/structured.rs replaces the macros ['matches']
+ACCEPTED        [host] std replaced at the crate root: rejected by no source check
+ACCEPTED        [host] kasumi_types replaced at the crate root: rejected by no source check
+rejected        [host] a module kasumi_types at the crate root: ValueError: names bound in crates/kasumi-query/src/lib.rs changed, its digest is now 17c1fa6ebe7d14c6
+ACCEPTED        [host] include! of a Rust file in the crate root: rejected by no source check
+rejected        [caller] the prefix passed on by one too few: ValueError: fn collect_groups<W: QueryWorkspace> differs from Kasumi.TopK.Source.port: unsupported Rust near 'unwrap_or ( values ) . saturating_sub ( 1 ) ; let entries'; 
+rejected        [caller] the port only for limits above 1: ValueError: fn collect_groups<W: QueryWorkspace> differs from Kasumi.TopK.Source.port: unsupported Rust near ') , limits ) . filter ( | rank | rank .'; expected '{'
+rejected        [caller] one group taken as the page of an empty order: ValueError: crates/kasumi-query/src/lib.rs: fn finish_groups changed, its digest is now 8dc2956fa1077613
+rejected        [caller] scratch not released, by text: ValueError: fn rank_groups<W: QueryWorkspace> differs from Kasumi.TopK.Source.Order.reference: unsupported Rust near '( averages ) ; return Ok ( ( entries , chosen ,'; ex
+rejected        [caller] a new caller of topk::observe: ValueError: unreviewed callers of the binding: [('crates/kasumi-query/src/structured.rs', 'spare')]
+rejected        [caller] a new caller through a renamed import: ValueError: unreviewed callers of the binding: [('crates/kasumi-query/src/workspace.rs', '')]
+rejected        [caller] finish_groups takes the groups in reverse: ValueError: crates/kasumi-query/src/lib.rs: fn finish_groups changed, its digest is now 3edbb198e70a8ff5
+rejected        [caller] Fill::insert ignores the count: ValueError: crates/kasumi-query/src/group_counts.rs: fn Fill::insert changed, its digest is now 0cc908882715e5c3
+rejected        [caller] Directed compares in reverse: ValueError: crates/kasumi-query/src/groups.rs: fn Directed::cmp changed, its digest is now 1a3e16a1fddb6cb7
+ACCEPTED        [beside] GroupAdmission counts no returned bytes: rejected by no source check
+ACCEPTED        [beside] QueryMemory::release does nothing: rejected by group_primary
+ACCEPTED        [beside] max_posting_len never grows: rejected by group_bounds
+ACCEPTED        [beside] vec_bytes counts one byte an item: rejected by group_primary, group_run_page
+rejected        [beside] GroupEntry with another order of its parts: ValueError: names bound in crates/kasumi-query/src/lib.rs changed, its digest is now 4bf20d38f5f1e5d7
+rejected        [beside] Accumulator::Count holds i64: ValueError: names bound in crates/kasumi-query/src/lib.rs changed, its digest is now ce0fee338aa2f104
+ACCEPTED        [beside] an accumulator adds two for each document: rejected by aggregate_api
+ACCEPTED        [beside] the byte check of returned keys off by one: rejected by no source check
+ACCEPTED        [beside] PostingCounts.whole always true: rejected by group_request
+ACCEPTED        [beside] max_query_groups by default 1: rejected by no source check
+rejected        [tests] agree compares nothing: ValueError: crates/kasumi-query/src/topk/tests.rs changed, its digest is now 097e566ca68acee7
+rejected        [tests] the crate's test module turned off: ValueError: names bound in crates/kasumi-query/src/lib.rs changed, its digest is now adb5a28d532d4ef1
+ACCEPTED        [tests] fixture source answers nothing: rejected by no source check
+ACCEPTED        [tests] the drain fixture of the workspace never refuses: rejected by no source check
+rejected        [tests] assert_eq shadowed in the test helper: ValueError: crates/kasumi-query/src/source_test_utils.rs replaces the macros ['assert_eq']
+rejected        [tests] harness = false: ValueError: crates/kasumi-query/ changes its default targets
+rejected        [tests] all tests of the crate ignored by an attribute: ValueError: names bound in crates/kasumi-query/src/lib.rs changed, its digest is now acef6073a895bb0c
+rejected        [tests] use_rust always false: ValueError: crates/kasumi-query/src/paired_bench.rs: fn Component::use_rust changed, its digest is now d4a3201479d2f3c7
+ACCEPTED        [regeneration] kamotsu replaced in the else branch of another package's case: rejected by no source check
+ACCEPTED        [regeneration] tools copied from another place in the else branch: rejected by no source check
+ACCEPTED        [regeneration] the C edited after emission: rejected by no source check
+ACCEPTED        [regeneration] the C edited after emission, in the loop: rejected by no source check
+rejected        [regeneration] topk returns the file on disk: ValueError: layouts in crates/kasumi-query/makoto/regenerate.py changed, its digest is now f45fe1737e57006d
+ACCEPTED        [regeneration] an unknown compiler option as default: rejected by no source check
+rejected        [regeneration] one mutation control removed: ValueError: prepare_topk in crates/kasumi-query/makoto/regenerate.py changed, its digest is now d08e7bcc7b1f6f15
+rejected        [regeneration] reject_mutation accepts a surviving change: ValueError: reject_mutation in crates/kasumi-query/makoto/regenerate.py changed, its digest is now 74234e98afe7498f
+rejected        [regeneration] a stray module json.py beside the script: ValueError: unreviewed file crates/kasumi-query/makoto/json.py
+rejected        [regeneration] a stray __init__.py in the package folder: ValueError: other package files: ['crates/kasumi-query/makoto/topk/__init__.py']
+rejected        [Lean] rank_eq with an impossible hypothesis: ValueError: Lean theorem Drain.rank_eq changed, its digest is now b3c834cc9d0ebbe0
+rejected        [Lean] lowest_eq by sorryAx: ValueError: the definitions, scopes and names of TopKSelected changed, its digest is now e7d138bdc7c00186
+rejected        [Lean] a further true theorem: ValueError: the definitions, scopes and names of TopKSelected changed, its digest is now e7d138bdc7c00186
+ACCEPTED        [Lean] a proof changed, not a statement: rejected by no source check
+rejected        [Lean] the generated model edited:  def rank (descending : Bool) (count : Nat) : Nat := if descending then top - count else count
+rejected        [Lean] a notation in an imported generated file: ValueError: other files: ['verification/lean/Kasumi/OrderedQueryApiSource.lean']
+ACCEPTED        [Lean] an instance in an unrelated file imported by Kasumi.lean: rejected by no source check
+rejected        [Lean] a namespace spelled in two parts: ValueError: other files: ['verification/lean/Kasumi/Quiet.lean']
+rejected        [Lean] audit without counted_eq: ValueError: the audit does not require Selected.counted_eq
+rejected        [Lean] audit allows one more axiom: ValueError: the program of Audit.lean changed, its digest is now 8500f7254cf75a0b
+rejected        [Lean] check.py skips the kernel replay: ValueError: the program of check.py changed, its digest is now 9fdca3812cac088a
+rejected        [Lean] check.py runs group_topk without --check: ValueError: the program of check.py changed, its digest is now fc8e6119c30d8839
+rejected        [Lean] another Lean version: ValueError: verification/lean/lean-toolchain changed, its digest is now ffb4a18d5fd8b0f2
+rejected        [check itself] the build-script digest set back to the earlier one: ValueError: crates/kasumi-query/build.rs changed, its digest is now cac6729a533ee573
+ACCEPTED        [check itself] makoto_package.fence compares nothing: rejected by directory_page, learned_field, page_decode
+ACCEPTED        [check itself] group_topk.check_statements left out of CHECKS: rejected by no source check
+ACCEPTED        [check itself] a file sitecustomize.py beside the checks: rejected by no source check
+111 {'rejected': 81, 'ACCEPTED': 30}

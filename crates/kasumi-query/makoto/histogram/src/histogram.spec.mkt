@@ -1,0 +1,20 @@
+pub fn merge(total: u64, count: u64) -> u64
+    ensures total + count <= 18446744073709551615 ==> result == total + count
+    ensures total + count > 18446744073709551615 ==> result == u64::MAX;
+example merge(0, 0) == 0;
+example merge(0, 9) == 9;
+example merge(17, 0) == 17;
+example merge(17, 29) == 46;
+example merge(9223372036854775806, 1) == 9223372036854775807;
+example merge(18446744073709551614, 1) == 18446744073709551615;
+example merge(18446744073709551614, 2) != 0;
+example merge(18446744073709551615, 18446744073709551615) == 18446744073709551615;
+
+pub fn increment(total: u64) -> u64
+    ensures total < 18446744073709551615 ==> result == total + 1
+    ensures total == 18446744073709551615 ==> result == total;
+example increment(0) == 1;
+example increment(1) == 2;
+example increment(9223372036854775806) == 9223372036854775807;
+example increment(18446744073709551614) == 18446744073709551615;
+example increment(18446744073709551615) != 0;

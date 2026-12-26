@@ -1,0 +1,272 @@
+// Offline check. Preserve F143's 16-pair decision when early bounds
+// allow it. Four more adjacent pairs per live field in each round.
+fn extend_counts(
+    a: &[u64],
+    b: &[u64],
+    lo: usize,
+    end: usize,
+    step: usize,
+    previous: [u32; 4],
+) -> [u32; 4]
+    requires a.len() == 50000 && b.len() == 50000 && lo <= end && end <= 100000 && step <= 16
+{
+    if end <= lo + 1 {
+        return previous;
+    }
+    let edges = end - lo - 1;
+    let m = if edges < 16 { edges } else { 16usize };
+    let mut events = previous;
+    let mut j = step;
+    while j < m && j < step + 4
+        invariant j <= 16
+        decreases 16 - j
+    {
+        let at = lo +% ((2 * j + 1) *% edges) / (2 * m);
+        if at >= end - 1 {
+            return [100u32; 4];
+        }
+        let x = posting_get(&a, &b, at) as% u32;
+        let y = posting_get(&a, &b, at + 1) as% u32;
+        let ev = locality::event(x, y);
+        let mut k = 0usize;
+        while k < 4
+            invariant k <= 4
+            decreases 4 - k
+        {
+            events[k] = events[k] +% ev[k];
+            k = k + 1;
+        }
+        j = j + 1;
+    }
+    events
+}
+
+// Bounds for any completion of the remaining sampled pairs. F143's
+// row and bitmap coefficients are monotone in these four counts.
+fn endpoint(hits: [u32; 4], budget: u32, extra: u32, length: u32) -> [u32; 4] {
+    let mut e = [0u32; 4];
+    let mut k = 0usize;
+    while k < 4
+        invariant k <= 4
+        decreases 4 - k
+    {
+        e[k] = locality::estimate(hits[k] +% extra, budget, length);
+        k = k + 1;
+    }
+    e
+}
+
+fn screen(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    n: usize,
+    cuts: [usize; 8],
+    base: [[u32; 8]; 8],
+) -> [usize; 4]
+    requires a.len() == 4 && b.len() == 4 && n >= 1 && n <= 4
+{
+    let fail = [8usize, 0, 0, 0];
+    let w = with_locality();
+    if w[3][2] < w[3][1] || w[4][2] < w[4][1] || w[4][4] < w[4][3] || w[4][5] < w[4][4] {
+        return fail;
+    }
+    let floor = price(base, 0);
+    let mut seen = [[0u32; 4]; 4];
+    let mut step = 0usize;
+    while step <= 16
+        invariant step <= 20
+        decreases 20 - step
+    {
+        let mut lower = floor;
+        let mut upper = floor;
+        let mut repeats = 0u32;
+        let mut maximum = 0u32;
+        let mut least = 100001u32;
+        let mut paid = 0usize;
+        let mut full = 0usize;
+        let mut d = 0usize;
+        while d < n
+            invariant d <= n
+            decreases n - d
+        {
+            let lo = cuts[2 * d];
+            let hi = cuts[2 * d + 1];
+            if hi < lo || hi > 100000 {
+                return fail;
+            }
+            let length = hi - lo;
+            let m = if length > 16 {
+                16usize
+            } else {
+                if length < 2 { 0usize } else { length - 1 }
+            };
+            let used = if step < m { step } else { m };
+            let limit = length as% u32;
+            let low = endpoint(seen[d], m as u32, 0, limit);
+            let high = endpoint(seen[d], m as u32, (m - used) as u32, limit);
+            repeats = repeats +% low[0];
+            maximum = maximum +% high[0];
+            if limit < least {
+                least = limit;
+                lower[4] = routing::cost(w[4], locality::driver(limit, n > 1, low, base[4][7]));
+                upper[4] = routing::cost(w[4], locality::driver(limit, n > 1, high, base[4][7]));
+            }
+            full = full +% m;
+            paid = paid +% used;
+            d = d + 1;
+        }
+        let sum = base[3][1];
+        if maximum > sum || repeats > maximum {
+            return fail;
+        }
+        lower[3] = routing::cost(w[3], [100000, sum - repeats, repeats, base[3][3], 0, 0, 0, 0]);
+        upper[3] = routing::cost(w[3], [100000, sum - maximum, maximum, base[3][3], 0, 0, 0, 0]);
+        let best = routing::pick(lower);
+        let mut challenge = lower;
+        challenge[best] = upper[best];
+        if routing::pick(challenge) == best {
+            return [best, paid, full, step];
+        }
+        if step == 16 {
+            return fail;
+        }
+        let mut t = 0usize;
+        while t < n
+            invariant t <= n
+            decreases n - t
+        {
+            let lo = cuts[2 * t];
+            let hi = cuts[2 * t + 1];
+            if lo > hi || hi > 100000 {
+                return fail;
+            }
+            let next = extend_counts(&a[t], &b[t], lo, hi, step, seen[t]);
+            if next[0] > 16 {
+                return fail;
+            }
+            seen[t] = next;
+            t = t + 1;
+        }
+        step = step + 4;
+    }
+    fail
+}
+fn scenario(s: usize, fresh: bool, totals: &mut [u64]) -> bool
+    uses io, time
+    requires s < 20 && totals.len() == 10
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let n = if fresh { fresh_dimensions(s) } else { dimensions(s) };
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, if fresh { s + 20 } else { s }, n);
+    let base = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let trained = regions::fit(&rows, &tail, n, true, &mut tree);
+    if base != 128 || trained != 128 {
+        return false;
+    }
+    if !validate(&rows, &tail, &fixed) || !validate(&rows, &tail, &tree) {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 16
+        invariant j <= 16
+        decreases 16 - j
+    {
+        let q = if fresh { fresh_query(j, s) } else { other_query(j, s) };
+        let cuts = bounds(&a, &b, n, q);
+        let z = context(&fixed, n, q, cuts);
+        let action = decision::decide(z, learned());
+        let base_features = after_bounds(&a, &b, &models, &fixed, &tree, n, q, 1, cuts);
+        let summary = screen(&a, &b, n, cuts, base_features);
+        let actual = routed(&a, &b, &models, &fixed, &tree, n, q, 0);
+        if actual != summary[0] || summary[1] > summary[2] {
+            return false;
+        }
+        totals[0] = totals[0] +% 1;
+        totals[1] = totals[1] +% (summary[2] as u64);
+        totals[2] = totals[2] +% (summary[1] as u64);
+        if summary[1] == 0 {
+            totals[3] = totals[3] +% 1;
+        }
+        if action == 0 {
+            totals[4] = totals[4] +% 1;
+            totals[5] = totals[5] +% (summary[2] as u64);
+            totals[6] = totals[6] +% (summary[1] as u64);
+            if summary[1] == 0 {
+                totals[7] = totals[7] +% 1;
+            }
+            if summary[1] > 0 && summary[1] < summary[2] {
+                totals[8] = totals[8] +% 1;
+            }
+            if summary[1] == summary[2] && summary[2] > 0 {
+                totals[9] = totals[9] +% 1;
+            }
+        }
+        j = j + 1;
+    }
+    true
+}
+
+fn report_counts(panel: usize, s: usize, totals: [u64; 10])
+    uses io
+{
+    print_uint(panel as u64);
+    column(s as u64);
+    let mut i = 0usize;
+    while i < 10
+        invariant i <= 10
+        decreases 10 - i
+    {
+        column(totals[i]);
+        i = i + 1;
+    }
+    println();
+}
+
+fn main() -> u8
+    uses io, time
+{
+    print_str(
+        "fresh,scenario,checked,always_pairs,bounded_always,always_zero,gate_samples,gate_pairs,bounded_gate,gate_zero,gate_partial,gate_full",
+    );
+    println();
+    let mut p = 0usize;
+    while p < 2
+        invariant p <= 2
+        decreases 2 - p
+    {
+        let mut total = [0u64; 10];
+        let mut s = 12usize;
+        while s < 20
+            invariant s <= 20
+            decreases 20 - s
+        {
+            let mut counts = [0u64; 10];
+            let ok = scenario(s, p == 1, &mut counts);
+            if !ok {
+                return 1;
+            }
+            report_counts(p, s, counts);
+            let mut k = 0usize;
+            while k < 10
+                invariant k <= 10
+                decreases 10 - k
+            {
+                total[k] = total[k] +% counts[k];
+                k = k + 1;
+            }
+            s = s + 1;
+        }
+        report_counts(p, 99, total);
+        p = p + 1;
+    }
+    0
+}

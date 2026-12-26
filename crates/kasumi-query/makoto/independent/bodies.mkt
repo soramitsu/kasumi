@@ -1,0 +1,87 @@
+fn quick_boxes(h: &[[u32; 10]], n: usize, q: [u32; 8], limit: u32) -> [u32; 2]
+    requires h.len() == 128 && n >= 1 && n <= 4
+{
+    let mut mass = 0u32;
+    let mut bodies = 0u32;
+    let mut i = 0usize;
+    while i < 128
+        invariant i <= 128
+        decreases 128 - i
+    {
+        let box = h[i];
+        let mode = regions::decide(box, q, n);
+        if mode != 0 {
+            let unit = if mode == 1 { 64u32 } else { 1u32 };
+            mass = mass +% unit *% (box[1] -% box[0]);
+            if mode == 1 {
+                bodies = bodies +% (box[1] -% box[0]);
+            }
+            if (mass +% 63) / 64 >= limit {
+                return [limit, 0];
+            }
+        }
+        i = i + 1;
+    }
+    let res = [(mass +% 63) / 64, bodies];
+    res
+}
+
+// Charge the same spans as portions(). Clipped mass is a lower bound on
+// unclipped mass. Keep both for the final tie break in favor of plan 6.
+fn quick_clipped(
+    h: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    limit: u32,
+    w: &[u32],
+    k: usize,
+) -> [u32; 3]
+    requires h.len() == 128 && n >= 1 && n <= 4 && w.len() == 130 && k <= 65
+{
+    let mut mass = 0u32;
+    let mut bodies = 0u32;
+    let mut clipped = 0u32;
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < 128
+        invariant i <= 128 && j <= k
+        decreases 128 - i
+    {
+        let leaf = h[i];
+        let mode = regions::decide(leaf, q, n);
+        if mode != 0 {
+            let unit = if mode == 1 { 64u32 } else { 1u32 };
+            mass = mass +% unit *% (leaf[1] -% leaf[0]);
+            if mode == 1 {
+                bodies = bodies +% (leaf[1] -% leaf[0]);
+            }
+            while j < k
+                invariant j <= k
+                decreases k - j
+            {
+                let lo = w[2 * j];
+                let end = w[2 * j + 1] +% 1;
+                if lo >= leaf[1] {
+                    break;
+                }
+                if end > leaf[0] {
+                    let a = if lo > leaf[0] { lo } else { leaf[0] };
+                    let b = if end < leaf[1] { end } else { leaf[1] };
+                    clipped = clipped +% unit *% (b -% a);
+                    if (clipped +% 63) / 64 >= limit {
+                        return [limit, 6, 0];
+                    }
+                }
+                if end > leaf[1] {
+                    break;
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    let lower = (clipped +% 63) / 64;
+    let res = [lower, if (mass +% 63) / 64 == lower { 6u32 } else { 7u32 }, bodies];
+    res
+}
+

@@ -1,0 +1,28 @@
+date 2026-12-25 06:53:58
+load { 304.48 306.16 318.46 }
+builds beside: 0 replay-lean-fourth pagesdb-plain1g
+command /private/tmp/claude-501/s/755064709818/scratchpad/m61check2/bins/src-on/kasumi_query bench_makoto_joint_queries --ignored --nocapture --test-threads=1
+
+running 1 test
+test joint_counts::makoto::bench::bench_makoto_joint_queries ... KERNEL cutoff_query_joint_ready pairs=30 ops_per_batch=210 cpu_makoto_ns=4531.248 cpu_rust_ns=4570.336 cpu_ratio=0.995 wall_makoto_ns=4531.943 wall_rust_ns=4571.131 wall_ratio=1.003 control_pairs=15 control_ratio=1.004 performance_pairs=15 efficiency_pairs=1 mixed_pairs=14
+CORE cutoff_query_joint_ready core=P pairs=15 cpu_makoto_ns=4379.567 cpu_rust_ns=4340.671 cpu_ratio=1.002 control_pairs=12 control_ratio=1.003 cycle_ratio=1.003 makoto_instructions=76095.2 rust_instructions=76126.2
+CORE cutoff_query_joint_ready core=E pairs=1 cpu_makoto_ns=10817.067 cpu_rust_ns=11018.452 cpu_ratio=1.019 control_pairs=0 control_ratio=NaN cycle_ratio=1.020 makoto_instructions=75961.2 rust_instructions=76052.7
+KERNEL cutoff_query_joint_deferred pairs=30 ops_per_batch=67 cpu_makoto_ns=14418.224 cpu_rust_ns=14416.358 cpu_ratio=1.001 wall_makoto_ns=14420.090 wall_rust_ns=14418.530 wall_ratio=1.001 control_pairs=15 control_ratio=1.000 performance_pairs=21 efficiency_pairs=1 mixed_pairs=8
+CORE cutoff_query_joint_deferred core=P pairs=21 cpu_makoto_ns=14378.104 cpu_rust_ns=14393.657 cpu_ratio=1.000 control_pairs=11 control_ratio=1.000 cycle_ratio=1.000 makoto_instructions=206459.9 rust_instructions=206493.9
+CORE cutoff_query_joint_deferred core=E pairs=1 cpu_makoto_ns=32643.657 cpu_rust_ns=34170.403 cpu_ratio=1.047 control_pairs=0 control_ratio=NaN cycle_ratio=1.048 makoto_instructions=207547.8 rust_instructions=207783.6
+KERNEL cutoff_query_joint_eq pairs=30 ops_per_batch=222 cpu_makoto_ns=4404.466 cpu_rust_ns=4397.428 cpu_ratio=0.998 wall_makoto_ns=4405.032 wall_rust_ns=4397.991 wall_ratio=0.997 control_pairs=15 control_ratio=1.000 performance_pairs=22 efficiency_pairs=1 mixed_pairs=7
+CORE cutoff_query_joint_eq core=P pairs=22 cpu_makoto_ns=4396.023 cpu_rust_ns=4384.761 cpu_ratio=0.997 control_pairs=15 control_ratio=1.000 cycle_ratio=0.996 makoto_instructions=75868.5 rust_instructions=75899.5
+CORE cutoff_query_joint_eq core=E pairs=1 cpu_makoto_ns=10991.180 cpu_rust_ns=10753.752 cpu_ratio=0.978 control_pairs=0 control_ratio=NaN cycle_ratio=0.974 makoto_instructions=76263.9 rust_instructions=76234.5
+KERNEL cutoff_query_joint_in_8 pairs=30 ops_per_batch=203 cpu_makoto_ns=4776.273 cpu_rust_ns=4779.658 cpu_ratio=1.002 wall_makoto_ns=4776.990 wall_rust_ns=4780.273 wall_ratio=1.002 control_pairs=15 control_ratio=1.017 performance_pairs=24 efficiency_pairs=0 mixed_pairs=6
+CORE cutoff_query_joint_in_8 core=P pairs=24 cpu_makoto_ns=4770.936 cpu_rust_ns=4756.569 cpu_ratio=1.001 control_pairs=8 control_ratio=1.000 cycle_ratio=1.001 makoto_instructions=82415.3 rust_instructions=82705.3
+KERNEL cutoff_query_joint_not pairs=30 ops_per_batch=220 cpu_makoto_ns=4410.700 cpu_rust_ns=4441.950 cpu_ratio=1.008 wall_makoto_ns=4411.364 wall_rust_ns=4442.611 wall_ratio=1.008 control_pairs=15 control_ratio=1.002 performance_pairs=23 efficiency_pairs=1 mixed_pairs=6
+CORE cutoff_query_joint_not core=P pairs=23 cpu_makoto_ns=4395.077 cpu_rust_ns=4425.759 cpu_ratio=1.008 control_pairs=12 control_ratio=1.002 cycle_ratio=1.008 makoto_instructions=76943.8 rust_instructions=77896.8
+CORE cutoff_query_joint_not core=E pairs=1 cpu_makoto_ns=11901.895 cpu_rust_ns=11125.191 cpu_ratio=0.935 control_pairs=0 control_ratio=NaN cycle_ratio=0.933 makoto_instructions=77722.4 rust_instructions=78289.7
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 230 filtered out; finished in 9.13s
+
+exit 0
+load { 299.90 305.12 317.94 }
+builds beside: 0 replay-lean-fourth pagesdb-plain1g
+date 2026-12-25 06:54:07

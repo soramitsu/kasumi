@@ -1,0 +1,288 @@
+pub fn axis(lo: u32, hi: u32, lower: u32, upper: u32) -> u8 {
+    if lo > hi {
+        return 1;
+    }
+    if upper < lower || upper < lo || hi < lower {
+        return 0;
+    }
+    if lower <= lo && hi <= upper {
+        return 2;
+    }
+    1
+}
+
+pub fn combine(a: u8, b: u8) -> u8 {
+    if a == 0 || b == 0 {
+        return 0;
+    }
+    if a == 2 && b == 2 {
+        return 2;
+    }
+    1
+}
+
+pub fn extend(lo: u32, hi: u32, x: u32) -> [u32; 2] {
+    let a = if x < lo { x } else { lo };
+    let b = if x > hi { x } else { hi };
+    [a, b]
+}
+
+pub fn decide(leaf: [u32; 10], q: [u32; 8], n: usize) -> u8 {
+    let a = axis(leaf[2], leaf[3], q[0], q[1]);
+    if a == 0 {
+        return 0;
+    }
+    if n == 1 {
+        return a;
+    }
+    let b = axis(leaf[4], leaf[5], q[2], q[3]);
+    if b == 0 {
+        return 0;
+    }
+    let ab = combine(a, b);
+    if n == 2 {
+        return ab;
+    }
+    let c = axis(leaf[6], leaf[7], q[4], q[5]);
+    if c == 0 {
+        return 0;
+    }
+    let abc = combine(ab, c);
+    if n == 3 {
+        return abc;
+    }
+    let d = axis(leaf[8], leaf[9], q[6], q[7]);
+    if d == 0 {
+        return 0;
+    }
+    combine(abc, d)
+}
+
+fn empty_box() -> [u32; 10] {
+    [0, 0, 4294967295, 0, 4294967295, 0, 4294967295, 0, 4294967295, 0]
+}
+
+fn grow(h: [u32; 10], v: [u32; 4]) -> [u32; 10] {
+    let a = extend(h[2], h[3], v[0]);
+    let b = extend(h[4], h[5], v[1]);
+    let c = extend(h[6], h[7], v[2]);
+    let d = extend(h[8], h[9], v[3]);
+    [h[0], h[1], a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]]
+}
+
+fn value(rows: &[[u32; 4]], tail: &[[u32; 4]], i: usize) -> [u32; 4]
+    requires rows.len() <= 50000 && tail.len() <= 50000 && i < rows.len() + tail.len()
+{
+    if i < rows.len() {
+        return rows[i];
+    }
+    tail[i - rows.len()]
+}
+
+fn hull(rows: &[[u32; 4]], tail: &[[u32; 4]], lo: usize, end: usize) -> [u32; 10]
+    requires rows.len() <= 50000
+        && tail.len() <= 50000
+        && lo <= end
+        && end <= rows.len() + tail.len()
+{
+    let mut h = empty_box();
+    let mut i = lo;
+    while i < end
+        invariant i <= end
+        decreases end - i
+    {
+        h = grow(h, value(&rows, &tail, i));
+        i = i + 1;
+    }
+    h[0] = lo as u32;
+    h[1] = end as u32;
+    h
+}
+
+// Root-normalized marginal widths, in units of 2^-32.
+// Constant axes never influence split choice.
+fn scale(lo: u32, hi: u32, active: bool) -> u64 {
+    if !active || hi <= lo {
+        return 0;
+    }
+    4294967296u64 / ((hi - lo) as u64)
+}
+
+// Each width is at most its root width. Thus the sum is <= 4*2^32
+// on a nonempty subrange, with room for a further factor of 100000.
+fn extent(h: [u32; 10], w: [u64; 4]) -> u64 {
+    ((h[3] -% h[2]) as u64) *% w[0]
+        +% ((h[5] -% h[4]) as u64) *% w[1]
+        +% ((h[7] -% h[6]) as u64) *% w[2]
+        +% ((h[9] -% h[8]) as u64) *% w[3]
+}
+
+// Cache one suffix box per 64 rows. Reconstruct the suffixes inside
+// each tile as needed. Every legal boundary competes, including singletons.
+fn propose(rows: &[[u32; 4]], tail: &[[u32; 4]], lo: usize, end: usize, w: [u64; 4]) -> [u64; 2]
+    requires rows.len() <= 50000
+        && tail.len() <= 50000
+        && lo <= end
+        && end <= rows.len() + tail.len()
+{
+    if end - lo < 2 {
+        return [0, 0];
+    }
+    let mut suffix = [[0u32; 10]; 1563];
+    let mut right = empty_box();
+    let mut i = end;
+    while i > lo
+        invariant i >= lo && i <= end
+        decreases i - lo
+    {
+        i = i - 1;
+        right = grow(right, value(&rows, &tail, i));
+        if (i - lo) % 64 == 0 {
+            suffix[(i - lo) / 64] = right;
+        }
+    }
+    let total = extent(right, w) *% ((end - lo) as u64);
+    if total == 0 {
+        return [0, ((end + lo) / 2) as u64];
+    }
+    let mut best = total;
+    let mut cut = lo;
+    let mut balance = 0usize;
+    let mut left = empty_box();
+    let mut local = [[0u32; 10]; 64];
+    let mut at = lo;
+    while at < end
+        invariant at >= lo && at <= end
+        decreases end - at
+    {
+        let stop = if at + 64 < end { at + 64 } else { end };
+        let mut after = empty_box();
+        if stop < end {
+            after = suffix[(stop - lo) / 64];
+        }
+        let mut j = stop;
+        while j > at
+            invariant j >= at && j <= stop
+            decreases j - at
+        {
+            j = j - 1;
+            local[j - at] = after;
+            after = grow(after, value(&rows, &tail, j));
+        }
+        let mut k = at;
+        while k < stop
+            invariant k >= at && k <= stop
+            decreases stop - k
+        {
+            left = grow(left, value(&rows, &tail, k));
+            let p = k + 1;
+            if p < end {
+                let a = p - lo;
+                let b = end - p;
+                let small = if a < b { a } else { b };
+                let cost = extent(left, w) *% (a as u64) +% extent(local[k - at], w) *% (b as u64);
+                if cost < best || (cost == best && small > balance) {
+                    best = cost;
+                    cut = p;
+                    balance = small;
+                }
+            }
+            k = k + 1;
+        }
+        at = stop;
+    }
+    [total -% best, cut as u64]
+}
+
+pub fn fit(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    n: usize,
+    adaptive: bool,
+    out: &mut [[u32; 10]],
+) -> usize {
+    if rows.len() > 50000 || tail.len() > 50000 || n < 1 || n > 4 {
+        return 0;
+    }
+    let size = rows.len() + tail.len();
+    let limit = out.len();
+    if limit < 1 || limit > 128 || limit > size {
+        return 0;
+    }
+    if !adaptive {
+        let mut i = 0usize;
+        while i < limit
+            invariant i <= limit
+            decreases limit - i
+        {
+            let start = size *% i / limit;
+            let stop = size *% (i + 1) / limit;
+            if start >= stop || stop > size {
+                return 0;
+            }
+            out[i] = hull(&rows, &tail, start, stop);
+            i = i + 1;
+        }
+        return limit;
+    }
+    let root = hull(&rows, &tail, 0, size);
+    out[0] = root;
+    if limit == 1 {
+        return 1;
+    }
+    let w = [
+        scale(root[2], root[3], true),
+        scale(root[4], root[5], n >= 2),
+        scale(root[6], root[7], n >= 3),
+        scale(root[8], root[9], n >= 4),
+    ];
+    let mut choices = [[0u64; 2]; 128];
+    choices[0] = propose(&rows, &tail, 0, size, w);
+    let mut used = 1usize;
+    while used < limit
+        invariant used >= 1 && used <= limit
+        decreases limit - used
+    {
+        // Best-first. Unchanged leaves keep their previous candidate.
+        let mut pick = 0usize;
+        let mut gain = 0u64;
+        let mut longest = 1u32;
+        let mut i = 0usize;
+        while i < used
+            invariant i <= used && pick < used
+            decreases used - i
+        {
+            let len = out[i][1] -% out[i][0];
+            let g = choices[i][0];
+            if len > 1 && (g > gain || (g == gain && len > longest)) {
+                gain = g;
+                longest = len;
+                pick = i;
+            }
+            i = i + 1;
+        }
+        let first = out[pick][0] as usize;
+        let last = out[pick][1] as usize;
+        let mid = choices[pick][1] as% usize;
+        if first >= mid || mid >= last || last > size {
+            return 0;
+        }
+        let mut j = used;
+        while j > pick + 1
+            invariant j >= pick + 1 && j <= used
+            decreases j - pick
+        {
+            out[j] = out[j - 1];
+            choices[j] = choices[j - 1];
+            j = j - 1;
+        }
+        out[pick] = hull(&rows, &tail, first, mid);
+        out[pick + 1] = hull(&rows, &tail, mid, last);
+        if used + 1 < limit {
+            choices[pick] = propose(&rows, &tail, first, mid, w);
+            choices[pick + 1] = propose(&rows, &tail, mid, last, w);
+        }
+        used = used + 1;
+    }
+    used
+}

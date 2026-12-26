@@ -1,0 +1,355 @@
+diff --git a/crates/makoto-cgen/src/emission_tests.rs b/crates/makoto-cgen/src/emission_tests.rs
+index 43c3469..b779cd8 100644
+--- a/crates/makoto-cgen/src/emission_tests.rs
++++ b/crates/makoto-cgen/src/emission_tests.rs
+@@ -7,6 +7,7 @@ mod bounded_product;
+ mod byte_match;
+ mod checked_add;
+ mod checked_scale;
++mod cleared_inline;
+ mod core02;
+ mod crc;
+ mod extra_reads;
+diff --git a/crates/makoto-cgen/src/emission_tests/cleared_inline.rs b/crates/makoto-cgen/src/emission_tests/cleared_inline.rs
+new file mode 100644
+index 0000000..07f5c31
+--- /dev/null
++++ b/crates/makoto-cgen/src/emission_tests/cleared_inline.rs
+@@ -0,0 +1,285 @@
++//! D-212: a `#[clear_registers]` function is never inlined, so it has no inline Rust. Neither
++//! has a function that calls one, because its definition would contain the callee's body.
++use super::program;
++use crate::{emit_library_bundle, target::Target, LibraryBundle, Mode};
++use makoto_core::{Callee, Program, StmtKind};
++use std::collections::BTreeSet;
++
++fn library(p: &Program, mode: Mode) -> LibraryBundle {
++    emit_library_bundle(p, mode, &["main".into()].into(), Target::Portable).unwrap()
++}
++
++/// One program for each form of inline definition, with text that only this form has.
++const FORMS: [(&str, &str); 27] = [
++    ("wrapping_mul(", "pub fn f(x: u64, k: u64) -> u64 { (x ^ k) *% 3 }"),
++    ("pub fn predicate_", "pub fn f(x: u64, y: u64) -> u8 { if x < y { 1 } else { 0 } }"),
++    ("pub fn order_", "pub fn f(x: u8) -> u8 { if x == 0 { 1 } else { 0 } }"),
++    ("pub fn ordering_", "pub fn f(x: i64, y: i64) -> u8 { if x < y { 0 } else if x == y { 1 } else { 2 } }"),
++    (
++        "tails: Option<",
++        "fn rank(x: u64, y: u64) -> u8 { if x < y { 0 } else if x == y { 1 } else { 2 } }
++        pub fn f(a: u64, b: u64, c: u64, d: u64) -> u8 { if a == c { rank(b, d) } else { rank(a, c) } }",
++    ),
++    (
++        "pub fn flag_order_",
++        "pub fn f(a: u8, b: u64, x: u8, y: u64) -> u8 {
++            if a < x { return 0; }
++            if a > x { return 2; }
++            if b < y { return 0; }
++            if b > y { 2 } else { 1 }
++        }",
++    ),
++    (
++        "let best =",
++        "fn bump(x: u64) -> u64 { x +% 1 }
++        pub fn f(x: u64, b: u64, c: u64, out: &mut u64) -> u32 {
++            let a = bump(x);
++            if a <= b && a <= c { out = a; return 0; }
++            if b <= c { out = b; return 1; }
++            out = c;
++            2
++        }",
++    ),
++    (
++        "v0.cmp(v1)",
++        "pub fn f(x: &[u8], y: &[u8]) -> u8 {
++            let mut at = 0usize;
++            while at < x.len() && at < y.len() decreases x.len() - at {
++                if x[at] < y[at] { return 0; }
++                if x[at] > y[at] { return 2; }
++                at += 1;
++            }
++            if at < x.len() { return 2; }
++            if at < y.len() { return 0; }
++            1
++        }",
++    ),
++    (
++        "pub fn bounded_",
++        "pub fn f(x: &[u8], y: &[u8]) -> usize {
++            let mut at = 0usize;
++            while at < x.len() && at < y.len() decreases x.len() - at {
++                if x[at] != y[at] { return at; }
++                at += 1;
++            }
++            at
++        }",
++    ),
++    (
++        "let ranges =",
++        "pub fn f(p: &[u8], a: usize, m: usize, b: usize, n: usize) -> usize {
++            let mut i = 0usize;
++            while i < m && i < n decreases m - i {
++                if p[a + i] < p[b + i] { return 0; }
++                if p[a + i] > p[b + i] { return 2; }
++                i += 1;
++            }
++            if i < m { return 2; }
++            if i < n { return 0; }
++            1
++        }",
++    ),
++    (
++        "pub mod active_",
++        "pub fn f(x: u8, item: u8, target: u8, cap: u8, out: &mut u8) -> u8 {
++            if item != target || x >= cap { out = x; return 0; }
++            out = x + 1;
++            if out == cap { 1 } else { 0 }
++        }",
++    ),
++    ("pub mod slot_", "pub fn f(i: u64) -> u64 { if i >= 8 { return i; } i + 1 }"),
++    ("saturating_add", "pub fn f(a: u8, b: u8) -> u8 { if a > u8::MAX - b { return u8::MAX; } a + b }"),
++    (
++        "pub fn overflowing_",
++        "fn add(a: u8, b: u8) -> u8 { if a > u8::MAX - b { return u8::MAX; } a + b }
++        pub fn f(x: u8) -> u8 { add(x, 1) }",
++    ),
++    ("saturating_sub", "pub fn f(a: u8, b: u8) -> u8 { if a > b { a - b } else { 0 } }"),
++    (
++        "saturating_mul",
++        "fn bounded(x: u8, y: u8) -> u8 {
++            let p = (x as u16) *% (y as u16);
++            if p > 255 { return u8::MAX; }
++            p as u8
++        }
++        pub fn f(n: u8, x: u8) -> u8 { if n == 0 { return 0; } bounded(n, x) }",
++    ),
++    (
++        "const SCALED",
++        "pub fn f(x: u8, y: u8) -> u8 {
++            if y == 0 || x == 0 { return 0; }
++            let index = (x - 1) / y;
++            if index >= 13 { return 0; }
++            5 * (1 + index)
++        }",
++    ),
++    (
++        "u8::from(v0.saturating_mul(8",
++        "fn chunks(n: u64) -> u64 { let whole = n / 8; if n % 8 == 0 { whole } else { whole + 1 } }
++        fn before(x: u64, y: u64) -> u8 { if x < y { 1 } else { 0 } }
++        pub fn f(a: u64, b: u64) -> u8 { before(a, chunks(b)) }",
++    ),
++    (
++        "wrapping_sub(1",
++        "fn difference(a: u8, b: u8, p: u8) -> u8 {
++            if b == 0 { return 0; }
++            let m = if a < b { a } else { b - 1 };
++            if m > p { m - p } else { 0 }
++        }
++        pub fn f(a: u8, b: u8, x: u8, y: u8) -> u8 {
++            if x == 0 || x > 8 || y == 0 || y > 8 { return 0; }
++            let product = (x - 1) *% y;
++            difference(a, b, product)
++        }",
++    ),
++    ("match (v0, v1)", "pub fn f(a: u8, b: u8) -> u8 { if a == 243 { return 17; } if a == 13 && b == 255 { 42 } else { 16 } }"),
++    (
++        "leading_zeros()",
++        "pub fn f(x: u64) -> u64 {
++            let mut n = x;
++            let mut count: u64 = 0;
++            while n > 0 invariant count <= 64 decreases n {
++                if count == 64 { return 64; }
++                n = n / 2;
++                count += 1;
++            }
++            count
++        }",
++    ),
++    ("v0.min(v1)", "pub fn f(a: u64, b: u64) -> u64 { if a < b { a } else { b } }"),
++    ("pub fn flags_", "pub fn f(a: u8, b: u8) -> u8 { if a != 0 { return 0; } if b != 0 { 1 } else { 2 } }"),
++    ("pub fn checked_", "pub fn f(x: u32) -> u32 { if x < 17 { return u32::MAX; } x - 17 }"),
++    ("pub fn optional_", "pub fn f(flag: u8, x: u64, y: u64) -> u64 { if flag == 0 { return y; } x }"),
++    ("pub fn prefix_", "pub fn f(flag: u8, x: u32) -> u8 { if flag == 0 || x == 1163281235 { 1 } else { 0 } }"),
++    (
++        "fn helper",
++        "fn last(x: u64) -> u64 { x ^ 5 }
++        fn middle(x: u64) -> u64 { let y = last(x); y *% 3 }
++        pub fn f(x: u64) -> u64 { let y = middle(x); y +% 1 }
++        pub fn g(x: u64) -> u64 { let y = last(x); y +% 2 }
++        pub fn h(x: u64) -> u64 { x +% 9 }",
++    ),
++];
++
++/// The function and everything it calls.
++fn reached(p: &Program, start: usize) -> BTreeSet<usize> {
++    let mut seen = BTreeSet::from([start]);
++    let mut pending = vec![start];
++    while let Some(id) = pending.pop() {
++        let Some(body) = &p.fns[id].body else {
++            continue;
++        };
++        crate::walk::walk(body, &mut |s, _| {
++            if let StmtKind::Call {
++                callee: Callee::Fn(id),
++                ..
++            } = &s.kind
++            {
++                if seen.insert(id.index()) {
++                    pending.push(id.index());
++                }
++            }
++            Some(())
++        });
++    }
++    seen
++}
++
++#[test]
++fn no_inline_definition_contains_a_cleared_function() {
++    for (form, source) in FORMS {
++        let p = program(&format!("{source} fn main() {{}}"));
++        let open = library(&p, Mode::Release);
++        assert!(
++            open.rust_inline.values().any(|code| code.contains(form)),
++            "{form}\n{:?}",
++            open.rust_inline
++        );
++        for (id, f) in p
++            .fns
++            .iter()
++            .enumerate()
++            .filter(|(_, f)| f.body.is_some() && f.name.name != "main")
++        {
++            let mut marked = p.clone();
++            marked.fns[id].clear_registers = true;
++            let cleared = library(&marked, Mode::Release);
++            // Exactly the definitions that would contain it are left out. All others stay as they are.
++            let expected = p.fns.iter().enumerate().filter_map(|(n, g)| {
++                let name = crate::public_symbol(&p.package, &g.name);
++                let code = open.rust_inline.get(&name)?;
++                (!reached(&p, n).contains(&id)).then(|| (name, code.clone()))
++            });
++            assert_eq!(
++                cleared.rust_inline,
++                expected.collect(),
++                "{} in {source}",
++                f.name.name
++            );
++            assert_eq!(cleared.header, open.header);
++            let definition = format!(
++                "{}{} mk_fn{id}(",
++                crate::emit::CLEAR_REGISTERS,
++                c_type(&f.ret)
++            );
++            assert_eq!(
++                cleared.source.matches(&definition).count(),
++                2,
++                "{}",
++                cleared.source
++            );
++            assert!(library(&marked, Mode::Checked).rust_inline.is_empty());
++        }
++    }
++}
++
++fn c_type(ty: &makoto_core::Ty) -> &'static str {
++    use makoto_core::IntTy::*;
++    match ty {
++        makoto_core::Ty::Int(U8) => "uint8_t",
++        makoto_core::Ty::Int(U32) => "uint32_t",
++        makoto_core::Ty::Int(U64 | Usize) => "uint64_t",
++        other => panic!("{other:?}"),
++    }
++}
++
++/// The same from the attribute in source text.
++#[test]
++fn the_attribute_leaves_only_the_c_export() {
++    let source = "#[clear_registers] pub fn secret(x: u64) -> u64 { x ^ 5 }
++        pub fn caller(x: u64) -> u64 { let y = secret(x); y +% 1 }
++        pub fn other(x: u64) -> u64 { x +% 1 }
++        fn main() {}";
++    let names = |text: &str| {
++        let options = makoto_front::Options {
++            package: "cleared".into(),
++            granted: None,
++        };
++        let p = makoto_front::check_linked_package_as(
++            makoto_front::LanguageProfile::V0_2,
++            &[("src/main.mkt", text.as_bytes())],
++            &options,
++            &[],
++        )
++        .unwrap_or_else(|e| panic!("{e:?}"))
++        .program;
++        let library = library(&p, Mode::Release);
++        for name in ["secret", "caller", "other"] {
++            assert!(
++                library.header.contains(&format!("_4main_{name}(")),
++                "{}",
++                library.header
++            );
++        }
++        library
++            .rust_inline
++            .into_keys()
++            .map(|k| k.rsplit('_').next().unwrap().to_owned())
++            .collect::<Vec<_>>()
++    };
++    assert_eq!(names(source), ["other"]);
++    assert_eq!(
++        names(&source.replace("#[clear_registers] ", "")),
++        ["caller", "other", "secret"]
++    );
++}
+diff --git a/crates/makoto-cgen/src/rust_inline.rs b/crates/makoto-cgen/src/rust_inline.rs
+index bc70aa3..1a7eab7 100644
+--- a/crates/makoto-cgen/src/rust_inline.rs
++++ b/crates/makoto-cgen/src/rust_inline.rs
+@@ -68,6 +68,11 @@ fn definition(program: &Program, f: &Func, name: &str) -> Option<String> {
+     if !f.requires.is_empty() || !name.bytes().all(|b| b == b'_' || b.is_ascii_alphanumeric()) {
+         return None;
+     }
++    // An inlined body has no return at which to clear the registers (D-212). The form for
++    // slices below does not reach the same test in `function`.
++    if f.clear_registers {
++        return None;
++    }
+     let mut code = Code::default();
+     code.line("// Generated from Makoto Core with --release --library-json --inline-rust.");
+     code.line("const _: () = assert!(usize::BITS == 64);");
+@@ -187,7 +192,13 @@ fn function(
+     output: &mut Code,
+     pending: &mut BTreeSet<usize>,
+ ) -> Option<()> {
+-    if !f.effects.is_empty() || f.partial || f.trait_contract.is_some() || !f.decreases.is_empty() {
++    // Without a definition here, a caller has none either and stays behind its C export.
++    if !f.effects.is_empty()
++        || f.partial
++        || f.clear_registers
++        || f.trait_contract.is_some()
++        || !f.decreases.is_empty()
++    {
+         return None;
+     }
+     let body = f.body.as_deref()?;
+diff --git a/kotowari/05-toolchain.md b/kotowari/05-toolchain.md
+index b07872f..e83bde1 100644
+--- a/kotowari/05-toolchain.md
++++ b/kotowari/05-toolchain.md
+@@ -868,10 +868,12 @@ An absent key means that this lowering does not support the definition.
+ The entry must have no preconditions. The supported subset includes integers
+ and booleans, mutable scalar outputs, shared byte slices, local scalar arrays,
+ branches, loops and calls to supported helpers. Helpers are local to the
+-entry. Recursive and effectful functions are omitted. A recognized unsigned
+-byte comparison also provides `ordering_SYMBOL`, which returns Rust's
+-`core::cmp::Ordering` directly. The original entry returns its usual rank
+-in 0 through 2. Checked mode has no inline output.
++entry. Recursive and effectful functions are omitted. So are functions
++marked `#[clear_registers]` and all functions that call one, since an
++inlined body has no return that clears the registers (D-212). A recognized
++unsigned byte comparison also provides `ordering_SYMBOL`, which returns
++Rust's `core::cmp::Ordering` directly. The original entry returns its usual
++rank in 0 through 2. Checked mode has no inline output.
+ 
+ A loop that compares two byte streams inside the borrowed slices can skip
+ their common prefix, as in a release C library (§7.1). The skip uses slice

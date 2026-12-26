@@ -1,0 +1,51 @@
+--- a/crates/kasumi-query/src/structured/posting/kernels/primary.rs
++++ b/crates/kasumi-query/src/structured/posting/kernels/primary.rs
+@@ -186,7 +186,7 @@
+         compare(
+             &format!("primary_{name}_{label}"),
+             &cases,
+-            32,
++            512,
+             |&x| call(Policy::default(), x),
+             rust,
+         );
+@@ -194,7 +194,7 @@
+             compare(
+                 &format!("primary_c_{name}_{label}"),
+                 &cases,
+-                32,
++                512,
+                 |&x| export(x),
+                 rust,
+             );
+--- a/crates/kasumi-query/src/structured/posting/primary_queries.rs
++++ b/crates/kasumi-query/src/structured/posting/primary_queries.rs
+@@ -259,7 +259,7 @@
+                 compare(
+                     &format!("primary_{op}query_{label}"),
+                     std::slice::from_ref(request),
+-                    8,
++                    64,
+                     |q| component.with_rust(false, || execute(q)),
+                     |q| component.with_rust(true, || execute(q)),
+                 );
+@@ -319,7 +319,7 @@
+                 compare(
+                     &format!("primary_{op}query_{label}"),
+                     std::slice::from_ref(&mode),
+-                    32,
++                    256,
+                     |&mode| component.with_rust(false, || list(&exact, mode)),
+                     |&mode| component.with_rust(true, || list(&exact, mode)),
+                 );
+--- a/crates/kasumi-query/src/structured/posting/primary_walks.rs
++++ b/crates/kasumi-query/src/structured/posting/primary_walks.rs
+@@ -666,7 +666,7 @@
+                     compare(
+                         &format!("primary_{op}{scope}_walk_{label}"),
+                         std::slice::from_ref(&source),
+-                        32,
++                        if case.ids.len() < 4096 { 4096 } else { 256 },
+                         |source| execute(source, false),
+                         |source| execute(source, true),
+                     );

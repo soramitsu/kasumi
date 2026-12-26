@@ -1,0 +1,12 @@
+// A bin cannot exceed the admitted match count. Keep the exported
+// operation total even for inputs outside that bound.
+pub fn merge(total: u64, count: u64) -> u64 {
+    if total > u64::MAX - count {
+        return u64::MAX;
+    }
+    total + count
+}
+
+pub fn increment(total: u64) -> u64 {
+    merge(total, 1)
+}

@@ -1,0 +1,54 @@
+STATUS: UNREVIEWED AND HELD. Do not land.
+
+Patch   0003-v2-run-one-iteration-before-the-prefix-skip.patch
+SHA-256 0761206f3ab5bf427bcbcf229505a9cddf368290df168349aba54f1dcb4f8aed
+Base    125e5c0175dd8c924152ac3e969042170bc8f6b5d53844ee34caa823c9d1bb90 + 0001 + 0002 + 0002a + 0002b. It applies there (checked by snap/mkv2.sh).
+Tree    scratchpad/cgen/snap/rev-landing. The tests ran on scratchpad/cgen/snap/rev, which is bcaa7ddc + 0001 + 0002 + this change.
+
+WHAT IT DOES
+Emits one whole iteration of a settled loop, then the prefix skip, then the loop, in C and in inline Rust. The skip stands
+between two iterations, so no statement runs more often than in the source. The withdrawn 0003 ran the head of the second
+iteration before the skip and again in the loop. That was the defect.
+
+WHAT PASSED, on snap/rev
+- cgen-review/ear_repro: 2, 2, 2 (the withdrawn build gives 3, 3, 3).
+- makoto-cgen --lib stream_prefix and plain_loops: 19 passed. Seven new shapes have condition blocks. They are compared
+  with an original loop that the emitter leaves alone, not with the same emission without the skip.
+- kamotsu --test byte_loops: 1 passed. Ten functions against the interpreter in C and now also in inline Rust. The same
+  test fails with the two emitter files of the withdrawn 0003.
+- fuzz/batch_h.sh, seeds 0 to 5: 354 functions with condition blocks, 35,400 inputs. One function is reported, on 4 inputs
+  where the interpreter faults and release C reads an empty slice through a null pointer. The withdrawn build has 78.
+
+NOT RUN
+- Anything on 125e5c01 or on snap/rev-landing. Only the application of the patch was checked.
+- The whole makoto-cgen suite, makotoc and the other kamotsu tests with this change.
+- The older batch gen_s, the reviewer's acceptance batch, sanitizers over batch_h, the 40 package emissions.
+
+A REASON NOT TO LAND IT
+On the page validator it is slower than 0001 + 0002 except when keys differ in their first byte.
+
+SHELVED BY THE COORDINATOR (2026-12-23), both versions. No further work.
+
+REVIEWER'S FINAL REPORT ON 0003 (v1)
+- Unsound only through the condition block that runs twice. With a build that additionally required the condition block to
+  change no local seen by the next iteration, 343 functions passed where 49 of the same failed on 0003. No other wrong
+  result in about 19,000 functions and 1.3 million inputs; no leak; no read outside the slices with inaccessible pages on
+  both sides; no duplicate label.
+- `settled` must stay in any restructure. An exact limit (`i != m`) that fails in the first iteration without leaving the
+  loop holds again one step later with distance 0. C has no `shared != 0` test, so `skipped - 1` would become -1. Only the
+  "every failed limit, for every byte order" check prevents it.
+- Two weakened versions of that check pass the tests (test gap): ignoring `known` (`.is_some_and(|(_, known)| known)`
+  replaced by `.is_some()`; a test is u1 in scratchpad/cgen-review/settled/u.mkt), and trying only unequal bytes
+  (test: `if p[i] != q[i] { return 1; } if !(i != m) { w = w +% 1; } i += 1;`).
+- If a revision ever allows a loop in the body, the inline Rust 'streams labels need distinct names.
+- Acceptance batch for any future revision: `python3 -B scratchpad/cgen-review/ear_repro/run.py MAKOTOC` must print
+  2, 2, 2. `scratchpad/cgen-review/accept.sh TREE NAME [SEEDS]` (first set TMPDIR and XDG_CACHE_HOME to directories under
+  cgen-review) runs eight parts and prints PASS or FAIL per part.
+
+REVIEWER'S MEASUREMENTS (12 loops, cycles per call, best of 75, empty call subtracted, M2 Ultra under load)
+- C, order, 1 byte, first differs: before A 2.0, landed 4.0, 0003 2.0.
+- Inline Rust, order, first of 16 differs: before A 2.0, landed 4.0, 0003 2.0.
+- C, position, two limits, 130 equal of 136: before A 161, landed 13, 0003 16.
+- 0003 against before A: C second byte slower in 10 of 12 loops by up to 3.0 cycles. Inline Rust second byte slower in
+  12 of 12 by up to 3.0. Equal two-byte ranges slower in 11 of 12 (C) and 12 of 12 (inline Rust).
+- In inline Rust 0003 is slower than the landed code in 11 or 12 of 12 loops for differences at bytes 2 to 9 of 16.

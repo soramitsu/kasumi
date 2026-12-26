@@ -1,0 +1,33 @@
+//! Two byte reads at a proven offset, which release C should merge into one
+//! load. `plain` relies on its contract. The others repeat it as a branch that
+//! the contract makes dead. In `wrapping` the sum could wrap for a C compiler,
+//! so the branch tells it nothing. In `guarded` the offset has 32 bits.
+
+pub fn plain(page: &[u8], at: u32) -> u64
+{
+    let i = at as usize;
+    let low = page[i] as u64;
+    let high = page[i + 1] as u64;
+    low | (high << 8)
+}
+
+pub fn wrapping(page: &[u8], at: usize) -> u64
+{
+    if at + 2 > page.len() {
+        return 0;
+    }
+    let low = page[at] as u64;
+    let high = page[at + 1] as u64;
+    low | (high << 8)
+}
+
+pub fn guarded(page: &[u8], at: u32) -> u64
+{
+    let i = at as usize;
+    if i + 2 > page.len() {
+        return 0;
+    }
+    let low = page[i] as u64;
+    let high = page[i + 1] as u64;
+    low | (high << 8)
+}

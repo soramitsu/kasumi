@@ -1,0 +1,40 @@
+7 processes, 6 places, 24 cases, 997 of 1008 cells with enough performance-core pairs
+
+| Case | CPU | lowest, highest of the cells | cycles | instructions | Rust against Rust elsewhere: lowest, highest | processes above 1 | direction |
+|---|---|---|---|---|---|---|---|
+| 3x2 class | 0.873 | 0.849, 0.893 | 0.873 | 0.984 | 0.992, 1.004 | 0 of 7 | slower |
+| 3x2 row | 0.931 | 0.902, 0.973 | 0.929 | 0.953 | 0.991, 1.007 | 0 of 7 | slower |
+| 3x2 insert | 0.858 | 0.851, 0.907 | 0.858 | 0.966 | 0.992, 1.014 | 0 of 7 | slower |
+| 3x2 new_class | 1.015 | 0.990, 1.107 | 1.014 | 0.989 | 0.996, 1.076 | 6 of 7 | faster |
+| 3x2 class_to_new | 1.004 | 0.985, 1.037 | 1.003 | 0.984 | 0.993, 1.029 | 6 of 7 | none |
+| 3x2 new_last_row | 0.970 | 0.881, 0.987 | 0.968 | 0.959 | 0.994, 1.072 | 0 of 7 | slower |
+| 8x3 class | 0.909 | 0.886, 1.142 | 0.908 | 1.010 | 0.992, 1.213 | 0 of 7 | slower |
+| 8x3 row | 0.966 | 0.940, 1.044 | 0.964 | 0.980 | 0.994, 1.107 | 0 of 7 | slower |
+| 8x3 insert | 0.994 | 0.969, 1.026 | 0.995 | 0.997 | 0.995, 1.124 | 2 of 7 | none |
+| 8x3 new_class | 1.058 | 1.029, 1.174 | 1.055 | 1.015 | 0.985, 1.089 | 7 of 7 | faster |
+| 8x3 class_to_new | 1.042 | 1.014, 1.125 | 1.038 | 1.007 | 0.988, 1.033 | 7 of 7 | faster |
+| 8x3 new_last_row | 0.991 | 0.952, 1.041 | 0.990 | 0.983 | 0.989, 1.065 | 1 of 7 | none |
+| 32x7 class | 0.918 | 0.876, 1.016 | 0.917 | 0.998 | 0.957, 1.047 | 0 of 7 | slower |
+| 32x7 row | 0.978 | 0.953, 1.067 | 0.976 | 0.974 | 0.961, 1.026 | 0 of 7 | slower |
+| 32x7 insert | 0.916 | 0.889, 1.033 | 0.915 | 0.986 | 0.950, 1.055 | 0 of 7 | slower |
+| 32x7 new_class | 1.239 | 1.196, 1.298 | 1.236 | 1.118 | 0.981, 1.030 | 7 of 7 | faster |
+| 32x7 class_to_new | 1.185 | 1.156, 1.241 | 1.184 | 1.097 | 0.994, 1.034 | 7 of 7 | faster |
+| 32x7 new_last_row | 1.050 | 1.033, 1.073 | 1.049 | 1.030 | 0.991, 1.029 | 7 of 7 | faster |
+| 63x7 class | 0.909 | 0.637, 1.380 | 0.907 | 0.938 | 0.976, 1.005 | 0 of 7 | slower |
+| 63x7 row | 0.984 | 0.719, 1.234 | 0.986 | 0.927 | 0.985, 1.011 | 0 of 7 | slower |
+| 63x7 insert | 0.979 | 0.683, 1.473 | 0.988 | 0.925 | 0.980, 1.007 | 1 of 7 | slower |
+| 63x7 new_class | 1.159 | 1.061, 1.283 | 1.161 | 1.093 | 0.988, 1.034 | 7 of 7 | faster |
+| 63x7 class_to_new | 1.136 | 1.029, 1.253 | 1.143 | 1.076 | 0.991, 1.039 | 7 of 7 | faster |
+| 63x7 new_last_row | 0.991 | 0.963, 1.023 | 0.990 | 0.991 | 0.990, 1.013 | 0 of 7 | slower |
+
+Geometric means over all cases
+  by place  : 1.000 0.990 0.989 1.002 0.999 1.003 | control 1.000 1.005 1.001 1.003 1.003 1.004
+  by process: 1.013 1.000 1.004 0.982 0.994 0.997 0.990 | control 1.000 1.000 1.014 1.001 1.002 1.001 1.000
+  port built first (even places), last (odd): 0.996 0.998
+  3x2  : 0.940, by process 0.938 0.951 0.945 0.937 0.938 0.938 0.933
+  8x3  : 0.995, by process 1.003 0.994 1.015 0.979 1.003 0.996 0.978
+  32x7 : 1.039, by process 1.050 1.052 1.051 1.018 1.045 1.037 1.019
+  63x7 : 1.017, by process 1.062 1.008 1.008 0.994 0.993 1.020 1.035
+  all  : CPU 0.997, cycles 0.997, instructions 0.994, control 1.003
+  spread (standard deviation of the logarithm): between places in one process 0.026, between processes at one place 0.030, control between places 0.006
+  the same six changes in the harness as it is, by process: 1.053 1.016 1.043 1.016 1.029 1.040 1.076 geometric mean 1.039

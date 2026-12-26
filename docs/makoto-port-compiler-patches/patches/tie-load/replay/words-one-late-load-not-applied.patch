@@ -1,0 +1,118 @@
+diff -ru --exclude=.lake --exclude=__pycache__ a/crates/kasumi-query/makoto/words/README.md b/crates/kasumi-query/makoto/words/README.md
+--- a/crates/kasumi-query/makoto/words/README.md	2026-12-24 15:00:06
++++ b/crates/kasumi-query/makoto/words/README.md	2026-12-25 03:15:43
+@@ -35,11 +35,11 @@
+ compiler use conditional moves even when ties are hard to predict.
+ 
+ The emitter also provides native Rust orderings with optional final
+-words. For an eight-byte key, the final word repeats the first. The
+-binding passes `None` and loads the posting word once. For 9–16 bytes
+-it passes a closure that reads both final words. The entry calls it
+-once if the first words tie, and otherwise not at all. This saves a
+-load and adds a branch. The entry that takes the final words as values
++words. The binding passes a closure that reads both final words. The
++entry calls it once if the first words tie, and otherwise not at all.
++This saves a load and adds a branch. For an eight-byte key, the final
++word repeats the first, so a tie ties again and the binding needs no
++case for that width. The entry that takes the final words as values
+ keeps the conditional moves. On performance cores the closure was
+ faster in queries over many selections and slower when one query was
+ repeated. Length mismatches still compare whole IDs.
+diff -ru --exclude=.lake --exclude=__pycache__ a/crates/kasumi-query/src/group_counts/classify/words.rs b/crates/kasumi-query/src/group_counts/classify/words.rs
+--- a/crates/kasumi-query/src/group_counts/classify/words.rs	2026-12-24 15:00:07
++++ b/crates/kasumi-query/src/group_counts/classify/words.rs	2026-12-25 03:16:17
+@@ -54,17 +54,18 @@
+     left.cmp(&right).then_with(|| tail.cmp(&end()))
+ }
+ 
+-// The caller has checked equal widths in 8..=16. At exactly eight
+-// bytes the first and last words are the same on each side. A search
+-// reads the last word of an ID only if its first word ties. The first
+-// read has checked the width, so the later one cannot fail.
++// The caller has checked equal widths in 8..=16. A search reads the
++// last word of an ID only if its first word ties. At exactly eight bytes
++// the last word is the first one again, so a tie ties again and the width
++// needs no case of its own. The first read has checked the width, so the
++// later one cannot fail.
+ #[inline]
+ pub(super) fn window<const RUST: bool>(left: u64, tail: u64, bytes: &[u8]) -> Ordering {
+     let right = u64::from_be_bytes(*bytes.first_chunk().unwrap());
+     let end = || u64::from_be_bytes(*bytes.last_chunk().unwrap());
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        let tails = (bytes.len() != 8).then_some(|| (tail, end()));
++        let tails = Some(|| (tail, end()));
+         return inline::lazy_ordering_makoto_6kasumi_5words_pair(left, right, tails);
+     }
+     pair::<true>(left, tail, right, end)
+diff -ru --exclude=.lake --exclude=__pycache__ a/verification/lean/Kasumi/ClassifierShort.lean b/verification/lean/Kasumi/ClassifierShort.lean
+--- a/verification/lean/Kasumi/ClassifierShort.lean	2026-12-20 21:49:43
++++ b/verification/lean/Kasumi/ClassifierShort.lean	2026-12-25 03:15:43
+@@ -21,21 +21,21 @@
+   rw [ClassifierEligibility.exact_iff] at hit
+   omega
+ 
+-/-- At eight bytes the first word is the entire key. At nine through
+-sixteen the two windows cover every byte, even when they overlap. -/
++/-- The two windows cover every byte of eight through sixteen, even when
++they overlap. At eight bytes they are the same word. The last words are
++read only on a tie, which gives the order of reading them first. -/
+ theorem window_order (x y : Bytes) (ok : shortKey x.length = 1)
+     (same : y.length = x.length) : windowOrder x y = tag (compare x y) := by
+-  have h := window x y same.symm ((short_iff _).mp ok)
+   unfold windowOrder
+-  dsimp only
+-  rw [native_pair]
+-  split at h <;> rename_i p <;> simp [p, h]
++  rw [late_pair, Option.map_some, native_pair]
++  exact short x y same.symm ((short_iff _).mp ok)
+ 
+ theorem first_tie (x y : Bytes) (ok : shortKey x.length = 1)
+-    (same : y.length = x.length) (wide : 8 < y.length) (tie : first 8 x = first 8 y) :
++    (same : y.length = x.length) (tie : first 8 x = first 8 y) :
+     ClassifierWords.Source.word (last 8 x) (last 8 y) = tag (compare x y) := by
+   have h := window_order x y ok same
+-  simpa [windowOrder, native_pair, ClassifierWords.Source.pair, tie, Nat.ne_of_gt wide] using h
++  rw [windowOrder, late_pair, Option.map_some, native_pair] at h
++  simpa [ClassifierWords.Source.pair, tie] using h
+ 
+ /-- An unequal owner width must select ordinary string order before the
+ owner loads. There is no lower or upper bound on that owner's width. -/
+diff -ru --exclude=.lake --exclude=__pycache__ a/verification/lean/Kasumi/ClassifierShortSource.lean b/verification/lean/Kasumi/ClassifierShortSource.lean
+--- a/verification/lean/Kasumi/ClassifierShortSource.lean	2026-12-20 21:47:27
++++ b/verification/lean/Kasumi/ClassifierShortSource.lean	2026-12-25 03:15:43
+@@ -11,8 +11,7 @@
+   if n ≥ 8 && n ≤ 16 then 1 else 0
+ 
+ def windowOrder (x y : Bytes) : Nat :=
+-  let tails := if y.length = 8 then none else some (last 8 x, last 8 y)
+-  tag (ClassifierWords.Source.nativePair (first 8 x) (first 8 y) tails)
++  tag (ClassifierWords.Source.latePair (first 8 x) (first 8 y) (some fun _ => (last 8 x, last 8 y)))
+ 
+ def ownerOrder (x y : Bytes) : Nat :=
+   if ClassifierEligibility.Source.exactTag y.length x.length = 1 then
+diff -ru --exclude=.lake --exclude=__pycache__ a/verification/lean/scripts/classifier_short.py b/verification/lean/scripts/classifier_short.py
+--- a/verification/lean/scripts/classifier_short.py	2026-12-20 22:24:20
++++ b/verification/lean/scripts/classifier_short.py	2026-12-25 03:15:43
+@@ -83,8 +83,7 @@
+   if n ≥ 8 && n ≤ 16 then 1 else 0
+ 
+ def windowOrder (x y : Bytes) : Nat :=
+-  let tails := if y.length = 8 then none else some (last 8 x, last 8 y)
+-  tag (ClassifierWords.Source.nativePair (first 8 x) (first 8 y) tails)
++  tag (ClassifierWords.Source.latePair (first 8 x) (first 8 y) (some fun _ => (last 8 x, last 8 y)))
+ 
+ def ownerOrder (x y : Bytes) : Nat :=
+   if ClassifierEligibility.Source.exactTag y.length x.length = 1 then
+diff -ru --exclude=.lake --exclude=__pycache__ a/verification/lean/scripts/classifier_words.py b/verification/lean/scripts/classifier_words.py
+--- a/verification/lean/scripts/classifier_words.py	2026-12-24 15:00:07
++++ b/verification/lean/scripts/classifier_words.py	2026-12-25 03:15:43
+@@ -114,7 +114,7 @@
+         let end = || u64::from_be_bytes(*bytes.last_chunk().unwrap());
+         #[cfg(feature = "makoto-counts")]
+         if !RUST {
+-            let tails = (bytes.len() != 8).then_some(|| (tail, end()));
++            let tails = Some(|| (tail, end()));
+             return inline::lazy_ordering_makoto_6kasumi_5words_pair(left, right, tails);
+         }
+         pair::<true>(left, tail, right, end)

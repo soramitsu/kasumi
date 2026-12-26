@@ -1,0 +1,78 @@
+// Long batches for late events (5), shuffled events (6), noisy bursts (9)
+// and scattered ticks (22). Only the shuffled layout has a second phase.
+fn main() -> u8
+    uses io, time, env
+{
+    let phase = race_arg(1, 0);
+    let arm = race_arg(2, 8);
+    let power = race_arg(3, 9);
+    let s = race_arg(4, 6);
+    if phase > 1
+        || (phase != 0 && s != 6)
+        || (s != 5 && s != 6 && s != 9 && s != 22)
+        || (arm != 3 && arm != 4 && arm != 8)
+        || power > 12 {
+        return 1;
+    }
+    let passes = 1usize <<% (power as u32);
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut pool = [[0u64; 1563]; 40];
+    let mut i = 0usize;
+    while i < 50000
+        invariant i <= 50000
+        decreases 50000 - i
+    {
+        rows[i] = if s >= 18 { other_record(i, s - 6) } else { record(i, s) };
+        tail[i] = if s >= 18 { other_record(i + 50000, s - 6) } else { record(i + 50000, s) };
+        i = i + 1;
+    }
+    let n = if s >= 18 { other_dimensions(s - 6) } else { dimensions(s) };
+    if n < 1 || n > 4 {
+        return 2;
+    }
+    let built = build_postings(&rows, &tail, &mut a, &mut b, n);
+    if !built {
+        return 2;
+    }
+    let mut qs = [[0u32; 8]; 32];
+    let mut k = 0usize;
+    let count = if s >= 18 { 16usize } else { 32usize };
+    while k < count
+        invariant k <= count
+        decreases count - k
+    {
+        qs[k] = race_request(&rows, &tail, s, 32 * phase + k);
+        k = k + 1;
+    }
+    let mut audit = [0u64; 9];
+    let exact = sequence(&rows, &tail, &a, &b, n, &qs, 0, s, phase, false, &mut pool, &mut audit);
+    if !exact {
+        return 3;
+    }
+    let start = os_steady_ms();
+    let mut j = 0usize;
+    while j < passes
+        invariant j <= passes
+        decreases passes - j
+    {
+        let mut t = [0u64; 9];
+        let ok = sequence(&rows, &tail, &a, &b, n, &qs, arm, s, phase, false, &mut pool, &mut t);
+        if !ok || !checked(arm, &t, &audit) {
+            return 4;
+        }
+        j = j + 1;
+    }
+    let end = os_steady_ms();
+    if end < start || start < 0 {
+        return 5;
+    }
+    print_uint(phase as u64);
+    column(arm as u64);
+    column(passes as u64);
+    column((end - start) as u64);
+    write_work(&audit);
+    0
+}

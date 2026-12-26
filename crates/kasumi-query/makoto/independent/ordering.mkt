@@ -1,0 +1,35 @@
+// Two counters per active field computed once, from the sorted index only.
+// For a local range use its exact edge count and this global frequency.
+fn ordering_counts(a: &[[u64; 50000]], b: &[[u64; 50000]], n: usize) -> [u32; 8]
+    requires a.len() == 4 && b.len() == 4 && n >= 1 && n <= 4
+{
+    let mut meta = [0u32; 8];
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        let mut last = posting_get(&a[d], &b[d], 0) as% u32;
+        let mut same = 0u32;
+        let mut jumps = 0u32;
+        let mut j = 1usize;
+        while j < 100000
+            invariant j <= 100000
+            decreases 100000 - j
+        {
+            let id = posting_get(&a[d], &b[d], j) as% u32;
+            if last / 64 == id / 64 {
+                same = same +% 1;
+            }
+            if last / 1024 != id / 1024 {
+                jumps = jumps +% 1;
+            }
+            last = id;
+            j = j + 1;
+        }
+        meta[2 * d] = same;
+        meta[2 * d + 1] = jumps;
+        d = d + 1;
+    }
+    meta
+}

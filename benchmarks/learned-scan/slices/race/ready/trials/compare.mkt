@@ -1,0 +1,168 @@
+// A schedule entry gives the key count, plan, executable arm, fresh starts
+// and exact source visits beyond construction. The three rounds run in
+// forward, reverse and forward order. Some builds share a driver arm.
+fn schedule(code: u8, c: usize) -> [u64; 5]
+    requires c < 8
+{
+    let first = c < 4;
+    if code == 102 {
+        if first {
+            [1, (c % 4) as u64, 13, 32768, 256]
+        } else {
+            [32, (c % 4) as u64, 13, 4096, 328]
+        }
+    } else if code == 112 {
+        let keys = [2u64, 3, 4, 8];
+        let count = [257u64, 260, 264, 272];
+        [keys[c / 2], (c % 2) as u64, if c % 2 == 0 { 23u64 } else { 13u64 }, 16384, count[c / 2]]
+    } else if code == 115 {
+        let shifted = [
+            [1u64, 0, 23, 32768, 512],
+            [1u64, 1, 13, 32768, 512],
+            [32u64, 0, 23, 4096, 571],
+            [32u64, 1, 13, 64, 900529],
+        ];
+        shifted[c % 4]
+    } else {
+        let grid = code == 103;
+        let arm = if grid { 23u64 } else { 15u64 };
+        let short = if grid { 244u64 } else { 31u64 };
+        let long = if grid { 6336u64 } else { 2934u64 };
+        let cells = [
+            [1u64, 0, arm, 4096, short],
+            [1u64, 1, 15, 4096, 21],
+            [1u64, 2, 13, 32768, 256],
+            [32u64, 0, arm, 4096, long],
+            [32u64, 1, 15, 4096, 400],
+            [32u64, 2, 13, 1024, 328],
+        ];
+        cells[c % 6]
+    }
+}
+
+fn main() -> u8
+    uses io, fs, env
+{
+    let mut data = [[0u64; 12]; 24];
+    let mut audit = [[0u64; 12]; 800];
+    let n = read_csv(
+        1,
+        9,
+        b"scenario,queries,arm,passes,ms,mean_ns,rows,build_rows,postings,digest\n",
+        &mut data,
+    );
+    let m = read_csv(
+        2,
+        11,
+        b"scenario,phase,query,hits,rows,build_rows,planes,evicted,bitmap_postings,driver_postings,driver_rows,digest\n",
+        &mut audit,
+    );
+    let mut user = [0u64; 24];
+    let mut flag = [0u8; 4];
+    let size = os_arg(3, &mut flag);
+    let code = flag[0];
+    if size != 1 || (code != 102 && code != 112 && code != 115 && code != 103 && code != 111) {
+        return 9;
+    }
+    let width = if code == 115 {
+        4usize
+    } else if code == 103 || code == 111 {
+        6usize
+    } else {
+        8usize
+    };
+    let ok = read_user(&mut user, 3 * width);
+    if n != 3 * width || m != 800 || !ok {
+        return 19;
+    }
+    let rounds = 3usize;
+    let mut table = [[0u64; 6]; 8];
+    let mut c = 0usize;
+    while c < width && c < 8
+        invariant c <= 8
+        decreases 8 - c
+    {
+        let task = schedule(code, c);
+        let keys = task[0];
+        let plan = task[1];
+        let arm = task[2];
+        let passes = task[3];
+        if keys < 1 || keys > 32 || passes < 64 || passes > 32768 {
+            return 2;
+        }
+        let a = audit[767 + (keys as usize)];
+        if a[0] != 17 || a[1] != 0 || a[2] +% 1 != keys {
+            return 2;
+        }
+        // The shifted data have their own scan preflight. Compare every
+        // digest in the pair against the first result for that horizon.
+        let digest = if code == 115 { data[c - c % 2][9] } else { a[11] };
+        let setup = 100000u64;
+        let mut cpu = [0u64; 24];
+        let mut wall = [0u64; 24];
+        let mut visits = 0u64;
+        let mut t = 0usize;
+        while t < rounds && t < 6
+            invariant t <= 6
+            decreases 6 - t
+        {
+            if width > 8 || c >= width {
+                return 3;
+            }
+            let pos = t * width + (if t % 2 == 0 { c } else { width - 1 - c });
+            if pos >= 24 {
+                return 4;
+            }
+            let v = data[pos];
+            if v[0] != 17
+                || v[1] != keys
+                || v[2] != arm
+                || v[3] != passes
+                || v[4] > 1000000
+                || v[7] != setup
+                || v[8] != 0
+                || v[9] != digest
+                || (t > 0 && v[6] != visits) {
+                return 5;
+            }
+            let count = keys *% passes;
+            if count < 64 || count > 1048576 {
+                return 10;
+            }
+            if v[5] != (v[4] * 1000000 + count / 2) / count {
+                return 6;
+            }
+            visits = v[6];
+            insert(&mut wall, t, (v[4] * 1000000 + passes / 2) / passes);
+            insert(&mut cpu, t, (user[pos] *% 10000000 +% (passes / 2)) / passes);
+            t = t + 1;
+        }
+        if visits != task[4] {
+            return 8;
+        }
+        table[c] = [keys, plan, visits, setup, median(&wall, rounds), median(&cpu, rounds)];
+        c = c + 1;
+    }
+    print_str("queries,plan,rows,setup_rows,median_elapsed_ns,median_user_ns");
+    println();
+    let mut k = 0usize;
+    while k < width && k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        let mut j = 0usize;
+        while j < 6
+            invariant j <= 6
+            decreases 6 - j
+        {
+            if j > 0 {
+                print_str(",");
+            }
+            print_uint(table[k][j]);
+            j = j + 1;
+        }
+        println();
+        k = k + 1;
+    }
+    0
+}

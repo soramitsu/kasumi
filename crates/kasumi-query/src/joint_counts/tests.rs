@@ -8,11 +8,15 @@ use kasumi_types::Aggregation;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
-const FILTER: &str = "/f~1~0";
-const GROUP: &str = "/attrs/g~1~0";
-type Collections = BTreeMap<String, CollectionState>;
+pub(super) const FILTER: &str = "/f~1~0";
+pub(super) const GROUP: &str = "/attrs/g~1~0";
+pub(super) type Collections = BTreeMap<String, CollectionState>;
 
-fn collection(n: usize, text: bool, mut body: impl FnMut(usize) -> Value) -> Collections {
+pub(super) fn collection(
+    n: usize,
+    text: bool,
+    mut body: impl FnMut(usize) -> Value,
+) -> Collections {
     let mut definition: CollectionDefinition = serde_json::from_value(json!({
         "name":"docs", "schema":{"type":"object"}, "write_mode":"mutable",
         "retention_class":"operational", "strict_read_audit":false, "indexes":[
@@ -118,7 +122,7 @@ fn assert_axis(
     }
 }
 
-fn changed(
+pub(super) fn changed(
     indexes: &QueryIndexes,
     data: &Collections,
     i: usize,

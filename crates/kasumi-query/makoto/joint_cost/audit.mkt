@@ -1,0 +1,228 @@
+fn audit(
+    grid: &[u16],
+    meta: [u32; 8],
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    s: usize,
+    j: usize,
+    trace: bool,
+) -> bool
+    uses io
+    requires grid.len() == 6144
+    requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 4 && b.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && models.len() == 4 && n >= 1 && n <= 4
+{
+    let cuts = bounds(&a, &b, n, q);
+    let info = quick(&models, &fixed, &tree, n, q, cuts);
+    let work = pick_plan(&a, &b, &models, &fixed, &tree, n, q, 3);
+    if work >= 8 || work != info[0] as usize {
+        return false;
+    }
+    let raw = after_bounds(&a, &b, &models, &fixed, &tree, n, q, 3, cuts);
+    let scores = work_scores(raw);
+    if work != routing::pick(scores)
+        || scores[work] != info[5] as u64
+        || raw[2][1] != info[7]
+        || raw[3][1] != info[3]
+        || raw[4][1] != info[2] {
+        return false;
+    }
+    if (work == 5 || work == 6) && raw[work][1] != info[1] {
+        return false;
+    }
+    let baseline = independent(meta, n, cuts, info);
+    let predicted = joint_plan(&grid, meta, n, cuts, info, false);
+    let pooled = joint_plan(&grid, meta, n, cuts, info, true);
+    let mut wide = work;
+    let mut sampled = work;
+    let mut prior_p = [0u32; 8];
+    let mut pool_p = [0u32; 8];
+    let mut prior_ps = 0u64;
+    let mut pool_ps = 0u64;
+    let mut p = [0u32; 8];
+    let mut exact = [0u32; 8];
+    let mut bitmap_ps = 0u64;
+    let mut driver_ps = 0u64;
+    let mut sampled_ps = 0u64;
+    if n >= 2 {
+        let w = rates();
+        let d = info[6] as usize;
+        prior_p = expected_rows(meta, n, cuts, 4, d, info[2]);
+        pool_p = joint_rows(&grid, meta, n, cuts, 4, d, info[2], true);
+        p = joint_rows(&grid, meta, n, cuts, 4, d, info[2], false);
+        prior_ps = predict_ps(prior_p, w[1]);
+        pool_ps = predict_ps(pool_p, w[1]);
+        exact = residuals(&rows, &tail, &a, &b, &tree, n, q, cuts, info, 4, true);
+        let pilot = residuals(&rows, &tail, &a, &b, &tree, n, q, cuts, info, 4, false);
+        if d >= n
+            || exact[0] != 1000
+            || pilot[0] != 1000
+            || exact[1] != p[1]
+            || exact[1] != raw[4][2] {
+            return false;
+        }
+        let bmp = expected_bitmap(meta, n, cuts, info[3]);
+        if bmp[2] > info[3] || bmp[1] +% bmp[2] != info[3] {
+            return false;
+        }
+        bitmap_ps = predict_ps(bmp, w[0]);
+        driver_ps = predict_ps(p, w[1]);
+        sampled_ps = predict_ps(pilot, w[1]);
+        wide = all_joint(&grid, meta, n, cuts, info, raw);
+        if inspect_rows(n, info) {
+            let v = if work == 4 {
+                pilot
+            } else if work == 5 {
+                residuals(&rows, &tail, &a, &b, &fixed, n, q, cuts, info, work, false)
+            } else {
+                residuals(&rows, &tail, &a, &b, &tree, n, q, cuts, info, work, false)
+            };
+            let prior_bitmap = bitmap_inputs(&a, &b, n, cuts, info[3]);
+            if v[0] == 0 || prior_bitmap[0] == 0 {
+                return false;
+            }
+            let alt = predict_ps(prior_bitmap, w[0]);
+            sampled = override_plan(work, predict_ps(v, w[role(work)]), alt);
+        }
+    }
+    let expected = [baseline, sampled, predicted, work];
+    if !verify_arms(
+        &grid,
+        meta,
+        &rows,
+        &tail,
+        &a,
+        &b,
+        &models,
+        &fixed,
+        &tree,
+        n,
+        q,
+        raw,
+        expected,
+    ) {
+        return false;
+    }
+    print_uint(s as u64);
+    column(j as u64);
+    if trace {
+        column(n as u64);
+        column(work as u64);
+        column(p[1] as u64);
+        column(info[6] as u64);
+        emit_predictions(p);
+        emit_predictions(exact);
+        column(bitmap_ps);
+        column(driver_ps);
+        column(prior_ps);
+        emit_counts(prior_p);
+        column(pool_ps);
+        emit_counts(pool_p);
+        column(sampled_ps);
+    } else {
+        column(predicted as u64);
+        column(sampled as u64);
+        column(baseline as u64);
+        column(work as u64);
+        column(info[0] as u64);
+        column(wide as u64);
+        column(pooled as u64);
+        column(info[5] as u64);
+        column(info[6] as u64);
+        column(p[1] as u64);
+        column((p[1] +% p[2]) as u64);
+        column(p[4] as u64);
+        column(p[3] as u64);
+    }
+    println();
+    true
+}
+fn emit_predictions(p: [u32; 8])
+    uses io
+{
+    column((p[1] +% p[2]) as u64);
+    column(p[4] as u64);
+    column(p[3] as u64);
+    column(p[5] as u64);
+}
+fn emit_counts(p: [u32; 8])
+    uses io
+{
+    column((p[1] +% p[2]) as u64);
+    column(p[4] as u64);
+    column(p[3] as u64);
+}
+fn setup_cost(
+    s: usize,
+    n: usize,
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    meta: [u32; 8],
+    grid: &[u16],
+) -> bool
+    uses io, time
+    requires grid.len() == 6144 && n >= 1 && n <= 4 && a.len() == 4 && b.len() == 4
+{
+    let mut i = 0usize;
+    let mut stamp = 1u64;
+    let mut rebuilt = [0u16; 6144];
+    let start = os_steady_ms();
+    while i < 16
+        invariant i <= 16
+        decreases 16 - i
+    {
+        let counts = ordering_counts(&a, &b, n);
+        let built = build_grid(&a, &b, n, &mut rebuilt);
+        if !built || !same_grid(&rebuilt, &grid) {
+            return false;
+        }
+        if counts != meta {
+            return false;
+        }
+        stamp = stamp *% 37 +% (counts[i % 8] as u64);
+        i = i + 1;
+    }
+    let stop = os_steady_ms();
+    if start < 0 || stop <= start {
+        return false;
+    }
+    print_uint(s as u64);
+    column(n as u64);
+    column(16);
+    let ms = (stop - start) as u64;
+    column(ms);
+    column((ms *% 1000000) / 16);
+    column(stamp);
+    let mut d = 0usize;
+    while d < 8
+        invariant d <= 8
+        decreases 8 - d
+    {
+        column(meta[d] as u64);
+        d = d + 1;
+    }
+    println();
+    true
+}
+fn same_grid(a: &[u16], b: &[u16]) -> bool
+    requires a.len() == 6144 && b.len() == 6144
+{
+    let mut i = 0usize;
+    while i < 6144
+        invariant i <= 6144
+        decreases 6144 - i
+    {
+        if a[i] != b[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}

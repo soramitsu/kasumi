@@ -1,0 +1,182 @@
+98f0b2c01c3b54ebd3d680dddef88f2e94ebfbcfd3a9f2cf61191afb88eac884  /private/tmp/claude-501/s/929253801893/scratchpad/m63/target-mask/release/examples/cold-lookup
+CASE import-lz4 mask=0 round=1 load averages: 207.91 190.56 192.94
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.94,"elapsed_seconds":26.92}
+       27.06 real         1.38 user         0.56 sys
+         15605995375  instructions retired
+          5755104880  cycles elapsed
+CASE import-lz4 mask=31 round=1 load averages: 209.55 192.23 193.47
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":2.58,"elapsed_seconds":40.60}
+       40.69 real         1.43 user         1.14 sys
+         15838867727  instructions retired
+          7781257091  cycles elapsed
+CASE import-zstd mask=0 round=1 load averages: 193.07 190.51 192.80
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":4.06,"elapsed_seconds":24.41}
+       24.59 real         3.41 user         0.65 sys
+         36310873547  instructions retired
+         11776347891  cycles elapsed
+CASE import-zstd mask=31 round=1 load averages: 175.43 186.52 191.29
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":4.09,"elapsed_seconds":5.10}
+        5.19 real         3.87 user         0.22 sys
+         36006964336  instructions retired
+         10874124713  cycles elapsed
+CASE import-lz4 mask=31 round=2 load averages: 171.47 185.51 190.91
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.73,"elapsed_seconds":2.46}
+        2.51 real         1.56 user         0.16 sys
+         15312929112  instructions retired
+          4622752936  cycles elapsed
+CASE import-lz4 mask=0 round=2 load averages: 170.87 185.15 190.75
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.68,"elapsed_seconds":2.89}
+        2.94 real         1.54 user         0.14 sys
+         15252138090  instructions retired
+          4522522690  cycles elapsed
+CASE import-zstd mask=31 round=2 load averages: 170.87 185.15 190.75
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":4.09,"elapsed_seconds":4.73}
+        4.77 real         3.90 user         0.19 sys
+         35949646437  instructions retired
+         10754742498  cycles elapsed
+CASE import-zstd mask=0 round=2 load averages: 175.20 185.81 190.95
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":4.00,"elapsed_seconds":7.27}
+        7.33 real         3.79 user         0.21 sys
+         36373847496  instructions retired
+         10718126769  cycles elapsed
+CASE import-lz4 mask=0 round=3 load averages: 180.00 186.51 191.14
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.69,"elapsed_seconds":12.40}
+       12.46 real         1.42 user         0.27 sys
+         15426627287  instructions retired
+          4785339593  cycles elapsed
+CASE import-lz4 mask=31 round=3 load averages: 177.01 185.68 190.79
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.78,"elapsed_seconds":3.76}
+        3.85 real         1.59 user         0.19 sys
+         15255757509  instructions retired
+          4725832339  cycles elapsed
+CASE import-zstd mask=0 round=3 load averages: 177.17 185.57 190.72
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":4.14,"elapsed_seconds":5.54}
+        5.62 real         3.92 user         0.22 sys
+         36022759709  instructions retired
+         10903201540  cycles elapsed
+CASE import-zstd mask=31 round=3 load averages: 175.96 185.17 190.55
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.96,"elapsed_seconds":6.58}
+        6.64 real         3.74 user         0.22 sys
+         35968038530  instructions retired
+         10606029358  cycles elapsed
+CASE import-lz4 mask=31 round=4 load averages: 173.88 184.59 190.31
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.66,"elapsed_seconds":12.17}
+       12.26 real         1.40 user         0.26 sys
+         15449866379  instructions retired
+          4715704739  cycles elapsed
+CASE import-lz4 mask=0 round=4 load averages: 168.73 182.93 189.62
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.97,"elapsed_seconds":27.53}
+       27.67 real         1.39 user         0.58 sys
+         15564173751  instructions retired
+          5850479998  cycles elapsed
+CASE import-zstd mask=31 round=4 load averages: 167.37 181.22 188.77
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":4.00,"elapsed_seconds":28.46}
+       28.67 real         3.37 user         0.63 sys
+         36313632204  instructions retired
+         11640247423  cycles elapsed
+CASE import-zstd mask=0 round=4 load averages: 162.04 179.03 187.77
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":4.02,"elapsed_seconds":30.39}
+       30.53 real         3.34 user         0.67 sys
+         36333636094  instructions retired
+         11782007258  cycles elapsed
+CASE import-lz4 mask=0 round=5 load averages: 145.44 173.40 185.42
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":2.00,"elapsed_seconds":34.96}
+       35.18 real         1.32 user         0.68 sys
+         15599258853  instructions retired
+          6091613042  cycles elapsed
+CASE import-lz4 mask=31 round=5 load averages: 130.41 166.04 182.17
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.73,"elapsed_seconds":15.36}
+       15.63 real         1.34 user         0.38 sys
+         15394522921  instructions retired
+          5079802268  cycles elapsed
+CASE import-zstd mask=0 round=5 load averages: 138.58 166.11 181.92
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.77,"elapsed_seconds":17.17}
+       17.27 real         3.42 user         0.34 sys
+         36196317747  instructions retired
+         10697238852  cycles elapsed
+CASE import-zstd mask=31 round=5 load averages: 138.90 164.78 181.16
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.71,"elapsed_seconds":16.62}
+       16.77 real         3.35 user         0.36 sys
+         36171301047  instructions retired
+         10647233759  cycles elapsed
+CASE import-lz4 mask=31 round=6 load averages: 141.94 163.83 180.44
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.89,"elapsed_seconds":31.62}
+       31.77 real         1.37 user         0.52 sys
+         15543692778  instructions retired
+          5608838334  cycles elapsed
+CASE import-lz4 mask=0 round=6 load averages: 125.70 158.12 177.82
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.70,"elapsed_seconds":12.96}
+       13.12 real         1.35 user         0.35 sys
+         15477588265  instructions retired
+          4984323897  cycles elapsed
+CASE import-zstd mask=31 round=6 load averages: 123.17 156.00 176.72
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.85,"elapsed_seconds":10.23}
+       10.30 real         3.55 user         0.29 sys
+         36486746516  instructions retired
+         10736441875  cycles elapsed
+CASE import-zstd mask=0 round=6 load averages: 131.15 156.60 176.69
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.76,"elapsed_seconds":12.78}
+       12.84 real         3.47 user         0.28 sys
+         36136383206  instructions retired
+         10530270673  cycles elapsed
+CASE import-lz4 mask=0 round=7 load averages: 127.08 154.93 175.86
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.59,"elapsed_seconds":6.86}
+        6.94 real         1.39 user         0.20 sys
+         15368512476  instructions retired
+          4504340111  cycles elapsed
+CASE import-lz4 mask=31 round=7 load averages: 132.56 155.20 175.71
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.59,"elapsed_seconds":15.44}
+       15.56 real         1.32 user         0.27 sys
+         15324399167  instructions retired
+          4641402905  cycles elapsed
+CASE import-zstd mask=0 round=7 load averages: 136.23 154.93 175.26
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.98,"elapsed_seconds":19.94}
+       20.09 real         3.45 user         0.52 sys
+         36293216986  instructions retired
+         11388394721  cycles elapsed
+CASE import-zstd mask=31 round=7 load averages: 129.88 152.30 173.84
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.81,"elapsed_seconds":17.17}
+       17.32 real         3.47 user         0.34 sys
+         36124327963  instructions retired
+         10725010248  cycles elapsed
+CASE import-lz4 mask=31 round=8 load averages: 130.19 151.25 173.09
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.70,"elapsed_seconds":11.13}
+       11.29 real         1.43 user         0.26 sys
+         15367804886  instructions retired
+          4811371117  cycles elapsed
+CASE import-lz4 mask=0 round=8 load averages: 134.15 151.06 172.64
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.65,"elapsed_seconds":10.68}
+       10.77 real         1.44 user         0.21 sys
+         15344634243  instructions retired
+          4605426648  cycles elapsed
+CASE import-zstd mask=31 round=8 load averages: 138.99 151.47 172.53
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.76,"elapsed_seconds":10.28}
+       10.39 real         3.52 user         0.24 sys
+         36016737838  instructions retired
+         10398381842  cycles elapsed
+CASE import-zstd mask=0 round=8 load averages: 143.48 152.03 172.48
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.83,"elapsed_seconds":5.72}
+        5.78 real         3.64 user         0.19 sys
+         36017800992  instructions retired
+         10354634113  cycles elapsed
+CASE import-lz4 mask=0 round=9 load averages: 142.72 151.73 172.25
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.60,"elapsed_seconds":3.04}
+        3.12 real         1.41 user         0.19 sys
+         15353759384  instructions retired
+          4480936097  cycles elapsed
+CASE import-lz4 mask=31 round=9 load averages: 139.22 150.85 171.82
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.60,"elapsed_seconds":3.02}
+        3.12 real         1.41 user         0.19 sys
+         15351703152  instructions retired
+          4449911736  cycles elapsed
+CASE import-zstd mask=0 round=9 load averages: 139.22 150.85 171.82
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":4.21,"elapsed_seconds":8.36}
+        8.56 real         3.98 user         0.22 sys
+         35982317123  instructions retired
+         10977438786  cycles elapsed
+CASE import-zstd mask=31 round=9 load averages: 138.67 150.39 171.41
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.90,"elapsed_seconds":5.83}
+        6.05 real         3.71 user         0.19 sys
+         35948488780  instructions retired
+         10441195028  cycles elapsed
+done

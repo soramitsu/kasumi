@@ -1,0 +1,333 @@
+fn choose(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    use_gate: bool,
+) -> usize
+    requires a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+        && fixed.len() == 128
+        && tree.len() == 128
+        && n >= 1
+        && n <= 4
+{
+    routed(&a, &b, &models, &fixed, &tree, n, q, if use_gate { 2usize } else { 3usize })
+}
+// Recompute plans on every invocation, including all summary lookups.
+// Mode 8 is learned, 9 ranks by work alone, 10 measures only the decision.
+fn sample(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    mode: usize,
+    passes: usize,
+) -> [u64; 2]
+    uses time
+    requires rows.len() == 50000
+        && tail.len() == 50000
+        && a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4 && passes <= 65536
+{
+    let mut mask = [0u64; 1563];
+    let mut stats = [0u64; 5];
+    let mut digest = 1u64;
+    let mut j = 0usize;
+    let start = os_steady_ms();
+    while j < passes
+        invariant j <= passes
+        decreases passes - j
+    {
+        let mut arm = mode;
+        if mode >= 8 {
+            arm = choose(&a, &b, &models, &fixed, &tree, n, q, mode != 9);
+            if arm >= 8 {
+                return [0, 0];
+            }
+        }
+        if mode == 10 {
+            digest = digest *% 37 +% (arm as u64);
+        } else {
+            let ok = execute(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                &models,
+                &fixed,
+                &tree,
+                n,
+                q,
+                arm,
+                &mut mask,
+                &mut stats,
+            );
+            if !ok {
+                return [0, 0];
+            }
+            let mut i = 0usize;
+            while i < 1563
+                invariant i <= 1563
+                decreases 1563 - i
+            {
+                digest = digest *% 37 +% mask[i];
+                i = i + 1;
+            }
+        }
+        j = j + 1;
+    }
+    let stop = os_steady_ms();
+    if start < 0 || stop < start {
+        return [0, 0];
+    }
+    let dt = 1u64 +% ((stop - start) as u64);
+    return [dt, digest +% stats[0] +% stats[1] +% stats[2] +% stats[3]];
+}
+
+fn one(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    s: usize,
+    j: usize,
+    modes: usize,
+) -> bool
+    uses io, time
+    requires rows.len() == 50000
+        && tail.len() == 50000
+        && a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4
+    requires s < 20 && j < 16 && (modes == 8 || modes == 11)
+{
+    let mut expected = [0u64; 1563];
+    let mut mask = [0u64; 1563];
+    let mut meta = [[0u64; 5]; 11];
+    let mut hits = 0u64;
+    let mut picked = 0usize;
+    let mut rule = 0usize;
+    if modes == 11 {
+        picked = choose(&a, &b, &models, &fixed, &tree, n, q, true);
+        rule = choose(&a, &b, &models, &fixed, &tree, n, q, false);
+        if picked >= 8 || rule >= 8 {
+            return false;
+        }
+    }
+    let mut plan = 0usize;
+    let mut sizes = [0usize; 11];
+    while plan < modes
+        invariant plan <= modes
+        decreases modes - plan
+    {
+        let arm = if plan < 8 { plan } else { if plan == 9 { rule } else { picked } };
+        let mut stats = [0u64; 5];
+        let ok = execute(
+            &rows,
+            &tail,
+            &a,
+            &b,
+            &models,
+            &fixed,
+            &tree,
+            n,
+            q,
+            arm,
+            &mut mask,
+            &mut stats,
+        );
+        if !ok {
+            return false;
+        }
+        let mut i = 0usize;
+        while i < 1563
+            invariant i <= 1563
+            decreases 1563 - i
+        {
+            if plan == 0 {
+                expected[i] = mask[i];
+                let mut word = mask[i];
+                let mut k = 0usize;
+                while k < 64 && word > 0
+                    invariant k <= 64
+                    decreases 64 - k
+                {
+                    hits = hits +% (word & 1);
+                    word = word >> 1;
+                    k = k + 1;
+                }
+            }
+            if expected[i] != mask[i] {
+                return false;
+            }
+            i = i + 1;
+        }
+        meta[plan] = stats;
+        // This sizing pass is outside the timed region. The picker never
+        // receives these counters. Equal work gets equal repetition counts.
+        let extra = if arm >= 5 { stats[1] / 32 } else { stats[1] };
+        let amount = stats[0] +% extra;
+        if amount > 500000 {
+            return false;
+        }
+        let reps = 1650000 / (1600 + (amount as usize));
+        sizes[plan] = if plan == 10 { 2048usize } else { reps };
+        plan = plan + 1;
+    }
+    let mut ms = [0u64; 99];
+    let mut counts = [0u64; 99];
+    let mut ns = [0u64; 99];
+    let mut stamps = [0u64; 11];
+    let mut trial = 0usize;
+    while trial < 9
+        invariant trial <= 9
+        decreases 9 - trial
+    {
+        let mut t = 0usize;
+        while t < modes
+            invariant t <= modes
+            decreases modes - t
+        {
+            let arm = (t + trial + s + j) % modes;
+            let mut passes = sizes[arm];
+            if passes == 0 || passes > 65536 {
+                return false;
+            }
+            let mut batch = [0u64; 2];
+            while passes <= 65536
+                invariant passes >= 1 && passes <= 131072
+                decreases 131072 - passes
+            {
+                batch = sample(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, arm, passes);
+                if batch[0] == 0 {
+                    return false;
+                }
+                if batch[0] > 1 {
+                    break;
+                }
+                passes = passes * 2;
+            }
+            if passes < 1 || passes > 65536 || batch[0] <= 1 {
+                return false;
+            }
+            let elapsed = batch[0] - 1;
+            let count = passes as u64;
+            let slot = 9 * arm + trial;
+            counts[slot] = count;
+            ms[slot] = elapsed;
+            ns[slot] = (elapsed *% 1000000 +% count / 2) / count;
+            stamps[arm] = stamps[arm] *% 131 +% batch[1];
+            t = t + 1;
+        }
+        trial = trial + 1;
+    }
+    let mut arm = 0usize;
+    while arm < modes
+        invariant arm <= modes
+        decreases modes - arm
+    {
+        let pos = arm * 9;
+        let pair = ranks(&ns[pos..pos + 9]);
+        print_uint(s as u64);
+        column(j as u64);
+        column(arm as u64);
+        column(picked as u64);
+        column(rule as u64);
+        column(hits);
+        column(meta[arm][0]);
+        column(meta[arm][1]);
+        column(meta[arm][2]);
+        column(meta[arm][3]);
+        column(pair[0]);
+        column(pair[1]);
+        column(stamps[arm]);
+        let mut k = 0usize;
+        while k < 9
+            invariant k <= 9
+            decreases 9 - k
+        {
+            column(ms[pos + k]);
+            column(counts[pos + k]);
+            k = k + 1;
+        }
+        println();
+        arm = arm + 1;
+    }
+    true
+}
+fn calibration(s: usize) -> bool
+    uses io, time
+    requires s < 16
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let n = 1 + s / 4;
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, s + 40, n);
+    let base = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let trained = regions::fit(&rows, &tail, n, true, &mut tree);
+    if base != 128 || trained != 128 {
+        return false;
+    }
+    if !validate(&rows, &tail, &fixed) || !validate(&rows, &tail, &tree) {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 16
+        invariant j <= 16
+        decreases 16 - j
+    {
+        let q = gate_query(s, j);
+        let ok = one(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, s, j, 8);
+        if !ok {
+            return false;
+        }
+        j = j + 1;
+    }
+    true
+}
+fn main() -> u8
+    uses io, time
+{
+    print_str(
+        "s,q,arm,pick,heuristic,hits,rows,postings_or_accepted,fallbacks,windows,q1_ns,median_ns,digest,ms0,n0,ms1,n1,ms2,n2,ms3,n3,ms4,n4,ms5,n5,ms6,n6,ms7,n7,ms8,n8",
+    );
+    println();
+    let mut s = 0usize;
+    while s < 16
+        invariant s <= 16
+        decreases 16 - s
+    {
+        let ok = calibration(s);
+        if !ok {
+            return 1;
+        }
+        s = s + 1;
+    }
+    0
+}

@@ -1,0 +1,16 @@
+pub fn probe(opportunity: u64) -> u8 {
+    if (opportunity & (opportunity -% 1)) == 0 && opportunity != 0 { 1 } else { 0 }
+}
+
+// The caller has already removed one ID from this posting. A legal
+// tail is strictly shorter than the largest representable posting.
+pub fn seed(tail: u64) -> u64 {
+    tail +% 1
+}
+
+pub fn advance(opportunity: u64, run: u64) -> u64 {
+    if run != 1 {
+        return 1;
+    }
+    if opportunity == u64::MAX { opportunity } else { opportunity + 1 }
+}

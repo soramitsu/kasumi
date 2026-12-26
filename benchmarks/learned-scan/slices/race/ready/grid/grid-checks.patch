@@ -1,0 +1,62 @@
+--- a/column/checks/src/main.mkt
++++ b/column/checks/src/main.mkt
+@@ -120,6 +120,8 @@
+     let mut work = [u64::MAX; 2];
+     let size = left.len() + right.len();
+     let words = (size + 63) / 64;
++    let mut grid_a = [u64::MAX; 53248];
++    let mut grid_b = [u64::MAX; 53248];
+     let mut links_a = [u64::MAX; 14548];
+     let mut links_b = [u64::MAX; 14548];
+     let keys = [0u32, u32::MAX, 8192, 65537, 1, 131074, 0, u32::MAX];
+@@ -154,7 +156,19 @@
+         let a = oracle(&left, 0, key, expected_mode, k == 0, &mut expected);
+         let b = oracle(&right, left.len(), key, expected_mode, k == 0, &mut expected);
+         let mut actual = [u64::MAX; 1563];
+-        let ok = if mode == 6 {
++        let ok = if mode == 7 {
++            let found = keycolumn::census(
++                &left,
++                &right,
++                key,
++                &mut state,
++                &mut grid_a,
++                &mut grid_b,
++                &mut actual[0..words],
++                &mut work,
++            );
++            found
++        } else if mode == 6 {
+             let found = keycolumn::tiles(
+                 &left,
+                 &right,
+@@ -216,7 +230,8 @@
+             found
+         };
+         if !ok
+-            || work[0] != a +% b
++            || (mode != 7 && work[0] != a +% b)
++            || (mode == 7 && work[0] > size as u64)
+             || work[1]
+                 != (if (mode != 0 && k == 0) || ((mode == 4 || mode == 6) && k == 1) {
+                     size as u64
+@@ -641,8 +656,9 @@
+         let direct = stream(&xs[0..n], &ys[0..m], &mut first[0..0], &mut second[0..0], 3);
+         let adaptive = stream(&xs[0..n], &ys[0..m], &mut first, &mut second, 4);
+         let fused = stream(&xs[0..n], &ys[0..m], &mut first[0..0], &mut second[0..0], 5);
++        let grid = stream(&xs[0..n], &ys[0..m], &mut first[0..0], &mut second[0..0], 7);
+         let blocks = stream(&xs[0..n], &ys[0..m], &mut first, &mut second, 6);
+-        if !scan || !indexed || !tags || !direct || !adaptive || !fused || !blocks {
++        if !scan || !indexed || !tags || !direct || !adaptive || !fused || !grid || !blocks {
+             return 2;
+         }
+         trial = trial + 1;
+@@ -651,7 +667,7 @@
+         return 3;
+     }
+     print_str(
+-        "Passed 1280 queries each for scans, folded links, retained tags, packed links, adaptive lookup, fused links and block masks, plus table, shape, conversion and corrupt-state checks.",
++        "Passed 1280 queries each for scans, folded links, retained tags, packed links, adaptive lookup, fused links, block masks and the direct coordinate grid, plus table, shape, conversion and corrupt-state checks.",
+     );
+     println();
+     0

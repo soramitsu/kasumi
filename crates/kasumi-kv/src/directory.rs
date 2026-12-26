@@ -30,8 +30,14 @@ use crate::core::{
 use crate::segment::{ValueLocation, le_u16, le_u32, le_u64};
 use sha2::{Digest, Sha256};
 
+#[cfg(all(not(test), feature = "test-utils", feature = "makoto-directory"))]
+#[path = "directory_bench.rs"]
+pub mod bench;
 #[path = "directory_leaf.rs"]
 mod leaf;
+#[cfg(feature = "makoto-directory")]
+#[path = "directory_makoto.rs"]
+mod makoto;
 #[path = "directory_ordinal.rs"]
 mod ordinal;
 #[path = "directory_pack.rs"]
@@ -960,6 +966,12 @@ impl PageInfo {
         } else {
             (0, HEADER_BYTES)
         };
+        #[cfg(feature = "makoto-directory")]
+        if index != rank
+            && let Some(at) = makoto::nth(bytes, &self, index)
+        {
+            return Ok(at);
+        }
         for _ in rank..index {
             at = page_entry(bytes, at, self.used)?.1;
         }
@@ -1077,6 +1089,15 @@ fn validate_checked_page(
             "directory page digest differs",
         )));
     }
+    #[cfg(feature = "makoto-directory")]
+    return makoto::validate(bytes, root);
+    #[cfg(not(feature = "makoto-directory"))]
+    validate_entries(bytes, root)
+}
+
+/// The Rust reference of `makoto::validate`: everything after the digest.
+#[cfg(any(test, feature = "test-utils", not(feature = "makoto-directory")))]
+fn validate_entries(bytes: &[u8], root: DirectoryRoot) -> Result<PageInfo, CoreError> {
     if bytes[..16] != MAGIC
         || le_u32(&bytes[16..20]) != FORMAT_VERSION
         || bytes[20..36] != root.group_id
@@ -1236,6 +1257,30 @@ fn nth_entry(bytes: &[u8], info: PageInfo, index: usize) -> Result<Entry<'_>, Co
     Ok(page_entry(bytes, at, info.used)?.0)
 }
 
+/// The index and the offset of the last child whose separator is at most `key`,
+/// or of the first child.
+fn floor_child(
+    bytes: &[u8],
+    info: PageInfo,
+    key: DirectoryKey<'_>,
+) -> Result<(usize, usize), CoreError> {
+    #[cfg(feature = "makoto-directory")]
+    if let Some(floor) = makoto::floor(bytes, &info, key, false) {
+        return Ok(floor.map_or((0, HEADER_BYTES), |found| (found.index, found.at)));
+    }
+    let mut selected = (0, HEADER_BYTES);
+    let mut at = HEADER_BYTES;
+    for index in 0..info.count {
+        let (entry, end) = page_entry(bytes, at, info.used)?;
+        if entry.key > key {
+            break;
+        }
+        selected = (index, at);
+        at = end;
+    }
+    Ok(selected)
+}
+
 pub(crate) const fn point_bounds_request_bytes() -> u64 {
     (std::mem::size_of::<Bounds>() + LEASE_ALLOWANCE) as u64
 }
@@ -1314,6 +1359,17 @@ impl Bounds {
             return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
                 "directory child shape differs from parent",
             )));
+        }
+        #[cfg(feature = "makoto-directory")]
+        if self.lower_len | self.upper_len != 0
+            && let Some(result) = makoto::within(
+                bytes,
+                &info,
+                &self.lower[..self.lower_len],
+                &self.upper[..self.upper_len],
+            )
+        {
+            return result;
         }
         if self.lower_len != 0
             && nth_entry(bytes, info, 0)?.key != decode_key(&self.lower[..self.lower_len])?.0
@@ -1813,6 +1869,21 @@ impl<'a> DirectoryReader<'a> {
         let mut bounds = Bounds::root(root);
         loop {
             let (page, info) = self.view(buffer, root, reference, &bounds)?;
+            #[cfg(feature = "makoto-directory")]
+            if let Some(floor) = makoto::floor(&page, &info, key, false) {
+                match floor {
+                    Some(found) if info.level != 0 => {
+                        reference = bounds.child_at(&page, info, found.index, found.at)?;
+                        continue;
+                    }
+                    Some(found) if found.equal => {
+                        // The entry has this key, so its value follows it.
+                        let value = &page[found.at + key.encoded_len()..][..LEAF_VALUE_BYTES];
+                        return DirectoryValue::decode(key, value, info.generation).map(Some);
+                    }
+                    _ => return Ok(None),
+                }
+            }
             let mut selected = None;
             let (indices, mut at) = info.floor_window(&page, key, false)?;
             for index in indices {
@@ -1860,6 +1931,31 @@ impl<'a> DirectoryReader<'a> {
         })
     }
 
+    /// As `record`, for the entry at `at` that a search of a validated leaf
+    /// found. This does not decode its key again.
+    #[cfg(feature = "makoto-directory")]
+    fn record_at(
+        &self,
+        page: &[u8],
+        at: usize,
+        generation: u64,
+    ) -> Result<DirectoryRecord, CoreError> {
+        let (key_bytes, rest) = page[at..].split_at(makoto::key_len(page, at));
+        // `record` copies `key_bytes`. The value depends only on whether the
+        // key has a row.
+        let key = DirectoryKey {
+            table: "",
+            row: (key_bytes[4] == 1).then_some(&[]),
+        };
+        let value = &rest[..LEAF_VALUE_BYTES];
+        let entry = Entry {
+            key,
+            key_bytes,
+            value,
+        };
+        self.record(entry, generation)
+    }
+
     /// Branch separators are the exact minima of their subtrees. The last
     /// admissible separator therefore leads straight to the predecessor,
     /// even when the upper bound falls in the gap between two leaves.
@@ -1872,6 +1968,13 @@ impl<'a> DirectoryReader<'a> {
         let _workspace = reserve(&self.admission, std::mem::size_of::<Bounds>())?;
         let mut buffer = PageBuffer::new(&self.admission)?;
         self.with_previous_leaf(root, upper, exclusive, &mut buffer, |page, info| {
+            #[cfg(feature = "makoto-directory")]
+            if let Some(floor) = makoto::floor(&page, &info, upper, exclusive) {
+                let Some(found) = floor else {
+                    return Ok(None);
+                };
+                return self.record_at(&page, found.at, info.generation).map(Some);
+            }
             let mut last = None;
             let (indices, mut at) = info.floor_window(&page, upper, exclusive)?;
             for _ in indices {
@@ -1908,6 +2011,14 @@ impl<'a> DirectoryReader<'a> {
             let (page, info) = self.view(buffer, root, reference, &bounds)?;
             if info.level == 0 {
                 return visit(page, info);
+            }
+            #[cfg(feature = "makoto-directory")]
+            if let Some(floor) = makoto::floor(&page, &info, upper, exclusive) {
+                let Some(found) = floor else {
+                    return Ok(None);
+                };
+                reference = bounds.child_at(&page, info, found.index, found.at)?;
+                continue;
             }
             let mut selected = None;
             let (indices, mut at) = info.floor_window(&page, upper, exclusive)?;
@@ -1957,8 +2068,12 @@ impl<'a> DirectoryReader<'a> {
         loop {
             let (page, info) = self.view(&mut buffer, root, reference, &bounds)?;
             if info.level == 0 {
-                let mut at = HEADER_BYTES;
-                for _ in 0..info.count {
+                #[cfg(feature = "makoto-directory")]
+                let (start, mut at) =
+                    makoto::successor(&page, &info, lower, exclusive).unwrap_or((0, HEADER_BYTES));
+                #[cfg(not(feature = "makoto-directory"))]
+                let (start, mut at) = (0, HEADER_BYTES);
+                for _ in start..info.count {
                     let (entry, end) = page_entry(&page, at, info.used)?;
                     if entry.key > lower || (!exclusive && entry.key == lower) {
                         return self.record(entry, info.generation).map(Some);
@@ -1980,33 +2095,15 @@ impl<'a> DirectoryReader<'a> {
                     if info.level == 0 {
                         break;
                     }
-                    let mut selected = (0, HEADER_BYTES);
-                    let mut at = HEADER_BYTES;
-                    for index in 0..info.count {
-                        let (entry, end) = page_entry(&page, at, info.used)?;
-                        if entry.key > target {
-                            break;
-                        }
-                        selected = (index, at);
-                        at = end;
-                    }
-                    reference = bounds.child_at(&page, info, selected.0, selected.1)?;
+                    let (selected, selected_at) = floor_child(&page, info, target)?;
+                    reference = bounds.child_at(&page, info, selected, selected_at)?;
                 }
                 // Reload and execute the leaf output path in the outer
                 // loop. A valid separator equals the reached leaf minimum.
                 next_len = 0;
                 continue;
             }
-            let (mut selected, mut selected_at) = (0, HEADER_BYTES);
-            let mut at = HEADER_BYTES;
-            for index in 0..info.count {
-                let (entry, end) = page_entry(&page, at, info.used)?;
-                if entry.key > lower {
-                    break;
-                }
-                (selected, selected_at) = (index, at);
-                at = end;
-            }
+            let (selected, selected_at) = floor_child(&page, info, lower)?;
             if selected + 1 < info.count {
                 let (_, end) = page_entry(&page, selected_at, info.used)?;
                 let (next, _) = page_entry(&page, end, info.used)?;
@@ -2049,6 +2146,11 @@ mod tests {
 
     mod splitting {
         include!("directory_split_tests.rs");
+    }
+
+    #[cfg(feature = "makoto-directory")]
+    mod makoto_pages {
+        include!("directory_makoto_tests.rs");
     }
 
     const GROUP: [u8; 16] = [37; 16];

@@ -1,0 +1,78 @@
+diff --git a/docs/makoto-port.md b/docs/makoto-port.md
+--- a/docs/makoto-port.md
++++ b/docs/makoto-port.md
+@@ -1211,6 +1211,16 @@
+     compiler and the calling convention are outside. The [benchmark
+     report](../benchmarks/makoto-port/joint-table.md) has all cases. All results are the implementer's.
+ 
++    **Correction from the independent check of 2026-12-24.** Only the comparison with the Rust table
++    runs after each of the 3,600 changes. The comparison with a new table, the cancellations and the count
++    of the documents run at 60 checkpoints (every sixtieth change). The check's own three-process rerun
++    agrees with the group ratios within 0.006, except changes of a published table (1.013, processes
++    0.993 to 1.112, not resolved). Batch `new_class` and `class_to_new` time a class that is used again;
++    with a fresh key they give 0.785 to 0.859 instead of 0.762 to 0.779, still slower than Rust. The
++    batch cases leave out `bind_order` on the Rust side. Three hostile edits pass `joint_table.py`, one
++    of them a change to the measuring code in `paired_bench.rs` that no test or script notices.
++    [Results](makoto-port-source-checks/joint-independent-OWN-RESULTS.md).
++
+ 63. **Row blocks of frozen runs.**
+     With `makoto-blocks`, the row blocks of
+     [kasumi-frozen-run](../crates/kasumi-frozen-run) are encoded, decoded, checked and
+diff --git a/benchmarks/makoto-port/joint-table.md b/benchmarks/makoto-port/joint-table.md
+--- a/benchmarks/makoto-port/joint-table.md
++++ b/benchmarks/makoto-port/joint-table.md
+@@ -10,7 +10,7 @@
+ for its key, and a complete query 4 to 14 µs. A write loses 1 to 2%.
+ 
+ **The gain comes from the layout, not from Makoto.** Safe Rust with a total beside each row and the
+-classes in order is as fast or faster: against it the port has 1.020× on rows, 0.960× on classes and
++classes in order is as fast or faster on classes and changes, and about 2% slower on rows: against it the port has 1.020× on rows, 0.960× on classes and
+ 0.946× on changes. What the port adds over such Rust code is the proof, not speed. `makoto-joint` stays off by default.
+ 
+ Ratios divide Rust thread CPU time by Makoto thread CPU time. **Above one
+@@ -552,3 +552,45 @@
+ 
+ Measured on 24 December 2026 on an Apple M2 Ultra with 24 cores, Rust 1.97.1
+ and Apple clang 21.0.0. All results are the implementer's.
++
++## Independent check, 2026-12-24
++
++A partial check by a second agent, from a frozen copy: three processes instead of seven, shipping
++profile only, load 241 to 356. Its files are
++[joint-independent-OWN-RESULTS.md](../../docs/makoto-port-source-checks/joint-independent-OWN-RESULTS.md)
++and the `joint-independent-*` files beside it. A read-only review by a second model is in
++[2026-12-24-m61-answers-codex.md](../../docs/makoto-port-questions/2026-12-24-m61-answers-codex.md).
++
++| Group | Cases | Rust / Makoto, median of 3 | Each process | Below 1 |
++| --- | ---: | ---: | --- | ---: |
++| Sum over rows | 52 | 1.086 | 1.087, 1.084, 1.087 | 7 |
++| Sum over classes | 44 | 1.084 | 1.083, 1.084, 1.085 | 5 |
++| Change in a batch | 28 | 0.890 | 0.890, 0.889, 0.889 | 28 |
++| Change of a published table | 28 | 1.013, not resolved | 0.993, 1.014, 1.112 | 14 |
++| Complete write | 6 | 0.988 | 0.986, 0.986, 0.993 | 6 |
++| New table | 2 | 0.986 | 0.989, 0.986, 0.986 | 2 |
++| Complete query | 5 | 1.003 | 1.002, 1.003, 1.002 | 1 |
++
++What holds: the crate tests with the feature (236 passed, 0 failed, 9 ignored); identical flag-read and
++reservation logs with the feature off and on (186,018 lines); a planted disconnection is noticed by
++`tests/joint_calls.rs` and by `joint_table.py`; by reading, all 13 contracts are exact and no change or
++query falls back to Rust.
++
++What this report gets wrong or leaves out:
++
++- Batch `new_class` and `class_to_new` time a class that is used again, because the comparison before
++  timing leaves its key in both tables. With a fresh key at each insertion (32x7 and 63x7):
++  `new_class` 0.769 and 0.779 become 0.785 and 0.796; `class_to_new` 0.762 and 0.770 become 0.851 and
++  0.859. The port is still slower.
++- The batch cases leave out `bind_order`, where Rust orders its classes, while the port's ranks are timed.
++- The port is about 2% faster than the same layout in safe Rust on rows (1.022 in the check); "as fast
++  or faster" holds for classes and changes only.
++- 1.001 for changes of a published table should not be read to three digits.
++- The control is the same Rust state running the same code, so it cannot show an effect of memory placement.
++- The measuring code is not protected by the source check: changing the timed pair in `paired_bench.rs`
++  to Rust against Rust passes every script and test.
++- A new table runs the whole Rust build first and then copies it, so the port cannot be faster there.
++
++Not checked: regeneration, the Lean proofs, the profile with LTO off, the tests with the feature off and
++with all features, and the remarks on machine code.
++

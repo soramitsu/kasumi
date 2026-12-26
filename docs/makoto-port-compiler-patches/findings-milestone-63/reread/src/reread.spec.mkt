@@ -1,0 +1,16 @@
+/// Copies the number of four bytes behind two others from the row to `pos` in
+/// `out`, if it is not above a limit.
+pub fn wide(row: &[u8], out: &mut [u8], at: u32, pos: u32) -> u32
+    requires row.len() <= 32768 && out.len() <= 32768 && at <= 32768 && pos <= 32768
+    ensures out.len() == old(out).len()
+    ensures at as int + 6 > row.len() || pos as int + 4 > out.len() ==> result == 0;
+example wide([0, 0, 1, 0, 0, 0], [0u8; 4] => [0u8; 4], 1, 0) == 0;
+example wide([0, 0, 1, 0, 0, 0], [0u8; 4] => [0u8; 4], 1, 0) != 1;
+
+/// The same.
+pub fn narrow(row: &[u8], out: &mut [u8], at: u32, pos: u32) -> u32
+    requires row.len() <= 32768 && out.len() <= 32768 && at <= 32768 && pos <= 32768
+    ensures out.len() == old(out).len()
+    ensures at as int + 6 > row.len() || pos as int + 4 > out.len() ==> result == 0;
+example narrow([0, 0, 1, 0, 0, 0], [0u8; 4] => [0u8; 4], 1, 0) == 0;
+example narrow([0, 0, 1, 0, 0, 0], [0u8; 4] => [0u8; 4], 1, 0) != 1;

@@ -1,0 +1,182 @@
+7 files, failed: [], load 246 to 374
+joint_fresh_unbound_3x2_fresh_class cpu=0.843 [0.842 0.847] cycles=0.843 instructions=0.842 control=1.000 [0.998 1.002] processes=7/7 port_ns=73.3 rust_ns=61.9 instr=1058/891 slower
+joint_safe_fresh_unbound_3x2_fresh_class cpu=0.989 [0.984 0.992] cycles=0.989 instructions=0.984 control=1.001 [0.997 1.002] processes=7/7 port_ns=73.4 rust_ns=72.7 instr=1058/1041 slower
+joint_fresh_rust_binds_3x2_fresh_class cpu=1.540 [1.534 1.547] cycles=1.539 instructions=1.508 control=1.000 [0.994 1.003] processes=7/7 port_ns=73.8 rust_ns=113.1 instr=1058/1595 faster
+joint_safe_fresh_rust_binds_3x2_fresh_class cpu=0.989 [0.985 0.991] cycles=0.989 instructions=0.984 control=1.001 [1.000 1.002] processes=7/7 port_ns=73.4 rust_ns=72.5 instr=1058/1041 slower
+joint_fresh_both_bind_3x2_fresh_class cpu=1.004 [1.000 1.006] cycles=1.003 instructions=0.963 control=1.000 [0.997 1.003] processes=7/7 port_ns=112.4 rust_ns=112.7 instr=1656/1595 faster
+joint_safe_fresh_both_bind_3x2_fresh_class cpu=0.990 [0.988 0.994] cycles=0.990 instructions=0.990 control=1.000 [0.999 1.002] processes=7/7 port_ns=112.2 rust_ns=111.0 instr=1656/1639 slower
+joint_fresh_unbound_3x2_class_to_fresh cpu=0.869 [0.867 0.877] cycles=0.869 instructions=0.875 control=1.000 [0.998 1.002] processes=6/7 port_ns=136.1 rust_ns=118.7 instr=1849/1618 slower
+joint_safe_fresh_unbound_3x2_class_to_fresh cpu=0.974 [0.970 0.980] cycles=0.974 instructions=0.972 control=1.000 [0.999 1.002] processes=6/7 port_ns=135.7 rust_ns=132.1 instr=1849/1798 slower
+joint_fresh_rust_binds_3x2_class_to_fresh cpu=1.247 [1.245 1.251] cycles=1.247 instructions=1.256 control=1.000 [0.997 1.004] processes=7/7 port_ns=135.3 rust_ns=168.7 instr=1849/2322 faster
+joint_safe_fresh_rust_binds_3x2_class_to_fresh cpu=0.974 [0.971 0.984] cycles=0.974 instructions=0.972 control=1.000 [0.996 1.002] processes=7/7 port_ns=135.4 rust_ns=132.2 instr=1849/1798 slower
+joint_fresh_both_bind_3x2_class_to_fresh cpu=0.976 [0.971 0.981] cycles=0.976 instructions=0.949 control=1.000 [0.996 1.001] processes=7/7 port_ns=173.5 rust_ns=169.5 instr=2447/2322 slower
+joint_safe_fresh_both_bind_3x2_class_to_fresh cpu=0.982 [0.978 0.986] cycles=0.982 instructions=0.979 control=1.000 [0.998 1.003] processes=7/7 port_ns=173.5 rust_ns=170.7 instr=2447/2396 slower
+joint_fresh_unbound_3x2_class cpu=0.819 [0.774 0.861] cycles=0.820 instructions=0.958 control=0.997 [0.995 1.000] processes=7/7 port_ns=59.7 rust_ns=48.9 instr=795/762 slower
+joint_safe_fresh_unbound_3x2_class cpu=0.779 [0.763 0.830] cycles=0.779 instructions=0.937 control=1.000 [0.991 1.002] processes=7/7 port_ns=62.4 rust_ns=48.0 instr=795/745 slower
+joint_fresh_rust_binds_3x2_class cpu=0.841 [0.823 0.886] cycles=0.841 instructions=1.006 control=1.002 [0.997 1.006] processes=6/7 port_ns=60.9 rust_ns=50.5 instr=795/800 slower
+joint_safe_fresh_rust_binds_3x2_class cpu=0.781 [0.761 0.805] cycles=0.781 instructions=0.937 control=1.000 [0.996 1.002] processes=7/7 port_ns=61.3 rust_ns=48.0 instr=795/745 slower
+joint_fresh_both_bind_3x2_class cpu=0.831 [0.791 0.856] cycles=0.830 instructions=0.960 control=1.001 [0.997 1.005] processes=7/7 port_ns=61.3 rust_ns=50.4 instr=833/800 slower
+joint_safe_fresh_both_bind_3x2_class cpu=0.790 [0.768 0.838] cycles=0.791 instructions=0.940 control=1.001 [0.998 1.002] processes=7/7 port_ns=62.7 rust_ns=49.5 instr=833/783 slower
+joint_fresh_unbound_3x2_row cpu=0.921 [0.917 0.923] cycles=0.921 instructions=0.905 control=0.998 [0.998 1.000] processes=7/7 port_ns=68.1 rust_ns=62.4 instr=1037/938 slower
+joint_safe_fresh_unbound_3x2_row cpu=0.963 [0.956 0.964] cycles=0.963 instructions=0.971 control=1.001 [0.998 1.011] processes=7/7 port_ns=67.8 rust_ns=65.2 instr=1037/1007 slower
+joint_fresh_rust_binds_3x2_row cpu=0.944 [0.942 0.949] cycles=0.944 instructions=0.941 control=0.999 [0.998 1.001] processes=7/7 port_ns=67.9 rust_ns=64.2 instr=1037/976 slower
+joint_safe_fresh_rust_binds_3x2_row cpu=0.963 [0.956 0.966] cycles=0.963 instructions=0.971 control=0.999 [0.997 1.001] processes=7/7 port_ns=67.7 rust_ns=65.0 instr=1037/1007 slower
+joint_fresh_both_bind_3x2_row cpu=0.922 [0.920 0.925] cycles=0.922 instructions=0.908 control=1.000 [0.997 1.004] processes=7/7 port_ns=70.0 rust_ns=64.5 instr=1075/976 slower
+joint_safe_fresh_both_bind_3x2_row cpu=0.964 [0.919 0.967] cycles=0.965 instructions=0.972 control=1.000 [0.996 1.002] processes=7/7 port_ns=69.5 rust_ns=67.2 instr=1075/1045 slower
+joint_fresh_unbound_3x2_insert cpu=0.846 [0.836 0.865] cycles=0.845 instructions=0.908 control=1.000 [0.999 1.002] processes=7/7 port_ns=35.2 rust_ns=29.8 instr=533/484 slower
+joint_safe_fresh_unbound_3x2_insert cpu=0.881 [0.863 0.895] cycles=0.882 instructions=0.958 control=1.001 [0.996 1.008] processes=7/7 port_ns=35.0 rust_ns=30.5 instr=533/510 slower
+joint_fresh_rust_binds_3x2_insert cpu=0.895 [0.869 0.904] cycles=0.895 instructions=0.979 control=1.001 [0.997 1.004] processes=7/7 port_ns=35.6 rust_ns=31.4 instr=533/522 slower
+joint_safe_fresh_rust_binds_3x2_insert cpu=0.872 [0.847 0.878] cycles=0.873 instructions=0.958 control=1.001 [0.999 1.010] processes=5/7 port_ns=35.3 rust_ns=30.6 instr=533/510 slower
+joint_fresh_both_bind_3x2_insert cpu=0.855 [0.834 0.860] cycles=0.855 instructions=0.914 control=1.000 [0.998 1.002] processes=6/7 port_ns=37.3 rust_ns=31.6 instr=571/522 slower
+joint_safe_fresh_both_bind_3x2_insert cpu=0.878 [0.842 0.889] cycles=0.878 instructions=0.961 control=0.999 [0.997 1.006] processes=7/7 port_ns=37.4 rust_ns=32.4 instr=571/548 slower
+joint_fresh_unbound_3x2_new_row cpu=0.913 [0.908 0.922] cycles=0.913 instructions=0.897 control=1.000 [0.998 1.006] processes=7/7 port_ns=46.3 rust_ns=42.6 instr=828/743 slower
+joint_safe_fresh_unbound_3x2_new_row cpu=0.961 [0.957 0.968] cycles=0.961 instructions=0.967 control=1.000 [0.997 1.002] processes=6/7 port_ns=46.5 rust_ns=44.6 instr=828/801 slower
+joint_fresh_rust_binds_3x2_new_row cpu=0.946 [0.942 0.957] cycles=0.946 instructions=0.943 control=1.001 [0.995 1.004] processes=7/7 port_ns=46.3 rust_ns=43.8 instr=828/781 slower
+joint_safe_fresh_rust_binds_3x2_new_row cpu=0.959 [0.955 0.966] cycles=0.960 instructions=0.967 control=1.000 [0.997 1.002] processes=7/7 port_ns=46.1 rust_ns=44.5 instr=828/801 slower
+joint_fresh_both_bind_3x2_new_row cpu=0.912 [0.911 0.916] cycles=0.912 instructions=0.902 control=1.001 [0.997 1.004] processes=7/7 port_ns=48.1 rust_ns=43.9 instr=866/781 slower
+joint_safe_fresh_both_bind_3x2_new_row cpu=0.968 [0.961 0.969] cycles=0.968 instructions=0.968 control=1.000 [0.995 1.001] processes=7/7 port_ns=48.1 rust_ns=46.2 instr=866/839 slower
+joint_fresh_unbound_8x3_fresh_class cpu=0.845 [0.843 0.846] cycles=0.845 instructions=0.846 control=1.000 [0.994 1.002] processes=7/7 port_ns=82.7 rust_ns=69.9 instr=1157/979 slower
+joint_safe_fresh_unbound_8x3_fresh_class cpu=0.995 [0.990 0.997] cycles=0.995 instructions=0.989 control=1.000 [0.997 1.003] processes=7/7 port_ns=82.9 rust_ns=82.1 instr=1157/1144 slower
+joint_fresh_rust_binds_8x3_fresh_class cpu=1.717 [1.715 1.720] cycles=1.716 instructions=1.678 control=1.001 [0.994 1.008] processes=7/7 port_ns=83.0 rust_ns=142.5 instr=1157/1942 faster
+joint_safe_fresh_rust_binds_8x3_fresh_class cpu=0.994 [0.990 0.996] cycles=0.994 instructions=0.989 control=1.000 [0.994 1.001] processes=6/7 port_ns=82.5 rust_ns=82.0 instr=1157/1144 slower
+joint_fresh_both_bind_8x3_fresh_class cpu=1.099 [1.094 1.101] cycles=1.099 instructions=1.036 control=1.000 [0.999 1.004] processes=7/7 port_ns=129.3 rust_ns=142.0 instr=1875/1942 faster
+joint_safe_fresh_both_bind_8x3_fresh_class cpu=0.994 [0.991 1.000] cycles=0.994 instructions=0.993 control=1.000 [0.997 1.001] processes=7/7 port_ns=129.0 rust_ns=128.5 instr=1875/1863 slower
+joint_fresh_unbound_8x3_class_to_fresh cpu=0.879 [0.876 0.883] cycles=0.879 instructions=0.880 control=1.001 [0.997 1.008] processes=7/7 port_ns=149.2 rust_ns=131.2 instr=2013/1771 slower
+joint_safe_fresh_unbound_8x3_class_to_fresh cpu=0.980 [0.977 0.986] cycles=0.980 instructions=0.976 control=1.000 [0.993 1.003] processes=6/7 port_ns=149.4 rust_ns=146.6 instr=2013/1966 slower
+joint_fresh_rust_binds_8x3_class_to_fresh cpu=1.358 [1.356 1.366] cycles=1.357 instructions=1.358 control=1.000 [0.997 1.004] processes=6/7 port_ns=149.6 rust_ns=202.6 instr=2014/2735 faster
+joint_safe_fresh_rust_binds_8x3_class_to_fresh cpu=0.982 [0.979 0.989] cycles=0.981 instructions=0.976 control=1.000 [0.998 1.001] processes=7/7 port_ns=150.2 rust_ns=147.4 instr=2014/1966 slower
+joint_fresh_both_bind_8x3_class_to_fresh cpu=1.034 [1.030 1.036] cycles=1.034 instructions=1.001 control=1.000 [0.996 1.003] processes=7/7 port_ns=195.2 rust_ns=201.9 instr=2732/2734 faster
+joint_safe_fresh_both_bind_8x3_class_to_fresh cpu=0.985 [0.982 0.997] cycles=0.985 instructions=0.983 control=0.999 [0.996 1.003] processes=7/7 port_ns=195.3 rust_ns=193.0 instr=2731/2684 slower
+joint_fresh_unbound_8x3_class cpu=0.850 [0.806 0.900] cycles=0.850 instructions=0.962 control=1.000 [0.996 1.008] processes=7/7 port_ns=63.4 rust_ns=54.0 instr=858/825 slower
+joint_safe_fresh_unbound_8x3_class cpu=0.826 [0.810 0.872] cycles=0.826 instructions=0.942 control=1.000 [0.995 1.002] processes=7/7 port_ns=65.2 rust_ns=52.9 instr=858/808 slower
+joint_fresh_rust_binds_8x3_class cpu=0.864 [0.829 0.890] cycles=0.864 instructions=1.006 control=1.001 [0.999 1.002] processes=7/7 port_ns=64.8 rust_ns=55.4 instr=858/863 slower
+joint_safe_fresh_rust_binds_8x3_class cpu=0.846 [0.821 0.877] cycles=0.846 instructions=0.942 control=1.001 [0.997 1.003] processes=7/7 port_ns=62.1 rust_ns=52.6 instr=858/808 slower
+joint_fresh_both_bind_8x3_class cpu=0.854 [0.824 0.869] cycles=0.854 instructions=0.963 control=1.000 [0.997 1.002] processes=7/7 port_ns=65.5 rust_ns=55.9 instr=896/863 slower
+joint_safe_fresh_both_bind_8x3_class cpu=0.824 [0.802 0.853] cycles=0.824 instructions=0.944 control=1.001 [0.997 1.004] processes=7/7 port_ns=66.3 rust_ns=54.6 instr=896/846 slower
+joint_fresh_unbound_8x3_row cpu=0.877 [0.866 0.902] cycles=0.878 instructions=0.915 control=1.000 [0.996 1.001] processes=7/7 port_ns=85.4 rust_ns=74.4 instr=1161/1062 slower
+joint_safe_fresh_unbound_8x3_row cpu=0.911 [0.890 0.931] cycles=0.911 instructions=0.974 control=1.000 [0.997 1.002] processes=7/7 port_ns=85.2 rust_ns=77.4 instr=1161/1131 slower
+joint_fresh_rust_binds_8x3_row cpu=0.904 [0.893 0.912] cycles=0.904 instructions=0.947 control=0.999 [0.997 1.002] processes=7/7 port_ns=84.4 rust_ns=76.1 instr=1161/1100 slower
+joint_safe_fresh_rust_binds_8x3_row cpu=0.912 [0.897 0.932] cycles=0.912 instructions=0.974 control=1.001 [0.996 1.006] processes=6/7 port_ns=85.0 rust_ns=77.3 instr=1161/1131 slower
+joint_fresh_both_bind_8x3_row cpu=0.877 [0.855 0.897] cycles=0.877 instructions=0.917 control=1.000 [0.996 1.003] processes=7/7 port_ns=87.4 rust_ns=76.2 instr=1199/1100 slower
+joint_safe_fresh_both_bind_8x3_row cpu=0.911 [0.892 0.915] cycles=0.911 instructions=0.975 control=1.000 [0.999 1.002] processes=7/7 port_ns=87.8 rust_ns=79.6 instr=1199/1169 slower
+joint_fresh_unbound_8x3_insert cpu=0.933 [0.900 0.937] cycles=0.933 instructions=0.918 control=1.002 [0.997 1.005] processes=7/7 port_ns=37.3 rust_ns=34.8 instr=596/547 slower
+joint_safe_fresh_unbound_8x3_insert cpu=0.951 [0.949 0.955] cycles=0.951 instructions=0.962 control=1.001 [0.989 1.004] processes=7/7 port_ns=37.4 rust_ns=35.7 instr=596/573 slower
+joint_fresh_rust_binds_8x3_insert cpu=0.979 [0.921 0.981] cycles=0.979 instructions=0.982 control=1.000 [0.996 1.002] processes=7/7 port_ns=37.4 rust_ns=36.4 instr=596/585 slower
+joint_safe_fresh_rust_binds_8x3_insert cpu=0.949 [0.947 0.954] cycles=0.949 instructions=0.962 control=1.001 [1.000 1.004] processes=7/7 port_ns=37.4 rust_ns=35.6 instr=596/573 slower
+joint_fresh_both_bind_8x3_insert cpu=0.931 [0.925 0.933] cycles=0.931 instructions=0.923 control=1.000 [0.999 1.003] processes=7/7 port_ns=39.6 rust_ns=36.8 instr=634/585 slower
+joint_safe_fresh_both_bind_8x3_insert cpu=0.952 [0.948 0.953] cycles=0.952 instructions=0.965 control=0.998 [0.997 1.001] processes=6/7 port_ns=39.2 rust_ns=37.3 instr=634/611 slower
+joint_fresh_unbound_8x3_new_row cpu=0.919 [0.915 0.923] cycles=0.919 instructions=0.905 control=1.002 [0.999 1.003] processes=7/7 port_ns=52.8 rust_ns=48.6 instr=899/814 slower
+joint_safe_fresh_unbound_8x3_new_row cpu=0.966 [0.959 1.056] cycles=0.966 instructions=0.969 control=1.001 [0.998 1.002] processes=6/7 port_ns=52.9 rust_ns=51.1 instr=899/871 slower
+joint_fresh_rust_binds_8x3_new_row cpu=0.953 [0.945 1.040] cycles=0.953 instructions=0.948 control=0.997 [0.996 1.003] processes=7/7 port_ns=52.6 rust_ns=50.2 instr=899/852 slower
+joint_safe_fresh_rust_binds_8x3_new_row cpu=0.963 [0.956 0.967] cycles=0.963 instructions=0.969 control=1.000 [0.999 1.003] processes=7/7 port_ns=52.6 rust_ns=50.6 instr=899/872 slower
+joint_fresh_both_bind_8x3_new_row cpu=0.919 [0.916 0.932] cycles=0.919 instructions=0.909 control=1.000 [0.997 1.000] processes=7/7 port_ns=54.4 rust_ns=50.0 instr=937/852 slower
+joint_safe_fresh_both_bind_8x3_new_row cpu=0.970 [0.963 0.972] cycles=0.970 instructions=0.971 control=1.000 [0.998 1.004] processes=7/7 port_ns=54.4 rust_ns=52.7 instr=937/910 slower
+joint_fresh_unbound_32x7_fresh_class cpu=0.852 [0.849 0.857] cycles=0.852 instructions=0.845 control=0.999 [0.991 1.002] processes=7/7 port_ns=106.0 rust_ns=90.4 instr=1413/1193 slower
+joint_safe_fresh_unbound_32x7_fresh_class cpu=1.004 [1.003 1.008] cycles=1.004 instructions=1.003 control=1.000 [0.997 1.002] processes=7/7 port_ns=106.2 rust_ns=106.7 instr=1413/1417 faster
+joint_fresh_rust_binds_32x7_fresh_class cpu=2.797 [2.785 2.801] cycles=2.793 instructions=2.709 control=1.000 [0.995 1.010] processes=6/7 port_ns=106.4 rust_ns=297.3 instr=1414/3831 faster
+joint_safe_fresh_rust_binds_32x7_fresh_class cpu=1.007 [1.002 1.008] cycles=1.007 instructions=1.003 control=1.000 [0.999 1.007] processes=7/7 port_ns=106.0 rust_ns=106.8 instr=1413/1417 -
+joint_fresh_both_bind_32x7_fresh_class cpu=1.632 [1.627 1.642] cycles=1.631 instructions=1.469 control=0.999 [0.993 1.003] processes=7/7 port_ns=181.4 rust_ns=296.3 instr=2608/3831 faster
+joint_safe_fresh_both_bind_32x7_fresh_class cpu=1.004 [1.000 1.005] cycles=1.004 instructions=1.001 control=1.001 [0.998 1.004] processes=7/7 port_ns=181.7 rust_ns=181.8 instr=2607/2611 -
+joint_fresh_unbound_32x7_class_to_fresh cpu=0.879 [0.876 0.881] cycles=0.879 instructions=0.881 control=1.000 [0.999 1.002] processes=7/7 port_ns=189.7 rust_ns=166.9 instr=2391/2106 slower
+joint_safe_fresh_unbound_32x7_class_to_fresh cpu=0.991 [0.982 0.998] cycles=0.991 instructions=0.987 control=1.001 [0.999 1.001] processes=7/7 port_ns=189.0 rust_ns=188.1 instr=2391/2360 slower
+joint_fresh_rust_binds_32x7_class_to_fresh cpu=1.977 [1.971 1.986] cycles=1.974 instructions=1.984 control=1.000 [0.996 1.001] processes=6/7 port_ns=189.6 rust_ns=375.3 instr=2392/4745 faster
+joint_safe_fresh_rust_binds_32x7_class_to_fresh cpu=0.993 [0.990 0.999] cycles=0.992 instructions=0.987 control=1.000 [0.999 1.002] processes=7/7 port_ns=189.8 rust_ns=188.6 instr=2391/2360 slower
+joint_fresh_both_bind_32x7_class_to_fresh cpu=1.430 [1.421 1.435] cycles=1.429 instructions=1.323 control=1.001 [0.999 1.007] processes=7/7 port_ns=261.0 rust_ns=373.7 instr=3586/4745 faster
+joint_safe_fresh_both_bind_32x7_class_to_fresh cpu=0.996 [0.992 1.001] cycles=0.996 instructions=0.991 control=1.001 [0.997 1.006] processes=6/7 port_ns=261.9 rust_ns=260.9 instr=3585/3554 -
+joint_fresh_unbound_32x7_class cpu=0.879 [0.871 0.884] cycles=0.879 instructions=0.966 control=1.000 [0.998 1.002] processes=7/7 port_ns=77.0 rust_ns=67.7 instr=972/939 slower
+joint_safe_fresh_unbound_32x7_class cpu=0.855 [0.819 0.862] cycles=0.855 instructions=0.949 control=1.000 [0.996 1.007] processes=6/7 port_ns=77.7 rust_ns=66.0 instr=972/922 slower
+joint_fresh_rust_binds_32x7_class cpu=0.901 [0.865 0.925] cycles=0.901 instructions=1.005 control=1.000 [0.995 1.003] processes=7/7 port_ns=77.1 rust_ns=69.3 instr=972/977 slower
+joint_safe_fresh_rust_binds_32x7_class cpu=0.854 [0.821 0.883] cycles=0.854 instructions=0.949 control=0.999 [0.997 1.001] processes=7/7 port_ns=77.6 rust_ns=66.1 instr=972/922 slower
+joint_fresh_both_bind_32x7_class cpu=0.878 [0.876 0.890] cycles=0.882 instructions=0.967 control=0.998 [0.995 1.001] processes=7/7 port_ns=78.7 rust_ns=69.1 instr=1010/977 slower
+joint_safe_fresh_both_bind_32x7_class cpu=0.870 [0.859 0.887] cycles=0.870 instructions=0.950 control=1.001 [0.998 1.004] processes=7/7 port_ns=78.0 rust_ns=68.7 instr=1010/960 slower
+joint_fresh_unbound_32x7_row cpu=0.944 [0.930 0.947] cycles=0.945 instructions=0.928 control=0.999 [0.996 1.001] processes=5/7 port_ns=97.2 rust_ns=92.1 instr=1379/1280 slower
+joint_safe_fresh_unbound_32x7_row cpu=0.977 [0.967 0.980] cycles=0.977 instructions=0.978 control=0.999 [0.998 1.005] processes=7/7 port_ns=96.7 rust_ns=94.5 instr=1379/1349 slower
+joint_fresh_rust_binds_32x7_row cpu=0.962 [0.956 0.967] cycles=0.963 instructions=0.956 control=1.000 [0.996 1.003] processes=7/7 port_ns=96.9 rust_ns=93.4 instr=1379/1318 slower
+joint_safe_fresh_rust_binds_32x7_row cpu=0.976 [0.962 0.979] cycles=0.976 instructions=0.978 control=1.000 [0.995 1.002] processes=7/7 port_ns=96.9 rust_ns=94.5 instr=1379/1349 slower
+joint_fresh_both_bind_32x7_row cpu=0.944 [0.934 0.949] cycles=0.944 instructions=0.930 control=1.002 [0.998 1.003] processes=7/7 port_ns=99.1 rust_ns=93.8 instr=1417/1318 slower
+joint_safe_fresh_both_bind_32x7_row cpu=0.975 [0.958 0.980] cycles=0.975 instructions=0.979 control=0.999 [0.997 1.001] processes=7/7 port_ns=98.9 rust_ns=96.5 instr=1417/1387 slower
+joint_fresh_unbound_32x7_insert cpu=0.886 [0.880 0.903] cycles=0.887 instructions=0.931 control=1.001 [1.000 1.002] processes=7/7 port_ns=50.8 rust_ns=44.8 instr=710/661 slower
+joint_safe_fresh_unbound_32x7_insert cpu=0.932 [0.899 0.941] cycles=0.932 instructions=0.968 control=1.001 [0.996 1.003] processes=5/7 port_ns=49.0 rust_ns=45.5 instr=710/687 slower
+joint_fresh_rust_binds_32x7_insert cpu=0.930 [0.923 0.976] cycles=0.930 instructions=0.985 control=1.000 [0.997 1.002] processes=7/7 port_ns=50.5 rust_ns=46.6 instr=710/699 slower
+joint_safe_fresh_rust_binds_32x7_insert cpu=0.922 [0.898 0.930] cycles=0.923 instructions=0.968 control=1.000 [0.994 1.004] processes=7/7 port_ns=50.2 rust_ns=45.7 instr=710/687 slower
+joint_fresh_both_bind_32x7_insert cpu=0.898 [0.889 0.900] cycles=0.898 instructions=0.934 control=1.002 [0.999 1.005] processes=7/7 port_ns=52.5 rust_ns=46.7 instr=748/699 slower
+joint_safe_fresh_both_bind_32x7_insert cpu=0.924 [0.907 0.945] cycles=0.924 instructions=0.970 control=1.001 [0.997 1.003] processes=7/7 port_ns=51.9 rust_ns=47.5 instr=748/725 slower
+joint_fresh_unbound_32x7_new_row cpu=0.927 [0.919 0.933] cycles=0.927 instructions=0.914 control=1.001 [0.998 1.004] processes=7/7 port_ns=60.0 rust_ns=55.7 instr=993/908 slower
+joint_safe_fresh_unbound_32x7_new_row cpu=0.968 [0.961 0.973] cycles=0.968 instructions=0.972 control=0.998 [0.996 1.005] processes=7/7 port_ns=60.2 rust_ns=58.2 instr=993/966 slower
+joint_fresh_rust_binds_32x7_new_row cpu=0.961 [0.945 0.965] cycles=0.961 instructions=0.953 control=1.001 [0.998 1.002] processes=7/7 port_ns=60.0 rust_ns=57.4 instr=993/946 slower
+joint_safe_fresh_rust_binds_32x7_new_row cpu=0.969 [0.950 0.972] cycles=0.969 instructions=0.972 control=1.000 [0.995 1.003] processes=7/7 port_ns=60.0 rust_ns=58.1 instr=993/966 slower
+joint_fresh_both_bind_32x7_new_row cpu=0.929 [0.914 0.932] cycles=0.929 instructions=0.918 control=1.000 [1.000 1.003] processes=6/7 port_ns=61.4 rust_ns=56.9 instr=1031/946 slower
+joint_safe_fresh_both_bind_32x7_new_row cpu=0.974 [0.968 0.976] cycles=0.973 instructions=0.973 control=1.000 [0.992 1.004] processes=7/7 port_ns=62.1 rust_ns=60.4 instr=1032/1004 slower
+joint_fresh_unbound_63x7_fresh_class cpu=0.861 [0.859 0.862] cycles=0.861 instructions=0.852 control=1.000 [1.000 1.001] processes=7/7 port_ns=110.8 rust_ns=95.3 instr=1482/1263 slower
+joint_safe_fresh_unbound_63x7_fresh_class cpu=1.007 [1.004 1.012] cycles=1.007 instructions=1.003 control=0.999 [0.995 1.001] processes=7/7 port_ns=111.1 rust_ns=111.7 instr=1482/1486 faster
+joint_fresh_rust_binds_63x7_fresh_class cpu=2.724 [2.718 2.733] cycles=2.720 instructions=2.630 control=1.001 [0.998 1.002] processes=7/7 port_ns=110.9 rust_ns=301.9 instr=1483/3900 faster
+joint_safe_fresh_rust_binds_63x7_fresh_class cpu=1.007 [1.005 1.012] cycles=1.007 instructions=1.003 control=0.999 [0.997 1.001] processes=7/7 port_ns=110.8 rust_ns=111.8 instr=1482/1486 faster
+joint_fresh_both_bind_63x7_fresh_class cpu=1.623 [1.622 1.633] cycles=1.622 instructions=1.457 control=1.001 [0.998 1.004] processes=7/7 port_ns=185.9 rust_ns=302.4 instr=2677/3900 faster
+joint_safe_fresh_both_bind_63x7_fresh_class cpu=1.005 [1.000 1.007] cycles=1.005 instructions=1.001 control=1.001 [1.000 1.002] processes=7/7 port_ns=185.7 rust_ns=186.4 instr=2676/2680 faster
+joint_fresh_unbound_63x7_class_to_fresh cpu=0.884 [0.881 0.890] cycles=0.884 instructions=0.888 control=1.000 [0.996 1.002] processes=7/7 port_ns=198.0 rust_ns=175.1 instr=2529/2244 slower
+joint_safe_fresh_unbound_63x7_class_to_fresh cpu=0.991 [0.989 1.001] cycles=0.992 instructions=0.988 control=1.002 [0.997 1.003] processes=7/7 port_ns=198.2 rust_ns=197.8 instr=2529/2498 -
+joint_fresh_rust_binds_63x7_class_to_fresh cpu=1.930 [1.923 1.933] cycles=1.929 instructions=1.930 control=1.000 [0.998 1.001] processes=6/7 port_ns=198.7 rust_ns=382.3 instr=2530/4883 faster
+joint_safe_fresh_rust_binds_63x7_class_to_fresh cpu=0.992 [0.989 0.999] cycles=0.992 instructions=0.988 control=1.001 [0.997 1.002] processes=7/7 port_ns=198.4 rust_ns=196.2 instr=2529/2498 slower
+joint_fresh_both_bind_63x7_class_to_fresh cpu=1.417 [1.411 1.426] cycles=1.416 instructions=1.311 control=1.000 [0.997 1.002] processes=7/7 port_ns=269.3 rust_ns=381.9 instr=3724/4883 faster
+joint_safe_fresh_both_bind_63x7_class_to_fresh cpu=0.994 [0.990 1.002] cycles=0.994 instructions=0.992 control=1.001 [0.997 1.005] processes=7/7 port_ns=269.2 rust_ns=267.3 instr=3723/3692 slower
+joint_fresh_unbound_63x7_class cpu=0.883 [0.876 0.894] cycles=0.883 instructions=0.968 control=1.001 [0.999 1.009] processes=7/7 port_ns=81.0 rust_ns=71.6 instr=1041/1008 slower
+joint_safe_fresh_unbound_63x7_class cpu=0.865 [0.861 0.885] cycles=0.865 instructions=0.952 control=1.003 [0.998 1.005] processes=7/7 port_ns=81.7 rust_ns=70.6 instr=1041/991 slower
+joint_fresh_rust_binds_63x7_class cpu=0.907 [0.886 0.933] cycles=0.907 instructions=1.005 control=1.001 [0.997 1.004] processes=7/7 port_ns=81.5 rust_ns=73.7 instr=1041/1046 slower
+joint_safe_fresh_rust_binds_63x7_class cpu=0.871 [0.841 0.899] cycles=0.871 instructions=0.952 control=1.001 [0.999 1.007] processes=7/7 port_ns=82.3 rust_ns=71.5 instr=1041/991 slower
+joint_fresh_both_bind_63x7_class cpu=0.888 [0.872 0.910] cycles=0.888 instructions=0.969 control=1.002 [0.995 1.003] processes=7/7 port_ns=83.5 rust_ns=73.9 instr=1079/1046 slower
+joint_safe_fresh_both_bind_63x7_class cpu=0.872 [0.847 0.896] cycles=0.873 instructions=0.954 control=1.001 [0.995 1.003] processes=7/7 port_ns=84.2 rust_ns=72.5 instr=1079/1029 slower
+joint_fresh_unbound_63x7_row cpu=0.920 [0.911 0.942] cycles=0.920 instructions=0.934 control=1.000 [0.996 1.002] processes=7/7 port_ns=109.2 rust_ns=100.7 instr=1491/1392 slower
+joint_safe_fresh_unbound_63x7_row cpu=0.946 [0.940 0.950] cycles=0.946 instructions=0.980 control=1.000 [0.997 1.001] processes=7/7 port_ns=109.8 rust_ns=103.2 instr=1491/1461 slower
+joint_fresh_rust_binds_63x7_row cpu=0.932 [0.925 0.937] cycles=0.932 instructions=0.959 control=1.001 [0.996 1.004] processes=7/7 port_ns=109.5 rust_ns=101.7 instr=1491/1430 slower
+joint_safe_fresh_rust_binds_63x7_row cpu=0.948 [0.943 0.955] cycles=0.948 instructions=0.980 control=1.000 [0.997 1.002] processes=6/7 port_ns=108.8 rust_ns=102.8 instr=1491/1461 slower
+joint_fresh_both_bind_63x7_row cpu=0.922 [0.917 0.935] cycles=0.922 instructions=0.935 control=1.000 [0.999 1.003] processes=6/7 port_ns=110.7 rust_ns=101.6 instr=1529/1430 slower
+joint_safe_fresh_both_bind_63x7_row cpu=0.949 [0.941 0.954] cycles=0.949 instructions=0.980 control=1.000 [1.000 1.002] processes=7/7 port_ns=110.7 rust_ns=104.7 instr=1529/1499 slower
+joint_fresh_unbound_63x7_insert cpu=0.953 [0.917 0.956] cycles=0.953 instructions=0.937 control=1.000 [0.999 1.004] processes=7/7 port_ns=52.2 rust_ns=49.8 instr=779/730 slower
+joint_safe_fresh_unbound_63x7_insert cpu=0.966 [0.964 0.967] cycles=0.966 instructions=0.971 control=0.999 [0.995 0.999] processes=5/7 port_ns=52.1 rust_ns=50.2 instr=779/756 slower
+joint_fresh_rust_binds_63x7_insert cpu=0.985 [0.975 0.988] cycles=0.985 instructions=0.986 control=1.002 [0.997 1.005] processes=7/7 port_ns=52.1 rust_ns=51.3 instr=779/768 slower
+joint_safe_fresh_rust_binds_63x7_insert cpu=0.966 [0.964 0.967] cycles=0.966 instructions=0.971 control=1.001 [0.999 1.004] processes=7/7 port_ns=52.2 rust_ns=50.5 instr=779/756 slower
+joint_fresh_both_bind_63x7_insert cpu=0.955 [0.919 0.960] cycles=0.955 instructions=0.940 control=1.000 [0.994 1.001] processes=7/7 port_ns=54.0 rust_ns=51.6 instr=817/768 slower
+joint_safe_fresh_both_bind_63x7_insert cpu=0.968 [0.962 0.969] cycles=0.968 instructions=0.972 control=1.000 [0.997 1.003] processes=7/7 port_ns=54.0 rust_ns=52.3 instr=817/794 slower
+joint_fresh_unbound_63x7_new_row cpu=0.943 [0.931 0.949] cycles=0.943 instructions=0.948 control=1.001 [1.000 1.002] processes=7/7 port_ns=61.7 rust_ns=58.2 instr=1016/965 slower
+joint_safe_fresh_unbound_63x7_new_row cpu=0.966 [0.960 0.974] cycles=0.966 instructions=0.973 control=1.001 [0.998 1.006] processes=7/7 port_ns=61.6 rust_ns=59.6 instr=1017/989 slower
+joint_fresh_rust_binds_63x7_new_row cpu=0.974 [0.959 0.980] cycles=0.974 instructions=0.986 control=1.000 [0.998 1.006] processes=7/7 port_ns=61.5 rust_ns=60.2 instr=1017/1003 slower
+joint_safe_fresh_rust_binds_63x7_new_row cpu=0.969 [0.964 0.973] cycles=0.969 instructions=0.973 control=0.999 [0.993 1.006] processes=7/7 port_ns=61.4 rust_ns=59.7 instr=1016/989 slower
+joint_fresh_both_bind_63x7_new_row cpu=0.947 [0.931 0.961] cycles=0.947 instructions=0.951 control=0.999 [0.995 1.004] processes=7/7 port_ns=63.0 rust_ns=59.8 instr=1054/1003 slower
+joint_safe_fresh_both_bind_63x7_new_row cpu=0.973 [0.955 0.979] cycles=0.973 instructions=0.974 control=1.000 [0.997 1.002] processes=7/7 port_ns=63.0 rust_ns=61.5 instr=1054/1027 slower
+
+GROUP joint_fresh cases=72 cpu=1.014 cycles=1.014 instructions=1.031 faster=15 slower=57 no_direction=0 unresolved=0 below_1=57
+GROUP joint_fresh_both cases=24 cpu=1.007 cycles=1.007 instructions=1.007 faster=7 slower=17 no_direction=0 unresolved=0 below_1=17
+GROUP joint_fresh_both_bind cases=24 cpu=1.007 cycles=1.007 instructions=1.007 faster=7 slower=17 no_direction=0 unresolved=0 below_1=17
+GROUP joint_fresh_both_bind_class cases=8 cpu=1.016 cycles=1.016 instructions=1.046 faster=3 slower=5 no_direction=0 unresolved=0 below_1=5
+GROUP joint_fresh_both_bind_fresh cases=4 cpu=1.308 cycles=1.307 instructions=1.209 faster=4 slower=0 no_direction=0 unresolved=0 below_1=0
+GROUP joint_fresh_both_bind_insert cases=4 cpu=0.909 cycles=0.909 instructions=0.928 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_fresh_both_bind_new cases=4 cpu=0.927 cycles=0.927 instructions=0.920 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_fresh_both_bind_row cases=4 cpu=0.916 cycles=0.916 instructions=0.923 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_fresh_rust cases=24 cpu=1.166 cycles=1.166 instructions=1.198 faster=8 slower=16 no_direction=0 unresolved=0 below_1=16
+GROUP joint_fresh_rust_binds cases=24 cpu=1.166 cycles=1.166 instructions=1.198 faster=8 slower=16 no_direction=0 unresolved=0 below_1=16
+GROUP joint_fresh_rust_binds_class cases=8 cpu=1.183 cycles=1.183 instructions=1.268 faster=4 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_fresh_rust_binds_fresh cases=4 cpu=2.119 cycles=2.117 instructions=2.061 faster=4 slower=0 no_direction=0 unresolved=0 below_1=0
+GROUP joint_fresh_rust_binds_insert cases=4 cpu=0.947 cycles=0.947 instructions=0.983 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_fresh_rust_binds_new cases=4 cpu=0.958 cycles=0.958 instructions=0.957 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_fresh_rust_binds_row cases=4 cpu=0.935 cycles=0.936 instructions=0.951 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_fresh_unbound cases=24 cpu=0.888 cycles=0.888 instructions=0.908 faster=0 slower=24 no_direction=0 unresolved=0 below_1=24
+GROUP joint_fresh_unbound_class cases=8 cpu=0.867 cycles=0.868 instructions=0.921 faster=0 slower=8 no_direction=0 unresolved=0 below_1=8
+GROUP joint_fresh_unbound_class_to cases=4 cpu=0.878 cycles=0.878 instructions=0.881 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_fresh_unbound_fresh cases=4 cpu=0.850 cycles=0.850 instructions=0.846 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_fresh_unbound_fresh_class cases=4 cpu=0.850 cycles=0.850 instructions=0.846 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_fresh_unbound_insert cases=4 cpu=0.904 cycles=0.904 instructions=0.923 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_fresh_unbound_new cases=4 cpu=0.925 cycles=0.925 instructions=0.916 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_fresh_unbound_new_row cases=4 cpu=0.925 cycles=0.925 instructions=0.916 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_fresh_unbound_row cases=4 cpu=0.915 cycles=0.916 instructions=0.920 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_safe cases=72 cpu=0.943 cycles=0.943 instructions=0.972 faster=4 slower=64 no_direction=4 unresolved=0 below_1=66
+GROUP joint_safe_fresh cases=72 cpu=0.943 cycles=0.943 instructions=0.972 faster=4 slower=64 no_direction=4 unresolved=0 below_1=66
+GROUP joint_safe_fresh_both cases=24 cpu=0.944 cycles=0.945 instructions=0.974 faster=1 slower=21 no_direction=2 unresolved=0 below_1=22
+GROUP joint_safe_fresh_both_bind cases=24 cpu=0.944 cycles=0.945 instructions=0.974 faster=1 slower=21 no_direction=2 unresolved=0 below_1=22
+GROUP joint_safe_fresh_rust cases=24 cpu=0.942 cycles=0.942 instructions=0.972 faster=1 slower=22 no_direction=1 unresolved=0 below_1=22
+GROUP joint_safe_fresh_rust_binds cases=24 cpu=0.942 cycles=0.942 instructions=0.972 faster=1 slower=22 no_direction=1 unresolved=0 below_1=22
+GROUP joint_safe_fresh_unbound cases=24 cpu=0.942 cycles=0.942 instructions=0.972 faster=2 slower=21 no_direction=1 unresolved=0 below_1=22
+GROUP joint_safe_fresh_unbound_class cases=8 cpu=0.904 cycles=0.904 instructions=0.963 faster=0 slower=7 no_direction=1 unresolved=0 below_1=8
+GROUP joint_safe_fresh_unbound_fresh cases=4 cpu=0.999 cycles=0.999 instructions=0.995 faster=2 slower=2 no_direction=0 unresolved=0 below_1=2
+GROUP joint_safe_fresh_unbound_insert cases=4 cpu=0.932 cycles=0.932 instructions=0.965 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_safe_fresh_unbound_new cases=4 cpu=0.965 cycles=0.965 instructions=0.970 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4
+GROUP joint_safe_fresh_unbound_row cases=4 cpu=0.949 cycles=0.949 instructions=0.976 faster=0 slower=4 no_direction=0 unresolved=0 below_1=4

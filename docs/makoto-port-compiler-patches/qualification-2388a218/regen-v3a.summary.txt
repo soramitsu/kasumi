@@ -1,0 +1,36 @@
+start Wed Dec 23 17:08:12 JST 2026 17:08  up 6 days, 7 hrs, 4 users, load averages: 336.75 325.24 285.42
+1ea452eb68be6ba0f7e82be09f3f1d68faeae8dc8299d296e1982a6d460176d7  /private/tmp/claude-501/s/929253801893/scratchpad/compiler/v3a/kamotsu
+7b160763d9e8b8b654d3e35f680cb72dabd8f67069a47a8ca63cca5cee89fec2  /private/tmp/claude-501/s/929253801893/scratchpad/compiler/v3a/makotoc
+74 controls, exit 0: RESULT posting passed 117 s
+1 controls, exit 0: RESULT model passed 38 s
+2 controls, exit 0: RESULT tuple passed 78 s
+18 controls, exit 0: RESULT primary passed 285 s
+2 controls, exit 0: RESULT decimal passed 50 s
+1 controls, exit 0: RESULT exact passed 56 s
+4 controls, exit 0: RESULT rank passed 67 s
+17 controls, exit 0: RESULT pages passed 404 s
+9 controls, exit 0: RESULT packed passed 67 s
+16 controls, exit 0: RESULT cost passed 82 s
+5 controls, exit 0: RESULT words passed 35 s
+8 controls, exit 0: RESULT cursor passed 43 s
+10 controls, exit 0: RESULT cutoff passed 56 s
+5 controls, exit 0: RESULT bounds passed 46 s
+6 controls, exit 0: RESULT winner passed 36 s
+5 controls, exit 0: RESULT lowest passed 35 s
+6 controls, exit 0: RESULT admission passed 42 s
+6 controls, exit 0: RESULT remaining passed 35 s
+6 controls, exit 0: RESULT direction passed 38 s
+10 controls, exit 0: RESULT request passed 38 s
+6 controls, exit 0: RESULT intake passed 42 s
+6 controls, exit 0: RESULT tally passed 31 s
+5 controls, exit 0: RESULT histogram passed 33 s
+6 controls, exit 0: RESULT residual passed 36 s
+7 controls, exit 0: RESULT offset passed 41 s
+5 controls, exit 0: RESULT eligibility passed 35 s
+5 controls, exit 0: RESULT tiny passed 39 s
+9 controls, exit 0: RESULT schedule passed 51 s
+8 controls, exit 0: RESULT sample passed 43 s
+7 controls, exit 0: RESULT ordinal passed 58 s
+34 controls, exit 0: RESULT sparse passed 96 s
+38 controls, exit 0: RESULT field passed 1756 s
+finished Wed Dec 23 17:37:32 JST 2026 17:37  up 6 days,  7:29, 4 users, load averages: 395.60 375.75 353.81

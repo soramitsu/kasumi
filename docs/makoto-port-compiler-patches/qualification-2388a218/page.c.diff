@@ -1,0 +1,196 @@
+--- a/crates/kasumi-store/makoto/pages/page.c
++++ b/crates/kasumi-store/makoto/pages/page.c
+@@ -13,6 +13,73 @@
+ _Static_assert(sizeof(void *) == 8 && sizeof(uintptr_t) == 8 &&
+                sizeof(size_t) == 8, "target pointer and length widths");
+ 
++/* Bytes of two streams compared a word at a time. Every caller has checked that both
++ * streams hold n bytes. A final word can overlap bytes that already compared equal. */
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++#define MK_LITTLE_WORD(word) __builtin_bswap64(word)
++#define MK_LITTLE_HALF(word) __builtin_bswap32(word)
++#else
++#define MK_LITTLE_WORD(word) (word)
++#define MK_LITTLE_HALF(word) (word)
++#endif
++static inline __attribute__((unused)) uint64_t mk_stream_word(const uint8_t *p) {
++    uint64_t word;
++    __builtin_memcpy(&word, p, sizeof word);
++    return word;
++}
++/* All n < 8 bytes of a short stream, with the first byte least significant. */
++static inline __attribute__((unused)) uint64_t mk_stream_tail(const uint8_t *p, uint64_t n) {
++    if (n >= 4) {
++        uint32_t first, last;
++        __builtin_memcpy(&first, p, sizeof first);
++        __builtin_memcpy(&last, p + (n - 4), sizeof last);
++        return (uint64_t)MK_LITTLE_HALF(first) | (uint64_t)MK_LITTLE_HALF(last) << (8 * (n - 4));
++    }
++    if (!n) return 0;
++    return (uint64_t)p[0] | (uint64_t)p[n / 2] << (8 * (n / 2)) | (uint64_t)p[n - 1] << (8 * (n - 1));
++}
++/* Nonzero if one of four words at p and q differs. */
++static inline __attribute__((unused)) uint64_t mk_stream_block(const uint8_t *p, const uint8_t *q) {
++    uint64_t different = 0;
++    for (unsigned k = 0; k < 32; k += 8) different |= mk_stream_word(p + k) ^ mk_stream_word(q + k);
++    return different;
++}
++/* Negative, zero or positive, as the first different bytes are ordered. C compares them as
++ * unsigned char, like the source loop, whose elements are u8. */
++static inline __attribute__((unused)) int mk_order_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
++    return memcmp(a, b, n);
++}
++static inline __attribute__((unused)) int mk_same_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
++    if (n < 8) return mk_stream_tail(a, n) == mk_stream_tail(b, n);
++    if (mk_stream_word(a) != mk_stream_word(b)) return 0;
++    if (n >= 32) {
++        for (uint64_t i = 0; i < n - 32; i += 32)
++            if (mk_stream_block(a + i, b + i)) return 0;
++        return !mk_stream_block(a + (n - 32), b + (n - 32));
++    }
++    uint64_t different = mk_stream_word(a + (n - 8)) ^ mk_stream_word(b + (n - 8));
++    if (n > 16) {
++        different |= mk_stream_word(a + 8) ^ mk_stream_word(b + 8);
++        different |= mk_stream_word(a + (n - 16)) ^ mk_stream_word(b + (n - 16));
++    }
++    return !different;
++}
++/* The number of equal bytes before the first difference, at most n. */
++static inline __attribute__((unused)) uint64_t mk_shared_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
++    uint64_t i = 0, different;
++    if (n < 8) {
++        different = mk_stream_tail(a, n) ^ mk_stream_tail(b, n);
++        return different ? (uint64_t)__builtin_ctzll(different) / 8 : n;
++    }
++    while (n - i > 32 && !mk_stream_block(a + i, b + i)) i += 32;
++    /* The blocks can leave less than a word. Step back over equal bytes. */
++    if (n - i < 8) i = n - 8;
++    for (;; i = n - i > 16 ? i + 8 : n - 8) {
++        different = MK_LITTLE_WORD(mk_stream_word(a + i) ^ mk_stream_word(b + i));
++        if (different) return i + (uint64_t)__builtin_ctzll(different) / 8;
++        if (i == n - 8) return n;
++    }
++}
+ #if defined(__clang__) || defined(__GNUC__)
+ #define MK_UNUSED_LOCAL __attribute__((unused))
+ #else
+@@ -994,95 +1061,30 @@
+     MK_UNUSED_LOCAL uint64_t v2, v4, v5, v7, v10, v11;
+     MK_UNUSED_LOCAL uint8_t v3, v6, v8, v9;
+     v2 = UINT64_C(0);
+-    if ((UINT64_C(4) <= v0->len && UINT64_C(16) <= v0->len - UINT64_C(4))) {
+-        if (v2 < UINT64_C(16) && UINT64_C(16) - v2 >= 8 && UINT64_C(4) <= (*v0).len && UINT64_C(16) <= (*v0).len - UINT64_C(4)) {
+-            uint64_t left[1], right[1];
+-            __builtin_memcpy(left, (*v0).data + UINT64_C(4) + v2, sizeof left);
+-            __builtin_memcpy(right, (*v1).data + v2, sizeof right);
+-            uint64_t different = 0;
+-            for (unsigned k = 0; k < 1; ++k) different |= left[k] ^ right[k];
+-            if (different) return 0;
+-            v2 += 7;
+-            while (UINT64_C(16) - v2 > 32) {
+-                uint64_t left[4], right[4];
+-                __builtin_memcpy(left, (*v0).data + UINT64_C(4) + v2, sizeof left);
+-                __builtin_memcpy(right, (*v1).data + v2, sizeof right);
+-                uint64_t different = 0;
+-                for (unsigned k = 0; k < 4; ++k) different |= left[k] ^ right[k];
+-                if (different) return 0;
+-                v2 += 32;
+-            }
+-            while (UINT64_C(16) - v2 > 8) {
+-                uint64_t left[1], right[1];
+-                __builtin_memcpy(left, (*v0).data + UINT64_C(4) + v2, sizeof left);
+-                __builtin_memcpy(right, (*v1).data + v2, sizeof right);
+-                uint64_t different = 0;
+-                for (unsigned k = 0; k < 1; ++k) different |= left[k] ^ right[k];
+-                if (different) return 0;
+-                v2 += 8;
+-            }
+-        }
+-        for (;;) {
+-            v3 = ((uint64_t)(v2) < (uint64_t)(UINT64_C(16)));
+-            if (!(v3)) break;
+-            v4 = mk_i_narrow((uint64_t)(UINT64_C(4)) + (uint64_t)(v2), 64);
+-            v5 = v4;
+-            v6 = (*v0).data[v5];
+-            v7 = (v2) % UINT64_C(16);
+-            v8 = (*v1).data[v7];
+-            v9 = !(((v6) == (v8)));
+-            if (v9) {
+-                return 0;
+-            }
+-            v10 = v2;
+-            v11 = mk_i_narrow((uint64_t)(v10) + (uint64_t)(UINT64_C(1)), 64);
+-            v2 = v11;
+-        }
+-    }
+-    else {
+-        if (v2 < UINT64_C(16) && UINT64_C(16) - v2 >= 8 && UINT64_C(4) <= (*v0).len && UINT64_C(16) <= (*v0).len - UINT64_C(4)) {
+-            uint64_t left[1], right[1];
+-            __builtin_memcpy(left, (*v0).data + UINT64_C(4) + v2, sizeof left);
+-            __builtin_memcpy(right, (*v1).data + v2, sizeof right);
+-            uint64_t different = 0;
+-            for (unsigned k = 0; k < 1; ++k) different |= left[k] ^ right[k];
+-            if (different) return 0;
+-            v2 += 7;
+-            while (UINT64_C(16) - v2 > 32) {
+-                uint64_t left[4], right[4];
+-                __builtin_memcpy(left, (*v0).data + UINT64_C(4) + v2, sizeof left);
+-                __builtin_memcpy(right, (*v1).data + v2, sizeof right);
+-                uint64_t different = 0;
+-                for (unsigned k = 0; k < 4; ++k) different |= left[k] ^ right[k];
+-                if (different) return 0;
+-                v2 += 32;
+-            }
+-            while (UINT64_C(16) - v2 > 8) {
+-                uint64_t left[1], right[1];
+-                __builtin_memcpy(left, (*v0).data + UINT64_C(4) + v2, sizeof left);
+-                __builtin_memcpy(right, (*v1).data + v2, sizeof right);
+-                uint64_t different = 0;
+-                for (unsigned k = 0; k < 1; ++k) different |= left[k] ^ right[k];
+-                if (different) return 0;
+-                v2 += 8;
+-            }
+-        }
+-        for (;;) {
+-            v3 = ((uint64_t)(v2) < (uint64_t)(UINT64_C(16)));
+-            if (!(v3)) break;
+-            v4 = mk_i_narrow((uint64_t)(UINT64_C(4)) + (uint64_t)(v2), 64);
+-            v5 = ((v4) < (*v0).len ? (v4) : (v4) % ((*v0).len + ((*v0).len == 0)));
+-            v6 = (*v0).data[v5];
+-            v7 = (v2) % UINT64_C(16);
+-            v8 = (*v1).data[v7];
+-            v9 = !(((v6) == (v8)));
+-            if (v9) {
+-                return 0;
+-            }
+-            v10 = v2;
+-            v11 = mk_i_narrow((uint64_t)(v10) + (uint64_t)(UINT64_C(1)), 64);
+-            v2 = v11;
+-        }
++    {
++        uint64_t shared = v2 < UINT64_C(16) ? UINT64_C(16) - v2 : 0;
++        const uint64_t left = (v2 + UINT64_C(4));
++        const uint64_t right = v2;
++        if (shared && left <= (*v0).len && shared <= (*v0).len - left && right <= UINT64_C(16) && shared <= UINT64_C(16) - right) {
++            if (!mk_same_bytes((*v0).data + left, (*v1).data + right, shared)) return 0;
++            v2 += shared;
++        }
++    }
++    for (;;) {
++        v3 = ((uint64_t)(v2) < (uint64_t)(UINT64_C(16)));
++        if (!(v3)) break;
++        v4 = mk_i_narrow((uint64_t)(UINT64_C(4)) + (uint64_t)(v2), 64);
++        v5 = ((v4) < (*v0).len ? (v4) : (v4) % ((*v0).len + ((*v0).len == 0)));
++        v6 = (*v0).data[v5];
++        v7 = (v2) % UINT64_C(16);
++        v8 = (*v1).data[v7];
++        v9 = !(((v6) == (v8)));
++        if (v9) {
++            return 0;
++        }
++        v10 = v2;
++        v11 = mk_i_narrow((uint64_t)(v10) + (uint64_t)(UINT64_C(1)), 64);
++        v2 = v11;
+     }
+     return 1;
+ }

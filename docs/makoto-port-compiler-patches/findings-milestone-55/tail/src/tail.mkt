@@ -1,0 +1,37 @@
+//! Whether every byte from `from` is zero. The two loops differ only in how
+//! they name the end of the slice.
+
+pub fn direct(page: &[u8], from: usize) -> bool
+{
+    let mut i = from;
+    while i < page.len()
+        invariant from <= i && i <= page.len()
+        invariant forall |j in from as int..i as int| page[j] == 0
+        decreases page.len() - i
+    {
+        let x = page[i];
+        i += 1;
+        if x != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn local(page: &[u8], from: usize) -> bool
+{
+    let end = page.len();
+    let mut i = from;
+    while i < end
+        invariant end == page.len() && from <= i && i <= end
+        invariant forall |j in from as int..i as int| page[j] == 0
+        decreases end - i
+    {
+        let x = page[i];
+        i += 1;
+        if x != 0 {
+            return false;
+        }
+    }
+    true
+}

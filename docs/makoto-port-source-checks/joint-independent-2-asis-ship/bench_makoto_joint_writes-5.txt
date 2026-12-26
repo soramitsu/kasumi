@@ -1,0 +1,32 @@
+date 2026-12-25 07:23:59
+load { 296.41 287.72 296.99 }
+builds beside: 0 replay-ship-count pagesdb-plain1g
+command /private/tmp/claude-501/s/755064709818/scratchpad/m61check2/bins/src-on/kasumi_query bench_makoto_joint_writes --ignored --nocapture --test-threads=1
+
+running 1 test
+test joint_counts::makoto::bench::bench_makoto_joint_writes ... KERNEL joint_write_8x3_class pairs=30 ops_per_batch=260 cpu_makoto_ns=3199.519 cpu_rust_ns=3169.633 cpu_ratio=0.990 wall_makoto_ns=3200.321 wall_rust_ns=3170.031 wall_ratio=0.990 control_pairs=15 control_ratio=1.002 performance_pairs=23 efficiency_pairs=1 mixed_pairs=6
+CORE joint_write_8x3_class core=P pairs=23 cpu_makoto_ns=3192.469 cpu_rust_ns=3163.300 cpu_ratio=0.990 control_pairs=9 control_ratio=1.002 cycle_ratio=0.990 makoto_instructions=49306.2 rust_instructions=49396.2
+CORE joint_write_8x3_class core=E pairs=1 cpu_makoto_ns=7252.404 cpu_rust_ns=7148.396 cpu_ratio=0.986 control_pairs=2 control_ratio=0.996 cycle_ratio=0.985 makoto_instructions=49335.2 rust_instructions=49398.8
+KERNEL joint_write_8x3_row pairs=30 ops_per_batch=299 cpu_makoto_ns=3322.533 cpu_rust_ns=3314.102 cpu_ratio=0.997 wall_makoto_ns=3322.950 wall_rust_ns=3314.659 wall_ratio=0.997 control_pairs=15 control_ratio=0.997 performance_pairs=24 efficiency_pairs=0 mixed_pairs=6
+CORE joint_write_8x3_row core=P pairs=24 cpu_makoto_ns=3307.065 cpu_rust_ns=3305.881 cpu_ratio=0.998 control_pairs=13 control_ratio=0.997 cycle_ratio=0.998 makoto_instructions=53558.9 rust_instructions=53585.2
+KERNEL joint_write_8x3_new_row pairs=30 ops_per_batch=279 cpu_makoto_ns=3695.638 cpu_rust_ns=3611.486 cpu_ratio=0.984 wall_makoto_ns=3696.312 wall_rust_ns=3612.005 wall_ratio=0.986 control_pairs=15 control_ratio=1.016 performance_pairs=17 efficiency_pairs=0 mixed_pairs=13
+CORE joint_write_8x3_new_row core=P pairs=17 cpu_makoto_ns=3637.097 cpu_rust_ns=3597.072 cpu_ratio=0.985 control_pairs=4 control_ratio=0.996 cycle_ratio=0.985 makoto_instructions=57632.7 rust_instructions=57449.5
+KERNEL joint_build_8x3 pairs=30 ops_per_batch=144 cpu_makoto_ns=6886.427 cpu_rust_ns=6785.736 cpu_ratio=0.987 wall_makoto_ns=6887.441 wall_rust_ns=6786.747 wall_ratio=0.987 control_pairs=15 control_ratio=0.999 performance_pairs=22 efficiency_pairs=0 mixed_pairs=8
+CORE joint_build_8x3 core=P pairs=22 cpu_makoto_ns=6842.882 cpu_rust_ns=6735.819 cpu_ratio=0.986 control_pairs=7 control_ratio=1.001 cycle_ratio=0.986 makoto_instructions=85282.5 rust_instructions=83966.5
+KERNEL joint_write_63x7_class pairs=30 ops_per_batch=292 cpu_makoto_ns=3671.375 cpu_rust_ns=3599.313 cpu_ratio=0.980 wall_makoto_ns=3671.945 wall_rust_ns=3599.813 wall_ratio=0.980 control_pairs=15 control_ratio=1.000 performance_pairs=26 efficiency_pairs=0 mixed_pairs=4
+CORE joint_write_63x7_class core=P pairs=26 cpu_makoto_ns=3664.312 cpu_rust_ns=3583.974 cpu_ratio=0.979 control_pairs=10 control_ratio=0.999 cycle_ratio=0.979 makoto_instructions=54851.4 rust_instructions=54603.4
+KERNEL joint_write_63x7_row pairs=30 ops_per_batch=266 cpu_makoto_ns=3976.034 cpu_rust_ns=3861.607 cpu_ratio=0.974 wall_makoto_ns=3976.660 wall_rust_ns=3862.154 wall_ratio=0.974 control_pairs=15 control_ratio=1.004 performance_pairs=28 efficiency_pairs=0 mixed_pairs=2
+CORE joint_write_63x7_row core=P pairs=28 cpu_makoto_ns=3976.034 cpu_rust_ns=3861.216 cpu_ratio=0.974 control_pairs=15 control_ratio=1.004 cycle_ratio=0.974 makoto_instructions=60377.6 rust_instructions=60063.6
+KERNEL joint_write_63x7_new_row pairs=30 ops_per_batch=181 cpu_makoto_ns=5844.845 cpu_rust_ns=5713.514 cpu_ratio=0.977 wall_makoto_ns=5845.649 wall_rust_ns=5714.779 wall_ratio=0.977 control_pairs=15 control_ratio=1.005 performance_pairs=23 efficiency_pairs=1 mixed_pairs=6
+CORE joint_write_63x7_new_row core=P pairs=23 cpu_makoto_ns=5841.851 cpu_rust_ns=5637.431 cpu_ratio=0.976 control_pairs=13 control_ratio=0.998 cycle_ratio=0.976 makoto_instructions=97209.0 rust_instructions=96795.1
+CORE joint_write_63x7_new_row core=E pairs=1 cpu_makoto_ns=13303.635 cpu_rust_ns=13004.834 cpu_ratio=0.978 control_pairs=0 control_ratio=NaN cycle_ratio=0.977 makoto_instructions=97408.2 rust_instructions=96929.1
+KERNEL joint_build_63x7 pairs=30 ops_per_batch=19 cpu_makoto_ns=51288.395 cpu_rust_ns=50946.263 cpu_ratio=0.992 wall_makoto_ns=51296.053 wall_rust_ns=50950.658 wall_ratio=0.996 control_pairs=15 control_ratio=0.992 performance_pairs=23 efficiency_pairs=0 mixed_pairs=7
+CORE joint_build_63x7 core=P pairs=23 cpu_makoto_ns=51131.579 cpu_rust_ns=50649.158 cpu_ratio=0.992 control_pairs=11 control_ratio=0.992 cycle_ratio=0.991 makoto_instructions=693230.3 rust_instructions=689548.9
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 230 filtered out; finished in 12.16s
+
+exit 0
+load { 293.37 287.46 296.74 }
+builds beside: 0 replay-ship-count pagesdb-plain1g
+date 2026-12-25 07:24:11

@@ -1,0 +1,21 @@
+//! The bit width of a word. The compiler knows this loop, unless its body has
+//! proof code.
+
+/// The number of binary digits of `x`, at most `n`.
+pub spec fn digits(x: int, n: int) -> int
+    decreases n
+{
+    if n <= 0 { 0 } else if x <= 0 { 0 } else { 1 + digits(x / 2, n - 1) }
+}
+
+pub fn plain(x: u64) -> u64
+    ensures result == digits(x as int, 64);
+
+example plain(5) == 3;
+example plain(5) != 2;
+
+pub fn ghosted(x: u64) -> u64
+    ensures result == digits(x as int, 64);
+
+example ghosted(5) == 3;
+example ghosted(5) != 2;

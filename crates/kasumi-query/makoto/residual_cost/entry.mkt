@@ -1,0 +1,64 @@
+// a..f audit the six panels. Append t for a feature trace.
+// m times all plans on probe orders. p and q time complete streams.
+fn main() -> u8
+    uses io, time, env
+{
+    let mut flag = [0u8; 8];
+    let len = os_arg(1, &mut flag);
+    let op = flag[0];
+    let checking = op >= 97 && op <= 102;
+    let trace = len == 2 && flag[1] == 116 && checking;
+    let paired = op == 112 || op == 113;
+    if (!checking && !paired && op != 109) || (len != 1 && !trace) {
+        return 1;
+    }
+    if !compatible() || prices(batches()) != charges() {
+        return 2;
+    }
+    if paired {
+        stream_header();
+    } else {
+        if checking {
+            if trace {
+                print_str(
+                    "scenario,q,n,work,postings,bitmap_ps,priced_ps,census_ps,entries,stages,all_stages,changes,all_changes,hits,all_hits,driver_hits,driver_entries,driver_stages,sampled_stages,marginal_stages,driver_changes,sampled_changes,driver_ps,all_driver_ps,driver_jumps",
+                );
+            } else {
+                print_str(
+                    "scenario,q,priced,base,independent,rule,reads,fast,census,pairs,driver,stages,transitions,hits,entries",
+                );
+            }
+        } else {
+            print_str(
+                "s,q,arm,pick,heuristic,hits,rows,postings_or_accepted,fallbacks,windows,q1_ns,median_ns,digest,ms0,n0,ms1,n1,ms2,n2,ms3,n3,ms4,n4,ms5,n5,ms6,n6,ms7,n7,ms8,n8",
+            );
+        }
+        println();
+    }
+    let mut s = 12usize;
+    while s < 20
+        invariant s >= 12 && s <= 20
+        decreases 20 - s
+    {
+        let mut ok = false;
+        if paired {
+            ok = pair_layout(s, false, false, op == 113);
+        } else {
+            ok = scenario(
+                s,
+                checking,
+                op == 98,
+                op == 99,
+                op == 100,
+                op == 101,
+                op == 102 || op == 109,
+                trace,
+            );
+        }
+        if !ok {
+            return s as u8;
+        }
+        s = s + 1;
+    }
+    0
+}

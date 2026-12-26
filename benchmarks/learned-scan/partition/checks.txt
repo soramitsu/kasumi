@@ -1,0 +1,1 @@
+Passed 262144 box decisions, 1024 first-cut comparisons, 128 step changes and size limits.

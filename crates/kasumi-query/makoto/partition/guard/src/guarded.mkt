@@ -1,0 +1,63 @@
+// Scores for nonempty subranges sum to at most 100000 * 4 * 2^32.
+// Use identical root scales for both layouts. No queries are sampled.
+fn score(h: &[[u32; 10]], root: [u32; 10], n: usize) -> u64
+    requires h.len() <= 128 && n <= 4
+{
+    let mut j = 0usize;
+    let mut total = 0u64;
+    while j < h.len()
+        invariant j <= h.len()
+        decreases h.len() - j
+    {
+        let leaf = h[j];
+        let len = (leaf[1] -% leaf[0]) as u64;
+        let mut d = 0usize;
+        while d < n
+            invariant d <= n
+            decreases n - d
+        {
+            let a = 2 + 2 * d;
+            let full = (root[a + 1] -% root[a]) as u64;
+            let width = (leaf[a + 1] -% leaf[a]) as u64;
+            if full > 0 {
+                total = total +% width *% (4294967296u64 / full) *% len;
+            }
+            d = d + 1;
+        }
+        j = j + 1;
+    }
+    total
+}
+
+pub fn fit(rows: &[[u32; 4]], tail: &[[u32; 4]], n: usize, out: &mut [[u32; 10]]) -> u8 {
+    let k = out.len();
+    if k < 1 || k > 128 || n < 1 || n > 4 {
+        return 0;
+    }
+    let mut root = [[0u32; 10]; 1];
+    let mut fixed = [[0u32; 10]; 128];
+    let got = regions::fit(&rows, &tail, n, false, &mut root);
+    if got != 1 {
+        return 0;
+    }
+    let count = regions::fit(&rows, &tail, n, false, &mut fixed[0..k]);
+    if count != k {
+        return 0;
+    }
+    let built = regions::fit(&rows, &tail, n, true, &mut out);
+    if built != k {
+        return 0;
+    }
+    if score(&out, root[0], n) < score(&fixed[0..k], root[0], n) {
+        return 6;
+    }
+    let mut i = 0usize;
+    while i < k
+        invariant i <= k
+        decreases k - i
+    {
+        out[i] = fixed[i];
+        i = i + 1;
+    }
+    5
+}

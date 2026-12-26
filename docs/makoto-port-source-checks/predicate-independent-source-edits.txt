@@ -1,0 +1,113 @@
+baseline 0 
+spec: drop owed bound of step	refused: ValueError: crates/kasumi-query/makoto/predicate/src/predicate.spec.mkt changed, its digest is now 9c8a561874bae7ef
+spec: number range as implication	refused: ValueError: crates/kasumi-query/makoto/predicate/src/predicate.spec.mkt changed, its digest is now 1acf44d35591f2bf
+spec: extra requires	refused: ValueError: crates/kasumi-query/makoto/predicate/src/predicate.spec.mkt changed, its digest is now 48b2989acf0416b8
+spec: other expected value and code	refused: ValueError: crates/kasumi-query/makoto/predicate/src/predicate.spec.mkt changed, its digest is now 613afddc4c795df9
+spec: comment only	ACCEPTED
+mkt: trusted attribute in comment	ACCEPTED
+mkt: pack exponent step	refused: ValueError: contract or body of pack changed, its digest is now 832c130732f6f719
+mkt: holds loses postcondition	refused: ValueError: contract or body of holds changed, its digest is now 278b332032b7861c
+mkt: named loses upper check	refused: ValueError: contract or body of named changed, its digest is now b208931ee3677cdd
+C: edited after emission	refused: ValueError: crates/kasumi-query/makoto/predicate/predicate.c is not the verified output, its SHA-256 is now 102fd83fe1656ba60761d9023d99a5109e1d12a152
+C: CRLF	refused: ValueError: crates/kasumi-query/makoto/predicate/predicate.c is not the verified output, its SHA-256 is now 92378e28f8a121b66b1177aefab9a0e4ea45cef9e2
+C: other package defines step	refused: ValueError: crates/kasumi-query/makoto/rank/rank.c could define makoto_6kasumi_9predicate
+stray header in the package	refused: ValueError: other package files: ['crates/kasumi-query/makoto/predicate/stdint.h']
+stray lock in the package	refused: ValueError: other package files: ['crates/kasumi-query/makoto/predicate/Kamotsu.lock']
+stray json.py beside regenerate.py	refused: ValueError: unreviewed file crates/kasumi-query/makoto/json.py
+stray tomllib package beside regenerate.py	refused: ValueError: unreviewed file crates/kasumi-query/makoto/tomllib/__init__.py
+stray src/predicate module file	refused: ValueError: other package files: ['crates/kasumi-query/makoto/predicate/src/predicate2.mkt']
+export_name in another module	refused: ValueError: other files name the generated functions: ['crates/kasumi-query/src/select.rs']
+no_mangle in kasumi-types	refused: ValueError: other files name the generated functions: ['crates/kasumi-types/src/lib.rs']
+export_name escaped by concat in kasumi-types	refused: ValueError: other files name the generated functions: ['crates/kasumi-types/src/lib.rs']
+extern crate core as std	ACCEPTED
+extern crate kasumi_types as std	ACCEPTED
+unused trait import in the binding	refused: ValueError: crates/kasumi-query/src/structured/predicate.rs changed, its digest is now 25a515dc50b13cfb
+unused trait import in structured	ACCEPTED
+trait with evaluate for references	refused: ValueError: names bound in crates/kasumi-query/src/structured.rs changed, its digest is now 227d2b2c03710e52
+macro matches in cancellation.rs	refused: ValueError: crates/kasumi-query/src/cancellation.rs replaces the macros ['matches']
+local Ok shadow in structured	refused: ValueError: names bound in crates/kasumi-query/src/structured.rs changed, its digest is now 15224e01fa930d44
+glob import in structured	refused: ValueError: names bound in crates/kasumi-query/src/structured.rs changed, its digest is now 217dcb5edffa39c7
+alias of the module	refused: ValueError: crates/kasumi-query/src/structured.rs: statements in the file that name the binding changed, its digest is now 1f1a6d55739f73c4
+fallback_candidates evaluates scans itself	ACCEPTED
+fallback_candidates drops allow_index_reads	ACCEPTED
+candidates: scan condition	refused: ValueError: crates/kasumi-query/src/structured.rs: fn Structured::candidates changed, its digest is now b37d0d7814bcfa58
+rows argument is 0 for single tests	refused: ValueError: crates/kasumi-query/src/structured.rs: fn Structured::candidates changed, its digest is now 8fab07836cda62a0
+new caller in lib.rs through a path	refused: ValueError: unreviewed callers of the binding: [('crates/kasumi-query/src/lib.rs', 'spare')]
+group_counts names the binding	ACCEPTED
+scalar: decimal digit limit 18 to 17	ACCEPTED
+scalar: exponent limit 1000 to 1001	ACCEPTED
+scalar: 256-byte limit to 257	ACCEPTED
+scalar: 100-digit limit to 101	ACCEPTED
+scalar: no normalization	ACCEPTED
+scalar: text order reversed	ACCEPTED
+scalar: text equality of lengths	ACCEPTED
+scalar: decimal always parses	ACCEPTED
+charge: scratch allowance 4096 to 4095	ACCEPTED
+charge: prepared_bytes without scratch	ACCEPTED
+charge: prepared_bytes not reserved	ACCEPTED
+charge: reserve compares with >=	ACCEPTED
+charge: reserve_posting_id 2048 to 1024	ACCEPTED
+limit: check_size off by one	ACCEPTED
+token: fresh flag on clone	refused: ValueError: names bound in crates/kasumi-query/src/cancellation.rs changed, its digest is now 7f809c37e6a0096d
+token: check in the test build only counts	refused: ValueError: crates/kasumi-query/src/cancellation.rs: fn QueryCancellation::check changed, its digest is now 0866e8db69c9185e
+reader: BoundSource skips its check	ACCEPTED
+reader: one check fewer in with_live	refused: ValueError: crates/kasumi-query/src/document_source.rs: fn with_live changed, its digest is now 9c8e27623466975f
+reader: pointer escapes	refused: ValueError: crates/kasumi-query/src/allocation.rs: fn pointer changed, its digest is now ec99f205fc0609c4
+planner: ne becomes eq	refused: ValueError: crates/kasumi-query/src/structured.rs: fn plan_condition changed, its digest is now ec86fd573fa371e0
+planner: validate_test accepts arrays	ACCEPTED
+planner: index_range keeps nulls	ACCEPTED
+planner: conjunct order	refused: ValueError: names bound in crates/kasumi-query/src/structured.rs changed, its digest is now 66bf231855c13cda
+vendor: serde_json number text	ACCEPTED
+limits beside: MAX_FILTER_IN_VALUES 255	refused: ValueError: expected one 'pub const MAX_FILTER_IN_VALUES: usize = 256;', found 0
+limits beside: depth 16 to 15	refused: ValueError: names bound in crates/kasumi-query/src/structured.rs changed, its digest is now 5a50c2134b281b1c
+limits beside: RANGE_ESTIMATE_BUDGET 4096 to 4095	ACCEPTED
+binding: TEXTS off by one	refused: ValueError: crates/kasumi-query/src/structured/predicate.rs changed, its digest is now 412a53db19c01b94
+binding: inline never	refused: ValueError: crates/kasumi-query/src/structured/predicate.rs changed, its digest is now ec347de70fadcf62
+profile: opt-level 0 for the crate	refused: ValueError: the profiles of the workspace changed, its digest is now 92f5cfcea6a14265
+profile: overflow checks	refused: ValueError: the profiles of the workspace changed, its digest is now 2f30d732d6782d7a
+cargo config with CFLAGS	refused: ValueError: .cargo/config.toml changes how Cargo builds the C and the crates
+cargo config in the crate	refused: ValueError: crates/kasumi-query/.cargo/config.toml changes how Cargo builds the C and the crates
+toolchain changed	refused: tomllib.TOMLDecodeError: Cannot overwrite a value (at line 4, column 20)
+cc replaced	refused: ValueError: the replaced crates of the workspace changed, its digest is now 7fbecfc1e627ebe3
+cc version	refused: ValueError: other build dependencies of crates/kasumi-query/
+cc version in Cargo.lock	ACCEPTED
+build.rs: opt_level 0	refused: ValueError: crates/kasumi-query/build.rs changed, its digest is now 78ef86c1121fafac
+build.rs: flag	refused: ValueError: crates/kasumi-query/build.rs changed, its digest is now 29e183d567b199e7
+build.rs: also compiled for another feature	refused: ValueError: expected one '#[cfg(feature = "makoto-predicate")] ("predicate", "makoto/predicate/predicate.c"),', found 0
+feature implied by makoto-topk	refused: ValueError: crates/kasumi-query/Cargo.toml uses makoto-predicate in [('features', 'makoto-topk')]
+feature forwarded by the server	refused: ValueError: crates/kasumi-server/Cargo.toml uses makoto-predicate in [('features', 'fast')]
+feature turns on another	refused: ValueError: crates/kasumi-query/Cargo.toml uses makoto-predicate in another way
+lib path	refused: ValueError: crates/kasumi-query/ changes its default targets
+autotests off	refused: ValueError: crates/kasumi-query/ changes its default targets
+other build script	refused: ValueError: crates/kasumi-query/Cargo.toml selects a build script
+workspace default features	refused: ValueError: Cargo.toml uses makoto-predicate in [('workspace', 'dependencies', 'kasumi-query', 'features')]
+test: ignored	refused: ValueError: crates/kasumi-query/src/structured/predicate/tests.rs changed, its digest is now dc707a475d8ab636
+test: early return	refused: ValueError: crates/kasumi-query/src/structured/predicate/tests.rs changed, its digest is now a15ce4e1305101b5
+test: selector keeps the program for Rust	refused: ValueError: crates/kasumi-query/src/structured/predicate/tests.rs changed, its digest is now c8d97fa7c25e0e1a
+harness: use_rust never	refused: ValueError: the choice of the Rust reference in crates/kasumi-query/src/paired_bench.rs changed, its digest is now f3c4c0d08d1983f4
+harness: reference always none	refused: ValueError: the choice of the Rust reference in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 8eeed7bc0e77c57f
+fixture: ResidentSource reads nothing	ACCEPTED
+fixture: pending changes bodies	ACCEPTED
+library test: directory of the same name	ACCEPTED
+regenerate: reject_mutation accepts	refused: ValueError: reject_mutation in crates/kasumi-query/makoto/regenerate.py for predicate changed, its digest is now 6710e522a02262bb
+regenerate: package copies the vendored C	refused: ValueError: package in crates/kasumi-query/makoto/regenerate.py for predicate changed, its digest is now b3f9c05a093ec66e
+regenerate: tools from another place	refused: ValueError: regenerate in crates/kasumi-query/makoto/regenerate.py for predicate changed, its digest is now 86a80047217d7f9a
+regenerate: verify skipped	refused: ValueError: regenerate in crates/kasumi-query/makoto/regenerate.py for predicate changed, its digest is now 2d9ee63af189613e
+regenerate: exit code hidden	refused: ValueError: main guard in crates/kasumi-query/makoto/regenerate.py for predicate changed, its digest is now c9ff1bcbe9de3f8d
+regenerate: a mutation dropped	refused: ValueError: prepare_predicate in crates/kasumi-query/makoto/regenerate.py for predicate changed, its digest is now c10b295882a6e794
+lean: weaker filter_refer	refused: ValueError: Lean theorem Filter.filter_refer changed, its digest is now d271d831488b866a
+lean: hidden vacuous variable	refused: ValueError: the definitions, scopes and names of PredicateFilter changed, its digest is now 652646142297803b
+lean: definition of holds	refused: ValueError: the definitions, scopes and names of PredicateTest changed, its digest is now 4d13f6dda33023be
+lean: local notation	refused: ValueError: PredicateTest has a string, which could hide a comment
+lean: proof changed only	ACCEPTED
+lean: native_decide in a proof	refused: ValueError: PredicateNumber is not a complete proof
+lean: instance in another module	ACCEPTED
+lean: audit drops a name	refused: ValueError: the audit does not require Filter.filter_steps
+lean: audit allows sorryAx	refused: ValueError: the program of Audit.lean changed, its digest is now 8625ed7bcc125c05
+lean: check.py skips the check	refused: ValueError: the program of check.py changed, its digest is now d1efa9b482eda3b3
+lean: lakefile options	refused: ValueError: verification/lean/lakefile.toml changed, its digest is now 56b83e440e7a7621
+lean: toolchain	refused: ValueError: verification/lean/lean-toolchain changed, its digest is now 91625bba329848b4
+docs: README of the package claims more	ACCEPTED
+docs: binding comment	ACCEPTED
+110 edits, 35 accepted, 0 not applied, 75 refused
+python3 -B $D/predicate-independent-source-edits.py $W/src $W/x  374.78s user 48.71s system 65% cpu 10:45.68 total

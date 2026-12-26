@@ -1,0 +1,184 @@
+0006: a late form of the pair comparison ("load the tail word only on a tie")
+Date: 2026-12-23. Author: the tieload agent. Not reviewed. Not applied anywhere.
+
+STATUS
+  Sound, and it changes no existing output. It is NOT a general win, so this
+  file does not recommend adopting it in Kasumi yet. See "Decision needed".
+
+FILES
+  0006-load-the-tail-word-only-on-a-tie.patch   compiler change with its tests
+  kasumi-binding-not-applied.patch   the Kasumi side: the binding, regenerated
+      words/inline.rs, signature check, README, Lean source check and theorems.
+      Written against the live tree as frozen in tieload/k0. NOT applied.
+  mutants.py, mutants.out            the 25 mutants and their results
+  results.txt                        every measured table, by core type
+  runs.tar.gz                        raw logs, runs/load.txt has load and command
+  lab/, km_edit.py, km_edit2.py, core.py, grid.py, run.sh, kbuild.sh, regen.sh,
+  compare.py, suites.sh              reproducers
+  Scratch root W = /private/tmp/claude-501/s/929253801893/scratchpad/tieload
+
+BASE
+  Makoto 2388a218 + 0004 + 0005 + 0005a. The patch applies cleanly there and
+  the result equals W/src (checked with diff -r on a fresh clone).
+  Compiler: W/v4, hashes in W/v4/SOURCE.txt.
+
+WHAT CHANGES
+  scalar_order::pair recognizes `if a == c { rank(b, d) } else { rank(a, c) }`.
+  For it the inline library emits a rank function and
+      ordering_X(a, c, Option<(b, d)>)
+  which selects the deciding words without a branch. Both stay byte for byte.
+  The patch ADDS
+      lazy_ordering_X(a, c, Option<impl FnOnce() -> (b, d)>)
+  which compares a and c, returns if they differ, and otherwise calls the
+  closure once. The caller picks the form by what it passes: values or a
+  closure. Recognition is unchanged. There is nothing to load in the checked
+  program: b and d are scalar arguments. The early load is in Kasumi's
+  handwritten binding (`window` in classify/words.rs), so a changed emitter
+  alone would alter no query. The binding would have to call the new entry.
+
+SOUNDNESS
+  1. Core uses b and d only in the arm for a == c. For a != c the result does
+     not depend on them, so leaving them unread cannot change it.
+  2. The recognized function and its helper are total and effect-free. Partial
+     functions, effects, preconditions, trait contracts, `decreases` and folded
+     keys are refused, as before.
+  3. The new entry has no fault and no effect of its own. Any fault or effect
+     of the closure is the caller's. It happens at most once, only on a tie.
+  4. Evaluating it twice (the class of error in the shelved 0003) does not
+     type-check: the parameter is FnOnce.
+  5. No existing entry or call site changes, so nothing becomes late silently.
+  6. None means each first word repeated, (a, a) against (c, c): cmp(a, c).
+  Kasumi's closure: last_chunk::<8>().unwrap() cannot fail, because
+  first_chunk::<8>() has already succeeded on the same bytes. Arc<str> bytes are
+  immutable, so the time of the read cannot be observed.
+  NOT done: making `xs[i]` arguments of internal Makoto calls late. Core checks
+  those bounds before the call, so this would need a proof that they cannot fail.
+
+SIBLINGS
+  C backend: scalar values only, no optional tail. Its output does not change.
+  emit_pair: four values, no load. flagged: already branches between fields.
+  guarded_predicate (prefix): already takes a FnOnce. predicate::optional: two
+  Option values. minimum: keeps the source order of its prefix.
+  In Kasumi's generated code the selecting tail occurs only in words/inline.rs.
+
+MEASUREMENTS
+  Shipping profile (thin LTO, 1 codegen unit), rustc 1.97.1, Apple M2 Ultra.
+  Paired thread CPU time, alternating order, 4 warm-up and 30 measured pairs.
+  Median over processes of the median paired ratio. Ratios are left/right as
+  time(right)/time(left): above 1 the left side is faster. Machine loaded
+  throughout, by other work: load average 130 to 182, for lab3 254 to 270.
+  All runs exited 0. P = performance cores, E = efficiency cores.
+
+  A. Complete queries, P cores (bin-km2, 14 processes, runs many1-*)
+                         shipped/Rust  late/Rust  late/shipped  Rust/Rust
+     25 different selections of 158 neighbouring IDs, one query each:
+       overlap9              0.970       1.004       1.036        1.001
+       overlap15             0.987       1.006       1.049        1.000
+       pair16                0.978       1.018       1.042        1.000
+       mixed15               1.014       1.006       1.001        1.000
+     the first of those selections, the same query repeated:
+       overlap9              1.056       0.953       0.941
+       overlap15             1.054       0.967       0.927
+       pair16                1.059       0.960       0.935
+       mixed15               1.044       0.955       0.967
+     a middle selection repeated: shipped 1.014-1.047, late 0.933-0.965,
+       late/shipped 0.958-0.972.
+  B. The project's own word_query_* cases (bin-km, 14 processes, runs km1-*),
+     which repeat one selection. P cores:
+       overlap9              1.063       0.956       0.927        1.000
+       overlap15             1.040       0.980       0.924        1.000
+       pair16                1.055       0.975       0.925        1.000
+       mixed15               1.039       0.948       0.959        1.000
+       short8                1.142       1.138       1.000        1.000
+     E cores (few pairs): shipped 0.936-0.960, late 1.008-1.035,
+       late/shipped 1.094-1.095.
+  C. Same cases with the real binding in place of the mode switch (bin-kb,
+     8 processes, runs kb1-*), late/Rust on P cores: overlap9 0.969,
+     overlap15 0.947, pair16 0.969, mixed15 1.030, short8 1.129.
+     The word_lookup_* kernels in the same binary: 1.091-1.108, mixed15 1.021,
+     short8 1.143. So the kernels improve while the queries lose.
+  D. word_lookup_* kernels (km1), P cores: shipped 0.870-0.889, late
+     0.956-0.976, control 0.998-1.011. mixed15 0.968 and 0.987, control 0.980.
+     This reproduces the shortfall in the shipping diagnosis.
+  E. Lab, only the probe order varied (lab6, lab7: 12 processes each), P cores:
+       158 neighbours, one run repeated     selecting 0.96-1.09  late 0.94-0.99
+       158 neighbours, 128 different runs   selecting 0.84-0.89  late 1.02-1.05
+       mixed15, 128 different runs          selecting 1.00       late 1.02-1.03
+     lab5: 32,768 random probes: selecting 0.88-0.92 (all tied 0.99, mixed15
+       0.98, short8 1.04), late 1.01-1.04.
+  F. Tie density, scattered probes (lab4, 12 processes), P cores. IDs sharing a
+     first word: 1, 4, 32, 128: selecting 0.87-0.92, late 1.00-1.02. All 1,024
+     tied: 1.006 and 0.984.
+  G. Isolated comparisons on values already at hand (lab4), selecting/Rust at
+     0, 5, 20, 50, 100% ties: 0.735 1.145 2.442 4.414 1.162. Late: 1.00.
+     This is why the selecting entry has to stay.
+
+READING THE RESULTS
+  On E cores the late form was faster in nearly every order. On P cores the
+  sign depends on whether one query is repeated or many are run in turn. The
+  start of the run matters too, but less (lab7).
+  I first guessed that the kernels flatter the late form because they repeat
+  1,024 probes. That was wrong: a random order too long to learn gives the same
+  result. The repeated single query is the case that differs.
+  The mechanism is NOT established. Hardware counters were not read. The data
+  are consistent with the processor learning a repeated probe sequence, no more.
+  The 25 selections are themselves repeated across batches, about 21 us per
+  query against 12 us for a repeated one. A production mix was not measured.
+
+DECISION NEEDED (coordinator)
+  Neither the tie rate nor the shape decides which form is faster, and the
+  compiler cannot see what does. Options:
+  a. Leave it. The project's word_query_* cases stay at 1.04-1.06 on P cores.
+  b. Adopt 0006 and the binding. Varied queries gain 4-5% over the shipped form
+     (mixed15 none) and reach Rust, 1.00-1.02, E cores gain 4-13%, and the project's own word_query_* cases
+     drop to 0.95-0.98 of Rust on P cores.
+  Which is right depends on whether the benchmark should repeat one selection.
+  Other query benchmarks here also repeat one request. Whether that biases other
+  branch-free forms was not examined.
+
+TESTS (W/suites.sh, W/logs/suites/summary)
+  On the final sources, debug profile: makoto-cgen 300 passed, 0 failed, 1 ignored
+  (base: 297 and the same 1). kamotsu word_order, byte_order, byte_loops: 3 passed.
+  makotoc: 17 passed, 1 ignored. The rest of the kamotsu suite was not run.
+  New: three emission tests in emission_tests/scalar_order.rs (exact text and
+  unchanged old entries; one read and only on a tie, with a faulting closure;
+  20 near shapes and five other recognized forms that get no late entry) and
+  kamotsu tests/word_order.rs (interpreter, C at -O2 and with ASan/UBSan, inline
+  Rust at 0 and 3; u64 i64 u32 i16 u8; 1,296 limit and 2,000 pseudorandom cases
+  each). u128 and i128: emitted text checked once by hand on 4,096 limit cases
+  each, not in the suite.
+  Other kamotsu test files do not compile inline Rust: byte_loops, byte_order
+  and word_order are the ones that call emit_library_bundle.
+  Mutants: 25. 24 killed. R7 survived first, then a near shape was added. R8
+  (any number of parameters) is equivalent: a fifth parameter would be local 4,
+  which must be the result of the equality.
+
+REGENERATION (W/regen.sh, W/logs/regen-final2/summary)
+  All 32 packages with the final W/v4 (kamotsu 4c236da7, makotoc 9b540bc6): 32
+  passed, 347 mutation controls passed, the same counts as compiler v3.
+  Against compiler v3's output exactly one file changes:
+      crates/kasumi-query/makoto/words/inline.rs   8f1414a8 -> a2aaf661
+  by nine added lines, the new entry. (Against the checked-in tree offset.c and
+  pages/page.c also differ. That is 0004/0005, not this patch.)
+  With the Kasumi patch: the full verification/lean/check.py passed (source
+  checks, proofs, axiom audit of 14,076 declarations, kernel replay), and 38
+  classifier tests passed. That Lean run was before the last edit of
+  words/README.md, which changed prose only.
+
+SEEN IN PASSING, NOT CHANGED
+  The inline emitter gives a function marked #[clear_registers] an inline body.
+  Confirmed with an ordinary function and a pair. An inlined body cannot clear
+  registers, so this looks like a separate defect that predates this patch.
+
+COMMANDS
+  cd <Makoto tree at the base>; git apply 0006-...patch
+  cargo test --locked --offline -p makoto-cgen
+  cargo test --locked --offline -p kamotsu --test word_order --test byte_order --test byte_loops
+  cargo test --locked --offline -p makotoc
+  python3 -B mutants.py TREE TARGET OUT [ID...]
+  regen.sh OUT TREE JOBS [MODULE...]; compare.py OUT TREE
+  kbuild.sh TREE BINARY; then in TREE/crates/kasumi-query:
+  MODES=0,4,5,3 BINARY bench_makoto_word_queries --ignored --nocapture --test-threads=1
+  MODES=0,4,5,3 BINARY bench_makoto_many_selections --ignored --nocapture --test-threads=1
+  core.py TAG [REGEX]; grid.py TAG P|E
+  Modes: 0 shipped/Rust, 4 late/Rust, 5 late/shipped, 3 Rust/Rust.

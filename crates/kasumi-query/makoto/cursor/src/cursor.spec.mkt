@@ -1,0 +1,41 @@
+pub fn eligible(total: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> total >= 64;
+example eligible(0) == 0;
+example eligible(63) != 1;
+example eligible(64) == 1;
+example eligible(18446744073709551615) == 1;
+
+pub fn posting(length: u64, total: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> length <= 16 * total;
+example posting(0, 0) == 1;
+example posting(1, 0) == 0;
+example posting(1024, 64) == 1;
+example posting(1025, 64) != 1;
+example posting(18446744073709551615, 1152921504606846975) == 0;
+example posting(18446744073709551615, 1152921504606846976) == 1;
+
+pub fn lookahead(length: u64, total: u64) -> u64
+    ensures result <= 32
+    ensures total == 0 || length == 0 ==> result == 0
+    ensures total > 0 && length > 0 && (length - 1) / total >= 16 ==> result == 0
+    ensures total > 0 && length > 0 && (length - 1) / total < 16
+        ==> result == 2 * (1 + (length - 1) / total);
+example lookahead(1, 0) == 0;
+example lookahead(0, 64) == 0;
+example lookahead(1, 64) == 2;
+example lookahead(64, 64) == 2;
+example lookahead(65, 64) == 4;
+example lookahead(1024, 64) == 32;
+example lookahead(1025, 64) == 0;
+example lookahead(18446744073709551615, 1152921504606846976) == 32;
+example lookahead(18446744073709551615, 18446744073709551615) != 4;
+
+pub fn pair(left: u64, right: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> left >= 64 && right >= 64;
+example pair(63, 64) == 0;
+example pair(64, 63) != 1;
+example pair(64, 64) == 1;
+example pair(18446744073709551615, 18446744073709551615) == 1;

@@ -1,0 +1,586 @@
+//! The structural decoder of an ordered page, after its size and hash checks.
+//!
+//! A page is `KOP1`, a 16-byte tree ID, a level, a big-endian 16-bit entry
+//! count and the entries. An entry is a 16-bit key length, the key and either a
+//! value (level zero) or a child. `page.spec.mkt` states the status codes.
+//!
+//! Some guards below repeat what a contract already gives. They let the C
+//! compiler drop the bounds fallback of the reads that follow them. Positions
+//! are 32-bit so that widened sums cannot wrap.
+
+// Big-endian loads. This shape of shifts folds into one load.
+#[inline(always)]
+fn half(page: &[u8], at: usize) -> u64
+    requires page.len() <= 32768 && at as int + 2 <= page.len()
+    ensures result == half_at(page@, at as int)
+    ensures result <= 65535
+{
+    ((page[at] as u64) << 8) | (page[at + 1] as u64)
+}
+
+#[inline(always)]
+fn four(page: &[u8], at: usize) -> u64
+    requires page.len() <= 32768 && at as int + 4 <= page.len()
+    ensures result == quad_at(page@, at as int)
+    ensures result <= 4294967295
+{
+    ((page[at] as u64) << 24)
+        | (((page[at + 1] as u64) << 16) | (((page[at + 2] as u64) << 8) | (page[at + 3] as u64)))
+}
+
+#[inline(always)]
+fn word(page: &[u8], at: usize) -> u64
+    requires page.len() <= 32768 && at as int + 8 <= page.len()
+    ensures result == word_at(page@, at as int)
+{
+    (four(&page, at) << 32) | four(&page, at + 4)
+}
+
+// Whether the `an` bytes at `a` sort strictly before the `bn` bytes at `b`.
+#[inline(always)]
+fn order(page: &[u8], a: u32, an: u32, b: u32, bn: u32) -> bool
+    requires page.len() <= 32768
+    requires a as int + an as int <= page.len()
+    requires b as int + bn as int <= page.len()
+    ensures result == before(page@, a as int, an as int, b as int, bn as int)
+{
+    let size = page.len();
+    let tie: bool = an < bn;
+    let n: u32 = if an < bn { an } else { bn };
+    let p = a as usize;
+    let q = b as usize;
+    let m = n as usize;
+    if p + m > size || q + m > size {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < m
+        invariant i <= m
+        invariant less(page@, a as int, b as int, n as int, tie)
+            == less(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie)
+        decreases m - i
+    {
+        let x = page[p + i];
+        let y = page[q + i];
+        if x != y {
+            return x < y;
+        }
+        proof {
+            step(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie);
+        }
+        i += 1;
+    }
+    tie
+}
+
+// Checks the length and key fields at `pos` against the key before them.
+#[inline(always)]
+fn key(page: &[u8], pos: u32, prior: u32, width: u32) -> u32
+    requires page.len() <= 32768 && pos as int <= page.len()
+    requires prior as int + width as int <= page.len()
+    ensures result == key_status(page@, pos as int, prior as int, width as int)
+{
+    let size = page.len();
+    let at = pos as usize;
+    if at + 2 > size {
+        return 201;
+    }
+    let n = half(&page, at);
+    if n > 1024 {
+        return 206;
+    }
+    if at + 2 + (n as usize) > size {
+        return 201;
+    }
+    if prior != 0 && !order(&page, prior, width, pos + 2, n as u32) {
+        return 207;
+    }
+    0
+}
+
+// Records an entry whose fields are valid and keeps the entries linked.
+#[inline(always)]
+fn mark(
+    page: &[u8],
+    leaf: bool,
+    offsets: &mut [u32],
+    index: usize,
+    pos: u32,
+    next: u32,
+    prior: u32,
+    width: u32,
+)
+    requires index < offsets.len() && offsets.len() <= 128 && page.len() <= 32768
+    requires 23 <= pos && pos < next && next == entry_end(page@, leaf, pos as int)
+    requires prior as int + width as int <= page.len()
+    requires key_status(page@, pos as int, prior as int, width as int) == 0
+    requires index == 0 ==> pos == 23 && prior == 0
+    requires index > 0 ==> offsets[0] == 23
+    requires index > 0 ==> prior == offsets[index as int - 1] + 2
+    requires index > 0 ==> key_after(page@, offsets[index as int - 1] as int, width as int)
+    requires forall |k in 1..index as int|
+        link(page@, leaf, offsets[k - 1] as int, offsets[k] as int)
+    requires index > 0 ==> offsets[index as int - 1] < pos
+    requires index > 0 ==> pos == entry_end(page@, leaf, offsets[index as int - 1] as int)
+    ensures offsets.len() == old(offsets).len()
+    ensures offsets[0] == 23
+    ensures offsets[index as int] == pos
+    ensures entry_end(page@, leaf, offsets[index as int] as int) == next
+    ensures forall |k in 1..index as int + 1|
+        link(page@, leaf, offsets[k - 1] as int, offsets[k] as int)
+{
+    offsets[index] = pos;
+    proof {
+        if index > 0 {
+            accepted(page@, old(offsets)[index as int - 1] as int, pos as int, width as int);
+        }
+        extend(page@, leaf, old(offsets)@, offsets@, index as int);
+        assert offsets[index as int] == pos;
+    }
+}
+
+fn leaf(page: &[u8], count: u64, bytes: u64, offsets: &mut [u32]) -> u32
+    requires 23 <= page.len() && page.len() <= 32768 && 1 <= offsets.len() && offsets.len() <= 128
+    ensures result == leaf_status(page@, offsets.len() as int, count as int, bytes as int)
+    ensures result == 0 ==> offsets[0] == 23
+    ensures result == 0
+        ==> forall |k in 1..offsets.len()|
+            link(page@, true, offsets[k - 1] as int, offsets[k] as int)
+    ensures result == 0 ==> offsets[offsets.len() - 1] as int < page.len()
+    ensures result == 0 ==> entry_end(page@, true, offsets[offsets.len() - 1] as int) == page.len()
+    ensures result == 0
+        ==> offsets.len() == count && leaf_total(page@, 23, offsets.len() as int) == bytes
+{
+    let size = page.len();
+    let entries = offsets.len();
+    let mut pos: u32 = 23;
+    let mut index: usize = 0;
+    let mut logical: u64 = 0;
+    let mut prior: u32 = 0;
+    let mut width: u32 = 0;
+    while index < entries
+        invariant index <= entries && offsets.len() == entries
+        invariant 23 <= pos && pos as int <= size as int
+        invariant prior as int + width as int <= size as int
+        invariant logical as int <= index as int * 33555456
+        invariant leaf_walk(page@, 23, entries as int, 0, 0, 0, bytes as int)
+            == leaf_walk(
+                page@,
+                pos as int,
+                entries as int - index as int,
+                prior as int,
+                width as int,
+                logical as int,
+                bytes as int,
+            )
+        invariant index == 0 ==> pos == 23 && prior == 0
+        invariant index > 0 ==> offsets[0] == 23
+        invariant index > 0 ==> prior == offsets[index as int - 1] + 2
+        invariant index > 0 ==> key_after(page@, offsets[index as int - 1] as int, width as int)
+        invariant forall |k in 1..index as int|
+            link(page@, true, offsets[k - 1] as int, offsets[k] as int)
+        invariant index > 0 ==> offsets[index as int - 1] < pos
+        invariant index > 0 ==> pos == entry_end(page@, true, offsets[index as int - 1] as int)
+        decreases entries - index
+    {
+        let named = key(&page, pos, prior, width);
+        if named != 0 {
+            proof {
+                leaf_key(
+                    page@,
+                    pos as int,
+                    entries as int - index as int,
+                    prior as int,
+                    width as int,
+                    logical as int,
+                    bytes as int,
+                );
+            }
+            return named;
+        }
+        let at = pos as usize;
+        let n = half(&page, at);
+        let rest = at + 2 + (n as usize);
+        if rest + 1 > size {
+            proof {
+                leaf_value(
+                    page@,
+                    pos as int,
+                    entries as int - index as int,
+                    prior as int,
+                    width as int,
+                    logical as int,
+                    bytes as int,
+                );
+            }
+            return 201;
+        }
+        let tag = page[rest];
+        if tag == 0 {
+            if rest + 5 > size {
+                proof {
+                    inline_cut(page@, rest as int);
+                    leaf_value(
+                        page@,
+                        pos as int,
+                        entries as int - index as int,
+                        prior as int,
+                        width as int,
+                        logical as int,
+                        bytes as int,
+                    );
+                }
+                return 201;
+            }
+            let length = four(&page, rest + 1);
+            if length > 2048 {
+                proof {
+                    inline_long(page@, rest as int);
+                    leaf_value(
+                        page@,
+                        pos as int,
+                        entries as int - index as int,
+                        prior as int,
+                        width as int,
+                        logical as int,
+                        bytes as int,
+                    );
+                }
+                return 208;
+            }
+            if rest + 5 + (length as usize) > size {
+                proof {
+                    inline_cut(page@, rest as int);
+                    leaf_value(
+                        page@,
+                        pos as int,
+                        entries as int - index as int,
+                        prior as int,
+                        width as int,
+                        logical as int,
+                        bytes as int,
+                    );
+                }
+                return 201;
+            }
+            proof {
+                inline_kept(page@, rest as int);
+                leaf_ends(page@, pos as int, prior as int, width as int);
+                leaf_next(
+                    page@,
+                    pos as int,
+                    entries as int - index as int,
+                    prior as int,
+                    width as int,
+                    logical as int,
+                    bytes as int,
+                );
+            }
+            let next = (rest + 5 + (length as usize)) as u32;
+            mark(&page, true, &mut offsets, index, pos, next, prior, width);
+            prior = pos + 2;
+            width = n as u32;
+            logical = logical + n + length;
+            pos = next;
+            index += 1;
+        } else {
+            if tag != 1 {
+                proof {
+                    unknown(page@, rest as int);
+                    leaf_value(
+                        page@,
+                        pos as int,
+                        entries as int - index as int,
+                        prior as int,
+                        width as int,
+                        logical as int,
+                        bytes as int,
+                    );
+                }
+                return 210;
+            }
+            if rest + 57 > size {
+                proof {
+                    overflow_cut(page@, rest as int);
+                    leaf_value(
+                        page@,
+                        pos as int,
+                        entries as int - index as int,
+                        prior as int,
+                        width as int,
+                        logical as int,
+                        bytes as int,
+                    );
+                }
+                return 201;
+            }
+            let length = word(&page, rest + 17);
+            if length <= 2048 || length > 33554432 {
+                proof {
+                    overflow_bound(page@, rest as int);
+                    leaf_value(
+                        page@,
+                        pos as int,
+                        entries as int - index as int,
+                        prior as int,
+                        width as int,
+                        logical as int,
+                        bytes as int,
+                    );
+                }
+                return 209;
+            }
+            proof {
+                overflow_kept(page@, rest as int);
+                leaf_ends(page@, pos as int, prior as int, width as int);
+                leaf_next(
+                    page@,
+                    pos as int,
+                    entries as int - index as int,
+                    prior as int,
+                    width as int,
+                    logical as int,
+                    bytes as int,
+                );
+            }
+            let next = (rest + 57) as u32;
+            mark(&page, true, &mut offsets, index, pos, next, prior, width);
+            prior = pos + 2;
+            width = n as u32;
+            logical = logical + n + length;
+            pos = next;
+            index += 1;
+        }
+    }
+    if pos as usize != size {
+        return 214;
+    }
+    if entries as u64 != count || logical != bytes {
+        return 215;
+    }
+    proof {
+        leaf_sums(page@, 23, entries as int, 0, 0, 0, bytes as int);
+    }
+    0
+}
+
+fn branch(page: &[u8], count: u64, bytes: u64, offsets: &mut [u32]) -> u32
+    requires 23 <= page.len() && page.len() <= 32768 && 1 <= offsets.len() && offsets.len() <= 128
+    ensures result
+        == branch_walk(page@, 23, offsets.len() as int, 0, 0, 0, 0, count as int, bytes as int)
+    ensures result == 0 ==> offsets[0] == 23
+    ensures result == 0
+        ==> forall |k in 1..offsets.len()|
+            link(page@, false, offsets[k - 1] as int, offsets[k] as int)
+    ensures result == 0 ==> offsets[offsets.len() - 1] as int < page.len()
+    ensures result == 0 ==> entry_end(page@, false, offsets[offsets.len() - 1] as int) == page.len()
+    ensures result == 0 ==> branch_total(page@, 23, offsets.len() as int, 48) == count
+    ensures result == 0 ==> branch_total(page@, 23, offsets.len() as int, 56) == bytes
+{
+    let size = page.len();
+    let entries = offsets.len();
+    let mut pos: u32 = 23;
+    let mut index: usize = 0;
+    let mut below: u64 = 0;
+    let mut logical: u64 = 0;
+    let mut prior: u32 = 0;
+    let mut width: u32 = 0;
+    while index < entries
+        invariant index <= entries && offsets.len() == entries
+        invariant 23 <= pos && pos as int <= size as int
+        invariant prior as int + width as int <= size as int
+        invariant branch_walk(page@, 23, entries as int, 0, 0, 0, 0, count as int, bytes as int)
+            == branch_walk(
+                page@,
+                pos as int,
+                entries as int - index as int,
+                prior as int,
+                width as int,
+                below as int,
+                logical as int,
+                count as int,
+                bytes as int,
+            )
+        invariant index == 0 ==> pos == 23 && prior == 0
+        invariant index > 0 ==> offsets[0] == 23
+        invariant index > 0 ==> prior == offsets[index as int - 1] + 2
+        invariant index > 0 ==> key_after(page@, offsets[index as int - 1] as int, width as int)
+        invariant forall |k in 1..index as int|
+            link(page@, false, offsets[k - 1] as int, offsets[k] as int)
+        invariant index > 0 ==> offsets[index as int - 1] < pos
+        invariant index > 0 ==> pos == entry_end(page@, false, offsets[index as int - 1] as int)
+        decreases entries - index
+    {
+        let named = key(&page, pos, prior, width);
+        if named != 0 {
+            proof {
+                branch_key(
+                    page@,
+                    pos as int,
+                    entries as int - index as int,
+                    prior as int,
+                    width as int,
+                    below as int,
+                    logical as int,
+                    count as int,
+                    bytes as int,
+                );
+            }
+            return named;
+        }
+        let at = pos as usize;
+        let n = half(&page, at);
+        let rest = at + 2 + (n as usize);
+        let held = child(&page, rest, below, logical);
+        if held != 0 {
+            proof {
+                branch_child(
+                    page@,
+                    pos as int,
+                    entries as int - index as int,
+                    prior as int,
+                    width as int,
+                    below as int,
+                    logical as int,
+                    count as int,
+                    bytes as int,
+                );
+            }
+            return held;
+        }
+        proof {
+            branch_ends(
+                page@,
+                pos as int,
+                prior as int,
+                width as int,
+                below as int,
+                logical as int,
+            );
+            branch_next(
+                page@,
+                pos as int,
+                entries as int - index as int,
+                prior as int,
+                width as int,
+                below as int,
+                logical as int,
+                count as int,
+                bytes as int,
+            );
+        }
+        let next = (rest + 64) as u32;
+        mark(&page, false, &mut offsets, index, pos, next, prior, width);
+        prior = pos + 2;
+        width = n as u32;
+        below += word(&page, rest + 48);
+        logical += word(&page, rest + 56);
+        pos = next;
+        index += 1;
+    }
+    if pos as usize != size {
+        return 214;
+    }
+    if below != count || logical != bytes {
+        return 215;
+    }
+    proof {
+        branch_done(
+            page@,
+            pos as int,
+            entries as int - index as int,
+            prior as int,
+            width as int,
+            below as int,
+            logical as int,
+            count as int,
+            bytes as int,
+        );
+        branch_sums(page@, 23, entries as int, 0, 0, 0, 0, count as int, bytes as int);
+    }
+    0
+}
+
+// Checks the child fields at `rest` and that the totals still fit 64 bits.
+#[inline(always)]
+fn child(page: &[u8], rest: usize, below: u64, logical: u64) -> u32
+    requires page.len() <= 32768 && rest as int <= page.len()
+    ensures result == child_status(page@, rest as int, below as int, logical as int)
+{
+    if rest + 64 > page.len() {
+        return 201;
+    }
+    let held = word(&page, rest + 48);
+    if held == 0 {
+        return 211;
+    }
+    if held > u64::MAX - below {
+        return 212;
+    }
+    if word(&page, rest + 56) > u64::MAX - logical {
+        return 213;
+    }
+    0
+}
+
+// Whether the page names `tree`. The loop has the form that the C emitter
+// compares in groups.
+#[inline(always)]
+fn named(page: &[u8], tree: &[u8; 16]) -> bool
+    requires 20 <= page.len()
+    ensures result == names(page@, tree@)
+{
+    let mut i: usize = 0;
+    while i < 16
+        invariant i <= 16
+        invariant forall |j in 0..i as int| page[4 + j] == tree[j]
+        decreases 16 - i
+    {
+        if page[4 + i] != tree[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub fn header(page: &[u8], tree: &[u8; 16], level: u8) -> u32 {
+    let size = page.len();
+    if size > 32768 {
+        return 200;
+    }
+    if size < 4 {
+        return 201;
+    }
+    if page[0] != 75 || page[1] != 79 || page[2] != 80 || page[3] != 49 {
+        return 202;
+    }
+    if size < 20 {
+        return 201;
+    }
+    if !named(&page, &tree) {
+        return 203;
+    }
+    if size < 21 {
+        return 201;
+    }
+    if page[20] != level || level >= 16 {
+        return 204;
+    }
+    if size < 23 {
+        return 201;
+    }
+    let count = half(&page, 21);
+    if count == 0 || count > 128 {
+        return 205;
+    }
+    count as u32
+}
+
+pub fn entries(page: &[u8], level: u8, count: u64, bytes: u64, offsets: &mut [u32]) -> u32 {
+    if level == 0 {
+        leaf(&page, count, bytes, &mut offsets)
+    } else {
+        branch(&page, count, bytes, &mut offsets)
+    }
+}

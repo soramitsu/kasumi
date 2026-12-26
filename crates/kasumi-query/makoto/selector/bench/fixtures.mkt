@@ -1,0 +1,95 @@
+fn main() -> u8
+    uses io
+{
+    let mut s = 12usize;
+    while s < 20
+        invariant s <= 20
+        decreases 20 - s
+    {
+        let n = other_dimensions(s);
+        if n < 1 || n > 4 {
+            return 1;
+        }
+        let mut total = 0u64;
+        let mut predicates = [[0u32; 8]; 16];
+        let mut q = 0usize;
+        while q < 16
+            invariant q <= 16
+            decreases 16 - q
+        {
+            let t = other_query(q, s);
+            let mut f = 0usize;
+            while f < n
+                invariant f <= n
+                decreases n - f
+            {
+                if t[2 * f] > t[2 * f + 1] {
+                    return 2;
+                }
+                f = f + 1;
+            }
+            let mut prior = 0usize;
+            while prior < q
+                invariant prior <= q
+                decreases q - prior
+            {
+                if predicates[prior] == t {
+                    return 3;
+                }
+                prior = prior + 1;
+            }
+            predicates[q] = t;
+            q = q + 1;
+        }
+        let mut counts = [0u64; 16];
+        let mut i = 0usize;
+        while i < 100000
+            invariant i <= 100000
+            decreases 100000 - i
+        {
+            let row = other_record(i, s);
+            let mut k = 0usize;
+            while k < 16
+                invariant k <= 16
+                decreases 16 - k
+            {
+                let t = predicates[k];
+                let mut d = 0usize;
+                let mut ok = true;
+                while d < n
+                    invariant d <= n
+                    decreases n - d
+                {
+                    if row[d] < t[2 * d] || row[d] > t[2 * d + 1] {
+                        ok = false;
+                    }
+                    d = d + 1;
+                }
+                if ok {
+                    counts[k] = counts[k] +% 1;
+                }
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        print_uint(s as u64);
+        let mut j = 0usize;
+        while j < 16
+            invariant j <= 16
+            decreases 16 - j
+        {
+            print_str(",");
+            print_uint(counts[j]);
+            total = total +% counts[j];
+            j = j + 1;
+        }
+        if counts[2] != 0 || counts[15] != 100000 {
+            return 4;
+        }
+        print_str(" total ");
+        print_uint(total);
+        println();
+        s = s + 1;
+    }
+    0
+}

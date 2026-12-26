@@ -1,0 +1,241 @@
+// Labels come from disjoint paired layouts. Reconstruct the old proposal
+// and its inputs here. Timing labels cannot influence feature extraction.
+fn collect(s: usize, x: &mut [[u32; 16]], live: &mut [bool]) -> bool
+    requires s < 16 && x.len() == 256 && live.len() == 256
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let n = group_size(s);
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, s + 40, n);
+    let equal = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let adaptive = regions::fit(&rows, &tail, n, true, &mut tree);
+    if equal != 128 || adaptive != 128 {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 16
+        invariant j <= 16
+        decreases 16 - j
+    {
+        let q = gate_query(s, j);
+        let cuts = bounds(&a, &b, n, q);
+        let info = quick(&models, &fixed, &tree, n, q, cuts);
+        let raw = after_bounds(&a, &b, &models, &fixed, &tree, n, q, 3, cuts);
+        let scores = work_scores(raw);
+        let winner = routing::pick(scores);
+        if info[0] as usize != winner || info[5] as u64 != scores[winner] {
+            return false;
+        }
+        let fees = charges();
+        let prior = challenge(&a, &b, &fixed, n, q, cuts, info, fees[n - 1], false);
+        let offer = prior[0] != info[0];
+        if offer && prior[0] != 3 {
+            return false;
+        }
+        let i = 16 * s + j;
+        live[i] = eligible(info, n, offer);
+        x[i] = signals(&a, &b, n, cuts, info, offer);
+        j = j + 1;
+    }
+    true
+}
+// Scaled signed saving with offset 500. A large miss on one query
+// cannot outweigh a pattern that holds over many queries.
+fn benefit(work: u64, bitmap: u64) -> u32 {
+    if work == bitmap {
+        return 500;
+    }
+    let larger = if work > bitmap { work } else { bitmap };
+    if larger == 0 {
+        return 500;
+    }
+    let diff = if work > bitmap { work - bitmap } else { bitmap - work };
+    let fraction = (diff *% 1000) / larger;
+    let cap = if fraction > 500 { 500u32 } else { fraction as% u32 };
+    if work > bitmap { 500 +% cap } else { 500 -% cap }
+}
+fn value(sum: u32, count: u32) -> u32 {
+    let reserve = 550u32 *% count;
+    if sum > reserve { sum - reserve } else { 0u32 }
+}
+fn totals(
+    x: &[[u32; 16]],
+    gain: &[u32],
+    member: &[usize],
+    node: usize,
+    d: usize,
+    limit: u32,
+) -> [u32; 2]
+    requires x.len() == 256 && gain.len() == 256 && member.len() == 256 && d < 16
+{
+    let mut sum = 0u32;
+    let mut count = 0u32;
+    let mut i = 0usize;
+    while i < 256
+        invariant i <= 256
+        decreases 256 - i
+    {
+        if member[i] == node && x[i][d] <= limit {
+            sum = sum +% gain[i];
+            count = count +% 1;
+        }
+        i = i + 1;
+    }
+    [sum, count]
+}
+// A node holds the splitting feature or sentinel 16, the inclusive
+// threshold, the decision if terminal, and number of calibration rows.
+fn partition(x: &[[u32; 16]], gain: &[u32], member: &[usize], node: usize, width: usize) -> [u32; 4]
+    requires x.len() == 256 && gain.len() == 256 && member.len() == 256 && width <= 16
+{
+    let all = totals(&x, &gain, &member, node, 0, 8);
+    let stay = value(all[0], all[1]);
+    let mut row = [16u32, 0, if stay > 0 && all[1] >= 8 { 1u32 } else { 0u32 }, all[1]];
+    if node >= 7 || all[1] < 16 {
+        return row;
+    }
+    let mut best = stay +% 250;
+    let mut d = 0usize;
+    while d < width
+        invariant d <= width
+        decreases width - d
+    {
+        let mut i = 0usize;
+        while i < 256
+            invariant i <= 256
+            decreases 256 - i
+        {
+            if member[i] == node {
+                let cut = x[i][d];
+                let l = totals(&x, &gain, &member, node, d, cut);
+                if l[1] >= 8 && l[1] +% 8 <= all[1] {
+                    let score = value(l[0], l[1]) +% value(all[0] -% l[0], all[1] -% l[1]);
+                    if score > best {
+                        best = score;
+                        row[0] = d as u32;
+                        row[1] = cut;
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        d = d + 1;
+    }
+    row
+}
+fn forest(x: &[[u32; 16]], gain: &[u32], live: &[bool], width: usize)
+    uses io
+    requires x.len() == 256 && gain.len() == 256 && live.len() == 256 && width <= 16
+{
+    if width == 8 {
+        print_str("fn blind_vote");
+    } else {
+        print_str("fn order_vote");
+    }
+    print_str("(x: [u32; 16]) -> u32 {");
+    println();
+    print_str("    let mut votes = 0u32;");
+    println();
+    let mut omit = 0usize;
+    while omit < 8
+        invariant omit <= 8
+        decreases 8 - omit
+    {
+        let mut member = [0usize; 256];
+        let mut k = 0usize;
+        while k < 256
+            invariant k <= 256
+            decreases 256 - k
+        {
+            if k / 32 == omit || !live[k] {
+                member[k] = 99;
+            }
+            k = k + 1;
+        }
+        print_str("    votes = votes +% vote(x, [");
+        println();
+        let mut node = 0usize;
+        while node < 15
+            invariant node <= 15
+            decreases 15 - node
+        {
+            let row = partition(&x, &gain, &member, node, width);
+            print_str("        [");
+            print_uint(row[0] as u64);
+            column(row[1] as u64);
+            column(row[2] as u64);
+            column(row[3] as u64);
+            print_str("],");
+            println();
+            let d = row[0] as usize;
+            if d < 16 {
+                let mut i = 0usize;
+                while i < 256
+                    invariant i <= 256
+                    decreases 256 - i
+                {
+                    if member[i] == node {
+                        member[i] = 2 * node + (if x[i][d] <= row[1] { 1usize } else { 2usize });
+                    }
+                    i = i + 1;
+                }
+            }
+            node = node + 1;
+        }
+        print_str("    ]);");
+        println();
+        omit = omit + 1;
+    }
+    print_str("    votes");
+    println();
+    print_str("}");
+    println();
+}
+fn main() -> u8
+    uses io, env, fs
+{
+    let mut y = [[0u64; 448]; 8];
+    let loaded = load_times(1, &mut y, 192);
+    if !loaded || !compatible() || prices(batches()) != charges() {
+        return 1;
+    }
+    let mut x = [[0u32; 16]; 256];
+    let mut live = [false; 256];
+    let mut s = 0usize;
+    while s < 16
+        invariant s <= 16
+        decreases 16 - s
+    {
+        let valid_input = collect(s, &mut x, &mut live);
+        if !valid_input {
+            return 2;
+        }
+        s = s + 1;
+    }
+    let mut gain = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256
+        invariant i <= 256
+        decreases 256 - i
+    {
+        let base = x[i][0] as usize;
+        if base >= 8 {
+            return 3;
+        }
+        let work = y[base];
+        let bitmap = y[3];
+        gain[i] = benefit(work[192 + i], bitmap[192 + i]);
+        i = i + 1;
+    }
+    forest(&x, &gain, &live, 16);
+    forest(&x, &gain, &live, 8);
+    0
+}

@@ -1,0 +1,30 @@
+   Compiling libc v0.2.192
+   Compiling micro v0.0.0 (/private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/micro)
+warning: `makoto_6kasumi_5field_windows` redeclared with a different signature
+  --> src/learned/forced.rs:71:5
+   |
+71 |       safe fn makoto_6kasumi_5field_windows(f: &field::State, lo: u32, hi: u32, first: u32, last: u32, ids: &mut [u32; EXCEPTIONS]) -> Words;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this signature doesn't match the previous declaration
+   |
+  ::: src/learned/field.rs:21:5
+   |
+21 | /     safe fn makoto_6kasumi_5field_windows(
+22 | |         field: &State,
+23 | |         lo: u32,
+24 | |         hi: u32,
+...  |
+27 | |         ids: &mut [u32; EXCEPTIONS],
+28 | |     ) -> Words<2>;
+   | |__________________- `makoto_6kasumi_5field_windows` previously declared here
+   |
+   = note: expected `for<'a, 'b> extern "C" fn(&'a State, u32, u32, u32, u32, &'b mut [u32; EXCEPTIONS]) -> learned::field::Words<2>`
+              found `for<'a, 'b> extern "C" fn(&'a State, u32, u32, u32, u32, &'b mut [u32; EXCEPTIONS]) -> forced::Words`
+   = note: `#[warn(clashing_extern_declarations)]` on by default
+
+warning: linker stderr: ld64.lld: /tmp/lto.tmp has version 27.2.0, which is newer than target minimum of 11.0.0
+         ld64.lld: /tmp/lto.tmp has version 27.2.0, which is newer than target minimum of 11.0.0
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `micro` (bin "micro") generated 2 warnings
+    Finished `release` profile [optimized] target(s) in 1m 26s

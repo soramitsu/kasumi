@@ -1,0 +1,13 @@
+diff --git a/crates/kasumi-query/makoto/request/inline.rs b/crates/kasumi-query/makoto/request/inline.rs
+index d2a5eb2..688ac73 100644
+--- a/crates/kasumi-query/makoto/request/inline.rs
++++ b/crates/kasumi-query/makoto/request/inline.rs
+@@ -3,7 +3,7 @@ const _: () = assert!(usize::BITS == 64);
+ #[inline(always)]
+ #[allow(dead_code)]
+ pub fn prefix_makoto_6kasumi_7request_ranks<'a>(v0: bool, v1: impl FnOnce() -> Option<&'a [u8]>) -> bool {
+-    #[inline(never)]
++    #[inline]
+     fn matches(b: &[u8]) -> bool {
+         b.first_chunk::<8>().is_some_and(|h| *h == 3420028085488415535u64.to_be_bytes())
+     }

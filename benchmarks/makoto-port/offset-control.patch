@@ -1,0 +1,154 @@
+--- a/crates/kasumi-query/src/group_counts/classify/residual.rs
++++ b/crates/kasumi-query/src/group_counts/classify/residual.rs
+@@ -42,20 +42,16 @@
+     resident: Option<usize>,
+     mut lengths: impl ExactSizeIterator<Item = usize>,
+ ) -> Option<usize> {
++    let values = lengths.len();
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+         // Unknown or empty universes never require reading posting lengths.
+         let size = resident.filter(|&size| size != 0)?;
+-        let values = lengths.len();
+         let total = lengths.try_fold(0, histogram::checked_add)?;
+-        return inline::reduced_makoto_6kasumi_8residual_limit(
+-            size as u64,
+-            total as u64,
+-            values as u64,
+-        )
+-        .map(|index| index as usize);
++        let limit = inline::makoto_6kasumi_8residual_limit(size as u64, total as u64, values as u64)
++            as usize;
++        return (limit < values).then_some(limit);
+     }
+-    let values = lengths.len();
+     resident
+         .filter(|&size| size != 0 && lengths.try_fold(0usize, usize::checked_add) == Some(size))
+         .map(|_| values - 1)
+--- a/crates/kasumi-query/src/group_counts/classify.rs
++++ b/crates/kasumi-query/src/group_counts/classify.rs
+@@ -607,11 +607,6 @@
+ ) -> Option<usize> {
+     let first = lo.as_bytes();
+     let mut shared = offset::reserve::<RUST>(first.len())?;
+-    // When the word fills the whole ID, every endpoint shares the
+-    // required empty prefix. Keep the original walk as the Rust reference.
+-    if !RUST && shared == 0 {
+-        return Some(0);
+-    }
+     let required = offset::required::<RUST>(shared);
+     let mut include = |other: &Arc<str>| {
+         let bytes = other.as_bytes();
+--- a/crates/kasumi-query/src/group_counts/classify/offset.rs
++++ b/crates/kasumi-query/src/group_counts/classify/offset.rs
+@@ -13,8 +13,8 @@
+ pub(super) fn reserve<const RUST: bool>(width: usize) -> Option<usize> {
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        return inline::checked_makoto_6kasumi_6offset_reserve(width as u64)
+-            .map(|shared| shared as usize);
++        let shared = inline::makoto_6kasumi_6offset_reserve(width as u64);
++        return (shared != u64::MAX).then_some(shared as usize);
+     }
+     width.checked_sub(8)
+ }
+--- a/crates/kasumi-query/makoto/offset/inline.rs
++++ b/crates/kasumi-query/makoto/offset/inline.rs
+@@ -1,10 +1,5 @@
+ // Generated from Makoto Core with --release --library-json --inline-rust.
+ const _: () = assert!(usize::BITS == 64);
+-#[inline(always)]
+-#[allow(dead_code)]
+-pub fn checked_makoto_6kasumi_6offset_reserve(v0: u64) -> Option<u64> {
+-    v0.checked_sub(8u64)
+-}
+ #[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+@@ -84,36 +79,43 @@
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+ pub fn makoto_6kasumi_6offset_common(v0: &[u8], v1: &[u8]) -> usize {
+-    let n = v0.len().min(v1.len());
+-    let (a, b) = (&v0[..n], &v1[..n]);
+-    if n > 16 {
+-        if a[0] != b[0] { return 0; }
+-        if a == b { return n; }
+-        #[inline(never)]
+-        fn mismatch(a: &[u8], b: &[u8]) -> usize {
+-            let (a, x) = a.as_chunks::<8>();
+-            let (b, y) = b.as_chunks::<8>();
+-            for (i, (&l, &r)) in a.iter().zip(b).enumerate() {
+-                let diff = u64::from_le_bytes(l) ^ u64::from_le_bytes(r);
+-                if diff != 0 { return i * 8 + diff.trailing_zeros() as usize / 8; }
+-            }
+-            a.len() * 8 + x.iter().zip(y).take_while(|(l, r)| l == r).count()
++    let mut v2: usize;
++    let mut v3: usize;
++    let mut v4: bool;
++    let mut v5: bool;
++    let mut v6: usize;
++    let mut v7: bool;
++    let mut v8: usize;
++    let mut v9: u8;
++    let mut v10: usize;
++    let mut v11: u8;
++    let mut v12: bool;
++    let mut v13: usize;
++    let mut v14: usize;
++    v2 = 0usize;
++    loop {
++        v3 = v0.len();
++        v4 = v2 < v3;
++        if v4 {
++            v6 = v1.len();
++            v7 = v2 < v6;
++            v5 = v7;
+         }
+-        return mismatch(a, b);
++        else {
++            v5 = false;
++        }
++        if !v5 { break; }
++        v8 = v2;
++        v9 = v0[v8];
++        v10 = v2;
++        v11 = v1[v10];
++        v12 = v9 != v11;
++        if v12 {
++            return v2;
++        }
++        v13 = v2;
++        v14 = (v13).wrapping_add(1usize);
++        v2 = v14;
+     }
+-    if n >= 8 {
+-        let diff = u64::from_le_bytes(*a.first_chunk().unwrap()) ^ u64::from_le_bytes(*b.first_chunk().unwrap());
+-        if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+-        let diff = u64::from_le_bytes(*a.last_chunk().unwrap()) ^ u64::from_le_bytes(*b.last_chunk().unwrap());
+-        if diff == 0 { return n; }
+-        return n - 8 + diff.trailing_zeros() as usize / 8;
+-    }
+-    if n >= 4 {
+-        let diff = u32::from_le_bytes(*a.first_chunk().unwrap()) ^ u32::from_le_bytes(*b.first_chunk().unwrap());
+-        if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+-        let diff = u32::from_le_bytes(*a.last_chunk().unwrap()) ^ u32::from_le_bytes(*b.last_chunk().unwrap());
+-        if diff == 0 { return n; }
+-        return n - 4 + diff.trailing_zeros() as usize / 8;
+-    }
+-    a.iter().zip(b).take_while(|(l, r)| l == r).count()
++    return v2;
+ }
+--- a/crates/kasumi-query/makoto/residual/inline.rs
++++ b/crates/kasumi-query/makoto/residual/inline.rs
+@@ -1,10 +1,5 @@
+ // Generated from Makoto Core with --release --library-json --inline-rust.
+ const _: () = assert!(usize::BITS == 64);
+-#[inline(always)]
+-#[allow(dead_code)]
+-pub fn reduced_makoto_6kasumi_8residual_limit(v0: u64, v1: u64, v2: u64) -> Option<u64> {
+-    (v0 != 0 && v1 == v0 && v2 != 0).then_some(v2.wrapping_sub(1))
+-}
+ #[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]

@@ -1,0 +1,37 @@
+START Thu Dec 24 00:38:59 JST 2026  0:38  up 6 days, 14:30, 5 users, load averages: 143.35 138.73 120.22
+     Running unittests src/lib.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/makoto_cgen-736545507ad92064)
+test result: ok. 250 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 56.61s
+     Running tests/behavior.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/behavior-3d0c4e820b46b7c0)
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 125.75s
+     Running tests/boolean_masks.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/boolean_masks-3cae889ce17e456e)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.18s
+     Running tests/crc16_kernel.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/crc16_kernel-106ef197efb259be)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.84s
+     Running tests/crc64_kernel.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/crc64_kernel-6087a503edb3f272)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.09s
+     Running tests/fixed_names.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/fixed_names-b9941d5138bd5046)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+     Running tests/linux_services.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/linux_services-2f9662f81e5e5688)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/refusals.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/refusals-e6700c60c23a1128)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/type_names.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/type_names-39d1bae1c05fdba7)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.77s
+     Running tests/utf8_kernel.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/utf8_kernel-c331658309858e2f)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.79s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+CGEN-DONE Thu Dec 24 00:45:04 JST 2026  0:45  up 6 days, 14:36, 5 users, load averages: 223.49 192.99 153.53
+     Running unittests src/main.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/makotoc-5745191e9c1683f9)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.31s
+     Running tests/cli.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/cli-b6241dbf7ce92de2)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 49.66s
+     Running tests/services_export.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/services_export-50b277337ad65690)
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.36s
+MAKOTOC-DONE Thu Dec 24 00:49:19 JST 2026
+     Running tests/byte_loops.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/byte_loops-0a75a4a4aab4a577)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.51s
+     Running tests/byte_order.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/byte_order-a00ad46f46d83d59)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.29s
+     Running tests/word_order.rs (/private/tmp/claude-501/s/929253801893/scratchpad/landing2/target/debug/deps/word_order-23ba60a57a5a2506)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.96s
+KAMOTSU-DONE Thu Dec 24 00:49:54 JST 2026  0:49  up 6 days, 14:41, 5 users, load averages: 160.28 182.52 161.27

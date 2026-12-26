@@ -1,0 +1,84 @@
+// Fingerprint the physical IDs in a sorted posting slice. Anchors are
+// spread across ranks. A shared key does not imply nearby row addresses.
+fn gap(x: u32, y: u32) -> u32 {
+    if x >= y { x - y } else { y - x }
+}
+fn spread(a: &[[u64; 50000]], b: &[[u64; 50000]], d: usize, start: usize, stop: usize) -> [u32; 5]
+    requires a.len() == 4 && b.len() == 4 && d < 4
+{
+    let mut h = [0u32; 5];
+    if stop > 100000 || start >= stop || stop - start <= 256 {
+        return h;
+    }
+    let width = stop - start - 256;
+    let mut j = 0usize;
+    while j < 16
+        invariant j <= 16
+        decreases 16 - j
+    {
+        let at = start +% ((2 * j + 1) *% width) / 32;
+        if at >= 99744 {
+            return [0; 5];
+        }
+        let x = posting_get(&a[d], &b[d], at) as% u32;
+        let y = posting_get(&a[d], &b[d], at + 1) as% u32;
+        let z = posting_get(&a[d], &b[d], at + 32) as% u32;
+        let far = posting_get(&a[d], &b[d], at + 256) as% u32;
+        h[0] = h[0] +% gap(x, y);
+        h[1] = h[1] +% gap(x, z);
+        h[2] = h[2] +% gap(x, far);
+        if x / 1024 != y / 1024 {
+            h[3] = h[3] +% 1;
+        }
+        if gap(x, z) >= 1024 {
+            h[4] = h[4] +% 1;
+        }
+        j = j + 1;
+    }
+    h
+}
+// A common eligibility envelope on calibration and test. The primary
+// policy may only veto an existing offer. Widening is a separate control.
+fn eligible(info: [u32; 8], n: usize, offer: bool) -> bool {
+    offer
+        || (n >= 2
+            && (info[0] == 0 || info[0] == 4 || info[0] == 6)
+            && info[5] >= 12000
+            && per_mille(info[3], info[5]) <= 4000)
+}
+fn signals(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    n: usize,
+    cuts: [usize; 8],
+    info: [u32; 8],
+    offer: bool,
+) -> [u32; 16]
+    requires a.len() == 4 && b.len() == 4 && n >= 1 && n <= 4
+{
+    let d = info[6] as usize;
+    if d >= n {
+        return [0; 16];
+    }
+    let driver = spread(&a, &b, d, cuts[2 * d], cuts[2 * d + 1]);
+    let first = if d == 0 { driver } else { spread(&a, &b, 0, cuts[0], cuts[1]) };
+    let feature = [
+        info[0],
+        n as u32,
+        info[5],
+        per_mille(info[3], info[5]),
+        per_mille(info[2], info[5]),
+        info[4],
+        info[6],
+        if offer { 1u32 } else { 0u32 },
+        driver[0],
+        driver[1],
+        driver[2],
+        driver[3],
+        driver[4],
+        first[0],
+        first[1],
+        first[2],
+    ];
+    feature
+}

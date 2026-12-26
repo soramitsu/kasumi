@@ -1,0 +1,165 @@
+// Scalar helpers and fixed prices shared with F148.
+fn expand(count: u32, size: usize, observations: usize) -> u32 {
+    if observations == 0 {
+        return 0;
+    }
+    (((count as u64) *% (size as u64) +% ((observations / 2) as u64))
+        / (observations as u64)) as% u32
+}
+fn marginal(x: [u32; 8], n: usize, cuts: [usize; 8], driver: usize) -> [u32; 8]
+    requires n >= 2 && n <= 4
+{
+    let mut v = x;
+    let mut live = 100000u32;
+    let mut extra = 0u32;
+    let mut agree = 0u32;
+    let mut i = 0usize;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        if i > 0 {
+            extra = extra +% live;
+        }
+        let a = cuts[2 * i];
+        let b = cuts[2 * i + 1];
+        let p = if i == driver { 100000usize } else { if b > a { b - a } else { 0usize } };
+        let left = expand(live, p, 100000);
+        let fail = live -% left;
+        agree = agree +% expand(fail, fail as usize, 100000);
+        live = left;
+        i = i + 1;
+    }
+    agree = agree +% expand(live, live as usize, 100000);
+    let r = x[1] as usize;
+    v[2] = expand(extra, r, 100000);
+    v[3] = expand(live, r, 100000);
+    v[4] = if agree < 100000 && r > 0 { expand(100000 - agree, r - 1, 100000) } else { 0u32 };
+    v
+}
+fn predict_ps(x: [u32; 8], w: [u32; 8]) -> u64 {
+    let mut cost = 0u64;
+    let mut i = 0usize;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        cost = cost +% (x[i] as u64) * (w[i] as u64);
+        i = i + 1;
+    }
+    cost
+}
+fn rates() -> [[u32; 8]; 7] {
+    [
+        [1825, 825, 2050, 625, 0, 0, 0, 0],
+        [1925, 1725, 425, 425, 8700, 2975, 0, 0],
+        [0, 975, 275, 750, 1125, 350, 0, 0],
+        [2050, 700, 1000, 475, 1150, 15500, 0, 0],
+        [1875, 2500, 0, 0, 0, 4050, 0, 0],
+        [15000, 1100, 0, 0, 0, 450, 0, 0],
+        [1925, 1250, 0, 0, 0, 450, 25, 0],
+    ]
+}
+fn inspect_rows(n: usize, info: [u32; 8]) -> bool {
+    let plan = info[0];
+    n > 1
+        && (plan == 0 || plan == 4 || plan == 5 || plan == 6)
+        && info[5] >= 4096
+        && (info[3] as u64) <= 5 * (info[5] as u64)
+}
+fn role(arm: usize) -> usize
+    ensures result >= 1 && result <= 3
+{
+    if arm == 4 { 1usize } else if arm == 0 { 2usize } else { 3usize }
+}
+fn override_plan(arm: usize, cost: u64, bitmap: u64) -> usize
+    requires arm < 8
+    ensures result == arm || result == 3
+    ensures result < 8
+    ensures bitmap >= cost ==> result == arm
+{
+    if bitmap < cost && cost - bitmap > 2000000 + bitmap / 20 { 3usize } else { arm }
+}
+// Rounded expected counts over 99,999 edges of a uniformly permuted list.
+// For a block of m IDs its expected internal edge count is m*(m-1)/100000.
+fn shuffled() -> [u32; 8] {
+    [63, 98978, 63, 98978, 63, 98978, 63, 98978]
+}
+fn edges(count: u32, len: usize) -> u32 {
+    if len <= 1 || len > 100000 || count > 99999 {
+        return 0;
+    }
+    expand(count, len - 1, 99999)
+}
+fn expected_bitmap(meta: [u32; 8], n: usize, cuts: [usize; 8], total: u32) -> [u32; 8]
+    requires n >= 2 && n <= 4
+{
+    let mut same = 0u32;
+    let mut i = 0usize;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        let lo = cuts[2 * i];
+        let end = cuts[2 * i + 1];
+        if end > lo {
+            same = same +% edges(meta[2 * i], end - lo);
+        }
+        i = i + 1;
+    }
+    [1000, total -% same, same, 1000 * ((n - 1) as u32), 0, 0, 0, 0]
+}
+// Scan spans are priced as sequential. Only the driver is conditioned
+// on passing its own predicate. Its comparison still happens in accept().
+fn expected_rows(
+    meta: [u32; 8],
+    n: usize,
+    cuts: [usize; 8],
+    arm: usize,
+    driver: usize,
+    bodies: u32,
+) -> [u32; 8]
+    requires n >= 2 && n <= 4
+{
+    let mut jumps = bodies / 1024;
+    let mut known = 4usize;
+    if arm == 4 && driver < n {
+        jumps = edges(meta[2 * driver + 1], bodies as usize);
+        known = driver;
+    }
+    let v = [1000u32, bodies, 0, 0, 0, jumps, 0, 0];
+    marginal(v, n, cuts, known)
+}
+// The only information used after planning by work is 8 field ranks,
+// 8 summary counters and the work statistics. No record or ID slices.
+fn independent(meta: [u32; 8], n: usize, cuts: [usize; 8], info: [u32; 8]) -> usize
+    requires n >= 1 && n <= 4
+    ensures result < 8
+{
+    let arm = info[0] as usize;
+    if arm >= 8 {
+        return 0;
+    }
+    if n < 2 || !inspect_rows(n, info) {
+        return arm;
+    }
+    let bodies = if arm == 4 { info[2] } else if arm == 0 { 100000u32 } else { info[1] };
+    let v = expected_rows(meta, n, cuts, arm, info[6] as usize, bodies);
+    let w = rates();
+    let stay = predict_ps(v, w[role(arm)]);
+    let p = expected_bitmap(meta, n, cuts, info[3]);
+    override_plan(arm, stay, predict_ps(p, w[0]))
+}
+// A checked boundary for callers that have already computed the work
+// summary. The exact price comparison lives in independent().
+pub fn plan(meta: [u32; 8], n: usize, cuts: [usize; 8], info: [u32; 8]) -> usize {
+    let work = info[0] as usize;
+    if work >= 8 {
+        return 0;
+    }
+    if n < 2 || n > 4 {
+        return work;
+    }
+    let arm = independent(meta, n, cuts, info);
+    if arm == 3 { 3usize } else { work }
+}

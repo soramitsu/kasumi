@@ -1,0 +1,50 @@
+// The sum of a record of seven words. The bound follows from a division.
+pub fn divided(words: &[u64], count: u64, at: u64) -> u64 {
+    if at >= count || count > 65536 || count > words.len() as u64 / 7 {
+        return 0;
+    }
+    let base = 7 * at as usize;
+    words[base]
+        ^ words[base + 1]
+        ^ words[base + 2]
+        ^ words[base + 3]
+        ^ words[base + 4]
+        ^ words[base + 5]
+        ^ words[base + 6]
+}
+
+// The same with a test that never fails.
+pub fn tested(words: &[u64], count: u64, at: u64) -> u64 {
+    if at >= count || count > 65536 || count > words.len() as u64 / 7 {
+        return 0;
+    }
+    let base = 7 * at as usize;
+    if base + 7 > words.len() {
+        return 0;
+    }
+    words[base]
+        ^ words[base + 1]
+        ^ words[base + 2]
+        ^ words[base + 3]
+        ^ words[base + 4]
+        ^ words[base + 5]
+        ^ words[base + 6]
+}
+
+// The same with a test that also excludes a sum that wraps.
+pub fn narrowed(words: &[u64], count: u64, at: u64) -> u64 {
+    if at >= count || count > 65536 || count > words.len() as u64 / 7 {
+        return 0;
+    }
+    let base = 7 * (at as u32) as usize;
+    if base + 7 > words.len() {
+        return 0;
+    }
+    words[base]
+        ^ words[base + 1]
+        ^ words[base + 2]
+        ^ words[base + 3]
+        ^ words[base + 4]
+        ^ words[base + 5]
+        ^ words[base + 6]
+}

@@ -1,0 +1,9 @@
+/// Appending data or an escape never introduces an interior terminator.
+pub lemma append(s: Seq<u8>, pos: int, byte: u8)
+    requires 1 <= pos < s.len()
+    requires s[pos - 1] > 0 || byte == 255
+    requires forall |k in 2..pos| s[k - 1] == 0 ==> s[k] == 255
+    ensures byte > 0 ==> s.update(pos, byte)[pos] > 0
+    ensures forall |k in 2..pos + 1|
+        s.update(pos, byte)[k - 1] == 0 ==> s.update(pos, byte)[k] == 255
+{}

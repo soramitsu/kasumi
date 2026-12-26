@@ -1,0 +1,55 @@
+// Unordered pairs of n owners. Widen before multiplying. The product
+// of two 64-bit words fits in 128 bits, even for the largest posting.
+fn choose(n: u64) -> u128 {
+    if n == 0 {
+        return 0;
+    }
+    ((n as u128) *% ((n - 1) as u128)) >> 1
+}
+
+// The portable ABI carries a wide result as two words.
+pub fn pairs(n: u64, high: &mut u64) -> u64 {
+    if n <= 1 {
+        high = 0;
+        return 0;
+    }
+    let count = choose(n);
+    high = (count >> 64) as% u64;
+    count as% u64
+}
+
+fn times(a: u64, b: u64) -> u64 {
+    let p = (a as u128) *% (b as u128);
+    if p > 18446744073709551615 {
+        return u64::MAX;
+    }
+    p as u64
+}
+
+fn floor_sub(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0 }
+}
+
+fn ceiling(size: u64, extra: u64) -> u64 {
+    if extra == 0 || size == u64::MAX { size } else { size + 1 }
+}
+
+// For q = rows / values and r = rows % values, the smallest possible
+// number of equal pairs is values * choose(q) + r * q. Both terms fit
+// because their sum counts a subset of the pairs of rows.
+pub fn whole(rows: u64, values: u64, maximum: u64, hi: u64, lo: u64, upper: &mut u64) -> u64 {
+    let other = times(floor_sub(values, 1), maximum);
+    let low = floor_sub(rows, other);
+    if low != maximum && values != 0 {
+        let size = rows / values;
+        let extra = rows % values;
+        let expected = (values as u128) *% choose(size) +% ((extra *% size) as u128);
+        let observed = ((hi as u128) <<% 64) | (lo as u128);
+        if observed == expected {
+            upper = ceiling(size, extra);
+            return size;
+        }
+    }
+    upper = maximum;
+    if low == 0 { 1 } else { low }
+}

@@ -9,6 +9,14 @@ description = "Self-hosted Kasumi database, authority and operator binaries."
 
 [features]
 test-utils = ["kasumi-store/test-utils"]
+learned-scan = ["kasumi-engine/learned-scan"]
+makoto-tuples = ["kasumi-engine/makoto-tuples"]
+makoto-seek = ["kasumi-engine/makoto-seek"]
+makoto-decimal = ["kasumi-engine/makoto-decimal"]
+makoto-exact = ["kasumi-engine/makoto-exact"]
+makoto-rank = ["kasumi-engine/makoto-rank"]
+makoto-counts = ["kasumi-engine/makoto-counts"]
+makoto-pages = ["kasumi-engine/makoto-pages"]
 
 [dependencies]
 ring = "0.17"

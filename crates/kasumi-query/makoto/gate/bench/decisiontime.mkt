@@ -1,0 +1,264 @@
+// Standalone timing of selection only. Modes 4 and 5 reproduce the
+// sampled model and the gate with the interval stopping rule.
+fn plan(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    p: usize,
+) -> usize
+    requires a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+        && fixed.len() == 128
+        && tree.len() == 128
+        && n >= 1
+        && n <= 4
+{
+    if p < 4 {
+        return routed(&a, &b, &models, &fixed, &tree, n, q, p);
+    }
+    let cuts = bounds(&a, &b, n, q);
+    if p == 5 {
+        let z = context(&fixed, n, q, cuts);
+        let action = decision::decide(z, learned());
+        if action == 2 {
+            return simple(n);
+        }
+        if action != 0 {
+            return branch(&a, &b, &models, &fixed, &tree, n, q, action, cuts);
+        }
+    }
+    let x = after_bounds(&a, &b, &models, &fixed, &tree, n, q, 1, cuts);
+    if x[0][0] != 100000 {
+        return 0;
+    }
+    let done = screen(&a, &b, n, cuts, x);
+    done[0]
+}
+
+fn batch(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    qs: &[[u32; 8]],
+    p: usize,
+    offset: usize,
+    reps: usize,
+) -> [u64; 2]
+    uses time
+    requires a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+        && fixed.len() == 128
+        && tree.len() == 128
+        && n >= 1
+        && n <= 4
+    requires qs.len() == 16 && offset < 16 && reps >= 1 && reps <= 4096
+{
+    let mut i = 0usize;
+    let mut digest = 1u64;
+    let begin = os_steady_ms();
+    while i < reps * 16
+        invariant i <= reps * 16
+        decreases reps * 16 - i
+    {
+        let arm = plan(&a, &b, &models, &fixed, &tree, n, qs[(i + offset) % 16], p);
+        if arm >= 8 {
+            return [0u64; 2];
+        }
+        digest = digest *% 37 +% (arm as u64);
+        i = i + 1;
+    }
+    let end = os_steady_ms();
+    if begin < 0 || end < begin {
+        return [0u64; 2];
+    }
+    return [1u64 +% ((end - begin) as u64), digest];
+}
+fn scenario(s: usize, fresh: bool, totals: &mut [u64]) -> bool
+    uses io, time
+    requires s < 20 && totals.len() == 12
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let n = if fresh { fresh_dimensions(s) } else { dimensions(s) };
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, if fresh { s + 20 } else { s }, n);
+    let base = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let trained = regions::fit(&rows, &tail, n, true, &mut tree);
+    if base != 128 || trained != 128 {
+        return false;
+    }
+    if !validate(&rows, &tail, &fixed) || !validate(&rows, &tail, &tree) {
+        return false;
+    }
+    let mut qs = [[0u32; 8]; 16];
+    let mut i = 0usize;
+    while i < 16
+        invariant i <= 16
+        decreases 16 - i
+    {
+        let q = if fresh { fresh_query(i, s) } else { other_query(i, s) };
+        qs[i] = q;
+        let mut plans = [0usize; 6];
+        let mut p = 0usize;
+        while p < 6
+            invariant p <= 6
+            decreases 6 - p
+        {
+            plans[p] = plan(&a, &b, &models, &fixed, &tree, n, q, p);
+            p = p + 1;
+        }
+        if plans[0] != plans[4] || plans[2] != plans[5] {
+            return false;
+        }
+        i = i + 1;
+    }
+    let mut times = [0u64; 54];
+    let mut elapsed = [0u64; 54];
+    let mut sizes = [0u64; 9];
+    let mut stamp = 1u64;
+    let mut reps = 256usize;
+    let mut trial = 0usize;
+    while trial < 9
+        invariant trial <= 9 && reps >= 256 && reps <= 4096
+        decreases 9 - trial
+    {
+        let mut success = false;
+        while reps <= 4096
+            invariant reps >= 256 && reps <= 8192
+            decreases 8192 - reps
+        {
+            let mut digest = [0u64; 6];
+            success = true;
+            let mut j = 0usize;
+            while j < 6
+                invariant j <= 6
+                decreases 6 - j
+            {
+                let p = (j + s + trial) % 6;
+                let timed = batch(
+                    &a,
+                    &b,
+                    &models,
+                    &fixed,
+                    &tree,
+                    n,
+                    &qs,
+                    p,
+                    (trial * 5 + s) % 16,
+                    reps,
+                );
+                if timed[0] == 0 {
+                    return false;
+                }
+                if timed[0] == 1 {
+                    success = false;
+                }
+                let ms = timed[0] - 1;
+                let calls = (reps * 16) as u64;
+                elapsed[9 * p + trial] = ms;
+                times[9 * p + trial] = (ms *% 1000000 +% calls / 2) / calls;
+                digest[p] = timed[1];
+                j = j + 1;
+            }
+            if digest[0] != digest[4] || digest[2] != digest[5] {
+                return false;
+            }
+            stamp = stamp *% 131 +% digest[0] +% digest[1] +% digest[2] +% digest[3];
+            if success {
+                break;
+            }
+            reps = reps * 2;
+        }
+        if !success || reps > 4096 {
+            return false;
+        }
+        sizes[trial] = reps as u64;
+        trial = trial + 1;
+    }
+    let mut p = 0usize;
+    while p < 6
+        invariant p <= 6
+        decreases 6 - p
+    {
+        let v = ranks(&times[9 * p..9 * p + 9]);
+        totals[2 * p] = totals[2 * p] +% v[0];
+        totals[2 * p + 1] = totals[2 * p + 1] +% v[1];
+        print_uint(if fresh { 1u64 } else { 0u64 });
+        column(s as u64);
+        column(p as u64);
+        column(v[0]);
+        column(v[1]);
+        column(stamp);
+        let mut j = 0usize;
+        while j < 9
+            invariant j <= 9
+            decreases 9 - j
+        {
+            column(sizes[j]);
+            column(elapsed[9 * p + j]);
+            j = j + 1;
+        }
+        println();
+        p = p + 1;
+    }
+    true
+}
+
+fn main() -> u8
+    uses io, time
+{
+    print_str(
+        "fresh,scenario,planner,q1_ns,median_ns,digest,cycles0,ms0,cycles1,ms1,cycles2,ms2,cycles3,ms3,cycles4,ms4,cycles5,ms5,cycles6,ms6,cycles7,ms7,cycles8,ms8",
+    );
+    println();
+    let mut p = 0usize;
+    while p < 2
+        invariant p <= 2
+        decreases 2 - p
+    {
+        let mut totals = [0u64; 12];
+        let mut s = 12usize;
+        while s < 20
+            invariant s <= 20
+            decreases 20 - s
+        {
+            let ok = scenario(s, p == 1, &mut totals);
+            if !ok {
+                return 1;
+            }
+            s = s + 1;
+        }
+        let mut j = 0usize;
+        while j < 6
+            invariant j <= 6
+            decreases 6 - j
+        {
+            print_uint(p as u64);
+            column(99);
+            column(j as u64);
+            column((totals[2 * j] +% 4) / 8);
+            column((totals[2 * j + 1] +% 4) / 8);
+            print_str(",0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0");
+            println();
+            j = j + 1;
+        }
+        p = p + 1;
+    }
+    0
+}

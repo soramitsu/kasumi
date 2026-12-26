@@ -1,0 +1,28 @@
+Tue Dec 22 10:55:40 JST 2026
+10:55  up 5 days, 47 mins, 10 users, load averages: 488.20 415.92 277.15
+Tue Dec 22 10:56:53 JST 2026
+10:56  up 5 days, 48 mins, 10 users, load averages: 448.68 418.96 289.97
+Tue Dec 22 10:58:05 JST 2026
+10:58  up 5 days, 49 mins, 10 users, load averages: 443.40 423.96 302.07
+Tue Dec 22 10:59:15 JST 2026
+10:59  up 5 days, 51 mins, 10 users, load averages: 424.10 421.68 310.81
+Tue Dec 22 10:59:23 JST 2026
+10:59  up 5 days, 51 mins, 10 users, load averages: 426.25 422.21 312.29
+Tue Dec 22 10:59:32 JST 2026
+10:59  up 5 days, 51 mins, 10 users, load averages: 419.22 420.82 313.08
+Tue Dec 22 10:59:44 JST 2026
+10:59  up 5 days, 51 mins, 10 users, load averages: 414.87 419.85 314.00
+Tue Dec 22 11:09:26 JST 2026
+11:09  up 5 days,  1:01, 10 users, load averages: 264.18 302.55 304.38
+Tue Dec 22 11:10:15 JST 2026
+11:10  up 5 days,  1:02, 10 users, load averages: 235.31 289.41 299.45
+Tue Dec 22 11:10:41 JST 2026
+11:10  up 5 days,  1:02, 10 users, load averages: 207.88 278.73 295.31
+Tue Dec 22 11:11:09 JST 2026
+11:11  up 5 days,  1:03, 10 users, load averages: 192.91 268.32 290.97
+Tue Dec 22 11:11:41 JST 2026
+11:11  up 5 days,  1:03, 10 users, load averages: 181.20 258.11 286.47
+Tue Dec 22 11:12:15 JST 2026
+11:12  up 5 days,  1:04, 10 users, load averages: 173.09 247.60 281.50
+Tue Dec 22 11:12:38 JST 2026
+11:12  up 5 days,  1:04, 10 users, load averages: 168.05 240.59 278.00

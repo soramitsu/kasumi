@@ -1,0 +1,23 @@
+// The first eight raw bytes of the first sort field, in big-endian order.
+// The word for "/values/" is 0x2f76616c7565732f. Short fields supply zero.
+pub fn ranks(limited: u8, head: u64) -> u8 {
+    if limited == 0 || head == 3420028085488415535 { 1 } else { 0 }
+}
+
+pub fn complete(n: u64, universe: u64) -> u8 {
+    if n == 0 || n == universe { 1 } else { 0 }
+}
+
+// Ordered estimates, classifier costs and prepaid pages use inclusive budgets.
+pub fn within(cost: u64, budget: u64) -> u8 {
+    if cost <= budget { 1 } else { 0 }
+}
+
+pub fn selective(n: u64, universe: u64, ranked: u8) -> u8 {
+    if ranked == 1 && n <= universe / 2 { 1 } else { 0 }
+}
+
+// Larger pages must check for cancellation during the sort.
+pub fn small_page(ids: u64) -> u8 {
+    if ids <= 1024 { 1 } else { 0 }
+}

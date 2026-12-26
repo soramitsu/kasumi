@@ -1,0 +1,20 @@
+--- a/crates/kasumi-query/makoto/schedule/src/schedule.mkt
++++ b/crates/kasumi-query/makoto/schedule/src/schedule.mkt
+@@ -1,4 +1,7 @@
+ pub fn probe(opportunity: u64) -> u8 {
+-    if (opportunity & (opportunity -% 1)) == 0 && opportunity != 0 { 1 } else { 0 }
++    if opportunity == 0 {
++        return 0;
++    }
++    if (opportunity & (opportunity -% 1)) == 0 { 1 } else { 0 }
+ }
+ 
+--- a/crates/kasumi-query/makoto/regenerate.py
++++ b/crates/kasumi-query/makoto/regenerate.py
+@@ -318,5 +318,5 @@
+     subprocess.run([kamotsu, "--package", fitted, "fmt", "--check"], check=True)
+     for name, before, after in [
+-        ("probe", "opportunity != 0", "opportunity == 0"),
++        ("probe", "return 0;", "return 1;"),
+         ("probe", "opportunity -% 1", "opportunity -% 2"),
+         ("probe", "opportunity &", "opportunity |"),

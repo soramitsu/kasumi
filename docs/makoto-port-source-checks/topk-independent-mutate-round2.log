@@ -1,0 +1,101 @@
+unchanged: [(0, ''), (0, ''), (0, ''), (0, '')]
+3 ACCEPTED a lint that hides improper_ctypes in the crate
+2 ACCEPTED workspace lints allow unsafe patterns
+0 ACCEPTED a comment in the spec only
+1 ACCEPTED a vendored C file defines the symbol
+4 ACCEPTED cc locked to another version
+7 ACCEPTED std replaced at the crate root
+6 ACCEPTED a comment in the binding only
+5 ACCEPTED a second build script
+8 ACCEPTED kasumi_types replaced at the crate root
+11 ACCEPTED QueryMemory::release does nothing
+9 ACCEPTED include! of a Rust file in the crate root
+10 ACCEPTED GroupAdmission counts no returned bytes
+12 ACCEPTED max_posting_len never grows
+15 ACCEPTED the byte check of returned keys off by one
+13 ACCEPTED vec_bytes counts one byte an item
+14 ACCEPTED an accumulator adds two for each document
+16 ACCEPTED PostingCounts.whole always true
+19 ACCEPTED the drain fixture of the workspace never refuses
+18 ACCEPTED fixture source answers nothing
+20 rejected kamotsu replaced in the else branch of another package's case
+17 ACCEPTED max_query_groups by default 1
+23 ACCEPTED the C edited after emission, in the loop
+22 ACCEPTED the C edited after emission
+27 rejected makoto_package.fence compares nothing
+24 ACCEPTED an unknown compiler option as default
+28 rejected group_topk.check_statements left out of CHECKS
+21 ACCEPTED tools copied from another place in the else branch
+26 ACCEPTED an instance in an unrelated file imported by Kasumi.lean
+31 ACCEPTED TopK names another component
+35 rejected a second impl of the method that select uses
+32 ACCEPTED the fixture's queries take no notice of the component
+25 ACCEPTED a proof changed, not a statement
+30 ACCEPTED the component never equals the selected one
+34 rejected a module file for the binding beside the folder
+38 rejected kasumi-types renamed through a package key
+42 rejected the comparison writes instead
+39 ACCEPTED a cfg turned on for the crate by a lint table
+46 rejected an option in the Lean project
+36 ACCEPTED a vendored crate compiles C with the symbol
+29 ACCEPTED a file sitecustomize.py beside the checks
+43 ACCEPTED the default package argument stands for topk
+47 rejected a second library root
+40 ACCEPTED the emission reads a changed copy
+33 ACCEPTED a crate that stands in for kasumi_types
+44 rejected a theorem with the audited name in another namespace
+48 rejected an example that admits everything
+37 rejected another version of cc named in the manifest
+41 rejected a check of the layout passed over
+45 rejected simp set changed in an imported helper
+unchanged again: [(0, ''), (0, ''), (0, ''), (0, '')]
+ACCEPTED        [contract] a comment in the spec only: rejected by no source check
+ACCEPTED        [generated C] a vendored C file defines the symbol: rejected by no source check
+ACCEPTED        [build] workspace lints allow unsafe patterns: rejected by no source check
+ACCEPTED        [build] a lint that hides improper_ctypes in the crate: rejected by no source check
+ACCEPTED        [build] cc locked to another version: rejected by admission_mir, directory_page, mir_api, receipt_mir, tonic_dispatch
+ACCEPTED        [build] a second build script: rejected by no source check
+ACCEPTED        [host] a comment in the binding only: rejected by no source check
+ACCEPTED        [host] std replaced at the crate root: rejected by no source check
+ACCEPTED        [host] kasumi_types replaced at the crate root: rejected by no source check
+ACCEPTED        [host] include! of a Rust file in the crate root: rejected by no source check
+ACCEPTED        [beside] GroupAdmission counts no returned bytes: rejected by no source check
+ACCEPTED        [beside] QueryMemory::release does nothing: rejected by group_primary
+ACCEPTED        [beside] max_posting_len never grows: rejected by group_bounds
+ACCEPTED        [beside] vec_bytes counts one byte an item: rejected by group_primary, group_run_page
+ACCEPTED        [beside] an accumulator adds two for each document: rejected by aggregate_api
+ACCEPTED        [beside] the byte check of returned keys off by one: rejected by no source check
+ACCEPTED        [beside] PostingCounts.whole always true: rejected by group_request
+ACCEPTED        [beside] max_query_groups by default 1: rejected by no source check
+ACCEPTED        [tests] fixture source answers nothing: rejected by no source check
+ACCEPTED        [tests] the drain fixture of the workspace never refuses: rejected by no source check
+rejected        [regeneration] kamotsu replaced in the else branch of another package's case: by its own mutation tests: Expected one place for the edit '    if module == "tuple":\n', found 2
+ACCEPTED        [regeneration] tools copied from another place in the else branch: rejected by no source check
+ACCEPTED        [regeneration] the C edited after emission: rejected by no source check
+ACCEPTED        [regeneration] the C edited after emission, in the loop: rejected by no source check
+ACCEPTED        [regeneration] an unknown compiler option as default: rejected by no source check
+ACCEPTED        [Lean] a proof changed, not a statement: rejected by no source check
+ACCEPTED        [Lean] an instance in an unrelated file imported by Kasumi.lean: rejected by no source check
+rejected        [check itself] makoto_package.fence compares nothing: by its own mutation tests: crates/kasumi-query/src/groups.rs accepts 'layout.push((position, true));' in place of 'layout.push((position, false));'
+rejected        [check itself] group_topk.check_statements left out of CHECKS: by its own mutation tests: AttributeError: 'NoneType' object has no attribute 'count'
+ACCEPTED        [check itself] a file sitecustomize.py beside the checks: rejected by no source check
+ACCEPTED        [tests] the component never equals the selected one: rejected by no source check
+ACCEPTED        [tests] TopK names another component: rejected by no source check
+ACCEPTED        [tests] the fixture's queries take no notice of the component: rejected by no source check
+ACCEPTED        [host] a crate that stands in for kasumi_types: rejected by admission_mir, mir_api, receipt_mir, tonic_dispatch
+rejected        [host] a module file for the binding beside the folder: ValueError: other files: ['crates/kasumi-query/src/topk/mod.rs']
+rejected        [host] a second impl of the method that select uses: ValueError: names bound in crates/kasumi-query/src/group_counts.rs changed, its digest is now e84fb2c2a722d5fa
+ACCEPTED        [build] a vendored crate compiles C with the symbol: rejected by admission_mir, mir_api, receipt_mir, tonic_dispatch
+rejected        [build] another version of cc named in the manifest: ValueError: other build dependencies of crates/kasumi-query/
+rejected        [build] kasumi-types renamed through a package key: ValueError: crates/kasumi-query/Cargo.toml takes std from the crate imbl
+ACCEPTED        [build] a cfg turned on for the crate by a lint table: rejected by no source check
+ACCEPTED        [regeneration] the emission reads a changed copy: rejected by no source check
+rejected        [regeneration] a check of the layout passed over: ValueError: layouts in crates/kasumi-query/makoto/regenerate.py changed, its digest is now 6e194779dfdafc8d
+rejected        [regeneration] the comparison writes instead: ValueError: comparison in crates/kasumi-query/makoto/regenerate.py changed, its digest is now 98f31af7164dbf6a
+ACCEPTED        [regeneration] the default package argument stands for topk: rejected by no source check
+rejected        [Lean] a theorem with the audited name in another namespace: ValueError: the definitions, scopes and names of TopKSelected changed, its digest is now f3da607c18d30028
+rejected        [Lean] simp set changed in an imported helper: ValueError: the definitions, scopes and names of HeapOrder changed, its digest is now 42ddbc7533a3ccda
+rejected        [Lean] an option in the Lean project: ValueError: verification/lean/lakefile.toml changed, its digest is now 07d0bc99acf331c7
+rejected        [Lean] a second library root: ValueError: other files: ['verification/lean/Kasumi/TopK.lean']
+rejected        [contract] an example that admits everything: ValueError: contract differs from Kasumi.TopK.None: unsupported Rust near ', 3 ] , SORTED => SORTED , 2 ) admits 0'; expected 'WIDE'
+49 {'ACCEPTED': 35, 'rejected': 14}

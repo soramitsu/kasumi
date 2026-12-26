@@ -1,0 +1,456 @@
+diff --git a/crates/kamotsu/tests/word_order.rs b/crates/kamotsu/tests/word_order.rs
+new file mode 100644
+index 0000000..1b04335
+--- /dev/null
++++ b/crates/kamotsu/tests/word_order.rs
+@@ -0,0 +1,235 @@
++//! Every entry for an order of two words gives the interpreter's rank.
++//!
++//! The interpreter runs the checked program and is the reference for the C export and all
++//! inline Rust. A caller that has no last words compares the first ones alone, as if each
++//! were repeated. A caller that has yet to read them does so once on a tie, and never otherwise.
++mod common;
++use makoto_cgen::{Mode, emit_library_bundle, target::Target};
++use makoto_core::{FnId, IntTy, Program};
++use makoto_front::{LanguageProfile, Options, check_linked_package_as};
++use makoto_interp::{Interpreter, Outcome, Value};
++use std::{fmt::Write as _, fs, path::Path, process::Command};
++
++/// The word type, the result type and the rank of equal keys.
++const ORDERS: [(IntTy, &str, u8); 5] = [
++    (IntTy::U64, "u8", 1),
++    (IntTy::I64, "u8", 2),
++    (IntTy::U32, "u32", 1),
++    (IntTy::I16, "u64", 2),
++    (IntTy::U8, "u16", 1),
++];
++
++fn source() -> String {
++    let mut source = String::from("fn main() {}\n");
++    for (ty, result, equal) in ORDERS {
++        let (ty, less, more) = (ty.name(), equal - 1, equal + 1);
++        write!(
++            source,
++            "fn rank_{ty}(x: {ty}, y: {ty}) -> {result} {{
++                if x < y {{ {less} }} else if x == y {{ {equal} }} else {{ {more} }}
++            }}
++            pub fn pair_{ty}(a: {ty}, b: {ty}, c: {ty}, d: {ty}) -> {result} {{
++                if a == c {{ rank_{ty}(b, d) }} else {{ rank_{ty}(a, c) }}
++            }}\n"
++        )
++        .unwrap();
++    }
++    source
++}
++
++/// All combinations of limits, then pseudorandom words of which half tie first.
++fn cases(ty: IntTy) -> Vec<[i128; 4]> {
++    let (min, max) = (ty.min(), ty.max());
++    let limits = [min, min + 1, max / 2, max / 2 + 1, max - 1, max];
++    let mut cases = Vec::new();
++    for a in limits {
++        for b in limits {
++            for c in limits {
++                for d in limits {
++                    cases.push([a, b, c, d]);
++                }
++            }
++        }
++    }
++    let mut state = 0x9e37_79b9_7f4a_7c15u64;
++    let mut word = || {
++        state ^= state << 13;
++        state ^= state >> 7;
++        state ^= state << 17;
++        // Few high bits, so that equal and adjacent words are common as well.
++        let bits = state >> (state % 3 * 20);
++        min + i128::from(bits) % (max - min + 1)
++    };
++    for i in 0..2000 {
++        let [a, b, c, d] = [word(), word(), word(), word()];
++        cases.push([
++            a,
++            b,
++            if i % 2 == 0 { a } else { c },
++            if i % 8 < 2 { b } else { d },
++        ]);
++    }
++    cases
++}
++
++fn run(mut compiler: Command, exe: &Path) {
++    let build = compiler.arg("-o").arg(exe).output().unwrap();
++    assert!(
++        build.status.success(),
++        "{}",
++        String::from_utf8_lossy(&build.stderr)
++    );
++    let out = Command::new(exe).output().unwrap();
++    assert!(
++        out.status.success(),
++        "{}",
++        String::from_utf8_lossy(&out.stderr)
++    );
++}
++
++#[test]
++fn early_and_late_last_words_have_the_interpreters_rank() {
++    let p: Program = check_linked_package_as(
++        LanguageProfile::V0_2,
++        &[("src/main.mkt", source().as_bytes())],
++        &Options {
++            package: "word-order".into(),
++            granted: None,
++        },
++        &[],
++    )
++    .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}"))
++    .program;
++    let library =
++        emit_library_bundle(&p, Mode::Release, &["main".into()].into(), Target::Portable).unwrap();
++    let interpreter = Interpreter::new(&p).unwrap();
++    let mut c = format!("{}\n#include <stdio.h>\n", library.source);
++    let mut rust: String = library.rust_inline.values().map(String::as_str).collect();
++    let (mut c_main, mut rust_main) = (String::new(), String::new());
++    for (ty, result, equal) in ORDERS {
++        let name = format!("pair_{}", ty.name());
++        let id = FnId(p.fns.iter().position(|f| f.name.name == name).unwrap() as u32);
++        let cases = cases(ty);
++        let ranks = |cases: &[[i128; 4]]| -> Vec<i128> {
++            let inputs: Vec<_> = cases
++                .iter()
++                .map(|words| (words.map(|n| Value::Int(n, ty)).to_vec(), Vec::new()))
++                .collect();
++            let runs = interpreter.run_function_batch(id, &inputs).unwrap();
++            runs.into_iter()
++                .map(|run| match run.outcome {
++                    Outcome::Returned(Value::Int(rank, _)) => rank,
++                    other => panic!("{other:?}"),
++                })
++                .collect()
++        };
++        let both = ranks(&cases);
++        // Without last words, each first word stands for its own.
++        let first = ranks(
++            &cases
++                .iter()
++                .map(|&[a, _, c, _]| [a, a, c, c])
++                .collect::<Vec<_>>(),
++        );
++        for rank in 0..3 {
++            let rank = i128::from(equal) - 1 + rank;
++            let ties = |tie: bool| {
++                cases
++                    .iter()
++                    .zip(&both)
++                    .any(|([a, _, c, _], r)| (a == c) == tie && *r == rank)
++            };
++            assert!(
++                ties(true) && (ties(false) || rank == equal.into()),
++                "{name} {rank}"
++            );
++        }
++
++        let bits = ty.bits();
++        let table: String = cases
++            .iter()
++            .zip(&both)
++            .map(|(words, rank)| {
++                let words = words.map(|n| format!("{}ull", n as u64));
++                format!("{{{}, {rank}}},\n", words.join(", "))
++            })
++            .collect();
++        writeln!(c, "static const uint64_t {name}[][5] = {{\n{table}}};").unwrap();
++        writeln!(
++            c_main,
++            "for (size_t i = 0; i < sizeof {name} / sizeof *{name}; i++) {{
++                const uint64_t *w = {name}[i];
++                if ((uint64_t)mk_fn{}((uint{bits}_t)w[0], (uint{bits}_t)w[1], (uint{bits}_t)w[2], (uint{bits}_t)w[3]) != w[4]) {{
++                    fprintf(stderr, \"{name} case %zu\\n\", i);
++                    return 1;
++                }}
++            }}",
++            id.0
++        )
++        .unwrap();
++
++        let end = format!("_4main_{name}");
++        let symbol = library
++            .rust_inline
++            .keys()
++            .find(|k| k.ends_with(&end))
++            .expect(&name);
++        let ty = ty.name();
++        let table: String = cases
++            .iter()
++            .zip(both.iter().zip(&first))
++            .map(|([a, b, c, d], (both, first))| {
++                format!("({a}, {b}, {c}, {d}, {both}, {first}),\n")
++            })
++            .collect();
++        writeln!(
++            rust,
++            "static {}: &[({ty}, {ty}, {ty}, {ty}, {result}, {result})] = &[\n{table}];",
++            name.to_uppercase()
++        )
++        .unwrap();
++        writeln!(
++            rust_main,
++            "for &(a, b, c, d, both, first) in {table} {{
++                let rank = |order: std::cmp::Ordering| (order as i8 + {equal}) as {result};
++                let case = (\"{name}\", a, b, c, d);
++                assert_eq!({symbol}(a, b, c, d), both, \"{{case:?}}\");
++                assert_eq!(rank(ordering_{symbol}(a, c, Some((b, d)))), both, \"{{case:?}}\");
++                assert_eq!(rank(ordering_{symbol}(a, c, None)), first, \"{{case:?}}\");
++                let mut reads = 0;
++                let late = lazy_ordering_{symbol}(a, c, Some(|| {{ reads += 1; (b, d) }}));
++                assert_eq!((rank(late), reads), (both, i32::from(a == c)), \"{{case:?}}\");
++                let none = lazy_ordering_{symbol}(a, c, None::<fn() -> ({ty}, {ty})>);
++                assert_eq!(rank(none), first, \"{{case:?}}\");
++            }}",
++            table = name.to_uppercase()
++        )
++        .unwrap();
++    }
++
++    let dir = common::Dir::new("word-order");
++    let exe = dir.path().join("case");
++    let unit = dir.path().join("case.c");
++    fs::write(
++        &unit,
++        format!("{c}int main(void) {{\n{c_main}return 0;\n}}\n"),
++    )
++    .unwrap();
++    for flags in [["-O2", "-fwrapv"], ["-O1", "-fsanitize=address,undefined"]] {
++        let mut cc = Command::new("cc");
++        cc.args(["-std=c11", "-fno-strict-aliasing"])
++            .args(flags)
++            .arg(&unit);
++        run(cc, &exe);
++    }
++    let unit = dir.path().join("case.rs");
++    fs::write(&unit, format!("{rust}fn main() {{\n{rust_main}}}\n")).unwrap();
++    for flags in [
++        ["-Copt-level=0", "-Awarnings"],
++        ["-Copt-level=3", "-Awarnings"],
++    ] {
++        let mut rustc = Command::new("rustc");
++        rustc.arg("--edition=2024").args(flags).arg(&unit);
++        run(rustc, &exe);
++    }
++}
+diff --git a/crates/makoto-cgen/src/emission_tests/scalar_order.rs b/crates/makoto-cgen/src/emission_tests/scalar_order.rs
+index f9aded9..352c792 100644
+--- a/crates/makoto-cgen/src/emission_tests/scalar_order.rs
++++ b/crates/makoto-cgen/src/emission_tests/scalar_order.rs
+@@ -196,6 +196,146 @@ fn {name}() {{
+     run("pair-order", &rust);
+ }
+ 
++/// Two-word orders with their type and the rank of equal keys.
++const PAIRS: [(&str, &str, i8); 2] = [(PAIR, "u64", 1), (SIGNED_PAIR, "i32", 2)];
++
++#[test]
++fn the_late_entry_leaves_the_selecting_ones_as_they_were() {
++    for (source, ty, bias) in PAIRS {
++        let (symbol, code) = definition(source);
++        let rank = if bias == 1 { "u8" } else { "u32" };
++        let expected = format!(
++            "\
++#[inline(always)]
++pub fn ordering_{symbol}(v0: {ty}, v2: {ty}, tails: Option<({ty}, {ty})>) -> ::core::cmp::Ordering {{
++    let Some((v1, v3)) = tails else {{ return v0.cmp(&v2); }};
++    let tied = v0 == v2;
++    let left = if tied {{ v1 }} else {{ v0 }};
++    let right = if tied {{ v3 }} else {{ v2 }};
++    left.cmp(&right)
++}}
++#[inline(always)]
++#[allow(dead_code)]
++pub fn lazy_ordering_{symbol}(v0: {ty}, v2: {ty}, tails: Option<impl FnOnce() -> ({ty}, {ty})>) -> ::core::cmp::Ordering {{
++    let order = v0.cmp(&v2);
++    let Some(tails) = tails else {{ return order; }};
++    if order.is_ne() {{ return order; }}
++    let (v1, v3) = tails();
++    v1.cmp(&v3)
++}}
++#[inline(always)]
++#[allow(unused_mut, unused_variables, unused_assignments)]
++#[allow(clippy::needless_return, clippy::too_many_arguments)]
++pub fn {symbol}(v0: {ty}, v1: {ty}, v2: {ty}, v3: {ty}) -> {rank} {{
++    let tied = v0 == v2;
++    let left = if tied {{ v1 }} else {{ v0 }};
++    let right = if tied {{ v3 }} else {{ v2 }};
++    (left.cmp(&right) as i8 + {bias}) as {rank}
++}}
++"
++        );
++        assert!(code.ends_with(&expected), "{code}");
++    }
++}
++
++#[test]
++fn the_last_words_are_read_once_and_only_on_a_tie() {
++    let mut rust = String::new();
++    let mut calls = String::new();
++    for (source, ty, bias) in PAIRS {
++        let (symbol, code) = definition(source);
++        rust.push_str(&code);
++        rust.push_str(&format!(
++            r#"
++fn {ty}_words() {{
++    let inputs = [{ty}::MIN, {ty}::MIN + 1, 0, 1, {ty}::MAX / 2, {ty}::MAX / 2 + 1, {ty}::MAX - 1, {ty}::MAX];
++    for a in inputs {{ for c in inputs {{
++        assert_eq!(lazy_ordering_{symbol}(a, c, None::<fn() -> ({ty}, {ty})>), (a, a).cmp(&(c, c)));
++        // Words that cannot be read fault exactly where the ranks need them.
++        let missing: &[{ty}] = std::hint::black_box(&[]);
++        let read = std::panic::catch_unwind(|| lazy_ordering_{symbol}(a, c, Some(|| (missing[0], missing[1]))));
++        assert_eq!(read.ok(), if a == c {{ None }} else {{ Some(a.cmp(&c)) }});
++        for b in inputs {{ for d in inputs {{
++            let mut reads = 0;
++            let order = lazy_ordering_{symbol}(a, c, Some(|| {{ reads += 1; (b, d) }}));
++            assert_eq!(reads, u32::from(a == c));
++            assert_eq!(order, (a, b).cmp(&(c, d)));
++            assert_eq!(order, ordering_{symbol}(a, c, Some((b, d))));
++            assert_eq!(order as i8 + {bias}, {symbol}(a, b, c, d) as i8);
++        }} }}
++    }} }}
++}}
++"#
++        ));
++        calls.push_str(&format!("{ty}_words(); "));
++    }
++    rust.push_str(&format!(
++        "fn main() {{ std::panic::set_hook(Box::new(|_| {{}})); {calls} }}"
++    ));
++    run("late-words", &rust);
++}
++
++#[test]
++fn a_last_word_read_without_a_tie_has_no_late_entry() {
++    for (from, to) in [
++        // The other arm needs a last word, or both arms do.
++        ("rank(a, c)", "rank(a, d)"),
++        ("rank(a, c)", "rank(b, c)"),
++        ("rank(a, c)", "rank(b, d)"),
++        // The test itself reads them, or something does before it.
++        ("a == c", "b == d"),
++        ("a == c", "a == c && b != d"),
++        ("a == c", "a == c || d == 0"),
++        ("if a == c", "if d == 0 { return 1; } if a == c"),
++        ("if a == c", "let e = b / d; if a == c"),
++        // A statement without a result. Only the number of statements shows it.
++        ("if a == c", "touch(d); if a == c"),
++        // A changed word is not the argument. The subtraction can also fault.
++        ("rank(b, d)", "rank(b, d - 1)"),
++        ("rank(b, d)", "rank(b, d +% 1)"),
++        ("rank(b, d)", "rank(b, b)"),
++        // Not the order of the first words, or another order of the last ones.
++        ("rank(a, c)", "rank(a, a)"),
++        ("rank(a, c)", "2"),
++        ("rank(b, d)", "1"),
++        ("rank(b, d)", "back(b, d)"),
++        ("rank(a, c)", "back(a, c)"),
++        ("rank(b, d)", "wide(b, d)"),
++        // Words of the caller that are slices, which it reads at a subscript.
++        ("b: u64, c: u64, d: u64", "bs: &[u64], c: u64, ds: &[u64]"),
++        // Another number of words.
++        ("d: u64", "d: u64, e: u64"),
++    ] {
++        let changed = PAIR.replace(from, to);
++        assert_ne!(changed, PAIR);
++        let changed = if to.contains("&[u64]") {
++            changed.replace("rank(b, d)", "rank(bs[0], ds[0])")
++        } else {
++            changed
++        };
++        let source = format!(
++            "{changed}
++            fn back(x: u64, y: u64) -> u8 {{ if y < x {{ 0 }} else if x == y {{ 1 }} else {{ 2 }} }}
++            fn wide(x: u64, y: u64) -> u8 {{ if x <= y {{ 0 }} else if x == y {{ 1 }} else {{ 2 }} }}
++            fn touch(x: u64) {{}}
++            fn main() {{}}"
++        );
++        let p = program(&source);
++        let library =
++            emit_library_bundle(&p, Mode::Release, &["main".into()].into(), Target::Portable)
++                .unwrap();
++        for code in library.rust_inline.values() {
++            assert!(!code.contains("ordering_"), "{changed}\n{code}");
++        }
++    }
++    // One word has no last word. Keys with a reversed half need their own map.
++    let folded = FOLD.replace("pub fn key", "fn key")
++        + "pub fn pair(a: u8, b: u8, c: u8, d: u8) -> u8 { if a == c { key(b, d) } else { key(a, c) } }";
++    for source in [ORD, FLAGGED, FOLD, PICK, &folded] {
++        assert!(!definition(source).1.contains("lazy_ordering_"), "{source}");
++    }
++}
++
+ #[test]
+ fn pair_selection_checks_guard_callee_arguments_and_result() {
+     for (from, to) in [
+diff --git a/crates/makoto-cgen/src/rust_inline.rs b/crates/makoto-cgen/src/rust_inline.rs
+index bc70aa3..07503cb 100644
+--- a/crates/makoto-cgen/src/rust_inline.rs
++++ b/crates/makoto-cgen/src/rust_inline.rs
+@@ -86,6 +86,7 @@ fn definition(program: &Program, f: &Func, name: &str) -> Option<String> {
+     // comparison when we know the complete two-word ordering.
+     if let Some(order) = scalar_order::pair(program, f, f.body.as_deref()?) {
+         order.emit_optional_tail(&mut code, name);
++        order.emit_lazy_tail(&mut code, name);
+     }
+     // Expose the native ordering as well as the unsigned rank. Converting
+     // to a rank and back can otherwise leave two comparisons in a caller.
+diff --git a/crates/makoto-cgen/src/scalar_order.rs b/crates/makoto-cgen/src/scalar_order.rs
+index 15069dd..a410303 100644
+--- a/crates/makoto-cgen/src/scalar_order.rs
++++ b/crates/makoto-cgen/src/scalar_order.rs
+@@ -308,6 +308,27 @@ impl Order {
+         code.end();
+     }
+ 
++    // The same order for a caller that has yet to read the last words. They
++    // are arguments of the tie arm alone, so unequal first words decide the
++    // order without them. The entry has no fault or effect of its own, and
++    // `FnOnce` cannot run twice. Neither form is always the faster one. This
++    // one saves a read and branches on the tie. The selection above reads
++    // both words and has no such branch.
++    pub(super) fn emit_lazy_tail(&self, code: &mut Code, name: &str) {
++        let t = self.input.name();
++        code.line("#[inline(always)]");
++        code.line("#[allow(dead_code)]");
++        code.begin(&format!(
++            "pub fn lazy_ordering_{name}(v0: {t}, v2: {t}, tails: Option<impl FnOnce() -> ({t}, {t})>) -> ::core::cmp::Ordering"
++        ));
++        code.line("let order = v0.cmp(&v2);");
++        code.line("let Some(tails) = tails else { return order; };");
++        code.line("if order.is_ne() { return order; }");
++        code.line("let (v1, v3) = tails();");
++        code.line("v1.cmp(&v3)");
++        code.end();
++    }
++
+     pub(super) fn emit_pair(&self, code: &mut Code) {
+         self.select_pair(code);
+         code.line(format!(
+diff --git a/kotowari/05-toolchain.md b/kotowari/05-toolchain.md
+index b07872f..2d1619d 100644
+--- a/kotowari/05-toolchain.md
++++ b/kotowari/05-toolchain.md
+@@ -958,6 +958,15 @@ For a public pair comparison the inline library also supplies
+ comparing overlapping windows may omit the tails when each final
+ window is identical to its first window.
+ 
++`lazy_ordering_SYMBOL(a, c, tails)` returns the same order to a host that
++has not read the tails yet. It takes an optional closure returning
++`(b, d)`, calls it once if `a == c`, and otherwise drops it without a call.
++The source reads `b` and `d` only in the arm for a tie, so the result does
++not depend on them elsewhere. The entry itself has no fault or effect. Those
++of the closure are the host's, and occur only on a tie. This saves a read
++but branches on the tie, which `ordering_SYMBOL` avoids. Which one is faster
++depends on the processor and on the order of the comparisons.
++
+ An integer selector of the form `if present == 0 { return fallback; } index`
+ can also export `optional_SYMBOL(index, fallback)`. The presence flag must
+ be a `u8`, and both values must have the result type. The extra entry

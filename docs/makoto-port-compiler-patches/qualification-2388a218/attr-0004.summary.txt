@@ -1,0 +1,7 @@
+start Wed Dec 23 17:49:37 JST 2026 src-0004        4 files 17:49  up 6 days,  7:41, 4 users, load averages: 357.89 375.72 366.89
+build exit 0 Wed Dec 23 18:02:02 JST 2026
+services_digests exit 101 10s | test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished i | test s2_22_the_01_suite_keeps_its_core_digests ... FAILED;error: test failed, to rerun pass `-p kamotsu --test services_digests`;error: 1 target failed:;
+byte_loops exit 0 37s | test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 34 | 
+byte_order exit 0 128s | test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12 | 
+uint_arithmetic exit 101 863s | test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished i | test uint_division_proofs_reject_wrong_carries_and_guards ... FAILED;test uint_callers_can_use_the_integer_meaning ... FAILED;error: test failed, to rerun pass `-p kamotsu --test uint_arithmetic`;error: 1 target failed:;
+finished Wed Dec 23 18:16:26 JST 2026 18:16  up 6 days,  8:08, 4 users, load averages: 319.37 329.94 349.15

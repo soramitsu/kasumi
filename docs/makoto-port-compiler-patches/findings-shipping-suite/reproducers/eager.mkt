@@ -1,0 +1,10 @@
+// Each path needs one of the two later arguments. An inline entry with plain
+// parameters makes the caller load and convert all three before the test.
+pub fn inclusive(complete: u8, requested: u8, lower: u8) -> u8 {
+    if complete == 0 { if lower == 0 { return 1; } return 0; }
+    requested
+}
+// Wanted beside the present entry:
+//   pub fn lazy_inclusive(v0: bool, v1: impl FnOnce() -> bool,
+//                         v2: impl FnOnce() -> bool) -> bool
+//   { if v0 { v1() } else { !v2() } }

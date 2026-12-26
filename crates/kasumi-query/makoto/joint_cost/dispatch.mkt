@@ -1,0 +1,32 @@
+fn select_plan(
+    grid: &[u16],
+    meta: [u32; 8],
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    policy: usize,
+) -> usize
+    requires grid.len() == 6144
+    requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 4 && b.len() == 4
+    requires models.len() == 4 && fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4
+    ensures result < 8
+{
+    if policy == 1 {
+        return predecessor(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, 2);
+    }
+    if policy == 3 {
+        return pick_plan(&a, &b, &models, &fixed, &tree, n, q, 3);
+    }
+    let cuts = bounds(&a, &b, n, q);
+    let info = quick(&models, &fixed, &tree, n, q, cuts);
+    if policy == 0 {
+        return independent(meta, n, cuts, info);
+    }
+    joint_plan(&grid, meta, n, cuts, info, false)
+}

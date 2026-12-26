@@ -1,0 +1,43 @@
+executable shipping 6c453850256741985e3fd99119463ed3eed8a09e0a114f623fd95d41a6a4b26c
+executable established 04cc6ef6785a1feeafe9328659e1ee33485cdd95944ca2e2313c62824f1a59e2
+shipping run=1 exit 0 start 2026-12-24T09:23:26+0900 load averages: 76.64 98.54 139.08 end 2026-12-24T09:24:07+0900 load averages: 78.95 96.56 136.51
+established run=1 exit 0 start 2026-12-24T09:23:26+0900 load averages: 76.64 98.54 139.08 end 2026-12-24T09:24:07+0900 load averages: 78.95 96.56 136.51
+shipping run=2 exit 0 start 2026-12-24T09:24:07+0900 load averages: 78.95 96.56 136.51 end 2026-12-24T09:24:50+0900 load averages: 71.84 92.06 132.78
+established run=2 exit 0 start 2026-12-24T09:24:07+0900 load averages: 78.95 96.56 136.51 end 2026-12-24T09:24:50+0900 load averages: 71.84 92.06 132.78
+shipping run=3 exit 0 start 2026-12-24T09:24:50+0900 load averages: 71.84 92.06 132.78 end 2026-12-24T09:25:25+0900 load averages: 72.39 89.96 130.37
+established run=3 exit 0 start 2026-12-24T09:24:50+0900 load averages: 71.84 92.06 132.78 end 2026-12-24T09:25:25+0900 load averages: 72.39 89.96 130.37
+shipping run=4 exit 0 start 2026-12-24T09:25:25+0900 load averages: 72.39 89.96 130.37 end 2026-12-24T09:25:58+0900 load averages: 71.16 88.00 128.26
+established run=4 exit 0 start 2026-12-24T09:25:25+0900 load averages: 72.39 89.96 130.37 end 2026-12-24T09:25:59+0900 load averages: 65.94 86.64 127.55
+shipping run=5 exit 0 start 2026-12-24T09:25:59+0900 load averages: 65.94 86.64 127.55 end 2026-12-24T09:26:21+0900 load averages: 56.47 83.16 125.35
+established run=5 exit 0 start 2026-12-24T09:25:59+0900 load averages: 65.94 86.64 127.55 end 2026-12-24T09:26:21+0900 load averages: 56.47 83.16 125.35
+shipping run=6 exit 0 start 2026-12-24T09:26:21+0900 load averages: 56.47 83.16 125.35 end 2026-12-24T09:26:40+0900 load averages: 48.41 79.58 123.08
+established run=6 exit 0 start 2026-12-24T09:26:21+0900 load averages: 56.47 83.16 125.35 end 2026-12-24T09:26:40+0900 load averages: 48.41 79.58 123.08
+shipping run=7 exit 0 start 2026-12-24T09:26:40+0900 load averages: 48.41 79.58 123.08 end 2026-12-24T09:27:03+0900 load averages: 44.06 76.55 120.98
+established run=7 exit 0 start 2026-12-24T09:26:40+0900 load averages: 48.41 79.58 123.08 end 2026-12-24T09:27:03+0900 load averages: 44.06 76.55 120.98
+done
+executable plain bed296cd336d5288383946902a62a6e1c515c90b135d69e853140f28e5a2eea2
+executable improved f926411e6b4f1fd91952597ed34af219e6287f8ea6c7f1c6fad1aa81b7a46d85
+plain run=1 exit 0 start 2026-12-24T09:28:39+0900 load averages: 34.12 64.04 111.19 end 2026-12-24T09:28:56+0900 load averages: 33.68 62.48 109.80
+improved run=1 exit 0 start 2026-12-24T09:28:39+0900 load averages: 34.12 64.04 111.19 end 2026-12-24T09:28:56+0900 load averages: 33.68 62.48 109.80
+plain run=2 exit 0 start 2026-12-24T09:28:56+0900 load averages: 33.68 62.48 109.80 end 2026-12-24T09:29:12+0900 load averages: 31.69 60.65 108.33
+improved run=2 exit 0 start 2026-12-24T09:28:56+0900 load averages: 33.68 62.48 109.80 end 2026-12-24T09:29:12+0900 load averages: 31.69 60.65 108.33
+plain run=3 exit 0 start 2026-12-24T09:29:12+0900 load averages: 31.69 60.65 108.33 end 2026-12-24T09:29:32+0900 load averages: 33.79 59.22 106.70
+improved run=3 exit 0 start 2026-12-24T09:29:12+0900 load averages: 31.69 60.65 108.33 end 2026-12-24T09:29:32+0900 load averages: 33.79 59.22 106.70
+plain run=4 exit 0 start 2026-12-24T09:29:32+0900 load averages: 33.79 59.22 106.70 end 2026-12-24T09:29:51+0900 load averages: 32.06 57.23 104.89
+improved run=4 exit 0 start 2026-12-24T09:29:32+0900 load averages: 33.79 59.22 106.70 end 2026-12-24T09:29:51+0900 load averages: 32.06 57.23 104.89
+plain run=5 exit 0 start 2026-12-24T09:29:51+0900 load averages: 32.06 57.23 104.89 end 2026-12-24T09:30:13+0900 load averages: 32.69 55.80 103.27
+improved run=5 exit 0 start 2026-12-24T09:29:51+0900 load averages: 32.06 57.23 104.89 end 2026-12-24T09:30:13+0900 load averages: 32.69 55.80 103.27
+plain run=6 exit 0 start 2026-12-24T09:30:13+0900 load averages: 32.69 55.80 103.27 end 2026-12-24T09:30:36+0900 load averages: 37.56 55.23 101.70
+improved run=6 exit 0 start 2026-12-24T09:30:13+0900 load averages: 32.69 55.80 103.27 end 2026-12-24T09:30:36+0900 load averages: 37.56 55.23 101.70
+plain run=7 exit 0 start 2026-12-24T09:30:36+0900 load averages: 37.56 55.23 101.70 end 2026-12-24T09:30:51+0900 load averages: 35.21 53.83 100.39
+improved run=7 exit 0 start 2026-12-24T09:30:36+0900 load averages: 37.56 55.23 101.70 end 2026-12-24T09:30:51+0900 load averages: 35.21 53.83 100.39
+done
+executable loop 0cf7237d422ff0d06e01021baa1617cd0c9d4de66bcd209c19f5cef49401c4c9
+loop run=1 exit 0 start 2026-12-24T09:31:01+0900 load averages: 32.85 52.72 99.45 end 2026-12-24T09:31:16+0900 load averages: 29.75 51.06 98.04
+loop run=2 exit 0 start 2026-12-24T09:31:16+0900 load averages: 29.75 51.06 98.04 end 2026-12-24T09:31:30+0900 load averages: 27.41 49.51 96.66
+loop run=3 exit 0 start 2026-12-24T09:31:30+0900 load averages: 27.41 49.51 96.66 end 2026-12-24T09:31:45+0900 load averages: 25.51 48.02 95.31
+loop run=4 exit 0 start 2026-12-24T09:31:45+0900 load averages: 25.51 48.02 95.31 end 2026-12-24T09:31:59+0900 load averages: 22.66 46.29 93.87
+loop run=5 exit 0 start 2026-12-24T09:31:59+0900 load averages: 22.66 46.29 93.87 end 2026-12-24T09:32:13+0900 load averages: 23.27 45.65 93.08
+loop run=6 exit 0 start 2026-12-24T09:32:13+0900 load averages: 23.27 45.65 93.08 end 2026-12-24T09:32:27+0900 load averages: 21.86 44.23 91.75
+loop run=7 exit 0 start 2026-12-24T09:32:27+0900 load averages: 21.86 44.23 91.75 end 2026-12-24T09:32:41+0900 load averages: 18.83 42.47 90.29
+done

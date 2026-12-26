@@ -1,0 +1,18 @@
+// Joint loss for a single choice, in thousandths of the best time.
+// Cap the relative component to limit the leverage of preemption.
+pub fn loss(t: u64, best: u64) -> u64 {
+    if best == 0 || t > 1000000000 {
+        return 2150;
+    }
+    if t <= best {
+        return 0;
+    }
+    let gap = (t - best) * 1000 / best;
+    if gap > 2000 { 2150u64 } else { 150 + gap }
+}
+
+// A prefix leaf stores an inclusive scale and an executor. Code 8
+// requests all the features, including the posting locality sample.
+pub fn early(scale: u32, leaf: [u32; 2]) -> usize {
+    if scale <= leaf[0] && leaf[1] < 8 { leaf[1] as usize } else { 8usize }
+}

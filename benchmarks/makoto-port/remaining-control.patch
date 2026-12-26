@@ -1,0 +1,21 @@
+--- a/crates/kasumi-query/src/group_counts/remaining.rs
++++ b/crates/kasumi-query/src/group_counts/remaining.rs
+@@ -27,4 +27,9 @@
+         return (ok == 1).then_some(next as usize);
+     }
++    // Control build only. Benchmark valid counts with the earlier subtraction.
++    #[cfg(test)]
++    if RUST {
++        return Some(left - count);
++    }
+     left.checked_sub(count)
+ }
+--- a/crates/kasumi-query/src/group_counts/remaining/kernels.rs
++++ b/crates/kasumi-query/src/group_counts/remaining/kernels.rs
+@@ -65,5 +65,5 @@
+         );
+     }
+-    for shape in ["zero", "partial", "last", "invalid", "mixed"] {
++    for shape in ["zero", "partial", "last", "mixed"] {
+         let inputs: Vec<_> = (2..4098usize)
+             .map(|n| {
