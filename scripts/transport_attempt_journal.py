@@ -550,12 +550,8 @@ def produce(root, archive, producer, max_bytes, omit=()):
 
 def read_producer(path, expected_sha256):
     path = transport.rooted(path, file=True)
-    with path.open("rb") as stream:
-        data = stream.read(acceptance.MAX_JSON_BYTES + 1)
-    require(len(data) <= acceptance.MAX_JSON_BYTES
-            and hashlib.sha256(data).hexdigest() == acceptance.checksum(expected_sha256),
-            "native custody producer differs from its external digest")
-    record = acceptance.decode(data)
+    data, record = functional_transport.read_producer_record(
+        path, expected_sha256, "native custody producer differs from its external digest")
     acceptance.exact(record, {"schema", "status", "head", "original_root", "attempts", "script_sha256",
                               "transport"}, "native custody producer")
     require(record["schema"] == PRODUCER_SCHEMA and record["status"] == "passed"
@@ -677,12 +673,8 @@ def admit_checked(archive, producer, producer_sha256, journal_heads, max_bytes, 
                       "total_bytes": facts["total_bytes"]})
 
     def retain(manifest_data):
-        for name, data in (("producer.json", producer_data), ("manifest.json", manifest_data)):
-            with (record / name).open("xb") as stream:
-                os.fchmod(stream.fileno(), 0o600)
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
+        functional_transport.write_private(record / "producer.json", producer_data)
+        functional_transport.write_private(record / "manifest.json", manifest_data)
 
     if os.path.lexists(output):
         # An earlier admission placed a root and may not have concluded. Confirm it where it is.

@@ -390,26 +390,9 @@ def check_archive(archive_path, archive_sha256, manifest_sha256, max_bytes, outp
 def publish(path, value):
     path = fresh(path)
     data = canonical(value)
-    pending = path.with_suffix(path.suffix + ".pending")
-    linked = False
-    try:
-        with pending.open("xb") as stream:
-            os.fchmod(stream.fileno(), 0o600)
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.link(pending, path)
-        linked = True
-        functional_transport.sync_directory(path.parent)
+    with functional_transport.publish_record(path, data) as digest:
         require(path.read_bytes() == data, "assembly record changed during publication")
-        return hashlib.sha256(data).hexdigest()
-    except BaseException:
-        if linked:
-            path.unlink(missing_ok=True)
-        raise
-    finally:
-        pending.unlink(missing_ok=True)
-        functional_transport.sync_directory(path.parent)
+        return digest
 
 
 def archive_facts(archive, archive_sha, manifest, manifest_sha):
@@ -512,13 +495,8 @@ def produce_failure(root, archive, producer, receipt, max_bytes,
 
 def read_producer(path, expected_sha256):
     path = rooted(path, file=True)
-    digest = acceptance.checksum(expected_sha256)
-    with path.open("rb") as stream:
-        data = stream.read(acceptance.MAX_JSON_BYTES + 1)
-    require(len(data) <= acceptance.MAX_JSON_BYTES
-            and hashlib.sha256(data).hexdigest() == digest,
-            "assembly producer differs from external digest")
-    record = acceptance.decode(data)
+    data, record = functional_transport.read_producer_record(
+        path, expected_sha256, "assembly producer differs from external digest")
     acceptance.exact(record, {"schema", "status", "identity", "script_sha256", "transport"},
                      "assembly producer")
     success = record["schema"] == PRODUCER_SCHEMA and record["status"] == "passed"
@@ -613,17 +591,8 @@ def collect(archive, producer, producer_sha256, max_bytes, output):
             and census(restored, max_bytes,
                        require_receipts=record["status"] == "passed")["files"] == manifest["files"],
             "assembly evidence changed before collector publication")
-    with (output / "producer.json").open("xb") as stream:
-        os.fchmod(stream.fileno(), 0o600)
-        stream.write(producer_data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    manifest_data = canonical(manifest)
-    with (output / "manifest.json").open("xb") as stream:
-        os.fchmod(stream.fileno(), 0o600)
-        stream.write(manifest_data)
-        stream.flush()
-        os.fsync(stream.fileno())
+    functional_transport.write_private(output / "producer.json", producer_data)
+    functional_transport.write_private(output / "manifest.json", canonical(manifest))
     require(sha256(output / "producer.json") == producer_sha256
             and sha256(output / "manifest.json") == transport["manifest_sha256"],
             "owned assembly readback metadata differs")

@@ -105,6 +105,23 @@ class AssemblyTransportTests(unittest.TestCase):
         subprocess.run(["tar", "-xpf", str(self.archive), "-C", str(extracted)], check=True)
         self.assertEqual(stat.S_IMODE((extracted / "assembly/empty").stat().st_mode), 0o750)
 
+    def test_publication_only_cleans_up_its_own_files(self):
+        pending = self.producer.with_suffix(".json.pending")
+        pending.write_bytes(b"other producer")
+        with self.assertRaises(FileExistsError):
+            transport.publish(self.producer, IDENTITY)
+        self.assertEqual(pending.read_bytes(), b"other producer")
+        pending.unlink()
+
+        with patch.object(Path, "read_bytes", return_value=b"changed"):
+            with self.assertRaisesRegex(ValueError, "record changed during publication"):
+                transport.publish(self.producer, IDENTITY)
+        self.assertFalse(self.producer.exists())
+        self.assertFalse(pending.exists())
+        digest = transport.publish(self.producer, IDENTITY)
+        self.assertEqual(sha256(self.producer), digest)
+        self.assertEqual(stat.S_IMODE(self.producer.stat().st_mode), 0o600)
+
     def test_external_producer_digest_and_archive_bytes_are_required(self):
         native = self.produce()
         with self.assertRaisesRegex(ValueError, "external digest"):

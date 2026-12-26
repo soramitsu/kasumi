@@ -7,9 +7,7 @@ is published only after the existing exporter verifies and restores every byte.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import stat
@@ -30,42 +28,31 @@ def require(value, message):
         raise ValueError(message)
 
 
-def sync_directory(path):
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
 def publish_receipt(path, value):
     """Make the owned, canonical success marker the last durable write."""
     data = (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
     require(len(data) <= acceptance.MAX_JSON_BYTES, "collector receipt exceeds JSON limit")
-    pending = path.with_suffix(path.suffix + ".pending")
-    with pending.open("xb") as stream:
-        os.fchmod(stream.fileno(), 0o600)
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
-    pending.replace(path)
-    sync_directory(path.parent)
+    owned = path.with_suffix(path.suffix + ".pending")
+    exporter.write_private(owned, data)
+    try:
+        owned = owned.replace(path)
+        exporter.sync_directory(path.parent)
+        require(acceptance.read_json(path) == value, "collector success receipt changed during publication")
+    except BaseException:
+        owned.unlink(missing_ok=True)
+        exporter.sync_directory(path.parent)
+        raise
 
 
 def read_producer(path, expected_sha256):
     """Read one independently downloaded, digest-bound native producer record."""
-    expected_sha256 = acceptance.checksum(expected_sha256)
     path = Path(path)
     require(path.is_absolute() and not path.is_symlink()
             and stat.S_ISREG(path.stat().st_mode),
             "producer record is not an owned absolute regular file")
     path = path.resolve(strict=True)
-    with path.open("rb") as stream:
-        data = stream.read(acceptance.MAX_JSON_BYTES + 1)
-    require(len(data) <= acceptance.MAX_JSON_BYTES
-            and hashlib.sha256(data).hexdigest() == expected_sha256,
-            "producer record length or external digest differs")
-    record = acceptance.decode(data)
+    data, record = exporter.read_producer_record(
+        path, expected_sha256, "producer record length or external digest differs")
     acceptance.exact(record, {"schema", "status", "target", "source", "run",
                               "transport", "exporter_sha256"}, "functional producer")
     require(record["schema"] == exporter.PRODUCER_SCHEMA and record["status"] == "passed"
@@ -136,7 +123,7 @@ def collect(archive, producer_manifest, producer_sha256, max_bytes, output):
     require(output.parent.is_dir(), "collector output parent is absent")
     output.mkdir(mode=0o700)
     output.chmod(0o700)
-    sync_directory(output.parent)
+    exporter.sync_directory(output.parent)
     readback = output / "readback"
     manifest = exporter.check_transport(archive, transport["archive_sha256"],
                                         transport["manifest_sha256"], effective_max_bytes, readback)
@@ -171,14 +158,10 @@ def collect(archive, producer_manifest, producer_sha256, max_bytes, output):
     require({path.name for path in output.iterdir()} == {"readback"},
             "collector output contains an unexpected entry")
     producer_copy = output / "producer.json"
-    with producer_copy.open("xb") as stream:
-        os.fchmod(stream.fileno(), 0o600)
-        stream.write(producer_data)
-        stream.flush()
-        os.fsync(stream.fileno())
+    exporter.write_private(producer_copy, producer_data)
     require(sha256(producer_copy) == producer_sha256,
             "owned producer record differs from external digest")
-    sync_directory(output)
+    exporter.sync_directory(output)
     receipt = {"schema": SCHEMA, "status": "passed",
                "archive": {"path": str(archive), "sha256": transport["archive_sha256"],
                            "bytes": archive.stat().st_size},
@@ -193,16 +176,7 @@ def collect(archive, producer_manifest, producer_sha256, max_bytes, output):
                "total_bytes": manifest["total_bytes"], "max_bytes": effective_max_bytes,
                "collector_sha256": sha256(__file__),
                "exporter_sha256": sha256(exporter.__file__)}
-    receipt_path = output / "receipt.json"
-    try:
-        publish_receipt(receipt_path, receipt)
-        require(acceptance.read_json(receipt_path) == receipt,
-                "collector success receipt changed during publication")
-    except BaseException:
-        receipt_path.unlink(missing_ok=True)
-        receipt_path.with_suffix(receipt_path.suffix + ".pending").unlink(missing_ok=True)
-        sync_directory(output)
-        raise
+    publish_receipt(output / "receipt.json", receipt)
     return receipt
 
 
