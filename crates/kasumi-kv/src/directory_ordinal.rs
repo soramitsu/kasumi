@@ -47,6 +47,11 @@ impl DirectoryReader<'_> {
                     _lease: lease,
                 }));
             }
+            #[cfg(feature = "makoto-directory")]
+            if let Some((index, at)) = makoto::pick(&buffer.bytes, &mut ordinal) {
+                reference = bounds.child_at(&buffer.bytes, info, index, at)?;
+                continue;
+            }
             let mut selected = None;
             let mut at = HEADER_BYTES;
             for index in 0..info.count {
@@ -88,6 +93,13 @@ impl DirectoryReader<'_> {
         loop {
             let info = self.load(&mut buffer, root, reference, &bounds)?;
             if info.level == 0 {
+                #[cfg(feature = "makoto-directory")]
+                if let Some(floor) = makoto::floor(&buffer.bytes, &info, key, false) {
+                    let rank = floor.map_or(0, |found| found.index as u64 + 1);
+                    return ordinal.checked_add(rank).ok_or(CoreError::new(
+                        crate::CoreErrorCause::Corrupt("directory ordinal overflows"),
+                    ));
+                }
                 // Each leaf record contributes one ordinal. The validated
                 // quarter's starting rank counts every key skipped before it.
                 let (indices, mut at) = info.floor_window(&buffer.bytes, key, false)?;
@@ -103,6 +115,19 @@ impl DirectoryReader<'_> {
                 return ordinal.checked_add(rank).ok_or(CoreError::new(
                     crate::CoreErrorCause::Corrupt("directory ordinal overflows"),
                 ));
+            }
+            #[cfg(feature = "makoto-directory")]
+            if let Some(floor) = makoto::floor(&buffer.bytes, &info, key, false) {
+                let Some(found) = floor else {
+                    return Ok(ordinal);
+                };
+                if let Some(before) = makoto::preceding(&buffer.bytes, found.index) {
+                    ordinal = ordinal.checked_add(before).ok_or(CoreError::new(
+                        crate::CoreErrorCause::Corrupt("directory ordinal overflows"),
+                    ))?;
+                    reference = bounds.child_at(&buffer.bytes, info, found.index, found.at)?;
+                    continue;
+                }
             }
             let mut selected = None;
             let mut at = HEADER_BYTES;

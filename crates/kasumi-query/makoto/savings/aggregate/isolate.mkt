@@ -1,0 +1,176 @@
+// Reference 3 compares accelerated work (0) to the original work rule
+// (3) on every layout. Reference 0 compares paid (2) to accelerated
+// work (0) only when all 16 queries selected exactly the same executor.
+fn report(t: &[[u64; 93]], s: usize, p: usize, unchanged: [bool; 8]) -> bool
+    uses io
+    requires t.len() == 24 && (p == 3 || p == 0) && ((s >= 12 && s < 20) || s == 99)
+{
+    let challenger = if p == 3 { 0usize } else { 2usize };
+    let mut ratios = [0u64; 312];
+    let mut count = 0usize;
+    let mut per_run = [0u64; 3];
+    let mut consistent = 0u64;
+    let mut wins = 0u64;
+    let mut ties = 0u64;
+    let mut q1_wins = 0u64;
+    let mut q1_ties = 0u64;
+    let mut trial_wins = 0u64;
+    let mut trial_ties = 0u64;
+    let mut i = 0usize;
+    while i < 8
+        invariant i <= 8 && count <= 312
+        decreases 8 - i
+    {
+        if (s == 99 || s == 12 + i) && (p == 3 || unchanged[i]) {
+            let mut unbeaten = true;
+            let mut r = 0usize;
+            while r < 3
+                invariant r <= 3 && count <= 312
+                decreases 3 - r
+            {
+                let row = t[8 * r + i];
+                let win = row[5 + challenger] < row[5 + p];
+                if !win {
+                    unbeaten = false;
+                }
+                per_run[r] = per_run[r] +% flag(win);
+                wins = wins +% flag(win);
+                ties = ties +% flag(row[5 + challenger] == row[5 + p]);
+                q1_wins = q1_wins +% flag(row[1 + challenger] < row[1 + p]);
+                q1_ties = q1_ties +% flag(row[1 + challenger] == row[1 + p]);
+                let mut j = 0usize;
+                while j < 13
+                    invariant j <= 13 && count <= 312
+                    decreases 13 - j
+                {
+                    if count >= 312 {
+                        return false;
+                    }
+                    let selected = row[29 + 5 * j + challenger];
+                    let other = row[29 + 5 * j + p];
+                    trial_wins = trial_wins +% flag(selected < other);
+                    trial_ties = trial_ties +% flag(selected == other);
+                    insert(&mut ratios, count, ratio(other, selected));
+                    count = count + 1;
+                    j = j + 1;
+                }
+                r = r + 1;
+            }
+            consistent = consistent +% flag(unbeaten);
+        }
+        i = i + 1;
+    }
+    if count == 0 {
+        return p == 0;
+    }
+    if count % 39 != 0 {
+        return false;
+    }
+    let total = count as u64;
+    let runs = total / 13;
+    let lower = ratios[(count - 1) / 2];
+    let upper = ratios[count / 2];
+    print_uint(s as u64);
+    column(p as u64);
+    column(per_run[0]);
+    column(per_run[1]);
+    column(per_run[2]);
+    column(consistent);
+    column(wins);
+    column(ties);
+    column(runs -% wins -% ties);
+    column(q1_wins);
+    column(q1_ties);
+    column(runs -% q1_wins -% q1_ties);
+    column(trial_wins);
+    column(trial_ties);
+    column(total -% trial_wins -% trial_ties);
+    column((lower +% upper +% 1) / 2);
+    column(lower);
+    column(upper);
+    println();
+    true
+}
+fn main() -> u8
+    uses env, fs, io
+{
+    let mut table = [[0u64; 93]; 24];
+    let mut bytes = [0u8; 32768];
+    let mut r = 0usize;
+    while r < 3
+        invariant r <= 3
+        decreases 3 - r
+    {
+        let size = read_panel(r + 1, &mut bytes);
+        if size == 0 || size > 32768 {
+            return 1;
+        }
+        let ok = parse(&bytes[0..size], &mut table, 8 * r);
+        if !ok {
+            return 2;
+        }
+        r = r + 1;
+    }
+    let mut i = 0usize;
+    while i < 24
+        invariant i <= 24
+        decreases 24 - i
+    {
+        if !verify_row(&table[i]) {
+            return 3;
+        }
+        i = i + 1;
+    }
+    let mut path = [0u8; 4096];
+    let n = os_arg(4, &mut path);
+    let mut unchanged = [false; 8];
+    if n > 0 {
+        let size = read_panel(4, &mut bytes);
+        if size == 0 || size > 32768 {
+            return 5;
+        }
+        let mut choices = [[0u64; 15]; 128];
+        let ok = parse_choices(&bytes[0..size], &mut choices, true);
+        if !ok {
+            return 6;
+        }
+        let mut layout = 0usize;
+        while layout < 8
+            invariant layout <= 8
+            decreases 8 - layout
+        {
+            let mut same = true;
+            let mut q = 0usize;
+            while q < 16
+                invariant q <= 16
+                decreases 16 - q
+            {
+                let row = choices[16 * layout + q];
+                if row[2] != row[7] {
+                    same = false;
+                }
+                q = q + 1;
+            }
+            unchanged[layout] = same;
+            layout = layout + 1;
+        }
+    }
+    print_str(
+        "scenario,reference,run1_wins,run2_wins,run3_wins,all_three,median_wins,median_ties,median_losses,q1_wins,q1_ties,q1_losses,trial_wins,trial_ties,trial_losses,paired_median_x100,central_low_x100,central_high_x100",
+    );
+    println();
+    let mut j = 0usize;
+    while j < 9
+        invariant j <= 9
+        decreases 9 - j
+    {
+        let s = if j == 8 { 99usize } else { 12 + j };
+        let a = report(&table, s, 3, unchanged);
+        let b = report(&table, s, 0, unchanged);
+        if !a || !b {
+            return 4;
+        }
+        j = j + 1;
+    }
+    0
+}

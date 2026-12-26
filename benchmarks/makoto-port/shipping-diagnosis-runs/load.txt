@@ -1,0 +1,147 @@
+micro1 1 | 2026-12-23 16:36:25  128.02 125.79 150.23  | 2026-12-23 16:36:57  124.83 125.22 149.18  | exit 0 | 93 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-1 
+micro1 2 | 2026-12-23 16:36:57  124.83 125.22 149.18  | 2026-12-23 16:37:49  152.04 132.96 150.57  | exit 0 | 93 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-1 
+micro1 3 | 2026-12-23 16:37:50  152.04 132.96 150.57  | 2026-12-23 16:38:38  151.78 135.44 150.46  | exit 0 | 93 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-1 
+micro1 4 | 2026-12-23 16:38:38  151.78 135.44 150.46  | 2026-12-23 16:39:45  154.02 139.03 150.68  | exit 0 | 93 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-1 
+micro1 5 | 2026-12-23 16:39:45  154.02 139.03 150.68  | 2026-12-23 16:40:55  174.17 147.96 153.11  | exit 0 | 93 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-1 
+micro2 1 | 2026-12-23 16:43:40  208.35 172.31 162.16  | 2026-12-23 16:46:30  236.83 204.52 177.69  | exit 0 | 126 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-2 f
+micro2 2 | 2026-12-23 16:46:30  236.83 204.52 177.69  | 2026-12-23 16:49:21  252.83 225.77 191.25  | exit 0 | 126 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-2 f
+micro2 3 | 2026-12-23 16:49:22  252.83 225.77 191.25  | 2026-12-23 16:53:20  277.51 249.13 210.12  | exit 0 | 126 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-2 f
+note: micro2 stopped after        4 logs (own processes 4513 and child), superseded by micro3 (opaque state)
+micro3 1 | 2026-12-23 16:55:42  282.58 262.56 221.51  | 2026-12-23 17:00:31  336.80 308.89 254.34  | exit 0 | 126 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-3 f
+micro3 2 | 2026-12-23 17:00:31  336.80 308.89 254.34  | 2026-12-23 17:04:47  331.78 318.89 272.88  | exit 0 | 126 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-3 f
+elig 1 | 2026-12-23 17:07:11  319.17 321.43 281.32  | 2026-12-23 17:07:15  316.60 320.86 281.35  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 2 | 2026-12-23 17:07:16  316.60 320.86 281.35  | 2026-12-23 17:07:18  315.27 320.52 281.46  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 3 | 2026-12-23 17:07:18  315.27 320.52 281.46  | 2026-12-23 17:07:22  315.27 320.52 281.46  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 4 | 2026-12-23 17:07:23  319.97 321.40 282.00  | 2026-12-23 17:07:26  319.97 321.40 282.00  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 5 | 2026-12-23 17:07:27  319.97 321.40 282.00  | 2026-12-23 17:07:30  318.93 321.16 282.15  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 6 | 2026-12-23 17:07:31  318.93 321.16 282.15  | 2026-12-23 17:07:33  318.94 321.13 282.36  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 7 | 2026-12-23 17:07:33  318.94 321.13 282.36  | 2026-12-23 17:07:35  318.94 321.13 282.36  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 8 | 2026-12-23 17:07:35  318.94 321.13 282.36  | 2026-12-23 17:07:38  321.26 321.57 282.75  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 9 | 2026-12-23 17:07:39  321.26 321.57 282.75  | 2026-12-23 17:07:41  321.26 321.57 282.75  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 10 | 2026-12-23 17:07:42  321.26 321.57 282.75  | 2026-12-23 17:07:44  323.32 322.00 283.12  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 11 | 2026-12-23 17:07:45  323.32 322.00 283.12  | 2026-12-23 17:07:47  323.32 322.00 283.12  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 12 | 2026-12-23 17:07:47  323.32 322.00 283.12  | 2026-12-23 17:07:51  327.30 322.84 283.65  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 13 | 2026-12-23 17:07:51  327.30 322.84 283.65  | 2026-12-23 17:07:53  328.88 323.24 284.02  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 14 | 2026-12-23 17:07:54  328.88 323.24 284.02  | 2026-12-23 17:07:56  328.88 323.24 284.02  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 15 | 2026-12-23 17:07:57  328.88 323.24 284.02  | 2026-12-23 17:07:59  330.57 323.69 284.41  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 16 | 2026-12-23 17:08:00  330.57 323.69 284.41  | 2026-12-23 17:08:05  334.21 324.55 284.95  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 17 | 2026-12-23 17:08:06  334.21 324.55 284.95  | 2026-12-23 17:08:09  336.75 325.24 285.42  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 18 | 2026-12-23 17:08:09  336.75 325.24 285.42  | 2026-12-23 17:08:12  336.75 325.24 285.42  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 19 | 2026-12-23 17:08:13  336.21 325.32 285.68  | 2026-12-23 17:08:16  336.21 325.32 285.68  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 20 | 2026-12-23 17:08:16  336.21 325.32 285.68  | 2026-12-23 17:08:19  340.20 326.33 286.27  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 21 | 2026-12-23 17:08:19  340.20 326.33 286.27  | 2026-12-23 17:08:21  340.20 326.33 286.27  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 22 | 2026-12-23 17:08:21  340.20 326.33 286.27  | 2026-12-23 17:08:24  343.23 327.19 286.81  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 23 | 2026-12-23 17:08:26  343.23 327.19 286.81  | 2026-12-23 17:08:30  343.93 327.60 287.19  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+elig 24 | 2026-12-23 17:08:30  343.93 327.60 287.19  | 2026-12-23 17:08:32  343.93 327.60 287.19  | exit 0 | 12 kernels | /private/tmp/claude-501/s/487294313792/scratchpad/ship/bench-ship bench_makoto_eligibility_queries mode=0
+micro3 3 | 2026-12-23 17:04:49  329.95 318.73 273.10  | 2026-12-23 17:08:52  338.45 327.57 288.12  | exit 0 | 126 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-3 f
+micro4 1 | 2026-12-23 17:07:04  324.24 322.45 281.44  | 2026-12-23 17:09:16  333.15 327.19 289.13  | exit 0 | 48 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-4 fwindows_
+micro4 2 | 2026-12-23 17:09:17  333.15 327.19 289.13  | 2026-12-23 17:11:56  373.94 339.82 300.21  | exit 0 | 48 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-4 fwindows_
+micro3 4 | 2026-12-23 17:08:53  333.93 326.81 288.09  | 2026-12-23 17:13:50  356.32 347.38 308.44  | exit 0 | 126 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-3 f
+micro4 3 | 2026-12-23 17:11:57  373.94 339.82 300.21  | 2026-12-23 17:14:18  356.62 348.30 310.12  | exit 0 | 48 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-4 fwindows_
+micro4 4 | 2026-12-23 17:14:18  356.62 348.30 310.12  | 2026-12-23 17:16:35  336.97 339.59 312.01  | exit 0 | 48 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-4 fwindows_
+micro3 5 | 2026-12-23 17:13:52  355.97 347.46 308.69  | 2026-12-23 17:18:45  348.01 342.83 317.21  | exit 0 | 126 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-3 f
+micro4 5 | 2026-12-23 17:16:36  336.97 339.59 312.01  | 2026-12-23 17:19:21  398.67 357.23 323.56  | exit 0 | 48 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-4 fwindows_
+micro6 5 | 2026-12-23 17:32:50  345.95 350.93 339.59  | 2026-12-23 17:39:32  368.83 375.37 356.76  | exit 0 | 138 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-6 f (parallel 5)
+micro6 1 | 2026-12-23 17:32:50  345.95 350.93 339.59  | 2026-12-23 17:39:40  366.33 374.63 356.71  | exit 0 | 138 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-6 f (parallel 5)
+micro6 3 | 2026-12-23 17:32:50  345.95 350.93 339.59  | 2026-12-23 17:39:44  365.18 374.26 356.69  | exit 0 | 138 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-6 f (parallel 5)
+micro6 4 | 2026-12-23 17:32:50  345.95 350.93 339.59  | 2026-12-23 17:39:44  365.18 374.26 356.69  | exit 0 | 138 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-6 f (parallel 5)
+micro6 2 | 2026-12-23 17:32:50  345.95 350.93 339.59  | 2026-12-23 17:39:47  365.18 374.26 356.69  | exit 0 | 138 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-6 f (parallel 5)
+range-makoto 1 | 2026-12-23 17:44:10  414.34 378.11 361.42  | 2026-12-23 17:44:11  414.34 378.11 361.42  | exit 0 | 32 kernels | bin-range-makoto bench_makoto_range_queries
+range-rust 1 | 2026-12-23 17:44:11  414.34 378.11 361.42  | 2026-12-23 17:44:15  416.71 379.21 361.90  | exit 0 | 32 kernels | bin-range-rust bench_makoto_range_queries
+range-swap 1 | 2026-12-23 17:44:15  416.71 379.21 361.90  | 2026-12-23 17:44:17  416.71 379.21 361.90  | exit 0 | 32 kernels | bin-range-swap bench_makoto_range_queries
+range-same 1 | 2026-12-23 17:44:17  416.71 379.21 361.90  | 2026-12-23 17:44:21  414.49 379.37 362.06  | exit 0 | 32 kernels | bin-range-same bench_makoto_range_queries
+range-rust 2 | 2026-12-23 17:44:21  414.49 379.37 362.06  | 2026-12-23 17:44:25  413.97 379.84 362.33  | exit 0 | 32 kernels | bin-range-rust bench_makoto_range_queries
+range-swap 2 | 2026-12-23 17:44:25  413.97 379.84 362.33  | 2026-12-23 17:44:26  413.97 379.84 362.33  | exit 0 | 32 kernels | bin-range-swap bench_makoto_range_queries
+range-same 2 | 2026-12-23 17:44:26  413.97 379.84 362.33  | 2026-12-23 17:44:30  411.25 379.85 362.43  | exit 0 | 32 kernels | bin-range-same bench_makoto_range_queries
+range-makoto 2 | 2026-12-23 17:44:30  411.25 379.85 362.43  | 2026-12-23 17:44:33  412.83 380.69 362.83  | exit 0 | 32 kernels | bin-range-makoto bench_makoto_range_queries
+range-swap 3 | 2026-12-23 17:44:33  412.83 380.69 362.83  | 2026-12-23 17:44:36  412.83 380.69 362.83  | exit 0 | 32 kernels | bin-range-swap bench_makoto_range_queries
+range-same 3 | 2026-12-23 17:44:36  412.83 380.69 362.83  | 2026-12-23 17:44:39  411.73 381.00 363.05  | exit 0 | 32 kernels | bin-range-same bench_makoto_range_queries
+range-makoto 3 | 2026-12-23 17:44:39  411.73 381.00 363.05  | 2026-12-23 17:44:44  413.11 381.80 363.43  | exit 0 | 32 kernels | bin-range-makoto bench_makoto_range_queries
+range-rust 3 | 2026-12-23 17:44:44  413.11 381.80 363.43  | 2026-12-23 17:44:46  413.11 381.80 363.43  | exit 0 | 32 kernels | bin-range-rust bench_makoto_range_queries
+range-same 4 | 2026-12-23 17:44:46  413.11 381.80 363.43  | 2026-12-23 17:44:48  413.11 381.80 363.43  | exit 0 | 32 kernels | bin-range-same bench_makoto_range_queries
+range-makoto 4 | 2026-12-23 17:44:48  413.11 381.80 363.43  | 2026-12-23 17:44:51  411.50 381.98 363.60  | exit 0 | 32 kernels | bin-range-makoto bench_makoto_range_queries
+range-rust 4 | 2026-12-23 17:44:51  411.50 381.98 363.60  | 2026-12-23 17:44:56  409.30 382.01 363.72  | exit 0 | 32 kernels | bin-range-rust bench_makoto_range_queries
+range-swap 4 | 2026-12-23 17:44:56  409.30 382.01 363.72  | 2026-12-23 17:44:58  409.91 382.59 364.04  | exit 0 | 32 kernels | bin-range-swap bench_makoto_range_queries
+range-makoto 5 | 2026-12-23 17:44:59  409.91 382.59 364.04  | 2026-12-23 17:45:01  409.91 382.59 364.04  | exit 0 | 32 kernels | bin-range-makoto bench_makoto_range_queries
+range-rust 5 | 2026-12-23 17:45:01  409.91 382.59 364.04  | 2026-12-23 17:45:03  409.91 382.59 364.04  | exit 0 | 32 kernels | bin-range-rust bench_makoto_range_queries
+range-swap 5 | 2026-12-23 17:45:03  409.91 382.59 364.04  | 2026-12-23 17:45:07  407.20 382.48 364.11  | exit 0 | 32 kernels | bin-range-swap bench_makoto_range_queries
+range-same 5 | 2026-12-23 17:45:07  407.20 382.48 364.11  | 2026-12-23 17:45:09  408.38 383.14 364.44  | exit 0 | 32 kernels | bin-range-same bench_makoto_range_queries
+range-rust 6 | 2026-12-23 17:45:09  408.38 383.14 364.44  | 2026-12-23 17:45:12  408.38 383.14 364.44  | exit 0 | 32 kernels | bin-range-rust bench_makoto_range_queries
+range-swap 6 | 2026-12-23 17:45:12  408.38 383.14 364.44  | 2026-12-23 17:45:16  404.43 382.74 364.41  | exit 0 | 32 kernels | bin-range-swap bench_makoto_range_queries
+range-same 6 | 2026-12-23 17:45:16  404.43 382.74 364.41  | 2026-12-23 17:45:19  403.99 383.01 364.61  | exit 0 | 32 kernels | bin-range-same bench_makoto_range_queries
+range-makoto 6 | 2026-12-23 17:45:19  403.99 383.01 364.61  | 2026-12-23 17:45:22  403.99 383.01 364.61  | exit 0 | 32 kernels | bin-range-makoto bench_makoto_range_queries
+range-swap 7 | 2026-12-23 17:45:22  403.99 383.01 364.61  | 2026-12-23 17:45:24  405.11 383.59 364.93  | exit 0 | 32 kernels | bin-range-swap bench_makoto_range_queries
+range-same 7 | 2026-12-23 17:45:25  405.11 383.59 364.93  | 2026-12-23 17:45:28  405.11 383.59 364.93  | exit 0 | 32 kernels | bin-range-same bench_makoto_range_queries
+range-makoto 7 | 2026-12-23 17:45:28  405.11 383.59 364.93  | 2026-12-23 17:45:31  406.55 384.24 365.27  | exit 0 | 32 kernels | bin-range-makoto bench_makoto_range_queries
+range-rust 7 | 2026-12-23 17:45:31  406.55 384.24 365.27  | 2026-12-23 17:45:34  404.66 384.22 365.37  | exit 0 | 32 kernels | bin-range-rust bench_makoto_range_queries
+xlto6 1 | 2026-12-23 17:39:47  365.18 374.26 356.69  | 2026-12-23 17:45:35  404.66 384.22 365.37  | exit 0 | 138 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-6-xlto f (parallel 5)
+xlto6 4 | 2026-12-23 17:39:47  365.18 374.26 356.69  | 2026-12-23 17:45:36  404.66 384.22 365.37  | exit 0 | 138 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-6-xlto f (parallel 5)
+range-same 8 | 2026-12-23 17:45:34  404.66 384.22 365.37  | 2026-12-23 17:45:37  404.66 384.22 365.37  | exit 0 | 32 kernels | bin-range-same bench_makoto_range_queries
+range-makoto 8 | 2026-12-23 17:45:37  404.66 384.22 365.37  | 2026-12-23 17:45:39  400.12 383.62 365.27  | exit 0 | 32 kernels | bin-range-makoto bench_makoto_range_queries
+range-rust 8 | 2026-12-23 17:45:39  400.12 383.62 365.27  | 2026-12-23 17:45:41  400.12 383.62 365.27  | exit 0 | 32 kernels | bin-range-rust bench_makoto_range_queries
+range-swap 8 | 2026-12-23 17:45:41  400.12 383.62 365.27  | 2026-12-23 17:45:43  400.12 383.62 365.27  | exit 0 | 32 kernels | bin-range-swap bench_makoto_range_queries
+xlto6 5 | 2026-12-23 17:39:47  365.18 374.26 356.69  | 2026-12-23 17:45:44  399.87 383.84 365.45  | exit 0 | 138 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-6-xlto f (parallel 5)
+range-makoto 9 | 2026-12-23 17:45:43  400.12 383.62 365.27  | 2026-12-23 17:45:44  399.87 383.84 365.45  | exit 0 | 32 kernels | bin-range-makoto bench_makoto_range_queries
+range-rust 9 | 2026-12-23 17:45:44  399.87 383.84 365.45  | 2026-12-23 17:45:46  399.87 383.84 365.45  | exit 0 | 32 kernels | bin-range-rust bench_makoto_range_queries
+xlto6 2 | 2026-12-23 17:39:47  365.18 374.26 356.69  | 2026-12-23 17:45:47  399.87 383.84 365.45  | exit 0 | 138 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-6-xlto f (parallel 5)
+range-swap 9 | 2026-12-23 17:45:47  399.87 383.84 365.45  | 2026-12-23 17:45:49  399.40 384.01 365.62  | exit 0 | 32 kernels | bin-range-swap bench_makoto_range_queries
+range-same 9 | 2026-12-23 17:45:49  399.40 384.01 365.62  | 2026-12-23 17:45:52  399.40 384.01 365.62  | exit 0 | 32 kernels | bin-range-same bench_makoto_range_queries
+xlto6 3 | 2026-12-23 17:39:47  365.18 374.26 356.69  | 2026-12-23 17:45:53  399.40 384.01 365.62  | exit 0 | 138 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-6-xlto f (parallel 5)
+pad-0 1 | 2026-12-23 17:46:14  392.03 383.68 366.04  | 2026-12-23 17:46:16  392.03 383.68 366.04  | exit 0 | 32 kernels | bin-range-same, 0 bytes of padding
+pad-16 1 | 2026-12-23 17:46:16  392.03 383.68 366.04  | 2026-12-23 17:46:18  392.03 383.68 366.04  | exit 0 | 32 kernels | bin-range-same, 16 bytes of padding
+pad-32 1 | 2026-12-23 17:46:18  392.03 383.68 366.04  | 2026-12-23 17:46:20  389.63 383.32 366.02  | exit 0 | 32 kernels | bin-range-same, 32 bytes of padding
+pad-48 1 | 2026-12-23 17:46:20  389.63 383.32 366.02  | 2026-12-23 17:46:23  389.63 383.32 366.02  | exit 0 | 32 kernels | bin-range-same, 48 bytes of padding
+pad-64 1 | 2026-12-23 17:46:23  389.63 383.32 366.02  | 2026-12-23 17:46:25  393.10 384.14 366.41  | exit 0 | 32 kernels | bin-range-same, 64 bytes of padding
+pad-80 1 | 2026-12-23 17:46:25  393.10 384.14 366.41  | 2026-12-23 17:46:27  393.10 384.14 366.41  | exit 0 | 32 kernels | bin-range-same, 80 bytes of padding
+pad-96 1 | 2026-12-23 17:46:27  393.10 384.14 366.41  | 2026-12-23 17:46:28  393.10 384.14 366.41  | exit 0 | 32 kernels | bin-range-same, 96 bytes of padding
+pad-112 1 | 2026-12-23 17:46:28  393.10 384.14 366.41  | 2026-12-23 17:46:31  399.50 385.62 367.04  | exit 0 | 32 kernels | bin-range-same, 112 bytes of padding
+pad-0 2 | 2026-12-23 17:46:31  399.50 385.62 367.04  | 2026-12-23 17:46:33  399.50 385.62 367.04  | exit 0 | 32 kernels | bin-range-same, 0 bytes of padding
+pad-16 2 | 2026-12-23 17:46:33  399.50 385.62 367.04  | 2026-12-23 17:46:35  399.94 385.94 367.26  | exit 0 | 32 kernels | bin-range-same, 16 bytes of padding
+pad-32 2 | 2026-12-23 17:46:35  399.94 385.94 367.26  | 2026-12-23 17:46:36  399.94 385.94 367.26  | exit 0 | 32 kernels | bin-range-same, 32 bytes of padding
+pad-48 2 | 2026-12-23 17:46:36  399.94 385.94 367.26  | 2026-12-23 17:46:38  399.94 385.94 367.26  | exit 0 | 32 kernels | bin-range-same, 48 bytes of padding
+pad-64 2 | 2026-12-23 17:46:38  399.94 385.94 367.26  | 2026-12-23 17:46:41  399.06 385.99 367.38  | exit 0 | 32 kernels | bin-range-same, 64 bytes of padding
+pad-80 2 | 2026-12-23 17:46:41  399.06 385.99 367.38  | 2026-12-23 17:46:42  399.06 385.99 367.38  | exit 0 | 32 kernels | bin-range-same, 80 bytes of padding
+pad-96 2 | 2026-12-23 17:46:43  399.06 385.99 367.38  | 2026-12-23 17:46:44  401.06 386.62 367.72  | exit 0 | 32 kernels | bin-range-same, 96 bytes of padding
+pad-112 2 | 2026-12-23 17:46:44  401.06 386.62 367.72  | 2026-12-23 17:46:47  401.06 386.62 367.72  | exit 0 | 32 kernels | bin-range-same, 112 bytes of padding
+pad-0 3 | 2026-12-23 17:46:47  401.06 386.62 367.72  | 2026-12-23 17:46:49  400.89 386.83 367.90  | exit 0 | 32 kernels | bin-range-same, 0 bytes of padding
+pad-16 3 | 2026-12-23 17:46:49  400.89 386.83 367.90  | 2026-12-23 17:46:51  400.89 386.83 367.90  | exit 0 | 32 kernels | bin-range-same, 16 bytes of padding
+pad-32 3 | 2026-12-23 17:46:51  400.89 386.83 367.90  | 2026-12-23 17:46:53  400.89 386.83 367.90  | exit 0 | 32 kernels | bin-range-same, 32 bytes of padding
+pad-48 3 | 2026-12-23 17:46:53  400.89 386.83 367.90  | 2026-12-23 17:46:56  399.94 386.86 368.02  | exit 0 | 32 kernels | bin-range-same, 48 bytes of padding
+pad-64 3 | 2026-12-23 17:46:56  399.94 386.86 368.02  | 2026-12-23 17:46:58  399.94 386.86 368.02  | exit 0 | 32 kernels | bin-range-same, 64 bytes of padding
+pad-80 3 | 2026-12-23 17:46:58  401.07 387.31 368.29  | 2026-12-23 17:47:01  401.07 387.31 368.29  | exit 0 | 32 kernels | bin-range-same, 80 bytes of padding
+pad-96 3 | 2026-12-23 17:47:01  401.07 387.31 368.29  | 2026-12-23 17:47:04  399.62 387.24 368.38  | exit 0 | 32 kernels | bin-range-same, 96 bytes of padding
+pad-112 3 | 2026-12-23 17:47:04  399.62 387.24 368.38  | 2026-12-23 17:47:07  399.62 387.24 368.38  | exit 0 | 32 kernels | bin-range-same, 112 bytes of padding
+pad-0 4 | 2026-12-23 17:47:07  399.62 387.24 368.38  | 2026-12-23 17:47:10  396.05 386.70 368.30  | exit 0 | 32 kernels | bin-range-same, 0 bytes of padding
+pad-16 4 | 2026-12-23 17:47:10  396.05 386.70 368.30  | 2026-12-23 17:47:12  396.05 386.70 368.30  | exit 0 | 32 kernels | bin-range-same, 16 bytes of padding
+pad-32 4 | 2026-12-23 17:47:12  396.05 386.70 368.30  | 2026-12-23 17:47:14  391.80 385.98 368.15  | exit 0 | 32 kernels | bin-range-same, 32 bytes of padding
+pad-48 4 | 2026-12-23 17:47:15  391.80 385.98 368.15  | 2026-12-23 17:47:17  391.80 385.98 368.15  | exit 0 | 32 kernels | bin-range-same, 48 bytes of padding
+pad-64 4 | 2026-12-23 17:47:17  391.80 385.98 368.15  | 2026-12-23 17:47:19  389.01 385.50 368.08  | exit 0 | 32 kernels | bin-range-same, 64 bytes of padding
+pad-80 4 | 2026-12-23 17:47:19  389.01 385.50 368.08  | 2026-12-23 17:47:19  389.01 385.50 368.08  | exit 0 | 32 kernels | bin-range-same, 80 bytes of padding
+pad-96 4 | 2026-12-23 17:47:19  389.01 385.50 368.08  | 2026-12-23 17:47:22  389.01 385.50 368.08  | exit 0 | 32 kernels | bin-range-same, 96 bytes of padding
+pad-112 4 | 2026-12-23 17:47:22  389.01 385.50 368.08  | 2026-12-23 17:47:23  389.01 385.50 368.08  | exit 0 | 32 kernels | bin-range-same, 112 bytes of padding
+micro7 1 | 2026-12-23 17:49:28  360.44 377.09 367.21  | 2026-12-23 17:49:28  360.44 377.09 367.21  | exit 0 | 0 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-7 gpredict (parallel 5)
+micro7 3 | 2026-12-23 17:49:28  360.44 377.09 367.21  | 2026-12-23 17:49:28  360.44 377.09 367.21  | exit 0 | 0 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-7 gpredict (parallel 5)
+micro7 4 | 2026-12-23 17:49:28  360.44 377.09 367.21  | 2026-12-23 17:49:28  360.44 377.09 367.21  | exit 0 | 0 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-7 gpredict (parallel 5)
+micro7 2 | 2026-12-23 17:49:28  360.44 377.09 367.21  | 2026-12-23 17:49:28  360.44 377.09 367.21  | exit 0 | 0 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-7 gpredict (parallel 5)
+micro7 5 | 2026-12-23 17:49:28  360.44 377.09 367.21  | 2026-12-23 17:49:28  360.44 377.09 367.21  | exit 0 | 0 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-7 gpredict (parallel 5)
+micro7 1-5 above: no case matched the filter (0 kernels), not measurements; cases renamed fdispatch, tag micro8
+micro8 3 | 2026-12-23 17:51:07  366.66 374.16 367.12  | 2026-12-23 17:55:23  425.76 383.41 371.20  | exit 0 | 120 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-8 fdispatch (parallel 5)
+micro8 5 | 2026-12-23 17:51:07  366.66 374.16 367.12  | 2026-12-23 17:55:24  431.55 385.31 371.94  | exit 0 | 120 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-8 fdispatch (parallel 5)
+micro8 2 | 2026-12-23 17:51:07  366.66 374.16 367.12  | 2026-12-23 17:55:29  436.55 387.12 372.66  | exit 0 | 120 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-8 fdispatch (parallel 5)
+micro8 1 | 2026-12-23 17:51:07  366.66 374.16 367.12  | 2026-12-23 17:55:29  436.55 387.12 372.66  | exit 0 | 120 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-8 fdispatch (parallel 5)
+micro8 4 | 2026-12-23 17:51:07  366.66 374.16 367.12  | 2026-12-23 17:55:37  427.69 386.10 372.39  | exit 0 | 120 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-micro-8 fdispatch (parallel 5)
+word1r1 5 | 2026-12-23 17:59:05  391.70 383.76 374.07  | 2026-12-23 17:59:12  391.80 383.91 374.18  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r1 1 | 2026-12-23 17:59:05  391.70 383.76 374.07  | 2026-12-23 17:59:12  391.80 383.91 374.18  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r1 2 | 2026-12-23 17:59:05  391.70 383.76 374.07  | 2026-12-23 17:59:12  391.80 383.91 374.18  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r1 3 | 2026-12-23 17:59:05  391.70 383.76 374.07  | 2026-12-23 17:59:13  391.80 383.91 374.18  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r1 4 | 2026-12-23 17:59:05  391.70 383.76 374.07  | 2026-12-23 17:59:13  391.80 383.91 374.18  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r2 1 | 2026-12-23 17:59:13  391.80 383.91 374.18  | 2026-12-23 17:59:17  390.86 383.85 374.21  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r2 4 | 2026-12-23 17:59:13  391.80 383.91 374.18  | 2026-12-23 17:59:19  395.59 384.95 374.66  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r2 5 | 2026-12-23 17:59:13  391.80 383.91 374.18  | 2026-12-23 17:59:19  395.59 384.95 374.66  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r2 2 | 2026-12-23 17:59:13  391.80 383.91 374.18  | 2026-12-23 17:59:20  395.59 384.95 374.66  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r2 3 | 2026-12-23 17:59:13  391.80 383.91 374.18  | 2026-12-23 17:59:21  395.59 384.95 374.66  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r3 3 | 2026-12-23 17:59:21  395.59 384.95 374.66  | 2026-12-23 17:59:26  394.43 384.88 374.70  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r3 5 | 2026-12-23 17:59:21  395.59 384.95 374.66  | 2026-12-23 17:59:26  394.43 384.88 374.70  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r3 2 | 2026-12-23 17:59:21  395.59 384.95 374.66  | 2026-12-23 17:59:27  394.43 384.88 374.70  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r3 4 | 2026-12-23 17:59:21  395.59 384.95 374.66  | 2026-12-23 17:59:27  394.43 384.88 374.70  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)
+word1r3 1 | 2026-12-23 17:59:21  395.59 384.95 374.66  | 2026-12-23 17:59:28  394.43 384.88 374.70  | exit 0 | 15 kernels | /private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/bin-word-1  (parallel 5)

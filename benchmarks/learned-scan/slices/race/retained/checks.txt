@@ -1,0 +1,1 @@
+Passed 1280 queries each for scans, folded links, retained tags, packed links and adaptive lookup, plus shape and corrupt-link checks.

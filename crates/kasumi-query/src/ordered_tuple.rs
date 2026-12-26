@@ -3,57 +3,201 @@
 //! budget remains a valid unique tuple and keeps its generation's fallback.
 use crate::{FieldValue, Record, Scalar, structured::record_value};
 use kasumi_types::{IndexField, Result};
+use std::{cmp::Ordering, ops::Bound};
 
 /// Leaves room for the collection and fixed ordinal in a 1 KiB page key.
 pub const MAX_ORDERED_TUPLE_BYTES: usize = 720;
 pub const ORDERED_TUPLE_WINDOW: usize = 16;
 pub type OrderedTupleWindow = Vec<(Vec<u8>, String)>;
 
-pub(crate) fn check_window(
-    rows: &[(Vec<u8>, String)],
-    lower: std::ops::Bound<&[u8]>,
-    upper: std::ops::Bound<&[u8]>,
-    descending: bool,
-) -> Result<()> {
-    use std::ops::RangeBounds;
-    let corrupt = || {
-        kasumi_types::Error::new(
-            kasumi_types::ErrorCode::Corruption,
-            "compound directory returned an invalid ordered window",
-        )
-    };
-    if rows.len() > ORDERED_TUPLE_WINDOW {
-        return Err(corrupt());
-    }
-    let mut previous = None;
-    for (key, id) in rows {
-        if key.is_empty()
-            || key.len() > MAX_ORDERED_TUPLE_BYTES
-            || !RangeBounds::<[u8]>::contains(&(lower, upper), key.as_slice())
-            || previous.is_some_and(|last: &[u8]| {
-                if descending {
-                    last <= key.as_slice()
-                } else {
-                    last >= key.as_slice()
-                }
-            })
-            || kasumi_types::validate_name(id).is_err()
-        {
+#[cfg(feature = "makoto-tuples")]
+mod makoto;
+#[cfg(feature = "makoto-tuples")]
+use makoto::Makoto as Selected;
+#[cfg(not(feature = "makoto-tuples"))]
+type Selected = Rust;
+
+// Select byte comparisons and row validation independently of encoding.
+#[cfg(feature = "makoto-seek")]
+type Seek = Selected;
+#[cfg(not(feature = "makoto-seek"))]
+type Seek = Rust;
+
+#[cfg(all(test, feature = "makoto-tuples"))]
+mod bench;
+#[cfg(all(test, feature = "makoto-tuples"))]
+mod parity;
+#[cfg(test)]
+mod window_tests;
+
+// Keep scalar normalization, missing fields, resource limits and errors
+// identical. Only the codec and byte-order decisions vary by implementation.
+trait Codec: Default {
+    fn len(&self) -> usize;
+    fn part(&mut self, value: FieldValue<'_>) -> bool;
+    fn finish(self) -> Vec<u8>;
+    fn inclusive(complete: bool, requested: bool, lower: bool) -> bool;
+    fn compare(a: &[u8], b: &[u8]) -> Ordering;
+    fn valid_row(
+        key: &[u8],
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        previous: Option<&[u8]>,
+        descending: bool,
+    ) -> bool;
+
+    fn check_window(
+        rows: &[(Vec<u8>, String)],
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        descending: bool,
+    ) -> Result<()> {
+        let corrupt = || {
+            kasumi_types::Error::new(
+                kasumi_types::ErrorCode::Corruption,
+                "compound directory returned an invalid ordered window",
+            )
+        };
+        if rows.len() > ORDERED_TUPLE_WINDOW {
             return Err(corrupt());
         }
-        previous = Some(key);
+        // Strict order between every adjacent pair makes the two extrema
+        // sufficient for range membership. A singleton needs both bounds.
+        let last = rows.len().saturating_sub(1);
+        let (min, max) = if descending { (last, 0) } else { (0, last) };
+        let mut previous: Option<&[u8]> = None;
+        for (i, (key, id)) in rows.iter().enumerate() {
+            let lo = if i == min { lower } else { Bound::Unbounded };
+            let hi = if i == max { upper } else { Bound::Unbounded };
+            if !Self::valid_row(key, lo, hi, previous, descending)
+                || kasumi_types::validate_name(id).is_err()
+            {
+                return Err(corrupt());
+            }
+            previous = Some(key);
+        }
+        Ok(())
     }
-    Ok(())
+
+    fn parts(key: &[Scalar], keep_prefix: bool) -> (Vec<u8>, bool) {
+        let mut result = Self::default();
+        for scalar in key {
+            let value = if *scalar == Scalar::UpperBound {
+                FieldValue {
+                    tag: 6,
+                    bytes: std::borrow::Cow::Borrowed(&[]),
+                }
+            } else {
+                FieldValue::from_scalar(scalar)
+            };
+            if (!keep_prefix && value.bytes.len() > MAX_ORDERED_TUPLE_BYTES - result.len())
+                || !result.part(value)
+            {
+                return (result.finish(), false);
+            }
+        }
+        (result.finish(), true)
+    }
+
+    fn encode(key: &[Scalar]) -> Option<Vec<u8>> {
+        let (result, complete) = Self::parts(key, false);
+        complete.then_some(result)
+    }
+
+    /// Every stored key is at most M bytes. For a longer limit, a stored key
+    /// equal to its first M bytes sorts strictly before the complete limit.
+    /// This remains true if the cut splits a zero escape or a tuple terminator.
+    fn range_bound(bound: &Bound<Vec<Scalar>>, lower: bool) -> Bound<Vec<u8>> {
+        let (key, inclusive) = match bound {
+            Bound::Included(key) => (key, true),
+            Bound::Excluded(key) => (key, false),
+            Bound::Unbounded => return Bound::Unbounded,
+        };
+        let (prefix, complete) = Self::parts(key, true);
+        let inclusive = Self::inclusive(complete, inclusive, lower);
+        if inclusive {
+            Bound::Included(prefix)
+        } else {
+            Bound::Excluded(prefix)
+        }
+    }
+
+    /// Compare an entire native key against an oversized typed tuple without
+    /// materializing the latter. Equal prefixes sort before the longer tuple.
+    fn compare_overflow<Order: Codec>(native: &[u8], overflow: &[Scalar]) -> Ordering {
+        let (prefix, complete) = Self::parts(overflow, true);
+        debug_assert!(!complete);
+        Order::compare(native, &prefix).then(Ordering::Less)
+    }
+
+    /// Encode the same logical key directly from a live or archived projection.
+    fn ordered_record_tuple(fields: &[IndexField], record: Record<'_>) -> Result<Option<Vec<u8>>> {
+        let mut result = Self::default();
+        for field in fields {
+            let Some(value) = record_value(record, &field.path) else {
+                return Ok(None);
+            };
+            let value = FieldValue::predicate(value, field.kind)?;
+            if value.bytes.len() > MAX_ORDERED_TUPLE_BYTES - result.len() || !result.part(value) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(result.finish()))
+    }
 }
 
-fn part(out: &mut Vec<u8>, value: FieldValue<'_>) -> bool {
-    let mut push = |byte| {
-        if out.len() == MAX_ORDERED_TUPLE_BYTES {
-            return false;
-        }
-        out.push(byte);
-        true
-    };
+#[cfg(any(test, not(feature = "makoto-seek")))]
+#[derive(Default)]
+struct Rust(Vec<u8>);
+
+#[cfg(any(test, not(feature = "makoto-seek")))]
+impl Codec for Rust {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn part(&mut self, value: FieldValue<'_>) -> bool {
+        let out = &mut self.0;
+
+        let mut push = |byte| {
+            if out.len() == MAX_ORDERED_TUPLE_BYTES {
+                return false;
+            }
+            out.push(byte);
+            true
+        };
+        rust_part(value, &mut push)
+    }
+
+    fn finish(self) -> Vec<u8> {
+        self.0
+    }
+
+    fn inclusive(complete: bool, requested: bool, lower: bool) -> bool {
+        if complete { requested } else { !lower }
+    }
+
+    fn compare(a: &[u8], b: &[u8]) -> Ordering {
+        a.cmp(b)
+    }
+
+    fn valid_row(
+        key: &[u8],
+        lower: Bound<&[u8]>,
+        upper: Bound<&[u8]>,
+        previous: Option<&[u8]>,
+        descending: bool,
+    ) -> bool {
+        use std::ops::RangeBounds;
+        !key.is_empty()
+            && key.len() <= MAX_ORDERED_TUPLE_BYTES
+            && RangeBounds::<[u8]>::contains(&(lower, upper), key)
+            && previous.is_none_or(|last| if descending { last > key } else { last < key })
+    }
+}
+
+#[cfg(any(test, not(feature = "makoto-seek")))]
+fn rust_part(value: FieldValue<'_>, mut push: impl FnMut(u8) -> bool) -> bool {
     if !push(value.tag) {
         return false;
     }
@@ -70,74 +214,30 @@ fn part(out: &mut Vec<u8>, value: FieldValue<'_>) -> bool {
     true
 }
 
-fn parts(key: &[Scalar], keep_prefix: bool) -> (Vec<u8>, bool) {
-    let mut result = Vec::new();
-    for scalar in key {
-        let value = if *scalar == Scalar::UpperBound {
-            FieldValue {
-                tag: 6,
-                bytes: std::borrow::Cow::Borrowed(&[]),
-            }
-        } else {
-            FieldValue::from_scalar(scalar)
-        };
-        if (!keep_prefix && value.bytes.len() > MAX_ORDERED_TUPLE_BYTES - result.len())
-            || !part(&mut result, value)
-        {
-            return (result, false);
-        }
-    }
-    (result, true)
+pub(crate) fn check_window(
+    rows: &[(Vec<u8>, String)],
+    lower: Bound<&[u8]>,
+    upper: Bound<&[u8]>,
+    descending: bool,
+) -> Result<()> {
+    Seek::check_window(rows, lower, upper, descending)
 }
 
 pub(crate) fn encode(key: &[Scalar]) -> Option<Vec<u8>> {
-    let (result, complete) = parts(key, false);
-    complete.then_some(result)
+    Selected::encode(key)
 }
 
-/// Every stored key is at most M bytes. For a longer limit, a stored key
-/// equal to its first M bytes sorts strictly before the complete limit.
-/// This remains true if the cut splits a zero escape or a tuple terminator.
-pub(crate) fn range_bound(
-    bound: &std::ops::Bound<Vec<Scalar>>,
-    lower: bool,
-) -> std::ops::Bound<Vec<u8>> {
-    use std::ops::Bound;
-    let (key, inclusive) = match bound {
-        Bound::Included(key) => (key, true),
-        Bound::Excluded(key) => (key, false),
-        Bound::Unbounded => return Bound::Unbounded,
-    };
-    let (prefix, complete) = parts(key, true);
-    let inclusive = if complete { inclusive } else { !lower };
-    if inclusive {
-        Bound::Included(prefix)
-    } else {
-        Bound::Excluded(prefix)
-    }
+pub(crate) fn range_bound(bound: &Bound<Vec<Scalar>>, lower: bool) -> Bound<Vec<u8>> {
+    Selected::range_bound(bound, lower)
 }
 
-/// Compare an entire native key against an oversized typed tuple without
-/// materializing the latter. Equal prefixes sort before the longer tuple.
-pub(crate) fn compare_overflow(native: &[u8], overflow: &[Scalar]) -> std::cmp::Ordering {
-    let (prefix, complete) = parts(overflow, true);
-    debug_assert!(!complete);
-    native.cmp(&prefix).then(std::cmp::Ordering::Less)
+pub(crate) fn compare_overflow(native: &[u8], overflow: &[Scalar]) -> Ordering {
+    Selected::compare_overflow::<Seek>(native, overflow)
 }
 
 /// Encode the same logical key directly from a live or archived projection.
 pub fn ordered_record_tuple(fields: &[IndexField], record: Record<'_>) -> Result<Option<Vec<u8>>> {
-    let mut result = Vec::new();
-    for field in fields {
-        let Some(value) = record_value(record, &field.path) else {
-            return Ok(None);
-        };
-        let value = FieldValue::predicate(value, field.kind)?;
-        if value.bytes.len() > MAX_ORDERED_TUPLE_BYTES - result.len() || !part(&mut result, value) {
-            return Ok(None);
-        }
-    }
-    Ok(Some(result))
+    Selected::ordered_record_tuple(fields, record)
 }
 
 /// Immutable full-order checkpoint rows carry an ordinal, a complete typed
@@ -157,9 +257,7 @@ pub enum RankedCompound<'a> {
         id: &'a str,
     },
 }
-pub(crate) fn ranked_bound(
-    bound: &std::ops::Bound<Vec<Scalar>>,
-) -> std::ops::Bound<Vec<FieldValue<'_>>> {
+pub(crate) fn ranked_bound(bound: &Bound<Vec<Scalar>>) -> std::ops::Bound<Vec<FieldValue<'_>>> {
     bound.as_ref().map(|parts| {
         parts
             .iter()

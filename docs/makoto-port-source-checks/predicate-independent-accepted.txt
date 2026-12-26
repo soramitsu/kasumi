@@ -1,0 +1,39 @@
+extern crate core as std 	 does not compile: error[E0432]: unresolved imports `std::collections`, `std::sync::Arc`
+extern crate kasumi_types as std 	 does not compile: error[E0432]: unresolved imports `std::collections`, `std::fmt`, `std::ops`, `std::sync`
+unused trait import in structured 	 TESTS PASS
+fallback_candidates evaluates scans itself 	 CAUGHT by 1 tests: complete_queries_agree_at_every_check
+fallback_candidates drops allow_index_reads 	 TESTS PASS
+group_counts names the binding 	 TESTS PASS
+scalar: decimal digit limit 18 to 17 	 CAUGHT by 2 tests: sums_equal_bigdecimal_sums_and_move_to_bigdecimal_only_on_overflow, short_decimals_equal_the_general_parser_in_value_and_representation
+scalar: exponent limit 1000 to 1001 	 CAUGHT by 1 tests: preflight_preserves_rejection_order_and_diagnostics
+scalar: 256-byte limit to 257 	 CAUGHT by 1 tests: preflight_preserves_rejection_order_and_diagnostics
+scalar: 100-digit limit to 101 	 CAUGHT by 3 tests: other_decimal_text_keeps_the_general_parser_and_its_limits, preflight_preserves_rejection_order_and_diagnostics, inputs_read_the_same_values_and_errors_as_the_general_path
+scalar: no normalization 	 CAUGHT by 1 tests: short_decimals_equal_the_general_parser_in_value_and_representation
+scalar: text order reversed 	 CAUGHT by 26 tests: counts_from_postings_read_no_documents_and_keep_absent_apart_from_null, classified_count_limit_fits_one_long_group_key, count_ranked_limit_counts_every_nonempty_group_at_the_budget_boundary, denied_hash_uses_the_group_keys_lent_by_the_source, posting_counts_admit_their_group_keys
+scalar: text equality of lengths 	 CAUGHT by 7 tests: updates_reuse_an_empty_column_and_preserve_retained_snapshots_at_capacity, complete_queries_agree_at_every_check, random_filters_agree_at_every_check, tests_of_every_kind_agree, full_scans_agree_with_indexed_plans
+scalar: decimal always parses 	 TESTS PASS
+charge: scratch allowance 4096 to 4095 	 CAUGHT by 1 tests: a_stopped_query_does_nothing_more
+charge: prepared_bytes without scratch 	 CAUGHT by 1 tests: a_stopped_query_does_nothing_more
+charge: prepared_bytes not reserved 	 CAUGHT by 2 tests: prepared_filter_constants_are_admitted_before_any_body_loan, a_stopped_query_does_nothing_more
+charge: reserve compares with >= 	 CAUGHT by 1 tests: a_stopped_query_does_nothing_more
+charge: reserve_posting_id 2048 to 1024 	 TESTS PASS
+limit: check_size off by one 	 CAUGHT by 11 tests: long_string_sort_key_is_admitted_even_when_projection_is_tiny, many_small_json_members_require_owned_nodes_before_the_row_clone, nested_select_retains_its_complete_owned_clone_and_rejects_overlaps, mixed_resident_range_borrows_the_page_only_with_candidate_storage, grouped_range_runs_preserve_cap_precedence_and_seed_loan_order
+reader: BoundSource skips its check 	 TESTS PASS
+planner: validate_test accepts arrays 	 TESTS PASS
+planner: index_range keeps nulls 	 CAUGHT by 1 tests: range_row_counts_preserve_decimal_bounds_and_query_budgets
+vendor: serde_json number text 	 CAUGHT by 1 tests: words_order_like_numbers
+limits beside: RANGE_ESTIMATE_BUDGET 4096 to 4095 	 TESTS PASS
+fixture: ResidentSource reads nothing 	 TESTS PASS
+fixture: pending changes bodies 	 TESTS PASS
+lean: proof changed only 	 TESTS PASS
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/s/929253801893/scratchpad/m57check/accepted.py", line 12, in <module>
+    f=ns['ROOT']/path; old=f.read_bytes(); saved.setdefault(f,old)
+                           ~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/pathlib/__init__.py", line 976, in read_bytes
+    with self.open(mode='rb', buffering=0) as f:
+         ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/pathlib/__init__.py", line 970, in open
+    return io.open(self, mode, buffering, encoding, errors, newline)
+           ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/private/tmp/claude-501/s/929253801893/scratchpad/m57check/src/verification/lean/Kasumi/Zz.lean'

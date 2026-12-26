@@ -1,0 +1,192 @@
+--- race/sweep/src/main.mkt
++++ race/sweep/src/main.mkt
+@@ -1615,7 +1615,7 @@
+     q: [u32; 8],
+     arm: usize,
+     state: &mut [[u32; 40]],
+-    pool: &mut [[u64; 1563]],
++    pool: &mut [[u16; 58192]],
+     mask: &mut [u64],
+     totals: &mut [u64],
+ ) -> bool
+@@ -1624,7 +1624,7 @@
+ {
+     if arm == 8 {
+         let mut work = [0u64; 4];
+-        let ok = online::select(&rows, &tail, 1, q, &mut state, &mut pool, &mut mask, &mut work);
++        let ok = typed_select(&rows, &tail, q[0], &mut state, &mut pool, &mut mask, &mut work);
+         totals[0] = totals[0] +% work[0];
+         totals[1] = totals[1] +% work[1];
+         return ok;
+@@ -1650,7 +1650,7 @@
+     b: &[[u64; 50000]],
+     qs: &[[u32; 8]],
+     s: usize,
+-    pool: &mut [[u64; 1563]],
++    pool: &mut [[u16; 58192]],
+     out: &mut [[u64; 5]],
+ ) -> bool
+     requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 4 && b.len() == 4
+@@ -1756,7 +1756,7 @@
+     qs: &[[u32; 8]],
+     arm: usize,
+     lanes: bool,
+-    pool: &mut [[u64; 1563]],
++    pool: &mut [[u16; 58192]],
+     expected: [u64; 5],
+     passes: usize,
+     blocked: bool,
+@@ -1869,12 +1869,12 @@
+     let arm = race_arg(3, 99);
+     let power = race_arg(4, 99);
+     let mode = race_arg(5, 0);
+-    let slots = race_arg(6, 40);
++    let slots = race_arg(6, 2);
+     if (s != 0 && s != 17)
+         || (n != 1 && n != 2 && n != 32)
+         || (arm != 0 && arm != 3 && arm != 4 && arm != 8)
+         || mode > 1
+-        || slots > 40
++        || slots != 2
+         || power > 18 {
+         return 1;
+     }
+@@ -1882,7 +1882,7 @@
+     let mut tail = [[0u32; 4]; 50000];
+     let mut a = [[0u64; 50000]; 4];
+     let mut b = [[0u64; 50000]; 4];
+-    let mut pool = [[0u64; 1563]; 40];
++    let mut pool = [[0u16; 58192]; 2];
+     let mut i = 0usize;
+     while i < 100000
+         invariant i <= 100000
+@@ -1975,4 +1975,129 @@
+     column(e[3]);
+     println();
+     0
++}
++// Two independent 16-bit arrays. Bucket heads immediately follow their
++// bank's one-based links. Visit each row in ID order and clear just heads.
++#[inline(always)]
++fn append_link(v: [u32; 4], i: usize, index: &mut [u16])
++    requires i < 50000 && index.len() == 58192
++{
++    let h = 50000 + ((v[0] & 8191) as usize);
++    index[i] = index[h];
++    index[h] = (i + 1) as u16;
+ }
++
++fn make_direct(data: &[[u32; 4]], index: &mut [u16]) {
++    if data.len() != 50000 || index.len() != 58192 {
++        return;
++    }
++    let mut h = 50000usize;
++    while h < 58192
++        invariant h <= 58192
++        decreases 58192 - h
++    {
++        index[h] = 0;
++        h = h + 1;
++    }
++    let mut i = 0usize;
++    while i <= 49984
++        invariant i <= 50000
++        decreases 50000 - i
++    {
++        append_link(data[i], i, &mut index);
++        append_link(data[i + 1], i + 1, &mut index);
++        append_link(data[i + 2], i + 2, &mut index);
++        append_link(data[i + 3], i + 3, &mut index);
++        append_link(data[i + 4], i + 4, &mut index);
++        append_link(data[i + 5], i + 5, &mut index);
++        append_link(data[i + 6], i + 6, &mut index);
++        append_link(data[i + 7], i + 7, &mut index);
++        append_link(data[i + 8], i + 8, &mut index);
++        append_link(data[i + 9], i + 9, &mut index);
++        append_link(data[i + 10], i + 10, &mut index);
++        append_link(data[i + 11], i + 11, &mut index);
++        append_link(data[i + 12], i + 12, &mut index);
++        append_link(data[i + 13], i + 13, &mut index);
++        append_link(data[i + 14], i + 14, &mut index);
++        append_link(data[i + 15], i + 15, &mut index);
++        i = i + 16;
++    }
++    while i < 50000
++        invariant i <= 50000
++        decreases 50000 - i
++    {
++        append_link(data[i], i, &mut index);
++        i = i + 1;
++    }
++}
++
++fn typed_select(
++    rows: &[[u32; 4]],
++    tail: &[[u32; 4]],
++    target: u32,
++    state: &mut [[u32; 40]],
++    pool: &mut [[u16; 58192]],
++    mask: &mut [u64],
++    work: &mut [u64],
++) -> bool
++    requires rows.len() == 50000 && tail.len() == 50000 && mask.len() == 1563 && work.len() == 4
++{
++    if pool.len() != 2 || state.len() != 4 {
++        return false;
++    }
++    if state[0][0] == 0 {
++        make_direct(&rows, &mut pool[0]);
++        make_direct(&tail, &mut pool[1]);
++        state[0][0] = 1;
++        work[1] = 100000;
++    }
++    clear(&mut mask);
++    let mut a = start_link(&pool[0], target);
++    let mut b = start_link(&pool[1], target);
++    if a > 50000 || b > 50000 {
++        return false;
++    }
++    let mut count = 0u64;
++    while a != 0 || b != 0
++        invariant a <= 50000 && b <= 50000
++        decreases a + b
++    {
++        if a != 0 {
++            let prev = prior_link(&pool[0], a - 1);
++            if prev >= a {
++                return false;
++            }
++            let v = rows[a - 1];
++            if v[0] == target {
++                mark(&mut mask, (a - 1) as u32);
++            }
++            count = count +% 1;
++            a = prev;
++        }
++        if b != 0 {
++            let prev = prior_link(&pool[1], b - 1);
++            if prev >= b {
++                return false;
++            }
++            let v = tail[b - 1];
++            if v[0] == target {
++                mark(&mut mask, (50000 + b - 1) as u32);
++            }
++            count = count +% 1;
++            b = prev;
++        }
++    }
++    work[0] = count;
++    true
++}
++
++#[inline(always)]
++fn start_link(table: &[u16], x: u32) -> usize {
++    let h = 50000 + ((x & 8191) as usize);
++    if h < table.len() { table[h] as usize } else { 50001usize }
++}
++
++#[inline(always)]
++fn prior_link(table: &[u16], i: usize) -> usize {
++    if i < table.len() { table[i] as usize } else { 50001usize }
++}

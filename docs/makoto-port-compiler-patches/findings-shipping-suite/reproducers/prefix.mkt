@@ -1,0 +1,8 @@
+// Guarded fixed-width prefix. The emitter's `prefix_*` entry puts the
+// comparison into an `#[inline(never)]` helper.
+pub fn ranks(limited: u8, head: u64) -> u8 {
+    if limited == 0 || head == 3420028085488415535 { 1 } else { 0 }
+}
+// Wanted: the same entry with the helper body in the caller:
+//   !v0 || v1().is_some_and(|b| b.first_chunk::<8>()
+//       .is_some_and(|h| *h == 3420028085488415535u64.to_be_bytes()))

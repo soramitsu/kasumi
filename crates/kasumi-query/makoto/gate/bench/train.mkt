@@ -1,0 +1,390 @@
+// Separate training data for the sampling decision. Four active-field
+// counts crossed with four physical layouts. Values occupy 6.0M..7.6M.
+fn gate_record(id: usize, s: usize) -> [u32; 4] {
+    let i = (id % 100000) as u32;
+    let base = 6000000u32 +% ((s % 16) as u32) *% 100000;
+    let mode = s % 4;
+    let mut data = [0u32; 4];
+    let mut k = 0usize;
+    while k < 4
+        invariant k <= 4
+        decreases 4 - k
+    {
+        let salt = base +% ((k as u32) *% 200003);
+        let z = other_draw(i +% salt);
+        let mut value = i / 10;
+        if mode == 0 {
+            if k % 2 == 1 {
+                value = 9999 -% value;
+            }
+            if k > 1 {
+                value = (value / 41) *% 41;
+            }
+        }
+        if mode == 1 {
+            value = ((i / 2500) *% 250 +% other_draw(i / 2500 +% salt) % 137 +% z % 300) % 10000;
+        }
+        if mode == 2 {
+            value = if k == 0 { other_draw(i / 31 +% salt) } else { z };
+        }
+        if mode == 3 {
+            value = z;
+        }
+        data[k] = base +% value;
+        k = k + 1;
+    }
+    data
+}
+
+fn gate_query(s: usize, j: usize) -> [u32; 8] {
+    let widths = [
+        1u32,
+        4,
+        25,
+        100,
+        300,
+        600,
+        1200,
+        1850,
+        2380,
+        2900,
+        3650,
+        4300,
+        5400,
+        7110,
+        8900,
+        10000,
+    ];
+    let base = 6000000u32 +% ((s % 16) as u32) *% 100000;
+    let mut q = [0u32; 8];
+    let mut k = 0usize;
+    while k < 4
+        invariant k <= 4
+        decreases 4 - k
+    {
+        let seed = base +% ((j % 16) as u32) *% 107 +% (k as u32);
+        let mut w = widths[j % 16];
+        if j % 3 == 1 && k != s % (1 + (s % 16) / 4) {
+            w = 10000;
+        }
+        if j % 3 == 0 && k > 0 && w < 8000 {
+            w = w +% other_draw(seed +% 222) % 1700;
+        }
+        if w == 0 || w > 10000 {
+            return q;
+        }
+        let lo = base +% other_draw(seed) % (10001 - w);
+        q[2 * k] = lo;
+        q[2 * k + 1] = lo +% w -% 1;
+        k = k + 1;
+    }
+    q
+}
+// Forced training routes. All four pay for bounds and context.
+// The fitted decision itself is included in the later paired test.
+fn forced(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    policy: usize,
+) -> usize
+    requires a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+        && fixed.len() == 128
+        && tree.len() == 128
+        && n >= 1
+        && n <= 4
+    ensures result < 8
+{
+    let cuts = bounds(&a, &b, n, q);
+    let z = context(&fixed, n, q, cuts);
+    if z[0] > 100000 || z[4] +% z[5] > 8 {
+        return 0;
+    }
+    if policy == 2 {
+        return simple(n);
+    }
+    branch(&a, &b, &models, &fixed, &tree, n, q, policy, cuts)
+}
+// Recompute plans on every invocation, including all summary lookups.
+fn sample(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    mode: usize,
+    passes: usize,
+) -> [u64; 2]
+    uses time
+    requires rows.len() == 50000
+        && tail.len() == 50000
+        && a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4 && passes <= 65536
+{
+    let mut mask = [0u64; 1563];
+    let mut stats = [0u64; 5];
+    let mut digest = 1u64;
+    let mut j = 0usize;
+    let start = os_steady_ms();
+    while j < passes
+        invariant j <= passes
+        decreases passes - j
+    {
+        let mut arm = mode;
+        if mode >= 8 {
+            arm = forced(&a, &b, &models, &fixed, &tree, n, q, mode - 8);
+            if arm >= 8 {
+                return [0, 0];
+            }
+        }
+        if mode == 12 {
+            digest = digest *% 37 +% (arm as u64);
+        } else {
+            let ok = execute(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                &models,
+                &fixed,
+                &tree,
+                n,
+                q,
+                arm,
+                &mut mask,
+                &mut stats,
+            );
+            if !ok {
+                return [0, 0];
+            }
+            let mut i = 0usize;
+            while i < 1563
+                invariant i <= 1563
+                decreases 1563 - i
+            {
+                digest = digest *% 37 +% mask[i];
+                i = i + 1;
+            }
+        }
+        j = j + 1;
+    }
+    let stop = os_steady_ms();
+    if start < 0 || stop < start {
+        return [0, 0];
+    }
+    let dt = 1u64 +% ((stop - start) as u64);
+    return [dt, digest +% stats[0] +% stats[1] +% stats[2] +% stats[3]];
+}
+
+fn measure(s: usize) -> bool
+    uses io, time
+    requires s < 16
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let n = 1 + s / 4;
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, s + 32, n);
+    let base = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let adapt = regions::fit(&rows, &tail, n, true, &mut tree);
+    if base != 128
+        || adapt != 128
+        || !validate(&rows, &tail, &fixed)
+        || !validate(&rows, &tail, &tree) {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 16
+        invariant j <= 16
+        decreases 16 - j
+    {
+        let q = gate_query(s, j);
+        let cuts = bounds(&a, &b, n, q);
+        let z = context(&fixed, n, q, cuts);
+        let mut full = [0u64; 1563];
+        let mut mask = [0u64; 1563];
+        let mut stats = [0u64; 5];
+        let ok = execute(
+            &rows,
+            &tail,
+            &a,
+            &b,
+            &models,
+            &fixed,
+            &tree,
+            n,
+            q,
+            0,
+            &mut full,
+            &mut stats,
+        );
+        if !ok {
+            return false;
+        }
+        let mut arms = [0usize; 4];
+        let mut passes = [0usize; 4];
+        let mut times = [0u64; 36];
+        let mut ms = [0u64; 36];
+        let mut counts = [0u64; 36];
+        let mut stamp = 0u64;
+        let mut i = 0usize;
+        while i < 4
+            invariant i <= 4
+            decreases 4 - i
+        {
+            let arm = forced(&a, &b, &models, &fixed, &tree, n, q, i);
+            arms[i] = arm;
+            stats = [0u64; 5];
+            let exact = execute(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                &models,
+                &fixed,
+                &tree,
+                n,
+                q,
+                arm,
+                &mut mask,
+                &mut stats,
+            );
+            if !exact || full != mask {
+                return false;
+            }
+            let work = stats[0] +% (if arm >= 5 { stats[1] / 32 } else { stats[1] });
+            if work > 500000 {
+                return false;
+            }
+            passes[i] = 1400000 / (2400 + (work as usize));
+            i = i + 1;
+        }
+        let mut trial = 0usize;
+        while trial < 9
+            invariant trial <= 9
+            decreases 9 - trial
+        {
+            let mut t = 0usize;
+            while t < 4
+                invariant t <= 4
+                decreases 4 - t
+            {
+                let arm = (trial + t + s + j) % 4;
+                let pos = arm * 9 + trial;
+                let mut reps = passes[arm];
+                if reps == 0 || reps > 65536 {
+                    return false;
+                }
+                let mut batch = [0u64; 2];
+                while reps <= 65536
+                    invariant reps >= 1 && reps <= 131072
+                    decreases 131072 - reps
+                {
+                    batch = sample(
+                        &rows,
+                        &tail,
+                        &a,
+                        &b,
+                        &models,
+                        &fixed,
+                        &tree,
+                        n,
+                        q,
+                        8 + arm,
+                        reps,
+                    );
+                    if batch[0] == 0 {
+                        return false;
+                    }
+                    if batch[0] > 1 {
+                        break;
+                    }
+                    reps = reps * 2;
+                }
+                if batch[0] <= 1 || reps > 65536 {
+                    return false;
+                }
+                let elapsed = batch[0] - 1;
+                let num = reps as u64;
+                ms[pos] = elapsed;
+                counts[pos] = num;
+                times[pos] = (elapsed *% 1000000 +% num / 2) / num;
+                stamp = stamp *% 131 +% batch[1];
+                t = t + 1;
+            }
+            trial = trial + 1;
+        }
+        let mut p = 0usize;
+        while p < 4
+            invariant p <= 4
+            decreases 4 - p
+        {
+            let v = ranks(&times[9 * p..9 * p + 9]);
+            print_uint(s as u64);
+            column(j as u64);
+            column(p as u64);
+            column(arms[p] as u64);
+            column(v[0]);
+            column(v[1]);
+            let mut k = 0usize;
+            while k < 8
+                invariant k <= 8
+                decreases 8 - k
+            {
+                column(z[k] as u64);
+                k = k + 1;
+            }
+            let mut r = 0usize;
+            while r < 9
+                invariant r <= 9
+                decreases 9 - r
+            {
+                column(ms[9 * p + r]);
+                column(counts[9 * p + r]);
+                r = r + 1;
+            }
+            column(stamp);
+            println();
+            p = p + 1;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+fn main() -> u8
+    uses io, time
+{
+    print_str(
+        "s,q,route,arm,q1,median,min,total,first,n,partial,direct,balance,scale,ms0,n0,ms1,n1,ms2,n2,ms3,n3,ms4,n4,ms5,n5,ms6,n6,ms7,n7,ms8,n8,digest",
+    );
+    println();
+    let mut s = 0usize;
+    while s < 16
+        invariant s <= 16
+        decreases 16 - s
+    {
+        let ok = measure(s);
+        if !ok {
+            return 1;
+        }
+        s = s + 1;
+    }
+    0
+}

@@ -1,0 +1,228 @@
+// Choice-only diagnostic. Put ranking alone in the direct column and
+// early selection with regression scores in the plain column.
+fn variant(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    policy: usize,
+) -> usize
+    requires a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+        && fixed.len() == 128
+        && tree.len() == 128
+        && n >= 1
+        && n <= 4
+    ensures result < 8
+{
+    if policy == 6 {
+        return simple(n);
+    }
+    if policy != 2 && policy != 4 {
+        let prior = if policy == 1 { 2usize } else { if policy == 5 { 1usize } else { policy } };
+        return routed(&a, &b, &models, &fixed, &tree, n, q, prior);
+    }
+    let cuts = bounds(&a, &b, n, q);
+    if policy == 4 {
+        let c = context(&fixed, n, q, cuts);
+        let arm = ranking::early(c[7], leaf(n == 1));
+        if arm < 8 {
+            return arm;
+        }
+    }
+    let x = after_bounds(&a, &b, &models, &fixed, &tree, n, q, 0, cuts);
+    let w = if policy == 4 { plain_weights() } else { direct_weights() };
+    let mut cost = [0u64; 8];
+    let mut r = 0usize;
+    while r < 8
+        invariant r <= 8
+        decreases 8 - r
+    {
+        cost[r] = routing::cost(w[r], x[r]);
+        r = r + 1;
+    }
+    routing::pick(cost)
+}
+fn audit(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    s: usize,
+    j: usize,
+) -> bool
+    uses io
+    requires rows.len() == 50000
+        && tail.len() == 50000
+        && a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4
+{
+    let cuts = bounds(&a, &b, n, q);
+    let mut choices = [0usize; 7];
+    let mut p = 0usize;
+    while p < 7
+        invariant p <= 7
+        decreases 7 - p
+    {
+        choices[p] = variant(&a, &b, &models, &fixed, &tree, n, q, p);
+        p = p + 1;
+    }
+    let z = context(&fixed, n, q, cuts);
+    let available = [choices[0], choices[5], choices[6], choices[3]];
+    if choices[1] != available[decision::decide(z, learned())] {
+        return false;
+    }
+    let raw = after_bounds(&a, &b, &models, &fixed, &tree, n, q, 3, cuts);
+    let mut mask = [0u64; 1563];
+    let mut full = [0u64; 1563];
+    let mut arm = 0usize;
+    while arm < 8
+        invariant arm <= 8
+        decreases 8 - arm
+    {
+        let mut stats = [0u64; 5];
+        let ok = execute(
+            &rows,
+            &tail,
+            &a,
+            &b,
+            &models,
+            &fixed,
+            &tree,
+            n,
+            q,
+            arm,
+            &mut mask,
+            &mut stats,
+        );
+        if !ok {
+            return false;
+        }
+        if arm == 0 {
+            full = mask;
+        }
+        if mask != full {
+            return false;
+        }
+        let measure = if arm == 3 || arm == 4 { stats[1] } else { stats[0] };
+        let secondary = if arm == 3 || arm == 4 { stats[0] } else { stats[1] };
+        if measure != (raw[arm][1] as u64) || secondary != (raw[arm][2] as u64) {
+            return false;
+        }
+        arm = arm + 1;
+    }
+    print_uint(s as u64);
+    column(j as u64);
+    column(choices[2] as u64);
+    column(choices[1] as u64);
+    column(choices[0] as u64);
+    column(choices[3] as u64);
+    column(choices[4] as u64);
+    column(choices[5] as u64);
+    column(choices[6] as u64);
+    println();
+    true
+}
+fn scenario(s: usize, checking: bool, fresh: bool, unseen: bool) -> bool
+    uses io, time
+    requires s < 20
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let n = if unseen {
+        unseen_dimensions(s)
+    } else {
+        if fresh { fresh_dimensions(s) } else { dimensions(s) }
+    };
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(
+        &mut rows,
+        &mut tail,
+        &mut a,
+        &mut b,
+        &mut models,
+        if unseen { s + 48 } else { if fresh { s + 20 } else { s } },
+        n,
+    );
+    let base = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let trained = regions::fit(&rows, &tail, n, true, &mut tree);
+    if base != 128 || trained != 128 {
+        return false;
+    }
+    if !validate(&rows, &tail, &fixed) || !validate(&rows, &tail, &tree) {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 16
+        invariant j <= 16
+        decreases 16 - j
+    {
+        let q = if unseen {
+            unseen_query(j, s)
+        } else {
+            if fresh { fresh_query(j, s) } else { other_query(j, s) }
+        };
+        let mut ok = false;
+        if checking {
+            ok = audit(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, s, j);
+        } else {
+            ok = one(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, s, j, 11);
+        }
+        if !ok {
+            return false;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+fn main() -> u8
+    uses io, time, env
+{
+    let mut flag = [0u8; 8];
+    let len = os_arg(1, &mut flag);
+    let checking = len == 1 && (flag[0] == 97 || flag[0] == 98 || flag[0] == 99);
+    let fresh = len == 1 && (flag[0] == 98 || flag[0] == 102);
+    let unseen = len == 1 && (flag[0] == 117 || flag[0] == 99);
+    if !checking {
+        return 1;
+    }
+    if checking {
+        print_str("scenario,q,direct,gate,sampled,rule,plain,blind,shortcut");
+    } else {
+        print_str(
+            "s,q,arm,pick,heuristic,hits,rows,postings_or_accepted,fallbacks,windows,q1_ns,median_ns,digest,ms0,n0,ms1,n1,ms2,n2,ms3,n3,ms4,n4,ms5,n5,ms6,n6,ms7,n7,ms8,n8",
+        );
+    }
+    println();
+    let mut s = 12usize;
+    while s < 20
+        invariant s <= 20
+        decreases 20 - s
+    {
+        let ok = scenario(s, checking, fresh, unseen);
+        if !ok {
+            return s as u8;
+        }
+        s = s + 1;
+    }
+    0
+}

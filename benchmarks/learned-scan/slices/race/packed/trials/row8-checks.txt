@@ -1,0 +1,1 @@
+Passed 131072 grid, 16512 mixed-domain, 128 drift, 392 clipped, 24576 boundary, 6144 point-transition, 272 clustered equality, 512 clustered, 1024 link-page, 36 first-key, 128 scattered point, 432 compact range, 16 long-chain, 288 grouped, 96 zero-slot and 328 fingerprint queries, plus shape and size checks.

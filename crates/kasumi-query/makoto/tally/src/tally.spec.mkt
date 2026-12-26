@@ -1,0 +1,22 @@
+pub fn advance(distinct: u64) -> u64
+    ensures distinct < 8 ==> result == distinct + 1
+    ensures distinct >= 8 ==> result == distinct;
+example advance(0) == 1;
+example advance(1) == 2;
+example advance(4) != 4;
+example advance(7) == 8;
+example advance(8) == 8;
+example advance(9) == 9;
+example advance(18446744073709551615) == 18446744073709551615;
+
+pub fn accumulate(matched: u64, length: u64) -> u64
+    ensures matched + length <= 18446744073709551615 ==> result == matched + length
+    ensures matched + length > 18446744073709551615 ==> result == u64::MAX;
+example accumulate(0, 0) == 0;
+example accumulate(0, 17) == 17;
+example accumulate(13, 29) == 42;
+example accumulate(18446744073709551614, 1) == 18446744073709551615;
+example accumulate(18446744073709551614, 2) != 0;
+example accumulate(18446744073709551615, 0) == 18446744073709551615;
+example accumulate(1, 18446744073709551615) == 18446744073709551615;
+example accumulate(18446744073709551615, 18446744073709551615) == 18446744073709551615;

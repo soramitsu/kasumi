@@ -1,0 +1,7 @@
+pub fn admit(width: u64) -> u8 {
+    if width <= 7 { 1 } else { 0 }
+}
+
+pub fn fixed(width: u64, owner: u64, expected: u64) -> u8 {
+    if width == expected && owner == expected { 1 } else { 0 }
+}

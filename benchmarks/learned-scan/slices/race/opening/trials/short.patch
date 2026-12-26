@@ -1,0 +1,171 @@
+--- online/src/online.mkt
++++ online/src/online.mkt
+@@ -1263,6 +1263,17 @@
+ {
+     let mut info = state[0];
+     let first = info[34] == 2;
++    if pool.len() >= 40 {
++        if first {
++            short_lists(&rows, &tail, &mut pool);
++            work[1] = work[1] +% ((rows.len() + tail.len()) as u64);
++            info[34] = 3;
++            state[0] = info;
++        }
++        work[2] = 40;
++        let hit = short_probe(&rows, &tail, target, &pool, &mut mask, &mut work);
++        return hit;
++    }
+     work[2] = if pool.len() > 18 { 19u64 } else { 18u64 };
+     if first {
+         build_links(&rows, &tail, info[7] == 1, &mut pool);
+@@ -1615,4 +1626,150 @@
+         }
+     }
+     true
++}
++// Slot-local, newest-first directory. A zero code is empty. When the
++// last code is nonzero the older prefix could contain additional hits.
++#[inline(always)]
++fn chunk_bin(x: u32) -> usize
++    ensures result < 1563
++{
++    (((x as u64) * 1563) >> 32) as usize
++}
++
++#[inline(always)]
++fn push_id(v: [u32; 4], pos: usize, page: &mut [u64])
++    requires pos <= 2500 && page.len() == 1563
++{
++    let key = chunk_bin(v[0]);
++    page[key] = (page[key] <<% 12) | (pos as u64);
++}
++
++fn push_page(data: &[[u32; 4]], offset: usize, page: &mut [u64]) {
++    if data.len() > 2500 || offset > 2500 || offset + data.len() > 2500 || page.len() != 1563 {
++        return;
++    }
++    let mut i = 0usize;
++    while i < 2496 && i + 15 < data.len() && page.len() >= 1563
++        invariant i <= data.len()
++        decreases data.len() - i
++    {
++        let p = offset + i;
++        push_id(data[i], p + 1, &mut page);
++        push_id(data[i + 1], p + 2, &mut page);
++        push_id(data[i + 2], p + 3, &mut page);
++        push_id(data[i + 3], p + 4, &mut page);
++        push_id(data[i + 4], p + 5, &mut page);
++        push_id(data[i + 5], p + 6, &mut page);
++        push_id(data[i + 6], p + 7, &mut page);
++        push_id(data[i + 7], p + 8, &mut page);
++        push_id(data[i + 8], p + 9, &mut page);
++        push_id(data[i + 9], p + 10, &mut page);
++        push_id(data[i + 10], p + 11, &mut page);
++        push_id(data[i + 11], p + 12, &mut page);
++        push_id(data[i + 12], p + 13, &mut page);
++        push_id(data[i + 13], p + 14, &mut page);
++        push_id(data[i + 14], p + 15, &mut page);
++        push_id(data[i + 15], p + 16, &mut page);
++        i = i + 16;
++    }
++    while i < data.len()
++        invariant i <= data.len()
++        decreases data.len() - i
++    {
++        push_id(data[i], offset + i + 1, &mut page);
++        i = i + 1;
++    }
+ }
++
++fn short_lists(rows: &[[u32; 4]], tail: &[[u32; 4]], pool: &mut [[u64; 1563]])
++    requires rows.len() <= 50000 && tail.len() <= 50000 && pool.len() >= 40
++{
++    let size = rows.len() + tail.len();
++    let mut p = 0usize;
++    while p < 40 && p * 2500 < size
++        invariant p <= 40
++        decreases 40 - p
++    {
++        pool[p] = [0u64; 1563];
++        let begin = 2500 * p;
++        let end = if begin + 2500 < size { begin + 2500 } else { size };
++        if begin < rows.len() {
++            let stop = if end < rows.len() { end } else { rows.len() };
++            push_page(&rows[begin..stop], 0, &mut pool[p]);
++        }
++        if end > rows.len() {
++            let start = if begin < rows.len() { rows.len() } else { begin };
++            push_page(&tail[start - rows.len()..end - rows.len()], start - begin, &mut pool[p]);
++        }
++        p = p + 1;
++    }
++}
++
++fn short_probe(
++    rows: &[[u32; 4]],
++    tail: &[[u32; 4]],
++    x: u32,
++    pool: &[[u64; 1563]],
++    mask: &mut [u64],
++    work: &mut [u64],
++) -> bool
++    requires rows.len() <= 50000 && tail.len() <= 50000 && pool.len() >= 40 && work.len() == 4
++{
++    let mut w = 0usize;
++    while w < mask.len()
++        invariant w <= mask.len()
++        decreases mask.len() - w
++    {
++        mask[w] = 0;
++        w = w + 1;
++    }
++    let key = chunk_bin(x);
++    let size = rows.len() + tail.len();
++    let mut p = 0usize;
++    let mut count = 0u64;
++    while p < 40 && p * 2500 < size
++        invariant p <= 40
++        decreases 40 - p
++    {
++        let mut list = word(&pool, p, key);
++        let base = 2500 * p;
++        let mut j = 0usize;
++        let mut bound = 2500usize;
++        while j < 5 && list & 4095 != 0
++            invariant j <= 5 && bound <= 2500
++            decreases 5 - j
++        {
++            let next = (list & 4095) as usize;
++            if next == 0 || next > bound || base + next > size {
++                return false;
++            }
++            bound = next - 1;
++            let id = base + bound;
++            let v = row(&rows, &tail, id);
++            if v[0] == x && id / 64 < mask.len() {
++                mask[id / 64] = mask[id / 64] | (1u64 << ((id % 64) as u32));
++            }
++            count = count +% 1;
++            list = list >> 12;
++            j = j + 1;
++        }
++        if j == 5 {
++            let mut k = 0usize;
++            while k < bound && base + k < size
++                invariant k <= bound
++                decreases bound - k
++            {
++                let id = base + k;
++                let v = row(&rows, &tail, id);
++                if v[0] == x && id / 64 < mask.len() {
++                    mask[id / 64] = mask[id / 64] | (1u64 << ((id % 64) as u32));
++                }
++                count = count +% 1;
++                k = k + 1;
++            }
++        }
++        p = p + 1;
++    }
++    work[0] = count;
++    true
++}

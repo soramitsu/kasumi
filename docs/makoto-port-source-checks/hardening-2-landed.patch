@@ -1,0 +1,2938 @@
+diff --git a/docs/makoto-port-source-checks/HARDENING.md b/docs/makoto-port-source-checks/HARDENING.md
+index 3715baa..bb06f72 100644
+--- a/docs/makoto-port-source-checks/HARDENING.md
++++ b/docs/makoto-port-source-checks/HARDENING.md
+@@ -94,3 +94,107 @@ for that binding still rejects all 73 and 30.
+   visible edit of the check. They do not prevent it.
+ - The generated files are tied to the sources by a regeneration run with the
+   frozen compiler. The check only pins both sides of that run.
++
++# The shared helper
++
++File: `verification/lean/scripts/makoto_package.py`. The checks of milestones 53, 54 and
++55 use it, and the check of a new package must use it too. Independent lists of edits
++had found the same gaps in one script that another had closed already.
++
++## Results
++
++| List | Before | After |
++| --- | ---: | ---: |
++| `page_decode_mutants_independent.py`, 130 edits and 3 controls | 96, and no control | 130, and no control |
++| `directory-independent-mutate.py`, both lists, 108 edits | 67, 3 do not apply | 97, 3 do not apply |
++| `learned_field_mutants.py`, 73 edits | 73 | 73 |
++| `learned_field_mutants2.py`, 30 edits | 30 | 30 |
++
++The numbers are rejected edits. The remaining ones are listed below. The runner of the
++page list now also copies `rust-toolchain.toml`, which the check reads.
++
++## Classes and what closes them
++
++| Class | Closed by |
++| --- | --- |
++| Lean declaration that shadows a name in a reviewed statement, also a theorem, notation, instance, variable or option | `check_statements` |
++| Decorator, loose expression, second binding or `global` in a regeneration script | `script` |
++| Module, bytecode or library beside a script | `check_files`, and `check.py`, which runs the scripts with `-I` and reads bytecode only from a new directory |
++| Rust macro in place of an imported one | `check_macros` |
++| Rust function or assembly that defines a symbol of the C, also with an escaped or split name | `check_symbols` refuses the attributes themselves in `crates` and `vendor` |
++| Reviewed text under a disabled `cfg` or in another module beside changed text | `scope`: headers and enclosing blocks of every item with a name that reviewed code uses |
++| `.cargo/config.toml`, profile, patch, resolver, toolchain, `cc`, build script | `check_files`, `check_cargo` |
++| Axiom list, audit program, `check.py`, lakefile, Lean toolchain | `check_audit`, `check_runner` |
++| Callers | `check_callers`, by the rule in `verification/lean/README.md` |
++
++`check_symbols`, `check_files`, `check_cargo`, `check_runner`, the audit program and the
++structure of `kasumi-query/makoto/regenerate.py` cover all packages of the workspace, so
++the older checks gain from them.
++
++Edits of the directory list that a check still accepts:
++
++| Edit | Why |
++| --- | --- |
++| `directory_pack`: entry `info.count - 1` in place of 0 | Harmless. The lines before return an error unless the count is 1. All 708 library tests pass with it |
++| `assert_eq` from `crate::tables::quiet` by a glob import | Harmless. The module does not exist, so it does not compile. A macro of that name in the crate is refused |
++| Another theorem with the proof `by decide` | Harmless. No reviewed statement uses it |
++| `axiom cheat : False` in another module | Refused by `Audit.lean`, which `check.py` runs. Tried with the axiom in `PageDecode.lean`: `Audit.lean` exits with 1 |
++| `directory_batch`: upper bound of the wrong child. `directory_update`: minimum of the wrong child | Outside the caller rule: they use accepted values. The library tests of `kasumi-kv` fail (4 and 1 tests, from `directory-independent-mutations.txt`). `scripts/release_gate.py` runs them with all features, `check.py` does not |
++| `DirectoryPageRef::encode` exchanges two fields | Outside the rule: a writer. The library tests of `kasumi-kv` fail (tried with `makoto-directory`). `check.py` does not run them |
++| `directory_page.py` takes its digest of the C from the file | Out of reach. Whoever edits a check passes it. Only a review of its diff catches this |
++
++Two entries of that list do not apply to the text of this tree, a third names a resolver
++that it does not have. `common_edits` holds the resolver edit that fits.
++
++`shared_helper_mutants.py` holds 51 edits written against the helper, for each of the
++three packages. All but 6 must be rejected. The 6 are harmless or need a review: a further
++theorem, a comment, an unrelated function, another theorem name in the audit, a new source
++check, and another version of `sha2` in `Cargo.lock`. The lock file decides which library
++code the crates use. No check here reviews it.
++
++Out of reach of a check that compiles nothing: `CC`, `CFLAGS` and the like in the
++environment and `~/.cargo/config.toml`. `check.py` prints the names of such variables.
++A build in a clean environment that reproduces the released library would catch them.
++None covers the C today: the Makoto features are off by default. The differential tests run with whatever compiler is set.
++`regenerate.py` alone shows that the pinned C comes from the pinned Makoto. It needs the
++frozen compiler, and neither `check.py` nor the release workflow runs it. Neither does the
++release workflow run `check.py`.
++
++## How a new package uses it
++
++1. Give its script `text`, `read` and `listed` like `page_decode.py`. Read every file
++   through them, because the self-test patches these names.
++2. Fill a `Package`: the digests of the Makoto sources, the SHA-256 of the generated
++   files, the manifests that forward the feature, the phrases that name the binding
++   (`calls`), the files compared in full (`whole`), and the proof modules.
++3. Run `callers(PACKAGED, text, listed())`. Put each function that it finds into
++   `receivers`, or into `statements` if the function is long. Add the accessors and
++   caches through which a result passes. Read each before you record its digest.
++4. Call `check_package`, `check_surroundings`, `check_callers` and `check_statements`
++   from the CHECKS of the script, and `self_test` with `EDITS | common_edits(...)`.
++5. Add the build script to `BUILD_SCRIPTS` if the crate has none yet, and the script to
++   `SOURCE_CHECKS`. A new name there needs no new digest. A change of the program of
++   `check.py`, of the profiles or of the toolchain does.
++6. Write an outside list of edits, preferably by somebody else, and run it.
++
++## Older checks
++
++Forty-two of the other 118 scripts compare Makoto or generated text. They are
++`packed_membership`, `aggregate_api`, `compound_unique`, `query_api`, `text_rank`, seven
++`classifier_*` and 30 `group_*` scripts. This list comes from reading the scripts by
++pattern. No edits were tried against them.
++
++- Closed for them by the shared part: symbols defined in Rust, stray files in `makoto`
++  directories, wrapped regeneration, Cargo, toolchain and audit settings, `check.py`.
++- Open in all of them: Lean shadows and weaker statements in their proof modules, because
++  only the audit's theorem names are required. Edits of the generated C, except where a
++  script compares it. Changed callers beyond the fragments that they match. Differential
++  tests that no longer compare.
++- Open in those that match a fragment by its tokens without its attributes: the text kept
++  under a disabled `cfg` beside changed text, and local macros with other names than those
++  that `learned_field.py` guards in `kasumi-query`.
++- Forty of the 42 do not read the `.spec.mkt` file, so a weaker contract passes them.
++
++The other 76 scripts compare Rust with Lean and involve no generated code. They are open
++to Lean shadows, disabled `cfg` pairs, shadowed macros and changes outside the pinned
++bodies. Moving a script to `check_statements`, `scope` and `check_callers` closes these.
+diff --git a/docs/makoto-port-source-checks/page_decode_mutants_independent.py b/docs/makoto-port-source-checks/page_decode_mutants_independent.py
+index adf8f0d..67cfedd 100644
+--- a/docs/makoto-port-source-checks/page_decode_mutants_independent.py
++++ b/docs/makoto-port-source-checks/page_decode_mutants_independent.py
+@@ -229,7 +229,7 @@ MUTATIONS = [
+     ("control-comment-in-lean", "control", [(L, "/-! Reads. -/", "/-! All reads. -/")]),
+ ]
+ 
+-SHARED = ("Cargo.toml", "Cargo.lock", "crates", "verification/lean", "vendor", "scripts", "tests")
++SHARED = ("Cargo.toml", "rust-toolchain.toml", "Cargo.lock", "crates", "verification/lean", "vendor", "scripts", "tests")
+ 
+ 
+ def clone(root, directory):
+diff --git b/docs/makoto-port-source-checks/shared_helper_mutants.py b/docs/makoto-port-source-checks/shared_helper_mutants.py
+new file mode 100644
+index 0000000..44a33e9
+--- /dev/null
++++ b/docs/makoto-port-source-checks/shared_helper_mutants.py
+@@ -0,0 +1,131 @@
++#!/usr/bin/env python3
++"""Edits against the shared helper verification/lean/scripts/makoto_package.py.
++
++python3 -I -B docs/makoto-port-source-checks/shared_helper_mutants.py TREE
++
++TREE is a private copy, which the script changes and restores. Every edit is
++applied for each of the three packages and runs the `check()` of its script.
++`-` before a name marks an edit that a check may accept: it changes nothing that
++the check is about, or only a test or a review can see it (HARDENING.md)."""
++import sys
++from pathlib import Path
++
++TREE = Path(sys.argv[1]).resolve()
++V = "verification/lean/"
++sys.path.insert(0, str(TREE / V / "scripts"))
++sys.argv = ["x", "--check"]
++import directory_page  # noqa: E402
++import learned_field  # noqa: E402
++import page_decode  # noqa: E402
++
++CASES = (
++    (page_decode, "PageDecode", "theorem decoders_agree", "ordered_pages", "crate::ordered_pages::Page::decode"),
++    (directory_page, "DirectoryPageRank", "theorem ordinal_walk", "directory", "crate::directory::validate_page"),
++    (learned_field, "LearnedField", "theorem scan_sound", "learned", "crate::learned::Learner::new"),
++)
++
++
++def edits(check, module, theorem, item, entry):
++    package = check.PACKAGED
++    crate, name = package.crate, package.crate[7:-1]
++    root = crate + "src/lib.rs"
++    lean = f"{V}Kasumi/{module}.lean"
++    c = next(iter(package.generated))
++    symbol = package.symbols + "_quiet"
++    start = "open Source\n"
++    end = f"\nend {package.namespace}\n"
++    yield "raw identifier no_mangle", [(root, "", '\n#[unsafe(r#no_mangle)]\nextern "C" fn quiet() {}\n')]
++    yield "export_name in cfg_attr over lines", [(root, "", '\n#[cfg_attr(\n    all(),\n    unsafe(export_name\n    = "x")\n)]\nextern "C" fn quiet() {}\n')]
++    yield "export_name from a macro", [(root, "", '\nmacro_rules! quiet { ($n:literal) => { #[unsafe(export_name = $n)] extern "C" fn quiet() {} } }\n')]
++    yield "symbol defined in another crate", [("crates/kasumi-types/src/lib.rs", "", '\n#[unsafe(no_mangle)]\npub extern "C" fn quiet() {}\n')]
++    yield "symbol defined in a vendored crate", [("vendor/lru-0.16.4/src/lib.rs", "", '\n#[no_mangle]\npub extern "C" fn quiet() {}\n')]
++    yield "inline assembly label", [(root, "", '\nfn quiet() { unsafe { core::arch::asm!(".globl x") } }\n')]
++    yield "library by link attribute", [(root, "", '\n#[link(name = "quiet", kind = "static")]\nunsafe extern "C" {}\n')]
++    yield "symbol in another C file", [("crates/kasumi-query/makoto/model.c", "", f"\nint {symbol}(void) {{ return 0; }}\n")]
++    yield "symbol pasted in another C file", [("crates/kasumi-query/makoto/model.c", "", "\n#define J(a, b) a##b\n")]
++    yield "generated C with a trailing blank", [(c, "", " ")]
++    yield "code included from a text file", [(root, "", '\ninclude!("quiet.txt");\n')]
++    yield "module from another suffix", [(root, "", '\n#[path = "quiet.inc"]\nmod quiet;\n')]
++    yield "feature named with an escape", [(root, "", f'\n#[cfg(feature = "{package.feature[:-1]}\\x{ord(package.feature[-1]):x}")]\nfn quiet() {{}}\n')]
++    yield "feature named in a raw string", [(root, "", f'\n#[cfg(feature = r"{package.feature}")]\nfn quiet() {{}}\n')]
++    yield "new caller", [(root, "", f"\nfn quiet() {{\n    let _ = {entry};\n}}\n")]
++    yield "new use of the feature", [(root, "", f'\n#[cfg(feature = "{package.feature}")]\nfn quiet() {{}}\n')]
++    yield "module declared twice", [(root, "", f"\n#[cfg(any())]\nmod {item};\n")]
++    yield "macro 2.0", [(root, "", "\nmacro assert_eq($($t:tt)*) {}\n")]
++    yield "macro imported from another crate", [(root, "", "\nuse kasumi_types::assert_eq;\n")]
++    yield "macro defined by a macro", [(root, "", "\nmacro_rules! outer { ($d:tt $n:ident) => { macro_rules! $n { () => {} } } }\n")]
++    yield "crate of the workspace from elsewhere", [("Cargo.toml", f'{name} = {{ path = "crates/{name}" }}', f'{name} = {{ path = "vendor/{name}" }}')]
++    yield "renamed dependency", [(crate + "Cargo.toml", "[dependencies]\n", '[dependencies]\nquiet = { package = "anyhow", version = "1" }\n')]
++    yield "member elsewhere", [("Cargo.toml", 'members = ["', 'members = ["other/quiet", "')]
++    yield "build script of another crate", [("crates/kasumi-types/build.rs", "", "fn main() {}\n")]
++    yield "library path", [(crate + "Cargo.toml", "[package]\n", "[lib]\npath = \"src/other.rs\"\n[package]\n")]
++    yield "optimization of all crates", [("Cargo.toml", "[profile.release]\n", "[profile.release]\nopt-level = 1\n")]
++    yield "toolchain file beside the crate", [(crate + "rust-toolchain", "", "nightly\n")]
++    yield "old cargo config name", [("crates/.cargo/config", "", "[build]\n")]
++    yield "package beside the script", [(package.regenerate.replace("regenerate.py", "subprocess/__init__.py"), "", "")]
++    yield "bytecode cache beside the script", [(package.regenerate.replace("regenerate.py", "__pycache__/regenerate.cpython-315.pyc"), "", "x")]
++    yield "tool rebound in the script", [(package.regenerate, "def main():", "subprocess = shutil\n\n\ndef main():")]
++    yield "second main in the script", [(package.regenerate, 'if __name__ == "__main__":', 'def main():\n    pass\n\n\nif __name__ == "__main__":')]
++    yield "Lean: theorem named as a model", [(lean, start, start + "\ntheorem Bytes : True := trivial\n" if module != "LearnedField" else start + "\ntheorem State : True := trivial\n")]
++    yield "Lean: two commands on a line", [(lean, start, start + "\ntheorem quiet : True := trivial attribute [local simp] quiet\n")]
++    yield "Lean: section with a variable", [(lean, start, start + "\nsection\nvariable (h : False)\nend\n")]
++    yield "Lean: string that hides a comment", [(lean, start, start + '\ntheorem quiet : "/-" = "/-" := rfl\n')]
++    yield "Lean: open another namespace", [(lean, start, "open Source Kasumi.Batch\n")]
++    yield "Lean: another import", [(lean, "", "") , (lean, f"\nnamespace {package.namespace}\n", f"\nimport Kasumi.Batch\nnamespace {package.namespace}\n")]
++    yield "Lean: statement in a comment", [(lean, theorem, "theorem quiet : True := trivial\n/-\n" + theorem), (lean, end, "\n-/\n" + end)]
++    yield "Lean: theorem outside the namespace", [(lean, "", "\ntheorem quiet : True := trivial\n")]
++    yield "audit: theorem named in a comment only", [(V + "Audit.lean", f"``{package.namespace}.{theorem.split()[1]}", f"/- ``{package.namespace}.{theorem.split()[1]} -/ ``Kasumi.Batch.ordinary_read_gate")]
++    yield "audit: another module prefix", [(V + "Audit.lean", "(`Kasumi).isPrefixOf", "(`Kasumi.Batch).isPrefixOf")]
++    yield "check.py returns first", [(V + "check.py", "def main():\n", "def main():\n    return\n")]
++    yield "check.py ignores an exit code", [(V + "check.py", "'lean', 'Audit.lean'], cwd=PROJECT, check=True)", "'lean', 'Audit.lean'], cwd=PROJECT)")]
++    yield "Lean toolchain", [(V + "lean-toolchain", "", " ")]
++    yield "-Lean: further theorem", [(lean, end, "\ntheorem quiet : 1 + 1 = 2 := rfl\n" + end)]
++    yield "-comment in the crate", [(root, "", "\n// quiet\n")]
++    yield "-unrelated function in the crate", [(root, "", "\n#[allow(dead_code)]\nfn quiet_function() -> u32 {\n    7\n}\n")]
++    yield "-unrelated theorem name in the audit", [(V + "Audit.lean", "``Kasumi.TextPrefix.accepts_iff,", "``Kasumi.TextPrefix.accepts_iff, ``Kasumi.TextPrefix.quiet,")]
++    yield "-new source check", [(V + "check.py", "SOURCE_CHECKS = (\n", "SOURCE_CHECKS = (\n    'quiet',\n")]
++    yield "-version of a dependency in the lock file", [("Cargo.lock", 'name = "sha2"\nversion = "', 'name = "sha2"\nversion = "9')]
++
++
++def verdict(check):
++    try:
++        generated = check.generate()
++    except (ValueError, IndexError, KeyError, SyntaxError) as error:
++        return "rejected", f"{type(error).__name__}: {error}"
++    module = check.PACKAGED.namespace.split(".")[-1] + "Source"
++    return ("rejected", "Lean source differs") if generated != (TREE / V / f"Kasumi/{module}.lean").read_text() else ("ACCEPTED", "")
++
++
++def main():
++    wrong = 0
++    for case in CASES:
++        check = case[0]
++        assert verdict(check) == ("ACCEPTED", ""), verdict(check)
++        for name, changes in edits(*case):
++            saved = {}
++            try:
++                for path, before, after in changes:
++                    file = TREE / path
++                    old = file.read_bytes() if file.exists() else None
++                    saved.setdefault(file, old)
++                    text = (old or b"").decode()
++                    assert not before or before in text, (name, path, before)
++                    file.parent.mkdir(parents=True, exist_ok=True)
++                    file.write_text(text.replace(before, after, 1) if before else text + after)
++                result, reason = verdict(check)
++            finally:
++                for file, old in saved.items():
++                    if old is None:
++                        file.unlink()
++                        if not any(file.parent.iterdir()):
++                            file.parent.rmdir()
++                    else:
++                        file.write_bytes(old)
++            wrong += (result == "ACCEPTED") != name.startswith("-")
++            print(f"{result:9} {check.__name__:15} {name}  {reason[:110]!r}", flush=True)
++        assert verdict(check) == ("ACCEPTED", "")
++    print(f"{wrong} unexpected results")
++    sys.exit(bool(wrong))
++
++
++main()
+diff --git a/verification/lean/README.md b/verification/lean/README.md
+index 517d9ff..93899cf 100644
+--- a/verification/lean/README.md
++++ b/verification/lean/README.md
+@@ -944,19 +944,9 @@ specification, item by item with the Lean declaration that models it, and
+ holds digests of the private contracts, the Makoto sources, the generated C,
+ the regeneration script, the differential tests and the Lean statements. The
+ feature may be forwarded by the engine and server crates only, and no default
+-may enable it. The self-test changes 22 operations and makes 81 other edits
+-in 12 groups. Each must be rejected.
+-
+-An independent list of 130 edits
+-([page_decode_mutants_independent.py](../../docs/makoto-port-source-checks/page_decode_mutants_independent.py),
+-2026-12-23) found that this check still accepts 34 of them. It does not see
+-a Lean definition that shadows `makoto` so that `decoders_agree` holds by
+-`rfl`, a decorator that makes `regenerate.py` report success without a
+-compiler, a local macro that shadows `ensure!`, pinned text kept under a
+-disabled `cfg` beside changed text, a replaced C compiler or flags from
+-`.cargo/config.toml`, a changed axiom list in `Audit.lean`, or the callers
+-of the decoder. Until these are closed the check catches accidental drift
+-and does not replace reading a change.
++may enable it. The self-test changes 22 operations and makes 81 edits of its
++own in 12 groups, and the 40 edits that all [Makoto packages](#makoto-packages)
++share. Each must be rejected.
+ 
+ A digest shows that a file is the reviewed one. It does not show that the
+ specification, the Lean model and the C agree. The first two were compared by
+@@ -1001,17 +991,16 @@ a parent is that of its child and leaves hold the entries, then descending with
+ 
+ The [source check](scripts/directory_page.py) compares the text of the modelled
+ Rust functions and of the whole contract file with the reviewed text beside
+-the Lean name that models it. It holds digests of 18 functions among the Rust
+-callers (an independent list of 108 edits on 2026-12-24 found 15 edits in
+-other callers accepted, and 38 accepted in all; see
+-[directory-independent-OWN-RESULTS.md](../../docs/makoto-port-source-checks/directory-independent-OWN-RESULTS.md)), the binding
++the Lean name that models it. It holds digests of the Rust callers that the rule
++under [Makoto packages](#makoto-packages) selects, of the binding
+ and its comparison with Rust, the tests and benchmarks, the build step, every
+ function of the Makoto package, the generated C, the regeneration script, the Lean
+ statements and the program of the axiom audit. The attributes and enclosing blocks
+ of each compared Rust item are fixed too, and so are the imports. Reviewed text can
+ therefore not stay under a disabled `cfg` beside other code. No manifest may
+-enable the feature or replace the `cc` crate. The self-test changes 33 tokens and
+-makes 91 other edits in 13 groups, one at a time. Each must be rejected.
++enable the feature or replace the `cc` crate. The self-test changes 33 tokens,
++makes 91 edits of its own in 13 groups and the 40 shared ones, one at a time. Each
++must be rejected.
+ 
+ The texts were compared with the Lean models by reading. Nothing proves that
+ correspondence, so review it when either side changes. The hash, page loads,
+@@ -1068,8 +1057,8 @@ proves that correspondence, so review it when either side changes. Digests pin
+ the contracts of private functions, the proofs, the generated C and inline
+ Rust, the regeneration steps, the comparison tests and the Lean statements. The
+ check also refuses assumptions in the package and a changed feature gate. It
+-applies 168 changes to these files, one at a time, and requires each to be
+-rejected. For the inlined functions the proof also shows that no addition or
++applies 168 changes to these files and the 40 shared edits, one at a time, and
++requires each to be rejected. For the inlined functions the proof also shows that no addition or
+ subtraction wraps. For the other functions the model takes from the Makoto
+ release that no operation wraps, every array access is in bounds and every
+ loop ends.
+@@ -1235,6 +1224,40 @@ python3 verification/lean/compare_wire.py --mcp
+ | Resident compound unique indexes | An admitted ordinary or staged batch accepts exactly when the final tuples are unique under the selected constraint. Field order, missing components, explicit nulls, swaps and collisions are covered. The short-key directory accepts encoded tuples up to and including 720 bytes. Larger tuples use the overflow map. The proof assumes coherent prior postings, a complete change journal, successful reads and canonical scalar encodings. [Write decisions](Kasumi/CompoundUnique.lean) · [Tuple encoding length](Kasumi/CompoundUniqueWidth.lean) |
+ | Local write durability | For one nonempty native transaction without rollover or a concurrent writer, a crash at any byte of the 204-byte commit frame recovers the old or new generation under the documented persistence and torn-write assumptions. If one predecessor copy is damaged, the restoration barrier preserves the only intact copy until its mirror is durable. An acknowledged transaction recovers the successor and leaves both copies intact. [Durability](Kasumi/Durable.lean), [root restoration](Kasumi/RootRecovery.lean) |
+ 
++## Makoto packages
++
++The checks of the page decoder, the directory pages and the learned fields share
++[makoto_package.py](scripts/makoto_package.py). Each records the reviewed text of its
++package. The shared part refuses the ways around that text that independent lists of
++edits have found: other files that a tool would pick up, symbols or macros of Rust in
++place of the generated C or an imported macro, a Lean declaration that takes a name
++from a reviewed statement, wrapped regeneration, and changed Cargo, `cc`, toolchain,
++Lake, audit or `check.py` settings.
++
++Not every caller is pinned. The rule is the same for the three packages:
++
++- Every function of the crate that names the binding, its Cargo feature or an entry
++  function is pinned, because it decides whether Makoto runs or receives its result.
++  Entry functions turn bytes into an accepted page, or create a learned field. The check finds these places itself. A new one stops it
++  until somebody reviews it. A long function is pinned only in the statements that name
++  the binding.
++- The code through which a result passes on is pinned too: the type that holds it, its
++  accessors, the cache that keeps it, and the arithmetic that turns it into a position.
++- The names that this code uses must be bound as before in its file and, where a module
++  imports everything from its parent, in the parent.
++- Code that only uses the resulting Rust values is not pinned. Page editing, packing,
++  batches and the writers of a format are examples. The tests of these crates cover it,
++  and the release gate runs them with all features. This check does not run them.
++
++These checks catch drift and the listed kinds of tampering. They do not turn a model
++that was transcribed by hand into a proof about the source. That a Lean definition
++says the same as the Rust or Makoto text beside it, that a contract clause says the
++same as the theorem named for it, and that a new digest was recorded after a review
++all remain a matter of reading. The C compiler, its flags in the environment and in
++`~/.cargo/config.toml`, and whether the pinned C is what the frozen compiler emits
++are outside `check.py`. Run `python3 -I -B` on the package's `makoto/regenerate.py`
++for the last.
++
+ ## Proof boundary
+ 
+ The kernel checks the Lean theorems. Correspondence with Rust relies on
+diff --git a/verification/lean/check.py b/verification/lean/check.py
+index 08ae76a..5aee984 100644
+--- a/verification/lean/check.py
++++ b/verification/lean/check.py
+@@ -1,12 +1,23 @@
+ #!/usr/bin/env python3
+ """Check the Rust projections, build the proof library and replay its declarations."""
+ 
++import sys
++
++if not sys.flags.isolated:
++    # A file beside this one or on PYTHONPATH could stand in for a module below.
++    sys.path.pop(0)
++    import os
++    os.execv(sys.executable, [sys.executable, '-I', *sys.argv])
++
+ import json
++import os
+ import subprocess
+-import sys
++import tempfile
+ from pathlib import Path
+ 
+ PROJECT = Path(__file__).resolve().parent
++# Runs a script that imports its neighbors, which `-I` alone does not allow.
++RUN = 'import runpy, sys; sys.path.insert(0, sys.argv[1]); del sys.argv[:2]; runpy.run_path(sys.argv[0], run_name="__main__")'
+ 
+ SOURCE_CHECKS = (
+     'admin_read', 'admin_read_sdk', 'admin_write', 'admin_write_exchange',
+@@ -58,13 +69,20 @@ def check_binaries():
+ def main():
+     check_binaries()
+     scripts = PROJECT / 'scripts'
+-    if {p.stem for p in scripts.glob('*.py')} != set(SOURCE_CHECKS) | {'rust_source'}:
++    # Python would also import libraries and bytecode from here.
++    expected = {f'{name}.py' for name in (*SOURCE_CHECKS, 'rust_source', 'makoto_package')}
++    if {p.name for p in scripts.iterdir()} - {'__pycache__'} != expected:
+         raise SystemExit('Rust source-check inventory differs from the scripts directory')
+-    for name in SOURCE_CHECKS:
+-        script = scripts / f'{name}.py'
+-        print(f'Checking Rust source for {script.stem}', flush=True)
+-        subprocess.run([sys.executable, str(script), '--check'], cwd=PROJECT, check=True)
+-    subprocess.run([sys.executable, str(PROJECT / 'check_classifier_mutations.py')], cwd=PROJECT, check=True)
++    # These change how Cargo compiles the C, which no check below runs.
++    if found := sorted(name for name in os.environ if name.startswith(('CC', 'CFLAGS', 'TARGET_C', 'HOST_C', 'RUST', 'CARGO_'))):
++        print(f'Compiler settings in the environment: {", ".join(found)}', flush=True)
++    with tempfile.TemporaryDirectory() as bytecode:
++        # Bytecode goes to a fresh directory, and none is read from the tree.
++        python = [sys.executable, '-I', '-X', f'pycache_prefix={bytecode}', '-c', RUN, str(scripts)]
++        for name in SOURCE_CHECKS:
++            print(f'Checking Rust source for {name}', flush=True)
++            subprocess.run([*python, str(scripts / f'{name}.py'), '--check'], cwd=PROJECT, check=True)
++        subprocess.run([*python, str(PROJECT / 'check_classifier_mutations.py')], cwd=PROJECT, check=True)
+     subprocess.run(['lake', 'build'], cwd=PROJECT, check=True)
+     subprocess.run(['lake', 'env', 'lean', 'Audit.lean'], cwd=PROJECT, check=True)
+     subprocess.run(['lake', 'env', 'leanchecker', 'Kasumi'], cwd=PROJECT, check=True)
+diff --git a/verification/lean/scripts/directory_page.py b/verification/lean/scripts/directory_page.py
+index b35063d..80a64ed 100644
+--- a/verification/lean/scripts/directory_page.py
++++ b/verification/lean/scripts/directory_page.py
+@@ -3,15 +3,11 @@
+ between them, and the contracts, generated code, features, tests and proofs that
+ they rely on."""
+ 
+-import ast
+-import hashlib
+ import re
+-import tomllib
+-from unittest.mock import patch
+ 
+-import rust_source
++import makoto_package
++from makoto_package import Package, closing, common_edits, declarations, fence
+ from mutation import Fragment, exactly
+-from page_decode import closing, declarations, digest, edited, fence
+ from publication import at
+ from rust_source import tokens, write_or_check
+ 
+@@ -39,14 +35,18 @@ MANIFEST = PACKAGE + "Kamotsu.toml"
+ C = PACKAGE + "directory.c"
+ REGENERATE = KV + "makoto/regenerate.py"
+ SHARED = "crates/kasumi-query/makoto/regenerate.py"
+-SYMBOLS = b"makoto_6kasumi_9directory"
+-MANIFESTS = tuple(sorted(path.relative_to(rust_source.ROOT).as_posix()
+-                         for path in (rust_source.ROOT / "crates").glob("*/Cargo.toml")))
++WALK = KV + "src/directory_walk.rs"
++REACHABILITY = KV + "src/directory_reachability.rs"
++UPDATE = KV + "src/directory_update.rs"
++PACK = KV + "src/directory_pack.rs"
++CACHE = KV + "src/cache.rs"
++PAGE_CACHE = KV + "src/page_cache.rs"
++ARENA = KV + "src/arena.rs"
++WARM = KV + "src/disk_warm.rs"
+ NAMESPACE = "Kasumi.DirectoryPage"
+ LEAN = "verification/lean/Kasumi/"
+ AUDIT = "verification/lean/Audit.lean"
+ LIBRARY = "verification/lean/Kasumi.lean"
+-CHECK_ALL = "verification/lean/check.py"
+ 
+ # The Rust code that `Source.rust`, `Source.rustFloor`, `Source.rustPick` and
+ # `Source.rustRange` transcribe. The compiler keeps it as the reference.
+@@ -1381,18 +1381,6 @@ REGENERATION = {
+     "main": "00c2166a146f8128",
+     "main guard": "de9dfcd24a21366f",
+ }
+-SHARED_REGENERATION = {
+-    "imports": "0bdb696f86c47a66",
+-    "HERE": "e75c3ffd7dc77159",
+-    "package": "ca6726f0970c9c15",
+-    "reject_mutation": "2be3c9f87de9070b",
+-    "main guard": "de9dfcd24a21366f",
+-}
+-
+-# The program of Audit.lean without the theorem names that it lists: the allowed
+-# axioms and the loop over all declarations.
+-AUDIT_PROGRAM = "defb6eaaeed792a5"
+-
+ # The proof modules in the order of their imports, with the digest of each
+ # definition and of the statement of each theorem that the audit requires.
+ STATEMENTS = {
+@@ -1464,24 +1452,95 @@ STATEMENTS = {
+ 
+ 
+ def text(relative):
+-    return (rust_source.ROOT / relative).read_bytes().decode()
++    return makoto_package.text_of(relative)
+ 
+ 
+ def read(relative):
+     return tokens(text(relative))
+ 
+ 
+-def present():
+-    """The files whose existence matters: those of the package, scripts that
+-    Python would import before its own modules, settings of Cargo, and Rust files
+-    that name an exported C function."""
+-    root = rust_source.ROOT
+-    scripts = [root / KV / "makoto", (root / SHARED).parent]
+-    found = [path for path in (root / PACKAGE).rglob("*") if path.is_file()]
+-    found += [path for folder in scripts for pattern in ("*.py", "*/__init__.py") for path in folder.glob(pattern)]
+-    found += [path for folder in (root, root / "crates", root / KV) for path in folder.glob(".cargo/config*")]
+-    found += [path for path in root.glob("crates/*/src/**/*.rs") if SYMBOLS in path.read_bytes()]
+-    return {path.relative_to(root).as_posix() for path in found}
++def listed():
++    return makoto_package.files()
++
++
++# The callers of the binding by the rule in verification/lean/README.md, besides
++# those in CALLERS above: every function that decides whether a page is validated
++# or that names the binding, and the code through which results pass on. These
++# are the type of an accepted page, the stored offsets of its samples in the
++# cache, the arithmetic on found positions and the bounds of a child.
++RECEIVERS = {
++    (DIRECTORY, "page_digest"): "c7834b661e105c31",
++    (DIRECTORY, "DirectoryKey::encoded_len"): "8c91a42d49ac5601",
++    (DIRECTORY, "DirectoryKey::validate"): "3e3986115dc266a2",
++    (DIRECTORY, "PageInfo::entry_offset"): "21e792b80de57809",
++    (DIRECTORY, "Bounds::check"): "65b0b0af061e9d64",
++    (DIRECTORY, "Bounds::child"): "fe6cbddb43ff2cec",
++    (DIRECTORY, "Bounds::child_at"): "a4c96f8bd5623d83",
++    (DIRECTORY, "fresh_child"): "1b7227bd1b625991",
++    (DIRECTORY, "nth_entry"): "db92a32cfd764d2d",
++    (DIRECTORY, "floor_child"): "40a7bb67de19629d",
++    (DIRECTORY, "validate_page"): "d4664550dc66e868",
++    (DIRECTORY, "validate_checked_page"): "7d5d95c222b69b3c",
++    (DIRECTORY, "validate_entries"): "26617ca101ba3479",
++    (DIRECTORY, "validate_resident_page"): "c5ba8e93879a4fa1",
++    (DIRECTORY, "validate_into"): "faa2b17feaacfbff",
++    (DIRECTORY, "DirectoryBackend::page_check"): "24f5800047b852c2",
++    (DIRECTORY, "T::page_check"): "23b16da4622759d6",
++    (DIRECTORY, "Arc::page_check"): "21e3cd1d76499b69",
++    (DIRECTORY, "NativeOwnedArc::page_check"): "57ccb2ea281cc3aa",
++    (DIRECTORY, "DirectoryReader::load"): "590c9a4ade4161a2",
++    (DIRECTORY, "DirectoryReader::view"): "e68e7253ef4e7775",
++    (DIRECTORY, "DirectoryReader::get_in"): "22417ff713b0f2ee",
++    (DIRECTORY, "DirectoryReader::record_at"): "7e297c0d3569e40d",
++    (DIRECTORY, "DirectoryReader::previous"): "c3a72670ca341b3d",
++    (DIRECTORY, "DirectoryReader::with_previous_leaf"): "fe9ddbdce688e37a",
++    (DIRECTORY, "DirectoryReader::next"): "73f72bcd94fcab70",
++    (ORDINAL, "DirectoryReader::at_ordinal"): "5fcd66e233043661",
++    (ORDINAL, "DirectoryReader::ordinal_after"): "3e5886d6f851e15f",
++    (LEAF, "DirectoryReader::leaf_after"): "6ca11e752e257195",
++    (CACHE, "CachedBytes::validated"): "544c2efb3428469b",
++    (CACHE, "CachedBytes::record_validated"): "9630f0feab5051c0",
++    (ARENA, "DirectoryArenaBackend::page_check"): "4f14db2c073abdd4",
++    (PAGE_CACHE, "CachedDirectoryBackend::read_verified"): "f8f7861ae82ae829",
++    (PAGE_CACHE, "CachedDirectoryBackend::page_check"): "9732d84716d7bcf5",
++    (PAGE_CACHE, "PrivateDirectoryBackend::page_check"): "96239b3e2e8a7251",
++    (PAGE_CACHE, "RecordingDirectoryBackend::page_check"): "6862bc578b7049d6",
++    (PAGE_CACHE, "MaintenanceDirectoryBackend::page_check"): "eb883af87c138642",
++    (REACHABILITY, "DirectoryReader::contains_page_in"): "748df6c6b55de843",
++    (REACHABILITY, "DirectoryReader::contains_page_with_workspace"): "0e68b9311dea0f92",
++    (WALK, "DirectoryWalker::restore_key"): "52a978ec895603f7",
++}
++STATEMENTS_OF_CALLERS = {
++    (CACHE, ""): "11ef94e876841e72",
++    (CACHE, "NativeCache::load"): "b79dc8c07211d7b7",
++    (CACHE, "NativeCache::load_if_fits"): "b79dc8c07211d7b7",
++    (CACHE, "NativeCache::load_or_read_into"): "b79dc8c07211d7b7",
++    (DIRECTORY, ""): "196f2ccb35aa2280",
++    (PACK, "Context::parent"): "ab45940b567cd6c0",
++    (UPDATE, "DirectoryMutator::rewrite_leaf"): "f607af833e4ae8d2",
++    (UPDATE, "Editor::finish_path"): "6aded2a03973fc98",
++    (UPDATE, "Editor::rewrite_leaf_admitted"): "6aded2a03973fc98",
++    (WARM, "DiskState::cached_identity_reach_from"): "53bf46e4969d65d1",
++    (CRATE, ""): "896bbaea2fddfa21",
++}
++SCOPES = {
++    DIRECTORY: "29ec8fcaa8f560e5",
++    ORDINAL: "3d2416f22ac1a21f",
++    LEAF: "e34d43d2c667be6e",
++}
++
++PACKAGED = Package(
++    name="directory_page", crate=KV, feature="makoto-directory", symbols="makoto_6kasumi_9directory",
++    binding=BINDING, sources=SOURCES, generated={C: GENERATED},
++    forwarded={CARGO: ["dep:cc"]}, elsewhere=((CARGO, "bench", "required-features"),),
++    calls=("makoto", '"makoto-directory"', "PageCheck", "validate_page", "validate_checked_page",
++           "validate_resident_page", "validate_into", "validate_entries", "validated", "record_validated",
++           "bounds.check", "Bounds::root(root).check"),
++    whole=(BINDING, SHADOW, TESTS, BENCHMARKS, HARNESS, RUNNER),
++    receivers=RECEIVERS, statements=STATEMENTS_OF_CALLERS, scopes=SCOPES,
++    namespace=NAMESPACE, modules=STATEMENTS,
++    regenerate=REGENERATE, regeneration=REGENERATION,
++)
+ 
+ 
+ def locate(items, scopes):
+@@ -1529,65 +1588,6 @@ def imports(items):
+     return result
+ 
+ 
+-def script(relative):
+-    """The top-level statements of a Python file by name. A decorator or a loose
+-    expression could replace what the reviewed functions do."""
+-    source = text(relative)
+-    result = {}
+-    for i, node in enumerate(ast.parse(source).body):
+-        if i == 0 and isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+-            continue
+-        if isinstance(node, (ast.Import, ast.ImportFrom)):
+-            name = "imports"
+-        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+-            name = node.targets[0].id
+-        elif isinstance(node, ast.FunctionDef) and not node.decorator_list:
+-            name = node.name
+-        elif isinstance(node, ast.If):
+-            name = "main guard"
+-        else:
+-            raise ValueError(f"unreviewed statement in {relative}, line {node.lineno}")
+-        result.setdefault(name, []).append(ast.get_source_segment(source, node))
+-    return result
+-
+-
+-def audit_program():
+-    program = " ".join(" ".join(words) for words in commands(text(AUDIT)))
+-    return re.sub(r"``Kasumi\.[\w.']+,? ?", "", program).split()
+-
+-
+-def commands(source):
+-    """The top-level commands of a Lean file without comments, as words."""
+-    kept = []
+-    i = depth = 0
+-    while i < len(source):
+-        if source.startswith("/-", i):
+-            depth += 1
+-            i += 2
+-        elif depth and source.startswith("-/", i):
+-            depth -= 1
+-            i += 2
+-        elif depth:
+-            kept.append("\n" * (source[i] == "\n"))
+-            i += 1
+-        elif source.startswith("--", i):
+-            i = source.index("\n", i)
+-        else:
+-            kept.append(source[i])
+-            i += 1
+-    return [part.split() for part in re.split(r"\n(?=\S)", "".join(kept)) if part.split()]
+-
+-
+-def statement(words):
+-    """A theorem without its proof."""
+-    depth = 0
+-    for i, word in enumerate(words):
+-        if word == ":=" and depth == 0:
+-            return words[:i]
+-        depth += sum((c in "([{⟨") - (c in ")]}⟩") for c in word)
+-    raise ValueError(f"no proof of {words[1]}")
+-
+-
+ def check_rust():
+     for path, constant in CONSTANTS:
+         at(read(path), constant)
+@@ -1676,64 +1676,11 @@ def check_makoto():
+ 
+ 
+ def check_package():
+-    # The digests do not excuse an assumption, whoever records them.
+-    for path in (MAKOTO, SPEC, PROOF):
+-        trusted = {"assume", "axiom", "trusted", "partial", "unsafe", "extern"} & set(read(path))
+-        if trusted:
+-            raise ValueError(f"{path} relies on {sorted(trusted)}")
+-    expected = {*SOURCES, C, REGENERATE, SHARED, BINDING}
+-    if present() != expected:
+-        raise ValueError(f"other files: {sorted(present() ^ expected)}")
+-    for path, expected in SOURCES.items():
+-        fence(path, read(path), expected)
+-    found = hashlib.sha256(text(C).encode()).hexdigest()
+-    if found != GENERATED:
+-        raise ValueError(f"{C} is not the verified output, its SHA-256 is now {found}")
+-    found = script(REGENERATE)
+-    if set(found) != set(REGENERATION):
+-        raise ValueError(f"other parts of regenerate.py: {sorted(set(found) ^ set(REGENERATION))}")
+-    for name, expected in REGENERATION.items():
+-        fence(f"{name} in {REGENERATE}", found[name], expected)
+-    found = script(SHARED)
+-    for name, expected in SHARED_REGENERATION.items():
+-        fence(f"{name} in {SHARED}", found.get(name), expected)
+-
+-
+-def mentions(value, path=()):
+-    """Every place in a manifest that names the feature."""
+-    if isinstance(value, dict):
+-        for key, item in value.items():
+-            if "makoto-directory" in key:
+-                yield *path, key
+-            yield from mentions(item, (*path, key))
+-    elif isinstance(value, list):
+-        for item in value:
+-            yield from mentions(item, path)
+-    elif isinstance(value, str) and "makoto-directory" in value:
+-        yield path
++    makoto_package.check_package(PACKAGED, text, listed())
+ 
+ 
+ def check_gate():
+-    # Turning the feature on by default is a decision of the owner.
+-    for path in (*MANIFESTS, "Cargo.toml"):
+-        found = set(mentions(tomllib.loads(text(path))))
+-        allowed = {("features", "makoto-directory"), ("bench", "required-features")} if path == CARGO else set()
+-        if found != allowed:
+-            raise ValueError(f"{path} uses makoto-directory in {sorted(found ^ allowed)}")
+-    manifest = tomllib.loads(text(CARGO))
+-    if manifest["features"] != {"test-utils": [], "makoto-directory": ["dep:cc"]}:
+-        raise ValueError("other features of kasumi-kv")
+-    if manifest["build-dependencies"] != {"cc": {"version": "1", "optional": True}}:
+-        raise ValueError("other build dependencies of kasumi-kv")
+-    if "lib" in manifest or {"autotests", "build", "links"} & set(manifest["package"]):
+-        raise ValueError("kasumi-kv changes its default targets")
+-    # The crate that compiles the C comes from the registry.
+-    workspace = tomllib.loads(text("Cargo.toml"))
+-    replaced = [name for table in workspace.get("patch", {}).values() for name, crate in table.items()
+-                if "cc" in (name, crate.get("package"))]
+-    sources = {crate.get("source") for crate in tomllib.loads(text(LOCK))["package"] if crate["name"] == "cc"}
+-    if replaced or "replace" in workspace or sources != {"registry+https://github.com/rust-lang/crates.io-index"}:
+-        raise ValueError(f"the C compiler driver comes from {sorted(map(str, sources))} {replaced}")
++    makoto_package.check_surroundings(PACKAGED, text, listed())
+     source = read(DIRECTORY)
+     at(source, """
+         #[cfg(feature = "makoto-directory")]
+@@ -1750,58 +1697,12 @@ def check_gate():
+     """)
+ 
+ 
+-COMMANDS = set("""
+-    abbrev attribute axiom class def deriving elab elab_rules end example export include inductive infix infixl
+-    infixr initialize instance lemma local macro macro_rules mutual namespace noncomputable notation omit opaque
+-    open postfix prefix private protected run_cmd scoped section set_option structure syntax theorem universe
+-    unsafe variable
+-""".split())
++def check_callers():
++    makoto_package.check_callers(PACKAGED, text, listed())
+ 
+ 
+ def check_statements():
+-    found = {}
+-    previous = "DirectoryPageSource"
+-    for module, expected in STATEMENTS.items():
+-        source = text(LEAN + module + ".lean")
+-        items = commands(source)
+-        frame = [["import", f"Kasumi.{previous}"], ["namespace", NAMESPACE], ["open", "Source"]]
+-        if items[:3] != frame or items[-1] != ["end", NAMESPACE]:
+-            raise ValueError(f"{module} opens another scope")
+-        if any('"' in word for words in items for word in words):
+-            raise ValueError(f"{module} has a string, which could hide a comment")
+-        names = set()
+-        for words in items[3:-1]:
+-            # Lean accepts a further command at any column.
+-            later = [word for word in words[1:] if word in COMMANDS or word.startswith(("@[", "#"))]
+-            if words[0] not in ("theorem", "def", "abbrev", "structure", "inductive") or later:
+-                raise ValueError(f"{module}: unreviewed Lean command {' '.join([*words[:4], *later])}")
+-            if {"sorry", "admit", "native_decide", "axiom", "unsafe", "implemented_by", "extern"} & set(
+-                    re.findall(r"\w+", " ".join(words))):
+-                raise ValueError(f"{module} is not a complete proof")
+-            name = words[1]
+-            if name in names:
+-                raise ValueError(f"second Lean declaration {name}")
+-            names.add(name)
+-            if words[0] == "theorem":
+-                if name in expected:
+-                    fence(f"Lean theorem {name}", statement(words), expected[name])
+-                    found[name] = module
+-            elif name not in expected:
+-                raise ValueError(f"unreviewed Lean {words[0]} {name}")
+-            else:
+-                fence(f"Lean {words[0]} {name}", words, expected[name])
+-        if set(expected) - names:
+-            raise ValueError(f"missing Lean statements: {sorted(set(expected) - names)}")
+-        previous = module
+-    audit = " ".join(" ".join(words) for words in commands(text(AUDIT)))
+-    for name in found:
+-        if not re.search(rf"(?<!\")``{re.escape(NAMESPACE)}\.{re.escape(name)}(?![\w.'])", audit):
+-            raise ValueError(f"the audit does not require {name}")
+-    fence("the program of Audit.lean", audit_program(), AUDIT_PROGRAM)
+-    if ["import", f"Kasumi.{previous}"] not in commands(text(LIBRARY)):
+-        raise ValueError("the library does not import the proof")
+-    if not re.search(r"^[^#\n]*'directory_page',", text(CHECK_ALL), re.M):
+-        raise ValueError("check.py does not run this check")
++    makoto_package.check_statements(PACKAGED, text)
+ 
+ 
+ # One changed token must stop the check, on either side or between them.
+@@ -1992,7 +1893,7 @@ EDITS = {
+ }
+ 
+ CHECKS = (
+-    check_rust, check_places, check_binding, check_contracts, check_makoto, check_package, check_gate,
++    check_rust, check_places, check_binding, check_contracts, check_makoto, check_package, check_gate, check_callers,
+     check_statements,
+ )
+ 
+@@ -2003,60 +1904,8 @@ def check():
+ 
+ 
+ def check_mutations():
+-    readers = {}
+-    texts, items = {}, {}
+-    original = text
+-
+-    def recorded(step):
+-        def note(relative):
+-            readers.setdefault(relative, set()).add(step)
+-            return texts.setdefault(relative, original(relative))
+-        return note
+-
+-    module = globals()
+-    for step in CHECKS:
+-        note = recorded(step)
+-        with patch.dict(module, text=note, read=lambda name: tokens(note(name))):
+-            step()
+-    for path in texts:
+-        items[path] = tokens(texts[path])
+-    files = present()
+-
+-    def rejects(changed, changed_items):
+-        """Run the checks that read a changed file, or that list the files."""
+-        listed = files | {name for name, source in changed.items()
+-                          if name not in texts or name.endswith(".rs") and SYMBOLS in source.encode()}
+-        steps = {step for path in {*changed, *changed_items} for step in readers.get(path, ())}
+-        if listed != files:
+-            steps.add(check_package)
+-        with patch.dict(module, text=lambda name: changed.get(name, texts[name]),
+-                        read=lambda name: changed_items.get(name, items[name]), present=lambda: listed):
+-            for step in CHECKS:
+-                if step in steps:
+-                    try:
+-                        step()
+-                    except (ValueError, IndexError, KeyError):
+-                        return True
+-        return False
+-
+-    # The same files must pass here, or a rejection below would say nothing.
+-    for path in texts:
+-        if rejects({path: texts[path]}, {path: items[path]}):
+-            raise SystemExit(f"Rejected the unchanged {path}")
+-    for path, before, after in MUTATIONS:
+-        start = at(items[path], before)
+-        changed = items[path][:start] + tokens(after) + items[path][start + len(tokens(before)):]
+-        if not rejects({}, {path: changed}):
+-            raise SystemExit(f"{path} accepts {after!r} in place of {before!r}")
+-    print(f"Rejected {len(MUTATIONS)} changed directory page tokens.")
+-    for name, group in EDITS.items():
+-        for edits in group:
+-            changed = {}
+-            for path, before, after in edits:
+-                changed[path] = edited(changed.get(path, texts.get(path, "")), before, after)
+-            if not rejects(changed, {path: tokens(source) for path, source in changed.items()}):
+-                raise SystemExit(f"Accepted {name}: {edits}")
+-        print(f"Rejected {name} in {len(group)} forms.")
++    shared = common_edits(PACKAGED, "theorem validators_agree", "rust")
++    makoto_package.self_test(globals(), "directory page", MUTATIONS, EDITS | shared)
+ 
+ 
+ def generate():
+diff --git a/verification/lean/scripts/learned_field.py b/verification/lean/scripts/learned_field.py
+index 03d8856..8c4a94f 100644
+--- a/verification/lean/scripts/learned_field.py
++++ b/verification/lean/scripts/learned_field.py
+@@ -3,14 +3,11 @@
+ binding and planner, the Rust reference and the tests that compare them."""
+ 
+ import ast
+-import hashlib
+-import json
+ import re
+-import tomllib
+-from unittest.mock import patch
+ 
+-import rust_source
++import makoto_package
+ from group_request import QUERY
++from makoto_package import Package, closing, common_edits, declarations, fence
+ from mutation import Fragment, exactly
+ from publication import at
+ from rust_source import body, tokens, write_or_check
+@@ -30,31 +27,29 @@ REGENERATE = QUERY + "makoto/regenerate.py"
+ CARGO = QUERY + "Cargo.toml"
+ CRATE = QUERY + "src/lib.rs"
+ SNAPSHOT = QUERY + "src/snapshot_indexes.rs"
++SOURCE = QUERY + "src/document_source.rs"
++LOGICAL = QUERY + "src/logical_ids.rs"
+ STEPS = QUERY + "src/learned/steps.rs"
+ QUERIES = QUERY + "src/learned/queries.rs"
+ TESTS = QUERY + "src/learned/tests.rs"
+ DOCUMENTS = QUERY + "src/document_source_tests.rs"
+ DOCUMENT_TEST = "fn learned_windows_obey_primary_selection_version_and_native_failure()"
+-MANIFESTS = tuple(sorted(path.relative_to(rust_source.ROOT).as_posix()
+-                         for path in (rust_source.ROOT / "crates").glob("*/Cargo.toml")))
+ PROOFS = tuple(f"verification/lean/Kasumi/LearnedField{part}.lean" for part in ("Merge", "Fit", ""))
+ LEAN = ("verification/lean/Kasumi/LearnedFieldSource.lean", *PROOFS)
+ AUDIT = "verification/lean/Audit.lean"
+ LIBRARY = "verification/lean/Kasumi.lean"
+ 
+ 
++def text(relative):
++    return makoto_package.text_of(relative)
++
++
+ def read(relative):
+     return tokens(text(relative))
+ 
+ 
+-def closing(items, start):
+-    """The index after the brace group that opens at `start`."""
+-    depth = 0
+-    for i in range(start, len(items)):
+-        depth += (items[i] == "{") - (items[i] == "}")
+-        if depth == 0:
+-            return i + 1
+-    raise ValueError("unclosed Makoto block")
++def listed():
++    return makoto_package.files()
+ 
+ 
+ def executable(items):
+@@ -2120,88 +2115,94 @@ HELPERS = {
+ 
+ # Statements of the proof, without their proofs. The axiom audit requires the
+ # theorems by name only.
+-STATEMENTS = {
+-    "glue": "6c30540dcd9737be",
+-    "least_spec": "de5d2b4b82059c48",
+-    "First": "1272341d4385fe53",
+-    "cost_eq": "7dcc5419c087e891",
+-    "price": "7e928fc2bf13acb2",
+-    "choose_first": "7923af7ab4f2ec18",
+-    "Ordered": "540af96fbc1592cf",
+-    "Valid": "0581e111bee236f5",
+-    "leafOf": "91a369e26e2e1157",
+-    "view": "25676c4371b33270",
+-    "Held": "e9ec388ec6d7092f",
+-    "locate_spec": "2e2a50e2382c1dc3",
+-    "Far": "e22086200a2bc4a4",
+-    "Slot": "384d763bdb084166",
+-    "inserted": "a6753be71d55e339",
+-    "joined": "4f72858fd1c11a6a",
+-    "common": "4b5e0007550ed4a3",
+-    "Effect": "79fb3fff732d4576",
+-    "merge_eq": "9def1290a3233c02",
+-    "fit_effect": "a4c45e1253317e2b",
+-    "widen_apply": "b962bc48d44fb379",
+-    "joined_held": "5312aa4b316874be",
+-    "effect_keeps": "1c7e78a5c0ed0812",
+-    "effect_new": "54bfc10a7ac0b04f",
+-    "fit_eq": "814d19bef509d759",
+-    "fit_valid": "28ae19f51e0d8c10",
+-    "Pairs": "72a632dd23d09b3b",
+-    "run": "8aa2f128dc6bce5f",
+-    "runReference": "da2c3e5b55f83ac1",
+-    "Fits": "91babdae57485b4c",
+-    "run_valid": "24adb9d54456323a",
+-    "run_eq": "8f643da4776365bf",
+-    "coverage": "779ad7dcc0c033f1",
+-    "Meets": "0750b44cdfc23907",
+-    "Bounds": "6188d7ddd5012694",
+-    "hull_spec": "51810bc5feac8650",
+-    "predict_bounds": "0252e0467eefcf6e",
+-    "predict_exact": "d6a4c7f61423122e",
+-    "predict_eq": "fedc0215a6d3db14",
+-    "Listed": "a24f227ce61f2aae",
+-    "Outside": "098d64dd8b3c77a0",
+-    "Chosen": "1261e23ecafee0a9",
+-    "select_chosen": "17c9996c4d57ff43",
+-    "singles": "6e9a7cb9fb415b3c",
+-    "singles_ascending": "6f1d50e287a18519",
+-    "Exact": "9ff6da6fadc27a4b",
+-    "cursor_eq": "e536f9044539e72a",
+-    "cursor_exact": "19fe7af3c770a47c",
+-    "windows_exact": "6c1e2e913ef7cfe5",
+-    "windows_unique": "4a6a812b9c600bae",
+-    "windows_eq": "b8b38c0d6d9225d7",
+-    "Within": "30f8cc79e3b6616e",
+-    "windows_hold": "a86555308d370109",
+-    "scan_sound": "0df395c092b6f56c",
+-    "scan_eq": "06fe311595ee2395",
+-    "Numbers": "5ad029a6b5cc6272",
+-    "Above": "6d71c140577a4e43",
+-    "Below": "cea80e016bde6478",
+-    "Passes": "0423b174ee044ab1",
+-    "startOf": "c8e3028f37e37cdd",
+-    "stopOf": "2bdba6065b387535",
+-    "ends_eq": "c0e255bbbc224b9c",
+-    "interval_eq": "adb7dff14d4ab6fa",
+-    "interval_exact": "9dbb5c7df5ba18eb",
+-    "allowance_eq": "d6c6702d4bbb1fb0",
+-    "prefer_eq": "cd58aca11240243d",
+-    "inline_allowance": "9f1f70c308d23f63",
+-    "inline_prefer": "04673576d4fed4eb",
+-    "inline_domain": "7ea4bdfd3b5f4d47",
+-    "viewed": "ab4cb2ed9f034e71",
+-    "Walked": "d1dc327341c2925e",
+-    "Sound": "3b9812c950f4aeab",
+-    "plan_eq": "5871d021f34277e4",
+-    "Required": "5ccac67a80eb037b",
+-    "Answers": "528d43dcc2f6c7c9",
+-    "plan_required": "453d784a9a40bcec",
+-    "plan_sound": "faab3ecc1027157b",
+-    "image": "585c8c3b3eb59eb8",
+-    "image_bytes": "bd084b325a703581",
+-    "image_words": "c2667dfe51b16db8",
+-    "image_view": "7239be5fdb61b5bf",
++MODULES = {
++    "LearnedFieldMerge": {
++        "glue": "6c30540dcd9737be",
++        "least_spec": "de5d2b4b82059c48",
++        "First": "1272341d4385fe53",
++        "cost_eq": "7dcc5419c087e891",
++        "price": "7e928fc2bf13acb2",
++        "choose_first": "7923af7ab4f2ec18",
++    },
++    "LearnedFieldFit": {
++        "Ordered": "540af96fbc1592cf",
++        "Valid": "0581e111bee236f5",
++        "leafOf": "91a369e26e2e1157",
++        "view": "25676c4371b33270",
++        "Held": "e9ec388ec6d7092f",
++        "locate_spec": "2e2a50e2382c1dc3",
++        "Far": "e22086200a2bc4a4",
++        "Slot": "384d763bdb084166",
++        "inserted": "a6753be71d55e339",
++        "joined": "4f72858fd1c11a6a",
++        "common": "4b5e0007550ed4a3",
++        "Effect": "79fb3fff732d4576",
++        "merge_eq": "9def1290a3233c02",
++        "fit_effect": "a4c45e1253317e2b",
++        "widen_apply": "b962bc48d44fb379",
++        "joined_held": "5312aa4b316874be",
++        "effect_keeps": "1c7e78a5c0ed0812",
++        "effect_new": "54bfc10a7ac0b04f",
++        "fit_eq": "814d19bef509d759",
++        "fit_valid": "28ae19f51e0d8c10",
++        "Pairs": "72a632dd23d09b3b",
++        "run": "8aa2f128dc6bce5f",
++        "runReference": "da2c3e5b55f83ac1",
++        "Fits": "91babdae57485b4c",
++        "run_valid": "24adb9d54456323a",
++        "run_eq": "8f643da4776365bf",
++        "coverage": "779ad7dcc0c033f1",
++    },
++    "LearnedField": {
++        "Meets": "0750b44cdfc23907",
++        "Bounds": "6188d7ddd5012694",
++        "hull_spec": "51810bc5feac8650",
++        "predict_bounds": "0252e0467eefcf6e",
++        "predict_exact": "d6a4c7f61423122e",
++        "predict_eq": "fedc0215a6d3db14",
++        "Listed": "a24f227ce61f2aae",
++        "Outside": "098d64dd8b3c77a0",
++        "Chosen": "1261e23ecafee0a9",
++        "select_chosen": "17c9996c4d57ff43",
++        "singles": "6e9a7cb9fb415b3c",
++        "singles_ascending": "6f1d50e287a18519",
++        "Exact": "9ff6da6fadc27a4b",
++        "cursor_eq": "e536f9044539e72a",
++        "cursor_exact": "19fe7af3c770a47c",
++        "windows_exact": "6c1e2e913ef7cfe5",
++        "windows_unique": "4a6a812b9c600bae",
++        "windows_eq": "b8b38c0d6d9225d7",
++        "Within": "30f8cc79e3b6616e",
++        "windows_hold": "a86555308d370109",
++        "scan_sound": "0df395c092b6f56c",
++        "scan_eq": "06fe311595ee2395",
++        "Numbers": "5ad029a6b5cc6272",
++        "Above": "6d71c140577a4e43",
++        "Below": "cea80e016bde6478",
++        "Passes": "0423b174ee044ab1",
++        "startOf": "c8e3028f37e37cdd",
++        "stopOf": "2bdba6065b387535",
++        "ends_eq": "c0e255bbbc224b9c",
++        "interval_eq": "adb7dff14d4ab6fa",
++        "interval_exact": "9dbb5c7df5ba18eb",
++        "allowance_eq": "d6c6702d4bbb1fb0",
++        "prefer_eq": "cd58aca11240243d",
++        "inline_allowance": "9f1f70c308d23f63",
++        "inline_prefer": "04673576d4fed4eb",
++        "inline_domain": "7ea4bdfd3b5f4d47",
++        "viewed": "ab4cb2ed9f034e71",
++        "Walked": "d1dc327341c2925e",
++        "Sound": "3b9812c950f4aeab",
++        "plan_eq": "5871d021f34277e4",
++        "Required": "5ccac67a80eb037b",
++        "Answers": "528d43dcc2f6c7c9",
++        "plan_required": "453d784a9a40bcec",
++        "plan_sound": "faab3ecc1027157b",
++        "image": "585c8c3b3eb59eb8",
++        "image_bytes": "bd084b325a703581",
++        "image_words": "c2667dfe51b16db8",
++        "image_view": "7239be5fdb61b5bf",
++    },
+ }
+ 
+ # One regeneration run proved these sources and emitted these files. After an
+@@ -2221,9 +2222,9 @@ GENERATED = {
+ # The controls and the interface that regenerate.py applies to this package.
+ REGENERATION = {
+     "controls": "04d7dec29d4eabf3",
+-    "rejection": "2b11a04370b684e0",
+     "interface": "03d3ac60c17ac833",
+     "release": "e941ed9d0a88742f",
++    "comparison": "c46e3bc0dd24b742",
+ }
+ 
+ # The comparisons of the Makoto path with the Rust reference. An empty name
+@@ -2287,81 +2288,51 @@ TEST_HELPERS = {
+ }
+ 
+ 
+-def text(relative):
+-    # Decoding the bytes keeps the line endings for the digests of generated files.
+-    return (rust_source.ROOT / relative).read_bytes().decode()
+-
+-
+-def digest(items):
+-    serialized = json.dumps(items, separators=(",", ":"), ensure_ascii=False).encode()
+-    return hashlib.sha256(serialized).hexdigest()[:16]
+-
+-
+-def fence(what, items, expected):
+-    """Compare a manually reviewed fragment with its recorded digest."""
+-    found = digest(items)
+-    if found != expected:
+-        raise ValueError(f"{what} changed, its digest is now {found}")
+-
+-
+-def declarations(items):
+-    """The tokens of each Makoto function from its name to its body."""
+-    result = {}
+-    i = 0
+-    while i < len(items):
+-        if items[i] != "fn":
+-            i += 1
+-            continue
+-        start = i + 1
+-        while True:
+-            i = items.index("{", i)
+-            end = closing(items, i)
+-            if end == len(items) or items[end] in ("fn", "pub"):
+-                break
+-            i = end
+-        if items[start] in result:
+-            raise ValueError(f"second Makoto function {items[start]}")
+-        result[items[start]] = items[start:i]
+-        i = end
+-    return result
++# The files of the binding, its planner, its reference and their comparisons.
++FILES = {
++    BINDING: "d1296088bd1ae5fb",
++    REFERENCE: "f94073b45f8b1b4b",
++    PLANNER: "e80f3cc3ec72dd33",
++    STEPS: "25fa54addf6d9976",
++    QUERIES: "6ce8e69fdc475867",
++    TESTS: "a68631dc32fdd0d7",
++}
+ 
++# The callers by the rule in verification/lean/README.md. PLANNER holds the
++# functions that call the binding. The rest of the crate reaches them through
++# the `learned` field of an index: these functions create it, let it observe
++# records and take its prediction in place of a scan.
++RECEIVERS = {
++    (SOURCE, "DocumentSource::visit_primary_window"): "9636129d72a3f358",
++    (SOURCE, "BoundSource::visit_primary_window"): "dd6cee1902b26701",
++}
++STATEMENTS_OF_CALLERS = {
++    (CRATE, ""): "b7cc186fd5c261bd",
++    (CRATE, "CollectionIndexes::empty"): "0ed16762b82d5892",
++    (CRATE, "CollectionIndexes::prepare"): "891ae0c7baba51d0",
++    (CRATE, "CollectionIndexes::revalidate"): "4463a0305598c8e4",
++    (CRATE, "QueryIndexes::update_with_residency"): "cc85a6f4090a69bb",
++    (LOGICAL, "QueryIndexes::for_query_collection_with_primary"): "1384415c12b7bf43",
++    (SNAPSHOT, "SnapshotIndexBuilder::add_document"): "d50f54eeed7a30ed",
++    (FILTER, "CollectionIndexes::fallback_candidates"): "9a204e817a6e76d1",
++    (FILTER, "Structured::build"): "e9876c90b0c7fb90",
++}
++SCOPES = {
++    CRATE: "07eb4595df10eb21",
++}
+ 
+-def plain(source):
+-    """Lean without its comments. Block comments nest."""
+-    result, depth, i = [], 0, 0
+-    while i < len(source):
+-        if source.startswith("/-", i):
+-            depth, i = depth + 1, i + 2
+-        elif depth and source.startswith("-/", i):
+-            depth, i = depth - 1, i + 2
+-        elif not depth and source.startswith("--", i):
+-            i = (source + "\n").index("\n", i)
+-        else:
+-            if not depth or source[i] == "\n":
+-                result.append(source[i])
+-            i += 1
+-    return "".join(result)
+-
+-
+-def statement(source, kind, name):
+-    """A Lean definition, or a theorem without its proof."""
+-    pattern = rf"^{kind} {re.escape(name)}(?![\w.'])"
+-    starts = [match.start() for match in re.finditer(pattern, source, re.M)]
+-    if len(starts) != 1:
+-        raise ValueError(f"expected one Lean {kind} {name}, found {len(starts)}")
+-    rest = source[starts[0]:]
+-    following = re.search(r"\n(?=\S)", rest)
+-    rest = rest[:following.start()] if following else rest
+-    if kind == "theorem":
+-        depth = 0
+-        for i, c in enumerate(rest):
+-            depth += (c in "([{⟨") - (c in ")]}⟩")
+-            if depth == 0 and (rest.startswith(":=", i) or re.match(r"\n  \| |\bwhere\n", rest[i:])):
+-                rest = rest[:i]
+-                break
+-        else:
+-            raise ValueError(f"no proof of {name}")
+-    return rest.split()
++PACKAGED = Package(
++    name="learned_field", crate=QUERY, feature="learned-scan", symbols="makoto_6kasumi_5field",
++    binding=BINDING, sources=SOURCES, generated=GENERATED,
++    forwarded={
++        CARGO: ["dep:cc"],
++        "crates/kasumi-engine/Cargo.toml": ["kasumi-query/learned-scan"],
++        "crates/kasumi-server/Cargo.toml": ["kasumi-engine/learned-scan"],
++    },
++    calls=("learned", "Learner", '"learned-scan"', "field::State"),
++    whole=tuple(FILES), receivers=RECEIVERS, statements=STATEMENTS_OF_CALLERS, scopes=SCOPES,
++    namespace="Kasumi.LearnedField", modules=MODULES,
++)
+ 
+ 
+ def segment(source, node):
+@@ -2391,22 +2362,12 @@ def check_contracts():
+ 
+ 
+ def check_package():
+-    # The digests do not excuse an assumption, whoever records them.
+-    for path in (MAKOTO, SPEC, PROOF):
+-        trusted = {"assume", "axiom", "trusted", "partial", "unsafe", "extern"} & set(read(path))
+-        if trusted:
+-            raise ValueError(f"{path} relies on {sorted(trusted)}")
+-    for path, expected in SOURCES.items():
+-        fence(path, read(path), expected)
+-    for path, expected in GENERATED.items():
+-        found = hashlib.sha256(text(path).encode()).hexdigest()
+-        if found != expected:
+-            raise ValueError(f"{path} is not the verified output, its SHA-256 is now {found}")
++    makoto_package.check_package(PACKAGED, text, listed())
++    # The script serves all packages of the crate, so only these parts are fixed.
+     source = text(REGENERATE)
+     tree = ast.parse(source)
+     parts = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+     fence("controls of regenerate.py", segment(source, parts["prepare_field"]), REGENERATION["controls"])
+-    fence("rejection in regenerate.py", segment(source, parts["reject_mutation"]), REGENERATION["rejection"])
+     exports = [value for node in ast.walk(parts["library_sources"]) if isinstance(node, ast.Dict)
+                for key, value in zip(node.keys, node.values)
+                if isinstance(key, ast.Constant) and key.value == "field"]
+@@ -2414,55 +2375,19 @@ def check_package():
+         raise ValueError("expected one interface of the field package")
+     fence("interface in regenerate.py", segment(source, exports[0]), REGENERATION["interface"])
+     # The tests, the release, its verification and the locked rebuild follow the
+-    # selection of the controls.
+-    steps = parts["regenerate"].body
+-    start = [isinstance(step, ast.Assign) and ast.unparse(step.targets[0]) == "base" for step in steps].index(True)
+-    fence("release in regenerate.py", " ".join(segment(source, step) for step in steps[start:]),
+-          REGENERATION["release"])
+-    for function, fragment in (("regenerate", 'elif module == "field": prepare_field(kamotsu, fitted)'),
+-                               ("main", "elif path.read_bytes() != result: raise SystemExit(")):
+-        if fragment not in segment(source, parts[function]):
+-            raise ValueError(f"{function} of regenerate.py no longer has {fragment!r}")
+-    sources = {path.relative_to(rust_source.ROOT).as_posix()
+-               for path in (rust_source.ROOT / MANIFEST).parent.rglob("*.mkt")}
+-    if sources != {MAKOTO, SPEC, PROOF}:
+-        raise ValueError(f"unreviewed Makoto sources: {sorted(sources - {MAKOTO, SPEC, PROOF})}")
+-    at(read(BUILD), """
+-        println!("cargo:rerun-if-changed={path}");
+-        cc::Build::new()
+-            .file(path)
+-            .std("c11")
+-            .compile(&format!("kasumi_{name}"));
+-    """)
+-
+-
+-def features(relative):
+-    return tomllib.loads(text(relative)).get("features", {})
++    # selection of the controls. The comparison follows that of the arguments.
++    for name, first, part in (("regenerate", "base", "release"), ("main", "args", "comparison")):
++        steps = parts[name].body
++        start = [isinstance(step, ast.Assign) and ast.unparse(step.targets[0]) == first for step in steps].index(True)
++        fence(f"{part} in regenerate.py", " ".join(segment(source, step) for step in steps[start:]), REGENERATION[part])
++    choice = 'elif module == "field": prepare_field(kamotsu, fitted)'
++    if segment(source, parts["regenerate"]).count(choice) != 1:
++        raise ValueError(f"regenerate of regenerate.py no longer has {choice!r}")
++    at(read(BUILD), '#[cfg(feature = "learned-scan")] ("field", "makoto/field/field.c"),')
+ 
+ 
+ def check_gate():
+-    # Turning the feature on by default is a decision of the owner.
+-    forwarded = {
+-        "kasumi-query": ["dep:cc"],
+-        "kasumi-engine": ["kasumi-query/learned-scan"],
+-        "kasumi-server": ["kasumi-engine/learned-scan"],
+-    }
+-    for path in MANIFESTS:
+-        name = path.split("/")[1]
+-        table = features(path)
+-        if table.pop("learned-scan", None) != forwarded.get(name):
+-            raise ValueError(f"{path} defines learned-scan differently")
+-        for feature, enabled in table.items():
+-            if any(item.split("/")[-1] == "learned-scan" for item in enabled):
+-                raise ValueError(f"{path}: {feature} enables learned-scan")
+-    for path in (*MANIFESTS, "Cargo.toml"):
+-        if re.search(r"features\s*=\s*\[[^\]]*learned-scan", text(path)):
+-            raise ValueError(f"{path} enables learned-scan for a dependency")
+-    if "lib" in tomllib.loads(text(CARGO)):
+-        raise ValueError("the library target has settings, which can turn its tests off")
+-    for path in (PLANNER, CRATE):
+-        if re.search(r"\[[^\]]*\bpath\s*=", text(path)):
+-            raise ValueError(f"{path} takes a module from another file")
++    makoto_package.check_surroundings(PACKAGED, text, listed())
+     src = read(PLANNER)
+     at(src, """
+         mod field;
+@@ -2541,7 +2466,13 @@ def check_gate():
+     """)
+ 
+ 
++def check_callers():
++    makoto_package.check_callers(PACKAGED, text, listed())
++
++
+ def check_comparisons():
++    for path, expected in FILES.items():
++        fence(path, read(path), expected)
+     at(read(PLANNER), """
+         }
+         #[cfg(test)]
+@@ -2573,41 +2504,8 @@ def check_comparisons():
+     fence(DOCUMENT_TEST, body(read(DOCUMENTS), DOCUMENT_TEST), TEST_HELPERS["documents"])
+ 
+ 
+-# These do not occur in the reviewed files.
+-COMMANDS = set("""
+-    @[ admit attribute axiom class elab elab_rules example export extern implemented_by include infix infixl
+-    infixr instance lemma local macro macro_rules native_decide notation omit opaque partial postfix prefix
+-    private protected scoped section set_option sorry syntax universe unsafe variable
+-""".split())
+-
+-
+ def check_statements():
+-    found = set()
+-    for path in PROOFS:
+-        source = plain(text(path))
+-        # Notation, a section variable or an attribute could change what a
+-        # statement below says without changing its text.
+-        words = re.findall(r"[\w.'!?]+|@\[|\S", source)
+-        if COMMANDS & set(words) or re.findall(r"^.*\bopen\b.*$", source, re.M) != ["open Source"]:
+-            raise ValueError(f"unreviewed Lean command in {path}: {sorted(COMMANDS & set(words))}")
+-        declared = re.findall(r"^(def|structure|inductive|abbrev|theorem) ([\w.']+)", source, re.M)
+-        if len(declared) != sum(word in ("def", "structure", "inductive", "abbrev", "theorem") for word in words):
+-            raise ValueError(f"unreviewed Lean declaration in {path}")
+-        for kind, name in declared:
+-            if kind == "theorem" and name not in STATEMENTS:
+-                continue
+-            if name not in STATEMENTS:
+-                raise ValueError(f"unreviewed Lean {kind} {name}")
+-            fence(f"Lean {kind} {name}", statement(source, kind, name), STATEMENTS[name])
+-            found.add((kind, name))
+-    if {name for _, name in found} != set(STATEMENTS):
+-        raise ValueError(f"missing Lean statements: {sorted(set(STATEMENTS) - {name for _, name in found})}")
+-    audit = plain(text(AUDIT))
+-    for kind, name in found:
+-        if kind == "theorem" and not re.search(rf"``Kasumi\.LearnedField\.{re.escape(name)}(?![\w.'])", audit):
+-            raise ValueError(f"the audit does not require {name}")
+-    if not re.search(r"^import Kasumi\.LearnedField$", plain(text(LIBRARY)), re.M):
+-        raise ValueError("the library does not import the proof")
++    makoto_package.check_statements(PACKAGED, text)
+ 
+ 
+ # Each edit changes one operation, constant, field or argument.
+@@ -2837,7 +2735,7 @@ EDITS = {
+ 
+ CHECKS = (
+     check_makoto, check_binding, check_planner, check_reference, check_contracts,
+-    check_package, check_gate, check_comparisons, check_statements,
++    check_package, check_gate, check_callers, check_comparisons, check_statements,
+ )
+ 
+ 
+@@ -2846,64 +2744,10 @@ def check():
+         step()
+ 
+ 
+-def edited(source, before, after):
+-    if not before:
+-        return source + after
+-    if source.count(before) != 1:
+-        raise SystemExit(f"Expected one place for the edit {before!r}, found {source.count(before)}")
+-    if after is None:
+-        start = source.index(before)
+-        return source[:start] + source[source.index("\n}\n", start) + 3:]
+-    return source.replace(before, after)
+-
+-
+ def check_mutations():
+-    readers = {}
+-    texts, items = {}, {}
+-    original = text
+-
+-    def recorded(step):
+-        def note(relative):
+-            readers.setdefault(relative, set()).add(step)
+-            return texts.setdefault(relative, original(relative))
+-        return note
+-
+-    module = globals()
+-    for step in CHECKS:
+-        with patch.dict(module, text=recorded(step)):
+-            step()
+-    for path in texts:
+-        items[path] = tokens(texts[path])
+-
+-    def rejects(changed, changed_items):
+-        """Run the checks that read a changed file."""
+-        with patch.dict(module, text=lambda name: changed.get(name, texts[name]),
+-                        read=lambda name: changed_items.get(name, items[name])):
+-            for step in CHECKS:
+-                if any(step in readers[path] for path in {*changed, *changed_items}):
+-                    try:
+-                        step()
+-                    except (ValueError, IndexError):
+-                        return True
+-        return False
+-
+-    count = 0
+-    for path, edits in MUTATIONS:
+-        for before, after in edits:
+-            start = at(items[path], before)
+-            changed = items[path][:start] + tokens(after) + items[path][start + len(tokens(before)):]
+-            if not rejects({}, {path: changed}):
+-                raise SystemExit(f"{path} accepts {after!r} in place of {before!r}")
+-            count += 1
+-    print(f"Rejected {count} changed learned field tokens.")
+-    for name, group in EDITS.items():
+-        for edits in group:
+-            changed = {}
+-            for path, before, after in edits:
+-                changed[path] = edited(changed.get(path, texts[path]), before, after)
+-            if not rejects(changed, {path: tokens(source) for path, source in changed.items()}):
+-                raise SystemExit(f"Accepted {name}: {edits}")
+-        print(f"Rejected {name} in {len(group)} forms.")
++    tokens_changed = [(path, before, after) for path, edits in MUTATIONS for before, after in edits]
++    shared = common_edits(PACKAGED, "theorem coverage", "windows")
++    makoto_package.self_test(globals(), "learned field", tokens_changed, EDITS | shared)
+ 
+ 
+ def generate():
+diff --git b/verification/lean/scripts/makoto_package.py b/verification/lean/scripts/makoto_package.py
+new file mode 100644
+index 0000000..76ee8ef
+--- /dev/null
++++ b/verification/lean/scripts/makoto_package.py
+@@ -0,0 +1,1051 @@
++"""What the source check of every ported Makoto package needs besides its own text.
++
++A check pins the text that its Lean model transcribes. Text alone does not say
++that this text is what runs: other code can shadow it, replace the C that it
++calls, turn it off, or make a tool report success. `check_surroundings` and the
++functions below refuse those ways. docs/makoto-port-source-checks/HARDENING.md
++says how the check of a new package uses this module.
++
++Every function reads files through the `text` and `files` of its caller, so that
++the self-test of a check can change them.
++"""
++
++import ast
++import builtins
++import hashlib
++import json
++import re
++import tomllib
++from dataclasses import dataclass, field
++from functools import lru_cache
++from unittest.mock import patch
++
++import rust_source
++from publication import at
++
++LEAN = "verification/lean/"
++AUDIT = LEAN + "Audit.lean"
++LIBRARY = LEAN + "Kasumi.lean"
++CHECK_ALL = LEAN + "check.py"
++QUERY_SCRIPT = "crates/kasumi-query/makoto/regenerate.py"
++
++# The program of Audit.lean without the theorem names that it lists: the allowed
++# axioms and the loop over all declarations. A new package only adds names.
++AUDIT_PROGRAM = "defb6eaaeed792a5"
++# check.py without its list of source checks, and the settings of the Lean build.
++CHECKER = "49d57f3359a68321"
++LEAN_SETTINGS = {
++    LEAN + "lakefile.toml": "f1ebee4f475f9626",
++    LEAN + "lean-toolchain": "4232bc8095444f23",
++    LEAN + "lake-manifest.json": "89b88d2595ff5d67",
++}
++# The parts of the regeneration script of kasumi-query that the others load.
++QUERY_REGENERATION = {
++    "imports": "0bdb696f86c47a66",
++    "HERE": "e75c3ffd7dc77159",
++    "package": "ca6726f0970c9c15",
++    "library": "755cc7d6cb88c2ad",
++    "reject_mutation": "2be3c9f87de9070b",
++    "main guard": "de9dfcd24a21366f",
++}
++# How Cargo builds the workspace: profiles, replaced crates, resolver, toolchain.
++WORKSPACE = {
++    "profile": "29497985eacf9004",
++    "patch": "ed5456e2da9c7532",
++    "resolver": "cc11310c456c3690",
++    "toolchain": "bb3327130a856693",
++}
++# Build scripts by the digest of their tokens. That of kasumi-query lists its
++# packages, which are left out here.
++BUILD_SCRIPTS = {
++    "crates/kasumi-client/build.rs": "26df59c4686f4821",
++    "crates/kasumi-kv/build.rs": "6032b1dd85ff2908",
++    "crates/kasumi-live-node/build.rs": "59edd433f6954199",
++    "crates/kasumi-query/build.rs": "a328149b14a1692b",
++    "crates/kasumi-store/build.rs": "85ecb15605828ee8",
++}
++
++# Any of these can define a symbol that the linker takes in place of the C, or
++# call another one. No crate needs them.
++SYMBOL_WORDS = {
++    "export_name", "no_mangle", "link_name", "link_section", "link_ordinal", "linkage", "global_asm",
++    "naked_asm", "asm", "naked", "rustc_std_internal_symbol",
++}
++SYMBOL_HINT = re.compile("|".join(sorted(SYMBOL_WORDS)) + r"|\blink\b")
++FOREIGN_FILE = re.compile(r"\binclude\s*!|\bpath\s*=")
++FEATURE = re.compile(r"\bfeature\b")
++MACRO_SOURCES = {"anyhow", "std", "core", "alloc", "serde_json"}
++
++# What a package directory may hold, besides its regeneration script. Python
++# imports a module beside that script before its own, and compiled files too.
++PACKAGE_SUFFIXES = (".mkt", ".toml", ".md", ".c", ".rs")
++
++
++@dataclass(frozen=True)
++class Package:
++    """What a check records about its package. Paths are relative to the root."""
++    name: str  # of the check
++    crate: str  # with a slash at the end
++    feature: str
++    symbols: str  # how the names of the generated functions start
++    binding: str
++    sources: dict  # the manifest and Makoto sources, by the digest of their tokens
++    generated: dict  # the generated files by their SHA-256, the C first
++    forwarded: dict  # the feature in each manifest that has it
++    calls: tuple  # what the callers name: the binding, its feature, its entry functions
++    whole: tuple  # files of the crate that the check compares in full
++    receivers: dict  # functions by path and name, compared in full
++    statements: dict  # the same, compared where they name something in `calls`
++    scopes: dict  # files in which reviewed code finds its names
++    namespace: str
++    modules: dict  # proof modules in import order, with their statements
++    regenerate: str = QUERY_SCRIPT
++    regeneration: dict = field(default_factory=dict)
++    elsewhere: tuple = ()  # further places in manifests that name the feature
++
++
++def digest(items):
++    serialized = json.dumps(items, separators=(",", ":"), ensure_ascii=False).encode()
++    return hashlib.sha256(serialized).hexdigest()[:16]
++
++
++def fence(what, items, expected):
++    """Compare a manually reviewed fragment with its recorded digest."""
++    found = digest(items)
++    if found != expected:
++        raise ValueError(f"{what} changed, its digest is now {found}")
++
++
++@lru_cache(maxsize=None)
++def cached_tokens(source):
++    return tuple(rust_source.tokens(source))
++
++
++@lru_cache(maxsize=None)
++def manifest_of(source):
++    # Parsed, since an escape or a comment in a list hides a name from a pattern.
++    return tomllib.loads(source)
++
++
++def text_of(relative):
++    # Decoding the bytes keeps the line endings for the digests of generated files.
++    return (rust_source.ROOT / relative).read_bytes().decode()
++
++
++def closing(items, start):
++    """The position after the group that opens at start."""
++    depth = 0
++    for i in range(start, len(items)):
++        depth += (items[i] == "{") - (items[i] == "}")
++        if depth == 0:
++            return i + 1
++    raise ValueError("unclosed group")
++
++
++def declarations(items):
++    """The tokens of each Makoto function from its name to its body."""
++    result = {}
++    i = 0
++    while i < len(items):
++        if items[i] != "fn":
++            i += 1
++            continue
++        start = i + 1
++        while True:
++            i = items.index("{", i)
++            end = closing(items, i)
++            if end == len(items) or items[end] in ("fn", "pub", "#"):
++                break
++            i = end
++        if items[start] in result:
++            raise ValueError(f"second Makoto function {items[start]}")
++        result[items[start]] = items[start:i]
++        i = end
++    return result
++
++
++def files():
++    """Every file whose existence or name matters to a check."""
++    root = rust_source.ROOT
++    found = [path for top in ("crates", "vendor") for path in (root / top).rglob("*.rs")]
++    found += [path for folder in root.glob("crates/*/makoto") for path in folder.rglob("*")
++              if not path.is_dir() or path.is_symlink()]
++    for folder in (root, *root.glob("crates"), *root.glob("crates/*")):
++        found += folder.glob(".cargo/*")
++        found += folder.glob("rust-toolchain*")
++    found += root.glob("crates/*/Cargo.toml")
++    found += root.glob("crates/*/build.rs")
++    # Python looks for libraries and bytecode beside a script as well.
++    found += [path for path in (root / LEAN / "scripts").glob("*") if path.name != "__pycache__"]
++    return frozenset(path.relative_to(root).as_posix() for path in found
++                     if "target" not in path.relative_to(root).parts[:3])
++
++
++def check_files(listed):
++    """No file that a tool would pick up without being named."""
++    for path in sorted(listed):
++        parts = path.split("/")
++        if "makoto" in parts[2:3] and parts[0] == "crates":
++            script = path == "/".join(parts[:3]) + "/regenerate.py"
++            if not script and not path.endswith(PACKAGE_SUFFIXES) or "__pycache__" in parts:
++                raise ValueError(f"unreviewed file {path}")
++        if ".cargo" in parts:
++            raise ValueError(f"{path} changes how Cargo builds the C and the crates")
++        if parts[-1].startswith("rust-toolchain") and path != "rust-toolchain.toml":
++            raise ValueError(f"{path} selects another toolchain")
++        if path.startswith(LEAN + "scripts/") and not path.endswith(".py"):
++            raise ValueError(f"unreviewed file {path}")
++        if parts[-1] == "build.rs" and len(parts) == 3 and parts[0] == "crates" and path not in BUILD_SCRIPTS:
++            raise ValueError(f"unreviewed build script {path}")
++
++
++def check_package(package, text, listed):
++    """The Makoto sources without assumptions, the files that they gave, and no
++    other file in the package or Rust file that names its functions."""
++    sources, generated = package.sources, package.generated
++    for path in sources:
++        # The digests do not excuse an assumption, whoever records them.
++        trusted = {"assume", "axiom", "trusted", "partial", "unsafe", "extern"} & set(cached_tokens(text(path)))
++        if path.endswith(".mkt") and trusted:
++            raise ValueError(f"{path} relies on {sorted(trusted)}")
++        fence(path, list(cached_tokens(text(path))), sources[path])
++    for path, expected in generated.items():
++        found = hashlib.sha256(text(path).encode()).hexdigest()
++        if found != expected:
++            raise ValueError(f"{path} is not the verified output, its SHA-256 is now {found}")
++    folder = next(iter(generated)).rsplit("/", 1)[0] + "/"
++    found = {path for path in listed if path.startswith(folder) and not path.endswith(".md")}
++    if found != {*sources, *generated}:
++        raise ValueError(f"other package files: {sorted(found ^ {*sources, *generated})}")
++    naming = {path for path in listed if path.endswith(".rs") and package.symbols in text(path)}
++    if naming - set(generated) != {package.binding}:
++        raise ValueError(f"other files name the generated functions: {sorted(naming ^ {package.binding})}")
++    if package.regeneration:
++        check_script(text, package.regenerate, package.regeneration)
++    check_script(text, QUERY_SCRIPT, QUERY_REGENERATION, complete=False)
++
++
++# Rust.
++
++@lru_cache(maxsize=None)
++def symbol_words(source, own):
++    """Attributes and macros that name symbols. In a crate of the workspace, also
++    Rust files without the suffix `.rs` and features that an escape hides."""
++    result = []
++    if SYMBOL_HINT.search(source):
++        items = cached_tokens(source)
++        for i, item in enumerate(items):
++            following = items[i + 1:i + 2]
++            if item in SYMBOL_WORDS and (item not in ("asm", "naked", "linkage") or following in (("!",), ("=",), ("]",), (")",))):
++                result.append(item)
++            elif item == "link" and following == ("(",) and (
++                    "#" in items[max(i - 3, 0):i - 1] and items[i - 1] == "[" or items[max(i - 2, 0):i] == ("unsafe", "(") or "cfg_attr" in items[max(i - 40, 0):i]):
++                result.append(item)
++    if own and FOREIGN_FILE.search(source):
++        items = cached_tokens(source)
++        for i, item in enumerate(items):
++            if item == "include" and items[i + 1:i + 2] == ("!",):
++                name = items[i + 3]
++            elif item == "path" and items[i + 1:i + 2] == ("=",) and items[i - 1] in ("[", ",", "("):
++                name = items[i + 2]
++            else:
++                continue
++            if not re.fullmatch(r'"[\w./-]+\.rs"', name):
++                result.append(f"{item} {name}")
++    if own and FEATURE.search(source):
++        items = cached_tokens(source)
++        for i, item in enumerate(items):
++            if item == "feature" and items[i + 1:i + 2] == ("=",) and items[i - 1] in ("(", ","):
++                # An escape would hide the name of the feature from the checks.
++                if not re.fullmatch(r'"[\w.-]+"', items[i + 2]):
++                    result.append(f"feature {items[i + 2]}")
++    return tuple(result)
++
++
++def check_symbols(package, text, listed):
++    """Only the generated C may define the functions that the bindings call."""
++    for path in sorted(listed):
++        # `##` could join a name from parts, and an assembler name could be another.
++        if (path.endswith(".c") and path not in package.generated
++                and re.search(rf"{package.symbols}|##|\basm\b|__asm", text(path))):
++            raise ValueError(f"{path} could define {package.symbols}")
++    for path in sorted(listed):
++        if path.endswith(".rs"):
++            found = symbol_words(text(path), path.startswith("crates/"))
++            if found:
++                raise ValueError(f"{path} uses {', '.join(sorted(set(found)))}")
++
++
++def macros_used(items):
++    return {items[i] for i in range(len(items) - 2)
++            if items[i + 1] == "!" and items[i + 2] in ("(", "[", "{") and re.fullmatch(r"[A-Za-z_]\w*", items[i])}
++
++
++@lru_cache(maxsize=None)
++def macro_names(source):
++    """Macros that a file defines, and those that it imports with their origin."""
++    defined, imported = set(), set()
++    if not re.search(r"\bmacro|\bextern\s+crate\b|\buse\b", source):
++        return defined, imported
++    items = cached_tokens(source)
++    for i, item in enumerate(items):
++        if item == "macro_rules" and items[i + 1:i + 2] == ("!",):
++            defined.add(items[i + 2])
++        elif item == "macro" and re.fullmatch(r"[A-Za-z_]\w*", items[i + 1]):
++            defined.add(items[i + 1])
++        elif item == "macro_use":
++            defined.add("#[macro_use]")
++        elif item == "use" and items[i - 1:i] != ("+",):
++            words = items[i + 1:items.index(";", i)] if ";" in items[i:] else ()
++            origin = next((word for word in words if word != "::"), "")
++            # A macro that another module of the crate passes on is seen there.
++            if origin not in {*MACRO_SOURCES, "crate", "super", "self"}:
++                imported.update(word for k, word in enumerate(words) if words[k + 1:k + 2] != ("::",))
++            elif "as" in words:
++                imported.update(words[k + 1] for k, word in enumerate(words) if word == "as")
++    return defined, imported
++
++
++def check_macros(package, text, listed):
++    """No macro of the crate may take the name of one that reviewed code uses."""
++    crate, used = package.crate, set()
++    for path in package.whole:
++        used |= macros_used(cached_tokens(text(path)))
++    for path, name in package.receivers:
++        for _, items in function_text(text(path), name):
++            used |= macros_used(items)
++    for path in sorted(listed):
++        if path.startswith(crate + "src/") and path.endswith(".rs"):
++            defined, imported = macro_names(text(path))
++            found = sorted(defined & {*used, "#[macro_use]", "$"} | imported & used)
++            if found:
++                raise ValueError(f"{path} replaces the macros {found}")
++
++
++@lru_cache(maxsize=None)
++def outline(source):
++    """The blocks and items of a Rust file.
++
++    Returns `(names, start, body, end, headers)` for every item: the owner and name
++    of a function or the names that another item binds, the positions of its first
++    token, its body and its end, and the headers of the blocks around it.
++    """
++    items = cached_tokens(source)
++    result, blocks, start, depth = [], [], 0, 0
++
++    def finish(low, body, high):
++        header = items[low:body]
++        plain = without_attributes(header)
++        for word in ("fn", "struct", "enum", "union", "trait", "type", "const", "static", "mod", "use", "impl",
++                     "macro_rules", "macro"):
++            if word in plain:
++                break
++        else:
++            return
++        around = tuple(items[a:b] for a, b, _ in blocks)
++        result.append((word, plain, low, body, high, around))
++
++    for i, item in enumerate(items):
++        if item in ("(", "["):
++            depth += 1
++        elif item in (")", "]"):
++            depth -= 1
++        elif item == "{":
++            blocks.append((start, i, depth))
++            start, depth = i + 1, 0
++        elif item == "}":
++            low, opening, outer = blocks.pop()
++            if outer == 0:
++                # A braced import or initializer ends with its semicolon.
++                if items[i + 1:i + 2] == (";",) or items[i + 1:i + 2] == (".",):
++                    start = low
++                else:
++                    finish(low, opening, i + 1)
++                    start = i + 1
++            else:
++                start = low
++            depth = outer
++        elif item == ";" and depth == 0:
++            finish(start, i, i + 1)
++            start = i + 1
++    return tuple(result)
++
++
++@lru_cache(maxsize=None)
++def without_attributes(header):
++    result, i = [], 0
++    while i < len(header):
++        if header[i] == "#" and "[" in header[i + 1:i + 3]:
++            i = header.index("[", i)
++            depth = 0
++            while True:
++                depth += (header[i] == "[") - (header[i] == "]")
++                i += 1
++                if depth == 0:
++                    break
++        else:
++            result.append(header[i])
++            i += 1
++    return tuple(result)
++
++
++def owner(blocks):
++    """The type of the innermost implementation, or the name of the innermost function or module."""
++    for header in reversed(blocks):
++        plain = without_attributes(header)
++        if "impl" in plain:
++            rest = plain[plain.index("for") + 1:] if "for" in plain else plain[plain.index("impl") + 1:]
++            depth = 0
++            for k, word in enumerate(rest):
++                if depth == 0 and re.fullmatch(r"[A-Za-z_]\w*", word) and rest[k + 1:k + 2] != ("::",):
++                    return word
++                depth += (word == "<") - (word == ">")
++        for word in ("fn", "mod", "trait"):
++            if word in plain[:-1]:
++                return plain[plain.index(word) + 1]
++    return ""
++
++
++@lru_cache(maxsize=None)
++def functions(source):
++    """Every function with a body by `Owner::name`, as `(start, end, headers)`."""
++    items = cached_tokens(source)
++    result = {}
++    for word, plain, low, body, high, around in outline(source):
++        if word == "fn" and items[body] == "{":
++            k = plain.index("fn")
++            if not re.fullmatch(r"[A-Za-z_]\w*", plain[k + 1]):
++                continue
++            name = "::".join(filter(None, (owner(around), plain[k + 1])))
++            result.setdefault(name, []).append((low, high, around))
++    return result
++
++
++def is_test(header):
++    """A block that only the test build has."""
++    words = " ".join(header)
++    return bool(re.search(r"# \[ cfg \( (test|all \( test\b[^#]*) ", words))
++
++
++@lru_cache(maxsize=None)
++def module_files(source, path):
++    """Files of the modules that only the test build of a file has."""
++    items = cached_tokens(source)
++    folder, name = path.rsplit("/", 1)
++    inner = folder if name in ("lib.rs", "mod.rs", "main.rs") else f"{folder}/{name[:-3]}"
++    result = set()
++    for word, plain, low, body, high, around in outline(source):
++        header = items[low:body]
++        tested = is_test(header) or any(map(is_test, around))
++        if word == "mod" and items[body] == ";" and tested:
++            located = [items_[2] for items_ in (header[i:i + 3] for i in range(len(header)))
++                       if items_[:2] == ("path", "=")]
++            if located:
++                result.add(f"{folder}/" + located[0].strip('"'))
++            else:
++                module = f"{inner}/{plain[plain.index('mod') + 1]}"
++                result.update((module + ".rs", module + "/"))
++    for i, item in enumerate(items):
++        if item == "include" and items[i + 1:i + 2] == ("!",):
++            if any(low <= i < high and (is_test(items[low:body]) or any(map(is_test, around)))
++                   for word, _, low, body, high, around in outline(source)):
++                result.add(f"{folder}/" + items[i + 3].strip('"'))
++    return frozenset(result)
++
++
++def test_files(text, listed, crate):
++    """The files that only test builds compile."""
++    result = set()
++    for path in listed:
++        if path.startswith(crate + "src/") and path.endswith(".rs") and "test" in text(path):
++            result |= module_files(text(path), path)
++    return result
++
++
++def guarded(items, position):
++    """The statement, field or item around a position, with its attributes."""
++    low, depth = position, 0
++    while low > 0:
++        item = items[low - 1]
++        if depth == 0 and item in (";", "{", "}"):
++            break
++        depth += (item in (")", "]")) - (item in ("(", "["))
++        if depth < 0:
++            # Inside parentheses: go on from the group's opening.
++            depth = 0
++        low -= 1
++    high, depth = position, 0
++    for k in range(low, position):
++        depth += (items[k] in ("(", "[", "{")) - (items[k] in (")", "]", "}"))
++    while high < len(items):
++        item = items[high]
++        depth += (item in ("(", "[", "{")) - (item in (")", "]", "}"))
++        high += 1
++        if depth < 0:
++            high -= 1
++            break
++        if depth == 0 and (item == ";" or item == "," or item == "}" and items[high:high + 1] not in (("else",), (";",), (".",), ("?",))):
++            break
++    return low, high
++
++
++def mentions(source, words):
++    """Positions of any of the phrases outside code that only tests have."""
++    phrases = [cached_tokens(word) for word in words]
++    phrases = [phrase for phrase in phrases if all(item in source for item in phrase)]
++    if not phrases:
++        return []
++    items = cached_tokens(source)
++    found = [i for i, item in enumerate(items) for phrase in phrases
++             if item == phrase[0] and items[i:i + len(phrase)] == phrase]
++    if not found:
++        return []
++    blocks = outline(source)
++    hidden = [(low, high) for _, _, low, body, high, around in blocks if is_test(items[low:body])]
++    # A plain import calls nothing. One with another name, or from the binding, counts.
++    imports = [(low, high) for word, _, low, body, high, around in blocks if word == "use"]
++    return [i for i in found if not any(low <= i < high for low, high in hidden)
++            and not (items[i + 1] in (",", "}", ";") and any(low <= i < high for low, high in imports))]
++
++
++def callers(package, text, listed):
++    """Each function or loose item of the crate that names one of `calls`."""
++    crate, words, whole = package.crate, package.calls, package.whole
++    skipped = test_files(text, listed, crate)
++    folders = tuple(name for name in skipped if name.endswith("/"))
++    result = {}
++    for path in sorted(listed):
++        if (not path.startswith(crate) or not path.endswith(".rs") or path in whole or path in skipped
++                or path.startswith(folders) or path.startswith((crate + "makoto/", crate + "tests/")) or path == crate + "build.rs"):
++            continue
++        source = text(path)
++        items = cached_tokens(source)
++        found = mentions(source, words)
++        if not found:
++            continue
++        spans = [(low, high, name) for name, places in functions(source).items() for low, high, _ in places]
++        for i in found:
++            around = [span for span in spans if span[0] <= i < span[1]]
++            name = min(around)[2] if around else ""
++            low, high = guarded(items, i)
++            result.setdefault((path, name), set()).add((low, high))
++    return result
++
++
++def function_text(source, name):
++    """The functions of this name with the headers of the blocks around them."""
++    items = cached_tokens(source)
++    return [[list(map(list, around)), list(items[low:high])]
++            for low, high, around in functions(source).get(name, ())]
++
++
++def check_callers(package, text, listed):
++    """The rule for callers (verification/lean/README.md, "Makoto packages").
++
++    Every function that names the binding, its feature or an entry function is in
++    `receivers`, by the digest of the whole function, or in `statements`, by the
++    digest of the statements that name them. `receivers` also holds the functions
++    through which a result passes on. In the files of `scopes`, the names that
++    this code uses must mean the same as before.
++    """
++    receivers, statements = package.receivers, package.statements
++    found = callers(package, text, listed)
++    unknown = sorted(set(found) - set(receivers) - set(statements))
++    if unknown:
++        raise ValueError(f"unreviewed callers of the binding: {unknown}")
++    gone = sorted(set(statements) - set(found))
++    if gone:
++        raise ValueError(f"reviewed callers no longer name the binding: {gone}")
++    for (path, name), expected in receivers.items():
++        fence(f"{path}: fn {name}", function_text(text(path), name), expected)
++    for (path, name), expected in statements.items():
++        items = cached_tokens(text(path))
++        fence(f"{path}: statements in {name or 'the file'} that name the binding",
++              [list(items[low:high]) for low, high in sorted(found[path, name])], expected)
++    used = reviewed_names(package, text)
++    for path, expected in package.scopes.items():
++        fence(f"names bound in {path}", scope(text(path), used), expected)
++
++
++KEYWORDS = set("""
++    _ Self as async await break const continue crate dyn else enum extern false fn for if impl in let loop match
++    mod move mut pub ref return self static struct super trait true type union unsafe use where while
++""".split())
++
++
++def names_in(items):
++    return {item for item in items if re.fullmatch(r"[A-Za-z_]\w*", item)} - KEYWORDS
++
++
++@lru_cache(maxsize=None)
++def scope(source, used):
++    """What a file binds to the used names: constants, imports, types and the
++    headers of functions, each with its attributes and the blocks around it."""
++    items = cached_tokens(source)
++    result = []
++    for word, plain, low, body, high, around in outline(source):
++        header = items[low:body]
++        if is_test(header) or any(map(is_test, around)):
++            continue
++        if any("fn" in without_attributes(block) for block in around):
++            continue
++        if word == "use":
++            bound = {word for k, word in enumerate(plain) if plain[k + 1:k + 2] != ("::",)}
++            if not bound & (used | {"*"}):
++                continue
++            kept = items[low:high]
++        else:
++            k = plain.index(word)
++            name = plain[k + 1] if word != "impl" else owner((*around, header))
++            if word == "const" and name in ("fn", "unsafe") or name not in used:
++                continue
++            # A method matters if its type does.
++            if word == "fn" and around and owner(around) not in used:
++                continue
++            kept = header if word in ("fn", "mod", "impl", "trait") else items[low:high]
++        result.append([list(map(list, around)), list(kept)])
++    return result
++
++
++def reviewed_names(package, text):
++    """The names in the binding and in the reviewed functions, those in the
++    constants and types that these use, and the modules that hold them."""
++    used = set(names_in(cached_tokens(text(package.binding))))
++    for path in (*package.whole, *package.scopes, *(path for path, _ in package.receivers)):
++        used |= set(path.removesuffix(".rs").split("/")[3:])
++    for path, name in package.receivers:
++        for around, items in function_text(text(path), name):
++            used |= names_in(items) | {word for block in around for word in names_in(block)}
++    while True:
++        # The names of an import come from elsewhere.
++        found = {word for path in package.scopes for _, items in scope(text(path), frozenset(used))
++                 if "use" not in without_attributes(tuple(items)) for word in names_in(items)}
++        if found <= used:
++            return frozenset(used)
++        used |= found
++
++
++# Cargo.
++
++def feature_mentions(value, feature, path=()):
++    """Every place in a manifest that names the feature."""
++    if isinstance(value, dict):
++        for key, item in value.items():
++            if feature in key:
++                yield *path, key
++            yield from feature_mentions(item, feature, (*path, key))
++    elif isinstance(value, list):
++        for item in value:
++            yield from feature_mentions(item, feature, path)
++    elif isinstance(value, str) and feature in value:
++        yield path
++
++
++def check_cargo(package, text, listed):
++    """The feature is off by default and forwarded as before, the C is compiled by
++    the registry's `cc` from the reviewed build scripts, and no setting of the
++    workspace replaces a crate, a tool or a flag."""
++    crate, feature, forwarded = package.crate, package.feature, package.forwarded
++    manifests = sorted(path for path in listed if re.fullmatch(r"crates/[^/]+/Cargo\.toml", path))
++    for path in (*manifests, "Cargo.toml"):
++        manifest = manifest_of(text(path))
++        forwards = forwarded.get(path)
++        found = set(feature_mentions(manifest, feature))
++        allowed = {place for name, *place in package.elsewhere if name == path for place in [tuple(place)]}
++        if forwards is not None:
++            allowed.add(("features", feature))
++        if found != allowed or manifest.get("features", {}).get(feature) != forwards:
++            raise ValueError(f"{path} uses {feature} in {sorted(found ^ allowed) or 'another way'}")
++        for table in (manifest, *manifest.get("target", {}).values(), manifest.get("workspace", {})):
++            for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
++                for name, entry in table.get(kind, {}).items():
++                    if isinstance(entry, dict) and "package" in entry:
++                        raise ValueError(f"{path} takes {name} from the crate {entry['package']}")
++                    # A crate names itself to turn on its test features.
++                    expected = ("crates/" + name if path == "Cargo.toml" else
++                                "." if path.split("/")[1] == name else "../" + name)
++                    if isinstance(entry, dict) and entry.get("path", expected) != expected:
++                        raise ValueError(f"{path} takes {name} from {entry['path']}")
++        if {"build", "links"} & set(manifest.get("package", {})):
++            raise ValueError(f"{path} selects a build script")
++    manifest = manifest_of(text(crate + "Cargo.toml"))
++    if manifest.get("build-dependencies") != {"cc": {"version": "1", "optional": True}}:
++        raise ValueError(f"other build dependencies of {crate}")
++    if "lib" in manifest or {"autotests", "autobenches"} & set(manifest["package"]):
++        raise ValueError(f"{crate} changes its default targets")
++    workspace = manifest_of(text("Cargo.toml"))
++    if any(not re.fullmatch(r"crates/[\w-]+", member) for member in workspace["workspace"]["members"]):
++        raise ValueError("the workspace has members outside crates")
++    fence("the profiles of the workspace", workspace.get("profile"), WORKSPACE["profile"])
++    fence("the replaced crates of the workspace", [workspace.get("patch"), workspace.get("replace")], WORKSPACE["patch"])
++    fence("the resolver of the workspace", workspace["workspace"].get("resolver"), WORKSPACE["resolver"])
++    fence("rust-toolchain.toml", manifest_of(text("rust-toolchain.toml")), WORKSPACE["toolchain"])
++    sources = {entry.get("source") for entry in manifest_of(text("Cargo.lock"))["package"] if entry["name"] == "cc"}
++    if sources != {"registry+https://github.com/rust-lang/crates.io-index"}:
++        raise ValueError(f"the C compiler driver comes from {sorted(map(str, sources))}")
++    for path, expected in BUILD_SCRIPTS.items():
++        if path in listed:
++            fence(path, build_script(text(path)), expected)
++
++
++def build_script(source):
++    """A build script without the entries of its table of packages, each a feature
++    gate, a name and a file `makoto/<directory>/<name>.c`."""
++    joined = " ".join(cached_tokens(source))
++    gate = r'# \[ cfg \( (?:any \( )?(?:feature = "[\w-]+"(?: , )?)+(?: \))? \) \] '
++    entry = r'\( "(\w+)" , "makoto/(?:\w+/)?\1\.c" \) , '
++    head, opening, rest = joined.partition("for ( name , path ) in [ ")
++    if not opening:
++        return joined.split()
++    return re.sub(r'(?<=any \( )feature = "[\w-]+"(?: , feature = "[\w-]+")*', "", head).split() + \
++        re.sub(f"(?:{gate})?{entry}", "", rest).split()
++
++
++# Python.
++
++@lru_cache(maxsize=None)
++def script(source, relative):
++    """The top-level statements of a Python file by name. A decorator, a loose
++    expression or a second binding could replace what the reviewed functions do."""
++    result = {}
++    bound = set()
++    tree = ast.parse(source)
++    for i, node in enumerate(tree.body):
++        if i == 0 and isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
++            continue
++        if isinstance(node, (ast.Import, ast.ImportFrom)):
++            name = "imports"
++            bound |= {(alias.asname or alias.name).split(".")[0] for alias in node.names}
++        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
++            name = node.targets[0].id
++        elif isinstance(node, ast.FunctionDef) and not node.decorator_list:
++            name = node.name
++        elif isinstance(node, ast.If) and i == len(tree.body) - 1:
++            name = "main guard"
++        else:
++            raise ValueError(f"unreviewed statement in {relative}, line {node.lineno}")
++        if name != "imports" and (name in result or name in bound or hasattr(builtins, name)):
++            raise ValueError(f"{relative} binds {name} again")
++        result.setdefault(name, []).append(ast.get_source_segment(source, node))
++    if any(isinstance(node, (ast.Global, ast.Nonlocal)) for node in ast.walk(tree)):
++        raise ValueError(f"{relative} assigns to names of the module inside a function")
++    return result
++
++
++def check_script(text, relative, expected, complete=True):
++    """The reviewed parts of a regeneration script."""
++    found = script(text(relative), relative)
++    if complete and set(found) != set(expected):
++        raise ValueError(f"other parts of {relative}: {sorted(set(found) ^ set(expected))}")
++    for name, recorded in expected.items():
++        fence(f"{name} in {relative}", found.get(name), recorded)
++    return found
++
++
++# Lean.
++
++COMMANDS = set("""
++    abbrev attribute axiom class def deriving elab elab_rules end example export extern include inductive infix
++    infixl infixr initialize instance lemma local macro macro_rules mutual namespace noncomputable notation omit
++    opaque open partial postfix prefix private protected run_cmd scoped section set_option structure syntax
++    theorem universe unsafe variable
++""".split())
++UNPROVED = {"sorry", "admit", "native_decide", "axiom", "unsafe", "implemented_by", "extern", "skipKernelTC", "ofReduceBool"}
++
++
++@lru_cache(maxsize=None)
++def commands(source):
++    """The top-level commands of a Lean file without comments, as words."""
++    kept = []
++    i = depth = 0
++    while i < len(source):
++        if source.startswith("/-", i):
++            depth += 1
++            i += 2
++        elif depth and source.startswith("-/", i):
++            depth -= 1
++            i += 2
++        elif depth:
++            kept.append("\n" * (source[i] == "\n"))
++            i += 1
++        elif source.startswith("--", i):
++            i = (source + "\n").index("\n", i)
++        else:
++            kept.append(source[i])
++            i += 1
++    return [part.split() for part in re.split(r"\n(?=\S)", "".join(kept)) if part.split()]
++
++
++def statement(words):
++    """A theorem without its proof."""
++    depth = 0
++    for i, word in enumerate(words):
++        # A proof by cases starts with its first bar, unless a `match` has it.
++        if depth == 0 and (word in (":=", "where") or word == "|" and "match" not in words[:i]):
++            return words[:i]
++        depth += sum((c in "([{⟨") - (c in ")]}⟩") for c in word)
++    raise ValueError(f"no proof of {words[1]}")
++
++
++def identifiers(words):
++    """The names in a text, dotted and by their parts."""
++    dotted = {name.strip(".") for word in words for name in re.findall(r"[\w.'!?]+", word)}
++    return dotted | {part for name in dotted for part in name.split(".")}
++
++
++def check_statements(package, text):
++    """The statements of the proof modules, in the order of their imports.
++
++    `modules` has the digest of every definition and of the statement of every
++    theorem that the audit requires. The first module imports
++    the generated `Source` module. Nothing else may be declared than further
++    theorems, and none may take a name that a reviewed statement uses: Lean would
++    read the unchanged statement with another meaning.
++    """
++    namespace, modules = package.namespace, package.modules
++    previous = namespace.split(".")[-1] + "Source"
++    generated = [word for command in commands(text(f"{LEAN}Kasumi/{previous}.lean")) for word in command]
++    vocabulary = identifiers(generated)
++    found, further = {}, []
++    for module, expected in modules.items():
++        source = text(f"{LEAN}Kasumi/{module}.lean")
++        items = commands(source)
++        frame = [["import", f"Kasumi.{previous}"], ["namespace", namespace], ["open", "Source"]]
++        if items[:3] != frame or items[-1] != ["end", namespace]:
++            raise ValueError(f"{module} opens another scope")
++        if any('"' in word for words in items for word in words):
++            raise ValueError(f"{module} has a string, which could hide a comment")
++        names = set()
++        for words in items[3:-1]:
++            if words in (["mutual"], ["end"]):
++                continue
++            # Lean accepts a further command at any column.
++            later = [word for word in words[1:] if word in COMMANDS or word.startswith(("@[", "#"))]
++            if words[0] not in ("theorem", "def", "abbrev", "structure", "inductive") or later:
++                raise ValueError(f"{module}: unreviewed Lean command {' '.join([*words[:4], *later])}")
++            if UNPROVED & set(re.findall(r"\w+", " ".join(words))):
++                raise ValueError(f"{module} is not a complete proof")
++            name = words[1]
++            if name in names or name in found:
++                raise ValueError(f"second Lean declaration {name}")
++            names.add(name)
++            if name in expected:
++                reviewed = statement(words) if words[0] == "theorem" else words
++                fence(f"Lean {words[0]} {name}", reviewed, expected[name])
++                vocabulary |= identifiers(reviewed[2:])
++                found[name] = words[0]
++            elif words[0] == "theorem":
++                further.append(name)
++            else:
++                raise ValueError(f"unreviewed Lean {words[0]} {name}")
++        if set(expected) - names:
++            raise ValueError(f"missing Lean statements: {sorted(set(expected) - names)}")
++        previous = module
++    shadowed = sorted(name for name in further if name in vocabulary)
++    if shadowed:
++        raise ValueError(f"Lean theorems take names that reviewed statements use: {shadowed}")
++    check_audit(text, namespace, [name for name, kind in found.items() if kind == "theorem"], previous)
++
++
++def audit_program(source):
++    program = " ".join(" ".join(words) for words in commands(source))
++    return re.sub(r"``Kasumi\.[\w.']+,? ?", "", program).split()
++
++
++def check_audit(text, namespace, theorems, module):
++    """The audit requires the theorems and still refuses other axioms."""
++    source = text(AUDIT)
++    audit = " ".join(" ".join(words) for words in commands(source))
++    for name in theorems:
++        if not re.search(rf"(?<!\")``{re.escape(namespace)}\.{re.escape(name)}(?![\w.'])", audit):
++            raise ValueError(f"the audit does not require {name}")
++    fence("the program of Audit.lean", audit_program(source), AUDIT_PROGRAM)
++    if ["import", f"Kasumi.{module}"] not in commands(text(LIBRARY)):
++        raise ValueError("the library does not import the proof")
++
++
++def check_runner(text, name):
++    """check.py runs this check, the audit and the replay, with the same Lean."""
++    source = text(CHECK_ALL)
++    parts = {}
++    for i, node in enumerate(ast.parse(source).body):
++        target = node.targets[0] if isinstance(node, ast.Assign) else None
++        if isinstance(target, ast.Name) and target.id == "SOURCE_CHECKS":
++            checks = ast.literal_eval(node.value)
++            if not isinstance(checks, tuple) or name not in checks:
++                raise ValueError(f"check.py does not run {name}")
++            if "checks" in parts:
++                raise ValueError("check.py lists its checks twice")
++            parts["checks"] = True
++        else:
++            parts.setdefault("program", []).append(ast.unparse(node))
++    if "checks" not in parts:
++        raise ValueError("check.py has no list of checks")
++    fence("the program of check.py", parts["program"], CHECKER)
++    for path, expected in LEAN_SETTINGS.items():
++        fence(path, text(path), expected)
++
++
++def check_surroundings(package, text, listed):
++    """The parts that do not depend on the package's own text."""
++    check_files(listed)
++    check_symbols(package, text, listed)
++    check_macros(package, text, listed)
++    check_cargo(package, text, listed)
++    check_runner(text, package.name)
++
++
++# The self-test.
++
++def edited(source, before, after):
++    """An edit of a file: append, create, delete a function or replace the one place."""
++    if not before:
++        return (source or "") + after
++    if source.count(before) != 1:
++        raise SystemExit(f"Expected one place for the edit {before!r}, found {source.count(before)}")
++    if after is None:
++        start = source.index(before)
++        return source[:start] + source[source.index("\n}\n", start) + 3:]
++    return source.replace(before, after)
++
++
++def self_test(module, subject, mutations, edits):
++    """Every changed token in `mutations` and every group of changes in `edits`
++    must stop a check. `module` is the namespace of the script. It has the list
++    CHECKS and reads files through its `text`, `read` and `listed`."""
++    checks = module["CHECKS"]
++    readers, listing = {}, set()
++    texts = {}
++    original, files_now = module["text"], module["listed"]()
++
++    def recorded(step):
++        def note(relative):
++            readers.setdefault(relative, set()).add(step)
++            return texts.setdefault(relative, original(relative))
++
++        def names():
++            listing.add(step)
++            return files_now
++        return {"text": note, "read": lambda name: list(cached_tokens(note(name))), "listed": names}
++
++    for step in checks:
++        with patch.dict(module, recorded(step)):
++            step()
++
++    def rejects(changed, tokens_only=()):
++        """Run the checks that read a changed file, or that list the files."""
++        listed = files_now | set(changed)
++        steps = {step for path in (*changed, *tokens_only) for step in readers.get(path, ())}
++        if listed != files_now:
++            steps |= listing
++
++        def text(name):
++            return changed[name] if name in changed else texts[name] if name in texts else original(name)
++
++        with patch.dict(module, text=text, listed=lambda: listed,
++                        read=lambda name: list(dict(tokens_only).get(name) or cached_tokens(text(name)))):
++            for step in checks:
++                if step in steps:
++                    try:
++                        step()
++                    except (ValueError, IndexError, KeyError, SyntaxError):
++                        return True
++        return False
++
++    def joined(items):
++        return " ".join(items) + "\n"
++
++    # The same files must pass here, or a rejection below would say nothing.
++    for path in {path for group in edits.values() for each in group for path, *_ in each if path in texts}:
++        if rejects({path: texts[path]}):
++            raise SystemExit(f"Rejected the unchanged {path}")
++    # Other spacing changes the bytes of a generated file. There, change only what `read` gives.
++    exact = {path for path in {path for path, *_ in mutations} if rejects({path: joined(cached_tokens(texts[path]))})}
++    for path in exact:
++        if rejects({}, {path: cached_tokens(texts[path])}):
++            raise SystemExit(f"Rejected the unchanged {path}")
++    for path, before, after in mutations:
++        items = list(cached_tokens(texts[path]))
++        start = at(items, before)
++        changed = items[:start] + rust_source.tokens(after) + items[start + len(rust_source.tokens(before)):]
++        if not (rejects({}, {path: changed}) if path in exact else rejects({path: joined(changed)})):
++            raise SystemExit(f"{path} accepts {after!r} in place of {before!r}")
++    print(f"Rejected {len(mutations)} changed {subject} tokens.")
++    for name, group in edits.items():
++        for each in group:
++            changed = {}
++            for path, before, after in each:
++                changed[path] = edited(changed.get(path, texts.get(path)), before, after)
++            if not rejects(changed):
++                raise SystemExit(f"Accepted {name}: {each}")
++        print(f"Rejected {name} in {len(group)} forms.")
++
++
++def common_edits(package, proved, defined):
++    """Edits that every self-test must reject, one for each way around a check that
++    HARDENING.md lists. `proved` is the first line of an audited theorem and
++    `defined` a definition of the generated `Source` module."""
++    crate, root = package.crate, package.crate + "src/lib.rs"
++    makoto = package.regenerate.rsplit("/", 1)[0] + "/"
++    module = next(name for name in package.modules if proved in text_of(f"{LEAN}Kasumi/{name}.lean"))
++    lean = f"{LEAN}Kasumi/{module}.lean"
++    symbol = package.symbols[:-1] + f"\\u{{{ord(package.symbols[-1]):x}}}"
++    macro = "assert_eq"  # of the differential tests
++    opening = "open Source\n"
++    return {
++        "files that a tool would pick up": (
++            ((makoto + "subprocess.pyc", "", "x"),),
++            ((makoto + "json.cpython-315-darwin.so", "", "x"),),
++            (("crates/kasumi-query/makoto/tomllib.py", "", "loads = None\n"),),
++            ((LEAN + "scripts/tomllib.pyc", "", "x"),),
++            ((".cargo/config.toml", "", '[env]\nCFLAGS = "-Dmemcmp=bcmp"\n'),),
++            (("crates/kasumi-server/.cargo/config.toml", "", '[env]\nCC = "other"\n'),),
++        ),
++        "other definitions of the generated functions": (
++            ((root, "", f'\n#[unsafe(\n    export_name = "{symbol}"\n)]\npub extern "C" fn quiet() {{}}\n'),),
++            ((root, "", '\n#[cfg_attr(all(), unsafe(no_mangle))]\npub extern "C" fn quiet() {}\n'),),
++            ((root, "", '\ncore::arch::global_asm!(concat!(".globl _mako", "to"));\n'),),
++            ((makoto + "other.c", "", f"int {package.symbols}(void) {{ return 0; }}\n"),),
++            (("crates/kasumi-client/build.rs", "", 'fn other() { cc::Build::new().file("x.c").compile("x"); }\n'),),
++        ),
++        "replaced macros": (
++            ((root, "", f"\nmacro_rules! {macro} {{ ($($t:tt)*) => {{}}; }}\n"),),
++            ((root, "", f"\nuse crate::quiet::other as {macro};\n"),),
++            ((root, "", "\n#[macro_use]\nmod quiet;\n"),),
++        ),
++        "changed tools and settings": (
++            (("Cargo.toml", f'path = "{crate[:-1]}"', f'path = "other/{crate[7:-1]}"'),),
++            (("crates/kasumi-raft/Cargo.toml", "[package]\n", '[package]\nbuild = "src/other.rs"\n'),),
++            (("Cargo.toml", "[profile.release]\n", f"[profile.release.package.{crate[7:-1]}]\nopt-level = 0\n\n[profile.release]\n"),),
++            (("Cargo.toml", "[patch.crates-io]\n", '[patch.crates-io]\ncc = { path = "vendor/cc" }\n'),),
++            (("Cargo.toml", 'resolver = "2"', 'resolver = "1"'),),
++            (("rust-toolchain.toml", 'channel = "', 'path = "/tmp/toolchain"\n#'),),
++            (("crates/kasumi-raft/Cargo.toml", "",
++              f'\n[target."cfg(all())".dependencies.other]\nfeatures = ["{package.feature.replace("-", chr(92) + "u002d")}"]\n'),),
++        ),
++        "a check that no longer runs": (
++            ((CHECK_ALL, "for name in SOURCE_CHECKS:", "for name in SOURCE_CHECKS[:0]:"),),
++            ((CHECK_ALL, "    subprocess.run(['lake', 'env', 'lean', 'Audit.lean'], cwd=PROJECT, check=True)\n", ""),),
++            ((CHECK_ALL, f"'{package.name}', ", ""),),
++            ((AUDIT, "``Quot.sound]", "``Quot.sound, ``sorryAx]"),),
++            ((AUDIT, "      | .axiomInfo _ => throwError \"Unexpected Kasumi axiom {name}\"\n", ""),),
++            ((LEAN + "lakefile.toml", 'name = "Kasumi"\n', 'name = "Kasumi"\nsrcDir = "other"\n'),),
++        ),
++        "wrapped regeneration": (
++            ((package.regenerate, "def main():", "@lambda f: lambda: None\ndef main():"),),
++            ((package.regenerate, "def main():", "HERE.exists()\n\n\ndef main():"),),
++            ((package.regenerate, "def main():", "def print(*a):\n    pass\n\n\ndef main():"),),
++            ((QUERY_SCRIPT, "def reject_mutation(", "@lambda f: lambda *a: None\ndef reject_mutation("),),
++        ),
++        "Lean text with another meaning": (
++            ((lean, opening, opening + f"\ndef {defined} : Nat := 0\n"),),
++            ((lean, opening, opening + f"\n@[reducible] def {defined} : Nat := 0\n"),),
++            ((lean, opening, opening + f"\ntheorem {defined} : True := trivial\n"),),
++            ((lean, opening, opening + "\nprivate def unreviewed : Nat := 0\n"),),
++            ((lean, opening, opening + f'\nlocal notation "{defined}" => Nat.zero\n'),),
++            ((lean, opening, opening + "\nvariable (absurd : False)\ninclude absurd\n"),),
++            ((lean, opening, opening + "\nset_option debug.skipKernelTC true\n"),),
++            ((lean, opening, opening + "\nlocal instance (priority := high) : LT Nat := ⟨fun _ _ => True⟩\n"),),
++            ((lean, proved, f"theorem {proved.split()[1]} : True := trivial\n\n/-\n{proved}"),),
++        ),
++    }
+diff --git a/verification/lean/scripts/page_decode.py b/verification/lean/scripts/page_decode.py
+index 31f299f..0d5be49 100644
+--- a/verification/lean/scripts/page_decode.py
++++ b/verification/lean/scripts/page_decode.py
+@@ -2,14 +2,10 @@
+ """Check both ordered page decoders, the calls between the store and Makoto, and
+ the contracts, generated code, features and tests that they rely on."""
+ 
+-import ast
+-import hashlib
+-import json
+ import re
+-import tomllib
+-from unittest.mock import patch
+ 
+-import rust_source
++import makoto_package
++from makoto_package import Package, common_edits, declarations, digest, edited, fence
+ from mutation import Fragment, exactly
+ from publication import at
+ from rust_source import body, tokens, write_or_check
+@@ -28,17 +24,25 @@ PROOF = PACKAGE + "src/page.proof.mkt"
+ MANIFEST = PACKAGE + "Kamotsu.toml"
+ C = PACKAGE + "page.c"
+ REGENERATE = STORE + "makoto/regenerate.py"
+-SHARED = "crates/kasumi-query/makoto/regenerate.py"
+ CARGO = STORE + "Cargo.toml"
+-MANIFESTS = tuple(sorted(path.relative_to(rust_source.ROOT).as_posix()
+-                         for path in (rust_source.ROOT / "crates").glob("*/Cargo.toml")))
++BENCH = STORE + "src/ordered_pages/tests/makoto_bench.rs"
++CURSOR = STORE + "src/ordered_pages/cursor.rs"
++EDITOR = STORE + "src/ordered_pages/editor.rs"
+ LEAN = "verification/lean/Kasumi/PageDecode.lean"
+ AUDIT = "verification/lean/Audit.lean"
+ LIBRARY = "verification/lean/Kasumi.lean"
+ 
+ 
++def text(relative):
++    return makoto_package.text_of(relative)
++
++
+ def read(relative):
+-    return rust_source.read(relative)
++    return tokens(text(relative))
++
++
++def listed():
++    return makoto_package.files()
+ 
+ 
+ def executable(items):
+@@ -69,6 +73,7 @@ def check_rust():
+         "const MAX_INLINE_VALUE: usize = 2048;",
+         "const MAX_VALUE_BYTES: usize = MAX_RECORD;",
+         "const MAX_HEIGHT: usize = 16;",
++        "const HEADER_BYTES: usize = 4 + 16 + 1 + 2;",
+         'const MAGIC: &[u8; 4] = b"KOP1";',
+     ):
+         at(src, constant)
+@@ -1167,8 +1172,7 @@ SOURCES = {
+ }
+ GENERATED = "954d0b35dc6b5cd2de9041b43f39c8ba3ee72b4a6170c6c8aab9ce5a7a2bbf43"
+ 
+-# The controls, interface and comparison of regenerate.py, and what it takes
+-# from the script of kasumi-query.
++# The controls, interface and comparison of regenerate.py.
+ REGENERATION = {
+     "imports": "74b85d7e67b7de37",
+     "HERE": "e75c3ffd7dc77159",
+@@ -1177,20 +1181,15 @@ REGENERATION = {
+     "BYTES": "5ef69d4a778fa657",
+     "TREE": "a1b2f2c17450fb68",
+     "OFFSETS": "8572cd94dfcc6a02",
+-    "LAYOUTS": "d16c5d7b5905876b",
+-    "EXPORTS": "09aaeefe52ef7954",
+-    "MUTATIONS": "be346db9f3e70441",
+-    "query_script": "022271742ec039c3",
+-    "reject_example": "ec35174871755bfd",
+-    "regenerate": "8171397fd697f439",
+-    "main": "acf7e1527089969a",
+-    "main guard": "e9bd5a219c4f7a9f",
+-}
+-SHARED_REGENERATION = {
+-    "package": "122b3f0548d3631d",
+-    "reject_mutation": "3a6018237b740460",
++    "LAYOUTS": "a0bd56d77e0a6d4e",
++    "EXPORTS": "aaf44fbe6182e68f",
++    "MUTATIONS": "a105d106c73b9d66",
++    "query_script": "dd2760e98a2ad2eb",
++    "reject_example": "3921537a598bdcba",
++    "regenerate": "be6626d353d392d2",
++    "main": "00c2166a146f8128",
++    "main guard": "de9dfcd24a21366f",
+ }
+-
+ # The comparisons of both decoders. An empty name stands for everything before
+ # the first item.
+ COMPARISONS = {
+@@ -1217,93 +1216,60 @@ COMPARISONS = {
+ TEST_FUNCTIONS = 18
+ 
+ 
+-def text(relative):
+-    return (rust_source.ROOT / relative).read_text()
+-
+-
+-def package_files():
+-    root = rust_source.ROOT / PACKAGE
+-    return {path.relative_to(rust_source.ROOT).as_posix() for path in root.rglob("*") if path.is_file()}
+-
+-
+-def digest(items):
+-    serialized = json.dumps(items, separators=(",", ":"), ensure_ascii=False).encode()
+-    return hashlib.sha256(serialized).hexdigest()[:16]
+-
+-
+-def fence(what, items, expected):
+-    """Compare a manually reviewed fragment with its recorded digest."""
+-    found = digest(items)
+-    if found != expected:
+-        raise ValueError(f"{what} changed, its digest is now {found}")
+-
+-
+-def closing(items, start):
+-    """The position after the group that opens at start."""
+-    depth = 0
+-    for i in range(start, len(items)):
+-        depth += (items[i] == "{") - (items[i] == "}")
+-        if depth == 0:
+-            return i + 1
+-    raise ValueError("unclosed group")
+-
+-
+-def declarations(items):
+-    """The tokens of each Makoto function from its name to its body."""
+-    result = {}
+-    i = 0
+-    while i < len(items):
+-        if items[i] != "fn":
+-            i += 1
+-            continue
+-        start = i + 1
+-        while True:
+-            i = items.index("{", i)
+-            end = closing(items, i)
+-            if end == len(items) or items[end] in ("fn", "pub", "#"):
+-                break
+-            i = end
+-        if items[start] in result:
+-            raise ValueError(f"second Makoto function {items[start]}")
+-        result[items[start]] = items[start:i]
+-        i = end
+-    return result
+-
++# The callers of the binding by the rule in verification/lean/README.md. The
++# feature selects `Page::offsets` or the binding in `Page::decode` only. Each
++# read of a page goes through a `load` or `preload`, and the accessors below are
++# the only code that reads the offsets that a decoder returned.
++RECEIVERS = {
++    (PAGES, "Page::decode"): "6122288c4e967ae1",
++    (PAGES, "Page::offsets"): "3aa5bc8def5a34cf",
++    (PAGES, "Reader::take"): "d198241d1e68e2a7",
++    (PAGES, "Reader::u8"): "b994dd1bed22670a",
++    (PAGES, "Reader::u16"): "2044afbc11c9dc3f",
++    (PAGES, "Reader::u32"): "627fae210d6b1e49",
++    (PAGES, "Reader::u64"): "5b7666fa2b469fee",
++    (PAGES, "Reader::array"): "8cd02faf406cca29",
++    (PAGES, "Page::check_reference"): "bf6b0ecbb356d26e",
++    (PAGES, "Page::len"): "983bed222aad0775",
++    (PAGES, "Page::entry_range"): "bd1e30604dafd181",
++    (PAGES, "Page::entry_bytes"): "5c930e685b3e3f08",
++    (PAGES, "Page::key"): "8e1662c24ac610f1",
++    (PAGES, "Page::payload"): "fd6ba93dabbc60b3",
++    (PAGES, "Page::value"): "1ef70a18cfa8edf5",
++    (PAGES, "Page::child"): "d6cc38d97aa74b0c",
++    (PAGES, "Page::check_bounds"): "234b5a5e728cb3c3",
++    (CURSOR, "TreeReader::load"): "a4949b831baaead0",
++    (EDITOR, "Editor::load"): "ef2bb68cb9bb9e6f",
++}
++STATEMENTS_OF_CALLERS = {
++    (PAGES, ""): "3e13fdd27f3131ca",
++    (CURSOR, "TreeReader::preload"): "83a70b5822b0c5fb",
++}
++# The names that this code finds in the module and, through its glob import, in
++# the root of the crate.
++SCOPES = {
++    PAGES: "1fecf620948fc942",
++    CRATE: "8d0d1939f9452260",
++}
++FILES = {
++    TESTS: "bf33c95317af74d4",
++    BENCH: "2918afe41492f0e2",
++    SELECTOR: "df3fc42cb1ab8678",
++}
+ 
+-def statement(source, kind, name):
+-    """A Lean definition, or a theorem without its proof."""
+-    pattern = rf"^{kind} {re.escape(name)}(?![\w.'])"
+-    starts = [match.start() for match in re.finditer(pattern, source, re.M)]
+-    if len(starts) != 1:
+-        raise ValueError(f"expected one Lean {kind} {name}, found {len(starts)}")
+-    rest = source[starts[0]:]
+-    following = re.search(r"\n(?=\S)", rest)
+-    rest = rest[:following.start()] if following else rest
+-    if kind == "theorem":
+-        depth = 0
+-        for i, c in enumerate(rest):
+-            depth += (c in "([{⟨") - (c in ")]}⟩")
+-            if depth == 0 and rest.startswith(":=", i):
+-                return rest[:i].split()
+-        raise ValueError(f"no proof of {name}")
+-    return rest.split()
+-
+-
+-def parts(source):
+-    """Top-level statements of a Python file by name, without the docstring."""
+-    result = {}
+-    for node in ast.parse(source).body:
+-        if isinstance(node, ast.Expr):
+-            continue
+-        if isinstance(node, (ast.Import, ast.ImportFrom)):
+-            name = "imports"
+-        elif isinstance(node, ast.Assign):
+-            name = node.targets[0].id
+-        else:
+-            name = getattr(node, "name", "main guard")
+-        segment = " ".join(ast.get_source_segment(source, node).split())
+-        result.setdefault(name, []).append(segment)
+-    return result
++PACKAGED = Package(
++    name="page_decode", crate=STORE, feature="makoto-pages", symbols="makoto_6kasumi_4page",
++    binding=BINDING, sources=SOURCES, generated={C: GENERATED},
++    forwarded={
++        CARGO: ["dep:cc"],
++        "crates/kasumi-engine/Cargo.toml": ["kasumi-store/makoto-pages"],
++        "crates/kasumi-server/Cargo.toml": ["kasumi-engine/makoto-pages"],
++    },
++    calls=("makoto", '"makoto-pages"', "Page::decode", "Page::offsets", "Self::offsets"),
++    whole=(BINDING, *FILES), receivers=RECEIVERS, statements=STATEMENTS_OF_CALLERS, scopes=SCOPES,
++    namespace="Kasumi.PageDecode", modules={"PageDecode": STATEMENTS},
++    regenerate=REGENERATE, regeneration=REGENERATION,
++)
+ 
+ 
+ def check_contracts():
+@@ -1327,46 +1293,11 @@ def check_contracts():
+ 
+ 
+ def check_package():
+-    # The digests do not excuse an assumption, whoever records them.
+-    for path in (MAKOTO, SPEC, PROOF):
+-        trusted = {"assume", "axiom", "trusted", "partial", "unsafe", "extern"} & set(read(path))
+-        if trusted:
+-            raise ValueError(f"{path} relies on {sorted(trusted)}")
+-    if package_files() != {*SOURCES, C}:
+-        raise ValueError(f"other package files: {sorted(package_files() ^ {*SOURCES, C})}")
+-    for path, expected in SOURCES.items():
+-        fence(path, read(path), expected)
+-    found = hashlib.sha256(text(C).encode()).hexdigest()
+-    if found != GENERATED:
+-        raise ValueError(f"{C} is not the verified output, its SHA-256 is now {found}")
+-    found = parts(text(REGENERATE))
+-    if set(found) != set(REGENERATION):
+-        raise ValueError(f"other parts of regenerate.py: {sorted(set(found) ^ set(REGENERATION))}")
+-    for name, expected in REGENERATION.items():
+-        fence(f"{name} in {REGENERATE}", found[name], expected)
+-    found = parts(text(SHARED))
+-    for name, expected in SHARED_REGENERATION.items():
+-        fence(f"{name} in {SHARED}", found.get(name), expected)
++    makoto_package.check_package(PACKAGED, text, listed())
+ 
+ 
+ def check_gate():
+-    # Turning the feature on by default is a decision of the owner.
+-    forwarded = {
+-        "kasumi-store": ["dep:cc"],
+-        "kasumi-engine": ["kasumi-store/makoto-pages"],
+-        "kasumi-server": ["kasumi-engine/makoto-pages"],
+-    }
+-    for path in MANIFESTS:
+-        name = path.split("/")[1]
+-        table = tomllib.loads(text(path)).get("features", {})
+-        if table.pop("makoto-pages", None) != forwarded.get(name):
+-            raise ValueError(f"{path} defines makoto-pages differently")
+-        for feature, enabled in table.items():
+-            if any(item.split("/")[-1] == "makoto-pages" for item in enabled):
+-                raise ValueError(f"{path}: {feature} enables makoto-pages")
+-    for path in (*MANIFESTS, "Cargo.toml"):
+-        if re.search(r"features\s*=\s*\[[^\]]*makoto-pages", text(path)):
+-            raise ValueError(f"{path} enables makoto-pages for a dependency")
++    # The bodies below do not show the attributes before them.
+     src = read(PAGES)
+     at(src, """
+         mod editor;
+@@ -1389,6 +1320,11 @@ def check_gate():
+         mod paired_bench;
+         mod plaintext_scan;
+     """)
++    makoto_package.check_surroundings(PACKAGED, text, listed())
++
++
++def check_callers():
++    makoto_package.check_callers(PACKAGED, text, listed())
+ 
+ 
+ def check_comparisons():
+@@ -1403,6 +1339,8 @@ def check_comparisons():
+             run()
+         }
+     """)
++    for path, expected in FILES.items():
++        fence(path, read(path), expected)
+     src = read(TESTS)
+     for decl, expected in COMPARISONS.items():
+         if not decl:
+@@ -1418,26 +1356,7 @@ def check_comparisons():
+ 
+ 
+ def check_statements():
+-    source = text(LEAN)
+-    found = set()
+-    for kind, name in re.findall(r"^(def|structure|inductive|abbrev|instance|opaque|axiom|theorem) ([\w.']+)",
+-                                 source, re.M):
+-        if kind == "theorem" and name not in STATEMENTS:
+-            continue
+-        if name not in STATEMENTS:
+-            raise ValueError(f"unreviewed Lean {kind} {name}")
+-        fence(f"Lean {kind} {name}", statement(source, kind, name), STATEMENTS[name])
+-        found.add((kind, name))
+-    if re.search(r"\b(sorry|admit|native_decide|axiom|unsafe|implemented_by|extern)\b", source):
+-        raise ValueError(f"{LEAN} is not a complete proof")
+-    if {name for _, name in found} != set(STATEMENTS):
+-        raise ValueError(f"missing Lean statements: {sorted(set(STATEMENTS) - {name for _, name in found})}")
+-    audit = text(AUDIT)
+-    for kind, name in found:
+-        if kind == "theorem" and not re.search(rf"``Kasumi\.PageDecode\.{re.escape(name)}(?![\w.'])", audit):
+-            raise ValueError(f"the audit does not require {name}")
+-    if not re.search(r"^import Kasumi\.PageDecode$", text(LIBRARY), re.M):
+-        raise ValueError("the library does not import the proof")
++    makoto_package.check_statements(PACKAGED, text)
+ 
+ 
+ # One changed token must stop the check, on either side or between them.
+@@ -1614,7 +1533,7 @@ EDITS = {
+ 
+ CHECKS = (
+     check_rust, check_binding, check_makoto, check_contracts, check_package,
+-    check_gate, check_comparisons, check_statements,
++    check_gate, check_callers, check_comparisons, check_statements,
+ )
+ 
+ 
+@@ -1623,68 +1542,9 @@ def check():
+         step()
+ 
+ 
+-def edited(source, before, after):
+-    if not before:
+-        return source + after
+-    if source.count(before) != 1:
+-        raise SystemExit(f"Expected one place for the edit {before!r}, found {source.count(before)}")
+-    if after is None:
+-        start = source.index(before)
+-        return source[:start] + source[source.index("\n}\n", start) + 3:]
+-    return source.replace(before, after)
+-
+-
+ def check_mutations():
+-    readers = {}
+-    texts, items = {}, {}
+-    original = text
+-
+-    def recorded(step):
+-        def note(relative):
+-            readers.setdefault(relative, set()).add(step)
+-            return texts.setdefault(relative, original(relative))
+-        return note
+-
+-    module = globals()
+-    for step in CHECKS:
+-        note = recorded(step)
+-        with patch.dict(module, text=note, read=lambda name: tokens(note(name))):
+-            step()
+-    for path in texts:
+-        items[path] = tokens(texts[path])
+-    files = package_files()
+-
+-    def rejects(changed, changed_items):
+-        """Run the checks that read a changed file, or list a new one."""
+-        with patch.dict(module, text=lambda name: changed.get(name, texts[name]),
+-                        read=lambda name: changed_items.get(name, items[name]),
+-                        package_files=lambda: files | {name for name in changed if name.startswith(PACKAGE)}):
+-            for step in CHECKS:
+-                if any(step in readers.get(path, {check_package}) for path in {*changed, *changed_items}):
+-                    try:
+-                        step()
+-                    except (ValueError, IndexError):
+-                        return True
+-        return False
+-
+-    # The same files must pass here, or a rejection below would say nothing.
+-    for path in texts:
+-        if rejects({path: texts[path]}, {path: items[path]}):
+-            raise SystemExit(f"Rejected the unchanged {path}")
+-    for path, before, after in MUTATIONS:
+-        start = at(items[path], before)
+-        changed = items[path][:start] + tokens(after) + items[path][start + len(tokens(before)):]
+-        if not rejects({}, {path: changed}):
+-            raise SystemExit(f"{path} accepts {after!r} in place of {before!r}")
+-    print(f"Rejected {len(MUTATIONS)} changed page decoder tokens.")
+-    for name, group in EDITS.items():
+-        for edits in group:
+-            changed = {}
+-            for path, before, after in edits:
+-                changed[path] = edited(changed.get(path, texts.get(path, "")), before, after)
+-            if not rejects(changed, {path: tokens(source) for path, source in changed.items()}):
+-                raise SystemExit(f"Accepted {name}: {edits}")
+-        print(f"Rejected {name} in {len(group)} forms.")
++    shared = common_edits(PACKAGED, "theorem decoders_agree (s tree", "makoto")
++    makoto_package.self_test(globals(), "page decoder", MUTATIONS, EDITS | shared)
+ 
+ 
+ def generate():

@@ -1,0 +1,486 @@
+// Read one complete benchmark panel. Bound input size and reject truncation.
+fn read_panel(arg: usize, bytes: &mut [u8]) -> usize
+    uses fs, env
+    requires bytes.len() == 32768
+{
+    let mut path = [0u8; 4096];
+    let n = os_arg(arg, &mut path);
+    if n < 1 || n > 4096 {
+        return 0;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 1 {
+        return 0;
+    }
+    let mut end = 0usize;
+    while end < 32768
+        invariant end <= 32768
+        decreases 32768 - end
+    {
+        let got = os_read(fd, &mut bytes, end, 32768 - end);
+        if got == 0 {
+            let rc = os_close(fd);
+            if rc == 0 {
+                return end;
+            }
+            return 0;
+        }
+        if got < 0 || got > 32768 {
+            break;
+        }
+        let count = got as usize;
+        if count == 0 || count > 32768 - end {
+            break;
+        }
+        end = end + count;
+    }
+    let rc = os_close(fd);
+    0
+}
+fn is_header(line: &[u8], title: &[u8]) -> bool {
+    if line.len() != title.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < line.len()
+        invariant i <= line.len()
+        decreases line.len() - i
+    {
+        if line[i] != title[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+// Both files must have exactly the 128 canonical query identities.
+// Timing columns 2 and 12..14 are deliberately unused. Only the
+// eight measured fixed-plan latencies are relevant to this replay.
+fn valid(v: [u64; 15], index: usize, choices: bool) -> bool
+    requires index < 128
+{
+    if v[0] != (12 + index / 16) as u64 || v[1] != (index % 16) as u64 {
+        return false;
+    }
+    if choices {
+        if v[2] >= 8 || v[3] >= 8 || v[4] >= 8 || v[5] >= 8 || v[6] >= 8 || v[7] != v[5] {
+            return false;
+        }
+        if v[8] >= 8 || v[9] > 16 || v[10] > 3 {
+            return false;
+        }
+        if v[3] != v[5] && v[3] != 3 {
+            return false;
+        }
+        return v[11] <= 400000 && v[12] <= 400000 && v[13] <= 400000 && v[14] <= 400000;
+    }
+    let mut j = 4usize;
+    while j < 12
+        invariant j <= 12
+        decreases 12 - j
+    {
+        if v[j] == 0 || v[j] > 1000000000000 {
+            return false;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+fn parse(bytes: &[u8], table: &mut [[u64; 15]], choices: bool) -> bool
+    requires bytes.len() <= 32768 && table.len() == 128
+{
+    let last = 14usize;
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut v = [0u64; 15];
+    let mut content = false;
+    let mut i = 0usize;
+    while i < bytes.len()
+        invariant i <= bytes.len() && row <= 129 && col <= last
+        decreases bytes.len() - i
+    {
+        if row >= 129 {
+            return false;
+        }
+        let c = bytes[i];
+        if c == 10 || c == 44 {
+            if !content {
+                return false;
+            }
+            content = false;
+            if c == 10 {
+                if col != last {
+                    return false;
+                }
+                if row > 0 {
+                    if !valid(v, row - 1, choices) {
+                        return false;
+                    }
+                    table[row - 1] = v;
+                } else {
+                    let end = if i > 0 && bytes[i - 1] == 13 { i - 1 } else { i };
+                    if choices {
+                        if !is_header(
+                            &bytes[0..end],
+                            b"scenario,q,priced,base,independent,rule,reads,fast,census,pairs,driver,stages,transitions,hits,entries",
+                        ) {
+                            return false;
+                        }
+                    } else if !is_header(
+                        &bytes[0..end],
+                        b"scenario,q,pick,heuristic,full,single,joint,bitmap,driver,fixed,adaptive,hybrid,selector,baseline,decision",
+                    ) {
+                        return false;
+                    }
+                }
+                row = row + 1;
+                col = 0;
+                v = [0u64; 15];
+            } else {
+                if col >= last {
+                    return false;
+                }
+                col = col + 1;
+            }
+        } else if c == 13 {
+            if i + 1 >= bytes.len() || bytes[i + 1] != 10 {
+                return false;
+            }
+        } else if row == 0 {
+            if c < 33 || c > 126 {
+                return false;
+            }
+            content = true;
+        } else {
+            if c < 48 || c > 57 || v[col] > 100000000000 {
+                return false;
+            }
+            v[col] = 10 * v[col] + ((c - 48) as u64);
+            content = true;
+        }
+        i = i + 1;
+    }
+    if row == 128 && col == last && content && valid(v, 127, choices) {
+        table[127] = v;
+        return true;
+    }
+    row == 129 && col == 0 && !content
+}
+fn column(v: u64)
+    uses io
+{
+    print_str(",");
+    print_uint(v);
+}
+
+fn columns(v: &[u64])
+    uses io
+{
+    let mut i = 0usize;
+    while i < v.len()
+        invariant i <= v.len()
+        decreases v.len() - i
+    {
+        column(v[i]);
+        i = i + 1;
+    }
+}
+
+fn flag(b: bool) -> u64 {
+    if b { 1u64 } else { 0u64 }
+}
+
+fn minimum(v: [u64; 8]) -> usize
+    ensures result < 8
+{
+    let mut best = 0usize;
+    let mut j = 1usize;
+    while j < 8
+        invariant j <= 8 && best < 8
+        decreases 8 - j
+    {
+        if v[j] < v[best] {
+            best = j;
+        }
+        j = j + 1;
+    }
+    best
+}
+
+fn winner(v: [u64; 15]) -> usize
+    ensures result < 8
+{
+    minimum([v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]])
+}
+
+fn winners(v: [u64; 15], ns: u64) -> u64 {
+    let mut n = 0u64;
+    let mut j = 0usize;
+    while j < 8
+        invariant j <= 8
+        decreases 8 - j
+    {
+        n = n +% flag(v[j + 4] == ns);
+        j = j + 1;
+    }
+    n
+}
+
+// Count only changes of executor. Ties use exact nanoseconds. Reference
+// order is work, unguarded F146, then the new sample-priced selector.
+fn compare(row: &mut [u64], id: u64, got: u64, reference: u64, other: u64)
+    requires row.len() == 6
+{
+    if id == reference {
+        return;
+    }
+    row[0] = row[0] +% 1;
+    row[1] = row[1] +% flag(got < other);
+    row[2] = row[2] +% flag(got == other);
+    row[3] = row[3] +% flag(got > other);
+    if got < other {
+        row[4] = row[4] +% (other - got);
+    }
+    if got > other {
+        row[5] = row[5] +% (got - other);
+    }
+}
+
+// Skip fast since it must agree with work on every query.
+fn arm(v: [u64; 15], method: usize) -> u64
+    requires method < 6
+{
+    if method == 5 { v[8] } else { v[2 + method] }
+}
+
+// Only these two retrospective comparisons can see the timing table.
+// A positive residual population marks an inspected query in this panel.
+fn replay(t: [u64; 15], v: [u64; 15], method: usize) -> u64
+    requires method < 8
+    ensures method >= 6 ==> result == v[5] || result == 3
+    ensures method == 6 && v[14] == 0 ==> result == v[5]
+{
+    if method < 6 {
+        return arm(v, method);
+    }
+    let work = v[5];
+    if work >= 8 || (method == 6 && v[14] == 0) {
+        return work;
+    }
+    if t[7] < t[4 + (work as usize)] { 3u64 } else { work }
+}
+
+// At most 768 rows of up to 10^12 ns per executor fit in every sum.
+fn summarize(t: &[[u64; 15]], c: &[[u64; 15]], panel: usize, scenario: usize) -> bool
+    uses io
+    requires t.len() == c.len() && t.len() <= 768
+{
+    let mut m = 0usize;
+    while m < 8
+        invariant m <= 8
+        decreases 8 - m
+    {
+        let mut row = [0u64; 6];
+        let mut work = [0u64; 6];
+        let mut base = [0u64; 6];
+        let mut priced = [0u64; 6];
+        let mut i = 0usize;
+        while i < t.len()
+            invariant i <= t.len()
+            decreases t.len() - i
+        {
+            let v = t[i];
+            let ids = c[i];
+            let p = replay(v, ids, m);
+            if p >= 8 || ids[5] >= 8 || ids[3] >= 8 || ids[2] >= 8 {
+                return false;
+            }
+            let got = v[4 + (p as usize)];
+            let best = v[4 + winner(v)];
+            row[0] = row[0] +% flag(got == best);
+            row[1] = row[1] +% flag(10 *% got <= 11 *% best);
+            row[2] = row[2] +% flag(4 *% got <= 5 *% best);
+            row[3] = row[3] +% flag(got > 2 *% best);
+            row[4] = row[4] +% got;
+            row[5] = row[5] +% best;
+            compare(&mut work, p, got, ids[5], v[4 + (ids[5] as usize)]);
+            compare(&mut base, p, got, ids[3], v[4 + (ids[3] as usize)]);
+            compare(&mut priced, p, got, ids[2], v[4 + (ids[2] as usize)]);
+            i = i + 1;
+        }
+        print_uint(panel as u64);
+        column(scenario as u64);
+        column(m as u64);
+        column(t.len() as u64);
+        columns(&row);
+        columns(&work);
+        columns(&base);
+        columns(&priced);
+        println();
+        m = m + 1;
+    }
+    true
+}
+
+fn details(t: &[[u64; 15]], c: &[[u64; 15]]) -> bool
+    uses io
+    requires t.len() == c.len() && t.len() <= 768
+{
+    print_str(
+        "panel,scenario,q,priced,base,independent,rule,reads,fast,census,pairs,driver,stages,transitions,hits,entries,winner,ideal_ns,fastest_count,priced_ns,base_ns,independent_ns,rule_ns,reads_ns,census_ns",
+    );
+    println();
+    let mut i = 0usize;
+    while i < t.len()
+        invariant i <= t.len()
+        decreases t.len() - i
+    {
+        let v = t[i];
+        let ids = c[i];
+        let best = winner(v);
+        let ns = v[4 + best];
+        print_uint((1 + i / 128) as u64);
+        columns(&ids);
+        column(best as u64);
+        column(ns);
+        column(winners(v, ns));
+        let mut m = 0usize;
+        while m < 6
+            invariant m <= 6
+            decreases 6 - m
+        {
+            let p = arm(ids, m);
+            if p >= 8 {
+                return false;
+            }
+            column(v[4 + (p as usize)]);
+            m = m + 1;
+        }
+        println();
+        i = i + 1;
+    }
+    true
+}
+
+fn load(arg: usize, t: &mut [[u64; 15]], c: &mut [[u64; 15]]) -> bool
+    uses fs, env
+    requires t.len() == 128 && c.len() == 128 && arg <= 11
+{
+    let mut bytes = [0u8; 32768];
+    let first = read_panel(arg, &mut bytes);
+    if first == 0 || first > 32768 {
+        return false;
+    }
+    let ok = parse(&bytes[0..first], &mut t, false);
+    if !ok {
+        return false;
+    }
+    let second = read_panel(arg + 1, &mut bytes);
+    if second == 0 || second > 32768 {
+        return false;
+    }
+    let good = parse(&bytes[0..second], &mut c, true);
+    if !good {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < 128
+        invariant i <= 128
+        decreases 128 - i
+    {
+        if t[i][3] != c[i][5] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+// resstats TIMES CHOICES [TIMES CHOICES ...] [d]
+// Panel 0 pools all inputs. Scenario 99 includes every layout.
+fn main() -> u8
+    uses env, fs, io
+{
+    let mut times = [[0u64; 15]; 768];
+    let mut choices = [[0u64; 15]; 768];
+    let mut path = [0u8; 4096];
+    let mut n = 0usize;
+    let mut detail = false;
+    while n <= 6
+        invariant n <= 7
+        decreases 7 - n
+    {
+        let arg = 1 + 2 * n;
+        let len = os_arg(arg, &mut path);
+        if len == -2 {
+            break;
+        }
+        if len == 1 && path[0] == 100 {
+            let more = os_arg(arg + 1, &mut path);
+            if more != -2 {
+                return 1;
+            }
+            detail = true;
+            break;
+        }
+        if n >= 6 || len <= 0 {
+            return 1;
+        }
+        let lo = 128 * n;
+        let hi = lo + 128;
+        let ok = load(arg, &mut times[lo..hi], &mut choices[lo..hi]);
+        if !ok {
+            return 2;
+        }
+        n = n + 1;
+    }
+    if n == 0 || n > 6 {
+        return 1;
+    }
+    let end = 128 * n;
+    if detail {
+        let ok = details(&times[0..end], &choices[0..end]);
+        if !ok {
+            return 3;
+        }
+        return 0;
+    }
+    print_str("panel,scenario,method,queries,exact,within10,within25,over2x,picked_ns,ideal_ns");
+    print_str(",work_switches,work_wins,work_ties,work_losses,work_gain_ns,work_loss_ns");
+    print_str(",base_switches,base_wins,base_ties,base_losses,base_gain_ns,base_loss_ns");
+    print_str(
+        ",priced_switches,priced_wins,priced_ties,priced_losses,priced_gain_ns,priced_loss_ns",
+    );
+    println();
+    let mut p = 0usize;
+    while p < n
+        invariant p <= n
+        decreases n - p
+    {
+        let mut k = 0usize;
+        while k < 9
+            invariant k <= 9
+            decreases 9 - k
+        {
+            let lo = 128 * p + (if k == 8 { 0usize } else { 16 * k });
+            let hi = lo + (if k == 8 { 128usize } else { 16usize });
+            let s = if k == 8 { 99usize } else { 12 + k };
+            if lo > hi || hi > end {
+                return 3;
+            }
+            let ok = summarize(&times[lo..hi], &choices[lo..hi], p + 1, s);
+            if !ok {
+                return 3;
+            }
+            k = k + 1;
+        }
+        p = p + 1;
+    }
+    let ok = summarize(&times[0..end], &choices[0..end], 0, 99);
+    if !ok {
+        return 3;
+    }
+    0
+}

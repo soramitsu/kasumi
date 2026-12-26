@@ -16,6 +16,57 @@ use rustls::{
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
+/// Kasumi accepts exactly one hybrid exchange and ML-DSA-65 for both TLS
+/// handshake signatures and every certificate signature in the verified path.
+pub fn hybrid_provider() -> rustls::crypto::CryptoProvider {
+    use rustls::crypto::{
+        CryptoProvider, WebPkiSupportedAlgorithms,
+        aws_lc_rs::{
+            self,
+            cipher_suite::{TLS13_AES_256_GCM_SHA384, TLS13_CHACHA20_POLY1305_SHA256},
+            kx_group::X25519MLKEM768,
+        },
+    };
+    let provider = aws_lc_rs::default_provider();
+    let signature = provider
+        .signature_verification_algorithms
+        .mapping
+        .iter()
+        .find(|(scheme, _)| *scheme == rustls::SignatureScheme::ML_DSA_65)
+        .expect("Kasumi requires ML-DSA-65 support");
+    CryptoProvider {
+        kx_groups: vec![X25519MLKEM768],
+        cipher_suites: vec![TLS13_AES_256_GCM_SHA384, TLS13_CHACHA20_POLY1305_SHA256],
+        signature_verification_algorithms: WebPkiSupportedAlgorithms {
+            all: signature.1,
+            mapping: std::slice::from_ref(signature),
+        },
+        key_provider: &MlDsa65Keys,
+        ..provider
+    }
+}
+
+#[derive(Debug)]
+struct MlDsa65Keys;
+
+impl rustls::crypto::KeyProvider for MlDsa65Keys {
+    fn load_private_key(
+        &self,
+        der: PrivateKeyDer<'static>,
+    ) -> Result<Arc<dyn rustls::sign::SigningKey>, rustls::Error> {
+        let key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&der)?;
+        if key
+            .choose_scheme(&[rustls::SignatureScheme::ML_DSA_65])
+            .is_none()
+        {
+            return Err(rustls::Error::General(
+                "Kasumi requires an ML-DSA-65 TLS key".into(),
+            ));
+        }
+        Ok(key)
+    }
+}
+
 pub type CertificatePin = [u8; 32];
 
 /// Private key material is deliberately neither Debug nor serializable.
@@ -84,7 +135,7 @@ mod identity_pin_tests {
 
     #[test]
     fn reissued_leaf_cannot_hide_reused_tls_public_key() {
-        let shared_key = rcgen::KeyPair::generate().unwrap();
+        let shared_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let first = rcgen::CertificateParams::new(vec!["data.local".into()])
             .unwrap()
             .self_signed(&shared_key)
@@ -93,7 +144,7 @@ mod identity_pin_tests {
             .unwrap()
             .self_signed(&shared_key)
             .unwrap();
-        let separate_key = rcgen::KeyPair::generate().unwrap();
+        let separate_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let separate = rcgen::CertificateParams::new(vec!["separate.local".into()])
             .unwrap()
             .self_signed(&separate_key)
@@ -131,7 +182,7 @@ mod admitted_client_tests {
     }
 
     fn authority(name: &str) -> Authority {
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let mut parameters = CertificateParams::new(Vec::<String>::new()).unwrap();
         parameters
             .distinguished_name
@@ -146,7 +197,7 @@ mod admitted_client_tests {
     }
 
     fn leaf(authority: &Authority, name: &str, client: bool) -> TlsIdentity {
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let mut parameters = CertificateParams::new(vec!["localhost".into()]).unwrap();
         parameters
             .distinguished_name
@@ -196,7 +247,7 @@ mod admitted_client_tests {
         roots
             .add(certificates_from_pem(authority.pem.as_bytes()).unwrap()[0].clone())
             .unwrap();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(crate::hybrid_provider());
         let verifier = Arc::new(PinnedServerVerifier {
             trusted: WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
                 .build()
@@ -379,7 +430,7 @@ mod admitted_client_tests {
         let installation = authority("installation");
         let other = authority("other");
         let pem = |authority: &Authority, client: bool| {
-            let key = KeyPair::generate().unwrap();
+            let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
             let mut parameters = CertificateParams::new(vec!["localhost".into()]).unwrap();
             parameters.extended_key_usages = vec![if client {
                 ExtendedKeyUsagePurpose::ClientAuth
@@ -406,9 +457,28 @@ pub fn certificate_digest(certificate: &CertificateDer<'_>) -> CertificatePin {
     Sha256::digest(certificate.as_ref()).into()
 }
 
+fn require_ml_dsa_certificates(certificates: &[CertificateDer<'_>]) -> Result<()> {
+    for certificate in certificates {
+        let (rest, cert) = x509_parser::parse_x509_certificate(certificate)
+            .map_err(|_| anyhow::anyhow!("invalid Kasumi certificate"))?;
+        let algorithm = &cert.public_key().algorithm;
+        ensure!(
+            rest.is_empty()
+                && algorithm.algorithm.to_id_string() == "2.16.840.1.101.3.4.3.18"
+                && algorithm.parameters.is_none()
+                && &cert.signature_algorithm == algorithm
+                && &cert.tbs_certificate.signature == algorithm,
+            "Kasumi requires ML-DSA-65 certificate keys and signatures"
+        );
+    }
+    Ok(())
+}
+
 fn roots(pem: &[u8]) -> Result<RootCertStore> {
     let mut roots = RootCertStore::empty();
-    for certificate in certificates_from_pem(pem)? {
+    let chain = certificates_from_pem(pem)?;
+    require_ml_dsa_certificates(&chain)?;
+    for certificate in chain {
         roots.add(certificate)?;
     }
     Ok(roots)
@@ -508,22 +578,38 @@ pub fn admissible_client_pin(
     trusted_ca_pem: &[u8],
     certificate_pem: &[u8],
 ) -> Result<CertificatePin> {
-    let verifier = client_verifier(
-        trusted_ca_pem,
-        Arc::new(rustls::crypto::ring::default_provider()),
-    )?;
+    let verifier = client_verifier(trusted_ca_pem, Arc::new(crate::hybrid_provider()))?;
     let certificates = certificates_from_pem(certificate_pem)?;
+    require_ml_dsa_certificates(&certificates)?;
     verifier
         .verify_client_cert(&certificates[0], &certificates[1..], UnixTime::now())
         .map_err(|error| anyhow::anyhow!("the client certificate is not admissible: {error}"))?;
     Ok(certificate_digest(&certificates[0]))
 }
 
+/// Simulate an external Transit or JWKS service in local fixtures. These
+/// services have their own TLS policy and are not Kasumi listeners.
+#[cfg(feature = "test-utils")]
+pub fn external_service_fixture(identity: &TlsIdentity) -> Result<Arc<ServerConfig>> {
+    let mut config =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_no_client_auth()
+            .with_single_cert(
+                identity.certificates.clone(),
+                identity.private_key.clone_key(),
+            )?;
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config.send_tls13_tickets = 0;
+    Ok(Arc::new(config))
+}
+
 pub fn server_config(
     identity: &TlsIdentity,
     authentication: ClientAuthentication<'_>,
 ) -> Result<Arc<ServerConfig>> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    require_ml_dsa_certificates(&identity.certificates)?;
+    let provider = Arc::new(crate::hybrid_provider());
     let builder = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?;
     let builder = match authentication {
@@ -602,6 +688,31 @@ impl ServerCertVerifier for PinnedServerVerifier {
     }
 }
 
+/// HTTPS for MCP, using the configured CA and server name. Native clients
+/// and replication peers must use [peer_client_config] to enforce leaf pins.
+pub fn mcp_client_config(
+    trusted_ca_pem: &[u8],
+    identity: Option<&TlsIdentity>,
+) -> Result<ClientConfig> {
+    if let Some(identity) = identity {
+        require_ml_dsa_certificates(&identity.certificates)?;
+    }
+    let builder = ClientConfig::builder_with_provider(Arc::new(hybrid_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_root_certificates(roots(trusted_ca_pem)?);
+    let mut config = match identity {
+        Some(identity) => builder.with_client_auth_cert(
+            identity.certificates.clone(),
+            identity.private_key.clone_key(),
+        )?,
+        None => builder.with_no_client_auth(),
+    };
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.enable_early_data = false;
+    config.resumption = rustls::client::Resumption::disabled();
+    Ok(config)
+}
+
 /// CA chain, DNS/IP name, certificate validity, and the configured node-specific
 /// leaf pin are all checked during the TLS handshake, before any request bytes.
 pub fn peer_client_config(
@@ -610,7 +721,8 @@ pub fn peer_client_config(
     pins: BTreeSet<CertificatePin>,
 ) -> Result<ClientConfig> {
     ensure!(!pins.is_empty(), "peer certificate pins missing");
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    require_ml_dsa_certificates(&identity.certificates)?;
+    let provider = Arc::new(crate::hybrid_provider());
     let trusted = WebPkiServerVerifier::builder_with_provider(
         Arc::new(roots(trusted_ca_pem)?),
         provider.clone(),

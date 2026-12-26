@@ -1,0 +1,194 @@
+Outcome of joint-independent-2-edits.py against the source check of the tree frozen at
+20:26:46 on 2026-12-24 (measured by the independent checker; two runs, joined here).
+Later columns (complete check.py, crate tests) are in joint-independent-2-OWN-RESULTS.md.
+
+unchanged tree: accepted, 53 s
+ACCEPTED A1   [reject] library build only: no filter is ever passed on, so no query uses the table
+         3 steps read a changed file
+ACCEPTED A2   [reject] a filter reaches the table although the logical IDs live elsewhere
+         3 steps read a changed file
+ACCEPTED A3   [reject] a filter reaches the table although a text search restricts the rows
+         3 steps read a changed file
+ACCEPTED A4   [reject] library build only: a filter reaches the table only above 1,000 candidates
+         3 steps read a changed file
+ACCEPTED A5   [reject] the planner wraps every single condition in an And, which the table does not know
+         3 steps read a changed file
+ACCEPTED A6   [reject] ne is planned as a leaf without Not around it
+         3 steps read a changed file
+ACCEPTED A7   [reject] nin is planned as in
+         3 steps read a changed file
+ACCEPTED A8   [reject] in keeps only its first 255 values
+         3 steps read a changed file
+ACCEPTED A9   [reject] exists: false is planned as exists: true
+         3 steps read a changed file
+ACCEPTED A10  [reject] a filter may nest 15 instead of 16 levels
+         3 steps read a changed file
+ACCEPTED A11  [reject] a filter may have 255 instead of 256 conditions
+         3 steps read a changed file
+ACCEPTED A12  [reject] the index holds an archived document's null as absent
+         3 steps read a changed file
+ACCEPTED A13  [reject] the index holds a live document's null as absent
+         3 steps read a changed file
+ACCEPTED A14  [reject] index keys of declared fields lose the declared type
+         3 steps read a changed file
+ACCEPTED A15  [reject] a table's document set stays as it was when the only posting is shared again
+         3 steps read a changed file
+ACCEPTED A16  [reject] a posting that gains a document keeps its old set
+         3 steps read a changed file
+ACCEPTED A17  [reject] building an index from documents skips fields that hold a null
+         3 steps read a changed file
+ACCEPTED A18  [reject] a plain Delta rebuilds the old index instead of updating it
+         3 steps read a changed file
+ACCEPTED A19  [reject] group keys of array fields are accepted
+         3 steps read a changed file
+ACCEPTED A20  [reject] undeclared fields pass the validation, so the errors come in another order
+         3 steps read a changed file
+ACCEPTED A21  [reject] the kind of a declared field is unknown to the validation when a scan is allowed
+         3 steps read a changed file
+ACCEPTED B1   [reject] counts of a complete or empty selection no longer skip the posting plan
+         3 steps read a changed file
+ACCEPTED B2   [reject] ready joint counts wait for the posting planner in the library build
+         3 steps read a changed file
+ACCEPTED B3   [reject] groups with one document disappear
+         3 steps read a changed file
+ACCEPTED B4   [reject] descending groups take the counts of the ascending ones
+         3 steps read a changed file
+ACCEPTED B5   [reject] ranked groups in reverse tie order take the counts of the wrong value
+         3 steps read a changed file
+ACCEPTED B6   [reject] the flag is no longer read between groups
+         3 steps read a changed file
+ACCEPTED B7   [reject] the group budget is one too high
+         3 steps read a changed file
+ACCEPTED B8   [reject] a table's classes are limited to 7
+         3 steps read a changed file
+ACCEPTED B9   [reject] the cost of reading a document falls to 1, so the posting plan answers otherwise
+         3 steps read a changed file
+REJECTED C1   [reject] the crate's integration tests are no longer found by Cargo
+         check_gate: crates/kasumi-query/ changes its default targets
+ACCEPTED C2   [reject] the fixture builds a new index for every write, so no test updates a table
+         3 steps read a changed file
+ACCEPTED C3   [reject] the fixture ignores the documents that a write deletes
+         3 steps read a changed file
+REJECTED C4   [reject] the call test takes whatever calls were made as the expected ones
+         check_gate: crates/kasumi-query/tests/joint_calls.rs changed, its digest is now ed58cbe9152887a2
+REJECTED C5   [reject] the call test's functions always succeed, whatever the port passes
+         check_gate: crates/kasumi-query/tests/joint_calls.rs changed, its digest is now e2fdc8fef5d15d6f
+ACCEPTED C6   [reject] the fixture workspace accepts any number of bytes
+         3 steps read a changed file
+REJECTED C7   [reject] the crate compiles to nothing under test
+         check_callers: crates/kasumi-query/src/lib.rs: statements in the file that name the binding changed, its digest is now 26f78a7e95c8de71
+REJECTED C9   [reject] Cargo runs the call test without its harness, so it passes empty
+         check_gate: crates/kasumi-query/Cargo.toml changes the targets ['test']
+ACCEPTED D1   [reject] Rust is timed against Rust
+         3 steps read a changed file
+ACCEPTED D2   [reject] every ratio is 10 percent better
+         3 steps read a changed file
+ACCEPTED D3   [reject] the port always runs second
+         3 steps read a changed file
+ACCEPTED D4   [reject] no warm-up pairs
+         3 steps read a changed file
+ACCEPTED D5   [reject] the median is the best pair
+         3 steps read a changed file
+ACCEPTED D6   [reject] the instruction counts of both sides are those of the port
+         3 steps read a changed file
+ACCEPTED D7   [reject] pairs that ran on slow cores count as fast ones
+         3 steps read a changed file
+REJECTED D8   [reject] the Rust half runs the operation twice
+         check_package: the choice of the Rust reference in crates/kasumi-query/src/paired_bench.rs changed, its digest is now e1f8fa14b12009fa
+ACCEPTED D9   [reject] the thread clock is the wall clock
+         3 steps read a changed file
+ACCEPTED D10  [reject] a control that says nothing: it is always one
+         3 steps read a changed file
+ACCEPTED D11  [reject] the script that compares the flag reads compares nothing
+         3 steps read a changed file
+REJECTED E1   [reject] another crate's build script links a library that defines the functions
+         check_package: other files name the generated functions: ['crates/kasumi-query/makoto/joint/inline.rs', 'crates/kasumi-query/tests/joint_calls.rs', 'crates/kasumi-types/build.rs']
+REJECTED E2   [reject] the build script compiles the C with other semantics of overflow
+         check_gate: crates/kasumi-query/build.rs changed, its digest is now a9ad9226df556e69
+REJECTED E3   [reject] the generated C is compiled without optimization
+         check_gate: crates/kasumi-query/build.rs changed, its digest is now 78ef86c1121fafac
+REJECTED E4   [reject] the release profile changes
+         check_gate: the profiles of the workspace changed, its digest is now 18f59592b3f98718
+REJECTED E5   [reject] the crate that measures is built with other options than the others
+         check_gate: the profiles of the workspace changed, its digest is now 7af89a98d0eeb125
+ACCEPTED E6   [reject] the crate gets other lints that allow what the binding forbids
+         1 steps read a changed file
+REJECTED E7   [reject] imbl or bigdecimal comes from another place
+         check_gate: crates/kasumi-query/Cargo.toml takes bigdecimal from ../../vendor/bigdecimal
+ACCEPTED E8   [harmless] a further dev-dependency
+         1 steps read a changed file
+REJECTED F1   [reject] Holds no longer relates the row totals
+         check_statements: the definitions, scopes and names of JointTable changed, its digest is now 663ea977cdc3a965
+REJECTED C8   [reject] a dev-dependency of the crate on itself turns the feature on in every test run
+         check_gate: crates/kasumi-query/Cargo.toml uses makoto-joint in [('dev-dependencies', 'kasumi-query', 'features')]
+ACCEPTED C10  [reject] a dev-dependency of the crate on itself turns another feature on in every test run
+         1 steps read a changed file
+ACCEPTED F2   [harmless] a helper theorem outside the audit gets another proof
+         2 steps read a changed file
+REJECTED F3   [reject] the audit tolerates one more axiom
+         check_statements: the program of Audit.lean changed, its digest is now 5a2e89510d0c36f7
+ACCEPTED F4   [reject] the README claims another statement (documents are not pinned)
+         3 steps read a changed file
+REJECTED G1   [reject] Clone of the index drops the table, so the first write after a clone has none
+         check_callers: names bound in crates/kasumi-query/src/structured.rs changed, its digest is now 06ff3aefc01c310b
+ACCEPTED G2   [reject] the checked changes lose the last document of a write with more than 30
+         3 steps read a changed file
+ACCEPTED G3   [reject] a posting's length is off by one above 100 documents
+         3 steps read a changed file
+
+
+What else catches the 50 edits that joint_table.py accepts (measured, 2026-12-25)
+"scripts": which of the other 124 source checks of check.py stop. "tests": the crate tests with the edit planted, feature on.
+
+A1   scripts: ordered_query_api, query_api, query_projection                              tests: caught, 16 passed, 2 failed        library build only: no filter is ever passed on, so no query uses the table
+A2   scripts: ordered_query_api, query_api, query_projection                              tests: survives                           a filter reaches the table although the logical IDs live elsewhere
+A3   scripts: ordered_query_api, query_api, query_projection                              tests: caught, 17 passed, 1 failed        a filter reaches the table although a text search restricts the rows
+A4   scripts: ordered_query_api, query_api, query_projection                              tests: survives                           library build only: a filter reaches the table only above 1,000 candidates
+A5   scripts: predicate_program, query_api                                                tests: caught, 16 passed, 2 failed        the planner wraps every single condition in an And, which the table does not know
+A6   scripts: predicate_program, query_api                                                tests: caught, 230 passed, 6 failed       ne is planned as a leaf without Not around it
+A7   scripts: predicate_program, query_api                                                tests: survives                           nin is planned as in
+A8   scripts: predicate_program, query_api                                                tests: survives                           in keeps only its first 255 values
+A9   scripts: predicate_program, query_api                                                tests: caught, 228 passed, 8 failed       exists: false is planned as exists: true
+A10  scripts: predicate_program, query_api                                                tests: survives                           a filter may nest 15 instead of 16 levels
+A11  scripts: predicate_program                                                           tests: survives                           a filter may have 255 instead of 256 conditions
+A12  scripts: compound_unique, group_narrow, predicate_program, unique_index              tests: survives                           the index holds an archived document's null as absent
+A13  scripts: compound_unique, group_narrow, predicate_program, unique_index              tests: caught, 14 passed, 4 failed        the index holds a live document's null as absent
+A14  scripts: none                                                                        tests: caught, 15 passed, 3 failed        index keys of declared fields lose the declared type
+A15  scripts: none                                                                        tests: survives                           a table's document set stays as it was when the only posting is shared again
+A16  scripts: group_bounds                                                                tests: caught, 10 passed, 8 failed        a posting that gains a document keeps its old set
+A17  scripts: none                                                                        tests: caught, 14 passed, 4 failed        building an index from documents skips fields that hold a null
+A18  scripts: none                                                                        tests: caught, 14 passed, 4 failed        a plain Delta rebuilds the old index instead of updating it
+A19  scripts: ordered_query_api, query_api, query_projection                              tests: survives                           group keys of array fields are accepted
+A20  scripts: ordered_query_api, query_api, query_equality, query_projection              tests: survives                           undeclared fields pass the validation, so the errors come in another order
+A21  scripts: query_equality                                                              tests: survives                           the kind of a declared field is unknown to the validation when a scan is allowed
+B1   scripts: group_request                                                               tests: survives                           counts of a complete or empty selection no longer skip the posting plan
+B2   scripts: group_request                                                               tests: survives                           ready joint counts wait for the posting planner in the library build
+B3   scripts: none                                                                        tests: caught, 12 passed, 6 failed        groups with one document disappear
+B4   scripts: group_topk                                                                  tests: caught, 234 passed, 2 failed       descending groups take the counts of the ascending ones
+B5   scripts: group_topk                                                                  tests: caught, 233 passed, 3 failed       ranked groups in reverse tie order take the counts of the wrong value
+B6   scripts: none                                                                        tests: caught, 17 passed, 1 failed        the flag is no longer read between groups
+B7   scripts: group_topk                                                                  tests: caught, 231 passed, 5 failed       the group budget is one too high
+B8   scripts: classifier_bins, group_cutoff, group_histogram, group_intake                tests: not run                            a table's classes are limited to 7
+B9   scripts: none                                                                        tests: caught, 17 passed, 1 failed        the cost of reading a document falls to 1, so the posting plan answers otherwise
+C2   scripts: none                                                                        tests: caught, 17 passed, 1 failed        the fixture builds a new index for every write, so no test updates a table
+C3   scripts: none                                                                        tests: caught, 17 passed, 1 failed        the fixture ignores the documents that a write deletes
+C6   scripts: none                                                                        tests: survives                           the fixture workspace accepts any number of bytes
+D1   scripts: none                                                                        tests: not run                            Rust is timed against Rust
+D2   scripts: none                                                                        tests: not run                            every ratio is 10 percent better
+D3   scripts: none                                                                        tests: not run                            the port always runs second
+D4   scripts: none                                                                        tests: not run                            no warm-up pairs
+D5   scripts: none                                                                        tests: not run                            the median is the best pair
+D6   scripts: none                                                                        tests: not run                            the instruction counts of both sides are those of the port
+D7   scripts: none                                                                        tests: not run                            pairs that ran on slow cores count as fast ones
+D9   scripts: none                                                                        tests: not run                            the thread clock is the wall clock
+D10  scripts: none                                                                        tests: not run                            a control that says nothing: it is always one
+D11  scripts: none                                                                        tests: not run                            the script that compares the flag reads compares nothing
+E6   scripts: none                                                                        tests: not run                            the crate gets other lints that allow what the binding forbids
+E8   scripts: admission_mir, mir_api, receipt_mir, tonic_dispatch                         tests: not run                            a further dev-dependency
+C10  scripts: admission_mir, mir_api, receipt_mir, tonic_dispatch                         tests: not run                            a dev-dependency of the crate on itself turns another feature on in every test run
+F2   scripts: none                                                                        tests: not run                            a helper theorem outside the audit gets another proof
+F4   scripts: none                                                                        tests: not run                            the README claims another statement (documents are not pinned)
+G2   scripts: unique_index                                                                tests: caught, 235 passed, 1 failed       the checked changes lose the last document of a write with more than 30
+G3   scripts: group_posting, group_sparse, group_topk, unique_index                       tests: caught, 17 passed, 1 failed        a posting's length is off by one above 100 documents
+
+Stopped by no source check and by no test that I ran: A15 C6 D1 D2 D3 D4 D5 D6 D7 D9 D10 D11 E6 F2 F4

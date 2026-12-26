@@ -113,7 +113,7 @@ async fn guarded_stop_secure_sdk_preserves_exact_identity_and_native_authority()
         rcgen::KeyUsagePurpose::KeyCertSign,
         rcgen::KeyUsagePurpose::DigitalSignature,
     ];
-    let key = rcgen::KeyPair::generate().unwrap();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
     let certificate = ca.self_signed(&key).unwrap();
     let issuer = rcgen::Issuer::new(ca, key);
     let identity = || {
@@ -123,7 +123,7 @@ async fn guarded_stop_secure_sdk_preserves_exact_identity_and_native_authority()
             rcgen::ExtendedKeyUsagePurpose::ServerAuth,
         ];
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = params.signed_by(&key, &issuer).unwrap();
         TlsIdentity::from_pem(certificate.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap()
     };

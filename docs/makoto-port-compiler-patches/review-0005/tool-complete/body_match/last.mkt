@@ -1,0 +1,5 @@
+pub fn l1(p: &[u8], q: &[u8], n: usize, w: &mut usize) -> usize { let mut i = 0usize; while i != n decreases n - i { if p[i] != q[i] { return i; } i += 1; if i > n { return 77; } } w = i; i }
+pub fn l2(p: &[u8], q: &[u8], n: usize, w: &mut usize) -> usize { let mut l = n; while l != 0 decreases l { if p[n - l] != q[n - l] { return l; } l -= 1; } w = l; 0 }
+pub fn l3(p: &[u8], q: &[u8], n: usize, w: &mut usize) -> usize { let mut l = n; let mut i = 18446744073709551615usize; while l > 0 decreases l { if p[i +% 1] != q[i +% 1] { return i; } i = i +% 1; l -= 1; } w = i; l }
+pub fn l4(p: &[u8], q: &[u8], n: usize, w: &mut usize) -> usize { let mut i = 0usize; while true decreases n - i { if i >= n { break; } if p[i] != q[i] { return i +% 5; } i += 1; } w = i; i }
+fn main() {}

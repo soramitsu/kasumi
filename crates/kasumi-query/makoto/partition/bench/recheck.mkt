@@ -1,0 +1,183 @@
+// Post-hoc check. Only construction changes. Reuse the F141 oracle and
+// executor, including F140 exception windows on the combined path.
+fn timed_fit(rows: &[[u32; 4]], tail: &[[u32; 4]], n: usize, chosen: u8) -> bool
+    uses time, io
+{
+    let mut samples = [0u64; 7];
+    let mut repeats = [0u64; 7];
+    let mut times = [0u64; 7];
+    let mut stamp = 1u64;
+    let mut trial = 0usize;
+    let mut passes = 1usize;
+    while trial < 7
+        invariant trial <= 7
+        decreases 7 - trial
+    {
+        let mut elapsed = 0u64;
+        if passes < 1 || passes > 65536 {
+            return false;
+        }
+        while passes <= 65536
+            invariant passes >= 1 && passes <= 131072
+            decreases 131072 - passes
+        {
+            let start = os_steady_ms();
+            let mut j = 0usize;
+            while j < passes
+                invariant j <= passes
+                decreases passes - j
+            {
+                let mut table = [[0u32; 10]; 128];
+                let pick = guarded::fit(&rows, &tail, n, &mut table);
+                if pick != chosen {
+                    return false;
+                }
+                let mut k = 0usize;
+                while k < 1280
+                    invariant k <= 1280
+                    decreases 1280 - k
+                {
+                    stamp = stamp *% 37 +% (table[k / 10][k % 10] as u64);
+                    k = k + 1;
+                }
+                j = j + 1;
+            }
+            let end = os_steady_ms();
+            if start < 0 || end < start {
+                return false;
+            }
+            elapsed = (end - start) as u64;
+            if elapsed >= 32 {
+                break;
+            }
+            passes = passes * 2;
+        }
+        if passes < 1 || passes > 65536 || elapsed < 32 {
+            return false;
+        }
+        let count = passes as u64;
+        samples[trial] = (elapsed *% 1000000 +% count / 2) / count;
+        times[trial] = elapsed;
+        repeats[trial] = count;
+        trial = trial + 1;
+    }
+    column(median(&samples));
+    column(stamp);
+    let mut j = 0usize;
+    while j < 7
+        invariant j <= 7
+        decreases 7 - j
+    {
+        column(times[j]);
+        column(repeats[j]);
+        j = j + 1;
+    }
+    println();
+    true
+}
+
+fn recheck(s: usize) -> bool
+    uses io, time
+    requires s < 12
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let n = dimensions(s);
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, s, n);
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let mut selected = [[0u32; 10]; 128];
+    let choice = guarded::fit(&rows, &tail, n, &mut selected);
+    if choice != 5 && choice != 6 {
+        return false;
+    }
+    let first = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let second = regions::fit(&rows, &tail, n, true, &mut tree);
+    if first != 128 || second != 128 {
+        return false;
+    }
+    let mut k = 0usize;
+    while k < 128
+        invariant k <= 128
+        decreases 128 - k
+    {
+        if choice == 5 && selected[k] != fixed[k] {
+            return false;
+        }
+        if choice == 6 && selected[k] != tree[k] {
+            return false;
+        }
+        k = k + 1;
+    }
+    if !validate(&rows, &tail, &selected) {
+        return false;
+    }
+    let ok = audit(&rows, &tail, &a, &b, &models, &fixed, &selected, s, n, false);
+    if !ok {
+        return false;
+    }
+    print_uint(s as u64);
+    column(choice as u64);
+    column(n as u64);
+    let mut arm = 6usize;
+    while arm <= 7
+        invariant arm <= 8
+        decreases 8 - arm
+    {
+        let mut mask = [0u64; 1563];
+        let mut stats = [0u64; 5];
+        let mut j = 0usize;
+        while j < 32
+            invariant j <= 32
+            decreases 32 - j
+        {
+            clear(&mut mask);
+            let worked = partition_scan(
+                &rows,
+                &tail,
+                &models,
+                n,
+                query(j, s),
+                arm == 7,
+                &selected,
+                &mut mask,
+                &mut stats,
+            );
+            if !worked {
+                return false;
+            }
+            j = j + 1;
+        }
+        column(stats[0]);
+        column(stats[1]);
+        arm = arm + 1;
+    }
+    timed_fit(&rows, &tail, n, choice)
+}
+
+fn main() -> u8
+    uses io, time
+{
+    print_str(
+        "scenario,chosen,fields,guard_reads,accepted,hybrid_guard_reads,hybrid_accepted,build_ns,digest,ms0,passes0,ms1,passes1,ms2,passes2,ms3,passes3,ms4,passes4,ms5,passes5,ms6,passes6",
+    );
+    println();
+    let mut s = 0usize;
+    while s < 12
+        invariant s <= 12
+        decreases 12 - s
+    {
+        let ok = recheck(s);
+        if !ok {
+            return 10 + (s as u8);
+        }
+        s = s + 1;
+    }
+    0
+}

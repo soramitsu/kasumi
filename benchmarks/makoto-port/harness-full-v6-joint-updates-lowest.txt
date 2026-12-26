@@ -1,0 +1,43 @@
+# The ten lowest joint_updates cases (milestone 61, ten features, shipping profile: thin LTO, one codegen unit)
+# measured under load 151–503 during the processes (median 270), at the start of a process 151–272, at its end 242–368, from other sessions; 2–3 builds of this round ran beside it (median 3)
+# 112 cases in the test, 112 resolved, mean 0.949; 67 below 0.98
+# Ratio is Rust time / Makoto time (paired thread CPU time, median of the processes). Instructions are retired instructions per operation, median of the processes.
+
+case                                          ratio         range control Makoto ns  Rust ns  M instr  R instr    more M/R instr procs  mark, verdict
+joint_update_batch_32x7_class_to_new          0.764  0.760-0.796   1.001    125.13    95.63   1730.2   1264.7  +465.5     1.368     6  reliable, work
+joint_update_batch_32x7_new_class             0.766  0.764-0.768   1.000    104.84    80.27   1430.0   1043.0  +387.0     1.371     7  reliable, work
+joint_update_batch_63x7_class_to_new          0.770  0.768-0.774   1.000    129.56   100.17   1799.2   1333.7  +465.5     1.349     7  reliable, work
+joint_update_batch_3x2_class_to_new           0.776  0.771-0.779   0.999     69.75    54.18   1081.5    817.5  +264.0     1.323     7  reliable, work
+joint_update_batch_63x7_new_class             0.776  0.770-0.777   1.000    109.92    85.26   1499.2   1112.2  +387.0     1.348     5  reliable, work
+joint_update_batch_8x3_new_class              0.780  0.778-0.782   1.000     63.66    49.62    940.9    712.9  +228.0     1.320     6  reliable, work
+joint_safe_update_batch_3x2_class             0.781  0.770-0.853   1.000     62.06    48.04    796.9    746.9   +50.0     1.067     7  spread, cost
+joint_update_batch_8x3_class_to_new           0.781  0.775-0.786   1.000     82.79    64.43   1241.0    934.5  +306.5     1.328     7  reliable, work
+joint_update_batch_3x2_new_class              0.785  0.783-0.786   1.000     50.88    40.07    781.3    595.8  +185.5     1.311     7  reliable, work
+joint_safe_update_batch_8x3_class             0.840  0.787-0.858   1.001     64.90    53.45    859.9    809.9   +50.0     1.062     7  spread, cost
+
+What the cases time (crates/kasumi-query/src/joint_counts/makoto/bench.rs, bench_makoto_joint_updates):
+  joint_update_*        Makoto table against the Rust reference (JointCounts)
+  joint_safe_update_*   Makoto table against the safe Rust table with the same layout (SafeTable)
+  _batch_               the change and its reverse, alternating, on a table the batch owns
+  RxC                   rows x classes of the table before the change
+  class                 a document moves from one present class to another, and back
+  new_class             a document with a class that the table did not hold is added, and removed
+  class_to_new          a document moves from a present class to such a class, and back
+
+The same change against each Rust table (ratio; Makoto ns / Rust ns; instructions Makoto / Rust):
+  batch_32x7_class_to_new      reference 0.764 (125.1/95.6 ns, 1730/1265, reliable)           safe 0.972 (124.9/121.7 ns, 1730/1682, reliable)
+  batch_32x7_new_class         reference 0.766 (104.8/80.3 ns, 1430/1043, reliable)           safe 1.024 (104.6/107.3 ns, 1430/1446, reliable)
+  batch_63x7_class_to_new      reference 0.770 (129.6/100.2 ns, 1799/1334, reliable)          safe 0.971 (129.6/126.0 ns, 1800/1752, spread)
+  batch_3x2_class_to_new       reference 0.776 (69.8/54.2 ns, 1082/818, reliable)             safe 0.950 (69.5/66.1 ns, 1082/1004, reliable)
+  batch_63x7_new_class         reference 0.776 (109.9/85.3 ns, 1499/1112, reliable)           safe 1.024 (109.5/112.3 ns, 1499/1515, reliable)
+  batch_8x3_new_class          reference 0.780 (63.7/49.6 ns, 941/713, reliable)              safe 1.013 (63.6/64.7 ns, 941/930, reliable)
+  batch_3x2_class              reference 0.844 (58.1/49.0 ns, 797/765, spread)                safe 0.781 (62.1/48.0 ns, 797/747, spread)
+  batch_8x3_class_to_new       reference 0.781 (82.8/64.4 ns, 1241/934, reliable)             safe 0.959 (82.8/79.3 ns, 1241/1167, reliable)
+  batch_3x2_new_class          reference 0.785 (50.9/40.1 ns, 781/596, reliable)              safe 1.008 (50.9/51.5 ns, 781/767, reliable)
+  batch_8x3_class              reference 0.868 (62.3/53.9 ns, 860/828, reliable)              safe 0.840 (64.9/53.5 ns, 860/810, spread)
+
+Means of the test by kind (resolved cases, below 0.98 / all):
+  joint_update_batch             0.871  28 / 28
+  joint_update_published         1.010  8 / 28
+  joint_safe_update_batch        0.948  23 / 28
+  joint_safe_update_published    0.972  8 / 28

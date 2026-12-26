@@ -1,0 +1,14 @@
+ 2:34  up 6 days, 16:26, 5 users, load averages: 79.47 100.35 142.88
+    Finished `release` profile [optimized] target(s) in 2m 01s
+     Running tests/uint_arithmetic.rs (/private/tmp/claude-501/s/929253801893/scratchpad/compiler5/target-src/release/deps/uint_arithmetic-2db0117b6b0b1ec3)
+
+running 4 tests
+test uint_matches_unbounded_arithmetic ... ok
+test uint_division_proofs_reject_wrong_carries_and_guards ... ok
+test uint_callers_can_use_the_integer_meaning ... ok
+test uint_native_division_matches_unbounded_arithmetic ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.90s
+
+exit 0
+finished Thu Dec 24 02:36:50 JST 2026

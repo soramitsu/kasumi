@@ -1,0 +1,57 @@
+0004-order-two-byte-ranges-with-memcmp.patch   ACCEPTED AND HELD, not applied anywhere
+SHA-256 93b7a70d6d5df09145b427bd014813ba28640efc647633b35aadbc00b2b221b1
+Base    ae6d4a35 + 0001 + 0002 + 0002a + 0002b (tree scratchpad/cgen/snap/range)
+
+WHAT IT CHANGES
+Release C only: the helper that orders two checked ranges is memcmp at every length. The recognizer, guard, tie rule and
+following source loop are as before. Equality keeps its word helper, because memcmp was slower for it in most cases.
+
+COMMANDS AND RESULTS (load 180 to 235)
+  cargo test --locked --offline -p makoto-cgen                               all pass (logs/q-c/cgen.log)
+  cargo test --locked --offline -p kamotsu --test byte_order --test byte_loops   all pass
+  python3 -B cgen-review/ear_repro/run.py MAKOTOC                            2, 2, 2
+  python3 -B cgen/patches/soundness/repro/run.py MAKOTOC                     all as proved
+  cgen-review/accept.sh cgen/snap/range rangec                               8 of 8 parts PASS (2 seeds, the default)
+  python3 -B mutants.py c range                                              mutants-c.txt: 10 of 11 fail the new test
+The two comparison_loops tests of the big-integer session ran inside the makoto-cgen suite from a copy of the live
+tests/behavior/bigint.rs. That copy is not in the patch.
+After those runs only byte_order.rs changed: one more case, which kills "range one byte too long", and one assertion text.
+It was run again and passes.
+
+ACCEPTED AND HELD by the coordinator (2026-12-23). It lands together with part 2, not before.
+
+OPEN
+The small page validator (bench/pg) goes from 0.99 to 0.78 of Rust on 8 and 16 byte keys in C. The decoder of milestone 53
+does not show this (at most 0.04 on 8 byte keys, faster on 16) and neither do the C kernels (bench/kn). Cause unknown.
+
+
+0005-compare-sixteen-bytes-inline.patch   HELD, NOT REVIEWED, not applied anywhere
+SHA-256 9f250c427421ed9b67c3cc9e57eb385cf24476e84e28f04e5cffaf54f15df5f3
+Base    0004 (tree scratchpad/cgen/snap/inline)
+
+WHAT IT CHANGES
+Inline Rust only. Orders and equalities compare up to 16 bytes as one number and leave later bytes to the slice comparison
+of the standard library. All exits, also positions, take their ranges from checked get calls instead of length tests.
+
+COMMANDS AND RESULTS (load 136 to 173)
+  cargo test --locked --offline -p makoto-cgen                               296 passed, 0 failed, 1 ignored (logs/q-i/cgen.log)
+  cargo test --locked --offline -p kamotsu --test byte_order --test byte_loops   all pass
+  python3 -B cgen-review/ear_repro/run.py MAKOTOC                            2, 2, 2
+  python3 -B cgen/patches/soundness/repro/run.py MAKOTOC                     all as proved
+  cgen-review/accept.sh cgen/snap/inline inlinei                             8 of 8 parts PASS (2 seeds, the default)
+  python3 -B mutants.py rust inline                                          mutants-rust.txt: 13 of 13 fail byte_order
+"second word forgotten" first failed only because the mutant did not compile. It was corrected and fails on a wrong result.
+(mutants.py expects mutants_rust.py as rust_set.py beside the test crate in scratchpad/cgen/mutr.)
+The two comparison_loops tests ran in the makoto-cgen suite, as for 0004.
+Emission of 256 units with 0004 and with 0005: C and headers identical. Inline Rust changes in 8 units, all my own probes.
+
+FOR THE REVIEWER
+Two existing tests in emission_tests/stream_prefix.rs were edited. They switch the skip off by replacing text in the emitted
+Rust. "if shared != 0" is gone, so they now replace "if let Some((a, b)) = ranges". What they compare did not change.
+The new range checks also apply to loops that return a position.
+
+STILL BELOW RUST (Rust time / Makoto time, inline Rust, 7 processes, load 136 to 154)
+  page validator, 36-byte keys that differ at byte 29      0.88 (landed 0.80)
+  position loops that differ at byte 0 or 1                0.61 to 0.69 (landed 0.54 to 0.69, before the skip 0.97 to 1.01)
+  8 equal bytes became slower than landed: order 1.08 to 1.15 -> 1.00, equality 1.18 -> 1.11
+Raw data: logs/pgn (validator), logs/knn (kernels).

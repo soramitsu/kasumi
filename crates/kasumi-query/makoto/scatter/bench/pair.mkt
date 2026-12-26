@@ -1,0 +1,378 @@
+// Compare complete 16-query batches. Only query bounds are precomputed.
+// Every visit repeats the choice, execution and full bitmap consumption.
+fn pair_batch(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    queries: &[[u32; 8]],
+    start: usize,
+    cycles: usize,
+    policy: usize,
+) -> [u64; 2]
+    uses time
+    requires rows.len() == 50000
+        && tail.len() == 50000
+        && a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4 && queries.len() == 16
+    requires start < 16 && cycles >= 1 && cycles <= 4096 && (policy == 0 || policy == 3)
+{
+    let mut mask = [0u64; 1563];
+    let mut stats = [0u64; 5];
+    let mut digest = 1u64;
+    let mut i = 0usize;
+    let begin = os_steady_ms();
+    while i < 16 * cycles
+        invariant i <= 16 * cycles
+        decreases 16 * cycles - i
+    {
+        let q = queries[(start + i) % 16];
+        let arm = select_plan(&a, &b, &models, &fixed, &tree, n, q, policy);
+        if arm >= 8 {
+            return [0, 0];
+        }
+        let ok = execute(
+            &rows,
+            &tail,
+            &a,
+            &b,
+            &models,
+            &fixed,
+            &tree,
+            n,
+            q,
+            arm,
+            &mut mask,
+            &mut stats,
+        );
+        if !ok {
+            return [0, 0];
+        }
+        let mut k = 0usize;
+        while k < 1563
+            invariant k <= 1563
+            decreases 1563 - k
+        {
+            digest = digest *% 37 +% mask[k];
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    let end = os_steady_ms();
+    if begin < 0 || end < begin {
+        return [0, 0];
+    }
+    // Reserve zero for failures, including on systems with a coarse clock.
+    let elapsed = 1u64 +% ((end - begin) as u64);
+    [elapsed, digest]
+}
+
+// Independent full-scan bitmaps check each policy before measurements.
+fn pair_validate(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    queries: &[[u32; 8]],
+) -> bool
+    requires rows.len() == 50000
+        && tail.len() == 50000
+        && a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4 && queries.len() == 16
+{
+    let mut full = [0u64; 1563];
+    let mut mask = [0u64; 1563];
+    let mut stats = [0u64; 5];
+    let mut i = 0usize;
+    while i < 16
+        invariant i <= 16
+        decreases 16 - i
+    {
+        let q = queries[i];
+        let ok = execute(
+            &rows,
+            &tail,
+            &a,
+            &b,
+            &models,
+            &fixed,
+            &tree,
+            n,
+            q,
+            0,
+            &mut full,
+            &mut stats,
+        );
+        if !ok {
+            return false;
+        }
+        let mut j = 0usize;
+        while j < 2
+            invariant j <= 2
+            decreases 2 - j
+        {
+            let policy = if j == 0 { 0usize } else { 3usize };
+            let arm = select_plan(&a, &b, &models, &fixed, &tree, n, q, policy);
+            if arm >= 8 {
+                return false;
+            }
+            let passed = execute(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                &models,
+                &fixed,
+                &tree,
+                n,
+                q,
+                arm,
+                &mut mask,
+                &mut stats,
+            );
+            if !passed || mask != full {
+                return false;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+// Fourth and seventh order statistics of thirteen observations.
+fn pair_quantiles(values: [u64; 13]) -> [u64; 2] {
+    let mut work = [0u64; 13];
+    let mut i = 0usize;
+    while i < 13
+        invariant i <= 13
+        decreases 13 - i
+    {
+        let mut j = i;
+        while j > 0 && work[j - 1] > values[i]
+            invariant j <= i
+            decreases j
+        {
+            work[j] = work[j - 1];
+            j = j - 1;
+        }
+        work[j] = values[i];
+        i = i + 1;
+    }
+    let summary = [work[3], work[6]];
+    summary
+}
+
+fn pair_report(s: usize, raw: [u64; 39], stamp: u64) -> bool
+    uses io
+{
+    let mut wins = 0u64;
+    let mut ties = 0u64;
+    let mut scatter = [0u64; 13];
+    let mut rule = [0u64; 13];
+    let mut ratios = [0u64; 13];
+    let mut j = 0usize;
+    while j < 13
+        invariant j <= 13
+        decreases 13 - j
+    {
+        let cycles = raw[3 * j];
+        let left = raw[3 * j + 1];
+        let right = raw[3 * j + 2];
+        if cycles == 0
+            || cycles > 4096
+            || left < 4
+            || right < 4
+            || left > 1000000
+            || right > 1000000 {
+            return false;
+        }
+        if left < right {
+            wins = wins +% 1;
+        }
+        if left == right {
+            ties = ties +% 1;
+        }
+        let calls = 16 * cycles;
+        scatter[j] = (left * 1000000 + calls / 2) / calls;
+        rule[j] = (right * 1000000 + calls / 2) / calls;
+        ratios[j] = (right * 100 + left / 2) / left;
+        j = j + 1;
+    }
+    let x = pair_quantiles(scatter);
+    let y = pair_quantiles(rule);
+    let paired = pair_quantiles(ratios);
+    if x[0] == 0 || x[1] == 0 {
+        return false;
+    }
+    print_uint(s as u64);
+    column(x[0]);
+    column(y[0]);
+    column((y[0] *% 100 +% x[0] / 2) / x[0]);
+    column(x[1]);
+    column(y[1]);
+    column((y[1] *% 100 +% x[1] / 2) / x[1]);
+    column(paired[1]);
+    column(wins);
+    column(ties);
+    column(13u64 -% wins -% ties);
+    column(stamp);
+    let mut k = 0usize;
+    while k < 39
+        invariant k <= 39
+        decreases 39 - k
+    {
+        column(raw[k]);
+        k = k + 1;
+    }
+    println();
+    true
+}
+
+fn pair_layout(s: usize) -> bool
+    uses io, time
+    requires s >= 12 && s < 20
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let n = dimensions(s);
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, s, n);
+    let base = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let learned = regions::fit(&rows, &tail, n, true, &mut tree);
+    if base != 128 || learned != 128 {
+        return false;
+    }
+    if !validate(&rows, &tail, &fixed) || !validate(&rows, &tail, &tree) {
+        return false;
+    }
+    let mut queries = [[0u32; 8]; 16];
+    let mut i = 0usize;
+    while i < 16
+        invariant i <= 16
+        decreases 16 - i
+    {
+        queries[i] = other_query(i, s);
+        i = i + 1;
+    }
+    if !pair_validate(&rows, &tail, &a, &b, &models, &fixed, &tree, n, &queries) {
+        return false;
+    }
+    let mut trial = 0usize;
+    let mut raw = [0u64; 39];
+    let mut stamp = 1u64;
+    let mut cycles = 8usize;
+    while trial < 13
+        invariant trial <= 13 && cycles >= 8 && cycles <= 4096
+        decreases 13 - trial
+    {
+        let start = (s + 5 * trial) % 16;
+        let first = (s + trial) % 2;
+        let mut observed = [0u64; 2];
+        let mut digest = 0u64;
+        // Repeat a short pair in full at twice the common cycle count.
+        while cycles <= 4096
+            invariant cycles >= 8 && cycles <= 8192
+            decreases 8192 - cycles
+        {
+            let mut j = 0usize;
+            while j < 2
+                invariant j <= 2
+                decreases 2 - j
+            {
+                let slot = (first + j) % 2;
+                let policy = if slot == 0 { 0usize } else { 3usize };
+                let timed = pair_batch(
+                    &rows,
+                    &tail,
+                    &a,
+                    &b,
+                    &models,
+                    &fixed,
+                    &tree,
+                    n,
+                    &queries,
+                    start,
+                    cycles,
+                    policy,
+                );
+                if timed[0] == 0 {
+                    return false;
+                }
+                if j == 0 {
+                    digest = timed[1];
+                } else if timed[1] != digest {
+                    return false;
+                }
+                observed[slot] = timed[0] - 1;
+                j = j + 1;
+            }
+            if observed[0] >= 4 && observed[1] >= 4 {
+                break;
+            }
+            cycles = cycles * 2;
+        }
+        if cycles > 4096 {
+            return false;
+        }
+        stamp = stamp *% 131 +% digest;
+        raw[3 * trial] = cycles as u64;
+        raw[3 * trial + 1] = observed[0];
+        raw[3 * trial + 2] = observed[1];
+        trial = trial + 1;
+    }
+    pair_report(s, raw, stamp)
+}
+
+fn main() -> u8
+    uses io, time
+{
+    print_str(
+        "scenario,scatter_q1_ns,rule_q1_ns,q1_speed_x100,scatter_median_ns,rule_median_ns,median_speed_x100,paired_median_x100,scatter_wins,ties,rule_wins,digest",
+    );
+    let mut i = 0usize;
+    while i < 13
+        invariant i <= 13
+        decreases 13 - i
+    {
+        print_str(",cycles");
+        print_uint(i as u64);
+        print_str(",scatter_ms");
+        print_uint(i as u64);
+        print_str(",rule_ms");
+        print_uint(i as u64);
+        i = i + 1;
+    }
+    println();
+    let mut s = 12usize;
+    while s < 20
+        invariant s >= 12 && s <= 20
+        decreases 20 - s
+    {
+        let ok = pair_layout(s);
+        if !ok {
+            return s as u8;
+        }
+        s = s + 1;
+    }
+    0
+}

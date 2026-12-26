@@ -1,0 +1,168 @@
+fn valid(x: [u32; 8]) -> bool {
+    x[0] == 100000
+        && x[1] <= 400000
+        && x[2] <= 400000
+        && x[3] <= 400000
+        && x[4] <= 400000
+        && x[5] <= 400000
+        && x[6] <= 400000
+        && x[7] <= 400000
+}
+
+// On validated input this is at most 8 * 400000 * 10^9.
+fn dot(w: [u64; 8], x: [u32; 8]) -> u64 {
+    w[0] *% (x[0] as u64)
+        +% w[1] *% (x[1] as u64)
+        +% w[2] *% (x[2] as u64)
+        +% w[3] *% (x[3] as u64)
+        +% w[4] *% (x[4] as u64)
+        +% w[5] *% (x[5] as u64)
+        +% w[6] *% (x[6] as u64)
+        +% w[7] *% (x[7] as u64)
+}
+pub fn cost(w: [u64; 8], x: [u32; 8]) -> u64 {
+    if x[0] != 100000 || !valid(x) {
+        return 32000000001;
+    }
+    if w[0] > 1000000000
+        || w[1] > 1000000000
+        || w[2] > 1000000000
+        || w[3] > 1000000000
+        || w[4] > 1000000000
+        || w[5] > 1000000000
+        || w[6] > 1000000000
+        || w[7] > 1000000000 {
+        return 32000000001;
+    }
+    let v = (dot(w, x) +% 50000) / 100000;
+    if v > 32000000000 {
+        return 32000000001;
+    }
+    v
+}
+
+pub fn pick(costs: [u64; 8]) -> usize {
+    let mut best = 0usize;
+    if costs[1] < costs[best] {
+        best = 1;
+    }
+    if costs[2] < costs[best] {
+        best = 2;
+    }
+    if costs[3] < costs[best] {
+        best = 3;
+    }
+    if costs[4] < costs[best] {
+        best = 4;
+    }
+    if costs[5] < costs[best] {
+        best = 5;
+    }
+    if costs[6] < costs[best] {
+        best = 6;
+    }
+    if costs[7] < costs[best] {
+        best = 7;
+    }
+    best
+}
+
+fn gap(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { b - a }
+}
+
+// Hold seven coefficients fixed. Compare consecutive integer values
+// of the eighth. The change in absolute loss is monotone in the
+// coefficient, so bisection finds the first coordinate minimum.
+// The sum of positive (or negative) changes is at most
+// 1024 * 400000 * 10^10, even for the shortest allowed timing.
+fn optimize(x: &[[u32; 8]], y: &[u64], weights: &[u64], base: &[u64], d: usize) -> u64
+    requires x.len() <= 1024
+        && y.len() == x.len()
+        && weights.len() == 1024
+        && base.len() == 1024
+        && d < 8
+    ensures result <= 1000000000
+{
+    let mut lo = 0u64;
+    let mut hi = 1000000000u64;
+    while lo < hi
+        invariant lo <= hi && hi <= 1000000000
+        decreases hi - lo
+    {
+        let mid = (lo + hi) / 2;
+        if mid < lo || mid >= hi {
+            return lo;
+        }
+        let mut increase = 0u64;
+        let mut decrease = 0u64;
+        let mut i = 0usize;
+        while i < x.len()
+            invariant i <= x.len()
+            decreases x.len() - i
+        {
+            let z = x[i][d] as u64;
+            let at = base[i] +% mid *% z;
+            let target = y[i] *% 100000;
+            let a = gap(at, target);
+            let b = gap(at +% z, target);
+            if a > b {
+                decrease = decrease +% (a - b) *% weights[i];
+            }
+            if b > a {
+                increase = increase +% (b - a) *% weights[i];
+            }
+            i = i + 1;
+        }
+        if increase >= decrease {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
+}
+
+// Integer reciprocal weights approximate absolute relative error.
+// Normalize against the observed duration before comparing rows so
+// expensive queries do not dominate the fit solely through scale.
+pub fn fit(x: &[[u32; 8]], y: &[u64]) -> [u64; 8] {
+    let mut w = [0u64; 8];
+    if x.len() == 0 || x.len() > 1024 || x.len() != y.len() {
+        return w;
+    }
+    let mut weights = [0u64; 1024];
+    let mut base = [0u64; 1024];
+    let mut i = 0usize;
+    while i < x.len()
+        invariant i <= x.len()
+        decreases x.len() - i
+    {
+        let target = y[i];
+        if target == 0 || target > 1000000000 || !valid(x[i]) {
+            return w;
+        }
+        weights[i] = 10000000000u64 / target;
+        i = i + 1;
+    }
+    let mut step = 0usize;
+    while step < 64
+        invariant step <= 64
+        decreases 64 - step
+    {
+        let d = step % 8;
+        w[d] = 0;
+        let mut j = 0usize;
+        while j < x.len()
+            invariant j <= x.len()
+            decreases x.len() - j
+        {
+            base[j] = dot(w, x[j]);
+            j = j + 1;
+        }
+        let v = optimize(&x, &y, &weights, &base, d);
+        w[d] = v;
+        step = step + 1;
+    }
+    w
+}

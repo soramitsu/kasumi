@@ -1,0 +1,11 @@
+ 2:19  up 6 days, 16:11, 5 users, load averages: 143.75 187.59 224.36
+    Finished `release` profile [optimized] target(s) in 1m 16s
+opt-level 0: 88119576 differential cases
+opt-level 3: 88119576 differential cases
+0 failed, {'positive': 132, 'near': 124, 'still': 5, 'corpus': 0}, interpreter cases 8800
+
+real	2m5.246s
+user	2m31.812s
+sys	0m9.664s
+exit 0
+ 2:21  up 6 days, 16:13, 5 users, load averages: 113.08 156.41 206.58

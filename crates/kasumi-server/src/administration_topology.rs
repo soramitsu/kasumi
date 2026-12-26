@@ -9,6 +9,7 @@ use kasumi_engine::{
     admission::{NodeAdmission, Reservation},
 };
 use kasumi_query::{QueryCancellation, QueryWorkspace};
+use kasumi_types::heap_quote;
 use std::{mem::size_of, ops::Deref};
 
 pub(crate) struct CommittedTopology(AdmittedOutput<VersionedTopology>);
@@ -32,24 +33,10 @@ fn mul(a: u64, b: u64) -> Result<u64> {
     a.checked_mul(b).ok_or_else(|| overflow().into())
 }
 fn backing(n: usize) -> Result<u64> {
-    if n == 0 {
-        return Ok(0);
-    }
-    if n > isize::MAX as usize {
-        return Err(overflow().into());
-    }
-    n.checked_next_power_of_two()
-        .and_then(|n| n.checked_add(64))
-        .and_then(|n| u64::try_from(n).ok())
-        .ok_or_else(|| overflow().into())
+    heap_quote::allocation(u64::try_from(n)?).ok_or_else(|| overflow().into())
 }
 fn tree<K, V>(entries: usize) -> Result<u64> {
-    let bytes = size_of::<K>()
-        .checked_add(size_of::<V>())
-        .and_then(|n| n.checked_mul(11))
-        .and_then(|n| n.checked_add(16 * size_of::<usize>()))
-        .ok_or_else(overflow)?;
-    mul(u64::try_from(entries)?, backing(bytes)?)
+    heap_quote::btree::<K, V>(entries).ok_or_else(|| overflow().into())
 }
 fn vector<T>(entries: usize) -> Result<u64> {
     if entries == 0 {

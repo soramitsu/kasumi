@@ -51,25 +51,9 @@ impl StorageAdmission for Admission {
     fn owner_failed(&self) {
         self.failed.store(true, Ordering::Release);
     }
-    fn quote_cache_memory(
-        &self,
-        bytes: u64,
-    ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-        crate::cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: std::sync::Arc<Self>,
-        bytes: u64,
-    ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-        crate::cache_test::reserve(self, bytes)
-    }
+    crate::cache_test::cache_memory_methods!(crate::cache_test);
 }
-impl crate::cache_test::Provider for Admission {
-    fn acquire_cache(&self, _: u64, _: bool) -> Result<(), crate::AdmissionError> {
-        Ok(())
-    }
-    fn release_cache(&self, _: u64, _: bool) {}
-}
+impl crate::cache_test::Provider for Admission {}
 
 /// An in-memory group whose next transaction reservation can be refused.
 #[derive(Clone)]

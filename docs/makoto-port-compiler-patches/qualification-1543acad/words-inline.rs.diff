@@ -1,0 +1,18 @@
+--- a/crates/kasumi-query/makoto/words/inline.rs
++++ b/crates/kasumi-query/makoto/words/inline.rs
+@@ -40,6 +40,15 @@
+     left.cmp(&right)
+ }
+ #[inline(always)]
++#[allow(dead_code)]
++pub fn lazy_ordering_makoto_6kasumi_5words_pair(v0: u64, v2: u64, tails: Option<impl FnOnce() -> (u64, u64)>) -> ::core::cmp::Ordering {
++    let order = v0.cmp(&v2);
++    let Some(tails) = tails else { return order; };
++    if order.is_ne() { return order; }
++    let (v1, v3) = tails();
++    v1.cmp(&v3)
++}
++#[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+ pub fn makoto_6kasumi_5words_pair(v0: u64, v1: u64, v2: u64, v3: u64) -> u8 {

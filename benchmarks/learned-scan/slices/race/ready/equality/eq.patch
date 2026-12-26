@@ -1,0 +1,24 @@
+--- a/online/src/online.mkt
++++ b/online/src/online.mkt
+@@ -783,6 +783,21 @@
+         }
+         return (left as u64) | ((right as u64) << 32);
+     }
++    if n == 1 && rows.len() == 64 && q[0] == q[1] {
++        let mut left = 0u32;
++        let mut right = 0u32;
++        let mut i = 0usize;
++        while i < 32
++            invariant i <= 32
++            decreases 32 - i
++        {
++            let bit = 1u32 << (i as u32);
++            left = left | (if rows[i][0] == q[0] { bit } else { 0u32 });
++            right = right | (if rows[i + 32][0] == q[0] { bit } else { 0u32 });
++            i = i + 1;
++        }
++        return (left as u64) | ((right as u64) << 32);
++    }
+     // An entire word in one bank needs only two independent u32 masks.
+     // A split word or a partial tail uses the general loop below.
+     if n == 1 && rows.len() == 64 {

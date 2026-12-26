@@ -8,7 +8,7 @@
 //! backing allocation is rounded to a power of two with 64 bytes of allocator
 //! policy overhead, as used by other Kasumi typed quotes. Growth includes the
 //! old and new allocation simultaneously. This is not an exact RSS bound.
-use crate::{Error, ErrorCode, Result};
+use crate::{Error, ErrorCode, Result, heap_quote};
 
 // ICU decomposing_next uses 4 length bits plus2 (<=17), with an explicit
 // FDFA18-scalar case. Hangul produces<=3 and special non-starters<=2.
@@ -17,7 +17,6 @@ const MAX_DECOMPOSED_SCALARS: u64 = 18;
 // remainder by at least10. Ten continuations plus one last digit cover u32.
 const MAX_PUNYCODE_DIGITS: u64 = 11;
 const PUNYCODE_DECODE_INPUT: u64 = 2000;
-const ALLOCATION_OVERHEAD: u64 = 64;
 
 fn overflow() -> Error {
     Error::new(ErrorCode::QuotaExceeded, "endpoint workspace size overflow")
@@ -29,16 +28,7 @@ fn mul(a: u64, b: u64) -> Result<u64> {
     a.checked_mul(b).ok_or_else(overflow)
 }
 fn backing(bytes: u64) -> Result<u64> {
-    if bytes == 0 {
-        return Ok(0);
-    }
-    if bytes > isize::MAX as u64 {
-        return Err(overflow());
-    }
-    add(
-        bytes.checked_next_power_of_two().ok_or_else(overflow)?,
-        ALLOCATION_OVERHEAD,
-    )
+    heap_quote::allocation(bytes).ok_or_else(overflow)
 }
 
 // Rust RawVec grows max(2*old, required, min_non_zero), so when every requested

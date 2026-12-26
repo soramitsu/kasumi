@@ -1,0 +1,39 @@
+// Offline comparator with all eight fixed prices and the F148 wide gate.
+fn all_joint(
+    grid: &[u16],
+    meta: [u32; 8],
+    n: usize,
+    cuts: [usize; 8],
+    info: [u32; 8],
+    raw: [[u32; 8]; 8],
+) -> usize
+    requires grid.len() == 6144
+    requires n >= 2 && n <= 4
+    ensures result < 8
+{
+    let work = info[0] as usize;
+    if work >= 8 {
+        return 0;
+    }
+    if !expand_search(n, info[5]) {
+        return work;
+    }
+    let w = rates();
+    let z = extra_rates();
+    let prices = [w[2], z[0], z[1], w[0], w[1], z[2], w[3], z[3]];
+    let mut cost = [0u64; 8];
+    let mut arm = 0usize;
+    while arm < 8
+        invariant arm <= 8
+        decreases 8 - arm
+    {
+        let v = if arm == 3 {
+            expected_bitmap(meta, n, cuts, info[3])
+        } else {
+            joint_rows(&grid, meta, n, cuts, arm, info[6] as usize, raw[arm][1], false)
+        };
+        cost[arm] = predict_ps(v, prices[arm]);
+        arm = arm + 1;
+    }
+    ranked_choice(cost, work)
+}

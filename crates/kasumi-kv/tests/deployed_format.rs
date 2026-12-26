@@ -43,25 +43,9 @@ impl StorageAdmission for UnlimitedAdmission {
         Ok(())
     }
     fn owner_failed(&self) {}
-    fn quote_cache_memory(
-        &self,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryQuote, kasumi_kv::AdmissionError> {
-        cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: std::sync::Arc<Self>,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryLease, kasumi_kv::AdmissionError> {
-        cache_test::reserve(self, bytes)
-    }
+    cache_test::cache_memory_methods!(cache_test);
 }
-impl cache_test::Provider for UnlimitedAdmission {
-    fn acquire_cache(&self, _bytes: u64, _first: bool) -> Result<(), kasumi_kv::AdmissionError> {
-        Ok(())
-    }
-    fn release_cache(&self, _bytes: u64, _last: bool) {}
-}
+impl cache_test::Provider for UnlimitedAdmission {}
 
 fn root_file<'fixtures>(fixtures: &'fixtures Fixtures, fixture: &str) -> &'fixtures [u8] {
     fixtures.file(fixture, &format!("{NODE}/{}", layout::ROOT_FILE_NAME))

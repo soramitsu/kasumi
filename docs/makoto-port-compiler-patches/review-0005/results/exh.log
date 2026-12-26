@@ -1,0 +1,15 @@
+order: 159616 inputs agree, 86802 of them panic
+equal: 159616 inputs agree, 101612 of them panic
+position: 159616 inputs agree, 86802 of them panic
+position, one limit not ordered: 159616 inputs agree, 101612 of them panic
+position, falling counter: 159616 inputs agree, 101612 of them panic
+position, one stream within its limit: 159616 inputs agree, 72579 of them panic
+position, both streams within: 159616 inputs agree, 0 of them panic
+position, starts within: 159616 inputs agree, 0 of them panic
+position, a moving read: 159616 inputs agree, 137210 of them panic
+order, a fixed read: 159616 inputs agree, 122690 of them panic
+resume: 159616 inputs agree, 86802 of them panic
+order, limit after the comparison: 159616 inputs agree, 98268 of them panic
+position, limit reference: 159616 inputs agree, 86802 of them panic
+total 2075008 inputs, 1082791 panics
+exit 0

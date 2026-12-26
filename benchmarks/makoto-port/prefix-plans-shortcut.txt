@@ -1,0 +1,639 @@
+RUN 1
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=4367.188 cpu_rust_ns=3816.406 cpu_ratio=0.893 wall_makoto_ns=4374.969 wall_rust_ns=3824.219 wall_ratio=0.893
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8171.875 cpu_rust_ns=8196.594 cpu_ratio=1.001 wall_makoto_ns=8188.812 wall_rust_ns=8212.250 wall_ratio=1.002
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=13934.906 cpu_rust_ns=14523.438 cpu_ratio=1.044 wall_makoto_ns=14023.438 wall_rust_ns=14539.062 wall_ratio=1.063
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5854.188 cpu_rust_ns=5843.750 cpu_ratio=0.999 wall_makoto_ns=5864.594 wall_rust_ns=5851.562 wall_ratio=0.999
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3184.906 cpu_rust_ns=3190.094 cpu_ratio=0.995 wall_makoto_ns=3201.844 wall_rust_ns=3205.719 wall_ratio=0.996
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1611.969 cpu_rust_ns=1609.375 cpu_ratio=1.000 wall_makoto_ns=1618.469 wall_rust_ns=1617.188 wall_ratio=1.000
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2319.031 cpu_rust_ns=2306.000 cpu_ratio=0.991 wall_makoto_ns=2329.438 wall_rust_ns=2315.094 wall_ratio=0.993
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=5112.000 cpu_rust_ns=5127.594 cpu_ratio=1.001 wall_makoto_ns=5128.906 wall_rust_ns=5143.188 wall_ratio=1.001
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8197.906 cpu_rust_ns=8145.844 cpu_ratio=0.994 wall_makoto_ns=8207.031 wall_rust_ns=8152.312 wall_ratio=0.994
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8222.625 cpu_rust_ns=8171.875 cpu_ratio=1.000 wall_makoto_ns=8231.750 wall_rust_ns=8181.000 wall_ratio=1.000
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7102.844 cpu_rust_ns=7434.875 cpu_ratio=1.035 wall_makoto_ns=7109.375 wall_rust_ns=7442.750 wall_ratio=1.034
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7065.125 cpu_rust_ns=7067.719 cpu_ratio=1.000 wall_makoto_ns=7072.938 wall_rust_ns=7076.812 wall_ratio=0.999
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8744.812 cpu_rust_ns=8986.969 cpu_ratio=0.994 wall_makoto_ns=8753.906 wall_rust_ns=8994.781 wall_ratio=0.995
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8648.469 cpu_rust_ns=8643.250 cpu_ratio=1.001 wall_makoto_ns=8657.594 wall_rust_ns=8649.719 wall_ratio=1.001
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=9117.219 cpu_rust_ns=9062.500 cpu_ratio=0.997 wall_makoto_ns=9126.281 wall_rust_ns=9074.219 wall_ratio=1.000
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8839.844 cpu_rust_ns=8825.500 cpu_ratio=1.000 wall_makoto_ns=8847.656 wall_rust_ns=8834.625 wall_ratio=1.000
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7523.438 cpu_rust_ns=7454.406 cpu_ratio=0.990 wall_makoto_ns=7531.250 wall_rust_ns=7462.250 wall_ratio=0.990
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7492.188 cpu_rust_ns=7492.188 cpu_ratio=1.000 wall_makoto_ns=7498.719 wall_rust_ns=7500.000 wall_ratio=1.000
+
+RUN 2
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8285.125 cpu_rust_ns=8829.406 cpu_ratio=1.067 wall_makoto_ns=8298.188 wall_rust_ns=8846.375 wall_ratio=1.063
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3408.844 cpu_rust_ns=3408.844 cpu_ratio=1.001 wall_makoto_ns=3415.375 wall_rust_ns=3416.688 wall_ratio=1.001
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=11906.219 cpu_rust_ns=13951.844 cpu_ratio=1.019 wall_makoto_ns=12359.375 wall_rust_ns=13968.750 wall_ratio=1.013
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=13567.719 cpu_rust_ns=13721.344 cpu_ratio=1.001 wall_makoto_ns=13817.688 wall_rust_ns=13802.094 wall_ratio=1.001
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1606.750 cpu_rust_ns=1604.188 cpu_ratio=0.998 wall_makoto_ns=1614.562 wall_rust_ns=1613.281 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1592.469 cpu_rust_ns=1601.562 cpu_ratio=1.003 wall_makoto_ns=1602.844 wall_rust_ns=1606.781 wall_ratio=1.004
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2326.812 cpu_rust_ns=2324.188 cpu_ratio=1.001 wall_makoto_ns=2334.656 wall_rust_ns=2333.344 wall_ratio=1.002
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2330.750 cpu_rust_ns=2325.500 cpu_ratio=0.997 wall_makoto_ns=2339.844 wall_rust_ns=2334.656 wall_ratio=0.997
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8091.156 cpu_rust_ns=8066.406 cpu_ratio=0.997 wall_makoto_ns=8097.656 wall_rust_ns=8074.219 wall_ratio=0.997
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8399.750 cpu_rust_ns=8233.062 cpu_ratio=0.998 wall_makoto_ns=8785.156 wall_rust_ns=8243.469 wall_ratio=0.999
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7029.938 cpu_rust_ns=7015.625 cpu_ratio=0.999 wall_makoto_ns=7036.469 wall_rust_ns=7020.844 wall_ratio=0.998
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7074.219 cpu_rust_ns=7078.125 cpu_ratio=1.000 wall_makoto_ns=7084.656 wall_rust_ns=7085.938 wall_ratio=1.000
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8658.875 cpu_rust_ns=8529.938 cpu_ratio=0.987 wall_makoto_ns=8669.250 wall_rust_ns=8537.781 wall_ratio=0.987
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8696.594 cpu_rust_ns=8687.500 cpu_ratio=0.999 wall_makoto_ns=8705.719 wall_rust_ns=8697.875 wall_ratio=0.999
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8830.750 cpu_rust_ns=8980.469 cpu_ratio=1.016 wall_makoto_ns=8837.250 wall_rust_ns=8988.250 wall_ratio=1.017
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=9415.375 cpu_rust_ns=9386.719 cpu_ratio=1.000 wall_makoto_ns=9423.188 wall_rust_ns=9394.562 wall_ratio=0.999
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7519.531 cpu_rust_ns=7657.531 cpu_ratio=1.015 wall_makoto_ns=7528.656 wall_rust_ns=7662.750 wall_ratio=1.015
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7476.562 cpu_rust_ns=7489.562 cpu_ratio=1.001 wall_makoto_ns=7487.000 wall_rust_ns=7500.000 wall_ratio=1.001
+
+RUN 3
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3397.156 cpu_rust_ns=3565.062 cpu_ratio=1.044 wall_makoto_ns=3408.875 wall_rust_ns=3574.188 wall_ratio=1.044
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3308.594 cpu_rust_ns=3309.875 cpu_ratio=0.998 wall_makoto_ns=3317.719 wall_rust_ns=3320.312 wall_ratio=0.998
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5957.000 cpu_rust_ns=5988.312 cpu_ratio=1.003 wall_makoto_ns=5964.844 wall_rust_ns=5994.781 wall_ratio=1.003
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=6029.938 cpu_rust_ns=5971.344 cpu_ratio=0.999 wall_makoto_ns=6043.000 wall_rust_ns=5979.188 wall_ratio=0.999
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1623.719 cpu_rust_ns=1634.125 cpu_ratio=1.002 wall_makoto_ns=1632.812 wall_rust_ns=1645.812 wall_ratio=1.002
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1636.719 cpu_rust_ns=1638.031 cpu_ratio=1.002 wall_makoto_ns=1644.531 wall_rust_ns=1647.125 wall_ratio=1.005
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2333.375 cpu_rust_ns=2320.312 cpu_ratio=0.998 wall_makoto_ns=2341.156 wall_rust_ns=2325.531 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2333.312 cpu_rust_ns=2334.656 cpu_ratio=0.996 wall_makoto_ns=2345.062 wall_rust_ns=2345.062 wall_ratio=0.995
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8165.375 cpu_rust_ns=8329.406 cpu_ratio=1.017 wall_makoto_ns=8173.188 wall_rust_ns=8337.219 wall_ratio=1.017
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8110.656 cpu_rust_ns=8117.188 cpu_ratio=1.001 wall_makoto_ns=8118.500 wall_rust_ns=8126.281 wall_ratio=1.001
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7122.406 cpu_rust_ns=7342.469 cpu_ratio=1.032 wall_makoto_ns=7131.531 wall_rust_ns=7352.844 wall_ratio=1.032
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7147.156 cpu_rust_ns=7136.719 cpu_ratio=1.000 wall_makoto_ns=7153.625 wall_rust_ns=7145.812 wall_ratio=1.001
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=13807.281 cpu_rust_ns=15871.094 cpu_ratio=1.008 wall_makoto_ns=19838.562 wall_rust_ns=19516.906 wall_ratio=1.008
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8610.656 cpu_rust_ns=8614.594 cpu_ratio=1.001 wall_makoto_ns=8617.188 wall_rust_ns=8622.406 wall_ratio=1.001
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8759.094 cpu_rust_ns=8885.375 cpu_ratio=1.014 wall_makoto_ns=8768.219 wall_rust_ns=8895.875 wall_ratio=1.014
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8872.406 cpu_rust_ns=8884.125 cpu_ratio=1.001 wall_makoto_ns=8880.219 wall_rust_ns=8897.156 wall_ratio=1.001
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7411.438 cpu_rust_ns=7574.188 cpu_ratio=1.022 wall_makoto_ns=7416.688 wall_rust_ns=7582.031 wall_ratio=1.022
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7320.281 cpu_rust_ns=7321.625 cpu_ratio=0.999 wall_makoto_ns=7329.406 wall_rust_ns=7332.031 wall_ratio=0.999
+
+RUN 4
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3736.969 cpu_rust_ns=4204.438 cpu_ratio=1.125 wall_makoto_ns=3748.688 wall_rust_ns=4217.469 wall_ratio=1.130
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3723.938 cpu_rust_ns=3712.250 cpu_ratio=0.999 wall_makoto_ns=3733.031 wall_rust_ns=3720.062 wall_ratio=1.000
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5976.562 cpu_rust_ns=6029.938 cpu_ratio=0.992 wall_makoto_ns=5986.969 wall_rust_ns=6039.094 wall_ratio=0.992
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=13942.688 cpu_rust_ns=14040.344 cpu_ratio=1.005 wall_makoto_ns=13957.031 wall_rust_ns=14056.000 wall_ratio=1.005
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3229.156 cpu_rust_ns=3265.625 cpu_ratio=0.998 wall_makoto_ns=3269.531 wall_rust_ns=3298.188 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1615.875 cpu_rust_ns=1605.500 cpu_ratio=1.004 wall_makoto_ns=1625.000 wall_rust_ns=1614.562 wall_ratio=1.002
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2295.594 cpu_rust_ns=2289.062 cpu_ratio=0.999 wall_makoto_ns=2304.688 wall_rust_ns=2295.594 wall_ratio=0.999
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2309.906 cpu_rust_ns=2299.469 cpu_ratio=0.994 wall_makoto_ns=2317.688 wall_rust_ns=2308.594 wall_ratio=0.996
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8022.156 cpu_rust_ns=8040.406 cpu_ratio=1.004 wall_makoto_ns=8028.656 wall_rust_ns=8045.594 wall_ratio=1.004
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8018.250 cpu_rust_ns=7987.000 cpu_ratio=0.999 wall_makoto_ns=8027.344 wall_rust_ns=7996.125 wall_ratio=0.999
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7181.000 cpu_rust_ns=7472.625 cpu_ratio=1.041 wall_makoto_ns=7187.500 wall_rust_ns=7480.469 wall_ratio=1.041
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7088.562 cpu_rust_ns=7095.062 cpu_ratio=1.002 wall_makoto_ns=7097.688 wall_rust_ns=7102.844 wall_ratio=1.002
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8585.938 cpu_rust_ns=8653.625 cpu_ratio=1.006 wall_makoto_ns=8593.750 wall_rust_ns=8662.750 wall_ratio=1.007
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8559.906 cpu_rust_ns=8574.219 cpu_ratio=1.000 wall_makoto_ns=8569.000 wall_rust_ns=8583.344 wall_ratio=1.000
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8923.188 cpu_rust_ns=8968.750 cpu_ratio=1.003 wall_makoto_ns=8933.594 wall_rust_ns=8979.156 wall_ratio=1.002
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8951.844 cpu_rust_ns=8970.062 cpu_ratio=1.003 wall_makoto_ns=8959.625 wall_rust_ns=8979.156 wall_ratio=1.001
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7755.219 cpu_rust_ns=8089.844 cpu_ratio=0.976 wall_makoto_ns=7761.719 wall_rust_ns=8100.281 wall_ratio=0.975
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7559.875 cpu_rust_ns=7561.219 cpu_ratio=0.999 wall_makoto_ns=7567.688 wall_rust_ns=7566.406 wall_ratio=0.999
+
+RUN 5
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8628.875 cpu_rust_ns=8415.375 cpu_ratio=0.976 wall_makoto_ns=8645.875 wall_rust_ns=8430.969 wall_ratio=0.976
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8462.250 cpu_rust_ns=8123.719 cpu_ratio=0.999 wall_makoto_ns=8477.875 wall_rust_ns=8436.188 wall_ratio=0.998
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=10181.031 cpu_rust_ns=10369.812 cpu_ratio=0.991 wall_makoto_ns=10194.000 wall_rust_ns=10382.781 wall_ratio=0.991
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5875.000 cpu_rust_ns=5898.438 cpu_ratio=1.001 wall_makoto_ns=5882.812 wall_rust_ns=5906.250 wall_ratio=1.000
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3234.375 cpu_rust_ns=3223.938 cpu_ratio=0.998 wall_makoto_ns=3248.719 wall_rust_ns=3239.594 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3204.438 cpu_rust_ns=3214.844 cpu_ratio=1.003 wall_makoto_ns=3229.188 wall_rust_ns=3234.375 wall_ratio=1.003
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2325.531 cpu_rust_ns=2328.125 cpu_ratio=0.997 wall_makoto_ns=2335.938 wall_rust_ns=2334.625 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=4967.438 cpu_rust_ns=4984.375 cpu_ratio=1.003 wall_makoto_ns=4986.969 wall_rust_ns=4998.719 wall_ratio=1.003
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8187.500 cpu_rust_ns=8192.688 cpu_ratio=1.003 wall_makoto_ns=8195.312 wall_rust_ns=8201.844 wall_ratio=1.005
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8082.000 cpu_rust_ns=8082.031 cpu_ratio=1.002 wall_makoto_ns=8088.531 wall_rust_ns=8088.562 wall_ratio=1.003
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7114.594 cpu_rust_ns=7143.250 cpu_ratio=1.004 wall_makoto_ns=7123.688 wall_rust_ns=7154.938 wall_ratio=1.004
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7069.000 cpu_rust_ns=7037.781 cpu_ratio=0.998 wall_makoto_ns=7076.812 wall_rust_ns=7046.875 wall_ratio=0.998
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8634.094 cpu_rust_ns=8651.062 cpu_ratio=1.004 wall_makoto_ns=8641.906 wall_rust_ns=8658.875 wall_ratio=1.004
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8673.156 cpu_rust_ns=8744.812 cpu_ratio=1.004 wall_makoto_ns=8680.969 wall_rust_ns=8756.531 wall_ratio=1.004
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=9808.594 cpu_rust_ns=9162.781 cpu_ratio=1.002 wall_makoto_ns=11126.281 wall_rust_ns=9169.250 wall_ratio=1.003
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8875.031 cpu_rust_ns=8859.375 cpu_ratio=0.998 wall_makoto_ns=8882.812 wall_rust_ns=8865.906 wall_ratio=0.998
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=8514.344 cpu_rust_ns=7924.469 cpu_ratio=0.950 wall_makoto_ns=8942.719 wall_rust_ns=7936.219 wall_ratio=0.949
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7700.531 cpu_rust_ns=7703.125 cpu_ratio=1.000 wall_makoto_ns=7708.344 wall_rust_ns=7713.562 wall_ratio=1.000
+
+RUN 6
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=6634.125 cpu_rust_ns=7114.562 cpu_ratio=0.950 wall_makoto_ns=8173.188 wall_rust_ns=8466.156 wall_ratio=0.969
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3434.875 cpu_rust_ns=3470.062 cpu_ratio=1.004 wall_makoto_ns=3445.344 wall_rust_ns=3479.156 wall_ratio=1.004
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5855.500 cpu_rust_ns=5980.469 cpu_ratio=1.022 wall_makoto_ns=5864.562 wall_rust_ns=5989.594 wall_ratio=1.022
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5824.219 cpu_rust_ns=5833.344 cpu_ratio=1.000 wall_makoto_ns=5832.062 wall_rust_ns=5841.125 wall_ratio=1.001
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1611.938 cpu_rust_ns=1610.656 cpu_ratio=0.998 wall_makoto_ns=1619.812 wall_rust_ns=1619.750 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1605.469 cpu_rust_ns=1610.656 cpu_ratio=1.005 wall_makoto_ns=1614.625 wall_rust_ns=1618.500 wall_ratio=1.003
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2306.000 cpu_rust_ns=2299.500 cpu_ratio=0.999 wall_makoto_ns=2315.125 wall_rust_ns=2307.281 wall_ratio=0.999
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=4958.344 cpu_rust_ns=4975.250 cpu_ratio=1.002 wall_makoto_ns=4975.250 wall_rust_ns=4993.469 wall_ratio=1.002
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=7944.000 cpu_rust_ns=8067.719 cpu_ratio=1.014 wall_makoto_ns=7950.531 wall_rust_ns=8076.844 wall_ratio=1.013
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=7993.469 cpu_rust_ns=7997.375 cpu_ratio=1.001 wall_makoto_ns=8001.312 wall_rust_ns=8005.219 wall_ratio=1.001
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7143.250 cpu_rust_ns=7250.000 cpu_ratio=1.008 wall_makoto_ns=7153.625 wall_rust_ns=7259.125 wall_ratio=1.007
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7097.656 cpu_rust_ns=7040.375 cpu_ratio=1.000 wall_makoto_ns=7106.750 wall_rust_ns=7049.469 wall_ratio=1.000
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8524.750 cpu_rust_ns=8671.875 cpu_ratio=1.018 wall_makoto_ns=8531.250 wall_rust_ns=8679.688 wall_ratio=1.018
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8610.656 cpu_rust_ns=8612.000 cpu_ratio=0.999 wall_makoto_ns=8618.500 wall_rust_ns=8622.438 wall_ratio=0.999
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=16760.406 cpu_rust_ns=21259.125 cpu_ratio=1.000 wall_makoto_ns=21350.250 wall_rust_ns=21274.719 wall_ratio=1.002
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8852.875 cpu_rust_ns=8891.938 cpu_ratio=1.003 wall_makoto_ns=8859.375 wall_rust_ns=8899.719 wall_ratio=1.003
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7453.094 cpu_rust_ns=7662.781 cpu_ratio=1.030 wall_makoto_ns=7460.969 wall_rust_ns=7673.156 wall_ratio=1.030
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=8208.375 cpu_rust_ns=9510.438 cpu_ratio=0.998 wall_makoto_ns=8214.844 wall_rust_ns=12265.625 wall_ratio=0.999
+
+RUN 7
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8416.688 cpu_rust_ns=9162.750 cpu_ratio=1.088 wall_makoto_ns=8433.625 wall_rust_ns=9175.781 wall_ratio=1.088
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3774.750 cpu_rust_ns=3777.344 cpu_ratio=1.000 wall_makoto_ns=3782.562 wall_rust_ns=3785.156 wall_ratio=1.001
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5845.031 cpu_rust_ns=5937.500 cpu_ratio=1.018 wall_makoto_ns=5854.156 wall_rust_ns=5946.625 wall_ratio=1.018
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5928.375 cpu_rust_ns=5914.062 cpu_ratio=0.997 wall_makoto_ns=5938.812 wall_rust_ns=5923.156 wall_ratio=0.999
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1597.656 cpu_rust_ns=1600.250 cpu_ratio=1.002 wall_makoto_ns=1605.469 wall_rust_ns=1608.094 wall_ratio=1.002
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1605.469 cpu_rust_ns=1600.281 cpu_ratio=0.994 wall_makoto_ns=1614.562 wall_rust_ns=1609.375 wall_ratio=0.996
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2295.594 cpu_rust_ns=2289.062 cpu_ratio=0.998 wall_makoto_ns=2302.062 wall_rust_ns=2295.594 wall_ratio=0.997
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2289.062 cpu_rust_ns=2281.250 cpu_ratio=0.997 wall_makoto_ns=2295.562 wall_rust_ns=2289.062 wall_ratio=0.997
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8039.062 cpu_rust_ns=8125.031 cpu_ratio=1.010 wall_makoto_ns=8046.875 wall_rust_ns=8132.812 wall_ratio=1.010
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8050.750 cpu_rust_ns=8039.062 cpu_ratio=0.998 wall_makoto_ns=8056.000 wall_rust_ns=8048.156 wall_ratio=0.999
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7324.188 cpu_rust_ns=7149.750 cpu_ratio=0.978 wall_makoto_ns=7333.312 wall_rust_ns=7160.156 wall_ratio=0.978
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7154.938 cpu_rust_ns=7157.531 cpu_ratio=1.001 wall_makoto_ns=7164.062 wall_rust_ns=7166.656 wall_ratio=1.000
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8490.844 cpu_rust_ns=8641.906 cpu_ratio=1.017 wall_makoto_ns=8497.406 wall_rust_ns=8648.438 wall_ratio=1.017
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8671.844 cpu_rust_ns=8658.844 cpu_ratio=0.999 wall_makoto_ns=8680.969 wall_rust_ns=8667.969 wall_ratio=0.999
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8819.031 cpu_rust_ns=8877.625 cpu_ratio=1.007 wall_makoto_ns=8828.125 wall_rust_ns=8884.125 wall_ratio=1.008
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8972.656 cpu_rust_ns=8973.969 cpu_ratio=1.001 wall_makoto_ns=8983.094 wall_rust_ns=8983.062 wall_ratio=1.001
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7707.031 cpu_rust_ns=7986.969 cpu_ratio=0.985 wall_makoto_ns=7720.062 wall_rust_ns=7997.406 wall_ratio=0.985
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7657.562 cpu_rust_ns=7643.250 cpu_ratio=0.998 wall_makoto_ns=7666.656 wall_rust_ns=7651.031 wall_ratio=0.998
+
+RUN 8
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8707.062 cpu_rust_ns=8371.094 cpu_ratio=0.961 wall_makoto_ns=8725.250 wall_rust_ns=8389.312 wall_ratio=0.961
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3760.438 cpu_rust_ns=3763.031 cpu_ratio=1.000 wall_makoto_ns=3768.250 wall_rust_ns=3772.156 wall_ratio=1.000
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=13453.125 cpu_rust_ns=13895.812 cpu_ratio=1.013 wall_makoto_ns=13472.688 wall_rust_ns=13911.469 wall_ratio=1.014
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5854.188 cpu_rust_ns=6040.344 cpu_ratio=1.001 wall_makoto_ns=5863.281 wall_rust_ns=6960.969 wall_ratio=1.001
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1583.312 cpu_rust_ns=1580.719 cpu_ratio=1.000 wall_makoto_ns=1591.156 wall_rust_ns=1588.562 wall_ratio=1.001
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1583.312 cpu_rust_ns=1588.531 cpu_ratio=1.001 wall_makoto_ns=1591.125 wall_rust_ns=1595.031 wall_ratio=1.001
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2281.250 cpu_rust_ns=2283.875 cpu_ratio=0.999 wall_makoto_ns=2287.750 wall_rust_ns=2290.375 wall_ratio=0.999
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2307.312 cpu_rust_ns=2308.625 cpu_ratio=1.002 wall_makoto_ns=2315.094 wall_rust_ns=2316.406 wall_ratio=1.002
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8080.688 cpu_rust_ns=8158.844 cpu_ratio=1.008 wall_makoto_ns=8089.875 wall_rust_ns=8166.688 wall_ratio=1.008
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8105.500 cpu_rust_ns=8104.156 cpu_ratio=1.000 wall_makoto_ns=8113.281 wall_rust_ns=8114.594 wall_ratio=1.000
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7796.875 cpu_rust_ns=9454.406 cpu_ratio=0.999 wall_makoto_ns=7807.281 wall_rust_ns=12677.062 wall_ratio=0.997
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=18050.781 cpu_rust_ns=18026.031 cpu_ratio=1.000 wall_makoto_ns=18085.938 wall_rust_ns=18043.000 wall_ratio=1.001
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=9022.125 cpu_rust_ns=8743.500 cpu_ratio=1.007 wall_makoto_ns=9157.562 wall_rust_ns=8869.812 wall_ratio=1.007
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8561.219 cpu_rust_ns=8554.688 cpu_ratio=0.999 wall_makoto_ns=8571.594 wall_rust_ns=8562.500 wall_ratio=1.000
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8816.406 cpu_rust_ns=8867.219 cpu_ratio=1.006 wall_makoto_ns=8822.906 wall_rust_ns=8873.688 wall_ratio=1.006
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8819.031 cpu_rust_ns=8835.938 cpu_ratio=1.003 wall_makoto_ns=8828.125 wall_rust_ns=8850.250 wall_ratio=1.003
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7670.594 cpu_rust_ns=7786.469 cpu_ratio=0.985 wall_makoto_ns=7678.375 wall_rust_ns=7798.188 wall_ratio=0.985
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=8102.844 cpu_rust_ns=7925.781 cpu_ratio=1.000 wall_makoto_ns=8111.969 wall_rust_ns=7937.500 wall_ratio=1.000
+
+RUN 9
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=4161.469 cpu_rust_ns=4167.969 cpu_ratio=1.036 wall_makoto_ns=4171.875 wall_rust_ns=4174.500 wall_ratio=1.027
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3556.000 cpu_rust_ns=3597.688 cpu_ratio=1.000 wall_makoto_ns=3565.094 wall_rust_ns=3605.469 wall_ratio=1.001
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5971.344 cpu_rust_ns=5964.844 cpu_ratio=0.999 wall_makoto_ns=5981.781 wall_rust_ns=5973.969 wall_ratio=0.999
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=13862.000 cpu_rust_ns=13885.406 cpu_ratio=1.000 wall_makoto_ns=13891.938 wall_rust_ns=13902.344 wall_ratio=0.999
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1641.938 cpu_rust_ns=1643.219 cpu_ratio=1.002 wall_makoto_ns=1651.031 wall_rust_ns=1653.656 wall_ratio=1.003
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3225.281 cpu_rust_ns=3216.156 cpu_ratio=1.000 wall_makoto_ns=3240.875 wall_rust_ns=3233.094 wall_ratio=1.000
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=4980.469 cpu_rust_ns=4981.750 cpu_ratio=0.999 wall_makoto_ns=4996.094 wall_rust_ns=4996.094 wall_ratio=0.999
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2290.344 cpu_rust_ns=2289.062 cpu_ratio=1.000 wall_makoto_ns=2296.875 wall_rust_ns=2299.500 wall_ratio=0.999
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8115.906 cpu_rust_ns=8049.500 cpu_ratio=0.992 wall_makoto_ns=8122.375 wall_rust_ns=8058.594 wall_ratio=0.992
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8087.250 cpu_rust_ns=8070.312 cpu_ratio=0.999 wall_makoto_ns=8097.688 wall_rust_ns=8080.719 wall_ratio=0.999
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7360.688 cpu_rust_ns=7078.125 cpu_ratio=0.984 wall_makoto_ns=7369.812 wall_rust_ns=7085.906 wall_ratio=0.983
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7016.938 cpu_rust_ns=7005.219 cpu_ratio=0.999 wall_makoto_ns=7024.750 wall_rust_ns=7011.719 wall_ratio=0.999
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8574.219 cpu_rust_ns=8602.844 cpu_ratio=1.000 wall_makoto_ns=8583.312 wall_rust_ns=8613.281 wall_ratio=1.000
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8617.156 cpu_rust_ns=8610.656 cpu_ratio=1.000 wall_makoto_ns=8626.312 wall_rust_ns=8617.219 wall_ratio=1.000
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8761.688 cpu_rust_ns=8790.375 cpu_ratio=1.005 wall_makoto_ns=8768.250 wall_rust_ns=8798.188 wall_ratio=1.005
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8903.625 cpu_rust_ns=8937.500 cpu_ratio=1.002 wall_makoto_ns=8912.781 wall_rust_ns=8946.656 wall_ratio=1.002
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7705.719 cpu_rust_ns=7561.219 cpu_ratio=0.983 wall_makoto_ns=7714.875 wall_rust_ns=7569.000 wall_ratio=0.984
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7540.375 cpu_rust_ns=7537.750 cpu_ratio=1.000 wall_makoto_ns=7548.156 wall_rust_ns=7546.875 wall_ratio=1.000
+
+RUN 10
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8252.625 cpu_rust_ns=9101.562 cpu_ratio=1.114 wall_makoto_ns=8276.062 wall_rust_ns=9118.469 wall_ratio=1.109
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3712.250 cpu_rust_ns=3723.938 cpu_ratio=1.003 wall_makoto_ns=3720.062 wall_rust_ns=3731.812 wall_ratio=1.003
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5902.344 cpu_rust_ns=5904.969 cpu_ratio=1.001 wall_makoto_ns=5911.438 wall_rust_ns=5912.750 wall_ratio=1.001
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5898.438 cpu_rust_ns=5911.469 cpu_ratio=1.002 wall_makoto_ns=5907.562 wall_rust_ns=5919.281 wall_ratio=1.002
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3272.125 cpu_rust_ns=3249.969 cpu_ratio=0.994 wall_makoto_ns=3290.375 wall_rust_ns=3265.656 wall_ratio=0.994
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1604.156 cpu_rust_ns=1606.750 cpu_ratio=1.002 wall_makoto_ns=1613.281 wall_rust_ns=1614.594 wall_ratio=1.002
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=4937.500 cpu_rust_ns=4949.219 cpu_ratio=1.002 wall_makoto_ns=4951.844 wall_rust_ns=4964.844 wall_ratio=1.002
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2273.438 cpu_rust_ns=2273.438 cpu_ratio=0.998 wall_makoto_ns=2281.250 wall_rust_ns=2279.969 wall_ratio=0.998
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8247.375 cpu_rust_ns=8449.219 cpu_ratio=1.018 wall_makoto_ns=8256.500 wall_rust_ns=8457.031 wall_ratio=1.018
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=7980.469 cpu_rust_ns=7989.594 cpu_ratio=1.000 wall_makoto_ns=7985.688 wall_rust_ns=7997.406 wall_ratio=1.001
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7106.781 cpu_rust_ns=7065.094 cpu_ratio=0.994 wall_makoto_ns=7115.875 wall_rust_ns=7072.938 wall_ratio=0.993
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7136.688 cpu_rust_ns=7110.656 cpu_ratio=0.999 wall_makoto_ns=7144.531 wall_rust_ns=7119.812 wall_ratio=0.999
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8562.500 cpu_rust_ns=8522.156 cpu_ratio=0.993 wall_makoto_ns=8572.906 wall_rust_ns=8532.562 wall_ratio=0.994
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8578.125 cpu_rust_ns=8641.938 cpu_ratio=1.000 wall_makoto_ns=8587.250 wall_rust_ns=8656.219 wall_ratio=1.000
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8931.000 cpu_rust_ns=8877.594 cpu_ratio=0.997 wall_makoto_ns=8938.812 wall_rust_ns=8886.750 wall_ratio=0.997
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8865.906 cpu_rust_ns=8872.375 cpu_ratio=1.000 wall_makoto_ns=8875.031 wall_rust_ns=8881.500 wall_ratio=1.000
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7688.812 cpu_rust_ns=8165.375 cpu_ratio=1.062 wall_makoto_ns=7696.625 wall_rust_ns=8173.188 wall_ratio=1.062
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7743.500 cpu_rust_ns=7733.062 cpu_ratio=0.999 wall_makoto_ns=7751.281 wall_rust_ns=7740.875 wall_ratio=0.999
+
+RUN 11
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8833.375 cpu_rust_ns=8239.594 cpu_ratio=0.932 wall_makoto_ns=8858.094 wall_rust_ns=8255.219 wall_ratio=0.932
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8312.500 cpu_rust_ns=8279.969 cpu_ratio=1.000 wall_makoto_ns=8401.031 wall_rust_ns=8300.750 wall_ratio=1.000
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=13721.344 cpu_rust_ns=14079.438 cpu_ratio=1.002 wall_makoto_ns=14040.344 wall_rust_ns=14096.312 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5841.125 cpu_rust_ns=5838.562 cpu_ratio=0.999 wall_makoto_ns=5850.281 wall_rust_ns=5848.938 wall_ratio=0.999
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3208.312 cpu_rust_ns=3317.688 cpu_ratio=1.001 wall_makoto_ns=3225.250 wall_rust_ns=3464.844 wall_ratio=1.000
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3181.000 cpu_rust_ns=3197.938 cpu_ratio=1.001 wall_makoto_ns=3196.625 wall_rust_ns=3213.562 wall_ratio=1.001
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2292.969 cpu_rust_ns=2289.062 cpu_ratio=0.996 wall_makoto_ns=2302.062 wall_rust_ns=2296.875 wall_ratio=0.996
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2270.875 cpu_rust_ns=2268.188 cpu_ratio=0.998 wall_makoto_ns=2281.250 wall_rust_ns=2276.031 wall_ratio=0.997
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8718.750 cpu_rust_ns=11223.969 cpu_ratio=0.993 wall_makoto_ns=8726.562 wall_rust_ns=13552.125 wall_ratio=0.993
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8080.719 cpu_rust_ns=8389.312 cpu_ratio=0.999 wall_makoto_ns=8095.062 wall_rust_ns=13484.375 wall_ratio=0.999
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=18239.562 cpu_rust_ns=18309.875 cpu_ratio=0.988 wall_makoto_ns=18264.344 wall_rust_ns=18428.375 wall_ratio=1.039
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7087.250 cpu_rust_ns=7080.688 cpu_ratio=1.000 wall_makoto_ns=7095.062 wall_rust_ns=7085.938 wall_ratio=1.000
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8656.219 cpu_rust_ns=8675.781 cpu_ratio=1.007 wall_makoto_ns=8664.031 wall_rust_ns=8686.188 wall_ratio=1.007
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8558.594 cpu_rust_ns=8559.906 cpu_ratio=1.000 wall_makoto_ns=8575.531 wall_rust_ns=8567.688 wall_ratio=1.000
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=9858.062 cpu_rust_ns=9852.875 cpu_ratio=1.005 wall_makoto_ns=10925.781 wall_rust_ns=12842.438 wall_ratio=1.007
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8936.219 cpu_rust_ns=8949.219 cpu_ratio=1.000 wall_makoto_ns=8944.031 wall_rust_ns=8958.344 wall_ratio=1.000
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7460.938 cpu_rust_ns=7536.469 cpu_ratio=1.010 wall_makoto_ns=7471.344 wall_rust_ns=7544.281 wall_ratio=1.010
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7666.688 cpu_rust_ns=7626.312 cpu_ratio=0.999 wall_makoto_ns=7674.469 wall_rust_ns=7638.000 wall_ratio=0.999
+
+RUN 12
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=9506.500 cpu_rust_ns=9518.219 cpu_ratio=0.988 wall_makoto_ns=9528.656 wall_rust_ns=9690.094 wall_ratio=0.988
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3483.094 cpu_rust_ns=3490.906 cpu_ratio=1.000 wall_makoto_ns=3490.906 wall_rust_ns=3500.000 wall_ratio=1.001
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5955.719 cpu_rust_ns=6005.219 cpu_ratio=1.008 wall_makoto_ns=5963.562 wall_rust_ns=6011.688 wall_ratio=1.008
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5820.344 cpu_rust_ns=5851.531 cpu_ratio=1.000 wall_makoto_ns=5830.719 wall_rust_ns=5858.062 wall_ratio=0.999
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1609.344 cpu_rust_ns=1613.281 cpu_ratio=1.001 wall_makoto_ns=1618.500 wall_rust_ns=1622.406 wall_ratio=1.000
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1622.375 cpu_rust_ns=1612.000 cpu_ratio=0.999 wall_makoto_ns=1632.812 wall_rust_ns=1621.125 wall_ratio=0.998
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2298.188 cpu_rust_ns=2296.875 cpu_ratio=1.001 wall_makoto_ns=2307.281 wall_rust_ns=2304.688 wall_ratio=1.000
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2292.969 cpu_rust_ns=2302.062 cpu_ratio=1.001 wall_makoto_ns=2302.094 wall_rust_ns=2309.906 wall_ratio=1.001
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8216.156 cpu_rust_ns=8220.031 cpu_ratio=1.000 wall_makoto_ns=8225.281 wall_rust_ns=8227.844 wall_ratio=0.999
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8023.438 cpu_rust_ns=8016.906 cpu_ratio=1.000 wall_makoto_ns=8031.250 wall_rust_ns=8026.062 wall_ratio=1.000
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=6996.094 cpu_rust_ns=7342.438 cpu_ratio=1.048 wall_makoto_ns=7003.938 wall_rust_ns=7348.969 wall_ratio=1.047
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7246.094 cpu_rust_ns=7196.594 cpu_ratio=0.999 wall_makoto_ns=7257.812 wall_rust_ns=7203.125 wall_ratio=0.999
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8524.719 cpu_rust_ns=8587.250 cpu_ratio=1.009 wall_makoto_ns=8532.531 wall_rust_ns=8597.656 wall_ratio=1.009
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8510.438 cpu_rust_ns=8528.625 cpu_ratio=0.999 wall_makoto_ns=8519.500 wall_rust_ns=8536.469 wall_ratio=0.999
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8981.781 cpu_rust_ns=9046.844 cpu_ratio=1.006 wall_makoto_ns=8992.188 wall_rust_ns=9054.688 wall_ratio=1.007
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8884.125 cpu_rust_ns=8895.844 cpu_ratio=0.999 wall_makoto_ns=8893.219 wall_rust_ns=8906.219 wall_ratio=1.000
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7455.719 cpu_rust_ns=7984.344 cpu_ratio=1.070 wall_makoto_ns=7463.531 wall_rust_ns=7990.906 wall_ratio=1.070
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7748.719 cpu_rust_ns=7760.406 cpu_ratio=1.000 wall_makoto_ns=7756.500 wall_rust_ns=7770.844 wall_ratio=1.000
+
+RUN 13
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3940.062 cpu_rust_ns=3557.312 cpu_ratio=0.904 wall_makoto_ns=3949.219 wall_rust_ns=3565.125 wall_ratio=0.904
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=4036.469 cpu_rust_ns=4023.438 cpu_ratio=1.003 wall_makoto_ns=4044.250 wall_rust_ns=4031.250 wall_ratio=1.003
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=6093.781 cpu_rust_ns=5942.719 cpu_ratio=0.990 wall_makoto_ns=6105.469 wall_rust_ns=5950.531 wall_ratio=0.989
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5868.469 cpu_rust_ns=5868.500 cpu_ratio=1.001 wall_makoto_ns=5876.312 wall_rust_ns=5876.281 wall_ratio=1.001
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1598.938 cpu_rust_ns=1596.312 cpu_ratio=1.000 wall_makoto_ns=1606.750 wall_rust_ns=1601.562 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3214.844 cpu_rust_ns=3223.969 cpu_ratio=1.000 wall_makoto_ns=3233.062 wall_rust_ns=3240.875 wall_ratio=1.000
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=4964.844 cpu_rust_ns=4994.781 cpu_ratio=1.004 wall_makoto_ns=4980.438 wall_rust_ns=5011.719 wall_ratio=1.004
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2300.781 cpu_rust_ns=2304.688 cpu_ratio=1.002 wall_makoto_ns=2309.875 wall_rust_ns=2315.125 wall_ratio=1.000
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8070.312 cpu_rust_ns=7988.281 cpu_ratio=0.988 wall_makoto_ns=8079.438 wall_rust_ns=7996.062 wall_ratio=0.988
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8036.469 cpu_rust_ns=8037.750 cpu_ratio=1.000 wall_makoto_ns=8044.312 wall_rust_ns=8045.562 wall_ratio=1.000
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=16380.188 cpu_rust_ns=11533.875 cpu_ratio=1.005 wall_makoto_ns=17604.188 wall_rust_ns=14199.219 wall_ratio=1.006
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7052.062 cpu_rust_ns=7050.750 cpu_ratio=1.001 wall_makoto_ns=7061.188 wall_rust_ns=7059.906 wall_ratio=1.001
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8609.375 cpu_rust_ns=8755.219 cpu_ratio=1.016 wall_makoto_ns=8617.188 wall_rust_ns=8764.312 wall_ratio=1.016
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8493.469 cpu_rust_ns=8489.594 cpu_ratio=1.001 wall_makoto_ns=8502.625 wall_rust_ns=8497.406 wall_ratio=1.001
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8877.562 cpu_rust_ns=8957.062 cpu_ratio=1.009 wall_makoto_ns=8885.438 wall_rust_ns=8963.531 wall_ratio=1.009
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=21036.438 cpu_rust_ns=18217.469 cpu_ratio=0.998 wall_makoto_ns=21095.062 wall_rust_ns=21029.969 wall_ratio=0.999
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=20434.906 cpu_rust_ns=18559.906 cpu_ratio=1.027 wall_makoto_ns=20707.000 wall_rust_ns=21305.969 wall_ratio=1.073
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7979.156 cpu_rust_ns=8559.875 cpu_ratio=1.003 wall_makoto_ns=8216.156 wall_rust_ns=8852.844 wall_ratio=1.002
+
+RUN 14
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8473.969 cpu_rust_ns=8661.469 cpu_ratio=0.952 wall_makoto_ns=8493.469 wall_rust_ns=8781.250 wall_ratio=0.982
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=4102.844 cpu_rust_ns=4244.781 cpu_ratio=0.999 wall_makoto_ns=4201.844 wall_rust_ns=4828.125 wall_ratio=1.000
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5837.219 cpu_rust_ns=6026.031 cpu_ratio=1.035 wall_makoto_ns=5842.469 wall_rust_ns=6033.875 wall_ratio=1.035
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=14473.969 cpu_rust_ns=14795.594 cpu_ratio=0.995 wall_makoto_ns=14778.656 wall_rust_ns=15117.156 wall_ratio=0.996
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1600.250 cpu_rust_ns=1596.375 cpu_ratio=0.998 wall_makoto_ns=1609.375 wall_rust_ns=1604.156 wall_ratio=0.997
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1593.750 cpu_rust_ns=1591.156 cpu_ratio=1.000 wall_makoto_ns=1601.562 wall_rust_ns=1600.281 wall_ratio=1.000
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2278.625 cpu_rust_ns=2278.625 cpu_ratio=0.999 wall_makoto_ns=2287.781 wall_rust_ns=2286.500 wall_ratio=0.999
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2279.938 cpu_rust_ns=2278.625 cpu_ratio=1.000 wall_makoto_ns=2286.469 wall_rust_ns=2289.062 wall_ratio=0.999
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8016.938 cpu_rust_ns=8115.906 cpu_ratio=1.012 wall_makoto_ns=8024.750 wall_rust_ns=8127.625 wall_ratio=1.012
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8109.375 cpu_rust_ns=8102.875 cpu_ratio=1.000 wall_makoto_ns=8119.781 wall_rust_ns=8112.000 wall_ratio=1.000
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=6990.906 cpu_rust_ns=7067.719 cpu_ratio=1.011 wall_makoto_ns=6997.406 wall_rust_ns=7076.812 wall_ratio=1.011
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7291.688 cpu_rust_ns=7208.344 cpu_ratio=1.001 wall_makoto_ns=7303.406 wall_rust_ns=7217.469 wall_ratio=1.001
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8471.344 cpu_rust_ns=8542.969 cpu_ratio=1.008 wall_makoto_ns=8479.188 wall_rust_ns=8553.375 wall_ratio=1.009
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=20471.344 cpu_rust_ns=20365.875 cpu_ratio=0.999 wall_makoto_ns=20630.250 wall_rust_ns=20382.812 wall_ratio=0.999
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8891.938 cpu_rust_ns=8847.656 cpu_ratio=0.995 wall_makoto_ns=8901.062 wall_rust_ns=8856.781 wall_ratio=0.995
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=14572.906 cpu_rust_ns=11472.625 cpu_ratio=0.999 wall_makoto_ns=15237.000 wall_rust_ns=13813.812 wall_ratio=0.999
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=8119.812 cpu_rust_ns=7740.906 cpu_ratio=0.941 wall_makoto_ns=8128.906 wall_rust_ns=7753.906 wall_ratio=0.939
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7557.312 cpu_rust_ns=7552.125 cpu_ratio=1.000 wall_makoto_ns=7565.062 wall_rust_ns=7559.875 wall_ratio=1.000
+
+RUN 15
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3701.844 cpu_rust_ns=4124.969 cpu_ratio=1.120 wall_makoto_ns=3713.531 wall_rust_ns=4132.844 wall_ratio=1.119
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3237.000 cpu_rust_ns=3216.156 cpu_ratio=0.998 wall_makoto_ns=3247.406 wall_rust_ns=3223.969 wall_ratio=0.998
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5867.188 cpu_rust_ns=5915.375 cpu_ratio=1.008 wall_makoto_ns=5875.000 wall_rust_ns=5923.156 wall_ratio=1.008
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5874.969 cpu_rust_ns=5861.969 cpu_ratio=1.001 wall_makoto_ns=5885.438 wall_rust_ns=5872.375 wall_ratio=1.000
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1588.562 cpu_rust_ns=1591.125 cpu_ratio=0.998 wall_makoto_ns=1596.375 wall_rust_ns=1598.938 wall_ratio=0.999
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1578.125 cpu_rust_ns=1578.125 cpu_ratio=0.998 wall_makoto_ns=1585.938 wall_rust_ns=1588.531 wall_ratio=0.998
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2277.344 cpu_rust_ns=2268.219 cpu_ratio=0.996 wall_makoto_ns=2286.500 wall_rust_ns=2276.062 wall_ratio=0.997
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2268.219 cpu_rust_ns=2273.438 cpu_ratio=1.002 wall_makoto_ns=2276.062 wall_rust_ns=2281.250 wall_ratio=1.002
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=7958.344 cpu_rust_ns=8042.938 cpu_ratio=1.011 wall_makoto_ns=7968.719 wall_rust_ns=8049.500 wall_ratio=1.011
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=7867.188 cpu_rust_ns=7864.562 cpu_ratio=1.000 wall_makoto_ns=7873.688 wall_rust_ns=7871.094 wall_ratio=1.000
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=17895.875 cpu_rust_ns=17721.344 cpu_ratio=1.013 wall_makoto_ns=17914.062 wall_rust_ns=17739.562 wall_ratio=1.015
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=6941.406 cpu_rust_ns=6927.125 cpu_ratio=1.000 wall_makoto_ns=6950.500 wall_rust_ns=6936.188 wall_ratio=1.000
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=9119.781 cpu_rust_ns=9166.656 cpu_ratio=1.005 wall_makoto_ns=9130.188 wall_rust_ns=9624.969 wall_ratio=1.005
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8451.812 cpu_rust_ns=8447.906 cpu_ratio=1.000 wall_makoto_ns=8459.625 wall_rust_ns=8457.031 wall_ratio=1.000
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8770.844 cpu_rust_ns=8885.438 cpu_ratio=1.015 wall_makoto_ns=8781.250 wall_rust_ns=8894.531 wall_ratio=1.015
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8817.719 cpu_rust_ns=8819.000 cpu_ratio=0.999 wall_makoto_ns=8825.531 wall_rust_ns=8828.094 wall_ratio=0.999
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7563.812 cpu_rust_ns=7602.875 cpu_ratio=1.033 wall_makoto_ns=7571.625 wall_rust_ns=7613.281 wall_ratio=1.033
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7479.188 cpu_rust_ns=7459.656 cpu_ratio=0.999 wall_makoto_ns=7486.969 wall_rust_ns=7468.750 wall_ratio=0.999
+
+RUN 16
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8979.188 cpu_rust_ns=8369.781 cpu_ratio=0.946 wall_makoto_ns=8994.812 wall_rust_ns=8385.406 wall_ratio=0.946
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3480.469 cpu_rust_ns=3476.562 cpu_ratio=1.000 wall_makoto_ns=3488.250 wall_rust_ns=3483.062 wall_ratio=0.999
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5955.719 cpu_rust_ns=5979.188 cpu_ratio=1.004 wall_makoto_ns=5967.438 wall_rust_ns=5985.688 wall_ratio=1.003
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5884.125 cpu_rust_ns=5885.438 cpu_ratio=1.001 wall_makoto_ns=5891.938 wall_rust_ns=5894.562 wall_ratio=1.001
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1583.312 cpu_rust_ns=1583.375 cpu_ratio=1.000 wall_makoto_ns=1591.188 wall_rust_ns=1593.750 wall_ratio=1.000
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1583.312 cpu_rust_ns=1585.938 cpu_ratio=0.998 wall_makoto_ns=1592.469 wall_rust_ns=1593.750 wall_ratio=1.000
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=4959.625 cpu_rust_ns=4958.312 cpu_ratio=1.001 wall_makoto_ns=4977.844 wall_rust_ns=4975.250 wall_ratio=1.001
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2287.781 cpu_rust_ns=2283.844 cpu_ratio=0.998 wall_makoto_ns=2298.188 wall_rust_ns=2291.625 wall_ratio=0.998
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=7914.062 cpu_rust_ns=7946.594 cpu_ratio=1.009 wall_makoto_ns=7923.156 wall_rust_ns=7953.125 wall_ratio=1.009
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8042.969 cpu_rust_ns=8031.250 cpu_ratio=1.000 wall_makoto_ns=8048.188 wall_rust_ns=8040.344 wall_ratio=1.000
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7100.250 cpu_rust_ns=7115.906 cpu_ratio=1.003 wall_makoto_ns=7109.375 wall_rust_ns=7126.312 wall_ratio=1.003
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=6983.094 cpu_rust_ns=6975.250 cpu_ratio=1.001 wall_makoto_ns=6990.906 wall_rust_ns=6983.094 wall_ratio=1.001
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=20606.750 cpu_rust_ns=20811.219 cpu_ratio=1.001 wall_makoto_ns=20621.094 wall_rust_ns=20826.812 wall_ratio=1.001
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8717.438 cpu_rust_ns=9873.719 cpu_ratio=1.001 wall_makoto_ns=8726.562 wall_rust_ns=10867.219 wall_ratio=1.001
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8713.562 cpu_rust_ns=8820.312 cpu_ratio=1.012 wall_makoto_ns=8721.344 wall_rust_ns=8826.812 wall_ratio=1.012
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8893.219 cpu_rust_ns=8897.125 cpu_ratio=1.000 wall_makoto_ns=8901.062 wall_rust_ns=8904.938 wall_ratio=1.000
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7492.188 cpu_rust_ns=7708.344 cpu_ratio=1.030 wall_makoto_ns=7500.000 wall_rust_ns=7717.406 wall_ratio=1.030
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=8420.594 cpu_rust_ns=8036.469 cpu_ratio=0.998 wall_makoto_ns=8429.688 wall_rust_ns=8045.594 wall_ratio=0.998
+
+RUN 17
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=4488.312 cpu_rust_ns=4154.938 cpu_ratio=0.926 wall_makoto_ns=4497.375 wall_rust_ns=4162.781 wall_ratio=0.926
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3924.500 cpu_rust_ns=3929.688 cpu_ratio=1.002 wall_makoto_ns=3932.312 wall_rust_ns=3938.781 wall_ratio=1.001
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5800.781 cpu_rust_ns=5920.562 cpu_ratio=1.019 wall_makoto_ns=5808.594 wall_rust_ns=5928.375 wall_ratio=1.020
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5936.219 cpu_rust_ns=5945.344 cpu_ratio=1.001 wall_makoto_ns=5946.625 wall_rust_ns=5955.750 wall_ratio=1.001
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1604.188 cpu_rust_ns=1602.875 cpu_ratio=0.998 wall_makoto_ns=1614.562 wall_rust_ns=1609.406 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1583.344 cpu_rust_ns=1584.656 cpu_ratio=1.002 wall_makoto_ns=1591.156 wall_rust_ns=1592.438 wall_ratio=1.002
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2305.969 cpu_rust_ns=2296.875 cpu_ratio=0.998 wall_makoto_ns=2316.438 wall_rust_ns=2305.969 wall_ratio=0.997
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=4962.250 cpu_rust_ns=4955.750 cpu_ratio=1.001 wall_makoto_ns=4979.188 wall_rust_ns=4972.625 wall_ratio=1.001
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8066.406 cpu_rust_ns=8191.406 cpu_ratio=1.012 wall_makoto_ns=8075.531 wall_rust_ns=8200.531 wall_ratio=1.013
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8113.281 cpu_rust_ns=8132.812 cpu_ratio=1.000 wall_makoto_ns=8122.375 wall_rust_ns=8139.312 wall_ratio=1.000
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7154.938 cpu_rust_ns=7088.562 cpu_ratio=0.993 wall_makoto_ns=7161.469 wall_rust_ns=7097.656 wall_ratio=0.993
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=6976.562 cpu_rust_ns=6973.969 cpu_ratio=1.002 wall_makoto_ns=6985.656 wall_rust_ns=6980.469 wall_ratio=1.002
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8610.688 cpu_rust_ns=8722.656 cpu_ratio=1.012 wall_makoto_ns=8619.781 wall_rust_ns=8730.469 wall_ratio=1.012
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8587.250 cpu_rust_ns=8605.469 cpu_ratio=1.000 wall_makoto_ns=8595.094 wall_rust_ns=8614.562 wall_ratio=0.999
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8932.281 cpu_rust_ns=9001.312 cpu_ratio=1.012 wall_makoto_ns=8940.094 wall_rust_ns=9010.406 wall_ratio=1.012
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8908.844 cpu_rust_ns=8906.281 cpu_ratio=1.001 wall_makoto_ns=8917.969 wall_rust_ns=8912.750 wall_ratio=1.001
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7826.812 cpu_rust_ns=7486.969 cpu_ratio=0.961 wall_makoto_ns=7835.938 wall_rust_ns=7492.188 wall_ratio=0.961
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=16096.375 cpu_rust_ns=19277.312 cpu_ratio=0.995 wall_makoto_ns=16341.156 wall_rust_ns=19958.344 wall_ratio=0.995
+
+RUN 18
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3576.844 cpu_rust_ns=3585.938 cpu_ratio=1.003 wall_makoto_ns=3587.219 wall_rust_ns=3596.375 wall_ratio=1.003
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3373.688 cpu_rust_ns=3364.562 cpu_ratio=0.999 wall_makoto_ns=3381.500 wall_rust_ns=3372.406 wall_ratio=0.999
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=13696.625 cpu_rust_ns=14044.281 cpu_ratio=1.028 wall_makoto_ns=13760.406 wall_rust_ns=14059.906 wall_ratio=1.028
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5875.000 cpu_rust_ns=5882.781 cpu_ratio=1.002 wall_makoto_ns=5885.438 wall_rust_ns=5890.625 wall_ratio=1.002
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1596.344 cpu_rust_ns=1595.031 cpu_ratio=1.002 wall_makoto_ns=1604.188 wall_rust_ns=1601.562 wall_ratio=1.001
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1583.344 cpu_rust_ns=1583.312 cpu_ratio=1.002 wall_makoto_ns=1591.125 wall_rust_ns=1591.125 wall_ratio=1.002
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2321.625 cpu_rust_ns=2298.188 cpu_ratio=0.999 wall_makoto_ns=2332.031 wall_rust_ns=2304.688 wall_ratio=0.999
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2296.875 cpu_rust_ns=2300.781 cpu_ratio=1.003 wall_makoto_ns=2304.688 wall_rust_ns=2309.875 wall_ratio=1.002
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8072.938 cpu_rust_ns=8144.531 cpu_ratio=1.007 wall_makoto_ns=8079.406 wall_rust_ns=8151.062 wall_ratio=1.008
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8408.844 cpu_rust_ns=9583.312 cpu_ratio=0.999 wall_makoto_ns=8416.688 wall_rust_ns=10462.219 wall_ratio=0.999
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7005.188 cpu_rust_ns=7087.250 cpu_ratio=1.012 wall_makoto_ns=7013.000 wall_rust_ns=7095.062 wall_ratio=1.012
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=6971.344 cpu_rust_ns=6980.438 cpu_ratio=1.001 wall_makoto_ns=6977.844 wall_rust_ns=6989.594 wall_ratio=1.001
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8509.125 cpu_rust_ns=8554.719 cpu_ratio=1.004 wall_makoto_ns=8516.938 wall_rust_ns=8563.812 wall_ratio=1.004
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8565.062 cpu_rust_ns=8542.969 cpu_ratio=0.999 wall_makoto_ns=8572.938 wall_rust_ns=8549.500 wall_ratio=0.999
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=10119.812 cpu_rust_ns=10145.812 cpu_ratio=1.004 wall_makoto_ns=11157.531 wall_rust_ns=11095.031 wall_ratio=1.003
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8804.688 cpu_rust_ns=8813.781 cpu_ratio=1.000 wall_makoto_ns=8812.500 wall_rust_ns=8821.625 wall_ratio=1.000
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7406.250 cpu_rust_ns=7645.812 cpu_ratio=1.029 wall_makoto_ns=7415.344 wall_rust_ns=7656.250 wall_ratio=1.029
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7817.688 cpu_rust_ns=7847.656 cpu_ratio=1.001 wall_makoto_ns=7828.125 wall_rust_ns=7858.062 wall_ratio=1.001
+
+RUN 19
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8921.875 cpu_rust_ns=8240.906 cpu_ratio=0.923 wall_makoto_ns=8940.094 wall_rust_ns=8255.188 wall_ratio=0.923
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3681.000 cpu_rust_ns=3674.500 cpu_ratio=0.998 wall_makoto_ns=3690.094 wall_rust_ns=3683.594 wall_ratio=0.998
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5841.156 cpu_rust_ns=5878.906 cpu_ratio=1.006 wall_makoto_ns=5851.531 wall_rust_ns=5888.000 wall_ratio=1.006
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5877.594 cpu_rust_ns=5858.062 cpu_ratio=0.996 wall_makoto_ns=5884.125 wall_rust_ns=5865.875 wall_ratio=0.996
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3237.000 cpu_rust_ns=3236.938 cpu_ratio=1.002 wall_makoto_ns=3253.906 wall_rust_ns=3252.562 wall_ratio=1.002
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1598.938 cpu_rust_ns=1596.375 cpu_ratio=1.000 wall_makoto_ns=1606.750 wall_rust_ns=1604.188 wall_ratio=1.000
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2302.094 cpu_rust_ns=2294.281 cpu_ratio=0.998 wall_makoto_ns=2309.938 wall_rust_ns=2304.688 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2294.250 cpu_rust_ns=2296.875 cpu_ratio=1.001 wall_makoto_ns=2300.781 wall_rust_ns=2304.688 wall_ratio=1.000
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=7976.562 cpu_rust_ns=8104.156 cpu_ratio=1.017 wall_makoto_ns=7985.656 wall_rust_ns=8113.281 wall_ratio=1.017
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8052.094 cpu_rust_ns=8098.969 cpu_ratio=0.999 wall_makoto_ns=8059.875 wall_rust_ns=8108.062 wall_ratio=0.999
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7049.469 cpu_rust_ns=7188.812 cpu_ratio=1.017 wall_makoto_ns=7058.562 wall_rust_ns=7197.906 wall_ratio=1.018
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7171.875 cpu_rust_ns=7201.812 cpu_ratio=1.001 wall_makoto_ns=7178.375 wall_rust_ns=7210.938 wall_ratio=1.001
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8605.469 cpu_rust_ns=8604.188 cpu_ratio=0.997 wall_makoto_ns=8614.594 wall_rust_ns=8611.969 wall_ratio=0.997
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8562.500 cpu_rust_ns=8572.938 cpu_ratio=0.999 wall_makoto_ns=8569.031 wall_rust_ns=8582.031 wall_ratio=0.998
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8875.000 cpu_rust_ns=8847.688 cpu_ratio=0.997 wall_makoto_ns=8884.125 wall_rust_ns=8855.469 wall_ratio=0.997
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8786.438 cpu_rust_ns=8802.094 cpu_ratio=1.002 wall_makoto_ns=8795.562 wall_rust_ns=8811.188 wall_ratio=1.002
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7333.344 cpu_rust_ns=7714.875 cpu_ratio=1.048 wall_makoto_ns=7338.531 wall_rust_ns=7725.281 wall_ratio=1.048
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7276.062 cpu_rust_ns=7281.250 cpu_ratio=1.001 wall_makoto_ns=7283.844 wall_rust_ns=7289.062 wall_ratio=1.001
+
+RUN 20
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=9027.375 cpu_rust_ns=9309.906 cpu_ratio=1.038 wall_makoto_ns=9048.156 wall_rust_ns=9326.812 wall_ratio=1.037
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3282.562 cpu_rust_ns=3281.250 cpu_ratio=1.001 wall_makoto_ns=3289.062 wall_rust_ns=3287.750 wall_ratio=1.000
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5920.594 cpu_rust_ns=6016.906 cpu_ratio=1.016 wall_makoto_ns=5929.688 wall_rust_ns=6026.062 wall_ratio=1.017
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5889.312 cpu_rust_ns=5884.125 cpu_ratio=1.000 wall_makoto_ns=5897.094 wall_rust_ns=5891.938 wall_ratio=1.000
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1601.562 cpu_rust_ns=1595.062 cpu_ratio=0.998 wall_makoto_ns=1609.375 wall_rust_ns=1602.875 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1591.125 cpu_rust_ns=1592.469 cpu_ratio=1.001 wall_makoto_ns=1601.562 wall_rust_ns=1600.281 wall_ratio=1.002
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=4984.375 cpu_rust_ns=4983.062 cpu_ratio=0.999 wall_makoto_ns=5000.031 wall_rust_ns=5001.312 wall_ratio=0.999
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2299.500 cpu_rust_ns=2302.094 cpu_ratio=1.000 wall_makoto_ns=2307.312 wall_rust_ns=2309.938 wall_ratio=1.000
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8023.438 cpu_rust_ns=8076.844 cpu_ratio=1.007 wall_makoto_ns=8033.844 wall_rust_ns=8083.312 wall_ratio=1.008
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8248.688 cpu_rust_ns=8145.844 cpu_ratio=0.998 wall_makoto_ns=8257.812 wall_rust_ns=8152.344 wall_ratio=0.998
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7117.188 cpu_rust_ns=7069.000 cpu_ratio=0.998 wall_makoto_ns=7125.031 wall_rust_ns=7076.844 wall_ratio=0.998
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7003.875 cpu_rust_ns=7010.406 cpu_ratio=1.000 wall_makoto_ns=7011.719 wall_rust_ns=7022.156 wall_ratio=1.000
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8444.000 cpu_rust_ns=8455.719 cpu_ratio=1.001 wall_makoto_ns=8450.531 wall_rust_ns=8464.812 wall_ratio=1.001
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8544.250 cpu_rust_ns=8511.719 cpu_ratio=1.000 wall_makoto_ns=8553.375 wall_rust_ns=8520.844 wall_ratio=1.000
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8802.094 cpu_rust_ns=8833.312 cpu_ratio=1.003 wall_makoto_ns=8809.906 wall_rust_ns=8842.438 wall_ratio=1.003
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=10716.125 cpu_rust_ns=9816.438 cpu_ratio=0.999 wall_makoto_ns=14811.188 wall_rust_ns=10096.375 wall_ratio=0.999
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7890.594 cpu_rust_ns=7546.875 cpu_ratio=0.956 wall_makoto_ns=7898.438 wall_rust_ns=7554.688 wall_ratio=0.956
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7567.688 cpu_rust_ns=7574.219 cpu_ratio=1.000 wall_makoto_ns=7575.500 wall_rust_ns=7583.344 wall_ratio=1.000
+
+RUN 21
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8442.719 cpu_rust_ns=8574.188 cpu_ratio=1.000 wall_makoto_ns=8460.906 wall_rust_ns=8608.094 wall_ratio=1.011
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3236.969 cpu_rust_ns=3229.125 cpu_ratio=1.000 wall_makoto_ns=3243.500 wall_rust_ns=3235.688 wall_ratio=1.000
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=7000.000 cpu_rust_ns=12242.188 cpu_ratio=0.997 wall_makoto_ns=7272.125 wall_rust_ns=12936.188 wall_ratio=0.996
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=6554.688 cpu_rust_ns=6307.312 cpu_ratio=1.005 wall_makoto_ns=7455.719 wall_rust_ns=6557.312 wall_ratio=1.004
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1757.781 cpu_rust_ns=1600.281 cpu_ratio=0.997 wall_makoto_ns=2100.250 wall_rust_ns=1609.375 wall_ratio=0.996
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=2380.219 cpu_rust_ns=1671.875 cpu_ratio=0.999 wall_makoto_ns=2390.625 wall_rust_ns=1677.094 wall_ratio=1.001
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=4962.250 cpu_rust_ns=4977.844 cpu_ratio=1.002 wall_makoto_ns=4979.156 wall_rust_ns=4992.219 wall_ratio=1.002
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2287.781 cpu_rust_ns=2292.938 cpu_ratio=1.003 wall_makoto_ns=2296.875 wall_rust_ns=2300.781 wall_ratio=1.002
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8049.469 cpu_rust_ns=8114.594 cpu_ratio=1.006 wall_makoto_ns=8057.313 wall_rust_ns=8122.406 wall_ratio=1.007
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8108.094 cpu_rust_ns=8083.312 cpu_ratio=0.996 wall_makoto_ns=8117.188 wall_rust_ns=8091.188 wall_ratio=0.997
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7074.250 cpu_rust_ns=7218.719 cpu_ratio=1.022 wall_makoto_ns=7083.312 wall_rust_ns=7225.281 wall_ratio=1.022
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7259.125 cpu_rust_ns=7240.906 cpu_ratio=1.000 wall_makoto_ns=7266.938 wall_rust_ns=7248.688 wall_ratio=1.000
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8597.656 cpu_rust_ns=8690.094 cpu_ratio=1.011 wall_makoto_ns=8604.156 wall_rust_ns=8699.219 wall_ratio=1.011
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8608.094 cpu_rust_ns=8626.281 cpu_ratio=0.999 wall_makoto_ns=8617.156 wall_rust_ns=8636.688 wall_ratio=0.999
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8884.094 cpu_rust_ns=8899.750 cpu_ratio=1.002 wall_makoto_ns=8893.219 wall_rust_ns=8907.531 wall_ratio=1.002
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8837.281 cpu_rust_ns=8832.031 cpu_ratio=1.000 wall_makoto_ns=8845.031 wall_rust_ns=8842.469 wall_ratio=1.000
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7542.969 cpu_rust_ns=7419.281 cpu_ratio=0.982 wall_makoto_ns=7550.750 wall_rust_ns=7427.094 wall_ratio=0.982
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7533.844 cpu_rust_ns=7522.156 cpu_ratio=1.000 wall_makoto_ns=7542.969 wall_rust_ns=7529.969 wall_ratio=1.000
+
+RUN 22
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3576.812 cpu_rust_ns=4115.875 cpu_ratio=1.094 wall_makoto_ns=3587.219 wall_rust_ns=4126.312 wall_ratio=1.093
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3714.844 cpu_rust_ns=3727.875 cpu_ratio=1.001 wall_makoto_ns=3722.656 wall_rust_ns=3734.375 wall_ratio=1.001
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5967.438 cpu_rust_ns=6108.062 cpu_ratio=1.023 wall_makoto_ns=5976.562 wall_rust_ns=6115.875 wall_ratio=1.023
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=13903.656 cpu_rust_ns=13878.906 cpu_ratio=0.999 wall_makoto_ns=13917.969 wall_rust_ns=13911.469 wall_ratio=1.000
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1593.750 cpu_rust_ns=1593.750 cpu_ratio=0.998 wall_makoto_ns=1601.562 wall_rust_ns=1600.281 wall_ratio=0.999
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1601.562 cpu_rust_ns=1617.188 cpu_ratio=1.003 wall_makoto_ns=1608.094 wall_rust_ns=1626.281 wall_ratio=1.003
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2291.625 cpu_rust_ns=2286.469 cpu_ratio=0.997 wall_makoto_ns=2298.188 wall_rust_ns=2294.281 wall_ratio=0.997
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=5058.625 cpu_rust_ns=5069.000 cpu_ratio=1.000 wall_makoto_ns=5078.156 wall_rust_ns=5084.656 wall_ratio=0.999
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8162.781 cpu_rust_ns=8048.156 cpu_ratio=0.982 wall_makoto_ns=8171.875 wall_rust_ns=8057.281 wall_ratio=0.983
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8127.625 cpu_rust_ns=8127.625 cpu_ratio=0.999 wall_makoto_ns=8138.000 wall_rust_ns=8135.406 wall_ratio=1.000
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7036.469 cpu_rust_ns=7223.938 cpu_ratio=1.028 wall_makoto_ns=7044.281 wall_rust_ns=7234.375 wall_ratio=1.028
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=12013.000 cpu_rust_ns=10518.219 cpu_ratio=1.003 wall_makoto_ns=12309.906 wall_rust_ns=11252.594 wall_ratio=1.003
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8556.000 cpu_rust_ns=8597.656 cpu_ratio=1.004 wall_makoto_ns=8562.531 wall_rust_ns=8605.469 wall_ratio=1.003
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8630.219 cpu_rust_ns=8675.781 cpu_ratio=1.001 wall_makoto_ns=8641.906 wall_rust_ns=8684.906 wall_ratio=1.001
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8832.031 cpu_rust_ns=8893.219 cpu_ratio=1.007 wall_makoto_ns=8839.812 wall_rust_ns=8904.969 wall_ratio=1.007
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8865.906 cpu_rust_ns=8963.562 cpu_ratio=1.002 wall_makoto_ns=8876.312 wall_rust_ns=8975.250 wall_ratio=1.002
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7800.781 cpu_rust_ns=7820.344 cpu_ratio=1.014 wall_makoto_ns=7808.625 wall_rust_ns=7829.438 wall_ratio=1.014
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7533.844 cpu_rust_ns=7505.219 cpu_ratio=0.998 wall_makoto_ns=7541.688 wall_rust_ns=7514.312 wall_ratio=0.998
+
+RUN 23
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3393.250 cpu_rust_ns=3592.438 cpu_ratio=1.038 wall_makoto_ns=3401.000 wall_rust_ns=3598.969 wall_ratio=1.038
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=4011.719 cpu_rust_ns=4019.531 cpu_ratio=0.997 wall_makoto_ns=4019.500 wall_rust_ns=4027.375 wall_ratio=0.997
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=13998.688 cpu_rust_ns=13984.375 cpu_ratio=0.992 wall_makoto_ns=14015.625 wall_rust_ns=13998.719 wall_ratio=0.993
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=13790.344 cpu_rust_ns=13777.344 cpu_ratio=1.000 wall_makoto_ns=13809.875 wall_rust_ns=13795.594 wall_ratio=1.000
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3299.438 cpu_rust_ns=3292.969 cpu_ratio=0.998 wall_makoto_ns=3315.094 wall_rust_ns=3308.625 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1598.938 cpu_rust_ns=1601.562 cpu_ratio=1.002 wall_makoto_ns=1608.094 wall_rust_ns=1611.938 wall_ratio=1.002
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2283.844 cpu_rust_ns=2278.625 cpu_ratio=0.997 wall_makoto_ns=2292.969 wall_rust_ns=2287.781 wall_ratio=0.997
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2278.625 cpu_rust_ns=2276.062 cpu_ratio=0.999 wall_makoto_ns=2287.781 wall_rust_ns=2285.156 wall_ratio=0.999
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=18876.281 cpu_rust_ns=19035.156 cpu_ratio=1.003 wall_makoto_ns=19175.781 wall_rust_ns=19165.375 wall_ratio=1.000
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8227.875 cpu_rust_ns=8210.938 cpu_ratio=0.997 wall_makoto_ns=8235.688 wall_rust_ns=8220.062 wall_ratio=0.998
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7100.250 cpu_rust_ns=7213.562 cpu_ratio=1.009 wall_makoto_ns=7108.062 wall_rust_ns=7221.344 wall_ratio=1.009
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7059.875 cpu_rust_ns=7059.906 cpu_ratio=1.000 wall_makoto_ns=7069.031 wall_rust_ns=7067.719 wall_ratio=0.999
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8631.531 cpu_rust_ns=8608.062 cpu_ratio=0.998 wall_makoto_ns=8640.594 wall_rust_ns=8614.594 wall_ratio=0.999
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8601.562 cpu_rust_ns=8584.625 cpu_ratio=0.999 wall_makoto_ns=8609.375 wall_rust_ns=8593.781 wall_ratio=0.999
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8882.812 cpu_rust_ns=8963.562 cpu_ratio=1.004 wall_makoto_ns=8889.344 wall_rust_ns=8972.688 wall_ratio=1.005
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=9045.594 cpu_rust_ns=11966.188 cpu_ratio=1.000 wall_makoto_ns=9054.656 wall_rust_ns=12333.312 wall_ratio=1.000
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7438.812 cpu_rust_ns=7705.719 cpu_ratio=1.027 wall_makoto_ns=7447.938 wall_rust_ns=7713.531 wall_ratio=1.027
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7496.125 cpu_rust_ns=7503.875 cpu_ratio=1.000 wall_makoto_ns=7505.188 wall_rust_ns=7515.625 wall_ratio=0.999
+
+RUN 24
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8281.250 cpu_rust_ns=9252.594 cpu_ratio=1.117 wall_makoto_ns=8295.562 wall_rust_ns=9272.125 wall_ratio=1.118
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3920.562 cpu_rust_ns=3921.875 cpu_ratio=0.999 wall_makoto_ns=3928.375 wall_rust_ns=3932.281 wall_ratio=0.999
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5792.969 cpu_rust_ns=5944.031 cpu_ratio=1.027 wall_makoto_ns=5802.062 wall_rust_ns=5950.531 wall_ratio=1.027
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5906.250 cpu_rust_ns=5915.375 cpu_ratio=1.001 wall_makoto_ns=5916.625 wall_rust_ns=5920.562 wall_ratio=1.001
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1598.938 cpu_rust_ns=1597.656 cpu_ratio=0.998 wall_makoto_ns=1606.750 wall_rust_ns=1605.438 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1583.312 cpu_rust_ns=1585.938 cpu_ratio=1.002 wall_makoto_ns=1591.125 wall_rust_ns=1593.750 wall_ratio=1.003
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2273.438 cpu_rust_ns=2269.531 cpu_ratio=0.997 wall_makoto_ns=2281.250 wall_rust_ns=2278.625 wall_ratio=0.997
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=3987.000 cpu_rust_ns=4789.062 cpu_ratio=1.002 wall_makoto_ns=4923.188 wall_rust_ns=4925.812 wall_ratio=1.001
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=18737.000 cpu_rust_ns=18835.938 cpu_ratio=1.007 wall_makoto_ns=18752.594 wall_rust_ns=18920.562 wall_ratio=1.008
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8121.062 cpu_rust_ns=8108.031 cpu_ratio=1.002 wall_makoto_ns=8135.406 wall_rust_ns=8144.531 wall_ratio=1.002
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7080.719 cpu_rust_ns=7208.344 cpu_ratio=1.016 wall_makoto_ns=7087.250 wall_rust_ns=7216.125 wall_ratio=1.017
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=6977.875 cpu_rust_ns=6997.375 cpu_ratio=1.001 wall_makoto_ns=6988.312 wall_rust_ns=7003.906 wall_ratio=1.000
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8548.188 cpu_rust_ns=8666.688 cpu_ratio=1.011 wall_makoto_ns=8556.000 wall_rust_ns=8671.875 wall_ratio=1.010
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8561.188 cpu_rust_ns=8562.500 cpu_ratio=1.000 wall_makoto_ns=8566.438 wall_rust_ns=8570.281 wall_ratio=1.000
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8833.344 cpu_rust_ns=8865.875 cpu_ratio=1.006 wall_makoto_ns=8841.156 wall_rust_ns=8876.281 wall_ratio=1.006
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8855.500 cpu_rust_ns=8863.281 cpu_ratio=1.001 wall_makoto_ns=8863.312 wall_rust_ns=8872.406 wall_ratio=1.001
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=8764.344 cpu_rust_ns=8882.781 cpu_ratio=0.993 wall_makoto_ns=9154.969 wall_rust_ns=8890.625 wall_ratio=1.024
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=12378.906 cpu_rust_ns=8391.906 cpu_ratio=0.999 wall_makoto_ns=12721.375 wall_rust_ns=8933.594 wall_ratio=0.999
+
+RUN 25
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8398.406 cpu_rust_ns=8476.531 cpu_ratio=0.971 wall_makoto_ns=8414.062 wall_rust_ns=8559.906 wall_ratio=0.970
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3876.312 cpu_rust_ns=3845.031 cpu_ratio=1.000 wall_makoto_ns=3885.406 wall_rust_ns=3854.156 wall_ratio=0.999
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=13520.812 cpu_rust_ns=13725.281 cpu_ratio=1.022 wall_makoto_ns=13552.094 wall_rust_ns=13742.188 wall_ratio=1.022
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5940.125 cpu_rust_ns=5958.344 cpu_ratio=1.002 wall_makoto_ns=5949.188 wall_rust_ns=5966.125 wall_ratio=1.002
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1596.344 cpu_rust_ns=1600.250 cpu_ratio=0.999 wall_makoto_ns=1605.438 wall_rust_ns=1609.375 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3208.312 cpu_rust_ns=3210.969 cpu_ratio=1.002 wall_makoto_ns=3226.562 wall_rust_ns=3226.562 wall_ratio=1.001
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2303.375 cpu_rust_ns=2302.062 cpu_ratio=0.998 wall_makoto_ns=2312.500 wall_rust_ns=2312.500 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2286.469 cpu_rust_ns=2282.531 cpu_ratio=1.000 wall_makoto_ns=2295.562 wall_rust_ns=2291.656 wall_ratio=1.001
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=7985.656 cpu_rust_ns=7971.344 cpu_ratio=0.998 wall_makoto_ns=7993.469 wall_rust_ns=7979.125 wall_ratio=0.998
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8108.062 cpu_rust_ns=8141.938 cpu_ratio=1.003 wall_makoto_ns=8117.219 wall_rust_ns=8152.344 wall_ratio=1.003
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7026.062 cpu_rust_ns=7065.094 cpu_ratio=1.006 wall_makoto_ns=7032.562 wall_rust_ns=7072.906 wall_ratio=1.006
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7074.219 cpu_rust_ns=7083.312 cpu_ratio=1.001 wall_makoto_ns=7080.719 wall_rust_ns=7092.469 wall_ratio=1.001
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8533.844 cpu_rust_ns=8480.469 cpu_ratio=1.004 wall_makoto_ns=8540.375 wall_rust_ns=8488.250 wall_ratio=1.004
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8445.312 cpu_rust_ns=8447.906 cpu_ratio=1.000 wall_makoto_ns=8453.094 wall_rust_ns=8455.719 wall_ratio=1.000
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8813.812 cpu_rust_ns=8871.094 cpu_ratio=1.008 wall_makoto_ns=8822.906 wall_rust_ns=8881.500 wall_ratio=1.008
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8886.719 cpu_rust_ns=8902.375 cpu_ratio=0.999 wall_makoto_ns=8895.844 wall_rust_ns=8910.188 wall_ratio=1.000
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=8079.406 cpu_rust_ns=7805.969 cpu_ratio=0.954 wall_makoto_ns=8087.219 wall_rust_ns=7817.719 wall_ratio=0.953
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7695.312 cpu_rust_ns=7694.000 cpu_ratio=1.000 wall_makoto_ns=7701.844 wall_rust_ns=7700.531 wall_ratio=1.000
+
+RUN 26
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=9044.281 cpu_rust_ns=8733.062 cpu_ratio=0.952 wall_makoto_ns=9061.219 wall_rust_ns=8750.000 wall_ratio=0.959
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3574.219 cpu_rust_ns=3548.188 cpu_ratio=0.997 wall_makoto_ns=3583.344 wall_rust_ns=3557.312 wall_ratio=0.998
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5947.906 cpu_rust_ns=5977.875 cpu_ratio=1.003 wall_makoto_ns=5958.344 wall_rust_ns=5986.969 wall_ratio=1.002
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5938.781 cpu_rust_ns=5925.750 cpu_ratio=0.998 wall_makoto_ns=5947.906 wall_rust_ns=5933.594 wall_ratio=0.998
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1651.062 cpu_rust_ns=1647.156 cpu_ratio=1.000 wall_makoto_ns=1660.125 wall_rust_ns=1657.562 wall_ratio=1.000
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3248.688 cpu_rust_ns=3244.812 cpu_ratio=0.999 wall_makoto_ns=3265.656 wall_rust_ns=3261.719 wall_ratio=0.999
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2281.250 cpu_rust_ns=2276.031 cpu_ratio=0.996 wall_makoto_ns=2289.062 wall_rust_ns=2285.156 wall_ratio=0.996
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=4959.656 cpu_rust_ns=4942.719 cpu_ratio=1.001 wall_makoto_ns=4976.562 wall_rust_ns=4957.031 wall_ratio=1.002
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=7980.438 cpu_rust_ns=8049.469 cpu_ratio=1.012 wall_makoto_ns=7988.250 wall_rust_ns=8058.594 wall_ratio=1.011
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8042.969 cpu_rust_ns=8013.031 cpu_ratio=0.999 wall_makoto_ns=8052.094 wall_rust_ns=8020.875 wall_ratio=0.999
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7140.625 cpu_rust_ns=7095.062 cpu_ratio=0.993 wall_makoto_ns=7149.719 wall_rust_ns=7104.156 wall_ratio=0.992
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7054.688 cpu_rust_ns=7074.219 cpu_ratio=1.000 wall_makoto_ns=7063.781 wall_rust_ns=7083.344 wall_ratio=1.000
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8597.656 cpu_rust_ns=8609.375 cpu_ratio=1.001 wall_makoto_ns=8608.062 wall_rust_ns=8618.469 wall_ratio=1.002
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8575.500 cpu_rust_ns=8583.375 cpu_ratio=1.001 wall_makoto_ns=8584.625 wall_rust_ns=8592.438 wall_ratio=1.001
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8813.812 cpu_rust_ns=8921.875 cpu_ratio=1.013 wall_makoto_ns=8822.906 wall_rust_ns=8928.375 wall_ratio=1.012
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8891.906 cpu_rust_ns=8881.531 cpu_ratio=1.000 wall_makoto_ns=8899.719 wall_rust_ns=8891.938 wall_ratio=1.000
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7636.719 cpu_rust_ns=7828.094 cpu_ratio=1.008 wall_makoto_ns=7644.562 wall_rust_ns=7837.219 wall_ratio=1.007
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7652.344 cpu_rust_ns=7785.156 cpu_ratio=1.001 wall_makoto_ns=7686.188 wall_rust_ns=7792.969 wall_ratio=1.001
+
+RUN 27
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8371.094 cpu_rust_ns=8815.125 cpu_ratio=1.039 wall_makoto_ns=8394.562 wall_rust_ns=8830.719 wall_ratio=1.039
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8058.562 cpu_rust_ns=8001.312 cpu_ratio=1.002 wall_makoto_ns=8074.219 wall_rust_ns=8016.906 wall_ratio=1.002
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=6033.812 cpu_rust_ns=6635.406 cpu_ratio=1.009 wall_makoto_ns=6041.688 wall_rust_ns=7079.438 wall_ratio=1.010
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5835.906 cpu_rust_ns=5846.344 cpu_ratio=1.001 wall_makoto_ns=5845.094 wall_rust_ns=5852.875 wall_ratio=1.000
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1593.750 cpu_rust_ns=1596.344 cpu_ratio=1.000 wall_makoto_ns=1604.125 wall_rust_ns=1605.500 wall_ratio=1.001
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3216.188 cpu_rust_ns=3217.469 cpu_ratio=1.000 wall_makoto_ns=3233.094 wall_rust_ns=3231.781 wall_ratio=0.999
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2308.594 cpu_rust_ns=2316.406 cpu_ratio=0.999 wall_makoto_ns=2316.406 wall_rust_ns=2324.188 wall_ratio=0.999
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2291.688 cpu_rust_ns=2291.656 cpu_ratio=1.002 wall_makoto_ns=2300.781 wall_rust_ns=2303.375 wall_ratio=1.001
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=14563.812 cpu_rust_ns=17871.094 cpu_ratio=1.002 wall_makoto_ns=18828.094 wall_rust_ns=19173.156 wall_ratio=1.002
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8110.688 cpu_rust_ns=8119.781 cpu_ratio=1.000 wall_makoto_ns=8119.750 wall_rust_ns=8127.625 wall_ratio=1.001
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7337.250 cpu_rust_ns=7458.312 cpu_ratio=1.009 wall_makoto_ns=7343.719 wall_rust_ns=7466.125 wall_ratio=1.010
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=6953.125 cpu_rust_ns=6963.562 cpu_ratio=1.002 wall_makoto_ns=6960.938 wall_rust_ns=6970.031 wall_ratio=1.002
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8535.156 cpu_rust_ns=8632.812 cpu_ratio=1.009 wall_makoto_ns=8542.969 wall_rust_ns=8639.312 wall_ratio=1.009
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8611.969 cpu_rust_ns=8626.281 cpu_ratio=1.001 wall_makoto_ns=8621.094 wall_rust_ns=8635.406 wall_ratio=1.000
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=21024.750 cpu_rust_ns=21190.125 cpu_ratio=0.994 wall_makoto_ns=21041.656 wall_rust_ns=21274.750 wall_ratio=0.991
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=10910.156 cpu_rust_ns=9161.469 cpu_ratio=1.001 wall_makoto_ns=11223.969 wall_rust_ns=9171.875 wall_ratio=1.000
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7712.250 cpu_rust_ns=8001.281 cpu_ratio=1.040 wall_makoto_ns=7720.062 wall_rust_ns=8009.094 wall_ratio=1.040
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7451.812 cpu_rust_ns=7476.562 cpu_ratio=1.000 wall_makoto_ns=7462.219 wall_rust_ns=7484.375 wall_ratio=1.000
+
+RUN 28
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=4791.625 cpu_rust_ns=4507.812 cpu_ratio=0.966 wall_makoto_ns=4804.688 wall_rust_ns=4513.062 wall_ratio=0.966
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=4118.469 cpu_rust_ns=4123.719 cpu_ratio=0.999 wall_makoto_ns=4126.281 wall_rust_ns=4132.781 wall_ratio=0.999
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=6309.875 cpu_rust_ns=6154.938 cpu_ratio=0.983 wall_makoto_ns=6651.062 wall_rust_ns=6161.438 wall_ratio=0.983
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5898.438 cpu_rust_ns=5912.781 cpu_ratio=1.000 wall_makoto_ns=5907.531 wall_rust_ns=5918.000 wall_ratio=1.000
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1604.125 cpu_rust_ns=1601.562 cpu_ratio=0.999 wall_makoto_ns=1611.938 wall_rust_ns=1609.375 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3239.594 cpu_rust_ns=3243.500 cpu_ratio=1.001 wall_makoto_ns=3261.719 wall_rust_ns=3263.031 wall_ratio=1.002
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2326.812 cpu_rust_ns=2320.312 cpu_ratio=0.994 wall_makoto_ns=2333.344 wall_rust_ns=2328.125 wall_ratio=0.994
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2283.844 cpu_rust_ns=2289.094 cpu_ratio=1.003 wall_makoto_ns=2292.969 wall_rust_ns=2298.156 wall_ratio=1.003
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=7940.125 cpu_rust_ns=8006.531 cpu_ratio=1.010 wall_makoto_ns=7947.906 wall_rust_ns=8015.625 wall_ratio=1.010
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8115.875 cpu_rust_ns=8209.625 cpu_ratio=1.000 wall_makoto_ns=8122.375 wall_rust_ns=8221.375 wall_ratio=1.000
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7093.750 cpu_rust_ns=7162.750 cpu_ratio=0.999 wall_makoto_ns=7101.562 wall_rust_ns=7171.844 wall_ratio=0.999
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7016.906 cpu_rust_ns=7015.625 cpu_ratio=1.001 wall_makoto_ns=7026.062 wall_rust_ns=7022.125 wall_ratio=1.001
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8597.688 cpu_rust_ns=8541.656 cpu_ratio=0.990 wall_makoto_ns=8604.188 wall_rust_ns=8552.094 wall_ratio=0.990
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8561.188 cpu_rust_ns=8606.750 cpu_ratio=1.001 wall_makoto_ns=8569.031 wall_rust_ns=8613.312 wall_ratio=1.001
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8931.000 cpu_rust_ns=8914.062 cpu_ratio=0.996 wall_makoto_ns=8941.406 wall_rust_ns=8923.156 wall_ratio=0.997
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8929.688 cpu_rust_ns=8852.844 cpu_ratio=1.000 wall_makoto_ns=8940.094 wall_rust_ns=8863.250 wall_ratio=1.001
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7416.625 cpu_rust_ns=7652.344 cpu_ratio=1.033 wall_makoto_ns=7425.812 wall_rust_ns=7658.844 wall_ratio=1.032
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7531.250 cpu_rust_ns=7519.531 cpu_ratio=0.998 wall_makoto_ns=7544.281 wall_rust_ns=7531.219 wall_ratio=0.999
+
+RUN 29
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3742.188 cpu_rust_ns=4037.781 cpu_ratio=1.075 wall_makoto_ns=3755.219 wall_rust_ns=4044.281 wall_ratio=1.075
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3391.938 cpu_rust_ns=3416.656 cpu_ratio=0.999 wall_makoto_ns=3404.938 wall_rust_ns=3424.469 wall_ratio=1.000
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=6018.219 cpu_rust_ns=6058.594 cpu_ratio=1.003 wall_makoto_ns=6026.031 wall_rust_ns=6066.406 wall_ratio=1.003
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5930.969 cpu_rust_ns=5912.781 cpu_ratio=0.997 wall_makoto_ns=5940.125 wall_rust_ns=5921.844 wall_ratio=0.997
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1609.344 cpu_rust_ns=1605.469 cpu_ratio=1.001 wall_makoto_ns=1617.156 wall_rust_ns=1613.312 wall_ratio=0.999
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3226.594 cpu_rust_ns=3213.531 cpu_ratio=0.997 wall_makoto_ns=3269.531 wall_rust_ns=3231.781 wall_ratio=0.993
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2306.000 cpu_rust_ns=2304.656 cpu_ratio=0.999 wall_makoto_ns=2315.094 wall_rust_ns=2312.500 wall_ratio=0.999
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2316.406 cpu_rust_ns=2309.938 cpu_ratio=0.996 wall_makoto_ns=2324.188 wall_rust_ns=2316.406 wall_ratio=0.995
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8119.781 cpu_rust_ns=8084.656 cpu_ratio=0.997 wall_makoto_ns=8128.875 wall_rust_ns=8095.062 wall_ratio=0.996
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8122.406 cpu_rust_ns=8082.062 cpu_ratio=0.999 wall_makoto_ns=8130.219 wall_rust_ns=8089.812 wall_ratio=1.000
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7079.406 cpu_rust_ns=7160.156 cpu_ratio=1.008 wall_makoto_ns=7087.250 wall_rust_ns=7169.281 wall_ratio=1.007
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7451.844 cpu_rust_ns=7479.156 cpu_ratio=1.000 wall_makoto_ns=7459.625 wall_rust_ns=7486.969 wall_ratio=1.000
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8569.031 cpu_rust_ns=8628.906 cpu_ratio=1.007 wall_makoto_ns=8578.125 wall_rust_ns=8638.031 wall_ratio=1.007
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8641.938 cpu_rust_ns=8621.062 cpu_ratio=0.999 wall_makoto_ns=8652.312 wall_rust_ns=8630.219 wall_ratio=0.999
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8838.562 cpu_rust_ns=8891.938 cpu_ratio=1.006 wall_makoto_ns=8845.031 wall_rust_ns=8901.062 wall_ratio=1.006
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8894.562 cpu_rust_ns=8888.031 cpu_ratio=1.000 wall_makoto_ns=8902.312 wall_rust_ns=8895.844 wall_ratio=1.000
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=8050.750 cpu_rust_ns=8979.156 cpu_ratio=1.069 wall_makoto_ns=8065.094 wall_rust_ns=9597.656 wall_ratio=1.053
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7773.438 cpu_rust_ns=7764.312 cpu_ratio=0.998 wall_makoto_ns=7783.844 wall_rust_ns=7777.375 wall_ratio=0.998
+
+RUN 30
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=4166.656 cpu_rust_ns=4354.188 cpu_ratio=1.039 wall_makoto_ns=4175.781 wall_rust_ns=4363.250 wall_ratio=1.039
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3416.688 cpu_rust_ns=3412.750 cpu_ratio=1.002 wall_makoto_ns=3425.750 wall_rust_ns=3420.562 wall_ratio=1.003
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5878.938 cpu_rust_ns=5921.875 cpu_ratio=1.007 wall_makoto_ns=5888.000 wall_rust_ns=5929.688 wall_ratio=1.006
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5865.906 cpu_rust_ns=5856.781 cpu_ratio=1.000 wall_makoto_ns=5875.031 wall_rust_ns=5865.906 wall_ratio=1.000
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1602.875 cpu_rust_ns=1602.844 cpu_ratio=1.003 wall_makoto_ns=1610.656 wall_rust_ns=1610.656 wall_ratio=1.002
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1609.375 cpu_rust_ns=1606.750 cpu_ratio=1.001 wall_makoto_ns=1615.906 wall_rust_ns=1613.281 wall_ratio=1.002
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2292.969 cpu_rust_ns=2287.781 cpu_ratio=1.000 wall_makoto_ns=2302.062 wall_rust_ns=2295.594 wall_ratio=1.000
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2296.875 cpu_rust_ns=2296.875 cpu_ratio=1.002 wall_makoto_ns=2307.281 wall_rust_ns=2304.688 wall_ratio=1.001
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8153.625 cpu_rust_ns=8145.844 cpu_ratio=0.999 wall_makoto_ns=8164.062 wall_rust_ns=8152.344 wall_ratio=0.999
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8024.719 cpu_rust_ns=8023.438 cpu_ratio=1.000 wall_makoto_ns=8031.281 wall_rust_ns=8032.531 wall_ratio=1.000
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7115.906 cpu_rust_ns=7203.156 cpu_ratio=1.008 wall_makoto_ns=7123.688 wall_rust_ns=7210.906 wall_ratio=1.008
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7023.438 cpu_rust_ns=7022.125 cpu_ratio=1.000 wall_makoto_ns=7031.250 wall_rust_ns=7031.250 wall_ratio=1.000
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8718.781 cpu_rust_ns=8747.406 cpu_ratio=1.000 wall_makoto_ns=8727.875 wall_rust_ns=8753.875 wall_ratio=1.000
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8772.156 cpu_rust_ns=8791.688 cpu_ratio=1.000 wall_makoto_ns=8781.250 wall_rust_ns=8802.094 wall_ratio=0.999
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8789.062 cpu_rust_ns=8931.000 cpu_ratio=1.015 wall_makoto_ns=8798.156 wall_rust_ns=8938.781 wall_ratio=1.015
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8816.375 cpu_rust_ns=8795.562 cpu_ratio=1.000 wall_makoto_ns=8822.906 wall_rust_ns=8804.688 wall_ratio=0.999
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7807.312 cpu_rust_ns=7730.469 cpu_ratio=0.991 wall_makoto_ns=7815.094 wall_rust_ns=7739.625 wall_ratio=0.991
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7540.375 cpu_rust_ns=7524.719 cpu_ratio=1.000 wall_makoto_ns=7549.469 wall_rust_ns=7533.844 wall_ratio=1.001
+
+RUN 31
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=8207.031 cpu_rust_ns=6899.781 cpu_ratio=1.004 wall_makoto_ns=8223.969 wall_rust_ns=8712.219 wall_ratio=1.005
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3442.688 cpu_rust_ns=3447.938 cpu_ratio=1.000 wall_makoto_ns=3449.219 wall_rust_ns=3457.062 wall_ratio=1.000
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5867.188 cpu_rust_ns=6020.844 cpu_ratio=1.027 wall_makoto_ns=5876.312 wall_rust_ns=6031.250 wall_ratio=1.027
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=13704.438 cpu_rust_ns=13701.812 cpu_ratio=1.001 wall_makoto_ns=13729.156 wall_rust_ns=13723.969 wall_ratio=1.001
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3203.125 cpu_rust_ns=3208.344 cpu_ratio=1.004 wall_makoto_ns=3220.062 wall_rust_ns=3225.250 wall_ratio=1.004
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3217.469 cpu_rust_ns=3212.219 cpu_ratio=1.000 wall_makoto_ns=3236.969 wall_rust_ns=3231.781 wall_ratio=0.998
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2283.844 cpu_rust_ns=2279.969 cpu_ratio=0.998 wall_makoto_ns=2294.250 wall_rust_ns=2286.469 wall_ratio=0.998
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=4957.062 cpu_rust_ns=4955.750 cpu_ratio=1.000 wall_makoto_ns=4976.562 wall_rust_ns=4973.969 wall_ratio=1.000
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=7925.781 cpu_rust_ns=7989.562 cpu_ratio=1.007 wall_makoto_ns=7934.906 wall_rust_ns=7998.719 wall_ratio=1.007
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8020.812 cpu_rust_ns=7993.500 cpu_ratio=1.001 wall_makoto_ns=8028.625 wall_rust_ns=8001.312 wall_ratio=1.001
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7127.625 cpu_rust_ns=7088.531 cpu_ratio=0.994 wall_makoto_ns=7136.750 wall_rust_ns=7096.375 wall_ratio=0.994
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7134.094 cpu_rust_ns=7143.188 cpu_ratio=1.001 wall_makoto_ns=7143.250 wall_rust_ns=7152.312 wall_ratio=1.001
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8477.875 cpu_rust_ns=8480.469 cpu_ratio=0.998 wall_makoto_ns=8485.656 wall_rust_ns=8490.906 wall_ratio=0.998
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8509.125 cpu_rust_ns=8584.625 cpu_ratio=1.000 wall_makoto_ns=8519.562 wall_rust_ns=8593.750 wall_ratio=0.999
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8826.844 cpu_rust_ns=8855.469 cpu_ratio=1.003 wall_makoto_ns=8833.375 wall_rust_ns=8864.562 wall_ratio=1.003
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8828.125 cpu_rust_ns=8813.812 cpu_ratio=0.999 wall_makoto_ns=8838.531 wall_rust_ns=8821.625 wall_ratio=0.999
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7671.844 cpu_rust_ns=8082.031 cpu_ratio=1.043 wall_makoto_ns=7679.688 wall_rust_ns=8091.125 wall_ratio=1.043
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7470.062 cpu_rust_ns=7406.219 cpu_ratio=1.000 wall_makoto_ns=7479.156 wall_rust_ns=7412.750 wall_ratio=0.999
+
+RUN 32
+KERNEL bins_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=3376.281 cpu_rust_ns=3781.250 cpu_ratio=1.126 wall_makoto_ns=3385.438 wall_rust_ns=3789.062 wall_ratio=1.126
+KERNEL bins_only_plan_prefix_empty pairs=30 ops_per_batch=16 cpu_makoto_ns=4101.594 cpu_rust_ns=4097.656 cpu_ratio=1.000 wall_makoto_ns=4109.375 wall_rust_ns=4106.781 wall_ratio=0.999
+KERNEL bins_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=5908.875 cpu_rust_ns=5934.875 cpu_ratio=1.003 wall_makoto_ns=5915.375 wall_rust_ns=5942.688 wall_ratio=1.003
+KERNEL bins_only_plan_prefix_partial pairs=30 ops_per_batch=16 cpu_makoto_ns=13808.594 cpu_rust_ns=13812.469 cpu_ratio=1.000 wall_makoto_ns=13822.938 wall_rust_ns=13826.844 wall_ratio=1.000
+KERNEL bins_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=1604.156 cpu_rust_ns=1598.938 cpu_ratio=0.997 wall_makoto_ns=1614.594 wall_rust_ns=1609.375 wall_ratio=0.997
+KERNEL bins_only_plan_prefix_full pairs=30 ops_per_batch=16 cpu_makoto_ns=3278.625 cpu_rust_ns=3313.781 cpu_ratio=1.004 wall_makoto_ns=3300.781 wall_rust_ns=3330.719 wall_ratio=1.004
+KERNEL bins_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2285.156 cpu_rust_ns=2283.844 cpu_ratio=1.000 wall_makoto_ns=2294.312 wall_rust_ns=2292.969 wall_ratio=1.000
+KERNEL bins_only_plan_prefix_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=2279.938 cpu_rust_ns=2277.344 cpu_ratio=0.999 wall_makoto_ns=2289.062 wall_rust_ns=2286.438 wall_ratio=0.999
+KERNEL bins_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=19907.562 cpu_rust_ns=20300.781 cpu_ratio=1.015 wall_makoto_ns=20253.906 wall_rust_ns=20782.562 wall_ratio=1.027
+KERNEL bins_only_plan_remaining_explicit pairs=30 ops_per_batch=16 cpu_makoto_ns=8067.719 cpu_rust_ns=8046.875 cpu_ratio=0.999 wall_makoto_ns=8076.781 wall_rust_ns=8054.719 wall_ratio=0.999
+KERNEL bins_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7032.562 cpu_rust_ns=7106.781 cpu_ratio=1.009 wall_makoto_ns=7039.062 wall_rust_ns=7113.250 wall_ratio=1.010
+KERNEL bins_only_plan_remaining_residual pairs=30 ops_per_batch=16 cpu_makoto_ns=7164.062 cpu_rust_ns=7128.906 cpu_ratio=1.002 wall_makoto_ns=7170.562 wall_rust_ns=7138.031 wall_ratio=1.003
+KERNEL bins_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=8510.438 cpu_rust_ns=8611.969 cpu_ratio=1.011 wall_makoto_ns=8520.844 wall_rust_ns=8621.125 wall_ratio=1.011
+KERNEL bins_only_plan_remaining_missing pairs=30 ops_per_batch=16 cpu_makoto_ns=20315.094 cpu_rust_ns=20294.250 cpu_ratio=0.996 wall_makoto_ns=20363.250 wall_rust_ns=20311.219 wall_ratio=0.995
+KERNEL bins_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8997.406 cpu_rust_ns=9035.156 cpu_ratio=1.002 wall_makoto_ns=9005.219 wall_rust_ns=9045.594 wall_ratio=1.002
+KERNEL bins_only_plan_remaining_incomplete pairs=30 ops_per_batch=16 cpu_makoto_ns=8903.656 cpu_rust_ns=8940.094 cpu_ratio=1.001 wall_makoto_ns=8911.438 wall_rust_ns=8947.906 wall_ratio=1.001
+KERNEL bins_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=21317.719 cpu_rust_ns=21151.062 cpu_ratio=1.018 wall_makoto_ns=22191.406 wall_rust_ns=22319.000 wall_ratio=1.019
+KERNEL bins_only_plan_remaining_pair pairs=30 ops_per_batch=16 cpu_makoto_ns=7934.906 cpu_rust_ns=7949.250 cpu_ratio=1.002 wall_makoto_ns=7942.688 wall_rust_ns=7957.031 wall_ratio=1.002

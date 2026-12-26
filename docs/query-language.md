@@ -101,6 +101,11 @@ each field's bounds as a single index range, and checks scanned and negated
 conditions last, only against the remaining candidates. The order of entries
 in your JSON does not affect performance.
 
+The optional [Makoto learned scan](learned-scan.md) can narrow a scan to
+primary ID ranges on collections without declared indexes. It uses the
+same `allow_scan` flag, result ordering and candidate cap. Full-text search
+still requires a named text index, and seek paging requires a unique index.
+
 ## Sorting
 
 `sort` lists up to 8 JSON Pointers in priority order. Prefix a pointer with

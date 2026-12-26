@@ -1,0 +1,14 @@
+# F144 · When should Kasumi pay for locality sampling?
+
+F143 saw 105 fastest plans versus 101 for the work rule on 128 queries. Only one layout won three successive end-to-end comparisons. The uncertainty is whether selectively sampling and, for some queries, skipping the full planner, can save enough time to win consistently.
+
+* Keep the frozen F143 models and eight exact executors. Train a small cost-sensitive decision tree on a separate set of 16 snapshots of 100,000 rows with 16 queries each. Its actions are a direct index choice, the work rule, the address-blind model and sampled locality. The tree sees cardinalities and a few prebuilt block summaries, with no posting pairs, body reads, answers, layout IDs or times at inference. Each action's training cost includes deciding and executing. A three-action control excludes the direct shortcut.
+* Fit and freeze before benchmarking. The eight familiar F142–143 layouts are repeat evaluations. Add eight separately designed layouts for transfer. Each gets 16 queries per layout. Compare exact choices and within-25% choices on common fixed-executor times. Keep all ties. Count paid samples and changes relative to both F143 models and the rule. Audit the full output masks.
+* Primary paid test is the median time per query in matched 16-query streams, including selection and full bitmap consumption. Rotate the order of the four policies and run three panels of 13 trials each. Success across all eight requires strictly lower medians than the rule on each layout in all three runs. Check lower quartiles and paired wins too. Reuse F143's two archived timing panels on the familiar layouts to separate choice quality from selector overhead. Test the fresh layouts against newly timed fixed executors. No retuning on either test panel.
+* This is a native Makoto experiment on warm resident data and prebuilt structures. Record host load. Earlier runs showed substantial scheduling noise.
+
+## Exploratory check after seeing the original choices
+
+Only five of F144's 49 sampled queries selected different executors under the two frozen cost models. Test whether interval bounds on the F143 locality terms can preserve the chosen executor with fewer pairs. Keep the training, test choices and timed runs unchanged. Charge here in pair counts only. A latency claim would require timing the extra arithmetic in a new comparison.
+
+After observing the reduction in pair counts, add a separate comparison of planner latency alone. Preserve the original end-to-end trial results. Compare the same decisions with and without bounds, and include the work and blind references. For each layout time nine rotations of 16 queries repeated 256 times, doubling the common repetitions on a zero duration. Summarize third- and fifth-order times separately. Do not infer an end-to-end improvement from these timings.

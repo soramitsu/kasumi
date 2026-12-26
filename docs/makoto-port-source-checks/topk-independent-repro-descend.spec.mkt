@@ -1,0 +1,10 @@
+//! The generated C keeps an index guard (`i < len ? i : i % len`) that the proof
+//! of `child + 1 < words.len()` makes unnecessary, and clang cannot remove it.
+
+/// The leaf that is reached by going to the greater child from the root.
+pub fn leaf(words: &[u64]) -> usize
+    requires words.len() <= 65536
+    ensures result <= words.len()
+    ensures words.len() < 3 ==> result == 0;
+example leaf([1, 2]) admits 0;
+example leaf([1, 2]) forbids 1;

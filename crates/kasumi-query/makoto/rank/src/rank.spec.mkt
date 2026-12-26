@@ -1,0 +1,61 @@
+/// Inputs are f32 bit patterns. Return 0 if the left hit ranks first,
+/// 1 on an exact bitwise tie and 2 if the right hit ranks first.
+pub fn score(left: u32, right: u32) -> u8
+    ensures result <= 2
+    ensures result == 1 <==> left == right
+    ensures left < 2147483648 && right >= 2147483648 ==> result == 0
+    ensures left >= 2147483648 && right < 2147483648 ==> result == 2
+    ensures left < 2147483648 && right < 2147483648 ==> (result == 0 <==> left > right)
+    ensures left >= 2147483648 && right >= 2147483648 ==> (result == 0 <==> left < right);
+
+example score(0, 0) admits 1;
+example score(0, 2147483648) admits 0;
+example score(2147483648, 0) forbids 1;
+example score(1065353216, 1073741824) admits 2;
+example score(3212836864, 3221225472) admits 0;
+example score(2139095040, 2143289344) admits 2;
+example score(4294967295, 4286578688) admits 2;
+example score(2143289344, 2143289344) admits 1;
+example score(2143289345, 2143289344) admits 0;
+
+/// Once no byte differs, a proper prefix comes first.
+pub spec fn shorter(a: Seq<u8>, b: Seq<u8>) -> int {
+    if a.len() < b.len() { 0 } else if a.len() == b.len() { 1 } else { 2 }
+}
+
+/// The bytewise order of a and b given that they agree before i. Return 0
+/// if a comes first, 1 if they are equal and 2 if b comes first. The walk
+/// ends at the first difference or the end of either sequence.
+pub spec fn order(a: Seq<u8>, b: Seq<u8>, i: int, end: int) -> int
+    decreases end - i
+{
+    if end <= i {
+        shorter(a, b)
+    } else if i < 0 || a.len() <= i || b.len() <= i {
+        shorter(a, b)
+    } else if a[i] < b[i] {
+        0
+    } else if a[i] > b[i] {
+        2
+    } else {
+        order(a, b, i + 1, end)
+    }
+}
+
+/// Compare UTF-8 document IDs in ascending unsigned byte order.
+pub fn id(a: &[u8], b: &[u8]) -> u8
+    ensures result == order(a, b, 0, a.len())
+    ensures result <= 2
+    ensures result == 1 ==> a.len() == b.len()
+    ensures result == 1 ==> forall |j in 0..a.len()| a[j] == b[j]
+    ensures a.len() == 0 && b.len() > 0 ==> result == 0
+    ensures a.len() > 0 && b.len() == 0 ==> result == 2
+    ensures a.len() == 0 && b.len() == 0 ==> result == 1;
+
+example id([], []) admits 1;
+example id(b"doc-9", b"doc-10") admits 2;
+example id(b"id", b"id") admits 1;
+example id([97], [97, 0]) admits 0;
+example id([97, 0], [97]) admits 2;
+example id([195, 169], [122]) admits 2;
+example id([97], [98]) forbids 1;

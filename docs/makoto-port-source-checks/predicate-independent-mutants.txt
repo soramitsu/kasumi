@@ -1,0 +1,58 @@
+0	none (baseline)	SURVIVES	lib 0 	library-build 0 
+1	boolean kinds swapped	CAUGHT	lib 3 tests_of_every_kind_agree,random_filters_agree_at_every_check,complete_queries_agree_at_every_check	library-build 1 a_filter_notices_a_cancellation_during_a_test
+2	null treated as missing	CAUGHT	lib 3 random_filters_agree_at_every_check,tests_of_every_kind_agree,complete_queries_agree_at_every_check	library-build 0 
+3	decimal text read as a text	CAUGHT	lib 1 tests_of_every_kind_agree	library-build 0 
+4	text of a wrong type passes as other	CAUGHT	lib 4 random_filters_agree_at_every_check,full_scans_agree_with_indexed_plans,tests_of_every_kind_agree,complete_queries_agree_at_every_check	library-build 0 
+5	boolean constants swapped	CAUGHT	lib 3 random_filters_agree_at_every_check,tests_of_every_kind_agree,complete_queries_agree_at_every_check	library-build 1 a_filter_notices_a_cancellation_during_a_test
+6	text limit not enforced at its end	CAUGHT	lib 1 many_constants_stay_in_rust	library-build 0 
+7	exclusive lower bound becomes inclusive	CAUGHT	lib 4 full_scans_agree_with_indexed_plans,random_filters_agree_at_every_check,tests_of_every_kind_agree,complete_queries_agree_at_every_check	library-build 0 
+8	exclusive upper bound becomes inclusive	CAUGHT	lib 4 scan_boolean_subtree_borrows_each_body_once_and_prepares_constants_once,random_filters_agree_at_every_check,tests_of_every_kind_agree,indexed_boolean_filters_match_independent_reference_evaluator	library-build 1 a_stopped_query_does_nothing_more
+9	open lower bound of numbers lets other values in	CAUGHT	lib 3 random_filters_agree_at_every_check,tests_of_every_kind_agree,complete_queries_agree_at_every_check	library-build 0 
+10	open lower bound of booleans admits null	CAUGHT	lib 2 random_filters_agree_at_every_check,tests_of_every_kind_agree	library-build 0 
+11	jump loses its checks	CAUGHT	lib 5 combinators_need_no_instruction,complete_queries_agree_at_every_check,filters_at_the_limits_agree,the_longest_lists_agree	library-build 1 a_filter_notices_a_cancellation_during_a_test
+12	one check too many for a node	CAUGHT	lib 5 combinators_need_no_instruction,filters_at_the_limits_agree,random_filters_agree_at_every_check,the_longest_lists_agree	library-build 0 
+13	no check for an empty filter	CAUGHT	lib 2 complete_queries_agree_at_every_check,random_filters_agree_at_every_check	library-build 1 a_filter_notices_a_cancellation_during_a_test
+14	not without exchange	CAUGHT	lib 7 scan_boolean_subtree_borrows_each_body_once_and_prepares_constants_once,filters_at_the_limits_agree,random_filters_agree_at_every_check,full_scans_agree_with_indexed_plans	library-build 2 a_stopped_query_does_nothing_more,a_filter_checks_before_its_first_test
+15	empty and is a mismatch	SURVIVES	lib 0 	library-build 0 
+16	start loses its checks	CAUGHT	lib 5 combinators_need_no_instruction,complete_queries_agree_at_every_check,filters_at_the_limits_agree,random_filters_agree_at_every_check	library-build 0 
+17	checks of a jump at most one	CAUGHT	lib 4 complete_queries_agree_at_every_check,filters_at_the_limits_agree,random_filters_agree_at_every_check,the_longest_lists_agree	library-build 0 
+18	check of the test before the field	SURVIVES	lib 0 	library-build 0 
+19	check of the test missing	CAUGHT	lib 6 complete_queries_agree_at_every_check,many_constants_stay_in_rust,filters_at_the_limits_agree,random_filters_agree_at_every_check	library-build 0 
+20	check missing for presence	CAUGHT	lib 3 random_filters_agree_at_every_check,tests_of_every_kind_agree,complete_queries_agree_at_every_check	library-build 0 
+21	check missing for an absent field	CAUGHT	lib 4 filters_at_the_limits_agree,tests_of_every_kind_agree,random_filters_agree_at_every_check,complete_queries_agree_at_every_check	library-build 0 
+22	fallback counts a second check	CAUGHT	lib 4 tests_of_every_kind_agree,filters_at_the_limits_agree,random_filters_agree_at_every_check,complete_queries_agree_at_every_check	library-build 0 
+23	fallback always false	CAUGHT	lib 4 many_constants_stay_in_rust,tests_of_every_kind_agree,random_filters_agree_at_every_check,complete_queries_agree_at_every_check	library-build 2 a_filter_notices_a_cancellation_during_a_test,a_stopped_query_does_nothing_more
+24	end of the program read as a match	CAUGHT	lib 11 no_field_source_keeps_context_free_pages_and_the_original_native_error,scan_boolean_subtree_borrows_each_body_once_and_prepares_constants_once,complete_queries_agree_at_every_check,filters_at_the_limits_agree	library-build 1 a_stopped_query_does_nothing_more
+25	presence of null fails	CAUGHT	lib 3 random_filters_agree_at_every_check,tests_of_every_kind_agree,complete_queries_agree_at_every_check	library-build 0 
+26	no program at all	CAUGHT	lib 2 random_filters_agree_at_every_check,complete_queries_agree_at_every_check	library-build 0 
+27	no program for single tests	SURVIVES	lib 0 	library-build 0 
+28	kind ignored for a single test	CAUGHT	lib 1 tests_of_every_kind_agree	library-build 0 
+29	program reads the first field for all	CAUGHT	lib 5 filters_at_the_limits_agree,complete_queries_agree_at_every_check,the_longest_lists_agree,full_scans_agree_with_indexed_plans	library-build 3 a_filter_notices_a_cancellation_during_a_test,a_filter_checks_before_its_first_test,a_stopped_query_does_nothing_more
+30	failed test leaves its words behind	CAUGHT	lib 1 many_constants_stay_in_rust	library-build 0 
+31	failed test leaves its texts behind	CAUGHT	lib 1 many_constants_stay_in_rust	library-build 0 
+32	list middle off by one	CAUGHT	lib 5 random_filters_agree_at_every_check,tests_of_every_kind_agree,full_scans_agree_with_indexed_plans,the_longest_lists_agree	library-build 2 a_filter_checks_before_its_first_test,a_stopped_query_does_nothing_more
+33	document error order: checks after a result dropped	SURVIVES	lib 0 	library-build 0 
+34	library build only: check missing	CAUGHT	lib 0 	library-build 1 a_filter_notices_a_cancellation_during_a_test
+35	library build only: the first jump makes one check	SURVIVES	lib 0 	library-build 0 
+41	C number: sign byte	CAUGHT	lib 3 texts_without_a_number_have_no_word,words_order_like_numbers,tests_of_every_kind_agree	library-build 0 
+42	C number: 18 bytes	SURVIVES	lib 0 	library-build 0 
+43	C number: 17 places	CAUGHT	lib 2 words_order_like_numbers,tests_of_every_kind_agree	library-build 0 
+44	C number: 18 digits accepted	CAUGHT	lib 1 words_order_like_numbers	library-build 0 
+45	C number: colon is a digit	SURVIVES	lib 0 	library-build 0 
+46	C number: 17 digits refused	SURVIVES	lib 0 	library-build 0 
+47	C pack: scale step of 10^13	SURVIVES	lib 0 	library-build 0 
+48	C pack: last scale step	CAUGHT	lib 5 words_order_like_numbers,tests_of_every_kind_agree,random_filters_agree_at_every_check,filters_at_the_limits_agree	library-build 0 
+49	C order: bytes reversed	CAUGHT	lib 6 many_constants_stay_in_rust,full_scans_agree_with_indexed_plans,tests_of_every_kind_agree,random_filters_agree_at_every_check	library-build 2 a_filter_checks_before_its_first_test,a_stopped_query_does_nothing_more
+50	C order: shorter text equals	CAUGHT	lib 4 random_filters_agree_at_every_check,tests_of_every_kind_agree,full_scans_agree_with_indexed_plans,complete_queries_agree_at_every_check	library-build 0 
+51	C step: invalid position accepted	SURVIVES	lib 0 	library-build 0 
+52	C between: upper bound excluded	CAUGHT	lib 8 no_field_source_keeps_context_free_pages_and_the_original_native_error,scan_boolean_subtree_borrows_each_body_once_and_prepares_constants_once,filters_at_the_limits_agree,tests_of_every_kind_agree	library-build 2 a_filter_checks_before_its_first_test,a_filter_notices_a_cancellation_during_a_test
+53	C between: lower bound excluded	CAUGHT	lib 8 no_field_source_keeps_context_free_pages_and_the_original_native_error,scan_boolean_subtree_borrows_each_body_once_and_prepares_constants_once,filters_at_the_limits_agree,full_scans_agree_with_indexed_plans	library-build 3 a_filter_checks_before_its_first_test,a_stopped_query_does_nothing_more,a_filter_notices_a_cancellation_during_a_test
+54	C presence: reversed	CAUGHT	lib 3 tests_of_every_kind_agree,random_filters_agree_at_every_check,complete_queries_agree_at_every_check	library-build 0 
+55	C ordered: included lower text excluded	CAUGHT	lib 3 tests_of_every_kind_agree,random_filters_agree_at_every_check,complete_queries_agree_at_every_check	library-build 0 
+56	C ordered: excluded upper text included	CAUGHT	lib 4 full_scans_agree_with_indexed_plans,random_filters_agree_at_every_check,tests_of_every_kind_agree,complete_queries_agree_at_every_check	library-build 0 
+57	C listed: the last word missed	CAUGHT	lib 5 tests_of_every_kind_agree,full_scans_agree_with_indexed_plans,random_filters_agree_at_every_check,the_longest_lists_agree	library-build 2 a_filter_checks_before_its_first_test,a_stopped_query_does_nothing_more
+58	C listed: nearest word instead of an equal one	CAUGHT	lib 5 random_filters_agree_at_every_check,tests_of_every_kind_agree,the_longest_lists_agree,full_scans_agree_with_indexed_plans	library-build 1 a_stopped_query_does_nothing_more
+59	C same: length only	CAUGHT	lib 5 complete_queries_agree_at_every_check,random_filters_agree_at_every_check,full_scans_agree_with_indexed_plans,the_kernel_refuses_what_exceeds_its_limits	library-build 0 
+60	C named: empty list side	CAUGHT	lib 6 many_constants_stay_in_rust,random_filters_agree_at_every_check,the_kernel_refuses_what_exceeds_its_limits,tests_of_every_kind_agree	library-build 0 
+61	C decide: pass ignored for the last instruction	CAUGHT	lib 1 the_kernel_refuses_what_exceeds_its_limits	library-build 0 
+46 of 56 caught

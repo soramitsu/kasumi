@@ -99,6 +99,8 @@ pub mod application_manifest;
 mod generation_stage;
 pub mod node_store_ids;
 pub mod ordered_pages;
+#[cfg(all(test, feature = "makoto-pages"))]
+mod paired_bench;
 mod plaintext_scan;
 mod point_read_backing;
 pub mod primary_manifest;

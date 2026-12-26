@@ -7,6 +7,16 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Entry points for the paired benchmark. Never enabled by a release build.
+test-utils = []
+# Encode, decode and search blocks with the checked Makoto package (see
+# makoto/README.md).
+makoto-blocks = ["dep:cc"]
+
+[build-dependencies]
+cc = { version = "1", optional = true }
+
 [dependencies]
 lz4_flex = { version = "0.13.1", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 sha2.workspace = true
@@ -20,6 +30,11 @@ libc.workspace = true
 uuid.workspace = true
 rustix = { version = "1", features = ["fs"] }
 arrayvec = "0.7"
+
+[[bench]]
+name = "blocks"
+harness = false
+required-features = ["test-utils"]
 
 [dev-dependencies]
 hex.workspace = true

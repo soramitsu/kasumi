@@ -1,0 +1,45 @@
+// Diagnostic only. Hold the fitted cutoff fixed, replace the sampled
+// fraction by the fraction over all adjacent ranks of the same list.
+fn census(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    d: usize,
+    start: usize,
+    stop: usize,
+    arm: usize,
+    offer: bool,
+) -> [u32; 3]
+    requires a.len() == 4 && b.len() == 4
+{
+    if !offer || d >= 4 || arm >= 8 {
+        return [0, 0, 0];
+    }
+    let model = thresholds();
+    let row = model[arm];
+    if row[0] > 16 {
+        return [0, 0, 0];
+    }
+    if row[0] == 0 {
+        return [8, 0, 0];
+    }
+    if start >= stop || stop > 100000 || stop - start <= 1 {
+        return [0, 0, 0];
+    }
+    let mut i = start;
+    let mut hits = 0u32;
+    let mut edges = 0u32;
+    while i < stop - 1
+        invariant i <= stop
+        decreases stop - i
+    {
+        let x = posting_get(&a[d], &b[d], i) as% u32;
+        let y = posting_get(&a[d], &b[d], i + 1) as% u32;
+        if x / 1024 != y / 1024 {
+            hits = hits +% 1;
+        }
+        edges = edges +% 1;
+        i = i + 1;
+    }
+    let decision = if hits *% 16 >= edges *% row[0] { 8u32 } else { 0u32 };
+    [decision, hits, edges]
+}

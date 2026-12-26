@@ -1,0 +1,29 @@
+date 2026-12-25 07:16:37
+load { 275.72 302.67 308.11 }
+builds beside: 0 replay-ship-count pagesdb-plain1g
+command /private/tmp/claude-501/s/755064709818/scratchpad/m61check2/bins/src-on/kasumi_query bench_makoto_joint_queries --ignored --nocapture --test-threads=1
+
+running 1 test
+test joint_counts::makoto::bench::bench_makoto_joint_queries ... KERNEL cutoff_query_joint_ready pairs=30 ops_per_batch=228 cpu_makoto_ns=4272.022 cpu_rust_ns=4303.362 cpu_ratio=1.006 wall_makoto_ns=4272.570 wall_rust_ns=4303.820 wall_ratio=1.005 control_pairs=15 control_ratio=0.997 performance_pairs=25 efficiency_pairs=2 mixed_pairs=3
+CORE cutoff_query_joint_ready core=P pairs=25 cpu_makoto_ns=4265.715 cpu_rust_ns=4292.035 cpu_ratio=1.006 control_pairs=8 control_ratio=0.997 cycle_ratio=1.006 makoto_instructions=76015.8 rust_instructions=76046.8
+CORE cutoff_query_joint_ready core=E pairs=2 cpu_makoto_ns=11180.555 cpu_rust_ns=10653.050 cpu_ratio=0.953 control_pairs=2 control_ratio=0.993 cycle_ratio=0.950 makoto_instructions=76154.7 rust_instructions=75994.2
+KERNEL cutoff_query_joint_deferred pairs=30 ops_per_batch=67 cpu_makoto_ns=14141.172 cpu_rust_ns=14167.910 cpu_ratio=1.000 wall_makoto_ns=14178.179 wall_rust_ns=14170.396 wall_ratio=1.001 control_pairs=15 control_ratio=1.008 performance_pairs=17 efficiency_pairs=2 mixed_pairs=11
+CORE cutoff_query_joint_deferred core=P pairs=17 cpu_makoto_ns=14059.090 cpu_rust_ns=13981.955 cpu_ratio=1.000 control_pairs=4 control_ratio=1.007 cycle_ratio=0.999 makoto_instructions=206449.9 rust_instructions=206483.9
+CORE cutoff_query_joint_deferred core=E pairs=2 cpu_makoto_ns=33301.000 cpu_rust_ns=33856.963 cpu_ratio=1.016 control_pairs=0 control_ratio=NaN cycle_ratio=1.016 makoto_instructions=206622.0 rust_instructions=206776.1
+KERNEL cutoff_query_joint_eq pairs=30 ops_per_batch=218 cpu_makoto_ns=4264.429 cpu_rust_ns=4272.555 cpu_ratio=0.999 wall_makoto_ns=4265.005 wall_rust_ns=4273.030 wall_ratio=0.999 control_pairs=15 control_ratio=0.998 performance_pairs=22 efficiency_pairs=1 mixed_pairs=7
+CORE cutoff_query_joint_eq core=P pairs=22 cpu_makoto_ns=4247.612 cpu_rust_ns=4249.713 cpu_ratio=0.999 control_pairs=11 control_ratio=0.996 cycle_ratio=1.000 makoto_instructions=75725.1 rust_instructions=75756.1
+CORE cutoff_query_joint_eq core=E pairs=1 cpu_makoto_ns=11834.862 cpu_rust_ns=10708.908 cpu_ratio=0.905 control_pairs=1 control_ratio=1.001 cycle_ratio=0.905 makoto_instructions=76272.4 rust_instructions=75884.2
+KERNEL cutoff_query_joint_in_8 pairs=30 ops_per_batch=198 cpu_makoto_ns=4702.652 cpu_rust_ns=4754.525 cpu_ratio=1.008 wall_makoto_ns=4703.492 wall_rust_ns=4755.260 wall_ratio=1.009 control_pairs=15 control_ratio=1.000 performance_pairs=19 efficiency_pairs=2 mixed_pairs=9
+CORE cutoff_query_joint_in_8 core=P pairs=19 cpu_makoto_ns=4694.232 cpu_rust_ns=4713.177 cpu_ratio=1.004 control_pairs=15 control_ratio=1.000 cycle_ratio=1.004 makoto_instructions=82339.1 rust_instructions=82629.1
+CORE cutoff_query_joint_in_8 core=E pairs=2 cpu_makoto_ns=11641.098 cpu_rust_ns=12150.884 cpu_ratio=1.046 control_pairs=0 control_ratio=NaN cycle_ratio=1.047 makoto_instructions=82475.4 rust_instructions=83119.3
+KERNEL cutoff_query_joint_not pairs=30 ops_per_batch=224 cpu_makoto_ns=4431.362 cpu_rust_ns=4472.748 cpu_ratio=1.012 wall_makoto_ns=4431.922 wall_rust_ns=4473.493 wall_ratio=1.012 control_pairs=15 control_ratio=0.997 performance_pairs=24 efficiency_pairs=2 mixed_pairs=4
+CORE cutoff_query_joint_not core=P pairs=24 cpu_makoto_ns=4418.433 cpu_rust_ns=4468.286 cpu_ratio=1.011 control_pairs=12 control_ratio=0.998 cycle_ratio=1.011 makoto_instructions=77364.3 rust_instructions=78317.3
+CORE cutoff_query_joint_not core=E pairs=2 cpu_makoto_ns=10709.078 cpu_rust_ns=10977.121 cpu_ratio=1.025 control_pairs=0 control_ratio=NaN cycle_ratio=1.026 makoto_instructions=77498.3 rust_instructions=78558.7
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 230 filtered out; finished in 6.75s
+
+exit 0
+load { 273.58 301.78 307.76 }
+builds beside: 0 replay-ship-count pagesdb-plain1g
+date 2026-12-25 07:16:44

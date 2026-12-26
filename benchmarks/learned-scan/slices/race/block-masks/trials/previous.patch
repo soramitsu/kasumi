@@ -1,0 +1,526 @@
+--- a/column/src/keycolumn.mkt
++++ b/column/src/keycolumn.mkt
+@@ -759,210 +759,3 @@
+     work[1] = size as u64;
+     true
+ }
+-
+-// One mask per tag suffix, one bit per 256-row block. The source tags
+-// occupy the first 4,096 entries and the next 4,096 receive the masks.
+-fn mask_page(page: &mut [u16], size: usize)
+-    requires page.len() == 8192 && size <= 4096
+-{
+-    if page.len() != 8192 || size > 4096 {
+-        return;
+-    }
+-    let mut pos = 4096usize;
+-    while pos < 8192
+-        invariant pos <= 8192
+-        decreases 8192 - pos
+-    {
+-        page[pos] = 0;
+-        pos = pos + 1;
+-    }
+-    let mut i = 0usize;
+-    while i + 8 <= size && i <= 4088
+-        invariant i <= size && i <= 4096
+-        decreases 4096 - i
+-    {
+-        let bit = 1u16 <<% ((i / 256) as u32);
+-        let a0 = 4096 + ((page[i] & 4095) as usize);
+-        let a1 = 4096 + ((page[i + 1] & 4095) as usize);
+-        let a2 = 4096 + ((page[i + 2] & 4095) as usize);
+-        let a3 = 4096 + ((page[i + 3] & 4095) as usize);
+-        let a4 = 4096 + ((page[i + 4] & 4095) as usize);
+-        let a5 = 4096 + ((page[i + 5] & 4095) as usize);
+-        let a6 = 4096 + ((page[i + 6] & 4095) as usize);
+-        let a7 = 4096 + ((page[i + 7] & 4095) as usize);
+-        // Groups of eight never cross a block boundary. Repeated
+-        // positions therefore need the very same bit, even if we
+-        // gather all eight previous values before the first store.
+-        let x0 = page[a0] | bit;
+-        let x1 = page[a1] | bit;
+-        let x2 = page[a2] | bit;
+-        let x3 = page[a3] | bit;
+-        let x4 = page[a4] | bit;
+-        let x5 = page[a5] | bit;
+-        let x6 = page[a6] | bit;
+-        let x7 = page[a7] | bit;
+-        page[a0] = x0;
+-        page[a1] = x1;
+-        page[a2] = x2;
+-        page[a3] = x3;
+-        page[a4] = x4;
+-        page[a5] = x5;
+-        page[a6] = x6;
+-        page[a7] = x7;
+-        i = i + 8;
+-    }
+-    while i < size
+-        invariant i <= size && i <= 4096
+-        decreases 4096 - i
+-    {
+-        let pos = 4096 + ((page[i] & 4095) as usize);
+-        page[pos] = page[pos] | (1u16 <<% ((i / 256) as u32));
+-        i = i + 1;
+-    }
+-}
+-
+-// Go backwards. Each destination has already been consumed as input
+-// or is the spare page at the end. No clearing of unvisited pages.
+-fn invert_tags(size: usize, table: &mut [u16])
+-    requires size <= 50000 && table.len() == 58192
+-{
+-    let mut p = 13usize;
+-    while p > 0
+-        invariant p <= 13
+-        decreases p
+-    {
+-        p = p - 1;
+-        let start = p * 4096;
+-        if start < size {
+-            let count = if size - start < 4096 { size - start } else { 4096usize };
+-            mask_page(&mut table[start..start + 8192], count);
+-        }
+-    }
+-}
+-
+-#[inline(always)]
+-fn skip_zeros(word: u64) -> usize {
+-    // Count the bits below the least significant set bit.
+-    let x = (word & (0u64 -% word)) -% 1;
+-    let a = x -% ((x >> 1) & 0x5555555555555555u64);
+-    let b = (a & 0x3333333333333333u64) +% ((a >> 2) & 0x3333333333333333u64);
+-    let c = (b +% (b >> 4)) & 0x0f0f0f0f0f0f0f0fu64;
+-    (((c *% 0x0101010101010101u64) >> 56) & 63) as% usize
+-}
+-
+-#[inline(always)]
+-fn includes(data: &[u32], key: u32) -> bool
+-    requires data.len() == 256
+-{
+-    let mut best = u32::MAX;
+-    let mut i = 0usize;
+-    while i < 256
+-        invariant i <= 256
+-        decreases 256 - i
+-    {
+-        let d = data[i] ^ key;
+-        best = if d < best { d } else { best };
+-        i = i + 1;
+-    }
+-    best == 0
+-}
+-
+-fn probe_tiles(data: &[u32], base: usize, key: u32, table: &[u16], mask: &mut [u64]) -> u64
+-    requires data.len() <= 50000 && base <= 50000 && table.len() == 58192
+-{
+-    let mut reads = 0u64;
+-    let mut start = 0usize;
+-    while start < data.len() && start <= 49152
+-        invariant start <= 53248
+-        decreases 53248 - start
+-    {
+-        let mut bits = table[start + 4096 + (key & 4095) as usize] as u64;
+-        let mut n = 0usize;
+-        while bits != 0 && n < 16
+-            invariant n <= 16
+-            decreases 16 - n
+-        {
+-            let idx = skip_zeros(bits) % 16;
+-            let begin = start + idx * 256;
+-            if begin >= data.len() {
+-                return u64::MAX;
+-            }
+-            let full = begin + 256 <= data.len();
+-            let end = if full { begin + 256 } else { data.len() };
+-            reads = reads +% ((end - begin) as u64);
+-            if !full || includes(&data[begin..begin + 256], key) {
+-                if full {
+-                    reads = reads +% 256;
+-                }
+-                let mut i = begin;
+-                while i < end
+-                    invariant i <= end
+-                    decreases end - i
+-                {
+-                    if data[i] == key {
+-                        set_bit(base + i, &mut mask);
+-                    }
+-                    i = i + 1;
+-                }
+-            }
+-            bits = bits & (bits -% 1);
+-            n = n + 1;
+-        }
+-        start = start + 4096;
+-    }
+-    reads
+-}
+-
+-// Store tags on request one. Invert them to block masks on request two.
+-// Neither stage needs a predecessor link, a bucket head or auxiliary storage.
+-pub fn tiles(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u16],
+-    second: &mut [u16],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool {
+-    if left.len() > 50000
+-        || right.len() > 50000
+-        || shape.len() != 2
+-        || first.len() != 58192
+-        || first.len() != second.len()
+-        || work.len() != 2 {
+-        return false;
+-    }
+-    let size = left.len() + right.len();
+-    if size == 0 || mask.len() != (size + 63) / 64 {
+-        return false;
+-    }
+-    reset(&mut mask, &mut work);
+-    if shape[0] == 0 && shape[1] == 0 {
+-        let a = filtered(&left, 0, key, &mut first, &mut mask, true);
+-        let b = filtered(&right, left.len(), key, &mut second, &mut mask, true);
+-        shape[0] = 327680u32 + (left.len() as u32);
+-        shape[1] = right.len() as u32;
+-        work[0] = a +% b;
+-        work[1] = size as u64;
+-        return true;
+-    }
+-    if shape[1] as usize != right.len() {
+-        return false;
+-    }
+-    if shape[0] as usize == 327680 + left.len() {
+-        invert_tags(left.len(), &mut first);
+-        invert_tags(right.len(), &mut second);
+-        work[1] = size as u64;
+-        shape[0] = 393216u32 + (left.len() as u32);
+-    } else if shape[0] as usize != 393216 + left.len() {
+-        return false;
+-    }
+-    let a = probe_tiles(&left, 0, key, &first, &mut mask);
+-    let b = probe_tiles(&right, left.len(), key, &second, &mut mask);
+-    if a == u64::MAX || b == u64::MAX {
+-        return false;
+-    }
+-    work[0] = a +% b;
+-    true
+-}
+--- a/column/src/keycolumn.spec.mkt
++++ b/column/src/keycolumn.spec.mkt
+@@ -142,32 +142,3 @@
+     [0, 0] => [1, 0],
+ ) == true;
+ example fused([1], [], 1, [0, 0] => [0, 0], [] => [], [] => [], [] => [], [0, 0] => [0, 0]) != true;
+-
+-// Sequential tags followed by block membership masks.
+-pub fn tiles(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u16],
+-    second: &mut [u16],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool
+-    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+-    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+-    ensures result ==> shape.len() == 2 && work.len() == 2
+-    ensures result ==> first.len() == second.len();
+-
+-example tiles([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
+-example tiles(
+-    [9],
+-    [],
+-    9,
+-    [0, 0] => [0, 0],
+-    [] => [],
+-    [] => [],
+-    [0] => [0],
+-    [0, 0] => [0, 0],
+-) == false;
+-example tiles([1], [], 1, [0, 0] => [0, 0], [] => [], [] => [], [] => [], [0, 0] => [0, 0]) != true;
+--- a/column/checks/src/main.mkt
++++ b/column/checks/src/main.mkt
+@@ -13,7 +13,6 @@
+     let mut visits = if mode == 0 { data.len() as u64 } else { 0u64 };
+     let width = if mode == 2 { 256usize } else { 512usize };
+     let mut last = 50000usize;
+-    let mut candidate = 50000usize;
+     let mut i = 0usize;
+     while i < data.len()
+         invariant i <= data.len()
+@@ -26,20 +25,6 @@
+             || (mode == 3 && (diff & 8191) == 0) {
+             visits = visits +% 1;
+         }
+-        // Count each candidate block once, including a shorter tail.
+-        // A positive full block gets a second visit for the exact IDs.
+-        if mode == 6 && !fresh {
+-            let start = (i / 256) * 256;
+-            if (diff & 4095) == 0 && start != candidate {
+-                let width = if start + 256 <= data.len() { 256usize } else { data.len() - start };
+-                visits = visits +% (width as u64);
+-                candidate = start;
+-            }
+-            if x == key && start != last && start + 256 <= data.len() {
+-                visits = visits +% 256;
+-                last = start;
+-            }
+-        }
+         if x == key {
+             let id = base + i;
+             expected[id / 64] = expected[id / 64] | (1u64 << ((id % 64) as u32));
+@@ -141,9 +126,7 @@
+         };
+         let mut expected = [0u64; 1563];
+         // Adaptive lookups behave like the tag scan once and direct chains thereafter.
+-        let expected_mode = if mode == 6 {
+-            if k == 0 { 2usize } else { 6usize }
+-        } else if mode == 5 {
++        let expected_mode = if mode == 5 {
+             // Mode 5 builds and tests together, with no extra visits.
+             if k == 0 { 5usize } else { 3usize }
+         } else if mode == 4 {
+@@ -154,19 +137,7 @@
+         let a = oracle(&left, 0, key, expected_mode, k == 0, &mut expected);
+         let b = oracle(&right, left.len(), key, expected_mode, k == 0, &mut expected);
+         let mut actual = [u64::MAX; 1563];
+-        let ok = if mode == 6 {
+-            let found = keycolumn::tiles(
+-                &left,
+-                &right,
+-                key,
+-                &mut state,
+-                &mut first,
+-                &mut second,
+-                &mut actual[0..words],
+-                &mut work,
+-            );
+-            found
+-        } else if (mode == 5 && k != 1) || (mode == 3 && k == 1) {
++        let ok = if (mode == 5 && k != 1) || (mode == 3 && k == 1) {
+             let found = keycolumn::fused(
+                 &left,
+                 &right,
+@@ -218,7 +189,7 @@
+         if !ok
+             || work[0] != a +% b
+             || work[1]
+-                != (if (mode != 0 && k == 0) || ((mode == 4 || mode == 6) && k == 1) {
++                != (if (mode != 0 && k == 0) || (mode == 4 && k == 1) {
+                     size as u64
+                 } else {
+                     0u64
+@@ -445,129 +416,6 @@
+     promoted && mask[0] == 3 && a[0] == 0 && a[1] == 1 && work[1] == 2
+ }
+ 
+-// The last block in a page and the first one in the next page share
+-// a suffix. A different key with that suffix only marks a candidate.
+-fn tile_edges() -> bool {
+-    let mut data = [5u32; 4097];
+-    data[0] = 21;
+-    data[256] = 4117;
+-    data[4095] = 21;
+-    data[4096] = 21;
+-    let mut a = [u16::MAX; 58192];
+-    let mut b = [u16::MAX; 58192];
+-    let mut mask = [u64::MAX; 65];
+-    let mut state = [0u32; 2];
+-    let mut work = [0u64; 2];
+-    let short = keycolumn::tiles(
+-        &data,
+-        &data[0..0],
+-        5,
+-        &mut state,
+-        &mut a[0..50000],
+-        &mut b[0..50000],
+-        &mut mask,
+-        &mut work,
+-    );
+-    if short {
+-        return false;
+-    }
+-    let first = keycolumn::tiles(
+-        &data,
+-        &data[0..0],
+-        7,
+-        &mut state,
+-        &mut a,
+-        &mut b,
+-        &mut mask,
+-        &mut work,
+-    );
+-    if !first || a[0] != 21 || a[256] != 4117 || a[4096] != 21 || work[1] != 4097 || work[0] != 0 {
+-        return false;
+-    }
+-    let mut moved = state;
+-    let different = keycolumn::tiles(
+-        &data[0..4096],
+-        &data[4096..4097],
+-        21,
+-        &mut moved,
+-        &mut a,
+-        &mut b,
+-        &mut mask,
+-        &mut work,
+-    );
+-    if different {
+-        return false;
+-    }
+-    let mut wrong = state;
+-    let mix = keycolumn::adaptive(
+-        &data,
+-        &data[0..0],
+-        21,
+-        &mut wrong,
+-        &mut a,
+-        &mut b,
+-        &mut mask,
+-        &mut work,
+-    );
+-    if mix {
+-        return false;
+-    }
+-    let second = keycolumn::tiles(
+-        &data,
+-        &data[0..0],
+-        21,
+-        &mut state,
+-        &mut a,
+-        &mut b,
+-        &mut mask,
+-        &mut work,
+-    );
+-    if !second
+-        || a[4096 + 21] != 32771
+-        || a[8192 + 21] != 1
+-        || a[8192 + 5] != 0
+-        || b[4096] != u16::MAX
+-        || mask[0] != 1
+-        || mask[4] != 0
+-        || mask[63] != (1u64 << 63)
+-        || mask[64] != 1
+-        || work[1] != 4097
+-        || work[0] != 1281 {
+-        return false;
+-    }
+-    let later = keycolumn::tiles(
+-        &data,
+-        &data[0..0],
+-        4117,
+-        &mut state,
+-        &mut a,
+-        &mut b,
+-        &mut mask,
+-        &mut work,
+-    );
+-    if !later
+-        || mask[4] != 1
+-        || mask[0] != 0
+-        || mask[63] != 0
+-        || mask[64] != 0
+-        || work[1] != 0
+-        || work[0] != 1025 {
+-        return false;
+-    }
+-    a[8192 + 21] = 2;
+-    let broken = keycolumn::tiles(
+-        &data,
+-        &data[0..0],
+-        21,
+-        &mut state,
+-        &mut a,
+-        &mut b,
+-        &mut mask,
+-        &mut work,
+-    );
+-    !broken
+-}
+-
+ fn main() -> u8
+     uses io
+ {
+@@ -641,17 +489,16 @@
+         let direct = stream(&xs[0..n], &ys[0..m], &mut first[0..0], &mut second[0..0], 3);
+         let adaptive = stream(&xs[0..n], &ys[0..m], &mut first, &mut second, 4);
+         let fused = stream(&xs[0..n], &ys[0..m], &mut first[0..0], &mut second[0..0], 5);
+-        let blocks = stream(&xs[0..n], &ys[0..m], &mut first, &mut second, 6);
+-        if !scan || !indexed || !tags || !direct || !adaptive || !fused || !blocks {
++        if !scan || !indexed || !tags || !direct || !adaptive || !fused {
+             return 2;
+         }
+         trial = trial + 1;
+     }
+-    if !invalid() || !tile_edges() {
++    if !invalid() {
+         return 3;
+     }
+     print_str(
+-        "Passed 1280 queries each for scans, folded links, retained tags, packed links, adaptive lookup, fused links and block masks, plus table, shape, conversion and corrupt-state checks.",
++        "Passed 1280 queries each for scans, folded links, retained tags, packed links, adaptive lookup and fused links, plus table, shape and corrupt-link checks.",
+     );
+     println();
+     0
+--- a/race/column/src/main.mkt
++++ b/race/column/src/main.mkt
+@@ -1664,19 +1664,7 @@
+                 w = w + 1;
+             }
+         }
+-        let ok = if layout >= 12 {
+-            let found = keycolumn::tiles(
+-                &xs,
+-                &ys,
+-                key,
+-                &mut state,
+-                &mut first,
+-                &mut second,
+-                &mut mask,
+-                &mut work,
+-            );
+-            found
+-        } else if layout >= 10 {
++        let ok = if layout >= 10 {
+             let found = keycolumn::fused(
+                 &xs,
+                 &ys,
+@@ -1758,14 +1746,14 @@
+ 
+ // Length, layout and log2 of independent starts. Even modes use the raw
+ // column. Odd modes also pay for projection. Pairs select scan, folded
+-// links, retained tags, packed direct links, adaptive lookup, fused links and tag-to-mask conversion.
++// links, retained tags, packed direct links, adaptive lookup and fused links.
+ fn main() -> u8
+     uses env, time, io
+ {
+     let n = race_arg(1, 32);
+     let mode = race_arg(2, 0);
+     let power = race_arg(3, 0);
+-    if n == 0 || n > 32 || mode > 13 || power > 18 {
++    if n == 0 || n > 32 || mode > 11 || power > 18 {
+         return 1;
+     }
+     let passes = 1usize <<% (power as u32);
+@@ -1778,12 +1766,8 @@
+     let copy = mode % 2 == 1;
+     let mut packed_a = [u64::MAX; 14548];
+     let mut packed_b = [u64::MAX; 14548];
+-    let dense = if mode == 6 || mode == 7 || mode == 10 || mode == 11 {
+-        14548usize
+-    } else {
+-        0usize
+-    };
+-    let limit = if mode == 8 || mode == 9 || mode >= 12 {
++    let dense = if mode == 6 || mode == 7 || mode >= 10 { 14548usize } else { 0usize };
++    let limit = if mode == 8 || mode == 9 {
+         58192usize
+     } else if mode >= 6 || mode < 2 {
+         0usize

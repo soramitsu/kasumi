@@ -1,0 +1,2 @@
+scenario,phase,trials,wins,losses,ties,online_ns,bitmap_ns,driver_ns,best_prebuilt_ns,prebuilt_over_online_x100,build_ns,total_wins,total_losses,total_ties,best_total_ns,hits,rows,build_rows,planes,evicted,bitmap_postings,driver_postings,driver_rows,paired_best_ns
+0,0,18,9,8,1,3418,4232,4232,4232,124,52572,18,0,0,57455,33576,27040,100192,2,0,33576,33576,0,3906

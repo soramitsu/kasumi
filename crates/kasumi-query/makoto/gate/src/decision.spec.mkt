@@ -1,0 +1,16 @@
+pub fn step(row: [u32; 3], value: u32) -> usize
+    ensures result <= 5
+    ensures row[0] < 8 && value <= row[1] ==> result == 4
+    ensures row[0] < 8 && value > row[1] ==> result == 5
+    ensures row[0] == 8 && row[2] < 4 ==> result == row[2] as usize
+    ensures row[0] > 8 || (row[0] == 8 && row[2] >= 4) ==> result == 3;
+example step([2, 20, 1], 20) == 4;
+example step([0, 20, 1], 21) == 5;
+example step([8, 0, 2], 5) == 2;
+example step([8, 0, 8], 1) != 0;
+pub fn decide(x: [u32; 8], nodes: [[u32; 3]; 15]) -> usize
+    ensures result < 4;
+example decide([0; 8], [[8, 0, 1]; 15]) == 1;
+example decide([0; 8], [[9, 0, 2]; 15]) == 3;
+example decide([2; 8], [[0, 2, 1]; 15]) == 3;
+example decide([1; 8], [[8, 0, 6]; 15]) != 4;

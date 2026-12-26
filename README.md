@@ -41,7 +41,9 @@ explicit receipts, authorization, and recoverable operations.
   whole batch when the state you observed is no longer true.
 - **Isolation you can operate.** Tenants have separate policy, credentials,
   encrypted storage, audit records, and (in replicated mode) Raft groups.
-  Network access uses TLS 1.3, mTLS, pinned server certificates, and bearer
+  Every Kasumi connection uses TLS 1.3 with hybrid X25519MLKEM768 key exchange
+  and ML-DSA-65 certificates and handshake signatures.
+  Native clients also require mutual TLS, pinned server certificates, and bearer
   credentials.
 - **A useful interface for people and agents.** Use the Rust SDK for services,
   <code>kasumictl</code> for scripts and debugging, native Protobuf for other
@@ -152,6 +154,14 @@ target/release/kasumictl --profile "$DEMO/installation/profiles/operator.json" \
 The full schema and operator workflow are in the
 [standalone guide](docs/standalone.md) and
 [administration guide](docs/administration.md).
+
+To administer an instance from a browser instead, build <code>kasumi-console</code>
+and open the address it prints. See the [admin console guide](docs/admin-console.md):
+
+~~~sh
+cargo build --locked --release -p kasumi-console
+target/release/kasumi-console --profiles "/tmp/kasumi-demo/installation"
+~~~
 
 Once a collection named <code>invoices</code> exists, the data profile is ready
 for a first write:
@@ -315,6 +325,24 @@ unless the request explicitly opts into a bounded scan. For large ordered
 walks, use seek paging, which keeps no server-side cursor. The same query
 language also supports named aggregates and full-text indexes such as
 <code>{"index":"description_ja","query":"東京 タワー"}</code>.
+
+For numeric fields that track document ID order, the experimental
+[Makoto learned scan](docs/learned-scan.md) can reduce document reads
+without a declared secondary index. See the
+[three-way benchmark](benchmarks/learned-scan/README.md) for the tradeoffs.
+
+The [Makoto port](docs/makoto-port.md) also includes experimental ordered
+tuple encoding, seek validation, decimal parsing, exact aggregation,
+search result ordering, grouped-count planning, ranked count pages,
+packed membership, classifier ID comparisons, forward cursor decisions,
+grouped-count cost cutoffs, whole-collection count bounds and early
+stopping for ranked groups. Ranked pages also use Makoto to select
+count and tie directions, admit heap entries, grow capacity and
+track remaining matches. The grouped-count planner uses Makoto to
+decide when it can answer from joint counts before reading candidate IDs
+and whether an IN filter qualifies for direct classification. The
+[component benchmarks](benchmarks/makoto-port/README.md) compare each
+operation with its Rust implementation.
 
 ### Let an agent use a narrow data surface
 

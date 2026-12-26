@@ -1,0 +1,11 @@
+--- a/crates/kasumi-query/src/structured/posting/leaf_walks.rs
++++ b/crates/kasumi-query/src/structured/posting/leaf_walks.rs
+@@ -251,7 +251,7 @@
+                 compare(
+                     &format!("leaf_{scope}_{label}"),
+                     std::slice::from_ref(&node),
+-                    32,
++                    4096,
+                     |node| execute(node, false),
+                     |node| execute(node, true),
+                 );

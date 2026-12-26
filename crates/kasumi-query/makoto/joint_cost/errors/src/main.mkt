@@ -1,0 +1,464 @@
+// Read one complete benchmark panel. Bound input size and reject truncation.
+fn read_panel(arg: usize, bytes: &mut [u8]) -> usize
+    uses fs, env
+    requires bytes.len() == 32768
+{
+    let mut path = [0u8; 4096];
+    let n = os_arg(arg, &mut path);
+    if n < 1 || n > 4096 {
+        return 0;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 1 {
+        return 0;
+    }
+    let mut end = 0usize;
+    while end < 32768
+        invariant end <= 32768
+        decreases 32768 - end
+    {
+        let got = os_read(fd, &mut bytes, end, 32768 - end);
+        if got == 0 {
+            let rc = os_close(fd);
+            if rc == 0 {
+                return end;
+            }
+            return 0;
+        }
+        if got < 0 || got > 32768 {
+            break;
+        }
+        let count = got as usize;
+        if count == 0 || count > 32768 - end {
+            break;
+        }
+        end = end + count;
+    }
+    let rc = os_close(fd);
+    0
+}
+fn is_header(line: &[u8], title: &[u8]) -> bool {
+    if line.len() != title.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < line.len()
+        invariant i <= line.len()
+        decreases line.len() - i
+    {
+        if line[i] != title[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+// Both inputs use eight scenarios with sixteen ordered queries.
+fn possible(n: u64, d: u64, tests: u64, changes: u64, hits: u64) -> bool {
+    tests >= d && tests <= n *% d && hits <= d && (changes == 0 || changes < d)
+}
+fn valid(v: [u64; 25], index: usize, trace: bool) -> bool
+    requires index < 128
+{
+    if v[0] != (12 + index / 16) as u64 || v[1] != (index % 16) as u64 || v[3] >= 8 {
+        return false;
+    }
+    if trace {
+        let n = v[2];
+        let d = v[4];
+        if n < 1 || n > 4 || d > 100000 || v[5] >= n {
+            return false;
+        }
+        if n == 1 {
+            return true;
+        }
+        if v[14] == 0 || v[15] == 0 || v[16] == 0 || v[20] == 0 || v[24] == 0 {
+            return false;
+        }
+        return possible(n, d, v[6], v[7], v[8])
+            && possible(n, d, v[10], v[11], v[12])
+            && possible(n, d, v[17], v[18], v[19])
+            && possible(n, d, v[21], v[22], v[23])
+            && (v[9] == 0 || v[9] < d)
+            && (v[13] == 0 || v[13] < d);
+    }
+    if v[2] >= 8 {
+        return false;
+    }
+    let mut i = 4usize;
+    while i < 12
+        invariant i <= 12
+        decreases 12 - i
+    {
+        if v[i] == 0 {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+fn parse(bytes: &[u8], table: &mut [[u64; 25]], trace: bool) -> bool
+    requires bytes.len() <= 32768 && table.len() == 128
+{
+    let last = if trace { 24usize } else { 14usize };
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut v = [0u64; 25];
+    let mut content = false;
+    let mut i = 0usize;
+    while i < bytes.len()
+        invariant i <= bytes.len() && row <= 129 && col <= last && last <= 24
+        decreases bytes.len() - i
+    {
+        if row >= 129 {
+            return false;
+        }
+        let c = bytes[i];
+        if c == 10 || c == 44 {
+            if !content {
+                return false;
+            }
+            content = false;
+            if c == 10 {
+                if col != last {
+                    return false;
+                }
+                if row > 0 {
+                    if !valid(v, row - 1, trace) {
+                        return false;
+                    }
+                    table[row - 1] = v;
+                } else {
+                    let end = if i > 0 && bytes[i - 1] == 13 { i - 1 } else { i };
+                    if trace {
+                        if !is_header(
+                            &bytes[0..end],
+                            b"scenario,q,n,work,entries,driver,tests,changes,hits,jumps,true_tests,true_changes,true_hits,true_jumps,bitmap_ps,driver_ps,independent_ps,prior_tests,prior_changes,prior_hits,pooled_ps,pooled_tests,pooled_changes,pooled_hits,sampled_ps",
+                        ) {
+                            return false;
+                        }
+                    } else if !is_header(
+                        &bytes[0..end],
+                        b"scenario,q,pick,heuristic,full,single,joint,bitmap,driver,fixed,adaptive,hybrid,selector,baseline,decision",
+                    ) {
+                        return false;
+                    }
+                }
+                row = row + 1;
+                col = 0;
+                v = [0u64; 25];
+            } else {
+                if col >= last {
+                    return false;
+                }
+                col = col + 1;
+            }
+        } else if c == 13 {
+            if i + 1 >= bytes.len() || bytes[i + 1] != 10 {
+                return false;
+            }
+        } else if row == 0 {
+            if c < 33 || c > 126 {
+                return false;
+            }
+            content = true;
+        } else {
+            if c < 48 || c > 57 || v[col] > 100000000000 {
+                return false;
+            }
+            v[col] = 10 * v[col] + ((c - 48) as u64);
+            content = true;
+        }
+        i = i + 1;
+    }
+    if row == 128 && col == last && content && valid(v, 127, trace) {
+        table[127] = v;
+        return true;
+    }
+    row == 129 && col == 0 && !content
+}
+fn column(v: u64)
+    uses io
+{
+    print_str(",");
+    print_uint(v);
+}
+
+fn columns(v: &[u64])
+    uses io
+{
+    let mut i = 0usize;
+    while i < v.len()
+        invariant i <= v.len()
+        decreases v.len() - i
+    {
+        column(v[i]);
+        i = i + 1;
+    }
+}
+
+fn flag(b: bool) -> u64 {
+    if b { 1u64 } else { 0u64 }
+}
+
+fn gap(a: u64, b: u64) -> u64 {
+    if a >= b { a - b } else { b - a }
+}
+fn selected(i: usize) -> bool {
+    let q = i % 16;
+    i % 32 < 16 && (q == 1 || (q >= 3 && q <= 14))
+}
+fn load_data(file: usize, v: &mut [[u64; 25]], trace: bool) -> bool
+    uses fs, env
+    requires v.len() == 128
+{
+    let mut bytes = [0u8; 32768];
+    let n = read_panel(file, &mut bytes);
+    if n == 0 || n > 32768 {
+        return false;
+    }
+    let ok = parse(&bytes[0..n], &mut v, trace);
+    ok
+}
+
+// Strictly lower bitmap cost selects the bitmap. All ties use the driver.
+fn choose_driver(driver: u64, bitmap: u64) -> bool {
+    driver <= bitmap
+}
+
+// Absolute rank-domain offsets, the query's bitmap cost and observed work
+// can differ across partners. Only the prior driver inputs must match here.
+fn matched(a: [u64; 25], b: [u64; 25]) -> bool {
+    a[2] >= 2
+        && a[2] == b[2]
+        && a[4] == b[4]
+        && a[5] == b[5]
+        && a[16] == b[16]
+        && a[17] == b[17]
+        && a[18] == b[18]
+        && a[19] == b[19]
+}
+// Methods 0..3 supply joint, prior, pooled and sampled driver costs.
+// The trace has no count estimates for the sampled-price control.
+fn price(x: [u64; 25], method: usize) -> u64 {
+    if method == 0 {
+        x[15]
+    } else if method == 1 {
+        x[16]
+    } else if method == 2 {
+        x[20]
+    } else {
+        x[24]
+    }
+}
+fn estimate(x: [u64; 25], method: usize) -> [u64; 3] {
+    if method == 0 {
+        return [x[6], x[7], x[8]];
+    }
+    if method == 1 {
+        return [x[17], x[18], x[19]];
+    }
+    if method == 2 {
+        return [x[21], x[22], x[23]];
+    }
+    return [0u64; 3];
+}
+fn selected_time(u: [u64; 25], driver: bool) -> u64 {
+    if driver { u[8] } else { u[7] }
+}
+// At most 128 observations per sum with fixed clocks below 10^13 ns.
+fn sum_cost(row: &mut [u64], u: [u64; 25], pick: bool, winner: bool)
+    requires row.len() == 42
+{
+    row[40] = row[40] +% selected_time(u, pick);
+    row[41] = row[41] +% selected_time(u, winner);
+}
+fn observe(row: &mut [u64], a: [u64; 25], u: [u64; 25], method: usize)
+    requires row.len() == 42
+{
+    let p = price(a, method);
+    let pick = choose_driver(p, a[14]);
+    let winner = choose_driver(u[8], u[7]);
+    let tie = u[8] == u[7];
+    sum_cost(&mut row, u, pick, winner);
+    row[0] = row[0] +% 1;
+    row[1] = row[1] +% a[4];
+    row[2] = row[2] +% a[10];
+    row[3] = row[3] +% a[11];
+    row[4] = row[4] +% a[12];
+    if method < 3 {
+        let e = estimate(a, method);
+        row[5] = row[5] +% 1;
+        row[6] = row[6] +% gap(e[0], a[10]);
+        row[7] = row[7] +% gap(e[1], a[11]);
+        row[8] = row[8] +% gap(e[2], a[12]);
+    }
+    row[9] = row[9] +% flag(tie);
+    row[10] = row[10] +% flag(p == a[14]);
+    row[11] = row[11] +% flag(tie || pick == winner);
+    row[12] = row[12] +% flag(pick);
+    row[13] = row[13] +% flag(winner);
+}
+// A flip is recovered only if both sides pick the correct executor.
+fn flip(row: &mut [u64], a: [u64; 25], b: [u64; 25], u: [u64; 25], v: [u64; 25], method: usize)
+    requires row.len() == 42
+{
+    let x = choose_driver(u[8], u[7]);
+    let y = choose_driver(v[8], v[7]);
+    let p = choose_driver(price(a, method), a[14]);
+    let q = choose_driver(price(b, method), b[14]);
+    let tied = u[8] == u[7] || v[8] == v[7];
+    let strict = !tied && x != y;
+    let same = price(a, method) == price(b, method) && a[14] == b[14];
+    row[14] = row[14] +% 1;
+    row[15] = row[15] +% flag(tied);
+    row[16] = row[16] +% flag(x != y);
+    row[17] = row[17] +% flag(strict);
+    row[18] = row[18] +% flag(p != q);
+    row[19] = row[19] +% flag(x != y && p == x && q == y);
+    row[20] = row[20] +% flag(strict && p == x && q == y);
+    row[21] = row[21] +% flag(p != q && x == y);
+    row[22] = row[22] +% flag(p != q && x != y && p != x);
+    row[23] = row[23] +% flag(same);
+    row[24] = row[24] +% flag(same && strict);
+    row[26] = row[26] +% flag(a[12] != b[12]);
+}
+// Any common prediction t incurs |x-t|+|y-t| >= |x-y|. Distinguish
+// identical triples, equal individual estimates and all pairs.
+fn floors(row: &mut [u64], a: [u64; 25], b: [u64; 25], u: [u64; 25], v: [u64; 25], method: usize)
+    requires row.len() == 42
+{
+    let x = estimate(a, method);
+    let y = estimate(b, method);
+    let same = method < 3 && x == y;
+    let strict = (u[8] < u[7] && v[8] > v[7]) || (u[8] > u[7] && v[8] < v[7]);
+    row[25] = row[25] +% flag(same);
+    row[33] = row[33] +% flag(same && strict);
+    let mut i = 0usize;
+    while i < 3
+        invariant i <= 3
+        decreases 3 - i
+    {
+        let d = gap(a[10 + i], b[10 + i]);
+        if method < 3 && x[i] == y[i] {
+            row[27 + i] = row[27 + i] +% 1;
+            row[30 + i] = row[30 + i] +% d;
+        }
+        if same {
+            row[34 + i] = row[34 + i] +% d;
+        }
+        row[37 + i] = row[37 + i] +% d;
+        i = i + 1;
+    }
+}
+fn report(trace: &[[u64; 25]], clocks: &[[u64; 25]], paired: bool, scenario: u64, method: usize)
+    uses io
+    requires trace.len() == 128 && clocks.len() == 128
+{
+    let mut row = [0u64; 42];
+    let mut i = 0usize;
+    while i < 128
+        invariant i <= 128
+        decreases 128 - i
+    {
+        let a = trace[i];
+        if a[2] >= 2 && (scenario == 99 || a[0] == scenario) {
+            let u = clocks[i];
+            if !paired {
+                observe(&mut row, a, u, method);
+            } else if selected(i) && i < 112 {
+                let b = trace[i + 16];
+                let v = clocks[i + 16];
+                observe(&mut row, a, u, method);
+                observe(&mut row, b, v, method);
+                flip(&mut row, a, b, u, v, method);
+                floors(&mut row, a, b, u, v, method);
+            }
+        }
+        i = i + 1;
+    }
+    print_uint(flag(paired));
+    column(scenario);
+    column(method as u64);
+    columns(&row);
+    println();
+}
+fn groups(trace: &[[u64; 25]], clocks: &[[u64; 25]], paired: bool)
+    uses io
+    requires trace.len() == 128 && clocks.len() == 128
+{
+    let last = if paired { 4usize } else { 8usize };
+    let mut g = 0usize;
+    while g <= last
+        invariant g <= last + 1 && last <= 8
+        decreases last + 1 - g
+    {
+        let scenario = if g == last { 99usize } else if paired { 12 + 2 * g } else { 12 + g };
+        let mut method = 0usize;
+        while method < 4
+            invariant method <= 4
+            decreases 4 - method
+        {
+            report(&trace, &clocks, paired, scenario as u64, method);
+            method = method + 1;
+        }
+        g = g + 1;
+    }
+}
+fn main() -> u8
+    uses env, fs, io
+{
+    let mut trace = [[0u64; 25]; 128];
+    let mut clocks = [[0u64; 25]; 128];
+    let mut extra = [0u8; 4096];
+    let opt = os_arg(3, &mut extra);
+    let paired = opt == 1 && extra[0] == 112;
+    let surplus = os_arg(4, &mut extra);
+    if (opt != -2 && !paired) || surplus != -2 {
+        return 1;
+    }
+    let tm = load_data(1, &mut clocks, false);
+    let tr = load_data(2, &mut trace, true);
+    if !tr || !tm {
+        return 2;
+    }
+    let mut i = 0usize;
+    let mut pairs = 0usize;
+    while i < 128
+        invariant i <= 128 && pairs <= i
+        decreases 128 - i
+    {
+        if trace[i][3] != clocks[i][3] {
+            return 3;
+        }
+        if paired && selected(i) {
+            if i >= 112 || !matched(trace[i], trace[i + 16]) {
+                return 4;
+            }
+            pairs = pairs + 1;
+        }
+        i = i + 1;
+    }
+    if paired && pairs != 52 {
+        return 5;
+    }
+    print_str(
+        "scope,scenario,method,observations,entries,true_tests,true_changes,true_hits,count_rows,tests_abs_error,changes_abs_error,hits_abs_error",
+    );
+    print_str(
+        ",clock_ties,price_ties,correct,predicted_driver,measured_driver,pairs,tied_pairs,actual_flips,strict_flips,predicted_flips,flip_hits,strict_hits,false_flips,reverse_flips",
+    );
+    print_str(
+        ",same_prices,strict_flips_same_prices,same_counts,different_true_hits,same_tests,same_changes,same_hits,tests_floor,changes_floor,hits_floor,strict_flips_same_counts",
+    );
+    print_str(
+        ",triple_tests_floor,triple_changes_floor,triple_hits_floor,all_tests_gap,all_changes_gap,all_hits_gap,chosen_ns,best_ns",
+    );
+    println();
+    groups(&trace, &clocks, false);
+    if paired {
+        groups(&trace, &clocks, true);
+    }
+    0
+}

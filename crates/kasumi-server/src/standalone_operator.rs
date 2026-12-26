@@ -273,23 +273,13 @@ pub(super) async fn finish_resources<T>(
     combine(outcome, drained)
 }
 
-struct Drained<T: Send + 'static>(T);
-impl<T: Send + 'static> crate::startup_owner::Runtime for Drained<T> {
-    fn close(
-        &mut self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = kasumi_types::drain::DrainResult> + Send + '_>,
-    > {
-        Box::pin(async { Ok(()) })
-    }
-}
 /// Only values produced after physical work drains may enter this handoff.
 pub(super) async fn run<T: Send + 'static>(
     operation: impl std::future::Future<Output = Result<T>> + Send + 'static,
 ) -> Result<T> {
     Ok(
         crate::startup_owner::open(crate::startup_owner::Kind::LocalOperator, async move {
-            operation.await.map(Drained)
+            operation.await.map(crate::startup_owner::Drained)
         })
         .await?
         .0,

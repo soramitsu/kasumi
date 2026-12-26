@@ -7,7 +7,7 @@ def generate():
     db = read('crates/kasumi-engine/src/service.rs')
     rpc = read('crates/kasumi-server/src/rpc.rs')
     types = read('crates/kasumi-types/src/lib.rs')
-    reviewed_body(body(db, 'impl SnapshotWork'), 'fn evaluate(', 'd4b04f9f4b0d39db17f385f73ac3b347acad1d6b113e0bd0a8d7a783cd5ba602')
+    reviewed_body(body(db, 'impl SnapshotWork'), 'fn evaluate(', '337f91d5fd5c315f3cb1df2873bf9d0f5916a35ca46da09cfb2d02fdad8af01d')
     reviewed_body(db, 'fn read_snapshot(', 'ec097b4274713c86481ab9ebc93efc0e0b0c3a0a0344bce757af94b3f40b3c7f')
     reviewed_body(db, 'fn read_snapshot_inner(', '1589a61b1ea2bac62bd90340cf61252bf8bf750e5c55f3c68427c7ba2843e45c')
     reviewed_body(db, 'fn attach_trusted_leader_time(', '9ba14abfd71e1e659c0461e0b0b4143a6dcf6b4122db1d5a9adf6651438a0e30')

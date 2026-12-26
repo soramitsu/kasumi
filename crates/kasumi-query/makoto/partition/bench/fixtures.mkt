@@ -1,0 +1,58 @@
+fn main() -> u8
+    uses io
+{
+    let mut s = 8usize;
+    while s < 12
+        invariant s <= 12
+        decreases 12 - s
+    {
+        let mut counts = [0u64; 32];
+        let mut i = 0usize;
+        while i < 100000
+            invariant i <= 100000
+            decreases 100000 - i
+        {
+            let row = more_record(i, s);
+            let mut j = 0usize;
+            while j < 32
+                invariant j <= 32
+                decreases 32 - j
+            {
+                let test = more_query(j, s);
+                let mut hit = true;
+                let mut f = 0usize;
+                while f < 4 && f < more_dimensions(s)
+                    invariant f <= 4
+                    decreases 4 - f
+                {
+                    if row[f] < test[2 * f] || row[f] > test[2 * f + 1] {
+                        hit = false;
+                    }
+                    f = f + 1;
+                }
+                if hit {
+                    counts[j] = counts[j] +% 1;
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        print_uint(s as u64);
+        let mut k = 0usize;
+        let mut total = 0u64;
+        while k < 32
+            invariant k <= 32
+            decreases 32 - k
+        {
+            print_str(",");
+            print_uint(counts[k]);
+            total = total +% counts[k];
+            k = k + 1;
+        }
+        print_str(" total ");
+        print_uint(total);
+        println();
+        s = s + 1;
+    }
+    0
+}

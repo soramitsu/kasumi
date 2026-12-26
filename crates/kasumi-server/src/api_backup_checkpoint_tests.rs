@@ -97,7 +97,7 @@ async fn native_backup_proof_is_admin_only_configured_and_verified_through_secur
         rcgen::KeyUsagePurpose::CrlSign,
         rcgen::KeyUsagePurpose::DigitalSignature,
     ];
-    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
     let ca_cert = params.self_signed(&ca_key).unwrap();
     let issuer = rcgen::Issuer::new(params, ca_key);
     let identity = || {
@@ -107,7 +107,7 @@ async fn native_backup_proof_is_admin_only_configured_and_verified_through_secur
             rcgen::ExtendedKeyUsagePurpose::ServerAuth,
         ];
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let cert = params.signed_by(&key, &issuer).unwrap();
         TlsIdentity::from_pem(cert.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap()
     };
@@ -610,7 +610,7 @@ async fn retirement_pool_lost_committed_reply_never_dispatches_to_second_install
         rcgen::KeyUsagePurpose::CrlSign,
         rcgen::KeyUsagePurpose::DigitalSignature,
     ];
-    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
     let ca = parameters.self_signed(&ca_key).unwrap();
     let issuer = rcgen::Issuer::new(parameters, ca_key);
     let identity = || {
@@ -620,7 +620,7 @@ async fn retirement_pool_lost_committed_reply_never_dispatches_to_second_install
             rcgen::ExtendedKeyUsagePurpose::ServerAuth,
         ];
         parameters.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = parameters.signed_by(&key, &issuer).unwrap();
         TlsIdentity::from_pem(certificate.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap()
     };
@@ -899,7 +899,7 @@ async fn retirement_pool_lost_abort_reply_never_dispatches_to_second_installed_r
         rcgen::KeyUsagePurpose::CrlSign,
         rcgen::KeyUsagePurpose::DigitalSignature,
     ];
-    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
     let ca = parameters.self_signed(&ca_key).unwrap();
     let issuer = rcgen::Issuer::new(parameters, ca_key);
     let identity = || {
@@ -909,7 +909,7 @@ async fn retirement_pool_lost_abort_reply_never_dispatches_to_second_installed_r
             rcgen::ExtendedKeyUsagePurpose::ServerAuth,
         ];
         parameters.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = parameters.signed_by(&key, &issuer).unwrap();
         TlsIdentity::from_pem(certificate.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap()
     };

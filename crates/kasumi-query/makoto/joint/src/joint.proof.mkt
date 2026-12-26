@@ -1,0 +1,81 @@
+lemma kept(was: Seq<u64>, table: Seq<u64>, counts: Seq<u64>, row: int)
+    requires 0 <= row && 8 * row <= counts.len() && 9 * row <= table.len()
+    requires was.len() == table.len()
+    requires forall |k in 0..8 * row| was[k + k / 8] == counts[k]
+    requires forall |k in 0..9 * row| table[k] == was[k]
+    ensures forall |k in 0..8 * row| table[k + k / 8] == counts[k]
+{}
+
+lemma added(table: Seq<u64>, counts: Seq<u64>, row: int)
+    requires 0 <= row && 8 * row + 8 <= counts.len() && 9 * row + 9 <= table.len()
+    requires forall |k in 0..8| table[9 * row + k] == counts[8 * row + k]
+    ensures forall |k in 8 * row..8 * row + 8| table[k + k / 8] == counts[k]
+{
+    assert forall |k in 8 * row..8 * row + 8| table[k + k / 8] == counts[k] by {
+        assert k / 8 == row;
+        assert table[9 * row + (k - 8 * row)] == counts[8 * row + (k - 8 * row)];
+    };
+}
+
+lemma joined(table: Seq<u64>, counts: Seq<u64>, row: int)
+    requires 0 <= row && 8 * row + 8 <= counts.len() && 9 * row + 9 <= table.len()
+    requires forall |k in 0..8 * row| table[k + k / 8] == counts[k]
+    requires forall |k in 8 * row..8 * row + 8| table[k + k / 8] == counts[k]
+    ensures forall |k in 0..8 * (row + 1)| table[k + k / 8] == counts[k]
+{}
+
+lemma totals(was: Seq<u64>, table: Seq<u64>, counts: Seq<u64>, row: int)
+    requires 0 <= row && 9 * row + 9 <= table.len() && was.len() == table.len()
+    requires forall |i in 0..row| was[9 * i + 8] as int == sum(counts, 8 * i, 8)
+    requires forall |k in 0..9 * row| table[k] == was[k]
+    requires table[9 * row + 8] as int == sum(counts, 8 * row, 8)
+    ensures forall |i in 0..row + 1| table[9 * i + 8] as int == sum(counts, 8 * i, 8)
+{
+    assert forall |i in 0..row + 1| table[9 * i + 8] as int == sum(counts, 8 * i, 8) by {
+        if i < row {
+            assert table[9 * i + 8] == was[9 * i + 8];
+        } else {
+            assert i == row;
+        }
+    };
+}
+
+// A place behind the first rank of a class does not change where it is.
+lemma found(ranks: Seq<u8>, class: int, at: int, n: int)
+    requires 0 <= at && at < n && n <= ranks.len()
+    requires ranks[at] == class && seated(ranks, class, at) == at
+    ensures seated(ranks, class, n) == at
+    decreases n
+{
+    if at < n - 1 {
+        found(ranks, class, at, n - 1);
+    }
+}
+
+// One more row has the count of its class.
+
+lemma column(
+    first: Seq<u64>,
+    was: Seq<u64>,
+    now: Seq<u64>,
+    table: Seq<[u64; 9]>,
+    r: int,
+    class: int,
+)
+    requires 0 <= r && r < 64 && 0 <= class && class < 9 && r < table.len()
+    requires first.len() == 64 && was.len() == 64 && now.len() == 64
+    requires forall |i in 0..r| was[i] as int == plus(first[i] as int, table[i][class] as int)
+    requires was[r] == first[r]
+    requires forall |i in 0..r| now[i] == was[i]
+    requires now[r] as int == plus(was[r] as int, table[r][class] as int)
+    ensures forall |i in 0..r + 1| now[i] as int == plus(first[i] as int, table[i][class] as int)
+{
+    assert forall |i in 0..r + 1|
+        now[i] as int == plus(first[i] as int, table[i][class] as int) by {
+        if i < r {
+            assert now[i] == was[i];
+        } else {
+            assert i == r;
+        }
+    };
+}

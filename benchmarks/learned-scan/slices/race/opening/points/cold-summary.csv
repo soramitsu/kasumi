@@ -1,0 +1,7 @@
+selector,queries,rows,median_elapsed_ns,median_user_ns
+prior,1,31,372315,43335
+current,1,31,366058,42725
+scan,1,100256,209656,27161
+prior,32,795,521485,61951
+current,32,795,480408,61951
+scan,32,3208192,6622559,874024

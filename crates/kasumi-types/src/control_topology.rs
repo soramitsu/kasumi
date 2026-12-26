@@ -139,12 +139,7 @@ fn validate_parts<'a>(
         }
         validate_name(&node.failure_domain)?;
         for pin in &node.certificate_pins {
-            if pin.len() != 64
-                || !pin
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                || !pins.insert(pin)
-            {
+            if !crate::is_sha256_hex(pin) || !pins.insert(pin) {
                 return Err(invalid("certificate pin must identify exactly one node"));
             }
         }

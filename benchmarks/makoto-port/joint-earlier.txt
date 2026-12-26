@@ -1,0 +1,103 @@
+Earlier campaigns of the joint count table, 2026-12-24. The same 317 cases and method as in
+joint-table.md. Their raw files were not kept in the tree. Each was superseded by a change of the
+binding or of the benchmark, not of the compiled Makoto functions.
+
+A. Stopped after one process in the release profile. The safe Rust with the layout of the port moved a
+document to a new class through two searches for each key, so four of its cases were twice as slow as needed
+(1.85-1.96). It was corrected before the others.
+
+B. The port kept the mask of selected rows in memory, because a closure borrows it.
+Sums over rows had 1.054 in the release profile and 0.801 with LTO off.
+
+| Work | Cases | Shipping, geometric mean (lowest–highest) | Library check | LTO off, 16 units | Below 1, shipping |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sum over rows | 52 | 1.054 (0.946–1.604) | 1.021 (0.743–1.248) | 0.801 (0.436–1.059) | 9 |
+| Sum over classes | 44 | 1.087 (0.885–1.256) | 1.080 (0.891–1.249) | 1.301 (1.070–1.710) | 5 |
+| Change in a batch | 28 | 0.874 (0.758–0.971) | 0.871 (0.749–0.961) | 0.877 (0.748–0.967) | 28 |
+| Change of a published table | 28 | 1.020 (0.912–1.228) | 1.032 (0.882–1.255) | 0.994 (0.888–1.192) | 11 |
+| Complete write | 6 | 0.986 (0.980–0.993) | 0.987 (0.979–0.989) | 0.993 (0.988–0.997) | 6 |
+| New table | 2 | 0.987 (0.983–0.991) | 0.987 (0.983–0.991) | 0.989 (0.987–0.992) | 2 |
+| Complete query | 5 | 1.002 (0.999–1.011) | 1.002 (0.999–1.009) | 0.991 (0.975–0.999) | 1 |
+| Sum over rows, against the same layout in Rust | 52 | 0.990 (0.790–1.040) | 0.944 (0.543–1.045) | 0.712 (0.243–1.059) | 25 |
+| Sum over classes, against the same layout in Rust | 44 | 0.964 (0.803–1.039) | 0.957 (0.810–1.018) | 1.348 (1.083–1.999) | 41 |
+| Change in a batch, against the same layout in Rust | 28 | 0.950 (0.827–1.021) | 0.954 (0.842–1.022) | 1.008 (0.890–1.072) | 27 |
+| Change of a published table, against the same layout in Rust | 28 | 0.998 (0.897–1.117) | 0.973 (0.867–1.011) | 1.009 (0.947–1.042) | 6 |
+
+C. The mask is in a register. The binding converted the nine words of a row with `array::map`, which is not
+inlined with LTO off. Sums over rows had 1.086 and 0.811.
+
+| Work | Cases | Shipping, geometric mean (lowest–highest) | Library check | LTO off, 16 units | Below 1, shipping |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sum over rows | 52 | 1.086 (0.960–2.016) | 1.086 (0.994–1.884) | 0.811 (0.445–1.102) | 6 |
+| Sum over classes | 44 | 1.084 (0.886–1.255) | 1.039 (0.891–1.144) | 1.317 (1.084–1.727) | 5 |
+| Change in a batch | 28 | 0.888 (0.761–1.001) | 0.872 (0.765–0.968) | 0.875 (0.749–0.967) | 27 |
+| Change of a published table | 28 | 0.995 (0.873–1.197) | 1.013 (0.890–1.256) | 1.000 (0.913–1.204) | 18 |
+| Complete write | 6 | 0.989 (0.977–1.003) | 0.986 (0.979–0.996) | 0.989 (0.986–0.992) | 5 |
+| New table | 2 | 0.986 (0.982–0.991) | 0.988 (0.984–0.992) | 0.990 (0.987–0.994) | 2 |
+| Complete query | 5 | 1.003 (1.000–1.011) | 1.002 (0.996–1.012) | 0.989 (0.968–0.999) | 0 |
+| Sum over rows, against the same layout in Rust | 52 | 1.020 (0.992–1.064) | 1.006 (0.834–1.062) | 0.723 (0.249–1.104) | 5 |
+| Sum over classes, against the same layout in Rust | 44 | 0.961 (0.803–1.037) | 0.925 (0.814–1.004) | 1.366 (1.097–2.085) | 41 |
+| Change in a batch, against the same layout in Rust | 28 | 0.950 (0.803–1.018) | 0.952 (0.841–1.017) | 1.008 (0.892–1.072) | 25 |
+| Change of a published table, against the same layout in Rust | 28 | 0.970 (0.866–1.011) | 0.970 (0.865–1.000) | 1.006 (0.944–1.037) | 24 |
+
+Load log of A
+
+executable shipping 4b76e48f46ae04f06ec8173c7d622d9a17c54936dc9e9f626fb9b7d722517355
+shipping run=1 exit 0 start 2026-12-24T14:16:36+0900 load averages: 217.85 199.24 201.36 end 2026-12-24T14:18:18+0900 load averages: 224.18 207.10 204.21
+
+Load log of B
+
+executable established 8f77a3b1d8270da38ba78e386e5ab4bac8ddbdee862e32297ab8a8d0351c8168
+executable plain 4928a50eae06a256aa407c06c49fcf3ea87db8a1ba334b8b6926683d31ad5b37
+executable shipping 2fddac67248e0dc4d5c9106fa4112649eeafc799738dae101660cb2eb6dbf534
+rustc 1.95.0 (59807616e 2026-04-14); Apple clang version 21.0.0 (clang-2100.4.1.1); macOS 27.3; Apple M2 Ultra
+shipping run=1 exit 0 start 2026-12-24T14:31:09+0900 load averages: 186.77 166.80 177.34 end 2026-12-24T14:33:05+0900 load averages: 160.65 165.09 175.45
+shipping run=2 exit 0 start 2026-12-24T14:33:05+0900 load averages: 158.75 164.63 175.22 end 2026-12-24T14:34:52+0900 load averages: 169.94 166.76 174.80
+shipping run=3 exit 0 start 2026-12-24T14:34:52+0900 load averages: 169.94 166.76 174.80 end 2026-12-24T14:36:22+0900 load averages: 139.93 158.14 170.70
+shipping run=4 exit 0 start 2026-12-24T14:36:22+0900 load averages: 139.93 158.14 170.70 end 2026-12-24T14:37:55+0900 load averages: 133.78 152.62 167.39
+shipping run=5 exit 0 start 2026-12-24T14:37:55+0900 load averages: 133.78 152.62 167.39 end 2026-12-24T14:39:39+0900 load averages: 133.48 145.16 162.61
+correction: the executables were built with rustc 1.97.1 (8bab26f4f 2026-07-14), the toolchain that rust-toolchain.toml of the tree names; the line above gives the compiler of another directory
+shipping run=6 exit 0 start 2026-12-24T14:39:39+0900 load averages: 133.48 145.16 162.61 end 2026-12-24T14:40:53+0900 load averages: 115.68 136.77 157.94
+shipping run=7 exit 0 start 2026-12-24T14:40:53+0900 load averages: 115.68 136.77 157.94 end 2026-12-24T14:42:15+0900 load averages: 107.37 127.21 152.26
+plain run=1 exit 0 start 2026-12-24T14:42:15+0900 load averages: 107.37 127.21 152.26 end 2026-12-24T14:43:47+0900 load averages: 149.46 132.51 151.45
+plain run=2 exit 0 start 2026-12-24T14:43:47+0900 load averages: 149.46 132.51 151.45 end 2026-12-24T14:44:45+0900 load averages: 143.60 134.37 151.00
+plain run=3 exit 0 start 2026-12-24T14:44:46+0900 load averages: 143.60 134.37 151.00 end 2026-12-24T14:45:34+0900 load averages: 127.47 131.37 148.94
+plain run=4 exit 0 start 2026-12-24T14:45:34+0900 load averages: 127.47 131.37 148.94 end 2026-12-24T14:46:56+0900 load averages: 124.60 129.97 146.76
+plain run=5 exit 0 start 2026-12-24T14:46:56+0900 load averages: 124.60 129.97 146.76 end 2026-12-24T14:47:46+0900 load averages: 116.89 127.51 145.01
+plain run=6 exit 0 start 2026-12-24T14:47:46+0900 load averages: 118.42 127.65 144.95 end 2026-12-24T14:48:36+0900 load averages: 119.71 126.82 143.67
+plain run=7 exit 0 start 2026-12-24T14:48:36+0900 load averages: 119.71 126.82 143.67 end 2026-12-24T14:49:18+0900 load averages: 123.41 126.66 142.82
+established run=1 exit 0 start 2026-12-24T14:49:19+0900 load averages: 123.41 126.66 142.82 end 2026-12-24T14:50:17+0900 load averages: 119.89 125.94 141.51
+established run=2 exit 0 start 2026-12-24T14:50:17+0900 load averages: 119.89 125.94 141.51 end 2026-12-24T14:51:13+0900 load averages: 111.13 122.29 139.16
+established run=3 exit 0 start 2026-12-24T14:51:13+0900 load averages: 111.13 122.29 139.16 end 2026-12-24T14:52:10+0900 load averages: 89.01 114.45 135.20
+established run=4 exit 0 start 2026-12-24T14:52:10+0900 load averages: 89.01 114.45 135.20 end 2026-12-24T14:53:26+0900 load averages: 83.17 106.50 130.41
+established run=5 exit 0 start 2026-12-24T14:53:26+0900 load averages: 83.17 106.50 130.41 end 2026-12-24T14:54:22+0900 load averages: 97.99 106.31 128.69
+established run=6 exit 0 start 2026-12-24T14:54:22+0900 load averages: 97.99 106.31 128.69 end 2026-12-24T14:55:30+0900 load averages: 105.71 107.55 127.54
+established run=7 exit 0 start 2026-12-24T14:55:30+0900 load averages: 105.71 107.55 127.54 end 2026-12-24T14:56:24+0900 load averages: 103.98 106.50 125.89
+
+Load log of C
+
+executable established daed7992b9c8b1d6c56b42ef9e2366f9bcd6af43990cf12bcc881c1ba3841dac
+executable shipping a371ab0b806821db6767e0e81b6be045a5fb0e460db85e96e16b49900848ebc3
+executable plain c68437c8d4990688e275afd070d8f3f315821ca495cceeeba6655486c5692452
+rustc 1.97.1 (8bab26f4f 2026-07-14); Apple clang version 21.0.0 (clang-2100.4.1.1); macOS 27.3; Apple M2 Ultra
+shipping run=1 exit 0 start 2026-12-24T15:12:32+0900 load averages: 117.42 135.06 133.91 end 2026-12-24T15:13:23+0900 load averages: 98.79 127.60 131.24
+shipping run=2 exit 0 start 2026-12-24T15:13:23+0900 load averages: 98.79 127.60 131.24 end 2026-12-24T15:14:13+0900 load averages: 71.12 115.47 126.53
+shipping run=3 exit 0 start 2026-12-24T15:14:13+0900 load averages: 71.12 115.47 126.53 end 2026-12-24T15:14:58+0900 load averages: 86.10 113.31 125.17
+shipping run=4 exit 0 start 2026-12-24T15:14:58+0900 load averages: 86.10 113.31 125.17 end 2026-12-24T15:16:05+0900 load averages: 108.06 114.21 124.61
+shipping run=5 exit 0 start 2026-12-24T15:16:05+0900 load averages: 108.06 114.21 124.61 end 2026-12-24T15:16:50+0900 load averages: 95.74 110.06 122.54
+shipping run=6 exit 0 start 2026-12-24T15:16:50+0900 load averages: 95.74 110.06 122.54 end 2026-12-24T15:17:35+0900 load averages: 87.94 106.05 120.42
+shipping run=7 exit 0 start 2026-12-24T15:17:35+0900 load averages: 87.94 106.05 120.42 end 2026-12-24T15:18:20+0900 load averages: 91.02 104.35 119.05
+plain run=1 exit 0 start 2026-12-24T15:18:20+0900 load averages: 91.02 104.35 119.05 end 2026-12-24T15:19:07+0900 load averages: 83.71 100.39 116.75
+plain run=2 exit 0 start 2026-12-24T15:19:07+0900 load averages: 83.71 100.39 116.75 end 2026-12-24T15:19:50+0900 load averages: 80.78 97.85 115.09
+plain run=3 exit 0 start 2026-12-24T15:19:50+0900 load averages: 80.78 97.85 115.09 end 2026-12-24T15:20:40+0900 load averages: 75.65 93.89 112.64
+plain run=4 exit 0 start 2026-12-24T15:20:40+0900 load averages: 75.65 93.89 112.64 end 2026-12-24T15:21:29+0900 load averages: 71.46 89.93 110.10
+plain run=5 exit 0 start 2026-12-24T15:21:29+0900 load averages: 71.46 89.93 110.10 end 2026-12-24T15:22:45+0900 load averages: 117.67 99.89 112.16
+plain run=6 exit 0 start 2026-12-24T15:22:46+0900 load averages: 117.67 99.89 112.16 end 2026-12-24T15:24:06+0900 load averages: 129.05 107.78 114.07
+plain run=7 exit 0 start 2026-12-24T15:24:06+0900 load averages: 129.05 107.78 114.07 end 2026-12-24T15:25:27+0900 load averages: 143.89 117.47 117.17
+established run=1 exit 0 start 2026-12-24T15:25:27+0900 load averages: 143.89 117.47 117.17 end 2026-12-24T15:27:08+0900 load averages: 152.04 127.75 121.20
+established run=2 exit 0 start 2026-12-24T15:27:08+0900 load averages: 152.04 127.75 121.20 end 2026-12-24T15:28:40+0900 load averages: 148.14 132.27 123.55
+established run=3 exit 0 start 2026-12-24T15:28:40+0900 load averages: 148.14 132.27 123.55 end 2026-12-24T15:30:50+0900 load averages: 160.18 143.38 129.26
+established run=4 exit 0 start 2026-12-24T15:30:50+0900 load averages: 160.18 143.38 129.26 end 2026-12-24T15:32:29+0900 load averages: 119.45 138.83 129.39
+established run=5 exit 0 start 2026-12-24T15:32:29+0900 load averages: 119.45 138.83 129.39 end 2026-12-24T15:33:33+0900 load averages: 122.00 135.38 128.76
+established run=6 exit 0 start 2026-12-24T15:33:33+0900 load averages: 122.00 135.38 128.76 end 2026-12-24T15:34:26+0900 load averages: 116.03 131.49 127.68
+established run=7 exit 0 start 2026-12-24T15:34:26+0900 load averages: 116.03 131.49 127.68 end 2026-12-24T15:35:19+0900 load averages: 110.67 127.34 126.37

@@ -1,0 +1,248 @@
+// Distinct residues per field guarantee that equal keys cannot be
+// shared by different tiles. Each residue starts one run of c keys.
+fn freshjoint_ranks(s: usize, n: usize, c: usize) -> bool
+    requires s >= 12 && s <= 18 && n >= 3 && n <= 4 && c >= 2 && c <= 4
+{
+    let base = 71000000 + (s as u32) * 100000;
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        let mut seen = [false; 25000];
+        let mut id = 0usize;
+        while id < 100000
+            invariant id <= 100008
+            decreases 100008 - id
+        {
+            let x = freshjoint_record(id, s);
+            let rank = ((x[d] -% base) % 50000) as usize;
+            let k = rank / c;
+            if rank % c != 0 || k >= 25000 || seen[k] {
+                return false;
+            }
+            seen[k] = true;
+            id = id + 2 * c;
+        }
+        d = d + 1;
+    }
+    true
+}
+// In every projection dropping one field, each binary word occurs
+// exactly once on each side. Every retained sign has a fixed key.
+fn freshjoint_tiles(s: usize, n: usize, c: usize) -> bool
+    requires s >= 12 && s <= 18 && n >= 3 && n <= 4 && c >= 2 && c <= 4
+{
+    let base = 71000000 + (s as u32) * 100000;
+    let mut id = 0usize;
+    while id < 100000
+        invariant id <= 100008
+        decreases 100008 - id
+    {
+        let origin = freshjoint_record(id, s);
+        let mut edge = false;
+        let mut changed = false;
+        let mut omit = 0usize;
+        while omit < n
+            invariant omit <= n
+            decreases n - omit
+        {
+            let mut left = [false; 8];
+            let mut right = [false; 8];
+            let mut j = 0usize;
+            while j < 2 * c
+                invariant j <= 2 * c
+                decreases 2 * c - j
+            {
+                let x = freshjoint_record(id + j, s);
+                let y = freshjoint_record(id + j, s + 1);
+                let mut a = 0usize;
+                let mut b = 0usize;
+                let mut d = 0usize;
+                while d < n
+                    invariant d <= n
+                    decreases n - d
+                {
+                    let u = x[d] -% base;
+                    let v = y[d] -% base -% 100000;
+                    let k = (origin[d] -% base) % 50000;
+                    if u >= 100000 || v >= 100000 || u % 50000 != k || v % 50000 != k {
+                        return false;
+                    }
+                    if d + 2 != n && u != v {
+                        return false;
+                    }
+                    if u != v {
+                        changed = true;
+                    }
+                    if k / 3125 != (k +% (c as u32) -% 1) / 3125 {
+                        edge = true;
+                    }
+                    if omit != d {
+                        a = 2 *% a +% ((u / 50000) as usize);
+                        b = 2 *% b +% ((v / 50000) as usize);
+                    }
+                    d = d + 1;
+                }
+                if a >= 2 * c || b >= 2 * c || a >= 8 || b >= 8 || left[a] || right[b] {
+                    return false;
+                }
+                left[a] = true;
+                right[b] = true;
+                j = j + 1;
+            }
+            omit = omit + 1;
+        }
+        if changed == edge {
+            return false;
+        }
+        id = id + 2 * c;
+    }
+    true
+}
+// Direct enumeration independent of indexes and executor code.
+fn freshjoint_replay(s: usize, n: usize, q: usize) -> [u64; 2]
+    requires s >= 12 && s <= 18 && n >= 3 && n <= 4 && q < 16
+{
+    let a = freshjoint_query(q, s);
+    let b = freshjoint_query(q, s + 1);
+    let fail = [100001u64; 2];
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        if a[2 * d] > a[2 * d + 1]
+            || a[2 * d] +% 100000 != b[2 * d]
+            || a[2 * d + 1] +% 100000 != b[2 * d + 1] {
+            return fail;
+        }
+        d = d + 1;
+    }
+    let mut left = [0u64; 4];
+    let mut right = [0u64; 4];
+    let mut hits = [0u64; 2];
+    let mut checks = [0u64; 2];
+    let mut i = 0usize;
+    while i < 100000
+        invariant i <= 100000
+        decreases 100000 - i
+    {
+        let x = freshjoint_record(i, s);
+        let y = freshjoint_record(i, s + 1);
+        let mut pass = true;
+        let mut accept = true;
+        let driver = x[n - 1] >= a[2 * n - 2] && x[n - 1] <= a[2 * n - 1];
+        let mut j = 0usize;
+        while j < n
+            invariant j <= n
+            decreases n - j
+        {
+            let px = x[j] >= a[2 * j] && x[j] <= a[2 * j + 1];
+            let py = y[j] >= b[2 * j] && y[j] <= b[2 * j + 1];
+            if px {
+                left[j] = left[j] +% 1;
+            }
+            if py {
+                right[j] = right[j] +% 1;
+            }
+            if j + 1 == n && px != py {
+                return fail;
+            }
+            if driver && pass {
+                checks[0] = checks[0] +% 1;
+            }
+            if driver && accept {
+                checks[1] = checks[1] +% 1;
+            }
+            pass = pass && px;
+            accept = accept && py;
+            j = j + 1;
+        }
+        if pass {
+            hits[0] = hits[0] +% 1;
+        }
+        if accept {
+            hits[1] = hits[1] +% 1;
+        }
+        i = i + 1;
+    }
+    if left != right {
+        return fail;
+    }
+    let k = left[n - 1];
+    let c = if n == 3 { 2u64 } else { 4u64 };
+    if q == 0 || q == 2 || q == 15 {
+        let target = if q == 0 { c } else if q == 2 { 0u64 } else { 100000u64 };
+        if k != target || hits[0] != target || hits[1] != target {
+            return fail;
+        }
+    } else {
+        if k == 0 || k >= 50000 || k % c != 0 || hits[0] != k / c || hits[1] >= hits[0] {
+            return fail;
+        }
+        if left[0] != 50000 || left[1] != 50000 || (n == 4 && left[2] != 50000) {
+            return fail;
+        }
+        let early = k +% k / 2 +% (if n == 4 { k / 4 } else { 0u64 });
+        if checks[0] != early +% hits[0] || checks[1] != early +% hits[1] {
+            return fail;
+        }
+    }
+    hits
+}
+fn main() -> u8
+    uses io
+{
+    print_str("scenario,q,hits");
+    println();
+    let mut s = 12usize;
+    while s < 20
+        invariant s >= 12 && s <= 21 && s % 2 == 0
+        decreases 21 - s
+    {
+        let n = freshjoint_dimensions(s);
+        if n < 3 || n > 4 || freshjoint_dimensions(s + 1) != n {
+            return 1;
+        }
+        let c = if n == 3 { 2usize } else { 4usize };
+        if s > 18 || !freshjoint_ranks(s, n, c) || !freshjoint_tiles(s, n, c) {
+            return 2;
+        }
+        let mut rows = [[0u64; 2]; 16];
+        let mut q = 0usize;
+        while q < 16
+            invariant q <= 16
+            decreases 16 - q
+        {
+            let pair = freshjoint_replay(s, n, q);
+            if pair[0] > 100000 {
+                return 3;
+            }
+            rows[q] = pair;
+            q = q + 1;
+        }
+        let mut p = 0usize;
+        while p < 2
+            invariant p <= 2
+            decreases 2 - p
+        {
+            let mut j = 0usize;
+            while j < 16
+                invariant j <= 16
+                decreases 16 - j
+            {
+                print_uint((s + p) as u64);
+                print_str(",");
+                print_uint(j as u64);
+                print_str(",");
+                print_uint(rows[j][p]);
+                println();
+                j = j + 1;
+            }
+            p = p + 1;
+        }
+        s = s + 2;
+    }
+    0
+}

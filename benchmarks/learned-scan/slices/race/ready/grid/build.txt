@@ -1,0 +1,12 @@
+     Makotoc  front end checked columnbench 0.1.0 (14 source files; Core sha256:1d2821b677af08818c9e957bb2ec2f465d27147de6f8a4809834d9f316cf2e51)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 4316 goals
+    Kotowari  columnbench checked against its specification at stage S0 under the trusted base and assumptions recorded in the Ofuda.
+     Makotoc  front end checked columnchecks 0.1.0 (5 source files; Core sha256:6b511923451cf1c5a64503fb1f8e365859c7a802309214e251b1eb1e4974bba7)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 1329 goals
+    Kotowari  columnchecks checked against its specification at stage S0 under the trusted base and assumptions recorded in the Ofuda.
+     Makotoc  front end checked pointreport 0.1.0 (2 source files; Core sha256:a1400770fc617c78c76463df856fa76a5419b344438af9efe925ee7524818819)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 124 goals
+    Kotowari  pointreport checked against its specification at stage S0 under the trusted base and assumptions recorded in the Ofuda.

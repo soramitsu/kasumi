@@ -1,0 +1,38 @@
+
+running 1 test
+test group_counts::makoto::ordered_pages::range::bench_makoto_range_queries ... KERNEL range_visit_query_one pairs=30 ops_per_batch=2 cpu_makoto_ns=1479.000 cpu_rust_ns=1458.000 cpu_ratio=0.986 wall_makoto_ns=1541.750 wall_rust_ns=1520.500 wall_ratio=0.986
+KERNEL range_rows_query_one pairs=30 ops_per_batch=2 cpu_makoto_ns=1479.000 cpu_rust_ns=1458.250 cpu_ratio=0.981 wall_makoto_ns=1541.500 wall_rust_ns=1521.000 wall_ratio=0.986
+KERNEL range_values_query_one pairs=30 ops_per_batch=2 cpu_makoto_ns=3437.500 cpu_rust_ns=3416.500 cpu_ratio=0.988 wall_makoto_ns=3562.500 wall_rust_ns=3562.500 wall_ratio=0.997
+KERNEL range_limit_query_one pairs=30 ops_per_batch=2 cpu_makoto_ns=3416.500 cpu_rust_ns=3375.000 cpu_ratio=0.991 wall_makoto_ns=3542.000 wall_rust_ns=3521.000 wall_ratio=0.994
+KERNEL range_query_one pairs=30 ops_per_batch=2 cpu_makoto_ns=3395.500 cpu_rust_ns=3364.750 cpu_ratio=0.994 wall_makoto_ns=3521.000 wall_rust_ns=3500.000 wall_ratio=0.994
+KERNEL range_visit_query_unique pairs=30 ops_per_batch=2 cpu_makoto_ns=109062.750 cpu_rust_ns=115041.500 cpu_ratio=0.977 wall_makoto_ns=143333.500 wall_rust_ns=118041.750 wall_ratio=0.976
+KERNEL range_rows_query_unique pairs=30 ops_per_batch=2 cpu_makoto_ns=82625.000 cpu_rust_ns=80562.500 cpu_ratio=0.975 wall_makoto_ns=82729.000 wall_rust_ns=80656.250 wall_ratio=0.975
+KERNEL range_values_query_unique pairs=30 ops_per_batch=2 cpu_makoto_ns=85104.250 cpu_rust_ns=83093.750 cpu_ratio=0.979 wall_makoto_ns=85187.500 wall_rust_ns=83187.500 wall_ratio=0.974
+KERNEL range_limit_query_unique pairs=30 ops_per_batch=2 cpu_makoto_ns=84468.750 cpu_rust_ns=82146.000 cpu_ratio=0.980 wall_makoto_ns=84562.500 wall_rust_ns=82270.750 wall_ratio=0.980
+KERNEL range_query_unique pairs=30 ops_per_batch=2 cpu_makoto_ns=88000.000 cpu_rust_ns=84156.250 cpu_ratio=0.968 wall_makoto_ns=89604.250 wall_rust_ns=84875.000 wall_ratio=0.962
+KERNEL range_visit_query_dense pairs=30 ops_per_batch=2 cpu_makoto_ns=9396.000 cpu_rust_ns=9062.250 cpu_ratio=0.973 wall_makoto_ns=9468.750 wall_rust_ns=9145.750 wall_ratio=0.974
+KERNEL range_rows_query_dense pairs=30 ops_per_batch=2 cpu_makoto_ns=9375.000 cpu_rust_ns=9052.000 cpu_ratio=0.969 wall_makoto_ns=9448.000 wall_rust_ns=9125.000 wall_ratio=0.968
+KERNEL range_values_query_dense pairs=30 ops_per_batch=2 cpu_makoto_ns=9354.000 cpu_rust_ns=9041.500 cpu_ratio=0.965 wall_makoto_ns=9416.500 wall_rust_ns=9104.250 wall_ratio=0.966
+KERNEL range_limit_query_dense pairs=30 ops_per_batch=2 cpu_makoto_ns=9385.500 cpu_rust_ns=9052.000 cpu_ratio=0.965 wall_makoto_ns=9447.750 wall_rust_ns=9145.750 wall_ratio=0.970
+KERNEL range_query_dense pairs=30 ops_per_batch=2 cpu_makoto_ns=9531.500 cpu_rust_ns=9177.250 cpu_ratio=0.963 wall_makoto_ns=9625.000 wall_rust_ns=9291.500 wall_ratio=0.964
+KERNEL range_visit_query_mixed pairs=30 ops_per_batch=2 cpu_makoto_ns=22312.500 cpu_rust_ns=23771.000 cpu_ratio=0.978 wall_makoto_ns=22437.500 wall_rust_ns=28333.250 wall_ratio=0.980
+KERNEL range_rows_query_mixed pairs=30 ops_per_batch=2 cpu_makoto_ns=12010.500 cpu_rust_ns=11552.250 cpu_ratio=0.961 wall_makoto_ns=12073.000 wall_rust_ns=11645.750 wall_ratio=0.963
+KERNEL range_values_query_mixed pairs=30 ops_per_batch=2 cpu_makoto_ns=11885.250 cpu_rust_ns=11448.000 cpu_ratio=0.966 wall_makoto_ns=11947.750 wall_rust_ns=11500.000 wall_ratio=0.966
+KERNEL range_limit_query_mixed pairs=30 ops_per_batch=2 cpu_makoto_ns=33885.250 cpu_rust_ns=31187.500 cpu_ratio=0.966 wall_makoto_ns=34083.250 wall_rust_ns=31385.500 wall_ratio=0.967
+KERNEL range_query_mixed pairs=30 ops_per_batch=2 cpu_makoto_ns=11739.750 cpu_rust_ns=11375.000 cpu_ratio=0.964 wall_makoto_ns=11833.250 wall_rust_ns=11458.500 wall_ratio=0.967
+KERNEL range_visit_query_head pairs=30 ops_per_batch=2 cpu_makoto_ns=9083.500 cpu_rust_ns=8771.000 cpu_ratio=0.965 wall_makoto_ns=9156.500 wall_rust_ns=8854.000 wall_ratio=0.966
+KERNEL range_rows_query_head pairs=30 ops_per_batch=2 cpu_makoto_ns=9072.750 cpu_rust_ns=8771.000 cpu_ratio=0.967 wall_makoto_ns=9125.000 wall_rust_ns=8833.500 wall_ratio=0.968
+KERNEL range_values_query_head pairs=30 ops_per_batch=2 cpu_makoto_ns=9125.000 cpu_rust_ns=8833.250 cpu_ratio=0.966 wall_makoto_ns=9198.000 wall_rust_ns=8896.000 wall_ratio=0.966
+KERNEL range_limit_query_head pairs=30 ops_per_batch=2 cpu_makoto_ns=9062.500 cpu_rust_ns=8771.000 cpu_ratio=0.969 wall_makoto_ns=9145.750 wall_rust_ns=8833.250 wall_ratio=0.968
+KERNEL range_query_head pairs=30 ops_per_batch=2 cpu_makoto_ns=9041.500 cpu_rust_ns=8770.500 cpu_ratio=0.970 wall_makoto_ns=9114.500 wall_rust_ns=8854.000 wall_ratio=0.973
+KERNEL range_visit_query_tail pairs=30 ops_per_batch=2 cpu_makoto_ns=2083.500 cpu_rust_ns=2041.500 cpu_ratio=0.970 wall_makoto_ns=2166.500 wall_rust_ns=2104.000 wall_ratio=0.971
+KERNEL range_rows_query_tail pairs=30 ops_per_batch=2 cpu_makoto_ns=2083.500 cpu_rust_ns=2021.000 cpu_ratio=0.970 wall_makoto_ns=2146.000 wall_rust_ns=2104.000 wall_ratio=0.971
+KERNEL range_values_query_tail pairs=30 ops_per_batch=2 cpu_makoto_ns=2104.250 cpu_rust_ns=2062.500 cpu_ratio=0.970 wall_makoto_ns=2166.500 wall_rust_ns=2114.750 wall_ratio=0.971
+KERNEL range_limit_query_tail pairs=30 ops_per_batch=2 cpu_makoto_ns=2114.750 cpu_rust_ns=2041.500 cpu_ratio=0.970 wall_makoto_ns=2187.500 wall_rust_ns=2114.500 wall_ratio=0.962
+KERNEL range_query_tail pairs=30 ops_per_batch=2 cpu_makoto_ns=2083.250 cpu_rust_ns=2062.500 cpu_ratio=0.980 wall_makoto_ns=2146.000 wall_rust_ns=2114.750 wall_ratio=0.980
+KERNEL range_visit_query_candidates pairs=30 ops_per_batch=2 cpu_makoto_ns=26770.500 cpu_rust_ns=26698.000 cpu_ratio=0.997 wall_makoto_ns=26916.500 wall_rust_ns=26823.000 wall_ratio=0.997
+KERNEL range_query_candidates pairs=30 ops_per_batch=2 cpu_makoto_ns=26927.000 cpu_rust_ns=26687.500 cpu_ratio=0.995 wall_makoto_ns=27083.250 wall_rust_ns=26833.000 wall_ratio=0.995
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 590 filtered out; finished in 1.79s
+

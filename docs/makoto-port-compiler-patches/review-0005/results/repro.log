@@ -1,0 +1,22 @@
+makotoc cand exit 0
+makotoc base exit 0
+4cfb5e7412c58120bdcd1ba9601bb2e2de14a8c40435eb89316ad7a383f05a8a  /private/tmp/claude-501/s/929253801893/scratchpad/review0005/target-cand/debug/makotoc
+1a3802d95ca409d9a9cd475090610ce9a11bd81502ec041e342647359f731ae4  /private/tmp/claude-501/s/929253801893/scratchpad/review0005/target-base/debug/makotoc
+/private/tmp/claude-501/s/929253801893/scratchpad/review0005/target-cand/debug/makotoc
+  C -O2: 2, C -O0: 2, inline Rust: 2 (proved: 2)
+ear_repro cand exit 0
+/private/tmp/claude-501/s/929253801893/scratchpad/review0005/target-base/debug/makotoc
+  C -O2: 2, C -O0: 2, inline Rust: 2 (proved: 2)
+ear_repro base exit 0
+/private/tmp/claude-501/s/929253801893/scratchpad/review0005/target-cand/debug/makotoc
+  bigint_sub      0 (proved: 0)
+  bigint_sum      2 (proved: 2)
+  big_leak        0 blocks kept (proved: 0 blocks kept)
+  rust_ref_limit  1 2 (proved: 1 2)
+ser_repro cand exit 0
+/private/tmp/claude-501/s/929253801893/scratchpad/review0005/target-base/debug/makotoc
+  bigint_sub      0 (proved: 0)
+  bigint_sum      2 (proved: 2)
+  big_leak        0 blocks kept (proved: 0 blocks kept)
+  rust_ref_limit  1 2 (proved: 1 2)
+ser_repro base exit 0

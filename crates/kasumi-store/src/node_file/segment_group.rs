@@ -157,6 +157,16 @@ fn envelope(id: Uuid, kind: u8, state: u8, file_id: u64) -> [u8; HEADER_BYTES] {
     bytes
 }
 
+fn transfer_kind(file: GroupFile, write: bool) -> crate::sync_trace::Transfer {
+    use crate::sync_trace::Transfer;
+    match (file.kind, write) {
+        (GroupFileKind::Segment, false) => Transfer::SegmentRead,
+        (GroupFileKind::Directory, false) => Transfer::DirectoryRead,
+        (GroupFileKind::Segment, true) => Transfer::SegmentWrite,
+        (GroupFileKind::Directory, true) => Transfer::DirectoryWrite,
+    }
+}
+
 fn sync_site(file: GroupFile) -> crate::sync_trace::Site {
     match file.kind {
         GroupFileKind::Segment => crate::sync_trace::Site::KvSegment,
@@ -2106,10 +2116,14 @@ impl SegmentGroupBackend for NodeSegmentGroup {
         NodeSegmentGroup::len(self, file)
     }
     fn read(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<()> {
-        NodeSegmentGroup::read(self, file, at, out)
+        crate::sync_trace::transfer(transfer_kind(file, false), out.len(), || {
+            NodeSegmentGroup::read(self, file, at, out)
+        })
     }
     fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()> {
-        NodeSegmentGroup::write(self, file, at, bytes)
+        crate::sync_trace::transfer(transfer_kind(file, true), bytes.len(), || {
+            NodeSegmentGroup::write(self, file, at, bytes)
+        })
     }
     fn set_len(&self, file: GroupFile, length: u64) -> io::Result<()> {
         NodeSegmentGroup::set_len(self, file, length)

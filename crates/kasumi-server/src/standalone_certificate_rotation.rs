@@ -139,13 +139,40 @@ pub(super) async fn rotate(
     }))
 }
 
+// rcgen 0.14 can generate ML-DSA keys but its automatic PEM key detector
+// only recognizes traditional keys. Parse the retained CA as ML-DSA-65.
+pub(super) struct CaSigner(aws_lc_rs::signature::PqdsaKeyPair);
+
+impl rcgen::PublicKeyData for CaSigner {
+    fn der_bytes(&self) -> &[u8] {
+        use aws_lc_rs::signature::KeyPair;
+        self.0.public_key().as_ref()
+    }
+
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        &rcgen::PKCS_ML_DSA_65
+    }
+}
+
+impl rcgen::SigningKey for CaSigner {
+    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+        let mut signature = vec![0; self.0.algorithm().signature_len()];
+        let len = self
+            .0
+            .sign(msg, &mut signature)
+            .map_err(|_| rcgen::Error::RemoteKeyError)?;
+        signature.truncate(len);
+        Ok(signature)
+    }
+}
+
 /// The retained CA, checked as a matching pair before any leaf is signed.
-struct Issuer {
+pub(super) struct Issuer {
     certificate: Vec<u8>,
     key: zeroize::Zeroizing<Vec<u8>>,
 }
 impl Issuer {
-    fn load(root: &Path) -> Result<Self> {
+    pub(super) fn load(root: &Path) -> Result<Self> {
         let key = private_files::read(&root.join("operator/ca-key.pem"), 1 << 20)?;
         let certificate = private_files::read(&root.join("tls/ca.pem"), 1 << 20)?.to_vec();
         // Rustls checks the certificate's public key against the private key.
@@ -154,8 +181,14 @@ impl Issuer {
         kasumi_transport::server_config(&identity, kasumi_transport::ClientAuthentication::OAuth)?;
         Ok(Self { certificate, key })
     }
-    fn issuer(&self) -> Result<rcgen::Issuer<'static, rcgen::KeyPair>> {
-        let key = rcgen::KeyPair::from_pem(std::str::from_utf8(&self.key)?)?;
+    pub(super) fn issuer(&self) -> Result<rcgen::Issuer<'static, CaSigner>> {
+        use aws_lc_rs::signature::{ML_DSA_65_SIGNING, PqdsaKeyPair};
+        use rustls::pki_types::{PrivatePkcs8KeyDer, pem::PemObject};
+        let der = zeroize::Zeroizing::new(PrivatePkcs8KeyDer::from_pem_slice(&self.key)?);
+        let key = CaSigner(
+            PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, der.secret_pkcs8_der())
+                .map_err(|_| anyhow::anyhow!("invalid ML-DSA-65 installation CA key"))?,
+        );
         Ok(rcgen::Issuer::from_ca_cert_pem(
             std::str::from_utf8(&self.certificate)?,
             key,

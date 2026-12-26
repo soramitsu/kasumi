@@ -1,0 +1,16 @@
+test result: ok. 252 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 21.63s
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.10s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.40s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.62s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.75s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.10s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.18s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+R07 skip arm unchecked: killed by makoto-cgen guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word
+R08 stored result unchecked: killed by makoto-cgen guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word
+R12 parameter modes unchecked: killed by makoto-cgen guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word
+R18 tag of the true arm unchecked: killed by makoto-cgen native_predicates_require_a_pure_comparison_and_canonical_tags, guarded_range_requires_a_closed_interval_and_the_exact_flag_tests, guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word, guarded_predicates_check_both_short_circuit_arms_and_byte_results, guarded_successors_accept_a_checked_slot_and_any_end
+R19 branch condition unchecked: killed by makoto-cgen guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word

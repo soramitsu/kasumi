@@ -1,0 +1,9 @@
+ok  unchanged: accepted
+ok  little-endian key: zorn0_lemma true Some([0, 1]): false true true, calls 1 1
+ok  last chunk: zorn0_lemma true Some([0, 1, 0]): false true true, calls 1 1
+ok  short slice accepted: zorn0_lemma true Some([]): true false false, calls 1 1
+ok  absent key accepted: zorn0_lemma true None: true false false, calls 1 1
+ok  exact length: zorn0_lemma true Some([0, 1, 0]): false true true, calls 1 1
+ok  eager callback: zorn0_lemma false None: true true true, calls 1 0
+ok  reads the word without a length test: zorn0_lemma true Some([]): true false false, calls 1 1
+ok  first byte ignored: zorn0_lemma true Some([1, 1]): true false false, calls 1 1

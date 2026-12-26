@@ -1,0 +1,17 @@
+ 2:32  up 6 days, 16:24, 5 users, load averages: 91.35 110.90 152.54
+    Finished `test` profile [unoptimized] target(s) in 0.26s
+     Running tests/uint_arithmetic.rs (/private/tmp/claude-501/s/929253801893/scratchpad/compiler5/target-src/debug/deps/uint_arithmetic-4e9bf3b5a1e539f4)
+
+running 4 tests
+test uint_callers_can_use_the_integer_meaning has been running for over 60 seconds
+test uint_division_proofs_reject_wrong_carries_and_guards has been running for over 60 seconds
+test uint_matches_unbounded_arithmetic has been running for over 60 seconds
+test uint_native_division_matches_unbounded_arithmetic has been running for over 60 seconds
+test uint_division_proofs_reject_wrong_carries_and_guards ... ok
+test uint_matches_unbounded_arithmetic ... ok
+test uint_native_division_matches_unbounded_arithmetic ... ok
+test uint_callers_can_use_the_integer_meaning ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 118.44s
+
+exit 0

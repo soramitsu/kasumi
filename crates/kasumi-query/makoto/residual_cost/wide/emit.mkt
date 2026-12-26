@@ -1,0 +1,14 @@
+    print_str("fn extra_rates() -> [[u32; 8]; 4] {");
+    println();
+    print_str("    [");
+    println();
+    emit_rates(fit_prices(&singles, &y[1], false, false));
+    emit_rates(fit_prices(&joints, &y[2], false, false));
+    emit_rates(fit_prices(&uniform, &y[5], false, false));
+    emit_rates(fit_prices(&clipped, &y[7], false, false));
+    print_str("    ]");
+    println();
+    print_str("}");
+    println();
+    0
+}

@@ -1,0 +1,13 @@
+pub fn forecast(rate: u32, units: u32) -> u32
+    ensures result <= 300000
+    ensures units == 0 || rate == 0 || rate > 3000 || units > 100000 ==> result == 0;
+example forecast(1500, 10000) == 15000;
+example forecast(0, 10000) != 1;
+pub fn decide(work: usize, challenger: usize, gain: u32, fee: u32) -> usize
+    ensures result < 8
+    ensures work < 8 && (gain <= fee || challenger >= 8) ==> result == work
+    ensures work < 8 && gain > fee && challenger < 8 ==> result == challenger
+    ensures work >= 8 ==> result == 0;
+example decide(4, 3, 51, 50) == 3;
+example decide(4, 3, 50, 50) == 4;
+example decide(4, 8, 51, 50) != 8;

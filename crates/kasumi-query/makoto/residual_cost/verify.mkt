@@ -1,0 +1,252 @@
+// Append this independent row-wise audit to other_draw and probe.mkt.
+// No posting list, learned model, or executor code is used.
+fn probe_histograms(s: usize, n: usize) -> bool
+    requires s >= 12 && s < 20 && n >= 3 && n <= 4
+{
+    let base = 41000000 + (s as u32) * 100000;
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        let swap = if d == 0 { n - 2 } else if d == n - 2 { 0usize } else { d };
+        if swap >= n {
+            return false;
+        }
+        let mut counts = [0u32; 10000];
+        let mut i = 0usize;
+        while i < 100000
+            invariant i <= 100000
+            decreases 100000 - i
+        {
+            let x = probe_record(i, s);
+            let y = probe_record(i, s + 1);
+            let value = x[d];
+            if value < base || value >= base + 10000 || value +% 100000 != y[swap] {
+                return false;
+            }
+            let k = (value - base) as usize;
+            if k >= 10000 {
+                return false;
+            }
+            counts[k] = counts[k] +% 1;
+            i = i + 1;
+        }
+        // Comparing every translated field above establishes the other
+        // histogram too. Every residual has the same uniform histogram.
+        let step = if d + 1 < n {
+            1usize
+        } else if s == 14 {
+            100usize
+        } else if s == 16 {
+            500usize
+        } else {
+            1usize
+        };
+        if step == 0 || step > 500 {
+            return false;
+        }
+        let mut k = 0usize;
+        while k < 10000
+            invariant k <= 10000
+            decreases 10000 - k
+        {
+            let expected = if k % step == 0 { 10 * (step as u32) } else { 0u32 };
+            if counts[k] != expected {
+                return false;
+            }
+            k = k + 1;
+        }
+        d = d + 1;
+    }
+    true
+}
+
+// Return hits, driver length, even tests and odd tests, or an impossible
+// hit count. Accumulate all marginals even after a field rejects the row.
+fn probe_replay(s: usize, n: usize, q: usize) -> [u64; 4]
+    requires s >= 12 && s < 20 && n >= 3 && n <= 4 && q < 16
+{
+    let a = probe_query(q, s);
+    let b = probe_query(q, s + 1);
+    let fail = [100001u64; 4];
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        if a[2 * d] > a[2 * d + 1]
+            || a[2 * d] +% 100000 != b[2 * d]
+            || a[2 * d + 1] +% 100000 != b[2 * d + 1] {
+            return fail;
+        }
+        if d + 1 < n && (a[2 * d] != a[0] || a[2 * d + 1] != a[1]) {
+            return fail;
+        }
+        d = d + 1;
+    }
+    let mut left = [0u64; 4];
+    let mut right = [0u64; 4];
+    let mut hits = 0u64;
+    let mut even = 0u64;
+    let mut odd = 0u64;
+    let mut i = 0usize;
+    while i < 100000
+        invariant i <= 100000
+        decreases 100000 - i
+    {
+        let x = probe_record(i, s);
+        let y = probe_record(i, s + 1);
+        let mut ok_x = true;
+        let mut ok_y = true;
+        let mut len_x = 0u64;
+        let mut len_y = 0u64;
+        let mut driver = false;
+        let mut j = 0usize;
+        while j < n
+            invariant j <= n
+            decreases n - j
+        {
+            let px = x[j] >= a[2 * j] && x[j] <= a[2 * j + 1];
+            let py = y[j] >= b[2 * j] && y[j] <= b[2 * j + 1];
+            if px {
+                left[j] = left[j] +% 1;
+            }
+            if py {
+                right[j] = right[j] +% 1;
+            }
+            if ok_x {
+                len_x = len_x +% 1;
+            }
+            if ok_y {
+                len_y = len_y +% 1;
+            }
+            ok_x = ok_x && px;
+            ok_y = ok_y && py;
+            if j + 1 == n {
+                if px != py {
+                    return fail;
+                }
+                driver = px;
+            }
+            j = j + 1;
+        }
+        if ok_x != ok_y {
+            return fail;
+        }
+        if ok_x {
+            hits = hits +% 1;
+        }
+        if driver {
+            even = even +% len_x;
+            odd = odd +% len_y;
+            if q != 0 && q != 2 && q != 15 {
+                let late = if ok_x { n } else { n - 1 };
+                let early = if ok_y { n } else { 1usize };
+                if len_x != late as u64 || len_y != early as u64 {
+                    return fail;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    let rows = left[n - 1];
+    if left != right || hits > rows {
+        return fail;
+    }
+    if q == 0 {
+        let expected = if s == 14 { 1000u64 } else if s == 16 { 5000u64 } else { 10u64 };
+        if rows != expected || hits != expected {
+            return fail;
+        }
+    } else if q == 2 {
+        if rows != 0 || hits != 0 {
+            return fail;
+        }
+    } else if q == 15 {
+        if rows != 100000 || hits != 100000 {
+            return fail;
+        }
+    } else {
+        let width = (a[2 * n - 1] as u64) -% (a[2 * n - 2] as u64) +% 1;
+        let outer = (a[1] as u64) -% (a[0] as u64) +% 1;
+        if rows != 10 *% width || rows >= 10 *% outer {
+            return fail;
+        }
+        let mut f = 0usize;
+        while f < n - 1
+            invariant f <= n - 1
+            decreases n - 1 - f
+        {
+            if left[f] != 10 *% outer {
+                return fail;
+            }
+            f = f + 1;
+        }
+        let residuals = (n - 1) as u64;
+        if even != residuals *% rows +% hits || odd != rows +% residuals *% hits {
+            return fail;
+        }
+    }
+    let counts = [hits, rows, even, odd];
+    return counts;
+}
+
+fn main() -> u8
+    uses io
+{
+    print_str("scenario,q,expected_hits,driver_length,stages");
+    println();
+    let mut s = 12usize;
+    while s < 20
+        invariant s >= 12 && s <= 21
+        decreases 21 - s
+    {
+        let n = probe_dimensions(s);
+        if n < 3 || n > 4 || probe_dimensions(s + 1) != n {
+            return 1;
+        }
+        if !probe_histograms(s, n) {
+            return 2;
+        }
+        let mut rows = [[0u64; 4]; 16];
+        let mut q = 0usize;
+        while q < 16
+            invariant q <= 16
+            decreases 16 - q
+        {
+            let result_row = probe_replay(s, n, q);
+            if result_row[0] > 100000 {
+                return 3;
+            }
+            rows[q] = result_row;
+            q = q + 1;
+        }
+        let mut p = 0usize;
+        while p < 2
+            invariant p <= 2
+            decreases 2 - p
+        {
+            let mut j = 0usize;
+            while j < 16
+                invariant j <= 16
+                decreases 16 - j
+            {
+                print_uint((s + p) as u64);
+                print_str(",");
+                print_uint(j as u64);
+                print_str(",");
+                print_uint(rows[j][0]);
+                print_str(",");
+                print_uint(rows[j][1]);
+                print_str(",");
+                print_uint(rows[j][2 + p]);
+                println();
+                j = j + 1;
+            }
+            p = p + 1;
+        }
+        s = s + 2;
+    }
+    0
+}

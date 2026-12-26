@@ -1,0 +1,146 @@
+RUN 1
+SETUP ordered scan build_us=90708.500 model_bytes=0 posting_ids=0 handle_bytes=0
+SETUP ordered learned build_us=45416.084 model_bytes=2420 posting_ids=0 handle_bytes=0
+SETUP ordered index build_us=101623.458 model_bytes=0 posting_ids=100000 handle_bytes=1600000
+QUERY ordered eq scan n=24 p50_us=32689.375 p95_us=47014.125 mean_loans=101049.2 mean_rows=1049.2 workspace_peak_bytes=14825564
+QUERY ordered eq learned n=24 p50_us=1704.125 p95_us=5122.291 mean_loans=4716.9 mean_rows=1049.2 workspace_peak_bytes=14825564
+QUERY ordered eq index n=24 p50_us=542.333 p95_us=1902.958 mean_loans=1049.2 mean_rows=1049.2 workspace_peak_bytes=14821212
+QUERY ordered range scan n=24 p50_us=46417.125 p95_us=62734.292 mean_loans=103173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY ordered range learned n=24 p50_us=3692.292 p95_us=10470.250 mean_loans=8671.6 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY ordered range index n=24 p50_us=2074.208 p95_us=10288.750 mean_loans=3173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY ordered miss scan n=24 p50_us=38624.333 p95_us=75567.292 mean_loans=100000.0 mean_rows=0.0 workspace_peak_bytes=12806528
+QUERY ordered miss learned n=24 p50_us=4.625 p95_us=18.167 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12807552
+QUERY ordered miss index n=24 p50_us=7.375 p95_us=19.792 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12802176
+SETUP late scan delta_us=9175.875 model_bytes=0 posting_ids=0 handle_bytes=0
+SETUP late learned delta_us=30.500 model_bytes=1208 posting_ids=0 handle_bytes=0
+SETUP late index delta_us=30.958 model_bytes=0 posting_ids=100000 handle_bytes=1600000
+QUERY late eq scan n=24 p50_us=37769.500 p95_us=57923.417 mean_loans=101049.4 mean_rows=1049.4 workspace_peak_bytes=14825564
+QUERY late eq learned n=24 p50_us=1858.667 p95_us=5405.750 mean_loans=4717.1 mean_rows=1049.4 workspace_peak_bytes=14825564
+QUERY late eq index n=24 p50_us=585.958 p95_us=5391.750 mean_loans=1049.4 mean_rows=1049.4 workspace_peak_bytes=14821212
+QUERY late range scan n=24 p50_us=40250.542 p95_us=60498.166 mean_loans=103173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY late range learned n=24 p50_us=3704.291 p95_us=19338.375 mean_loans=8671.8 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY late range index n=24 p50_us=2154.750 p95_us=8196.000 mean_loans=3173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY late miss scan n=24 p50_us=47404.125 p95_us=67058.625 mean_loans=100000.0 mean_rows=0.0 workspace_peak_bytes=12806528
+QUERY late miss learned n=24 p50_us=3.125 p95_us=18.917 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12807552
+QUERY late miss index n=24 p50_us=3.583 p95_us=20.000 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12802176
+SETUP shuffled scan build_us=227684.083 model_bytes=0 posting_ids=0 handle_bytes=0
+SETUP shuffled learned build_us=141323.875 model_bytes=2420 posting_ids=0 handle_bytes=0
+SETUP shuffled index build_us=269283.041 model_bytes=0 posting_ids=100000 handle_bytes=1600000
+QUERY shuffled eq scan n=24 p50_us=44728.583 p95_us=94394.250 mean_loans=101049.2 mean_rows=1049.2 workspace_peak_bytes=14825564
+QUERY shuffled eq learned n=24 p50_us=40964.958 p95_us=117156.583 mean_loans=101049.2 mean_rows=1049.2 workspace_peak_bytes=14825564
+QUERY shuffled eq index n=24 p50_us=881.458 p95_us=4912.708 mean_loans=1049.2 mean_rows=1049.2 workspace_peak_bytes=14821212
+QUERY shuffled range scan n=24 p50_us=36431.125 p95_us=79647.167 mean_loans=103173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY shuffled range learned n=24 p50_us=38362.792 p95_us=78467.916 mean_loans=103173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY shuffled range index n=24 p50_us=2751.792 p95_us=21317.542 mean_loans=3173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY shuffled miss scan n=24 p50_us=26815.750 p95_us=40653.542 mean_loans=100000.0 mean_rows=0.0 workspace_peak_bytes=12806528
+QUERY shuffled miss learned n=24 p50_us=3.375 p95_us=18.542 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12807552
+QUERY shuffled miss index n=24 p50_us=2.625 p95_us=12.125 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12802176
+
+RUN 2
+SETUP ordered scan build_us=37102.458 model_bytes=0 posting_ids=0 handle_bytes=0
+SETUP ordered learned build_us=41019.500 model_bytes=2420 posting_ids=0 handle_bytes=0
+SETUP ordered index build_us=89873.250 model_bytes=0 posting_ids=100000 handle_bytes=1600000
+QUERY ordered eq scan n=24 p50_us=25229.958 p95_us=29490.375 mean_loans=101049.2 mean_rows=1049.2 workspace_peak_bytes=14825564
+QUERY ordered eq learned n=24 p50_us=1307.792 p95_us=2263.709 mean_loans=4716.9 mean_rows=1049.2 workspace_peak_bytes=14825564
+QUERY ordered eq index n=24 p50_us=457.083 p95_us=703.667 mean_loans=1049.2 mean_rows=1049.2 workspace_peak_bytes=14821212
+QUERY ordered range scan n=24 p50_us=27139.291 p95_us=28477.834 mean_loans=103173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY ordered range learned n=24 p50_us=3085.958 p95_us=4453.916 mean_loans=8671.6 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY ordered range index n=24 p50_us=1764.042 p95_us=2142.125 mean_loans=3173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY ordered miss scan n=24 p50_us=24736.959 p95_us=25877.709 mean_loans=100000.0 mean_rows=0.0 workspace_peak_bytes=12806528
+QUERY ordered miss learned n=24 p50_us=3.125 p95_us=10.833 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12807552
+QUERY ordered miss index n=24 p50_us=3.333 p95_us=10.209 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12802176
+SETUP late scan delta_us=117.541 model_bytes=0 posting_ids=0 handle_bytes=0
+SETUP late learned delta_us=36.125 model_bytes=1208 posting_ids=0 handle_bytes=0
+SETUP late index delta_us=58.000 model_bytes=0 posting_ids=100000 handle_bytes=1600000
+QUERY late eq scan n=24 p50_us=25126.292 p95_us=25896.208 mean_loans=101049.4 mean_rows=1049.4 workspace_peak_bytes=14825564
+QUERY late eq learned n=24 p50_us=1241.291 p95_us=2438.084 mean_loans=4717.1 mean_rows=1049.4 workspace_peak_bytes=14825564
+QUERY late eq index n=24 p50_us=444.750 p95_us=627.334 mean_loans=1049.4 mean_rows=1049.4 workspace_peak_bytes=14821212
+QUERY late range scan n=24 p50_us=26839.958 p95_us=28560.792 mean_loans=103173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY late range learned n=24 p50_us=3140.500 p95_us=4356.000 mean_loans=8671.8 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY late range index n=24 p50_us=1880.291 p95_us=2185.375 mean_loans=3173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY late miss scan n=24 p50_us=24766.916 p95_us=25677.292 mean_loans=100000.0 mean_rows=0.0 workspace_peak_bytes=12806528
+QUERY late miss learned n=24 p50_us=2.542 p95_us=9.875 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12807552
+QUERY late miss index n=24 p50_us=3.167 p95_us=10.791 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12802176
+SETUP shuffled scan build_us=35397.333 model_bytes=0 posting_ids=0 handle_bytes=0
+SETUP shuffled learned build_us=38625.750 model_bytes=2420 posting_ids=0 handle_bytes=0
+SETUP shuffled index build_us=94858.875 model_bytes=0 posting_ids=100000 handle_bytes=1600000
+QUERY shuffled eq scan n=24 p50_us=26615.125 p95_us=28165.209 mean_loans=101049.2 mean_rows=1049.2 workspace_peak_bytes=14825564
+QUERY shuffled eq learned n=24 p50_us=26329.500 p95_us=28292.291 mean_loans=101049.2 mean_rows=1049.2 workspace_peak_bytes=14825564
+QUERY shuffled eq index n=24 p50_us=817.167 p95_us=1478.583 mean_loans=1049.2 mean_rows=1049.2 workspace_peak_bytes=14821212
+QUERY shuffled range scan n=24 p50_us=28799.125 p95_us=30671.750 mean_loans=103173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY shuffled range learned n=24 p50_us=29071.000 p95_us=30512.875 mean_loans=103173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY shuffled range index n=24 p50_us=2562.542 p95_us=3832.750 mean_loans=3173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY shuffled miss scan n=24 p50_us=24859.584 p95_us=26290.458 mean_loans=100000.0 mean_rows=0.0 workspace_peak_bytes=12806528
+QUERY shuffled miss learned n=24 p50_us=3.041 p95_us=11.250 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12807552
+QUERY shuffled miss index n=24 p50_us=3.666 p95_us=11.459 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12802176
+
+RUN 3
+SETUP ordered scan build_us=35325.500 model_bytes=0 posting_ids=0 handle_bytes=0
+SETUP ordered learned build_us=39139.541 model_bytes=2420 posting_ids=0 handle_bytes=0
+SETUP ordered index build_us=83069.834 model_bytes=0 posting_ids=100000 handle_bytes=1600000
+QUERY ordered eq scan n=24 p50_us=24891.459 p95_us=25712.417 mean_loans=101049.2 mean_rows=1049.2 workspace_peak_bytes=14825564
+QUERY ordered eq learned n=24 p50_us=1249.208 p95_us=2124.750 mean_loans=4716.9 mean_rows=1049.2 workspace_peak_bytes=14825564
+QUERY ordered eq index n=24 p50_us=382.417 p95_us=708.125 mean_loans=1049.2 mean_rows=1049.2 workspace_peak_bytes=14821212
+QUERY ordered range scan n=24 p50_us=28297.000 p95_us=35974.958 mean_loans=103173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY ordered range learned n=24 p50_us=3203.458 p95_us=6882.542 mean_loans=8671.6 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY ordered range index n=24 p50_us=1910.083 p95_us=2502.958 mean_loans=3173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY ordered miss scan n=24 p50_us=27993.875 p95_us=36457.958 mean_loans=100000.0 mean_rows=0.0 workspace_peak_bytes=12806528
+QUERY ordered miss learned n=24 p50_us=3.708 p95_us=11.125 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12807552
+QUERY ordered miss index n=24 p50_us=3.666 p95_us=12.000 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12802176
+SETUP late scan delta_us=45.000 model_bytes=0 posting_ids=0 handle_bytes=0
+SETUP late learned delta_us=47.250 model_bytes=1208 posting_ids=0 handle_bytes=0
+SETUP late index delta_us=593.166 model_bytes=0 posting_ids=100000 handle_bytes=1600000
+QUERY late eq scan n=24 p50_us=30378.958 p95_us=48245.250 mean_loans=101049.4 mean_rows=1049.4 workspace_peak_bytes=14825564
+QUERY late eq learned n=24 p50_us=1602.416 p95_us=3876.625 mean_loans=4717.1 mean_rows=1049.4 workspace_peak_bytes=14825564
+QUERY late eq index n=24 p50_us=568.375 p95_us=834.084 mean_loans=1049.4 mean_rows=1049.4 workspace_peak_bytes=14821212
+QUERY late range scan n=24 p50_us=30897.958 p95_us=40057.917 mean_loans=103173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY late range learned n=24 p50_us=3385.875 p95_us=6987.958 mean_loans=8671.8 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY late range index n=24 p50_us=1908.541 p95_us=4574.875 mean_loans=3173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY late miss scan n=24 p50_us=30967.166 p95_us=47997.375 mean_loans=100000.0 mean_rows=0.0 workspace_peak_bytes=12806528
+QUERY late miss learned n=24 p50_us=3.750 p95_us=16.708 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12807552
+QUERY late miss index n=24 p50_us=3.458 p95_us=19.125 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12802176
+SETUP shuffled scan build_us=39401.291 model_bytes=0 posting_ids=0 handle_bytes=0
+SETUP shuffled learned build_us=47233.375 model_bytes=2420 posting_ids=0 handle_bytes=0
+SETUP shuffled index build_us=125429.333 model_bytes=0 posting_ids=100000 handle_bytes=1600000
+QUERY shuffled eq scan n=24 p50_us=31126.875 p95_us=50852.083 mean_loans=101049.2 mean_rows=1049.2 workspace_peak_bytes=14825564
+QUERY shuffled eq learned n=24 p50_us=29463.500 p95_us=37309.208 mean_loans=101049.2 mean_rows=1049.2 workspace_peak_bytes=14825564
+QUERY shuffled eq index n=24 p50_us=952.375 p95_us=3060.916 mean_loans=1049.2 mean_rows=1049.2 workspace_peak_bytes=14821212
+QUERY shuffled range scan n=24 p50_us=41360.625 p95_us=90669.291 mean_loans=103173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY shuffled range learned n=24 p50_us=51395.083 p95_us=188793.000 mean_loans=103173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY shuffled range index n=24 p50_us=3202.958 p95_us=14596.250 mean_loans=3173.2 mean_rows=3173.2 workspace_peak_bytes=18992232
+QUERY shuffled miss scan n=24 p50_us=32550.166 p95_us=51430.000 mean_loans=100000.0 mean_rows=0.0 workspace_peak_bytes=12806528
+QUERY shuffled miss learned n=24 p50_us=3.167 p95_us=17.250 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12807552
+QUERY shuffled miss index n=24 p50_us=6.291 p95_us=12.250 mean_loans=0.0 mean_rows=0.0 workspace_peak_bytes=12802176
+
+DISTINCT RUN 1
+SETUP distinct scan build_us=57976.458 model_bytes=0 posting_ids=0 handle_bytes=0
+SETUP distinct learned build_us=58891.792 model_bytes=2420 posting_ids=0 handle_bytes=0
+SETUP distinct index build_us=235166.459 model_bytes=0 posting_ids=100000 handle_bytes=1600000
+QUERY distinct eq scan n=24 p50_us=67082.084 p95_us=96046.667 mean_loans=100001.0 mean_rows=1.0 workspace_peak_bytes=12808028
+QUERY distinct eq learned n=24 p50_us=457.292 p95_us=4765.792 mean_loans=1616.6 mean_rows=1.0 workspace_peak_bytes=12808028
+QUERY distinct eq index n=24 p50_us=12.625 p95_us=16.750 mean_loans=1.0 mean_rows=1.0 workspace_peak_bytes=12803676
+QUERY distinct range128 scan n=24 p50_us=68899.583 p95_us=120804.750 mean_loans=100128.0 mean_rows=128.0 workspace_peak_bytes=12990656
+QUERY distinct range128 learned n=24 p50_us=492.166 p95_us=12211.792 mean_loans=1743.6 mean_rows=128.0 workspace_peak_bytes=12990656
+QUERY distinct range128 index n=24 p50_us=71.625 p95_us=154.041 mean_loans=128.0 mean_rows=128.0 workspace_peak_bytes=12990656
+
+DISTINCT RUN 2
+SETUP distinct scan build_us=36650.917 model_bytes=0 posting_ids=0 handle_bytes=0
+SETUP distinct learned build_us=60081.709 model_bytes=2420 posting_ids=0 handle_bytes=0
+SETUP distinct index build_us=226991.459 model_bytes=0 posting_ids=100000 handle_bytes=1600000
+QUERY distinct eq scan n=24 p50_us=34343.083 p95_us=63883.625 mean_loans=100001.0 mean_rows=1.0 workspace_peak_bytes=12808028
+QUERY distinct eq learned n=24 p50_us=432.417 p95_us=1136.667 mean_loans=1616.6 mean_rows=1.0 workspace_peak_bytes=12808028
+QUERY distinct eq index n=24 p50_us=8.084 p95_us=22.208 mean_loans=1.0 mean_rows=1.0 workspace_peak_bytes=12803676
+QUERY distinct range128 scan n=24 p50_us=31032.375 p95_us=36199.625 mean_loans=100128.0 mean_rows=128.0 workspace_peak_bytes=12990656
+QUERY distinct range128 learned n=24 p50_us=499.458 p95_us=944.416 mean_loans=1743.6 mean_rows=128.0 workspace_peak_bytes=12990656
+QUERY distinct range128 index n=24 p50_us=69.750 p95_us=176.292 mean_loans=128.0 mean_rows=128.0 workspace_peak_bytes=12990656
+
+DISTINCT RUN 3
+SETUP distinct scan build_us=42870.084 model_bytes=0 posting_ids=0 handle_bytes=0
+SETUP distinct learned build_us=80022.125 model_bytes=2420 posting_ids=0 handle_bytes=0
+SETUP distinct index build_us=191162.667 model_bytes=0 posting_ids=100000 handle_bytes=1600000
+QUERY distinct eq scan n=24 p50_us=37501.417 p95_us=67374.916 mean_loans=100001.0 mean_rows=1.0 workspace_peak_bytes=12808028
+QUERY distinct eq learned n=24 p50_us=434.375 p95_us=668.417 mean_loans=1616.6 mean_rows=1.0 workspace_peak_bytes=12808028
+QUERY distinct eq index n=24 p50_us=12.334 p95_us=26.500 mean_loans=1.0 mean_rows=1.0 workspace_peak_bytes=12803676
+QUERY distinct range128 scan n=24 p50_us=37924.500 p95_us=62937.458 mean_loans=100128.0 mean_rows=128.0 workspace_peak_bytes=12990656
+QUERY distinct range128 learned n=24 p50_us=500.625 p95_us=1714.250 mean_loans=1743.6 mean_rows=128.0 workspace_peak_bytes=12990656
+QUERY distinct range128 index n=24 p50_us=72.708 p95_us=182.042 mean_loans=128.0 mean_rows=128.0 workspace_peak_bytes=12990656

@@ -1,0 +1,308 @@
+--- online/src/online.mkt
++++ online/src/online.mkt
+@@ -372,7 +372,7 @@
+ {
+     let mut header = state[0];
+     if header[34] == 3 {
+-        work[3] = if pool.len() > 18 { 19u64 } else { 18u64 };
++        work[3] = if pool.len() > 34 { 35u64 } else { 34u64 };
+         header[34] = 2;
+         state[0] = header;
+     }
+@@ -1044,7 +1044,7 @@
+     let h = bucket(v[0], direct);
+     let a = heads[h];
+     heads[h] = i as u16;
+-    a as u64
++    (a as u64) | ((v[0] as u64) & 0xffff0000u64)
+ }
+ 
+ // A slot covers 6,252 rows. Insert in ID order, including when several
+@@ -1053,16 +1053,16 @@
+ fn link_page(data: &[[u32; 4]], base: usize, links: &mut [u64], heads: &mut [u16], direct: bool)
+     requires links.len() == 1563
+         && heads.len() == 4096
+-        && data.len() <= 6252
++        && data.len() <= 3126
+         && base <= 50000
+         && base + data.len() <= 50000
+ {
+     let mut j = 0usize;
+-    while j < 1560 && 4 * j + 15 < data.len()
++    while j < 1556 && 2 * j + 15 < data.len()
+         invariant j <= 1563
+         decreases 1563 - j
+     {
+-        let i = 4 * j;
++        let i = 2 * j;
+         let p = base + i;
+         let a = link(data[i], p + 1, &mut heads, direct);
+         let b = link(data[i + 1], p + 2, &mut heads, direct);
+@@ -1080,24 +1080,28 @@
+         let ff = link(data[i + 13], p + 14, &mut heads, direct);
+         let gg = link(data[i + 14], p + 15, &mut heads, direct);
+         let hh = link(data[i + 15], p + 16, &mut heads, direct);
+-        links[j] = a | (b <<% 16) | (c <<% 32) | (d <<% 48);
+-        links[j + 1] = e | (f <<% 16) | (g <<% 32) | (h <<% 48);
+-        links[j + 2] = aa | (bb <<% 16) | (cc <<% 32) | (dd <<% 48);
+-        links[j + 3] = ee | (ff <<% 16) | (gg <<% 32) | (hh <<% 48);
+-        j = j + 4;
++        links[j] = a | (b <<% 32);
++        links[j + 1] = c | (d <<% 32);
++        links[j + 2] = e | (f <<% 32);
++        links[j + 3] = g | (h <<% 32);
++        links[j + 4] = aa | (bb <<% 32);
++        links[j + 5] = cc | (dd <<% 32);
++        links[j + 6] = ee | (ff <<% 32);
++        links[j + 7] = gg | (hh <<% 32);
++        j = j + 8;
+     }
+-    while j < 1563 && 4 * j < data.len()
++    while j < 1563 && 2 * j < data.len()
+         invariant j <= 1563
+         decreases 1563 - j
+     {
+         let mut t = 0u64;
+         let mut k = 0usize;
+-        while k < 4 && 4 * j + k < data.len()
++        while k < 2 && 2 * j + k < data.len()
+             invariant k <= 4
+             decreases 4 - k
+         {
+-            let x = link(data[4 * j + k], base + 4 * j + k + 1, &mut heads, direct);
+-            t = t | (x <<% ((k * 16) as u32));
++            let x = link(data[2 * j + k], base + 2 * j + k + 1, &mut heads, direct);
++            t = t | (x <<% ((k * 32) as u32));
+             k = k + 1;
+         }
+         links[j] = t;
+@@ -1118,7 +1122,7 @@
+     links: &[u64],
+     mask: &mut [u64],
+ ) -> u64
+-    requires data.len() <= 6252 && base <= 50000 && origin <= 50000
++    requires data.len() <= 3126 && base <= 50000 && origin <= 50000
+ {
+     if links.len() != 1563 || mask.len() > 1563 {
+         return u64::MAX;
+@@ -1141,7 +1145,7 @@
+             }
+             mask[id / 64] = mask[id / 64] | (1u64 << ((id % 64) as u32));
+         }
+-        let prior = ((links[i / 4] >> ((16 * (i % 4)) as u32)) & 65535) as% usize;
++        let prior = ((links[i / 2] >> ((32 * (i % 2)) as u32)) & 65535) as% usize;
+         if prior >= next {
+             return u64::MAX;
+         }
+@@ -1160,7 +1164,7 @@
+     key: u32,
+     mask: &mut [u64],
+ ) -> u64
+-    requires pool.len() >= 18 && data.len() <= 50000 && slot <= 9
++    requires pool.len() >= 34 && data.len() <= 50000 && slot <= 17
+     requires origin <= 50000 && mask.len() <= 1563
+ {
+     let count = data.len();
+@@ -1168,12 +1172,12 @@
+     let mut reads = 0u64;
+     let mut heads = [0u16; 4096];
+     let mut p = 0usize;
+-    while p < 8 && 6252 * p < count
+-        invariant p <= 8
+-        decreases 8 - p
++    while p < 16 && 3126 * p < count
++        invariant p <= 16
++        decreases 16 - p
+     {
+-        let base = 6252 * p;
+-        let n = if count - base < 6252 { count - base } else { 6252usize };
++        let base = 3126 * p;
++        let n = if count - base < 3126 { count - base } else { 3126usize };
+         if direct {
+             link_page(&data[base..base + n], base, &mut pool[slot + p], &mut heads, true);
+         } else {
+@@ -1202,7 +1206,7 @@
+         let id = 4 * j;
+         put(
+             &mut pool,
+-            slot + 8,
++            slot + 16,
+             j,
+             (heads[id] as u64)
+                 | ((heads[id + 1] as u64) <<% 16)
+@@ -1223,7 +1227,7 @@
+     mask: &mut [u64],
+     work: &mut [u64],
+ ) -> bool
+-    requires pool.len() >= 18 && rows.len() <= 50000 && tail.len() <= 50000
++    requires pool.len() >= 34 && rows.len() <= 50000 && tail.len() <= 50000
+     requires mask.len() <= 1563 && work.len() == 4
+ {
+     let mut i = 0usize;
+@@ -1235,11 +1239,11 @@
+         i = i + 1;
+     }
+     let a = link_bank(&rows, 0, direct, &mut pool, 0, key, &mut mask);
+-    let b = link_bank(&tail, 9, direct, &mut pool, rows.len(), key, &mut mask);
++    let b = link_bank(&tail, 17, direct, &mut pool, rows.len(), key, &mut mask);
+     if a == u64::MAX || b == u64::MAX {
+         return false;
+     }
+-    put(&mut pool, 8, 1562, rows.len() as u64);
++    put(&mut pool, 16, 1562, rows.len() as u64);
+     work[0] = a +% b;
+     true
+ }
+@@ -1264,7 +1268,7 @@
+     mask: &mut [u64],
+ ) -> usize
+     requires rows.len() <= 50000 && tail.len() <= 50000 && base <= 50000
+-    requires pool.len() >= 18 && slot <= 9 && mask.len() <= 1563
++    requires pool.len() >= 34 && slot <= 17 && mask.len() <= 1563
+ {
+     if next == 0 {
+         return 0usize;
+@@ -1273,9 +1277,13 @@
+         return next;
+     }
+     let i = next - 1;
+-    let k = i / 4;
++    let k = i / 2;
+     let links = word(&pool, slot + k / 1563, k % 1563);
+-    let prior = ((links >> ((16 * (i % 4)) as u32)) & 65535) as% usize;
++    let tagged = links >> ((32 * (i % 2)) as u32);
++    let prior = (tagged & 65535) as% usize;
++    if (tagged & 0xffff0000u64) != ((target as u64) & 0xffff0000u64) {
++        return prior;
++    }
+     let id = base + i;
+     let v = row(&rows, &tail, id);
+     if v[0] == target {
+@@ -1285,7 +1293,7 @@
+         }
+         mask[w] = mask[w] | (1u64 << ((id % 64) as u32));
+     }
+-    prior
++    prior | 65536
+ }
+ 
+ fn probe(
+@@ -1297,7 +1305,7 @@
+     mask: &mut [u64],
+     work: &mut [u64],
+ ) -> bool
+-    requires rows.len() <= 50000 && tail.len() <= 50000 && pool.len() >= 18
++    requires rows.len() <= 50000 && tail.len() <= 50000 && pool.len() >= 34
+     requires mask.len() <= 1563 && work.len() == 4
+ {
+     let mut i = 0usize;
+@@ -1309,14 +1317,14 @@
+         i = i + 1;
+     }
+     work[0] = 0;
+-    let split = word(&pool, 8, 1562) as% usize;
++    let split = word(&pool, 16, 1562) as% usize;
+     if split > 50000 || split > rows.len() + tail.len() || rows.len() + tail.len() - split > 50000 {
+         return false;
+     }
+     let p = bucket(target, direct);
+     let shift = (16 * (p % 4)) as u32;
+-    let mut a = ((word(&pool, 8, p / 4) >> shift) & 65535) as% usize;
+-    let mut b = ((word(&pool, 17, p / 4) >> shift) & 65535) as% usize;
++    let mut a = ((word(&pool, 16, p / 4) >> shift) & 65535) as% usize;
++    let mut b = ((word(&pool, 33, p / 4) >> shift) & 65535) as% usize;
+     let mut reads = 0u64;
+     // Use the split from construction, even if the caller moved the seam.
+     if a > split || b > rows.len() + tail.len() - split {
+@@ -1327,12 +1335,16 @@
+         invariant a <= 50000 && b <= 50000
+         decreases a + b
+     {
+-        let left = follow(&rows, &tail, 0, 0, target, a, &pool, &mut mask);
+-        let right = follow(&rows, &tail, split, 9, target, b, &pool, &mut mask);
++        let li = follow(&rows, &tail, 0, 0, target, a, &pool, &mut mask);
++        let ri = follow(&rows, &tail, split, 17, target, b, &pool, &mut mask);
++        let left = li & 65535;
++        let right = ri & 65535;
+         if left > a || right > b || (a != 0 && left == a) || (b != 0 && right == b) {
+             return false;
+         }
+-        reads = reads +% (if a != 0 { 1u64 } else { 0u64 }) +% (if b != 0 { 1u64 } else { 0u64 });
++        reads = reads
++            +% (if li > 65535 { 1u64 } else { 0u64 })
++            +% (if ri > 65535 { 1u64 } else { 0u64 });
+         a = left;
+         b = right;
+     }
+@@ -1353,11 +1365,11 @@
+     work: &mut [u64],
+ ) -> bool
+     requires rows.len() <= 50000 && tail.len() <= 50000 && state.len() == 4
+-    requires mask.len() <= 1563 && work.len() == 4 && pool.len() >= 18
++    requires mask.len() <= 1563 && work.len() == 4 && pool.len() >= 34
+ {
+     let mut info = state[0];
+     let first = info[34] == 2;
+-    work[2] = if pool.len() > 18 { 19u64 } else { 18u64 };
++    work[2] = if pool.len() > 34 { 35u64 } else { 34u64 };
+     if first {
+         let valid = build_links(
+             &rows,
+@@ -1375,13 +1387,13 @@
+         info[6] = target;
+         info[34] = 3;
+         state[0] = info;
+-    } else if pool.len() > 18 && target == info[6] {
++    } else if pool.len() > 34 && target == info[6] {
+         let mut i = 0usize;
+         while i < 1563 && i < mask.len()
+             invariant i <= 1563
+             decreases 1563 - i
+         {
+-            mask[i] = word(&pool, 18, i);
++            mask[i] = word(&pool, 34, i);
+             i = i + 1;
+         }
+         return true;
+@@ -1389,13 +1401,13 @@
+     if !first {
+         return probe(&rows, &tail, target, info[7] == 1, &pool, &mut mask, &mut work);
+     }
+-    if pool.len() > 18 {
++    if pool.len() > 34 {
+         let mut i = 0usize;
+         while i < 1563 && i < mask.len()
+             invariant i <= 1563
+             decreases 1563 - i
+         {
+-            put(&mut pool, 18, i, mask[i]);
++            put(&mut pool, 34, i, mask[i]);
+             i = i + 1;
+         }
+     }
+@@ -1473,7 +1485,7 @@
+         && work[1] != 0
+         && info[1] -% info[0] >= 32767
+         && pool.len() >= 8
+-        && pool.len() < 18
++        && pool.len() < 34
+         && (rows.len() + tail.len() + 6251) / 6252 <= pool.len() {
+         return fingerprint_points(&rows, &tail, q[0], &mut state, &mut pool, &mut mask, &mut work);
+     }
+@@ -1601,14 +1613,14 @@
+         return true;
+     }
+     if n == 1
+-        && pool.len() >= 18
++        && pool.len() >= 34
+         && q[0] == q[1]
+         && (header[34] == 3 || (sampled > 0 && header[1] -% header[0] >= 32767)) {
+         let ok = point_select(&rows, &tail, q[0], &mut state, &mut pool, &mut mask, &mut work);
+         return ok;
+     }
+     work[2] = if header[34] == 3 {
+-        if pool.len() > 18 { 19u64 } else { 18u64 }
++        if pool.len() > 34 { 35u64 } else { 34u64 }
+     } else {
+         header[35] as u64
+     };

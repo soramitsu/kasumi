@@ -1,0 +1,11 @@
+--- a/crates/kasumi-query/src/group_counts/classify.rs
++++ b/crates/kasumi-query/src/group_counts/classify.rs
+@@ -370,7 +370,7 @@
+             let width = offset + 8;
+             if eligibility::exact::<RUST_ELIGIBILITY>(first.len(), width) {
+                 count_remaining(ids, postings, residual, counts, cancellation, |text| {
+-                    SuffixId::<RUST, RUST_ELIGIBILITY>::new(text, width)
++                    SuffixId::<true, RUST_ELIGIBILITY>::new(text, width)
+                 })?;
+             } else {
+                 count_remaining(ids, postings, residual, counts, cancellation, |text| {

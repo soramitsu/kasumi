@@ -1,0 +1,1069 @@
+//! One learned field in fixed storage. Leaves are disjoint value ranges in
+//! ascending order, each with an interval that covers the IDs of its rows.
+//! Isolated IDs are kept as exceptions beside the leaves.
+pub struct Field {
+    pub value_lo: [u32; 64],
+    pub value_hi: [u32; 64],
+    pub id_lo: [u32; 64],
+    pub id_hi: [u32; 64],
+    pub points: [u32; 16],
+    pub owners: [u32; 16],
+    pub leaves: u32,
+    pub exceptions: u32,
+}
+
+/// Ranges are nonempty, disjoint and ascending.
+pub spec fn ascending(lo: Seq<u32>, hi: Seq<u32>, n: int) -> bool
+    requires 0 <= n && n <= lo.len() && n <= hi.len()
+{
+    (forall |k in 0..n| lo[k] <= hi[k]) && (forall |k in 1..n| hi[k - 1] < lo[k])
+}
+
+pub spec fn upright(lo: Seq<u32>, hi: Seq<u32>, n: int) -> bool
+    requires 0 <= n && n <= lo.len() && n <= hi.len()
+{
+    forall |k in 0..n| lo[k] <= hi[k]
+}
+
+pub spec fn vacant(a: Seq<u32>, n: int, x: int) -> bool
+    requires 0 <= n
+{
+    forall |k in n..a.len()| a[k] == x
+}
+
+/// Unused leaves hold neutral bounds, so a scan may read every slot.
+pub spec fn valid(f: Field) -> bool {
+    f.leaves <= 64
+        && f.exceptions <= 16
+        && ascending(f.value_lo@, f.value_hi@, f.leaves as int)
+        && upright(f.id_lo@, f.id_hi@, f.leaves as int)
+        && vacant(f.value_lo@, f.leaves as int, 4294967295)
+        && vacant(f.value_hi@, f.leaves as int, 4294967295)
+        && vacant(f.id_lo@, f.leaves as int, 4294967295)
+        && vacant(f.id_hi@, f.leaves as int, 0)
+}
+
+pub spec fn rising(a: Seq<u32>, n: int) -> bool
+    requires 0 <= n && n <= a.len()
+{
+    forall |k in 1..n| a[k - 1] <= a[k]
+}
+
+/// How many of the first `n` entries lie below `x`.
+pub spec fn under(a: Seq<u32>, n: int, x: int) -> int
+    requires 0 <= n && n <= a.len()
+    decreases n
+{
+    if n <= 0 { 0 } else if a[n - 1] < x { under(a, n - 1, x) + 1 } else { under(a, n - 1, x) }
+}
+
+/// `at` is the number of the first `n` entries below `x`, all in front.
+pub spec fn splits(a: Seq<u32>, n: int, x: int, at: int) -> bool
+    requires 0 <= at && at <= n && n <= a.len()
+{
+    (forall |k in 0..at| a[k] < x) && (forall |k in at..n| x <= a[k])
+}
+
+pub spec fn same(a: Seq<u32>, b: Seq<u32>) -> bool
+    requires a.len() == b.len()
+{
+    forall |k in 0..a.len()| a[k] == b[k]
+}
+
+/// `w` is the width of the smallest interval that encloses both.
+pub spec fn spans(w: int, lo: int, hi: int, next_lo: int, next_hi: int) -> bool {
+    0 <= w
+        && hi - lo <= w
+        && hi - next_lo <= w
+        && next_hi - lo <= w
+        && next_hi - next_lo <= w
+        && (w == 0
+            || w == hi - lo
+            || w == hi - next_lo
+            || w == next_hi - lo
+            || w == next_hi - next_lo)
+}
+
+/// The smallest interval that encloses both is at least `w` wide.
+pub spec fn reaches(w: int, lo: int, hi: int, next_lo: int, next_hi: int) -> bool {
+    w <= 0 || w <= hi - lo || w <= hi - next_lo || w <= next_hi - lo || w <= next_hi - next_lo
+}
+
+/// `w` prices the merge of entry `cut` with its successor, once `id` has
+/// been inserted at `at`.
+pub spec fn priced(lo: Seq<u32>, hi: Seq<u32>, at: int, id: int, cut: int, w: int) -> bool
+    requires 0 <= at && at <= 64 && 0 <= cut && cut < 64 && lo.len() == 64 && hi.len() == 64
+{
+    (cut + 1 < at
+        ==> spans(w, lo[cut] as int, hi[cut] as int, lo[cut + 1] as int, hi[cut + 1] as int))
+        && (cut + 1 == at ==> spans(w, lo[cut] as int, hi[cut] as int, id, id))
+        && (cut == at ==> spans(w, id, id, lo[cut] as int, hi[cut] as int))
+        && (cut > at
+            ==> spans(w, lo[cut - 1] as int, hi[cut - 1] as int, lo[cut] as int, hi[cut] as int))
+}
+
+/// No neighbors before the inserted entry merge for less than `w`, and none
+/// before `cut` merge for `w`.
+pub spec fn ahead(lo: Seq<u32>, hi: Seq<u32>, at: int, cut: int, w: int) -> bool
+    requires lo.len() == 64 && hi.len() == 64
+{
+    forall |k in 0..63|
+        k + 1 < at
+            ==> reaches(w, lo[k] as int, hi[k] as int, lo[k + 1] as int, hi[k + 1] as int)
+                && (k < cut
+                    ==> reaches(
+                        w + 1,
+                        lo[k] as int,
+                        hi[k] as int,
+                        lo[k + 1] as int,
+                        hi[k + 1] as int,
+                    ))
+}
+
+/// The same for neighbors after the inserted entry, which moves them up.
+pub spec fn behind(lo: Seq<u32>, hi: Seq<u32>, at: int, cut: int, w: int) -> bool
+    requires lo.len() == 64 && hi.len() == 64
+{
+    forall |k in 0..63|
+        k >= at
+            ==> reaches(w, lo[k] as int, hi[k] as int, lo[k + 1] as int, hi[k + 1] as int)
+                && (k + 1 < cut
+                    ==> reaches(
+                        w + 1,
+                        lo[k] as int,
+                        hi[k] as int,
+                        lo[k + 1] as int,
+                        hi[k + 1] as int,
+                    ))
+}
+
+/// The same for the inserted entry and its neighbors on both sides.
+pub spec fn beside(lo: Seq<u32>, hi: Seq<u32>, at: int, id: int, cut: int, w: int) -> bool
+    requires 0 <= at && at <= 64 && lo.len() == 64 && hi.len() == 64
+{
+    (at > 0
+        ==> reaches(w, lo[at - 1] as int, hi[at - 1] as int, id, id)
+            && (at - 1 < cut ==> reaches(w + 1, lo[at - 1] as int, hi[at - 1] as int, id, id)))
+        && (at < 64
+            ==> reaches(w, id, id, lo[at] as int, hi[at] as int)
+                && (at < cut ==> reaches(w + 1, id, id, lo[at] as int, hi[at] as int)))
+}
+
+/// `b` is `a` with `x` inserted at `at` and with entries `cut` and
+/// `cut + 1` joined, for every entry but the joined one.
+pub spec fn merged(a: Seq<u32>, b: Seq<u32>, at: int, x: int, cut: int) -> bool
+    requires 0 <= at && at <= 64 && 0 <= cut && cut < 64 && a.len() == 64 && b.len() == 64
+{
+    (forall |k in 0..cut| k < at ==> b[k] == a[k])
+        && (forall |k in 0..cut| k > at ==> b[k] == a[k - 1])
+        && (at < cut ==> b[at] == x)
+        && (forall |k in cut + 1..64| k + 1 < at ==> b[k] == a[k + 1])
+        && (forall |k in cut + 1..64| k + 1 > at ==> b[k] == a[k])
+        && (cut + 1 < at ==> b[at - 1] == x)
+}
+
+/// Entry `k` is `v` once `x` has been inserted at `at`.
+pub spec fn entry(a: Seq<u32>, at: int, x: int, k: int, v: int) -> bool
+    requires 0 <= at && at <= 64 && 0 <= k && k <= 64 && a.len() == 64
+{
+    (k < at ==> v == a[k]) && (k == at ==> v == x) && (k > at ==> v == a[k - 1])
+}
+
+/// `v` is the smaller of entries `cut` and `cut + 1` after the insertion.
+pub spec fn smaller(a: Seq<u32>, at: int, x: int, cut: int, v: int) -> bool
+    requires 0 <= at && at <= 64 && 0 <= cut && cut < 64 && a.len() == 64
+{
+    (cut + 1 < at ==> v <= a[cut] && v <= a[cut + 1] && (v == a[cut] || v == a[cut + 1]))
+        && (cut + 1 == at ==> v <= a[cut] && v <= x && (v == a[cut] || v == x))
+        && (cut == at ==> v <= x && v <= a[cut] && (v == x || v == a[cut]))
+        && (cut > at ==> v <= a[cut - 1] && v <= a[cut] && (v == a[cut - 1] || v == a[cut]))
+}
+
+/// `v` is the larger of entries `cut` and `cut + 1` after the insertion.
+pub spec fn larger(a: Seq<u32>, at: int, x: int, cut: int, v: int) -> bool
+    requires 0 <= at && at <= 64 && 0 <= cut && cut < 64 && a.len() == 64
+{
+    (cut + 1 < at ==> v >= a[cut] && v >= a[cut + 1] && (v == a[cut] || v == a[cut + 1]))
+        && (cut + 1 == at ==> v >= a[cut] && v >= x && (v == a[cut] || v == x))
+        && (cut == at ==> v >= x && v >= a[cut] && (v == x || v == a[cut]))
+        && (cut > at ==> v >= a[cut - 1] && v >= a[cut] && (v == a[cut - 1] || v == a[cut]))
+}
+
+pub spec fn floor(a: Seq<u32>, n: int) -> int
+    requires 0 <= n && n <= a.len()
+    decreases n
+{
+    if n <= 0 {
+        4294967295
+    } else if a[n - 1] < floor(a, n - 1) {
+        a[n - 1] as int
+    } else {
+        floor(a, n - 1)
+    }
+}
+
+/// `b` is `a` with `x` inserted at `at` among its first `n` entries.
+pub spec fn opened(a: Seq<u32>, b: Seq<u32>, n: int, at: int, x: int) -> bool
+    requires 0 <= at && at <= n && n < 64 && a.len() == 64 && b.len() == 64
+{
+    b[at] == x
+        && (forall |k in 0..at| b[k] == a[k])
+        && (forall |k in at..n| b[k + 1] == a[k])
+        && (forall |k in n + 1..64| b[k] == a[k])
+}
+
+/// Over 4,096 IDs and over four interval widths outside.
+pub spec fn distant(id: int, lo: int, hi: int) -> bool {
+    lo <= hi
+        && ((lo - id > 4096 && lo - id > 4 * (hi - lo))
+            || (id - hi > 4096 && id - hi > 4 * (hi - lo)))
+}
+
+/// Leaf `at` holds `x`.
+pub spec fn hit(f: Field, x: int, at: int) -> bool
+    requires 0 <= at && at <= 64
+{
+    at < f.leaves && at < 64 && f.value_lo[at] <= x
+}
+
+/// Every range among the first `n` lies in the range that replaces it.
+/// Opening a slot at `at` moves later entries up. Joining `step` with its
+/// successor moves the entries after them back down.
+pub spec fn nested(
+    lo: Seq<u32>,
+    hi: Seq<u32>,
+    new_lo: Seq<u32>,
+    new_hi: Seq<u32>,
+    n: int,
+    at: int,
+    step: int,
+) -> bool
+    requires 0 <= n && n <= 64 && 0 <= step && (step == 64 ==> n < 64)
+    requires lo.len() == 64 && hi.len() == 64 && new_lo.len() == 64 && new_hi.len() == 64
+{
+    (forall |k in 0..n|
+        step > 64
+            || (step == 64 && k < at)
+            || (step < 64 && k < at && k <= step)
+            || (step < 64 && k >= at && k >= step)
+            ==> new_lo[k] <= lo[k] && hi[k] <= new_hi[k])
+        && (forall |k in 0..n|
+            (step == 64 && k >= at) || (step < 64 && k >= at && k < step)
+                ==> new_lo[k + 1] <= lo[k] && hi[k] <= new_hi[k + 1])
+        && (forall |k in 0..n|
+            step < 64 && k < at && k > step ==> new_lo[k - 1] <= lo[k] && hi[k] <= new_hi[k - 1])
+}
+
+/// The leaf that holds an inserted entry, once `step` has been joined.
+pub spec fn home(lo: Seq<u32>, hi: Seq<u32>, at: int, step: int, x: int) -> bool
+    requires 0 <= at && at <= 64 && 0 <= step && (at == 64 ==> step < 64)
+    requires lo.len() == 64 && hi.len() == 64
+{
+    (at <= step ==> lo[at] <= x && x <= hi[at])
+        && (at > step ==> lo[at - 1] <= x && x <= hi[at - 1])
+}
+
+const EMPTY: Field = Field {
+    value_lo: [4294967295; 64],
+    value_hi: [4294967295; 64],
+    id_lo: [4294967295; 64],
+    id_hi: [0; 64],
+    points: [0; 16],
+    owners: [0; 16],
+    leaves: 0,
+    exceptions: 0,
+};
+
+pub spec fn same_leaves(a: Field, b: Field) -> bool {
+    a.leaves == b.leaves
+        && same(a.value_lo@, b.value_lo@)
+        && same(a.value_hi@, b.value_hi@)
+        && same(a.id_lo@, b.id_lo@)
+        && same(a.id_hi@, b.id_hi@)
+}
+
+pub spec fn same_exceptions(a: Field, b: Field) -> bool {
+    a.exceptions == b.exceptions && same(a.points@, b.points@) && same(a.owners@, b.owners@)
+}
+
+/// `b` is `a` with the pair recorded after its exceptions.
+pub spec fn recorded(a: Field, b: Field, x: int, id: int) -> bool {
+    a.exceptions < 16
+        && b.exceptions == a.exceptions + 1
+        && b.points[a.exceptions] == x
+        && b.owners[a.exceptions] == id
+        && (forall |k in 0..16| k != a.exceptions ==> b.points[k] == a.points[k])
+        && (forall |k in 0..16| k != a.exceptions ==> b.owners[k] == a.owners[k])
+}
+
+/// `b` is `a` with the IDs of leaf `at` widened to hold `id`.
+pub spec fn widened(a: Field, b: Field, at: int, id: int) -> bool
+    requires 0 <= at && at < 64
+{
+    a.leaves == b.leaves
+        && same(a.value_lo@, b.value_lo@)
+        && same(a.value_hi@, b.value_hi@)
+        && (forall |k in 0..64| k != at ==> b.id_lo[k] == a.id_lo[k])
+        && (forall |k in 0..64| k != at ==> b.id_hi[k] == a.id_hi[k])
+        && b.id_lo[at] <= id
+        && b.id_lo[at] <= a.id_lo[at]
+        && (b.id_lo[at] == id || b.id_lo[at] == a.id_lo[at])
+        && b.id_hi[at] >= id
+        && b.id_hi[at] >= a.id_hi[at]
+        && (b.id_hi[at] == id || b.id_hi[at] == a.id_hi[at])
+}
+
+/// Some leaf among the first `n` holds the pair.
+pub spec fn covered(
+    value_lo: Seq<u32>,
+    value_hi: Seq<u32>,
+    id_lo: Seq<u32>,
+    id_hi: Seq<u32>,
+    n: int,
+    x: int,
+    id: int,
+) -> bool
+    requires 0 <= n && n <= value_lo.len() && n <= value_hi.len()
+    requires n <= id_lo.len() && n <= id_hi.len()
+    decreases n
+{
+    if n <= 0 {
+        false
+    } else {
+        (value_lo[n - 1] <= x && x <= value_hi[n - 1] && id_lo[n - 1] <= id && id <= id_hi[n - 1])
+            || covered(value_lo, value_hi, id_lo, id_hi, n - 1, x, id)
+    }
+}
+
+/// Some exception among the first `n` is the pair.
+pub spec fn listed(points: Seq<u32>, owners: Seq<u32>, n: int, x: int, id: int) -> bool
+    requires 0 <= n && n <= points.len() && n <= owners.len()
+    decreases n
+{
+    if n <= 0 {
+        false
+    } else {
+        (points[n - 1] == x && owners[n - 1] == id) || listed(points, owners, n - 1, x, id)
+    }
+}
+
+pub spec fn sized(f: Field) -> bool {
+    f.leaves <= 64 && f.exceptions <= 16
+}
+
+pub spec fn leaf_holds(f: Field, x: int, id: int) -> bool
+    requires sized(f)
+{
+    covered(f.value_lo@, f.value_hi@, f.id_lo@, f.id_hi@, f.leaves as int, x, id)
+}
+
+pub spec fn exception_holds(f: Field, x: int, id: int) -> bool
+    requires sized(f)
+{
+    listed(f.points@, f.owners@, f.exceptions as int, x, id)
+}
+
+/// Every pair that a leaf of `a` holds, a leaf of `b` holds. The same is
+/// true of the exceptions.
+pub spec fn keeps(a: Field, b: Field) -> bool
+    requires sized(a) && sized(b)
+{
+    (forall |x: int, id: int| leaf_holds(a, x, id) ==> leaf_holds(b, x, id))
+        && (forall |x: int, id: int| exception_holds(a, x, id) ==> exception_holds(b, x, id))
+}
+
+/// The value range of a leaf meets the queried range.
+pub spec fn meets(start: int, end: int, lo: int, hi: int) -> bool {
+    lo <= hi && start <= hi && lo <= end
+}
+
+/// Smallest ID bound of the first `n` leaves that meet the range.
+pub spec fn low(f: Field, n: int, lo: int, hi: int) -> int
+    requires 0 <= n && n <= 64
+    decreases n
+{
+    if n <= 0 {
+        4294967295
+    } else if meets(f.value_lo[n - 1] as int, f.value_hi[n - 1] as int, lo, hi)
+        && f.id_lo[n - 1] < low(f, n - 1, lo, hi) {
+        f.id_lo[n - 1] as int
+    } else {
+        low(f, n - 1, lo, hi)
+    }
+}
+
+/// Largest ID bound of the first `n` leaves that meet the range.
+pub spec fn high(f: Field, n: int, lo: int, hi: int) -> int
+    requires 0 <= n && n <= 64
+    decreases n
+{
+    if n <= 0 {
+        0
+    } else if meets(f.value_lo[n - 1] as int, f.value_hi[n - 1] as int, lo, hi)
+        && f.id_hi[n - 1] > high(f, n - 1, lo, hi) {
+        f.id_hi[n - 1] as int
+    } else {
+        high(f, n - 1, lo, hi)
+    }
+}
+
+pub spec fn dip(a: Seq<u32>, from: int, to: int) -> int
+    requires 0 <= from && 0 <= to && to <= a.len()
+    decreases to
+{
+    if to <= from {
+        4294967295
+    } else if a[to - 1] < dip(a, from, to - 1) {
+        a[to - 1] as int
+    } else {
+        dip(a, from, to - 1)
+    }
+}
+
+pub spec fn peak(a: Seq<u32>, from: int, to: int) -> int
+    requires 0 <= from && 0 <= to && to <= a.len()
+    decreases to
+{
+    if to <= from {
+        0
+    } else if a[to - 1] > peak(a, from, to - 1) {
+        a[to - 1] as int
+    } else {
+        peak(a, from, to - 1)
+    }
+}
+
+const FIRST: Field = Field {
+    value_lo: [
+        5,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+    ],
+    value_hi: [
+        5,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+    ],
+    id_lo: [
+        7,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+    ],
+    id_hi: [
+        7,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ],
+    points: [0; 16],
+    owners: [0; 16],
+    leaves: 1,
+    exceptions: 0,
+};
+
+const TOO_LONG: Field = Field {
+    value_lo: [0; 64],
+    value_hi: [0; 64],
+    id_lo: [0; 64],
+    id_hi: [0; 64],
+    points: [0; 16],
+    owners: [0; 16],
+    leaves: 65,
+    exceptions: 17,
+};
+
+/// Add a leaf for the pair at `at`. A full field merges its cheapest
+/// neighbors, with the new leaf among them. The result has the form of `fit`.
+pub fn insert(f: &mut Field, at: usize, x: u32, id: u32) -> [u32; 3]
+    ensures result[1] != 67 ==> result[0] == at
+    ensures result[1] == 67 <==> old(f).leaves > 64 || at > old(f).leaves
+    ensures result[1] <= 64 || result[1] == 67
+    ensures result[1] == 67 ==> same_leaves(old(f), f)
+    ensures same_exceptions(old(f), f)
+    ensures result[1] == 64 <==> old(f).leaves < 64 && at <= old(f).leaves
+    ensures result[1] == 64 ==> old(f).leaves < 64 && f.leaves == old(f).leaves + 1
+    ensures result[1] == 64
+        ==> opened(old(f).value_lo@, f.value_lo@, old(f).leaves as int, at as int, x as int)
+    ensures result[1] == 64
+        ==> opened(old(f).value_hi@, f.value_hi@, old(f).leaves as int, at as int, x as int)
+    ensures result[1] == 64
+        ==> opened(old(f).id_lo@, f.id_lo@, old(f).leaves as int, at as int, id as int)
+    ensures result[1] == 64
+        ==> opened(old(f).id_hi@, f.id_hi@, old(f).leaves as int, at as int, id as int)
+    ensures result[1] < 64 ==> f.leaves == 64
+    ensures result[1] < 64
+        ==> priced(
+            old(f).id_lo@,
+            old(f).id_hi@,
+            at as int,
+            id as int,
+            result[1] as int,
+            result[2] as int,
+        )
+    ensures result[1] < 64
+        ==> ahead(old(f).id_lo@, old(f).id_hi@, at as int, result[1] as int, result[2] as int)
+    ensures result[1] < 64
+        ==> behind(old(f).id_lo@, old(f).id_hi@, at as int, result[1] as int, result[2] as int)
+    ensures result[1] < 64
+        ==> beside(
+            old(f).id_lo@,
+            old(f).id_hi@,
+            at as int,
+            id as int,
+            result[1] as int,
+            result[2] as int,
+        )
+    ensures result[1] < 64
+        ==> merged(old(f).value_lo@, f.value_lo@, at as int, x as int, result[1] as int)
+    ensures result[1] < 64
+        ==> merged(old(f).value_hi@, f.value_hi@, at as int, x as int, result[1] as int)
+    ensures result[1] < 64
+        ==> merged(old(f).id_lo@, f.id_lo@, at as int, id as int, result[1] as int)
+    ensures result[1] < 64
+        ==> merged(old(f).id_hi@, f.id_hi@, at as int, id as int, result[1] as int)
+    ensures result[1] < 64
+        ==> entry(
+            old(f).value_lo@,
+            at as int,
+            x as int,
+            result[1] as int,
+            f.value_lo[result[1]] as int,
+        )
+    ensures result[1] < 64
+        ==> entry(
+            old(f).value_hi@,
+            at as int,
+            x as int,
+            result[1] + 1,
+            f.value_hi[result[1]] as int,
+        )
+    ensures result[1] < 64
+        ==> smaller(
+            old(f).id_lo@,
+            at as int,
+            id as int,
+            result[1] as int,
+            f.id_lo[result[1]] as int,
+        )
+    ensures result[1] < 64
+        ==> larger(old(f).id_hi@, at as int, id as int, result[1] as int, f.id_hi[result[1]] as int)
+    ensures valid(old(f))
+        && at <= old(f).leaves
+        && splits(old(f).value_hi@, old(f).leaves as int, x as int, at as int)
+        && !hit(old(f), x as int, at as int)
+        ==> valid(f) && keeps(old(f), f) && leaf_holds(f, x as int, id as int);
+example insert(TOO_LONG => TOO_LONG, 0, 5, 7) admits [0, 67, 0];
+example insert(EMPTY => FIRST, 0, 5, 8) forbids [0, 64, 0];
+example insert(FIRST => FIRST, 2, 5, 8) forbids [0, 64, 0];
+
+/// Fit one pair and return the insertion position, the action and the price
+/// of a merge. Actions below 64 name the joined leaf. 64 adds a leaf, 65
+/// widens one, 66 records an exception and 67 rejects invalid lengths.
+pub fn fit(f: &mut Field, x: u32, id: u32) -> [u32; 3]
+    ensures !sized(old(f))
+        ==> result[1] == 67 && same_leaves(old(f), f) && same_exceptions(old(f), f)
+    ensures sized(old(f)) ==> result[0] <= old(f).leaves && result[1] <= 66 && sized(f)
+    ensures valid(old(f)) ==> valid(f)
+    ensures valid(old(f))
+        ==> splits(old(f).value_hi@, old(f).leaves as int, x as int, result[0] as int)
+    ensures sized(old(f)) ==> (result[1] > 64 <==> hit(old(f), x as int, result[0] as int))
+    ensures result[1] == 66
+        ==> distant(id as int, old(f).id_lo[result[0]] as int, old(f).id_hi[result[0]] as int)
+    ensures result[1] == 65 && old(f).exceptions < 16
+        ==> !distant(id as int, old(f).id_lo[result[0]] as int, old(f).id_hi[result[0]] as int)
+    ensures result[1] == 66 ==> recorded(old(f), f, x as int, id as int) && same_leaves(old(f), f)
+    ensures result[1] != 66 ==> same_exceptions(old(f), f)
+    ensures result[1] == 65 ==> widened(old(f), f, result[0] as int, id as int)
+    ensures result[1] == 64 ==> old(f).leaves < 64 && f.leaves == old(f).leaves + 1
+    ensures result[1] == 64
+        ==> opened(old(f).value_lo@, f.value_lo@, old(f).leaves as int, result[0] as int, x as int)
+    ensures result[1] == 64
+        ==> opened(old(f).value_hi@, f.value_hi@, old(f).leaves as int, result[0] as int, x as int)
+    ensures result[1] == 64
+        ==> opened(old(f).id_lo@, f.id_lo@, old(f).leaves as int, result[0] as int, id as int)
+    ensures result[1] == 64
+        ==> opened(old(f).id_hi@, f.id_hi@, old(f).leaves as int, result[0] as int, id as int)
+    ensures result[1] < 64 ==> old(f).leaves == 64 && f.leaves == 64
+    ensures result[1] < 64
+        ==> priced(
+            old(f).id_lo@,
+            old(f).id_hi@,
+            result[0] as int,
+            id as int,
+            result[1] as int,
+            result[2] as int,
+        )
+    ensures result[1] < 64
+        ==> ahead(
+            old(f).id_lo@,
+            old(f).id_hi@,
+            result[0] as int,
+            result[1] as int,
+            result[2] as int,
+        )
+    ensures result[1] < 64
+        ==> behind(
+            old(f).id_lo@,
+            old(f).id_hi@,
+            result[0] as int,
+            result[1] as int,
+            result[2] as int,
+        )
+    ensures result[1] < 64
+        ==> beside(
+            old(f).id_lo@,
+            old(f).id_hi@,
+            result[0] as int,
+            id as int,
+            result[1] as int,
+            result[2] as int,
+        )
+    ensures result[1] < 64
+        ==> merged(old(f).value_lo@, f.value_lo@, result[0] as int, x as int, result[1] as int)
+    ensures result[1] < 64
+        ==> merged(old(f).value_hi@, f.value_hi@, result[0] as int, x as int, result[1] as int)
+    ensures result[1] < 64
+        ==> merged(old(f).id_lo@, f.id_lo@, result[0] as int, id as int, result[1] as int)
+    ensures result[1] < 64
+        ==> merged(old(f).id_hi@, f.id_hi@, result[0] as int, id as int, result[1] as int)
+    ensures result[1] < 64
+        ==> entry(
+            old(f).value_lo@,
+            result[0] as int,
+            x as int,
+            result[1] as int,
+            f.value_lo[result[1]] as int,
+        )
+    ensures result[1] < 64
+        ==> entry(
+            old(f).value_hi@,
+            result[0] as int,
+            x as int,
+            result[1] + 1,
+            f.value_hi[result[1]] as int,
+        )
+    ensures result[1] < 64
+        ==> smaller(
+            old(f).id_lo@,
+            result[0] as int,
+            id as int,
+            result[1] as int,
+            f.id_lo[result[1]] as int,
+        )
+    ensures result[1] < 64
+        ==> larger(
+            old(f).id_hi@,
+            result[0] as int,
+            id as int,
+            result[1] as int,
+            f.id_hi[result[1]] as int,
+        )
+    ensures valid(old(f))
+        ==> leaf_holds(f, x as int, id as int) || exception_holds(f, x as int, id as int)
+    ensures valid(old(f))
+        ==> forall |a: int, b: int| leaf_holds(old(f), a, b) ==> leaf_holds(f, a, b)
+    ensures valid(old(f))
+        ==> forall |a: int, b: int| exception_holds(old(f), a, b) ==> exception_holds(f, a, b);
+example fit(TOO_LONG => TOO_LONG, 5, 7) admits [0, 67, 0];
+example fit(EMPTY => EMPTY, 5, 7) forbids [0, 64, 0];
+example fit(EMPTY => FIRST, 5, 8) forbids [0, 64, 0];
+example fit(EMPTY => FIRST, 5, 7) forbids [0, 65, 0];
+example fit(FIRST => FIRST, 6, 7) forbids [1, 64, 0];
+example fit(FIRST => FIRST, 5, 9000) forbids [0, 65, 0];
+
+/// Enclose the IDs of the leaves that meet a range of values. The interval
+/// is empty, with the ends 4294967295 and 0, when no leaf does.
+pub fn predict(f: &Field, lo: u32, hi: u32) -> [u32; 2]
+    ensures f.leaves > 64 ==> result[0] == 4294967295 && result[1] == 0
+    ensures valid(f) ==> result[0] == low(f, f.leaves as int, lo as int, hi as int)
+    ensures valid(f) ==> result[1] == high(f, f.leaves as int, lo as int, hi as int)
+    ensures valid(f)
+        ==> forall |x: int, id: int|
+            lo <= x && x <= hi && leaf_holds(f, x, id) ==> result[0] <= id && id <= result[1];
+example predict(EMPTY, 9, 0) forbids [0, 0];
+example predict(FIRST, 0, 9) forbids [7, 8];
+example predict(TOO_LONG, 0, 9) admits [4294967295, 0];
+
+/// Some entry among the first `n` is `x`.
+pub spec fn has(a: Seq<u32>, n: int, x: int) -> bool
+    requires 0 <= n && n <= a.len()
+    decreases n
+{
+    if n <= 0 { false } else { a[n - 1] == x || has(a, n - 1, x) }
+}
+
+pub spec fn distinct(a: Seq<u32>, n: int) -> bool
+    requires 0 <= n && n <= a.len()
+{
+    forall |k in 1..n| a[k - 1] < a[k]
+}
+
+/// The first `at` entries precede the interval and the others follow it.
+pub spec fn parted(a: Seq<u32>, n: int, at: int, first: int, last: int) -> bool
+    requires 0 <= at && at <= n && n <= a.len()
+{
+    (forall |k in 0..at| a[k] < first) && (forall |k in at..n| a[k] > last)
+}
+
+/// Some exception among the first `n` has the ID and a value in the range.
+pub spec fn matched(points: Seq<u32>, owners: Seq<u32>, n: int, lo: int, hi: int, id: int) -> bool
+    requires 0 <= n && n <= points.len() && n <= owners.len()
+    decreases n
+{
+    if n <= 0 {
+        false
+    } else {
+        (owners[n - 1] == id && lo <= points[n - 1] && points[n - 1] <= hi)
+            || matched(points, owners, n - 1, lo, hi, id)
+    }
+}
+
+/// List the IDs outside the main interval that an exception in the range
+/// has, ascending and once each. The windows are the first `result[1]` IDs,
+/// the main interval unless it is empty, and the other IDs. Return their
+/// count and that position, or a count of 17 for an invalid length.
+pub fn windows(f: &Field, lo: u32, hi: u32, first: u32, last: u32, ids: &mut [u32; 16]) -> [u32; 2]
+    ensures f.exceptions > 16 <==> result[0] == 17
+    ensures result[0] <= 17 && result[1] <= 16
+    ensures result[0] <= 16 ==> result[0] <= f.exceptions && result[1] <= result[0]
+    ensures result[0] <= 16 ==> distinct(ids@, result[0] as int)
+    ensures result[0] <= 16 && first <= last
+        ==> parted(ids@, result[0] as int, result[1] as int, first as int, last as int)
+    ensures result[0] <= 16
+        ==> forall |id: int|
+            matched(f.points@, f.owners@, f.exceptions as int, lo as int, hi as int, id)
+                ==> (first <= id && id <= last) || has(ids@, result[0] as int, id)
+    ensures result[0] <= 16
+        ==> forall |id: int|
+            has(ids@, result[0] as int, id)
+                ==> matched(f.points@, f.owners@, f.exceptions as int, lo as int, hi as int, id)
+    ensures result[0] <= 16
+        ==> forall |id: int| has(ids@, result[0] as int, id) ==> id < first || last < id
+    ensures result[0] <= 16
+        ==> forall |x: int, id: int|
+            lo <= x && x <= hi && listed(f.points@, f.owners@, f.exceptions as int, x, id)
+                ==> (first <= id && id <= last) || has(ids@, result[0] as int, id);
+example windows(TOO_LONG, 0, 9, 1, 0, [0; 16] => [0; 16]) admits [17, 0];
+example windows(EMPTY, 0, 9, 1, 0, [0; 16] => [0; 16]) forbids [17, 0];
+example windows(EMPTY, 0, 9, 1, 0, [0; 16] => [0; 16]) forbids [1, 0];
+
+/// A bound of kind 0 is absent, 1 includes its value and 2 excludes it.
+pub spec fn above(kind: int, start: int, x: int) -> bool {
+    kind == 0 || (kind == 1 && start <= x) || (kind == 2 && start < x)
+}
+
+pub spec fn beneath(kind: int, end: int, x: int) -> bool {
+    kind == 0 || (kind == 1 && x <= end) || (kind == 2 && x < end)
+}
+
+/// Turn the two bounds of a test into a closed range that holds the same
+/// 32-bit values. Return 0 for an unknown kind or for an excluded bound with
+/// no value beyond it, and leave the outputs alone.
+pub fn domain(
+    lower_kind: u32,
+    start: u32,
+    upper_kind: u32,
+    end: u32,
+    lo: &mut u32,
+    hi: &mut u32,
+) -> u8
+    ensures result <= 1
+    ensures result == 0
+        <==> lower_kind > 2
+            || upper_kind > 2
+            || (lower_kind == 2 && start == 4294967295)
+            || (upper_kind == 2 && end == 0)
+    ensures result == 0 ==> lo == old(lo) && hi == old(hi)
+    ensures result == 1 && lower_kind == 0 ==> lo == 0
+    ensures result == 1 && lower_kind == 1 ==> lo == start
+    ensures result == 1 && lower_kind == 2 ==> lo == start + 1
+    ensures result == 1 && upper_kind == 0 ==> hi == 4294967295
+    ensures result == 1 && upper_kind == 1 ==> hi == end
+    ensures result == 1 && upper_kind == 2 ==> hi == end - 1
+    ensures result == 1
+        ==> forall |x: int|
+            0 <= x && x <= 4294967295 ==> (lo <= x <==> above(lower_kind as int, start as int, x))
+    ensures result == 1
+        ==> forall |x: int|
+            0 <= x && x <= 4294967295 ==> (x <= hi <==> beneath(upper_kind as int, end as int, x));
+example domain(1, 5, 2, 9, 0 => 0, 0 => 0) forbids 0;
+example domain(0, 5, 0, 9, 7 => 7, 7 => 7) forbids 0;
+example domain(2, 4294967295, 0, 0, 7 => 7, 7 => 7) admits 0;
+example domain(1, 0, 2, 0, 7 => 7, 7 => 7) admits 0;
+example domain(1, 5, 2, 9, 0 => 5, 0 => 9) forbids 1;
+example domain(2, 5, 1, 9, 0 => 5, 0 => 9) forbids 1;
+
+/// The width of an interval, or 0 for an empty one.
+pub spec fn width(first: int, last: int) -> int {
+    if first <= last { last - first } else { 0 }
+}
+
+/// Predictions need 256 rows, no more rows than the candidate limit, and a
+/// span of at most half the extent. The spans below the result are allowed.
+pub fn allowance(rows: u64, cap: u64, first: u32, last: u32) -> u32
+    ensures result == 0 <==> rows < 256 || rows > cap
+    ensures result > 0 ==> 2 * (result - 1) <= width(first as int, last as int)
+    ensures result > 0 ==> width(first as int, last as int) < 2 * result;
+example allowance(256, 256, 0, 9) admits 5;
+example allowance(255, 256, 0, 9) admits 0;
+example allowance(257, 256, 0, 9) admits 0;
+example allowance(256, 256, 0, 4294967295) admits 2147483648;
+example allowance(256, 256, 0, 9) forbids 4;
+example allowance(256, 256, 0, 9) forbids 6;
+
+/// Accept an interval whose width is below the limit, which becomes that
+/// width. The first of several equal widths therefore wins.
+pub fn prefer(first: u32, last: u32, limit: &mut u32) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> width(first as int, last as int) < old(limit)
+    ensures result == 1 ==> limit == width(first as int, last as int)
+    ensures result == 0 ==> limit == old(limit);
+example prefer(3, 9, 7 => 6) admits 1;
+example prefer(3, 9, 6 => 6) admits 0;
+example prefer(4294967295, 0, 1 => 0) admits 1;
+example prefer(4294967295, 0, 0 => 0) admits 0;
+example prefer(3, 9, 6 => 6) forbids 1;
+example prefer(3, 9, 7 => 7) forbids 0;

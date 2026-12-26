@@ -1,0 +1,225 @@
+# count.sh, 2026-12-25 14:28-14:33: W cell, comparisons per query through words::window, of them with equal first words
+# (not counted for eight-byte IDs), share. 100 queries a cell, REPLAY_TURN=0.
+## hex16.txt
+LOAD start { 289.73 302.29 322.23 }
+ENGINES ["count"] opened_from=0 cache_mib=1024
+SOURCE hex16 count stored=false field=c0 postings_from_storage=false ids=0
+SOURCE hex16 count stored=true field=c0 postings_from_storage=true ids=158
+VERIFIED selections=1960 answers=1960
+W hex16/stored/random/158/of1 4790.0 176.0 0.037
+W hex16/stored/random/158/of2 4847.3 166.9 0.034
+W hex16/stored/random/158/of5 4594.6 174.1 0.038
+W hex16/stored/random/158/of10 4705.6 172.5 0.037
+W hex16/stored/random/158/of25 4700.7 171.3 0.036
+W hex16/stored/random/158/of50 4717.8 171.2 0.036
+W hex16/stored/random/158/of100 4758.2 171.9 0.036
+W hex16/stored/random/158/of250 4733.6 172.4 0.036
+W hex16/stored/random/158/zipf1.5 4705.6 171.6 0.036
+W hex16/stored/random/158/zipf0.99 4701.4 171.4 0.036
+W hex16/stored/random/158/fresh 4752.1 171.7 0.036
+W hex16/stored/contiguous/158/of1 4586.0 172.0 0.038
+W hex16/stored/contiguous/158/of10 4882.6 172.2 0.035
+W hex16/stored/contiguous/158/of100 4736.5 172.1 0.036
+W hex16/stored/random/40/of1 1219.0 45.0 0.037
+W hex16/stored/random/40/of100 1192.8 43.5 0.036
+W hex16/stored/random/40/fresh 1211.0 43.5 0.036
+W hex16/stored/random/400/of1 11704.0 430.0 0.037
+W hex16/stored/random/400/of40 11958.3 433.8 0.036
+W hex16/stored/random/1000/of1 29016.0 1084.0 0.037
+W hex16/stored/random/1000/of16 29791.0 1086.7 0.036
+W hex16/resident/random/158/of1 4341.0 135.0 0.031
+W hex16/resident/random/158/of2 4320.6 118.8 0.027
+W hex16/resident/random/158/of5 4153.4 130.8 0.031
+W hex16/resident/random/158/of10 4246.4 129.0 0.030
+W hex16/resident/random/158/of25 4248.6 128.6 0.030
+W hex16/resident/random/158/of50 4277.1 129.5 0.030
+W hex16/resident/random/158/of100 4303.3 129.3 0.030
+W hex16/resident/random/158/of250 4284.0 129.9 0.030
+W hex16/resident/random/158/zipf1.5 4259.8 129.1 0.030
+W hex16/resident/random/158/zipf0.99 4256.4 129.6 0.030
+W hex16/resident/random/158/fresh 4294.7 128.6 0.030
+W hex16/resident/contiguous/158/of1 4169.0 131.0 0.031
+W hex16/resident/contiguous/158/of10 4406.9 127.2 0.029
+W hex16/resident/contiguous/158/of100 4288.5 130.0 0.030
+W hex16/resident/random/40/of1 1108.0 36.0 0.032
+W hex16/resident/random/40/of100 1078.0 32.9 0.031
+W hex16/resident/random/40/fresh 1091.3 32.3 0.030
+W hex16/resident/random/400/of1 10592.0 328.0 0.031
+W hex16/resident/random/400/of40 10814.5 327.3 0.030
+W hex16/resident/random/1000/of1 26549.0 855.0 0.032
+W hex16/resident/random/1000/of16 26931.5 817.0 0.030
+W hex16/query/random/158/of1 4790.0 176.0 0.037
+W hex16/query/random/158/of10 4705.6 172.5 0.037
+W hex16/query/random/158/zipf0.99 4701.4 171.4 0.036
+W hex16/query/random/158/fresh 4752.1 171.7 0.036
+LOAD end { 321.17 308.96 322.86 }
+DONE
+## hex8.txt
+LOAD start { 281.70 308.46 327.14 }
+ENGINES ["count"] opened_from=0 cache_mib=1024
+SOURCE hex8 count stored=false field=s0 postings_from_storage=false ids=0
+SOURCE hex8 count stored=true field=s0 postings_from_storage=true ids=0
+VERIFIED selections=818 answers=818
+W hex8/stored/random/40/of1 1095.0 0.0 0.000
+W hex8/stored/random/40/of100 1185.5 0.0 0.000
+W hex8/stored/random/40/fresh 1204.8 0.0 0.000
+W hex8/resident/random/40/of1 1034.0 0.0 0.000
+W hex8/resident/random/40/of100 1078.4 0.0 0.000
+W hex8/resident/random/40/fresh 1091.8 0.0 0.000
+LOAD end { 290.77 308.42 326.58 }
+DONE
+## mixed.txt
+LOAD start { 279.39 311.46 328.94 }
+ENGINES ["count"] opened_from=0 cache_mib=1024
+SOURCE mixed count stored=false field=r0 postings_from_storage=false ids=0
+SOURCE mixed count stored=true field=r0 postings_from_storage=true ids=158
+VERIFIED selections=206 answers=206
+W mixed/stored/random/158/of1 658.0 288.0 0.438
+W mixed/stored/random/158/of10 321.5 141.2 0.439
+W mixed/stored/random/158/of100 279.2 123.3 0.442
+W mixed/resident/random/158/of1 599.0 253.0 0.422
+W mixed/resident/random/158/of10 284.3 119.8 0.421
+W mixed/resident/random/158/of100 244.9 102.4 0.418
+LOAD end { 281.67 310.34 328.23 }
+DONE
+## pre12.txt
+LOAD start { 293.70 318.50 332.16 }
+ENGINES ["count"] opened_from=0 cache_mib=1024
+SOURCE pre12 count stored=false field=r0 postings_from_storage=false ids=0
+SOURCE pre12 count stored=true field=r0 postings_from_storage=true ids=158
+VERIFIED selections=206 answers=206
+W pre12/stored/random/158/of1 0.0 0.0 NaN
+W pre12/stored/random/158/of10 0.0 0.0 NaN
+W pre12/stored/random/158/of100 0.0 0.0 NaN
+W pre12/resident/random/158/of1 0.0 0.0 NaN
+W pre12/resident/random/158/of10 0.0 0.0 NaN
+W pre12/resident/random/158/of100 0.0 0.0 NaN
+LOAD end { 279.07 313.67 330.12 }
+DONE
+## pre15.txt
+LOAD start { 279.07 313.67 330.12 }
+ENGINES ["count"] opened_from=0 cache_mib=1024
+SOURCE pre15 count stored=false field=r0 postings_from_storage=false ids=0
+SOURCE pre15 count stored=true field=r0 postings_from_storage=true ids=158
+VERIFIED selections=206 answers=206
+W pre15/stored/random/158/of1 4683.0 1722.0 0.368
+W pre15/stored/random/158/of10 4710.6 1701.4 0.361
+W pre15/stored/random/158/of100 4737.7 1717.3 0.362
+W pre15/resident/random/158/of1 4270.0 1579.0 0.370
+W pre15/resident/random/158/of10 4254.5 1538.7 0.362
+W pre15/resident/random/158/of100 4277.9 1553.3 0.363
+LOAD end { 279.39 311.46 328.94 }
+DONE
+## pre16.txt
+LOAD start { 290.15 308.00 326.33 }
+ENGINES ["count"] opened_from=0 cache_mib=1024
+SOURCE pre16 count stored=false field=c0 postings_from_storage=false ids=0
+SOURCE pre16 count stored=true field=c0 postings_from_storage=true ids=158
+VERIFIED selections=1960 answers=1960
+W pre16/stored/random/158/of1 4708.0 1737.0 0.369
+W pre16/stored/random/158/of2 4660.2 1686.4 0.362
+W pre16/stored/random/158/of5 4744.1 1736.8 0.366
+W pre16/stored/random/158/of10 4630.9 1672.1 0.361
+W pre16/stored/random/158/of25 4726.5 1711.5 0.362
+W pre16/stored/random/158/of50 4717.2 1711.0 0.363
+W pre16/stored/random/158/of100 4672.0 1694.3 0.363
+W pre16/stored/random/158/of250 4723.5 1712.7 0.363
+W pre16/stored/random/158/zipf1.5 4746.8 1735.2 0.366
+W pre16/stored/random/158/zipf0.99 4717.4 1713.7 0.363
+W pre16/stored/random/158/fresh 4727.1 1713.0 0.362
+W pre16/stored/contiguous/158/of1 4552.0 1756.0 0.386
+W pre16/stored/contiguous/158/of10 4765.1 1737.5 0.365
+W pre16/stored/contiguous/158/of100 4741.1 1735.2 0.366
+W pre16/stored/random/40/of1 1216.0 436.0 0.359
+W pre16/stored/random/40/of100 1207.8 441.8 0.366
+W pre16/stored/random/40/fresh 1210.0 438.9 0.363
+W pre16/stored/random/400/of1 11889.0 4352.0 0.366
+W pre16/stored/random/400/of40 11997.5 4355.6 0.363
+W pre16/stored/random/1000/of1 30257.0 11161.0 0.369
+W pre16/stored/random/1000/of16 29896.4 10876.9 0.364
+W pre16/resident/random/158/of1 4222.0 1563.0 0.370
+W pre16/resident/random/158/of2 4242.8 1537.6 0.362
+W pre16/resident/random/158/of5 4287.2 1572.9 0.367
+W pre16/resident/random/158/of10 4200.7 1517.1 0.361
+W pre16/resident/random/158/of25 4280.7 1556.4 0.364
+W pre16/resident/random/158/of50 4256.1 1548.4 0.364
+W pre16/resident/random/158/of100 4232.7 1538.8 0.364
+W pre16/resident/random/158/of250 4268.7 1552.6 0.364
+W pre16/resident/random/158/zipf1.5 4290.6 1573.1 0.367
+W pre16/resident/random/158/zipf0.99 4266.7 1554.1 0.364
+W pre16/resident/random/158/fresh 4278.2 1554.2 0.363
+W pre16/resident/contiguous/158/of1 4067.0 1573.0 0.387
+W pre16/resident/contiguous/158/of10 4312.5 1580.3 0.366
+W pre16/resident/contiguous/158/of100 4282.9 1572.8 0.367
+W pre16/resident/random/40/of1 1076.0 382.0 0.355
+W pre16/resident/random/40/of100 1090.9 400.8 0.367
+W pre16/resident/random/40/fresh 1088.1 395.9 0.364
+W pre16/resident/random/400/of1 10737.0 3953.0 0.368
+W pre16/resident/random/400/of40 10843.5 3949.2 0.364
+W pre16/resident/random/1000/of1 27425.0 10122.0 0.369
+W pre16/resident/random/1000/of16 27058.4 9873.6 0.365
+W pre16/query/random/158/of1 4708.0 1737.0 0.369
+W pre16/query/random/158/of10 4630.9 1672.1 0.361
+W pre16/query/random/158/zipf0.99 4717.4 1713.7 0.363
+W pre16/query/random/158/fresh 4727.1 1713.0 0.362
+LOAD end { 289.73 302.29 322.23 }
+DONE
+## pre9.txt
+LOAD start { 294.17 320.38 333.14 }
+ENGINES ["count"] opened_from=0 cache_mib=1024
+SOURCE pre9 count stored=false field=r0 postings_from_storage=false ids=0
+SOURCE pre9 count stored=true field=r0 postings_from_storage=true ids=158
+VERIFIED selections=206 answers=206
+W pre9/stored/random/158/of1 0.0 0.0 NaN
+W pre9/stored/random/158/of10 0.0 0.0 NaN
+W pre9/stored/random/158/of100 0.0 0.0 NaN
+W pre9/resident/random/158/of1 0.0 0.0 NaN
+W pre9/resident/random/158/of10 0.0 0.0 NaN
+W pre9/resident/random/158/of100 0.0 0.0 NaN
+LOAD end { 293.70 318.50 332.16 }
+DONE
+## rand12.txt
+LOAD start { 281.67 310.34 328.23 }
+ENGINES ["count"] opened_from=0 cache_mib=1024
+SOURCE rand12 count stored=false field=r0 postings_from_storage=false ids=0
+SOURCE rand12 count stored=true field=r0 postings_from_storage=true ids=158
+VERIFIED selections=206 answers=206
+W rand12/stored/random/158/of1 4652.0 167.0 0.036
+W rand12/stored/random/158/of10 4690.9 172.1 0.037
+W rand12/stored/random/158/of100 4742.6 172.1 0.036
+W rand12/resident/random/158/of1 4166.0 123.0 0.030
+W rand12/resident/random/158/of10 4239.9 128.7 0.030
+W rand12/resident/random/158/of100 4286.3 129.1 0.030
+LOAD end { 281.70 308.46 327.14 }
+DONE
+## standing.txt
+LOAD start { 290.77 308.42 326.58 }
+ENGINES ["count"] opened_from=0 cache_mib=1024
+SOURCE standing count stored=false field=region postings_from_storage=false ids=0
+SOURCE standing count stored=true field=region postings_from_storage=true ids=1024
+VERIFIED selections=2 answers=2
+W standing/stored/segment/158/of1 4867.0 2026.0 0.416
+W standing/resident/segment/158/of1 4349.0 1819.0 0.418
+W standing/query/segment/158/of1 4867.0 2026.0 0.416
+LOAD end { 290.15 308.00 326.33 }
+DONE
+## time16.txt
+LOAD start { 301.52 323.57 334.54 }
+ENGINES ["count"] opened_from=0 cache_mib=1024
+SOURCE time16 count stored=false field=c0 postings_from_storage=false ids=0
+SOURCE time16 count stored=true field=c0 postings_from_storage=true ids=158
+VERIFIED selections=412 answers=412
+W time16/stored/random/158/of1 4937.0 782.0 0.158
+W time16/stored/random/158/of10 4798.9 754.2 0.157
+W time16/stored/random/158/of100 4743.6 752.3 0.159
+W time16/stored/contiguous/158/of1 5191.0 777.0 0.150
+W time16/stored/contiguous/158/of10 4736.5 779.7 0.165
+W time16/stored/contiguous/158/of100 4747.4 786.1 0.166
+W time16/resident/random/158/of1 4482.0 706.0 0.158
+W time16/resident/random/158/of10 4339.6 670.8 0.155
+W time16/resident/random/158/of100 4289.4 670.4 0.156
+W time16/resident/contiguous/158/of1 4642.0 691.0 0.149
+W time16/resident/contiguous/158/of10 4276.5 698.1 0.163
+W time16/resident/contiguous/158/of100 4282.8 703.7 0.164
+LOAD end { 294.17 320.38 333.14 }
+DONE

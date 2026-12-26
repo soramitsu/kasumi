@@ -1,0 +1,26 @@
+diff --git a/crates/kasumi-query/tests/predicate_cancellation.rs b/crates/kasumi-query/tests/predicate_cancellation.rs
+index 9efbb14..171eefb 100644
+--- a/crates/kasumi-query/tests/predicate_cancellation.rs
++++ b/crates/kasumi-query/tests/predicate_cancellation.rs
+@@ -273,7 +273,7 @@ fn a_stopped_query_does_nothing_more() {
+             // On both sides of every range, so that no build leaves a part out.
+             _ => {
+                 let n = 100 + i as i64;
+-                json!({"n": if i % 2 == 0 { n } else { -n }, "s": "text 0", "t": [], "big": 1})
++                json!({"n": if i.is_multiple_of(2) { n } else { -n }, "s": "text 0", "t": [], "big": 1})
+             }
+         };
+         stops(&documents((0..size).map(body).collect()));
+diff --git a/verification/lean/scripts/predicate_program.py b/verification/lean/scripts/predicate_program.py
+index 79ba716..397c634 100644
+--- a/verification/lean/scripts/predicate_program.py
++++ b/verification/lean/scripts/predicate_program.py
+@@ -75,7 +75,7 @@ FILES = {
+     BINDING: "e1c752d131bef819",
+     TESTS: "4b2255db0ffd384e",
+     BENCHMARKS: "618cb398a962a659",
+-    LIBRARY_TESTS: "3724b895eeb317e7",
++    LIBRARY_TESTS: "0608e74d6c8fe2cd",
+ }
+ TEST_NAMES = {
+     TESTS: (

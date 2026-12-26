@@ -1,0 +1,17 @@
+--- a/crates/kasumi-query/makoto/winner/inline.rs
++++ b/crates/kasumi-query/makoto/winner/inline.rs
+@@ -16,11 +16,9 @@
+         #[inline(always)]
+         pub fn step(self, a: u64, b: u64) -> (u64, Option<Self>) {
+             let mut next = self;
+-            if a == b {
+-                next.count += 1;
+-                if next.count == next.limit {
+-                    return (next.count, None);
+-                }
++            let stop = super::makoto_6kasumi_6winner_step(self.count, a, b, self.limit, &mut next.count);
++            if stop == 1 {
++                return (next.count, None);
+             }
+             (next.count, Some(next))
+         }

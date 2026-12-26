@@ -1,0 +1,1 @@
+Passed 65536 window combinations, 262144 membership decisions and boundary cases.

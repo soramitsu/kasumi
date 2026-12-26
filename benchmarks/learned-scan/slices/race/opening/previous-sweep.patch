@@ -1,0 +1,63 @@
+--- race/sweep/src/main.mkt
++++ race/sweep/src/main.mkt
+@@ -1860,7 +1860,7 @@
+ // Each timed selector pass starts with all-zero directory state. Both
+ // evaluation orders yield the original rolling digest, checked on each pass.
+ //
+-// sweep <scenario: 0|17> <queries: 1|2|32> <arm: 0|3|4|8> <log2 passes: 0..18> [blocked: 0|1] [slots: 0..40]
++// sweep <scenario: 0|17> <queries: 1|2|32> <arm: 0|3|4|8> <log2 passes: 0..18> [blocked: 0|1]
+ fn main() -> u8
+     uses io, time, env
+ {
+@@ -1869,12 +1869,10 @@
+     let arm = race_arg(3, 99);
+     let power = race_arg(4, 99);
+     let mode = race_arg(5, 0);
+-    let slots = race_arg(6, 40);
+     if (s != 0 && s != 17)
+         || (n != 1 && n != 2 && n != 32)
+         || (arm != 0 && arm != 3 && arm != 4 && arm != 8)
+         || mode > 1
+-        || slots > 40
+         || power > 18 {
+         return 1;
+     }
+@@ -1910,7 +1908,7 @@
+         k = k + 1;
+     }
+     let mut expected = [[0u64; 5]; 6];
+-    let ok = checkpoints(&rows, &tail, &a, &b, &qs[0..n], s, &mut pool[0..slots], &mut expected);
++    let ok = checkpoints(&rows, &tail, &a, &b, &qs[0..n], s, &mut pool, &mut expected);
+     if !ok {
+         return 3;
+     }
+@@ -1934,7 +1932,7 @@
+                 qs[j],
+                 3,
+                 &mut state,
+-                &mut pool[0..slots],
++                &mut pool,
+                 &mut masks[j],
+                 &mut totals,
+             );
+@@ -1945,19 +1943,7 @@
+         }
+         ms = digest_only(&masks[0..n], e[3], passes, mode == 1);
+     } else {
+-        ms = sample(
+-            &rows,
+-            &tail,
+-            &a,
+-            &b,
+-            &qs[0..n],
+-            arm,
+-            false,
+-            &mut pool[0..slots],
+-            e,
+-            passes,
+-            mode == 1,
+-        );
++        ms = sample(&rows, &tail, &a, &b, &qs[0..n], arm, false, &mut pool, e, passes, mode == 1);
+     }
+     let count = (passes as u64) *% (n as u64);
+     if ms > 10000000 || count == 0 || count > 8388608 {

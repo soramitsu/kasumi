@@ -1,0 +1,77 @@
+--- a/crates/kasumi-query/makoto/request/inline.rs
++++ b/crates/kasumi-query/makoto/request/inline.rs
+@@ -1,15 +1,6 @@
+ // Generated from Makoto Core with --release --library-json --inline-rust.
+ const _: () = assert!(usize::BITS == 64);
+ #[inline(always)]
+-#[allow(dead_code)]
+-pub fn prefix_makoto_6kasumi_7request_ranks<'a>(v0: bool, v1: impl FnOnce() -> Option<&'a [u8]>) -> bool {
+-    #[inline(never)]
+-    fn matches(b: &[u8]) -> bool {
+-        b.first_chunk::<8>().is_some_and(|h| *h == 3420028085488415535u64.to_be_bytes())
+-    }
+-    !v0 || v1().is_some_and(matches)
+-}
+-#[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+ pub fn makoto_6kasumi_7request_ranks(v0: u8, v1: u64) -> u8 {
+@@ -87,11 +78,6 @@
+ // Generated from Makoto Core with --release --library-json --inline-rust.
+ const _: () = assert!(usize::BITS == 64);
+ #[inline(always)]
+-#[allow(dead_code)]
+-pub fn predicate_makoto_6kasumi_7request_selective(v0: u64, v1: u64, v2: bool) -> bool {
+-    v2 && v0 <= v1 / 2u64
+-}
+-#[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+ pub fn makoto_6kasumi_7request_selective(v0: u64, v1: u64, v2: u8) -> u8 {
+--- a/crates/kasumi-query/src/group_counts/request.rs
++++ b/crates/kasumi-query/src/group_counts/request.rs
+@@ -2,7 +2,7 @@
+ use super::{QueryRequest, classify, cutoff, document_cost, ordered_upper};
+ 
+ #[cfg(feature = "makoto-counts")]
+-#[allow(dead_code)] // The byte exports accompany the specialized Boolean entries.
++#[allow(dead_code)] // The numeric budget tag accompanies the Boolean export.
+ mod inline {
+     include!("../../makoto/request/inline.rs");
+ }
+@@ -27,9 +27,17 @@
+ fn ranked<const RUST: bool>(request: &QueryRequest) -> bool {
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        return inline::prefix_makoto_6kasumi_7request_ranks(request.limit.is_some(), || {
+-            request.sort.first().map(|key| key.field.as_bytes())
+-        });
++        // An unlimited request ignores the sort word, even on a group sort.
++        if request.limit.is_none() {
++            return inline::makoto_6kasumi_7request_ranks(0, 0) == 1;
++        }
++        // No short or missing field can start with the eight-byte prefix.
++        let head = request
++            .sort
++            .first()
++            .and_then(|key| key.field.as_bytes().first_chunk())
++            .map_or(0, |bytes| u64::from_be_bytes(*bytes));
++        return inline::makoto_6kasumi_7request_ranks(1, head) == 1;
+     }
+     request.limit.is_none()
+         || request
+@@ -60,11 +68,11 @@
+ fn selective<const RUST: bool>(n: usize, universe: usize, ranked: bool) -> bool {
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        return inline::predicate_makoto_6kasumi_7request_selective(
++        return inline::makoto_6kasumi_7request_selective(
+             n as u64,
+             universe as u64,
+-            ranked,
+-        );
++            u8::from(ranked),
++        ) == 1;
+     }
+     ranked && n <= universe / 2
+ }

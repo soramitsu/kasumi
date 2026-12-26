@@ -18,6 +18,26 @@ regexTarget = "match"
 regexes = ['''\Awrapped_keys_v1", "encrypted_records_v1"\z''']
 paths = ['''(?:^|/)crates/kasumi-kv/tests/deployed_format\.rs$''']
 
+# rust_source.reviewed_body checks these SHA-256 digests of tokenized Rust bodies.
+[[rules.allowlists]]
+description = "Reviewed authentication functions in the Lean API entry check"
+condition = "AND"
+regexTarget = "match"
+regexes = [
+    '''\Aauthenticate_presented': '467adb482162e1225650f2c452ffb073caa13b252b25fe3a3e87bea1297b8e6e'\z''',
+    '''\Aauthenticate_as': 'a33ab6f69c004b9f019f7460c7e8fb63662934a9d1eeb2d58243dd2a1f2da9a5'\z''',
+    '''\Aauthenticate_on': '51150a44350dca13fdde24972c1d6682dd73f2ba3fc4ef4e814cc09b53dc219c'\z''',
+    '''\Aauthenticate': 'c1888602ec426660ac21e18d2ee4ef0dc05cfcf85036387cccf933cc90930b71'\z''',
+]
+paths = ['''^(?:\./)?verification/lean/scripts/api_entry\.py$''']
+
+[[rules.allowlists]]
+description = "Reviewed phase_key function in the Lean recovery API check"
+condition = "AND"
+regexTarget = "match"
+regexes = ['''\Aphase_key', '8e234e0ab54f0c280dd88b9872df272c7c17ab59e7b80b1dfc96c8dc8fdb5478'\z''']
+paths = ['''^(?:\./)?verification/lean/scripts/recovery_api\.py$''']
+
 [[rules.allowlists]]
 description = "Reviewed source-file SHA-256 entries in preserved evidence"
 condition = "AND"

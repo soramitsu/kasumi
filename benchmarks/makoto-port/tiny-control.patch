@@ -1,0 +1,48 @@
+--- a/crates/kasumi-query/makoto/offset/inline.rs
++++ b/crates/kasumi-query/makoto/offset/inline.rs
+@@ -86,34 +86,17 @@
+ pub fn makoto_6kasumi_6offset_common(v0: &[u8], v1: &[u8]) -> usize {
+     let n = v0.len().min(v1.len());
+     let (a, b) = (&v0[..n], &v1[..n]);
+-    if n > 16 {
+-        if a[0] != b[0] { return 0; }
+-        if a == b { return n; }
+-        #[inline(never)]
+-        fn mismatch(a: &[u8], b: &[u8]) -> usize {
+-            let (a, x) = a.as_chunks::<8>();
+-            let (b, y) = b.as_chunks::<8>();
+-            for (i, (&l, &r)) in a.iter().zip(b).enumerate() {
+-                let diff = u64::from_le_bytes(l) ^ u64::from_le_bytes(r);
+-                if diff != 0 { return i * 8 + diff.trailing_zeros() as usize / 8; }
+-            }
+-            a.len() * 8 + x.iter().zip(y).take_while(|(l, r)| l == r).count()
++    if a == b { return n; }
++    if n < 16 { return a.iter().zip(b).take_while(|(l, r)| l == r).count(); }
++    #[inline(never)]
++    fn mismatch(a: &[u8], b: &[u8]) -> usize {
++        let (a, x) = a.as_chunks::<8>();
++        let (b, y) = b.as_chunks::<8>();
++        for (i, (&l, &r)) in a.iter().zip(b).enumerate() {
++            let diff = u64::from_le_bytes(l) ^ u64::from_le_bytes(r);
++            if diff != 0 { return i * 8 + diff.trailing_zeros() as usize / 8; }
+         }
+-        return mismatch(a, b);
++        a.len() * 8 + x.iter().zip(y).take_while(|(l, r)| l == r).count()
+     }
+-    if n >= 8 {
+-        let diff = u64::from_le_bytes(*a.first_chunk().unwrap()) ^ u64::from_le_bytes(*b.first_chunk().unwrap());
+-        if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+-        let diff = u64::from_le_bytes(*a.last_chunk().unwrap()) ^ u64::from_le_bytes(*b.last_chunk().unwrap());
+-        if diff == 0 { return n; }
+-        return n - 8 + diff.trailing_zeros() as usize / 8;
+-    }
+-    if n >= 4 {
+-        let diff = u32::from_le_bytes(*a.first_chunk().unwrap()) ^ u32::from_le_bytes(*b.first_chunk().unwrap());
+-        if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+-        let diff = u32::from_le_bytes(*a.last_chunk().unwrap()) ^ u32::from_le_bytes(*b.last_chunk().unwrap());
+-        if diff == 0 { return n; }
+-        return n - 4 + diff.trailing_zeros() as usize / 8;
+-    }
+-    a.iter().zip(b).take_while(|(l, r)| l == r).count()
++    mismatch(a, b)
+ }

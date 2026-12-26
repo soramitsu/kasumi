@@ -17,7 +17,9 @@
 //! responsibility. The physical owner is checked before hits and after loads.
 //! Appends do not warm the cache. Mutators use the private view: existing
 //! committed identities may hit, while misses never admit unpublished pages
-//! or train admission policy. The normal view serves owner-selected published/
+//! or train admission policy. The pages mutations append and copy are only
+//! remembered beside the cache (`NativeCache::remember`), so that the next
+//! step, the publication and the next commit do not read them back. The normal view serves owner-selected published/
 //! pinned roots, which a durable owner can warm by bounded reads.
 //! Maintenance views do not train frequency/recency policy: private misses
 //! bypass retention, while published pages are retained only in spare space.
@@ -31,7 +33,7 @@ use crate::cache::{CacheConfig, CacheLoadError, CachedBytes, NativeCache};
 use crate::core::{CoreError, StorageAdmission};
 use crate::directory::{
     AppendFloor, DIRECTORY_PAGE_BYTES, DirectoryBackend, DirectoryPageRef, PageCheck, page_digest,
-    read_checks_owner,
+    page_generation, read_checks_owner,
 };
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -155,12 +157,12 @@ impl<B: DirectoryBackend> CachedDirectoryBackend<B> {
             None => self.backend.append_page(bytes)?,
         };
         self.check_owner()?;
-        self.identity(reference)?;
         if reference.sha256 != sha256.unwrap_or_else(|| page_digest(bytes)) {
             return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
                 "appended directory page digest differs",
             )));
         }
+        self.lock()?.remember(self.identity(reference)?, bytes)?;
         Ok(reference)
     }
 
@@ -317,7 +319,12 @@ impl<B: DirectoryBackend> CachedDirectoryBackend<B> {
             )));
         }
         let identity = self.identity(reference)?;
-        let page = self.lock()?.peek(identity);
+        let page = {
+            let mut cache = self.lock()?;
+            cache
+                .peek(identity)
+                .or_else(|| cache.recent(identity, DIRECTORY_PAGE_BYTES))
+        };
         if let Some(page) = page {
             if page.as_bytes().len() != DIRECTORY_PAGE_BYTES {
                 return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
@@ -418,9 +425,18 @@ impl<B: DirectoryBackend> DirectoryBackend for PrivateDirectoryBackend<'_, B> {
 /// record. Values: at most one prior value per operation. Both capacities
 /// are fixed and admitted before the commit's first disk effect; recording
 /// never allocates.
+///
+/// Each identity keeps the generation it was born in: a page's own header
+/// generation, a value's logical batch sequence. Roots follow one another and
+/// never take back a page or value they dropped, so exactly the roots from an
+/// identity's birth up to the one that supersedes it reach it, and the
+/// publication needs no directory read to find a pin that still does. A value
+/// that maintenance moved is younger than its logical version says; it then
+/// counts as reachable from a pin that reaches its earlier copy, which only
+/// delays its removal.
 pub(crate) struct SupersededIdentities {
-    pages: Vec<DirectoryPageRef>,
-    values: Vec<NativeIdentity>,
+    pages: Vec<(DirectoryPageRef, u64)>,
+    values: Vec<(NativeIdentity, u64)>,
     floor: AppendFloor,
     step: Option<usize>,
     appended: bool,
@@ -431,8 +447,8 @@ impl SupersededIdentities {
     /// The admitted backing of a record with these capacities.
     pub(crate) fn backing_bytes(pages: usize, values: usize) -> Option<usize> {
         pages
-            .checked_mul(std::mem::size_of::<DirectoryPageRef>())?
-            .checked_add(values.checked_mul(std::mem::size_of::<NativeIdentity>())?)
+            .checked_mul(std::mem::size_of::<(DirectoryPageRef, u64)>())?
+            .checked_add(values.checked_mul(std::mem::size_of::<(NativeIdentity, u64)>())?)
     }
 
     /// Exact fixed capacities. The caller admitted `backing_bytes` first.
@@ -479,29 +495,32 @@ impl SupersededIdentities {
         }
     }
 
-    /// The location a row held before this commit replaced or deleted it.
-    pub(crate) fn record_value(&mut self, identity: NativeIdentity) {
+    /// The location a row held before this commit replaced or deleted it, and
+    /// the batch that wrote that version of the row.
+    pub(crate) fn record_value(&mut self, identity: NativeIdentity, batch_seq: u64) {
         if self.values.len() == self.values.capacity() {
             self.overflowed = true;
         } else {
-            self.values.push(identity);
+            self.values.push((identity, batch_seq));
         }
     }
 
-    fn observe_read(&mut self, reference: DirectoryPageRef) {
+    fn observe_read(&mut self, reference: DirectoryPageRef, born: u64) {
         let Some(start) = self.step else {
             return;
         };
         if self.appended
             || !self.floor.precedes(reference)
-            || self.pages[start..].contains(&reference)
+            || self.pages[start..]
+                .iter()
+                .any(|&(page, _)| page == reference)
         {
             return;
         }
         if self.pages.len() == self.pages.capacity() {
             self.overflowed = true;
         } else {
-            self.pages.push(reference);
+            self.pages.push((reference, born));
         }
     }
 
@@ -515,17 +534,21 @@ impl SupersededIdentities {
         self.overflowed
     }
 
-    pub(crate) fn identities(
+    /// The recorded identities, each with the generation it was born in.
+    pub(crate) fn births(
         &self,
         group_id: [u8; 16],
-    ) -> impl Iterator<Item = NativeIdentity> + '_ {
+    ) -> impl DoubleEndedIterator<Item = (NativeIdentity, u64)> + '_ {
         self.pages
             .iter()
-            .map(move |page| NativeIdentity::Page {
-                group_id,
-                arena_id: page.arena_id,
-                page_index: page.page_index,
-                sha256: page.sha256,
+            .map(move |&(page, born)| {
+                let identity = NativeIdentity::Page {
+                    group_id,
+                    arena_id: page.arena_id,
+                    page_index: page.page_index,
+                    sha256: page.sha256,
+                };
+                (identity, born)
             })
             .chain(self.values.iter().copied())
     }
@@ -557,7 +580,14 @@ impl<B: DirectoryBackend> DirectoryBackend for RecordingDirectoryBackend<'_, B> 
         out: &mut [u8],
     ) -> Result<Option<CachedBytes>, CoreError> {
         let lent = self.cached.lend_private_page(reference, out)?;
-        self.record()?.observe_read(reference);
+        if lent.is_none() {
+            // The mutation reads each page it copies more than once.
+            self.cached
+                .lock()?
+                .remember(self.cached.identity(reference)?, out)?;
+        }
+        let born = page_generation(lent.as_ref().map_or(&*out, CachedBytes::as_bytes));
+        self.record()?.observe_read(reference, born);
         Ok(lent)
     }
 
@@ -652,6 +682,11 @@ impl<B: DirectoryBackend> DirectoryBackend for MaintenanceDirectoryBackend<'_, B
             }
             if self.stop_on_denial {
                 return Err(CoreError::new(crate::CoreErrorCause::CapacityDenied));
+            }
+            let recent = self.cached.lock()?.recent(identity, DIRECTORY_PAGE_BYTES);
+            if recent.is_some() {
+                self.cached.check_owner()?;
+                return Ok(recent);
             }
             // Ends with the owner check after its physical read.
             self.cached.read_verified(reference, out)?;
@@ -850,18 +885,7 @@ mod tests {
             self.failed.store(true, Ordering::Release);
         }
 
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
+        crate::cache_test::cache_memory_methods!(crate::cache_test);
     }
     impl crate::cache_test::Provider for Admission {
         fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
@@ -934,7 +958,8 @@ mod tests {
     }
 
     fn recorded(record: &Mutex<SupersededIdentities>) -> Vec<NativeIdentity> {
-        record.lock().unwrap().identities(GROUP).collect()
+        let record = record.lock().unwrap();
+        record.births(GROUP).map(|(identity, _)| identity).collect()
     }
 
     #[test]
@@ -988,12 +1013,13 @@ mod tests {
             ]
         );
         assert!(!record.lock().unwrap().overflowed());
-        // Private misses are read directly, never retained, and the cache
-        // keeps its membership, policy and charge.
-        // Five misses: (1, 2) three times, (2, 3) and the appended page.
-        assert_eq!(pages.reads.load(Ordering::Relaxed), reads + 5);
+        // Private misses never enter the cache, which keeps its membership,
+        // policy and charge. The mutation meets the same page several times:
+        // (1, 2) and (2, 3) are read once each, the appended page never.
+        assert_eq!(pages.reads.load(Ordering::Relaxed), reads + 2);
         assert_eq!(cached.stats().unwrap(), before);
-        assert_eq!(admission.used.load(Ordering::Acquire), used);
+        let recent = admission.used.load(Ordering::Acquire) - used;
+        assert!(recent <= (1 << 20) / 16 + 4096, "{recent}");
         // No publication scope is active: a concurrent reader's miss loads.
         drop(cached.load_page(reference(2, 3)).unwrap());
         assert!(
@@ -1038,11 +1064,11 @@ mod tests {
             key_len: 1,
         };
         let mut values = SupersededIdentities::with_capacity(0, 1).unwrap();
-        values.record_value(value);
+        values.record_value(value, 1);
         assert!(!values.overflowed());
-        values.record_value(value);
+        values.record_value(value, 1);
         assert!(values.overflowed());
-        assert_eq!(values.identities(GROUP).collect::<Vec<_>>(), vec![value]);
+        assert_eq!(values.births(GROUP).collect::<Vec<_>>(), vec![(value, 1)]);
         assert_eq!(
             recorded(&record),
             vec![cached.identity(reference(0, 1)).unwrap()]
@@ -1567,10 +1593,12 @@ mod tests {
             );
         }
         assert_eq!(backend.reads.load(Ordering::Relaxed), reads);
-        assert_eq!(
-            admission.used.load(Ordering::Acquire),
-            cache.stats().unwrap().resident_bytes
-        );
+        let recent = admission
+            .used
+            .load(Ordering::Acquire)
+            .checked_sub(cache.stats().unwrap().resident_bytes)
+            .unwrap();
+        assert!(recent <= (1 << 20) / 16 + 4096, "{recent}");
         cache.clear().unwrap();
         assert_eq!(admission.used.load(Ordering::Acquire), 0);
     }

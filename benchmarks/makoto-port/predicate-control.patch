@@ -1,0 +1,54 @@
+--- a/crates/kasumi-query/makoto/lowest/inline.rs
++++ b/crates/kasumi-query/makoto/lowest/inline.rs
+@@ -1,11 +1,6 @@
+ // Generated from Makoto Core with --release --library-json --inline-rust.
+ const _: () = assert!(usize::BITS == 64);
+ #[inline(always)]
+-#[allow(dead_code, unused_variables)]
+-pub fn predicate_makoto_6kasumi_6lowest_stop(v0: u64) -> bool {
+-    v0 == 1u64
+-}
+-#[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+ pub fn makoto_6kasumi_6lowest_stop(v0: u64) -> u8 {
+@@ -24,11 +19,6 @@
+ // Generated from Makoto Core with --release --library-json --inline-rust.
+ const _: () = assert!(usize::BITS == 64);
+ #[inline(always)]
+-#[allow(dead_code, unused_variables)]
+-pub fn predicate_makoto_6kasumi_6lowest_replace(v0: u64, v1: u64) -> bool {
+-    v0 < v1
+-}
+-#[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+ pub fn makoto_6kasumi_6lowest_replace(v0: u64, v1: u64) -> u8 {
+--- a/crates/kasumi-query/src/group_counts/lowest.rs
++++ b/crates/kasumi-query/src/group_counts/lowest.rs
+@@ -1,7 +1,6 @@
+ //! Lowest-count heap decisions for nonempty postings visited in tie order.
+ 
+ #[cfg(feature = "makoto-counts")]
+-#[allow(dead_code)] // The byte exports remain available alongside the predicates.
+ mod inline {
+     include!("../../makoto/lowest/inline.rs");
+ }
+@@ -13,7 +12,7 @@
+ pub(super) fn stop<const RUST: bool>(cutoff: usize) -> bool {
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        return inline::predicate_makoto_6kasumi_6lowest_stop(cutoff as u64);
++        return inline::makoto_6kasumi_6lowest_stop(cutoff as u64) == 1;
+     }
+     cutoff == 1
+ }
+@@ -22,7 +21,7 @@
+ pub(super) fn replace<const RUST: bool>(count: usize, cutoff: usize) -> bool {
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        return inline::predicate_makoto_6kasumi_6lowest_replace(count as u64, cutoff as u64);
++        return inline::makoto_6kasumi_6lowest_replace(count as u64, cutoff as u64) == 1;
+     }
+     count < cutoff
+ }

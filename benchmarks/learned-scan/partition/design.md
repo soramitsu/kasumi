@@ -1,0 +1,12 @@
+# F141 · Adaptive partitions for numeric scans
+
+[F140](../intersection/README.md) measured a 72.35% reduction in record reads on four overlapping predicates vs one prediction. It still inspected 143,144 records for 69,712 matches. Shuffling made both methods scan every record. We are testing whether local bounds improve those cases and which gains come from adapting the boundaries.
+
+* Keep the 100,000 resident numeric rows, 32 queries per workload, exact ID bitmaps, two-bank storage and five native controls from F140. Recheck the original eight workloads. Add irregular clusters, intermittent noise, recurring curved fields and independent numeric fields as a separate group. The uncorrelated and shuffled controls test loss of locality.
+* Compare fixed equal-population blocks, adaptive blocks and a combination of adaptive blocks with F140's intersection. Use 128 contiguous primary-ID blocks in each partitioned arm. Choose the split that most reduces total population times the sum of normalized field widths. Evaluate every possible cut within the leaf being scored. Fit only from data, without query samples, answers or workload labels.
+* Skip a block if any necessary field range is disjoint. Return its IDs directly only if every value is covered on every axis in this dense, numeric, complete-conjunction fixture. Check original predicates row by row for partial overlaps. Clip to the full union of F140 windows including exceptions in the combined arm. Compare whole result bitmaps and require combined reads no greater than either component on every query.
+* Primary outcomes are records examined and exact ID sets. Record accepted IDs separately. Compare query timing across three runs of seven rotated batches per arm, report host variability and keep build time outside the query timer. Measure incremental construction and logical metadata. No server integration is assumed.
+
+## Follow-up after inspecting the read counts
+
+In workload 9 the greedy method read 930,761 rows versus 203,857 for fixed blocks. A layout audit showed a higher sum of population-weighted normalized widths for the greedy layout. Test a build-time guard using that same objective and preferring fixed blocks on ties. Reuse the selected representation unchanged. Rerun the entire bitmap audit with the guard in place and report construction separately. Keep the eight original arms and timing runs unchanged. This uses the same data that suggested the guard and is exploratory.

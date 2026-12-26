@@ -1,0 +1,40 @@
+executable established a23f57e7f40415dc47e37a3982cf613794582abb79998bcb968b005b3396a86e  f-est
+established run=1 exit 0 start 04:49:34 load averages: 215.35 270.79 244.00 end 04:54:18 load averages: 195.18 206.13 219.72
+established run=2 exit 0 start 04:54:18 load averages: 195.18 206.13 219.72 end 04:58:23 load averages: 98.84 162.45 198.58
+executable shipping 69cfdedfe5154c76298dae84f66589ceec951897db8ec312512ed300e69b9ec9  f-ship
+executable plain 6fa1298312db7f8f7a6b5fdd5a709b2a279cc9a91ccf1aae402fb2ca2348ee40  ship-aux
+executable packed 6fa1298312db7f8f7a6b5fdd5a709b2a279cc9a91ccf1aae402fb2ca2348ee40  ship-aux
+executable std 6fa1298312db7f8f7a6b5fdd5a709b2a279cc9a91ccf1aae402fb2ca2348ee40  ship-aux
+established run=3 exit 0 start 04:58:23 load averages: 98.84 162.45 198.58 end 05:02:39 load averages: 98.38 126.65 173.08
+std run=1 exit 0 start 04:59:56 load averages: 94.39 144.94 188.23 end 05:02:53 load averages: 96.09 124.77 171.60
+packed run=1 exit 0 start 04:59:54 load averages: 94.39 144.94 188.23 end 05:03:01 load averages: 96.33 124.34 171.17
+shipping run=1 exit 0 start 04:59:37 load averages: 97.42 148.07 190.08 end 05:03:35 load averages: 105.38 123.50 168.97
+plain run=1 exit 0 start 04:59:52 load averages: 94.39 144.94 188.23 end 05:04:26 load averages: 119.51 124.42 166.71
+std run=2 exit 0 start 05:02:53 load averages: 96.09 124.77 171.60 end 05:06:15 load averages: 122.69 126.79 162.68
+packed run=2 exit 0 start 05:03:02 load averages: 96.33 124.34 171.17 end 05:06:39 load averages: 108.61 123.14 160.33
+established run=4 exit 0 start 05:02:39 load averages: 98.38 126.65 173.08 end 05:07:01 load averages: 110.45 122.56 159.25
+shipping run=2 exit 0 start 05:03:35 load averages: 105.38 123.50 168.97 end 05:08:10 load averages: 148.90 131.07 159.52
+plain run=2 exit 0 start 05:04:26 load averages: 119.51 124.42 166.71 end 05:08:37 load averages: 148.29 132.32 159.15
+std run=3 exit 0 start 05:06:15 load averages: 122.69 126.79 162.68 end 05:09:17 load averages: 156.76 136.30 159.36
+packed run=3 exit 0 start 05:06:39 load averages: 108.61 123.14 160.33 end 05:10:06 load averages: 142.15 136.10 158.00
+established run=5 exit 0 start 05:07:01 load averages: 110.45 122.56 159.25 end 05:11:21 load averages: 105.52 126.71 152.62
+std run=4 exit 0 start 05:09:17 load averages: 156.14 136.51 159.30 end 05:11:35 load averages: 101.30 124.74 151.46
+shipping run=3 exit 0 start 05:08:10 load averages: 148.90 131.07 159.52 end 05:11:48 load averages: 96.54 122.53 150.21
+plain run=3 exit 0 start 05:08:37 load averages: 148.29 132.32 159.15 end 05:12:05 load averages: 99.67 121.99 149.53
+packed run=4 exit 0 start 05:10:06 load averages: 142.15 136.10 158.00 end 05:12:29 load averages: 94.37 119.08 147.69
+std run=5 exit 0 start 05:11:35 load averages: 101.30 124.74 151.46 end 05:13:51 load averages: 79.91 109.38 141.47
+established run=6 exit 0 start 05:11:21 load averages: 105.52 126.71 152.62 end 05:14:25 load averages: 72.79 104.26 138.30
+shipping run=4 exit 0 start 05:11:48 load averages: 96.54 122.53 150.21 end 05:14:29 load averages: 71.21 103.41 137.80
+packed run=5 exit 0 start 05:12:29 load averages: 94.37 119.08 147.69 end 05:14:44 load averages: 69.12 101.35 136.47
+plain run=4 exit 0 start 05:12:05 load averages: 99.67 121.99 149.53 end 05:14:53 load averages: 70.16 101.03 136.15
+std run=6 exit 0 start 05:13:51 load averages: 79.91 109.38 141.47 end 05:15:37 load averages: 77.02 98.85 133.55
+packed run=6 exit 0 start 05:14:44 load averages: 69.12 101.35 136.47 end 05:16:47 load averages: 59.94 89.01 127.09
+shipping run=5 exit 0 start 05:14:29 load averages: 71.21 103.41 137.80 end 05:16:50 load averages: 60.51 88.65 126.74
+established run=7 exit 0 start 05:14:25 load averages: 72.79 104.26 138.30 end 05:16:57 load averages: 58.30 87.72 126.19
+std run=7 exit 0 start 05:15:37 load averages: 77.02 98.85 133.55 end 05:17:26 load averages: 57.36 84.64 123.73
+plain run=5 exit 0 start 05:14:53 load averages: 70.16 101.03 136.15 end 05:17:29 load averages: 57.41 84.19 123.35
+packed run=7 exit 0 start 05:16:47 load averages: 59.94 89.01 127.09 end 05:18:46 load averages: 54.11 78.00 117.74
+shipping run=6 exit 0 start 05:16:50 load averages: 60.51 88.65 126.74 end 05:19:31 load averages: 60.96 76.35 115.08
+plain run=6 exit 0 start 05:17:29 load averages: 57.41 84.19 123.35 end 05:20:10 load averages: 56.69 73.41 112.23
+shipping run=7 exit 0 start 05:19:31 load averages: 60.96 76.35 115.08 end 05:22:22 load averages: 58.32 66.46 103.81
+plain run=7 exit 0 start 05:20:11 load averages: 56.69 73.41 112.23 end 05:23:13 load averages: 55.75 64.83 101.09

@@ -1,0 +1,70 @@
+// F149. Keep every key in its original physical tile of 32 records.
+// Reflect just the first predicate's bins on the odd partner.
+fn depend_dimensions(s: usize) -> usize {
+    if s < 16 { 3usize } else { 4usize }
+}
+
+fn depend_base(s: usize) -> u32 {
+    61000000 + ((s % 20) as u32) * 100000
+}
+
+fn depend_record(id: usize, s: usize) -> [u32; 4] {
+    let i = (id % 100000) as u32;
+    let tile = i / 32;
+    let base = depend_base(s);
+    let seed = 62000000 + ((s / 2 % 10) as u32) * 20000 + tile;
+    let bin = (i % 32 + other_draw(seed)) % 32;
+    // For each tile every field sees every bin once. All rank multipliers
+    // are coprime to 3125. Inverting 1042 yields a stride of three tiles.
+    let step = if s < 14 {
+        1u32
+    } else if s < 16 {
+        1042u32
+    } else if s < 18 {
+        17u32
+    } else {
+        1563u32
+    };
+    let rank = (tile *% step) % 3125;
+    let driver = base +% 3125 * bin +% rank;
+    let near = (bin + 31 + other_draw(seed + 4000) % 3) % 32;
+    let first = if s % 2 == 0 { near } else { 31 - near };
+    let second = (bin + 31 + other_draw(seed + 8000) % 3) % 32;
+    let x = base +% 3125 *% first +% (tile * 71) % 3125;
+    let y = base +% 3125 * second +% (tile * 43) % 3125;
+    if s < 16 {
+        return [x, y, driver, 0];
+    }
+    let third = (bin + 31 + other_draw(seed + 12000) % 3) % 32;
+    let z = base +% 3125 * third +% (tile * 13) % 3125;
+    [x, y, z, driver]
+}
+
+fn depend_query(j: usize, s: usize) -> [u32; 8] {
+    let r = j % 16;
+    let base = depend_base(s);
+    let start = [0u32, 4, 0, 24, 2, 18, 6, 21, 3, 17, 2, 11, 2, 7, 1, 0];
+    let span = [0u32, 1, 0, 2, 3, 4, 6, 7, 9, 10, 12, 16, 19, 22, 26, 0];
+    let pad = [0u32, 2, 0, 3, 1, 4, 2, 1, 3, 2, 1, 3, 2, 2, 1, 0];
+    let mut lo = base;
+    let mut hi = base +% 99999;
+    let mut left = lo;
+    let mut right = hi;
+    if r == 0 {
+        lo = base +% 45000;
+        hi = lo;
+    } else if r == 2 {
+        lo = base +% 100100;
+        hi = base +% 100200;
+    } else if r != 15 {
+        lo = base +% 3125 *% start[r];
+        hi = lo +% 3125 *% span[r] -% 1;
+        left = lo -% 3125 *% pad[r];
+        right = hi +% 3125 *% pad[r];
+    }
+    if s < 16 {
+        return [left, right, left, right, lo, hi, 0, 0];
+    }
+    let ranges = [left, right, left, right, left, right, lo, hi];
+    return ranges;
+}

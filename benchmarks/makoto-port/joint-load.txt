@@ -1,0 +1,19 @@
+executable established 027c16fc3c3b89302847554b6088282585e60df8cf49ece01c4b7ab8ea7d32f6
+executable shipping fc7cb8e2a3f183768e65d571fd13519885544dc5d9b98a2c01dc2c1dfb2142a1
+executable plain e6281ca47b23542aaa54303a9b14519d9d697b01504b1dae9a8c451b4216442b
+rustc 1.97.1 (8bab26f4f 2026-07-14); Apple clang version 21.0.0 (clang-2100.4.1.1); macOS 27.3; Apple M2 Ultra
+shipping run=1 exit 0 start 2026-12-24T15:59:24+0900 load averages: 172.37 168.52 153.24 end 2026-12-24T16:02:25+0900 load averages: 187.43 173.56 157.93
+shipping run=2 exit 0 start 2026-12-24T16:02:25+0900 load averages: 187.43 173.56 157.93 end 2026-12-24T16:05:08+0900 load averages: 145.77 167.40 158.64
+shipping run=3 exit 0 start 2026-12-24T16:05:08+0900 load averages: 145.77 167.40 158.64 end 2026-12-24T16:07:20+0900 load averages: 154.66 162.16 157.75
+shipping run=4 exit 0 start 2026-12-24T16:07:20+0900 load averages: 154.66 162.16 157.75 end 2026-12-24T16:08:58+0900 load averages: 141.86 156.96 156.28
+shipping run=5 exit 0 start 2026-12-24T16:08:58+0900 load averages: 141.86 156.96 156.28 end 2026-12-24T16:10:50+0900 load averages: 136.35 151.90 154.46
+shipping run=6 exit 0 start 2026-12-24T16:10:50+0900 load averages: 136.35 151.90 154.46 end 2026-12-24T16:13:21+0900 load averages: 172.35 158.47 156.50
+shipping run=7 exit 0 start 2026-12-24T16:13:21+0900 load averages: 172.35 158.47 156.50 end 2026-12-24T16:18:13+0900 load averages: 218.24 206.91 180.82
+library check, stopped after one process and not reported: run=1 exit 0 start 2026-12-24T16:18:13+0900 load averages: 218.24 206.91 180.82 end 2026-12-24T16:21:58+0900 load averages: 202.21 200.74 183.72
+established run=1 exit 0 start 2026-12-24T16:24:35+0900 load averages: 216.49 207.06 189.14 end 2026-12-24T16:27:10+0900 load averages: 219.14 208.66 192.53
+established run=2 exit 0 start 2026-12-24T16:27:10+0900 load averages: 219.14 208.66 192.53 end 2026-12-24T16:29:40+0900 load averages: 242.17 222.22 200.66
+established run=3 exit 0 start 2026-12-24T16:29:40+0900 load averages: 242.17 222.22 200.66 end 2026-12-24T16:32:31+0900 load averages: 253.18 234.44 209.50
+established run=4 exit 0 start 2026-12-24T16:32:31+0900 load averages: 253.18 234.44 209.50 end 2026-12-24T16:34:55+0900 load averages: 226.54 232.33 212.72
+established run=5 exit 0 start 2026-12-24T16:34:55+0900 load averages: 226.54 232.33 212.72 end 2026-12-24T16:37:55+0900 load averages: 273.35 241.51 219.70
+established run=6 exit 0 start 2026-12-24T16:37:55+0900 load averages: 273.35 241.51 219.70 end 2026-12-24T16:40:20+0900 load averages: 281.78 258.74 230.31
+established run=7 exit 0 start 2026-12-24T16:40:20+0900 load averages: 281.78 258.74 230.31 end 2026-12-24T16:43:11+0900 load averages: 286.69 270.55 240.41

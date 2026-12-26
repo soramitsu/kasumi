@@ -1,3 +1,86 @@
+#[cfg(feature = "learned-scan")]
+#[tokio::test]
+async fn learned_scan_retains_cursor_across_backfill_and_replacement() {
+    let fixture = CredentialFixture::new().await;
+    let batch = MutationBatch {
+        idempotency_key: "learned-first".into(),
+        read_set: vec![],
+        operations: (0..256)
+            .map(|i| Mutation::Put {
+                collection: "docs".into(),
+                id: format!("evt-{i:05}"),
+                body: json!({"day": i/4}),
+                expected: Precondition::Absent,
+            })
+            .collect(),
+    };
+    fixture
+        .db
+        .mutate(fixture.context.clone(), batch)
+        .await
+        .unwrap();
+    let mut query: QueryRequest = serde_json::from_value(json!({
+        "collection":"docs", "allow_scan":true, "filter":{"/day":1}, "limit":2
+    }))
+    .unwrap();
+    let first = fixture
+        .db
+        .query(&fixture.context, query.clone())
+        .await
+        .unwrap();
+    let ids = |rows: &[QueryRow]| rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&first.rows), ["evt-00004", "evt-00005"]);
+    query.cursor = Some(first.cursor.clone().unwrap());
+    drop(first);
+    let batch = MutationBatch {
+        idempotency_key: "learned-backfill".into(),
+        read_set: vec![],
+        operations: [("evt-00006", 77), ("evt-99999", 1)]
+            .into_iter()
+            .map(|(id, day)| Mutation::Put {
+                collection: "docs".into(),
+                id: id.into(),
+                body: json!({"day":day}),
+                expected: Precondition::Any,
+            })
+            .collect(),
+    };
+    fixture
+        .db
+        .mutate(fixture.context.clone(), batch)
+        .await
+        .unwrap();
+    let next = fixture
+        .db
+        .query(&fixture.context, query.clone())
+        .await
+        .unwrap();
+    assert_eq!(ids(&next.rows), ["evt-00006", "evt-00007"]);
+    assert!(next.cursor.is_none());
+    drop(next);
+    query.cursor = None;
+    query.limit = Some(10);
+    let now = fixture.db.query(&fixture.context, query).await.unwrap();
+    assert_eq!(
+        ids(&now.rows),
+        ["evt-00004", "evt-00005", "evt-00007", "evt-99999"]
+    );
+    drop(now);
+    // Two complete 32-header batches. The next header is beyond the upper bound.
+    let range: QueryRequest = serde_json::from_value(json!({
+        "collection":"docs", "allow_scan":true, "filter":{"/day":{"gte":6,"lt":22}}
+    }))
+    .unwrap();
+    let page = fixture.db.query(&fixture.context, range).await.unwrap();
+    assert_eq!(
+        ids(&page.rows),
+        (24..88).map(|i| format!("evt-{i:05}")).collect::<Vec<_>>()
+    );
+    assert!(page.cursor.is_none());
+    drop(page);
+    fixture.close().await;
+}
+
 fn shared_read_put(id: &str, value: u64) -> MutationBatch {
     MutationBatch {
         idempotency_key: id.into(),

@@ -100,6 +100,29 @@ class SecretScanTests(unittest.TestCase):
         self.write(REVIEWED_MANIFEST, json.dumps({"api_key": self.digest}) + "\n")
         self.assertIn("generic-api-key", self.rules())
 
+    def test_lean_digest_exceptions_require_exact_matches_and_paths(self):
+        expected = []
+        for script, count in (("api_entry.py", 4), ("recovery_api.py", 1)):
+            relative = f"verification/lean/scripts/{script}"
+            entries = re.findall(
+                r"'(?:authenticate(?:_presented|_as|_on)?|fn phase_key)'[:,] '[a-f0-9]{64}'",
+                (CONFIG.parent / relative).read_text(),
+            )
+            self.assertEqual(len(entries), count)
+            controls = [re.sub(r"[a-f0-9]{64}", self.digest, entry) for entry in entries]
+            controls.append(f"{entries[0]}, api_key = '{self.digest}'")
+            controls.append("api_key = " + entries[0].split()[-1])
+            self.write(relative, "\n".join(controls + entries) + "\n")
+            self.write("nested/" + relative, "\n".join(entries) + "\n")
+            expected.extend((relative, n) for n in range(1, len(controls) + 1))
+            expected.extend(("nested/" + relative, n) for n in range(1, count + 1))
+
+        findings = self.scan()
+        self.assertEqual({f["RuleID"] for f in findings}, {"generic-api-key"})
+        self.assertCountEqual(
+            [(Path(f["File"]).as_posix(), f["StartLine"]) for f in findings], expected
+        )
+
     def test_other_detectors_remain_enabled_at_reviewed_path(self):
         # Construct the synthetic token at runtime so the test source is scannable.
         token = "ghp_" + self.digest[:36]

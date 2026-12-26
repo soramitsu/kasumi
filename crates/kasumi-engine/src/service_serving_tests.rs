@@ -18,6 +18,11 @@ struct ServingFixture {
 }
 impl ServingFixture {
     async fn new() -> Self {
+        Self::with_admission(Default::default()).await
+    }
+
+    /// Give every node this admission policy instead of the default one.
+    async fn with_admission(admission: crate::admission::AdmissionConfig) -> Self {
         let keys =
             ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
                 .unwrap();
@@ -75,7 +80,7 @@ impl ServingFixture {
                 let root = directory.path().join(format!("node-{id}"));
                 kasumi_store::private_files::create_directory(&root).unwrap();
                 let (persistent, scratch) = crate::test_utils::fixture_disk_configs(&root).unwrap();
-                crate::test_utils::FixtureStorage::open(&persistent, &scratch, Default::default())
+                crate::test_utils::FixtureStorage::open(&persistent, &scratch, admission.clone())
                     .unwrap()
             })
             .collect();

@@ -1,0 +1,14 @@
+// A common-prefix scan whose operands usually differ in the first byte. The
+// emitted form compares words from the start and never tests one byte.
+pub fn common(a: &[u8], b: &[u8]) -> usize {
+    let mut i: usize = 0;
+    while i < a.len() && i < b.len()
+        invariant i <= a.len() && i <= b.len()
+        invariant forall |j in 0..i| a[j] == b[j]
+        decreases a.len() - i
+    {
+        if a[i] != b[i] { return i; }
+        i += 1;
+    }
+    i
+}

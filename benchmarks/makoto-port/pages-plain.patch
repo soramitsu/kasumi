@@ -1,0 +1,502 @@
+--- a/crates/kasumi-store/makoto/pages/src/page.mkt
++++ b/crates/kasumi-store/makoto/pages/src/page.mkt
+@@ -36,61 +36,17 @@
+     (four(&page, at) << 32) | four(&page, at + 4)
+ }
+ 
+-// Orders the last eight bytes of two keys. Every byte before them is equal.
++// Whether the `an` bytes at `a` sort strictly before the `bn` bytes at `b`.
+ #[inline(always)]
+-fn last(page: &[u8], p: u32, q: u32, tie: bool) -> bool
+-    requires page.len() <= 32768 && p as int + 8 <= page.len() && q as int + 8 <= page.len()
+-    ensures result == less(page@, p as int, q as int, 8, tie)
++fn order(page: &[u8], a: u32, an: u32, b: u32, bn: u32) -> bool
++    requires page.len() <= 32768
++    requires a as int + an as int <= page.len()
++    requires b as int + bn as int <= page.len()
++    ensures result == before(page@, a as int, an as int, b as int, bn as int)
+ {
+-    if (p as usize) + 8 > page.len() || (q as usize) + 8 > page.len() {
+-        return false;
+-    }
+-    let x = word(&page, p as usize);
+-    let y = word(&page, q as usize);
+-    if x == y {
+-        proof {
+-            equal8(page@, p as int, q as int, 8, tie);
+-        }
+-        return tie;
+-    }
+-    proof {
+-        order8(page@, p as int, q as int, 8, tie);
+-    }
+-    x < y
+-}
+-
+-// Whether eight words in turn are equal.
+-#[inline(always)]
+-fn same(page: &[u8], p: usize, q: usize) -> bool
+-    requires page.len() <= 32768 && p as int + 64 <= page.len() && q as int + 64 <= page.len()
+-    ensures result ==> word_at(page@, p as int) == word_at(page@, q as int)
+-    ensures result ==> word_at(page@, p as int + 8) == word_at(page@, q as int + 8)
+-    ensures result ==> word_at(page@, p as int + 16) == word_at(page@, q as int + 16)
+-    ensures result ==> word_at(page@, p as int + 24) == word_at(page@, q as int + 24)
+-    ensures result ==> word_at(page@, p as int + 32) == word_at(page@, q as int + 32)
+-    ensures result ==> word_at(page@, p as int + 40) == word_at(page@, q as int + 40)
+-    ensures result ==> word_at(page@, p as int + 48) == word_at(page@, q as int + 48)
+-    ensures result ==> word_at(page@, p as int + 56) == word_at(page@, q as int + 56)
+-{
+-    word(&page, p) == word(&page, q)
+-        && word(&page, p + 8) == word(&page, q + 8)
+-        && word(&page, p + 16) == word(&page, q + 16)
+-        && word(&page, p + 24) == word(&page, q + 24)
+-        && word(&page, p + 32) == word(&page, q + 32)
+-        && word(&page, p + 40) == word(&page, q + 40)
+-        && word(&page, p + 48) == word(&page, q + 48)
+-        && word(&page, p + 56) == word(&page, q + 56)
+-}
+-
+-// Orders two keys whose shorter length is `n`. After 32 equal bytes
+-// it tries blocks of 64. The last window may overlap words that were equal.
+-#[inline(always)]
+-fn wide(page: &[u8], a: u32, b: u32, n: u32, tie: bool) -> bool
+-    requires page.len() <= 32768 && n >= 8
+-    requires a as int + n as int <= page.len() && b as int + n as int <= page.len()
+-    ensures result == less(page@, a as int, b as int, n as int, tie)
+-{
+     let size = page.len();
++    let tie: bool = an < bn;
++    let n: u32 = if an < bn { an } else { bn };
+     let p = a as usize;
+     let q = b as usize;
+     let m = n as usize;
+@@ -98,210 +54,22 @@
+         return false;
+     }
+     let mut i: usize = 0;
+-    while i + 8 <= m && i < 32
+-        invariant i <= m && (i == 0 || i >= 8)
++    while i < m
++        invariant i <= m
+         invariant less(page@, a as int, b as int, n as int, tie)
+             == less(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie)
+-        invariant i >= 8
+-            ==> word_at(page@, a as int + i as int - 8) == word_at(page@, b as int + i as int - 8)
+-        invariant i >= 8
+-            ==> less(page@, a as int, b as int, n as int, tie)
+-                == less(
+-                    page@,
+-                    a as int + i as int - 8,
+-                    b as int + i as int - 8,
+-                    n as int - i as int + 8,
+-                    tie,
+-                )
+         decreases m - i
+     {
+-        let x = word(&page, p + i);
+-        let y = word(&page, q + i);
++        let x = page[p + i];
++        let y = page[q + i];
+         if x != y {
+-            proof {
+-                order8(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie);
+-            }
+             return x < y;
+         }
+         proof {
+-            equal8(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie);
++            step(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie);
+         }
+-        i += 8;
+-    }
+-    while i + 64 <= m && same(&page, p + i, q + i)
+-        invariant i <= m && (i == 0 || i >= 8)
+-        invariant less(page@, a as int, b as int, n as int, tie)
+-            == less(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie)
+-        invariant i >= 8
+-            ==> word_at(page@, a as int + i as int - 8) == word_at(page@, b as int + i as int - 8)
+-        invariant i >= 8
+-            ==> less(page@, a as int, b as int, n as int, tie)
+-                == less(
+-                    page@,
+-                    a as int + i as int - 8,
+-                    b as int + i as int - 8,
+-                    n as int - i as int + 8,
+-                    tie,
+-                )
+-        decreases m - i
+-    {
+-        proof {
+-            equal64(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie);
+-        }
+-        i += 64;
+-    }
+-    while i + 8 <= m
+-        invariant i <= m && (i == 0 || i >= 8)
+-        invariant less(page@, a as int, b as int, n as int, tie)
+-            == less(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie)
+-        invariant i >= 8
+-            ==> word_at(page@, a as int + i as int - 8) == word_at(page@, b as int + i as int - 8)
+-        invariant i >= 8
+-            ==> less(page@, a as int, b as int, n as int, tie)
+-                == less(
+-                    page@,
+-                    a as int + i as int - 8,
+-                    b as int + i as int - 8,
+-                    n as int - i as int + 8,
+-                    tie,
+-                )
+-        decreases m - i
+-    {
+-        let x = word(&page, p + i);
+-        let y = word(&page, q + i);
+-        if x != y {
+-            proof {
+-                order8(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie);
+-            }
+-            return x < y;
+-        }
+-        proof {
+-            equal8(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie);
+-        }
+-        i += 8;
++        i += 1;
+     }
+-    proof {
+-        tail8(
+-            page@,
+-            a as int + i as int - 8,
+-            b as int + i as int - 8,
+-            n as int - i as int + 8,
+-            tie,
+-        );
+-    }
+-    last(&page, a + (n - 8), b + (n - 8), tie)
+-}
+-
+-// Whether the `an` bytes at `a` sort strictly before the `bn` bytes at `b`.
+-#[inline(always)]
+-fn order(page: &[u8], a: u32, an: u32, b: u32, bn: u32) -> bool
+-    requires page.len() <= 32768
+-    requires a as int + an as int <= page.len()
+-    requires b as int + bn as int <= page.len()
+-    ensures result == before(page@, a as int, an as int, b as int, bn as int)
+-{
+-    let tie: bool = an < bn;
+-    let n: u32 = if an < bn { an } else { bn };
+-    if n >= 8 {
+-        return wide(&page, a, b, n, tie);
+-    }
+-    small(&page, a, b, n, tie)
+-}
+-
+-// Orders two keys whose shorter length is below eight.
+-#[inline(always)]
+-fn small(page: &[u8], a: u32, b: u32, n: u32, tie: bool) -> bool
+-    requires page.len() <= 32768 && n < 8
+-    requires a as int + n as int <= page.len() && b as int + n as int <= page.len()
+-    ensures result == less(page@, a as int, b as int, n as int, tie)
+-{
+-    let size = page.len();
+-    if n >= 4 {
+-        let p = a + (n - 4);
+-        let q = b + (n - 4);
+-        if (a as usize) + 4 > size
+-            || (b as usize) + 4 > size
+-            || (p as usize) + 4 > size
+-            || (q as usize) + 4 > size {
+-            return false;
+-        }
+-        let x = four(&page, a as usize);
+-        let y = four(&page, b as usize);
+-        if x != y {
+-            proof {
+-                order4(page@, a as int, b as int, n as int, tie);
+-            }
+-            return x < y;
+-        }
+-        proof {
+-            tail4(page@, a as int, b as int, n as int, tie);
+-        }
+-        let u = four(&page, p as usize);
+-        let v = four(&page, q as usize);
+-        if u != v {
+-            proof {
+-                order4(page@, p as int, q as int, 4, tie);
+-            }
+-            return u < v;
+-        }
+-        proof {
+-            equal4(page@, p as int, q as int, 4, tie);
+-        }
+-        return tie;
+-    }
+-    let p = a as usize;
+-    let q = b as usize;
+-    if n > 0 {
+-        if p >= size || q >= size {
+-            return false;
+-        }
+-        let x = page[p];
+-        let y = page[q];
+-        if x != y {
+-            proof {
+-                settle(page@, a as int, b as int, n as int, tie);
+-            }
+-            return x < y;
+-        }
+-        proof {
+-            step(page@, a as int, b as int, n as int, tie);
+-        }
+-        if n > 1 {
+-            if p + 1 >= size || q + 1 >= size {
+-                return false;
+-            }
+-            let x = page[p + 1];
+-            let y = page[q + 1];
+-            if x != y {
+-                proof {
+-                    settle(page@, a as int + 1, b as int + 1, n as int - 1, tie);
+-                }
+-                return x < y;
+-            }
+-            proof {
+-                step(page@, a as int + 1, b as int + 1, n as int - 1, tie);
+-            }
+-            if n > 2 {
+-                if p + 2 >= size || q + 2 >= size {
+-                    return false;
+-                }
+-                let x = page[p + 2];
+-                let y = page[q + 2];
+-                if x != y {
+-                    proof {
+-                        settle(page@, a as int + 2, b as int + 2, n as int - 2, tie);
+-                    }
+-                    return x < y;
+-                }
+-                proof {
+-                    step(page@, a as int + 2, b as int + 2, n as int - 2, tie);
+-                }
+-                return tie;
+-            }
+-            return tie;
+-        }
+-        return tie;
+-    }
+     tie
+ }
+ 
+--- a/crates/kasumi-store/makoto/pages/src/page.proof.mkt
++++ b/crates/kasumi-store/makoto/pages/src/page.proof.mkt
+@@ -5,179 +5,10 @@
+     ensures less(s, a, b, left, tie) == less(s, a + 1, b + 1, left - 1, tie)
+ {}
+ 
+-pub lemma settle(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires left > 0
+-    requires s[a] != s[b]
+-    ensures less(s, a, b, left, tie) == (s[a] < s[b])
+-{}
+-
+-pub lemma digits(p: u8, q: u8, r: u8, t: u8, u: u8, v: u8, w: u8, x: u8)
+-    requires quad(p, q, r, t) == quad(u, v, w, x)
+-    ensures p == u
+-    ensures q == v
+-    ensures r == w
+-    ensures t == x
+-{
+-    assert p == u;
+-    assert q == v;
+-    assert r == w;
+-}
+-
+ /// Equal words consist of equal bytes.
+-pub lemma quads(s: Seq<u8>, a: int, b: int)
+-    requires 0 <= a && 0 <= b && a + 4 <= s.len() && b + 4 <= s.len()
+-    requires quad_at(s, a) == quad_at(s, b)
+-    ensures s[a] == s[b]
+-    ensures s[a + 1] == s[b + 1]
+-    ensures s[a + 2] == s[b + 2]
+-    ensures s[a + 3] == s[b + 3]
+-{
+-    digits(s[a], s[a + 1], s[a + 2], s[a + 3], s[b], s[b + 1], s[b + 2], s[b + 3]);
+-}
+-
+-pub lemma digits_order(p: u8, q: u8, r: u8, t: u8, u: u8, v: u8, w: u8, x: u8)
+-    ensures p != u ==> ((quad(p, q, r, t) < quad(u, v, w, x)) == (p < u))
+-    ensures p == u && q != v ==> ((quad(p, q, r, t) < quad(u, v, w, x)) == (q < v))
+-    ensures p == u && q == v && r != w ==> ((quad(p, q, r, t) < quad(u, v, w, x)) == (r < w))
+-    ensures p == u && q == v && r == w ==> ((quad(p, q, r, t) < quad(u, v, w, x)) == (t < x))
+-{}
+-
+-pub lemma range(p: u8, q: u8, r: u8, t: u8)
+-    ensures 0 <= quad(p, q, r, t) && quad(p, q, r, t) <= 4294967295
+-{}
+-
+ /// The first unequal byte gives unequal words their order.
+-pub lemma order4(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires left >= 4
+-    requires quad_at(s, a) != quad_at(s, b)
+-    ensures less(s, a, b, left, tie) == (quad_at(s, a) < quad_at(s, b))
+-{
+-    digits_order(s[a], s[a + 1], s[a + 2], s[a + 3], s[b], s[b + 1], s[b + 2], s[b + 3]);
+-    if s[a] == s[b] {
+-        step(s, a, b, left, tie);
+-        if s[a + 1] == s[b + 1] {
+-            step(s, a + 1, b + 1, left - 1, tie);
+-            if s[a + 2] == s[b + 2] {
+-                step(s, a + 2, b + 2, left - 2, tie);
+-                settle(s, a + 3, b + 3, left - 3, tie);
+-            } else {
+-                settle(s, a + 2, b + 2, left - 2, tie);
+-            }
+-        } else {
+-            settle(s, a + 1, b + 1, left - 1, tie);
+-        }
+-    } else {
+-        settle(s, a, b, left, tie);
+-    }
+-}
+-
+-pub lemma equal4(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires left >= 4
+-    requires quad_at(s, a) == quad_at(s, b)
+-    ensures less(s, a, b, left, tie) == less(s, a + 4, b + 4, left - 4, tie)
+-{
+-    quads(s, a, b);
+-    step(s, a, b, left, tie);
+-    step(s, a + 1, b + 1, left - 1, tie);
+-    step(s, a + 2, b + 2, left - 2, tie);
+-    step(s, a + 3, b + 3, left - 3, tie);
+-}
+-
+-pub lemma pair(p: int, q: int, r: int, t: int)
+-    requires 0 <= q && q <= 4294967295 && 0 <= t && t <= 4294967295
+-    ensures p != r ==> ((4294967296 * p + q < 4294967296 * r + t) == (p < r))
+-    ensures p == r ==> ((4294967296 * p + q < 4294967296 * r + t) == (q < t))
+-    ensures 4294967296 * p + q == 4294967296 * r + t ==> p == r && q == t
+-{}
+-
+-pub lemma order8(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires left >= 8
+-    requires word_at(s, a) != word_at(s, b)
+-    ensures less(s, a, b, left, tie) == (word_at(s, a) < word_at(s, b))
+-{
+-    range(s[a + 4], s[a + 5], s[a + 6], s[a + 7]);
+-    range(s[b + 4], s[b + 5], s[b + 6], s[b + 7]);
+-    pair(quad_at(s, a), quad_at(s, a + 4), quad_at(s, b), quad_at(s, b + 4));
+-    if quad_at(s, a) == quad_at(s, b) {
+-        equal4(s, a, b, left, tie);
+-        order4(s, a + 4, b + 4, left - 4, tie);
+-    } else {
+-        order4(s, a, b, left, tie);
+-    }
+-}
+-
+-pub lemma equal8(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires left >= 8
+-    requires word_at(s, a) == word_at(s, b)
+-    ensures less(s, a, b, left, tie) == less(s, a + 8, b + 8, left - 8, tie)
+-{
+-    range(s[a + 4], s[a + 5], s[a + 6], s[a + 7]);
+-    range(s[b + 4], s[b + 5], s[b + 6], s[b + 7]);
+-    pair(quad_at(s, a), quad_at(s, a + 4), quad_at(s, b), quad_at(s, b + 4));
+-    equal4(s, a, b, left, tie);
+-    equal4(s, a + 4, b + 4, left - 4, tie);
+-}
+-
+ /// Equal four-byte words leave the decision to the last four pairs.
+-pub lemma tail4(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires 4 <= left && left <= 7
+-    requires quad_at(s, a) == quad_at(s, b)
+-    ensures less(s, a, b, left, tie) == less(s, a + left - 4, b + left - 4, 4, tie)
+-{
+-    quads(s, a, b);
+-    if left >= 5 {
+-        step(s, a, b, left, tie);
+-        if left >= 6 {
+-            step(s, a + 1, b + 1, left - 1, tie);
+-            if left >= 7 {
+-                step(s, a + 2, b + 2, left - 2, tie);
+-            }
+-        }
+-    }
+-}
+-
+ /// Equal eight-byte words leave the decision to the last eight pairs.
+-pub lemma tail8(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires 8 <= left && left <= 15
+-    requires word_at(s, a) == word_at(s, b)
+-    ensures less(s, a, b, left, tie) == less(s, a + left - 8, b + left - 8, 8, tie)
+-{
+-    range(s[a + 4], s[a + 5], s[a + 6], s[a + 7]);
+-    range(s[b + 4], s[b + 5], s[b + 6], s[b + 7]);
+-    pair(quad_at(s, a), quad_at(s, a + 4), quad_at(s, b), quad_at(s, b + 4));
+-    if left >= 12 {
+-        equal4(s, a, b, left, tie);
+-        if left >= 13 {
+-            quads(s, a + 4, b + 4);
+-            step(s, a + 4, b + 4, left - 4, tie);
+-            if left >= 14 {
+-                step(s, a + 5, b + 5, left - 5, tie);
+-                if left >= 15 {
+-                    step(s, a + 6, b + 6, left - 6, tie);
+-                }
+-            }
+-        }
+-    } else {
+-        quads(s, a, b);
+-        if left >= 9 {
+-            step(s, a, b, left, tie);
+-            if left >= 10 {
+-                step(s, a + 1, b + 1, left - 1, tie);
+-                if left >= 11 {
+-                    step(s, a + 2, b + 2, left - 2, tie);
+-                }
+-            }
+-        }
+-    }
+-}
+-
+ pub lemma leaf_key(s: Seq<u8>, at: int, left: int, prior: int, width: int, total: int, bytes: int)
+     requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+     requires left > 0
+@@ -324,30 +155,6 @@
+ {}
+ 
+ /// Eight equal words can be dropped from both spans.
+-pub lemma equal64(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires left >= 64
+-    requires word_at(s, a) == word_at(s, b)
+-    requires word_at(s, a + 8) == word_at(s, b + 8)
+-    requires word_at(s, a + 16) == word_at(s, b + 16)
+-    requires word_at(s, a + 24) == word_at(s, b + 24)
+-    requires word_at(s, a + 32) == word_at(s, b + 32)
+-    requires word_at(s, a + 40) == word_at(s, b + 40)
+-    requires word_at(s, a + 48) == word_at(s, b + 48)
+-    requires word_at(s, a + 56) == word_at(s, b + 56)
+-    ensures less(s, a, b, left, tie) == less(s, a + 64, b + 64, left - 64, tie)
+-    ensures less(s, a, b, left, tie) == less(s, a + 56, b + 56, left - 56, tie)
+-{
+-    equal8(s, a, b, left, tie);
+-    equal8(s, a + 8, b + 8, left - 8, tie);
+-    equal8(s, a + 16, b + 16, left - 16, tie);
+-    equal8(s, a + 24, b + 24, left - 24, tie);
+-    equal8(s, a + 32, b + 32, left - 32, tie);
+-    equal8(s, a + 40, b + 40, left - 40, tie);
+-    equal8(s, a + 48, b + 48, left - 48, tie);
+-    equal8(s, a + 56, b + 56, left - 56, tie);
+-}
+-
+ pub lemma accepted(s: Seq<u8>, x: int, y: int, width: int)
+     requires 0 <= x && 0 <= y && key_after(s, x, width)
+     requires x + 2 + width <= s.len() && 0 <= width

@@ -1,0 +1,140 @@
+--- a/crates/kasumi-query/src/group_counts/classify.rs
++++ b/crates/kasumi-query/src/group_counts/classify.rs
+@@ -634,7 +634,9 @@
+     }
+     let required = offset::required::<RUST>(shared);
+     let mut include = |other: &Arc<str>| {
+-        shared = offset::bounded::<RUST>(first, other.as_bytes(), shared);
++        let bytes = other.as_bytes();
++        let n = offset::bound::<RUST>(shared, bytes.len());
++        shared = offset::common::<RUST>(&first[..n], &bytes[..n]);
+         offset::enough::<RUST>(shared, required)
+     };
+     if !include(hi) {
+--- a/crates/kasumi-query/src/group_counts/classify/offset.rs
++++ b/crates/kasumi-query/src/group_counts/classify/offset.rs
+@@ -57,15 +57,3 @@
+     }
+     other.iter().zip(first).take_while(|(a, b)| a == b).count()
+ }
+-
+-// The running prefix is bounded by the first ID from its initial reserve.
+-// The generated entry also handles arbitrary limits for other callers.
+-#[inline]
+-pub(super) fn bounded<const RUST: bool>(first: &[u8], other: &[u8], limit: usize) -> usize {
+-    #[cfg(feature = "makoto-counts")]
+-    if !RUST {
+-        return inline::bounded_makoto_6kasumi_6offset_common(first, other, limit);
+-    }
+-    let n = bound::<RUST>(limit, other.len());
+-    common::<RUST>(&first[..n], &other[..n])
+-}
+--- a/crates/kasumi-query/src/group_counts/classify/offset/kernels.rs
++++ b/crates/kasumi-query/src/group_counts/classify/offset/kernels.rs
+@@ -64,26 +64,11 @@
+ 
+ #[test]
+ fn offset_common_stops_on_either_length_or_the_first_different_byte() {
+-    let check = |a: &[u8], b: &[u8], expected: usize| {
++    let check = |a: &[u8], b: &[u8], expected| {
+         assert_eq!(inline::makoto_6kasumi_6offset_common(a, b), expected);
+         assert_eq!(c_common(a, b), expected);
+         assert_eq!(common::<false>(a, b), expected);
+         assert_eq!(common::<true>(a, b), expected);
+-        for cap in [
+-            0,
+-            expected.saturating_sub(1),
+-            expected,
+-            expected + 1,
+-            usize::MAX,
+-        ] {
+-            let want = cap.min(expected);
+-            assert_eq!(
+-                inline::bounded_makoto_6kasumi_6offset_common(a, b, cap),
+-                want
+-            );
+-            assert_eq!(super::bounded::<false>(a, b, cap), want);
+-            assert_eq!(super::bounded::<true>(a, b, cap.min(a.len())), want);
+-        }
+     };
+     check("è".as_bytes(), "é".as_bytes(), 1);
+     let bytes: Vec<_> = (0..1025).map(|i| (i * 73) as u8).collect();
+--- a/crates/kasumi-query/makoto/offset/inline.rs
++++ b/crates/kasumi-query/makoto/offset/inline.rs
+@@ -86,27 +86,20 @@
+ pub fn makoto_6kasumi_6offset_common(v0: &[u8], v1: &[u8]) -> usize {
+     let n = v0.len().min(v1.len());
+     let (a, b) = (&v0[..n], &v1[..n]);
+-    if n == 0 { return 0; }
+-    if n >= 17 {
+-        let diff = u128::from_le_bytes(*a.first_chunk().unwrap()) ^ u128::from_le_bytes(*b.first_chunk().unwrap());
+-        if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+-        if n > 32 {
+-            if a[16..] == b[16..] { return n; }
+-            #[inline(never)]
+-            fn mismatch(a: &[u8], b: &[u8]) -> usize {
+-                let (a, x) = a.as_chunks::<8>();
+-                let (b, y) = b.as_chunks::<8>();
+-                for (i, (&l, &r)) in a.iter().zip(b).enumerate() {
+-                    let diff = u64::from_le_bytes(l) ^ u64::from_le_bytes(r);
+-                    if diff != 0 { return i * 8 + diff.trailing_zeros() as usize / 8; }
+-                }
+-                a.len() * 8 + x.iter().zip(y).take_while(|(l, r)| l == r).count()
++    if n > 16 {
++        if a[0] != b[0] { return 0; }
++        if a == b { return n; }
++        #[inline(never)]
++        fn mismatch(a: &[u8], b: &[u8]) -> usize {
++            let (a, x) = a.as_chunks::<8>();
++            let (b, y) = b.as_chunks::<8>();
++            for (i, (&l, &r)) in a.iter().zip(b).enumerate() {
++                let diff = u64::from_le_bytes(l) ^ u64::from_le_bytes(r);
++                if diff != 0 { return i * 8 + diff.trailing_zeros() as usize / 8; }
+             }
+-            return 16 + mismatch(&a[16..], &b[16..]);
++            a.len() * 8 + x.iter().zip(y).take_while(|(l, r)| l == r).count()
+         }
+-        let diff = u128::from_le_bytes(*a.last_chunk().unwrap()) ^ u128::from_le_bytes(*b.last_chunk().unwrap());
+-        if diff == 0 { return n; }
+-        return n - 16 + diff.trailing_zeros() as usize / 8;
++        return mismatch(a, b);
+     }
+     if n >= 8 {
+         let diff = u64::from_le_bytes(*a.first_chunk().unwrap()) ^ u64::from_le_bytes(*b.first_chunk().unwrap());
+@@ -122,23 +115,5 @@
+         if diff == 0 { return n; }
+         return n - 4 + diff.trailing_zeros() as usize / 8;
+     }
+-    if n >= 2 {
+-        let diff = u16::from_le_bytes(*a.first_chunk().unwrap()) ^ u16::from_le_bytes(*b.first_chunk().unwrap());
+-        if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+-        let diff = u16::from_le_bytes(*a.last_chunk().unwrap()) ^ u16::from_le_bytes(*b.last_chunk().unwrap());
+-        if diff == 0 { return n; }
+-        return n - 2 + diff.trailing_zeros() as usize / 8;
+-    }
+-    usize::from(a[0] == b[0])
++    a.iter().zip(b).take_while(|(l, r)| l == r).count()
+ }
+-#[inline(always)]
+-pub fn bounded_makoto_6kasumi_6offset_common(v0: &[u8], v1: &[u8], limit: usize) -> usize {
+-    let n = limit.min(v0.len()).min(v1.len());
+-    let (a, b) = (&v0[..n], &v1[..n]);
+-    if a == b { return n; }
+-    #[inline(never)]
+-    fn mismatch(a: &[u8], b: &[u8]) -> usize {
+-        makoto_6kasumi_6offset_common(a, b)
+-    }
+-    mismatch(a, b)
+-}
+--- a/crates/kasumi-query/makoto/regenerate.py
++++ b/crates/kasumi-query/makoto/regenerate.py
+@@ -514,9 +514,6 @@
+         rust_result = "usize" if (module, name) == ("offset", "common") else rust_types[result]
+         if f"pub fn {symbol}({args}) -> {rust_result}" not in source:
+             raise SystemExit(f"Missing or changed inline definition for {symbol}.")
+-        if (module, name) == ("offset", "common"):
+-            if f"pub fn bounded_{symbol}({args}, limit: usize) -> usize" not in source:
+-                raise SystemExit("Missing bounded common-prefix comparison.")
+         if (module, name) in (("residual", "limit"), ("offset", "reserve")):
+             entry = "reduced" if module == "residual" else "checked"
+             if f"pub fn {entry}_{symbol}({args}) -> Option<u64>" not in source:

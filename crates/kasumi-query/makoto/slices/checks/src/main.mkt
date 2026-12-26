@@ -1,0 +1,416 @@
+// Compute the expected words from raw values. This oracle never consults
+// domain bounds, projected keys, plane numbers or implementation counters.
+fn check(
+    data: &[[u32; 4]],
+    bank: usize,
+    n: usize,
+    q: [u32; 8],
+    state: &mut [[u32; 40]],
+    pool: &mut [[u64; 1563]],
+    work: &mut [u64],
+) -> bool
+    requires data.len() >= 1 && data.len() <= 257 && bank <= data.len()
+    requires n >= 1 && n <= 4 && work.len() == 4 && pool.len() <= 128
+{
+    let words = (data.len() + 63) / 64;
+    let mut actual = [18446744073709551615u64; 5];
+    let ok = planes::select(
+        &data[0..bank],
+        &data[bank..data.len()],
+        n,
+        q,
+        &mut state,
+        &mut pool,
+        &mut actual[0..words],
+        &mut work,
+    );
+    if !ok
+        || work[0] > data.len() as u64
+        || work[1] > data.len() as u64
+        || work[2] > pool.len() as u64
+        || work[3] > pool.len() as u64 {
+        return false;
+    }
+    let mut expected = [0u64; 5];
+    let mut i = 0usize;
+    while i < data.len()
+        invariant i <= data.len()
+        decreases data.len() - i
+    {
+        let v = data[i];
+        if q[0] <= v[0]
+            && v[0] <= q[1]
+            && (n < 2 || (q[2] <= v[1] && v[1] <= q[3]))
+            && (n < 3 || (q[4] <= v[2] && v[2] <= q[5]))
+            && (n < 4 || (q[6] <= v[3] && v[3] <= q[7])) {
+            let w = i / 64;
+            expected[w] = expected[w] | (1u64 << ((i % 64) as u32));
+        }
+        i = i + 1;
+    }
+    let mut j = 0usize;
+    while j < words
+        invariant j <= words
+        decreases words - j
+    {
+        if actual[j] != expected[j] {
+            return false;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+// Every endpoint tuple over 0..3 against the full four-dimensional grid.
+// A 5-plane budget forces partial precision even in this small domain.
+fn exhaustive() -> bool {
+    let mut data = [[0u32; 4]; 256];
+    let mut i = 0usize;
+    while i < 256
+        invariant i <= 256
+        decreases 256 - i
+    {
+        let x = i as u32;
+        data[i] = [x % 4, (x / 4) % 4, (x / 16) % 4, x / 64];
+        i = i + 1;
+    }
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[0u64; 1563]; 5];
+    let mut work = [0u64; 4];
+    let mut code = 0u32;
+    while code < 65536
+        invariant code <= 65536
+        decreases 65536 - code
+    {
+        let mut q = [0u32; 8];
+        let mut bits = code;
+        let mut j = 0usize;
+        while j < 8
+            invariant j <= 8
+            decreases 8 - j
+        {
+            q[j] = bits % 4;
+            bits = bits / 4;
+            j = j + 1;
+        }
+        let ok = check(&data, 63, 4, q, &mut state, &mut pool, &mut work);
+        if !ok {
+            return false;
+        }
+        code = code + 1;
+    }
+    true
+}
+
+fn draw(seed: u32) -> u32 {
+    let a = seed ^ (seed <<% 13);
+    let b = a ^ (a >> 17);
+    b ^ (b <<% 5)
+}
+
+// Generate bounds around an actual row, including singleton tests, to
+// exercise positive matches even on sparse full-width coordinates.
+fn around(anchor: [u32; 4], seed: u32, k: usize) -> [u32; 8] {
+    let top = 4294967295u32;
+    let mut q = [0u32, top, 0, top, 0, top, 0, top];
+    let mut d = 0usize;
+    let mut x = seed;
+    while d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let v = anchor[d];
+        x = draw(x);
+        let mode = (k +% d) % 7;
+        if mode == 0 {
+            q[2 * d] = v;
+            q[2 * d + 1] = v;
+        } else if mode != 1 {
+            q[2 * d] = if v < x { v } else { x };
+            q[2 * d + 1] = if v < x { x } else { v };
+        }
+        d = d + 1;
+    }
+    q
+}
+
+// Start a fresh index for each budget. Leave stale pool words in place.
+// Exercise empty banks, partial final words, constant and offset domains.
+fn streams() -> bool {
+    let lengths = [257usize, 256, 1, 63, 64, 65, 127, 128, 129, 255];
+    let top = 4294967295u32;
+    let mut pool = [[18446744073709551615u64; 1563]; 128];
+    let mut seed = 125721u32;
+    let mut cap = 0usize;
+    while cap <= 128
+        invariant cap <= 129
+        decreases 129 - cap
+    {
+        let len = lengths[cap % 10];
+        if len == 0 || len > 257 {
+            return false;
+        }
+        let n = 4 - cap % 4;
+        let bank = if cap % 5 == 0 { 0usize } else if cap % 5 == 1 { len } else { len / 2 };
+        let mut data = [[0u32; 4]; 257];
+        let mut i = 0usize;
+        while i < len
+            invariant i <= len
+            decreases len - i
+        {
+            seed = draw(seed);
+            let x = if i == 0 { 0u32 } else if i == 1 { top } else { seed };
+            seed = draw(seed);
+            data[i] = [x, top - seed % 1024, 27, draw(seed)];
+            i = i + 1;
+        }
+        let mut state = [[0u32; 40]; 4];
+        let mut work = [18446744073709551615u64; 4];
+        let mut k = 0usize;
+        while k < 128
+            invariant k <= 128
+            decreases 128 - k
+        {
+            seed = draw(seed);
+            let at = if k < 2 { k % len } else { (seed as usize) % len };
+            let q = if k == 1 || k == 127 {
+                [top, top, 0, top, 0, top, 0, top]
+            } else if k == 126 {
+                [0u32, 0, 0, top, 0, top, 0, top]
+            } else {
+                around(data[at], draw(seed), k)
+            };
+            let ok = check(&data[0..len], bank, n, q, &mut state, &mut pool[0..cap], &mut work);
+            if !ok || (k == 0 && (work[0] != len as u64 || work[1] != 0 || work[2] != 0)) {
+                return false;
+            }
+            k = k + 1;
+        }
+        cap = cap + 1;
+    }
+    true
+}
+
+// Only one complete 8-bit field fits. Move the sole restrictive predicate
+// across all four fields and require that the new field becomes exact.
+fn drift() -> bool {
+    let mut data = [[0u32; 4]; 256];
+    let mut i = 0usize;
+    while i < 256
+        invariant i <= 256
+        decreases 256 - i
+    {
+        let x = i as u32;
+        data[i] = [x, 255 - x, (x * 29) % 256, (x * 17) % 256];
+        i = i + 1;
+    }
+    let top = 4294967295u32;
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[0u64; 1563]; 8];
+    let mut work = [0u64; 4];
+    let mut d = 0usize;
+    while d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let mut evicted = false;
+        let mut k = 0usize;
+        while k < 16
+            invariant k <= 16
+            decreases 16 - k
+        {
+            let mut q = [0u32, top, 0, top, 0, top, 0, top];
+            q[2 * d] = 1 + 2 * (k as u32);
+            q[2 * d + 1] = 190 - 2 * (k as u32);
+            let ok = check(&data, 127, 4, q, &mut state, &mut pool, &mut work);
+            if !ok {
+                return false;
+            }
+            if work[3] > 0 {
+                evicted = true;
+            }
+            k = k + 1;
+        }
+        if work[0] != 0 || work[2] != 8 || (d > 0 && !evicted) {
+            return false;
+        }
+        d = d + 1;
+    }
+    true
+}
+
+fn accepted(
+    left: usize,
+    right: usize,
+    n: usize,
+    fields: usize,
+    slots: usize,
+    words: usize,
+    counters: usize,
+) -> bool
+    requires left <= 50001 && right <= 50001 && fields <= 4
+    requires slots <= 129 && words <= 1563 && counters <= 4
+{
+    let data = [[7u32; 4]; 50001];
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[0u64; 1563]; 129];
+    let mut out = [0u64; 1563];
+    let mut work = [0u64; 4];
+    let ok = planes::select(
+        &data[0..left],
+        &data[0..right],
+        n,
+        [7u32; 8],
+        &mut state[0..fields],
+        &mut pool[0..slots],
+        &mut out[0..words],
+        &mut work[0..counters],
+    );
+    ok
+}
+
+fn limits() -> bool {
+    if accepted(0, 0, 1, 4, 1, 0, 4)
+        || accepted(50001, 0, 1, 4, 1, 782, 4)
+        || accepted(0, 50001, 1, 4, 1, 782, 4)
+        || accepted(1, 1, 0, 4, 1, 1, 4)
+        || accepted(1, 1, 5, 4, 1, 1, 4)
+        || accepted(1, 1, 1, 3, 1, 1, 4)
+        || accepted(1, 1, 1, 4, 129, 1, 4)
+        || accepted(1, 1, 1, 4, 1, 1, 3)
+        || accepted(1, 1, 1, 4, 1, 0, 4)
+        || accepted(1, 1, 1, 4, 1, 2, 4) {
+        return false;
+    }
+    let data = [[7u32; 4]; 50000];
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[0u64; 1563]; 128];
+    let mut out = [0u64; 1563];
+    let mut work = [0u64; 4];
+    let ok = planes::select(&data, &data, 4, [7u32; 8], &mut state, &mut pool, &mut out, &mut work);
+    if !ok {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 1562
+        invariant j <= 1562
+        decreases 1562 - j
+    {
+        if out[j] != 18446744073709551615u64 {
+            return false;
+        }
+        j = j + 1;
+    }
+    if out[1562] != 4294967295u64 {
+        return false;
+    }
+    // All slices are individually valid, but this state is bound to the
+    // original row count, field count and budget.
+    let shorter = planes::select(
+        &data,
+        &data[0..49999],
+        4,
+        [7u32; 8],
+        &mut state,
+        &mut pool,
+        &mut out,
+        &mut work,
+    );
+    let fewer = planes::select(
+        &data,
+        &data,
+        3,
+        [7u32; 8],
+        &mut state,
+        &mut pool,
+        &mut out,
+        &mut work,
+    );
+    let smaller = planes::select(
+        &data,
+        &data,
+        4,
+        [7u32; 8],
+        &mut state,
+        &mut pool[0..127],
+        &mut out,
+        &mut work,
+    );
+    !shorter && !fewer && !smaller
+}
+
+fn main() -> u8
+    uses io
+{
+    if !exhaustive() {
+        return 1;
+    }
+    if !streams() {
+        return 2;
+    }
+    if !drift() {
+        return 3;
+    }
+    if !limits() {
+        return 4;
+    }
+    if !clipped() {
+        return 5;
+    }
+    print_str(
+        "Passed 65536 grid, 16512 mixed-domain, 64 drift, 196 clipped queries and size limits.",
+    );
+    println();
+    0
+}
+// The two extreme bins each contain two distinct values. Probe both sides
+// of each boundary and every singleton throughout refinement.
+fn clipped() -> bool {
+    let top = 4294967295u32;
+    let mut data = [[0u32; 4]; 257];
+    let mut i = 0usize;
+    while i < 257
+        invariant i <= 257
+        decreases 257 - i
+    {
+        data[i] = [10000 + (i as u32) % 64, 0, 0, 0];
+        i = i + 1;
+    }
+    data[0] = [0, 0, 0, 0];
+    data[4] = [99, 0, 0, 0];
+    data[255] = [top - 8, 0, 0, 0];
+    data[256] = [top, 0, 0, 0];
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[0u64; 1563]; 8];
+    let mut work = [0u64; 4];
+    let ends = [
+        0u32,
+        1,
+        98,
+        99,
+        100,
+        9999,
+        10000,
+        10001,
+        10063,
+        10064,
+        top - 9,
+        top - 8,
+        top - 7,
+        top,
+    ];
+    let mut k = 0usize;
+    while k < 196
+        invariant k <= 196
+        decreases 196 - k
+    {
+        let q = [ends[k / 14], ends[k % 14], 0, 0, 0, 0, 0, 0];
+        let ok = check(&data, 256, 1, q, &mut state, &mut pool, &mut work);
+        if !ok {
+            return false;
+        }
+        k = k + 1;
+    }
+    let info = state[0];
+    info[6] > 99 && info[7] < top - 8 && work[0] == 2
+}

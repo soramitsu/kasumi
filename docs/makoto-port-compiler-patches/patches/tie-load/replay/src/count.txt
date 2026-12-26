@@ -1,0 +1,10 @@
+        // How often a comparison comes here, and how often its first words tie.
+        {
+            use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+            #[unsafe(no_mangle)]
+            static REPLAY_WINDOW: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+            REPLAY_WINDOW[0].fetch_add(1, Relaxed);
+            REPLAY_WINDOW[1].fetch_add(u64::from(left == right && bytes.len() != 8), Relaxed);
+        }
+        let tails = (bytes.len() != 8).then_some(|| (tail, end()));
+        return inline::lazy_ordering_makoto_6kasumi_5words_pair(left, right, tails);

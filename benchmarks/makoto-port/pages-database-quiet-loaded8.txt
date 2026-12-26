@@ -1,0 +1,56 @@
+# kasumi-bench database workload; Rust (kb-rust, kbi*-rust) and Makoto page decoder (kb-makoto, kbi*-makoto); host LOADED by other sessions, three builds of this project beside every run
+# native cache 0 bytes, 8 files
+# campaign log
+# 2026-12-25 09:43:00 loaded8 kb-rust+kb-makoto+kb-makoto+kb-rust+kb-makoto+kb-rust+kbi-rust+kbi-makoto,kb-makoto+kb-rust+kb-rust+kb-makoto+kb-rust+kb-makoto+kbi-makoto+kbi-rust --budget 700 load (258.759765625, 246.9921875, 253.3759765625)
+2026-12-25 09:49:38 001-kb-rust-6  exit 0 397.5s load 259->265 mean 293 our builds 3.0
+2026-12-25 09:49:39 001-kb-makoto-3  exit 0 398.4s load 259->265 mean 292 our builds 3.0
+2026-12-25 09:49:43 001-kb-makoto-2  exit 0 402.4s load 259->264 mean 292 our builds 3.0
+2026-12-25 09:49:45 001-kb-makoto-5  exit 0 404.7s load 259->264 mean 292 our builds 3.0
+2026-12-25 09:49:50 001-kb-rust-1  exit 0 409.4s load 259->268 mean 292 our builds 3.0
+2026-12-25 09:49:53 001-kb-rust-4  exit 0 412.4s load 259->269 mean 292 our builds 3.0
+2026-12-25 09:49:55 001-kbi-makoto-8  exit 0 414.3s load 259->269 mean 291 our builds 3.0
+2026-12-25 09:50:00 001-kbi-rust-7  exit 0 419.6s load 259->268 mean 291 our builds 3.0
+2026-12-25 09:52:04 002-kb-rust-5  exit 1 124.2s load 268->203 mean 229 our builds 3.0
+2026-12-25 09:56:49 002-kb-makoto-4  exit 0 408.7s load 268->282 mean 253 our builds 3.0
+2026-12-25 09:57:02 002-kb-makoto-1  exit 0 421.6s load 268->283 mean 254 our builds 3.0
+2026-12-25 09:57:04 002-kb-makoto-6  exit 0 423.9s load 268->284 mean 254 our builds 3.0
+2026-12-25 09:57:06 002-kbi-rust-8  exit 0 426.4s load 268->284 mean 254 our builds 3.0
+2026-12-25 09:57:13 002-kb-rust-3  exit 0 432.7s load 268->285 mean 255 our builds 3.0
+2026-12-25 09:57:14 002-kb-rust-2  exit 0 434.0s load 268->286 mean 255 our builds 3.0
+2026-12-25 09:57:27 002-kbi-makoto-7  exit 0 446.5s load 268->286 mean 256 our builds 3.0
+# 2026-12-25 09:57:27 end load (285.548828125, 272.05810546875, 265.77099609375)
+# 2026-12-25 13:32:30 loaded8 kb-makoto+kb-rust+kb-makoto+kb-rust+kb-rust+kb-makoto+kbi2-rust+kbi2-makoto --budget 100 load (370.45361328125, 349.67431640625, 333.73828125)
+2026-12-25 13:41:21 003-kb-rust-5  exit 0 530.4s load 370->389 mean 374 our builds 3.0
+2026-12-25 13:41:28 003-kb-makoto-6  exit 0 537.8s load 370->390 mean 374 our builds 3.0
+2026-12-25 13:41:35 003-kb-rust-2  exit 0 544.4s load 370->392 mean 374 our builds 3.0
+2026-12-25 13:41:36 003-kb-makoto-3  exit 0 545.9s load 370->392 mean 374 our builds 3.0
+2026-12-25 13:41:39 003-kb-rust-4  exit 0 548.3s load 370->396 mean 374 our builds 3.0
+2026-12-25 13:41:46 003-kb-makoto-1  exit 0 555.5s load 370->396 mean 375 our builds 3.0
+2026-12-25 13:41:57 003-kbi2-rust-7  exit 0 566.9s load 370->395 mean 375 our builds 3.0
+2026-12-25 13:42:03 003-kbi2-makoto-8  exit 0 572.4s load 370->397 mean 375 our builds 3.0
+# 2026-12-25 13:42:03 end load (396.54248046875, 379.07080078125, 356.5224609375)
+# per run
+loaded8 001-kb-rust-6 cache 0/8 ok el 397 cpu 38.2 Gi 239.7 Gc 112.5 load 259/293/321 | write - (syncs in it -, decode -ms) wl 4.42 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 001-kb-makoto-3 cache 0/8 ok el 398 cpu 37.7 Gi 236.2 Gc 111.0 load 259/292/321 | write - (syncs in it -, decode -ms) wl 4.34 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 001-kb-makoto-2 cache 0/8 ok el 402 cpu 38.4 Gi 238.7 Gc 112.7 load 259/292/321 | write - (syncs in it -, decode -ms) wl 4.87 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 001-kb-makoto-5 cache 0/8 ok el 405 cpu 38.3 Gi 239.0 Gc 112.6 load 259/292/321 | write - (syncs in it -, decode -ms) wl 4.56 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 001-kb-rust-1 cache 0/8 ok el 409 cpu 38.0 Gi 238.5 Gc 111.8 load 259/292/321 | write - (syncs in it -, decode -ms) wl 3.95 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 001-kb-rust-4 cache 0/8 ok el 412 cpu 38.5 Gi 238.9 Gc 113.1 load 259/292/321 | write - (syncs in it -, decode -ms) wl 5.05 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 001-kbi-makoto-8 cache 0/8 ok el 414 cpu 38.5 Gi 238.6 Gc 113.1 load 259/291/321 | write 6.25 (syncs in it 2.55, decode 0.3ms) wl 4.56 commit 3.19 sync 0.56 n 476/2088 sum 49 | pages 36594 dec 1789ms parse 364.2ms | docs None 
+loaded8 001-kbi-rust-7 cache 0/8 ok el 420 cpu 38.4 Gi 240.0 Gc 113.0 load 259/291/321 | write 5.74 (syncs in it 2.79, decode 0.2ms) wl 4.45 commit 2.86 sync 0.87 n 476/2088 sum 51 | pages 36594 dec 2276ms parse 311.5ms | docs None 
+loaded8 002-kb-rust-5 cache 0/8 FAIL@loading deadline el 124 cpu 10.0 Gi 51.0 Gc 29.7 load 268/229/268 | write - (syncs in it -, decode -ms) wl 0.00 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 002-kb-makoto-4 cache 0/8 ok el 409 cpu 39.9 Gi 237.0 Gc 117.2 load 268/253/299 | write - (syncs in it -, decode -ms) wl 5.35 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 002-kb-makoto-1 cache 0/8 ok el 422 cpu 40.8 Gi 242.7 Gc 119.9 load 268/254/299 | write - (syncs in it -, decode -ms) wl 5.63 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 002-kb-makoto-6 cache 0/8 ok el 424 cpu 40.1 Gi 236.9 Gc 117.5 load 268/254/299 | write - (syncs in it -, decode -ms) wl 5.24 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 002-kbi-rust-8 cache 0/8 ok el 426 cpu 40.4 Gi 239.3 Gc 118.6 load 268/254/299 | write 9.88 (syncs in it 1.03, decode 0.3ms) wl 5.79 commit 6.71 sync 1.60 n 476/2088 sum 54 | pages 36594 dec 1460ms parse 302.1ms | docs None 
+loaded8 002-kb-rust-3 cache 0/8 ok el 433 cpu 39.5 Gi 236.0 Gc 116.1 load 268/255/299 | write - (syncs in it -, decode -ms) wl 5.31 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 002-kb-rust-2 cache 0/8 ok el 434 cpu 40.3 Gi 239.4 Gc 118.2 load 268/255/299 | write - (syncs in it -, decode -ms) wl 5.92 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 002-kbi-makoto-7 cache 0/8 ok el 447 cpu 40.5 Gi 241.3 Gc 118.9 load 268/256/299 | write 9.26 (syncs in it 3.49, decode 0.2ms) wl 5.79 commit 5.53 sync 1.07 n 476/2088 sum 56 | pages 36594 dec 2010ms parse 227.9ms | docs None 
+loaded8 003-kb-rust-5 cache 0/8 ok el 530 cpu 38.3 Gi 234.1 Gc 110.7 load 370/374/392 | write - (syncs in it -, decode -ms) wl 6.13 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 003-kb-makoto-6 cache 0/8 ok el 538 cpu 39.1 Gi 235.9 Gc 113.0 load 370/374/392 | write - (syncs in it -, decode -ms) wl 5.62 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 003-kb-rust-2 cache 0/8 ok el 544 cpu 39.7 Gi 241.3 Gc 114.8 load 370/374/392 | write - (syncs in it -, decode -ms) wl 6.14 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 003-kb-makoto-3 cache 0/8 ok el 546 cpu 39.5 Gi 240.0 Gc 114.2 load 370/374/392 | write - (syncs in it -, decode -ms) wl 6.22 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 003-kb-rust-4 cache 0/8 ok el 548 cpu 39.2 Gi 238.0 Gc 113.1 load 370/374/396 | write - (syncs in it -, decode -ms) wl 5.80 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 003-kb-makoto-1 cache 0/8 ok el 555 cpu 39.1 Gi 239.6 Gc 112.9 load 370/375/396 | write - (syncs in it -, decode -ms) wl 5.81 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded8 003-kbi2-rust-7 cache 0/8 ok el 567 cpu 41.3 Gi 247.7 Gc 119.4 load 370/375/399 | write 7.01 (syncs in it 0.94, decode 0.2ms) wl 5.80 commit 3.55 sync 0.91 n 476/2088 sum 55 | pages 36594 dec 1773ms parse 225.5ms | docs None 
+loaded8 003-kbi2-makoto-8 cache 0/8 ok el 572 cpu 40.9 Gi 247.5 Gc 118.4 load 370/375/399 | write 8.12 (syncs in it 1.18, decode 0.3ms) wl 5.26 commit 3.97 sync 0.86 n 476/2088 sum 56 | pages 36594 dec 2662ms parse 572.1ms | docs None 

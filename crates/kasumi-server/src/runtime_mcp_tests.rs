@@ -161,21 +161,13 @@ async fn installed_mcp_mutation_release_keeps_original_deadline_and_receipt_impl
         )
         .await
         .unwrap();
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .min_tls_version(reqwest::tls::Version::TLS_1_3)
-        .max_tls_version(reqwest::tls::Version::TLS_1_3)
-        .tls_built_in_root_certs(false)
-        .add_root_certificate(
-            reqwest::Certificate::from_pem(
-                &private_files::read(&tenant.server_ca, 1 << 20).unwrap(),
-            )
-            .unwrap(),
-        )
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(crate::runtime_storage_fixtures::LIVENESS)
-        .build()
-        .unwrap();
+    let client = crate::tls::fixture_client(
+        &private_files::read(&tenant.server_ca, 1 << 20).unwrap(),
+        None,
+    )
+    .timeout(crate::runtime_storage_fixtures::LIVENESS)
+    .build()
+    .unwrap();
     let endpoint = config.mcp.protocol.public_url.clone();
     let key = format!("g07-installed-{}", Uuid::new_v4());
     let batch = json!({

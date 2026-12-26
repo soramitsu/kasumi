@@ -1,0 +1,86 @@
+kamotsu 0.1.0 (stage S0, build sha256:5137a4f219525bced93229d3693d7a7352f1da85e8ee28a498ef46cb2f729645)
+machdep.cpu.brand_string: Apple M2 Ultra
+hw.ncpu: 24
+hw.cachelinesize: 128
+hw.pagesize: 16384
+Stack in KiB
+8176
+
+measure.log
+     Makotoc  front end checked ordermeasure 0.1.0 (23 source files; Core sha256:b8b17965fa1f954ee7b9c11bca5b85cef187c579513900c7d674ab36e185d63d)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 2381 goals
+          cc  built 84520 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+fit.log
+     Makotoc  front end checked orderfit 0.1.0 (23 source files; Core sha256:d8569e7e79f83b78a2633b7a0b9b8d74ed34f5f3cd314fa47e183d480ea29b4f)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 2721 goals
+          cc  built 103624 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+bench.log
+     Makotoc  front end checked orderbench 0.1.0 (23 source files; Core sha256:e35fde743928ee5073cb22b219e4279bdd5075d81b66141e87ce8244687c59c6)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 3417 goals
+          cc  built 134664 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+stats.log
+     Makotoc  front end checked orderstats 0.1.0 (2 source files; Core sha256:681ec278547bbcd56ce64dcbb12370c50e36603f4e05cb114d14aec86c84ab08)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 245 goals
+          cc  built 70520 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+cohorts.log
+     Makotoc  front end checked ordercohorts 0.1.0 (2 source files; Core sha256:a9b19fa2e0c20f014f56146243c6e88e371c3f4f9a086521c6572826394c4672)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 251 goals
+          cc  built 53944 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+aggregate.log
+     Makotoc  front end checked ovaggregate 0.1.0 (2 source files; Core sha256:0e610470774de01e222a758ce399536eb48bb9b82344983dba8d46bddd8c4cd4)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 208 goals
+          cc  built 70440 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+cutoff.log
+     Makotoc  front end checked ordercut 0.1.0 (23 source files; Core sha256:c8747b2d2ab2704f4831a9e1749eb1aeba77b2a41c68d98e561b0aea1461780b)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 2681 goals
+          cc  built 87112 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+compact.log
+     Makotoc  front end checked ordercompact 0.1.0 (23 source files; Core sha256:f98a37e18e54d21001f43de7f57e6e67e8e0dfd45221a89f1791ad2a8be82810)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 3447 goals
+          cc  built 118120 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+census.log
+     Makotoc  front end checked ordercensus 0.1.0 (23 source files; Core sha256:cb3e8ecc51d9e0269adf557a39614424b9867999e76d7509820f06c2426e1631)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 3474 goals
+          cc  built 101432 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+Independent counts
+     Makotoc  front end checked holdout 0.1.0 (2 source files; Core sha256:a29d8e12090c7c6c3ae313e18c2434af20165c956a117e8b8e6e9c24c4384627)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 178 goals
+          cc  built 33592 bytes under recipe cc-macos-arm64/1 (sha256:8df9d07dc6596db59129f162571fa96c2e4ce5ccd8aac7bb0c74d5fbce383aa0); a second build reproduced the bytes
+Address, row and predicate comparisons
+     Makotoc  front end checked holdout 0.1.0 (2 source files; Core sha256:3f12deef531e37cc5c803777ead2d3025e4652c7524365372235642ca549bd6c)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 198 goals
+          cc  built 33672 bytes under recipe cc-macos-arm64/1 (sha256:8df9d07dc6596db59129f162571fa96c2e4ce5ccd8aac7bb0c74d5fbce383aa0); a second build reproduced the bytes
+12,13,3,100000,16
+14,15,4,100000,16
+16,17,3,100000,16
+18,19,4,100000,16
+
+Fixed-clock scorer negative checks
+rejected short
+rejected wrong-pick
+rejected wrong-id
+rejected equal-fee
+rejected ineligible
+rejected wrong-fast
+rejected mismatched work reference
+rejected zero time

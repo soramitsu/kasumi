@@ -1,0 +1,5 @@
+pub fn common(a: &[u8], b: &[u8]) -> usize
+    ensures result <= a.len() && result <= b.len()
+    ensures forall |j in 0..result| a[j] == b[j];
+example common([1, 2], [1, 3]) admits 1;
+example common([1], [2]) forbids 1;

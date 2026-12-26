@@ -104,6 +104,12 @@ impl Decoded {
     }
 
     fn build_heads(&mut self) {
+        #[cfg(feature = "makoto-blocks")]
+        if let Some((shared, heads)) = blocks::heads(&self.bytes, &self.offsets) {
+            self.shared = shared;
+            self.heads = heads;
+            return;
+        }
         let first = self.key(self.offsets[0]);
         let last = self.key(*self.offsets.last().unwrap());
         let shared = first.iter().zip(last).take_while(|(a, b)| a == b).count();
@@ -129,6 +135,11 @@ impl Decoded {
                     self.build_heads();
                 }
             }
+        }
+        #[cfg(feature = "makoto-blocks")]
+        if let Some(found) = blocks::find(&self.bytes, &self.offsets, &self.heads, self.shared, key)
+        {
+            return found;
         }
         // Directory routing guarantees first <= key <= last, so the query
         // shares the block's common prefix even for an unsuccessful lookup.
@@ -192,6 +203,10 @@ impl Decoded {
         last: &[u8],
         offsets: &mut Vec<u16>,
     ) -> io::Result<()> {
+        #[cfg(feature = "makoto-blocks")]
+        if let Some(checked) = blocks::index_plain(bytes, first, last, offsets) {
+            return checked;
+        }
         let mut input = bytes;
         let mut previous = None;
         while !input.is_empty() {
@@ -480,7 +495,7 @@ impl RunIndex {
         target.point_reads = 0;
         target.shared = 0;
         if block.prefix_len != 0 {
-            prefix::decode_into(
+            blocks::decode_into(
                 prefixed,
                 block.raw as usize,
                 first,
@@ -705,6 +720,18 @@ impl FrozenRun {
         Ok(seen)
     }
 }
+
+#[cfg(feature = "test-utils")]
+#[path = "blocks_bench.rs"]
+pub mod bench;
+
+#[cfg(all(test, feature = "makoto-blocks"))]
+#[path = "blocks_makoto_shadow.rs"]
+pub(crate) mod shadow;
+
+#[cfg(all(test, feature = "makoto-blocks"))]
+#[path = "blocks_makoto_tests.rs"]
+mod makoto_blocks;
 
 #[cfg(unix)]
 #[path = "read_chunked.rs"]

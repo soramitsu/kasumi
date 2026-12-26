@@ -162,6 +162,42 @@ impl Database {
         }
     }
 
+    /// Only the voter that leads Control can write a binding record. The tenant
+    /// and Control elect independent leaders and no credential is forwarded
+    /// between voters, so a data leader that holds a Control follower is refused
+    /// before anything is proposed. Leadership can still move after this check:
+    /// the write itself then reports an uncertain outcome.
+    pub(super) fn require_backup_leader(&self) -> Result<()> {
+        if self.group.is_local() {
+            return Ok(());
+        }
+        let leader = self.group.metrics().current_leader;
+        if leader == Some(self.group.node_id()) {
+            return Ok(());
+        }
+        Err(Error::new(
+            ErrorCode::Unavailable,
+            match leader {
+                Some(leader) => format!(
+                    "backup binding requires the current Control leader, which is node {leader}; nothing was proposed"
+                ),
+                None => "backup binding requires a current Control leader and none is known; nothing was proposed".into(),
+            },
+        ))
+    }
+
+    /// Refuse a new or pending session while that refusal is still definite.
+    /// A dedicated Control checks its own leadership when it is called.
+    pub(super) fn require_backup_binding_writer(&self) -> Result<()> {
+        if self.remote_backup.get().is_some() {
+            return Ok(());
+        }
+        match self.backup_authority()? {
+            Some((control, _)) => control.require_backup_leader(),
+            None => Ok(()),
+        }
+    }
+
     /// A data leader may hold a follower of its installed Control group.
     /// Read binding records only after that member applies the current leader's
     /// authenticated quorum index. Mutations still pass through proposal admission.
@@ -444,6 +480,7 @@ impl Database {
         let cancellation = QueryCancellation::default();
         let source_work = self.work.begin(cancellation.clone())?;
         let control_work = control.work.begin(cancellation.clone())?;
+        control.require_backup_leader()?;
         let source_quorum = SourceQuorum::observe(&self.group).await?;
         let reservation = control
             .admission()
@@ -469,6 +506,7 @@ impl Database {
                 db.access()?;
                 db.engine
                     .authorize_release(&operator, None, Action::Admin, control_epoch)?;
+                db.require_backup_leader()?;
                 db.engine.admit_publication()
             };
             if let Err(denied) = preflight() {
@@ -482,12 +520,16 @@ impl Database {
                 claim,
                 terminal,
             };
-            let bytes = db
-                .group
-                .write(kasumi_raft::ApplicationProposal::generated(
-                    command.encode()?,
-                ))
-                .await?;
+            // A failed child closes Control for a restart. A redirect, a capacity
+            // refusal and a lost post-commit release are results of this request
+            // instead, as they are for an ordinary application proposal.
+            let bytes = proposal_response(
+                db.group
+                    .write(kasumi_raft::ApplicationProposal::generated(
+                        command.encode()?,
+                    ))
+                    .await,
+            )?;
             Ok(serde_json::from_slice::<Result<()>>(&bytes)?)
         })?;
         let result = proposal.wait(Duration::from_secs(30)).await?;

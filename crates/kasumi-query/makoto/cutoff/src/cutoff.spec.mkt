@@ -1,0 +1,46 @@
+pub fn eligible(distinct: u64, matched: u64, universe: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> distinct >= 2 && 2 * matched <= universe;
+example eligible(1, 8, 16) == 0;
+example eligible(2, 8, 16) == 1;
+example eligible(2, 9, 17) != 1;
+example eligible(8, 9223372036854775807, 18446744073709551615) == 1;
+example eligible(8, 9223372036854775808, 18446744073709551615) == 0;
+
+fn remaining(documents: u64, upper: u64, setup: u64) -> u64
+    ensures result == 0 <==> documents <= setup || upper <= setup + 1
+    ensures result > 0 && documents < upper ==> result + setup == documents
+    ensures result > 0 && upper <= documents ==> result + setup + 1 == upper;
+
+pub fn budget(documents: u64, upper: u64, distinct: u64, values: u64) -> u64
+    ensures result <= documents
+    ensures result == 0 || result < upper
+    ensures distinct == 0 || distinct > 8 || values == 0 || values > 8 || upper == 0
+        ==> result == 0;
+example budget(100, 100, 3, 4) == 91;
+example budget(100, 101, 3, 4) == 92;
+example budget(100, 90, 1, 4) == 89;
+example budget(100, 90, 0, 4) == 0;
+example budget(100, 90, 9, 4) == 0;
+example budget(100, 90, 2, 9) == 0;
+example budget(100, 0, 2, 4) == 0;
+example budget(56, 100, 8, 8) == 0;
+example budget(57, 100, 8, 8) == 1;
+example budget(100, 57, 8, 8) == 0;
+example budget(100, 57, 8, 8) != 57;
+example budget(18446744073709551615, 18446744073709551615, 8, 8) == 18446744073709551558;
+
+fn plus(a: u64, b: u64) -> u64
+    ensures a + b <= 18446744073709551615 ==> result == a + b
+    ensures a + b > 18446744073709551615 ==> result == u64::MAX;
+
+pub fn step(cost: u64, next: u64, cutoff: u64, total: &mut u64) -> u8
+    ensures result <= 1
+    ensures cost + next <= 18446744073709551615 ==> total == cost + next
+    ensures cost + next > 18446744073709551615 ==> total == u64::MAX
+    ensures result == 1 <==> total > cutoff;
+example step(2, 3, 4, 8 => 5) == 1;
+example step(2, 3, 5, 8 => 5) == 0;
+example step(2, 3, 6, 8 => 5) != 1;
+example step(18446744073709551615, 1, 18446744073709551615, 0 => 18446744073709551615) == 0;
+example step(18446744073709551615, 1, 18446744073709551614, 0 => 18446744073709551615) == 1;
