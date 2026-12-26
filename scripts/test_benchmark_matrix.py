@@ -94,6 +94,38 @@ raise SystemExit(7 if mode=='raw' else 0)
 
 
 class CapacityLifecycleTests(unittest.TestCase):
+    def test_network_overhead_needs_a_qualified_baseline_even_when_it_comes_last(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            def network_case(tenants, *measurements):
+                name = f"network-{tenants}"
+                path = directory / f"{name}.json"
+                fixture = {"tenants": tenants, "documents": 100, "server_executable_sha256": "server",
+                           "server_empty_rss_bytes": 1000 + tenants * 200}
+                result = {"executable_sha256": "client", "fixture": fixture,
+                          "cases": [{"protocol": "grpc", "measurements": [item]} for item in measurements]}
+                path.write_text(json.dumps(result))
+                return {"name": name, "status": "passed", "result_sha256": driver.digest(path)}
+
+            read = {"name": "read"}
+            matrix = {"options": {"tenants": "2,1", "documents": 100},
+                      "cases": [network_case(2, read), network_case(1, read)],
+                      "executable_sha256": {"target/release/kasumi-bench-network": "client",
+                                            "target/release/kasumid": "server"}}
+            manifest = directory / "matrix.json"
+            manifest.write_text(json.dumps(matrix))
+            estimate, = capacity.report(directory)["tenant_overhead_estimates"]
+            self.assertEqual(estimate["additional_tenant_rss_bytes"], 200)
+
+            matrix["cases"][1] = network_case(1, read, {"name": "write", "unattempted_operations": 1})
+            manifest.write_text(json.dumps(matrix))
+            report = capacity.report(directory)
+            self.assertFalse(report["footprints"][-1]["completed_and_identity_verified"])
+            self.assertEqual(report["tenant_overhead_estimates"], [])
+            row = next(row for row in report["layers"]
+                       if row["layer"] == "authenticated_grpc" and row["tenants"] == 1)
+            self.assertEqual(row["measurements"], [read])
+
     def test_node_audit_stores_are_distinct_from_raft_groups_and_legacy_results(self):
         with tempfile.TemporaryDirectory(prefix="kasumi-capacity-test-") as temporary:
             directory=Path(temporary)
