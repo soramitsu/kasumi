@@ -18,7 +18,6 @@ use super::{
 };
 use crate::{
     BLOCK_TARGET, invalid,
-    live_merge::Delta,
     read::{ChunkWriter, Chunked, Decoded, RunIndex},
 };
 use std::{io, ops::Range};
@@ -92,6 +91,8 @@ enum Found {
     TooSmall,
 }
 
+/// The default cache has a zero budget and allocates nothing.
+#[derive(Default)]
 pub(crate) struct ReadCache {
     budget: usize,
     /// False once the piece tables alone would take more than half the
@@ -118,40 +119,25 @@ pub(crate) struct ReadCache {
 
 impl ReadCache {
     pub(crate) fn new(budget: usize, levels: usize) -> Self {
-        let mut cache = Self {
-            budget,
-            usable: false,
-            tables: 0,
-            directories: 0,
-            blocks: 0,
-            levels: Vec::new(),
-            slots: Vec::new(),
-            free: Vec::new(),
-            hand: 0,
-            index_hand: (0, 0),
-            scratch: Vec::new(),
-            temp: Vec::new(),
-            decoded: Decoded::empty(),
-            writer: None,
+        let usable = budget >= MIN_BUDGET && levels <= budget / 2 / size_of::<Option<Vec<Piece>>>();
+        let levels: Vec<_> = if usable {
+            (0..levels).map(|_| None).collect()
+        } else {
+            Vec::new()
         };
-        cache.reset(levels);
-        cache
+        Self {
+            budget,
+            usable,
+            tables: levels.capacity() * size_of::<Option<Vec<Piece>>>(),
+            levels,
+            ..Self::default()
+        }
     }
 
-    /// Forget everything kept, for a new set of levels.
+    /// Drop the old allocations before charging the new level table.
     pub(crate) fn reset(&mut self, levels: usize) {
-        self.levels = Vec::new();
-        self.slots = Vec::new();
-        self.free = Vec::new();
-        (self.hand, self.index_hand) = (0, (0, 0));
-        (self.tables, self.directories, self.blocks) = (0, 0, 0);
-        self.release();
-        self.usable = self.budget >= MIN_BUDGET
-            && levels <= self.budget / 2 / size_of::<Option<Vec<Piece>>>();
-        if self.usable {
-            self.levels = (0..levels).map(|_| None).collect();
-            self.tables = self.levels.capacity() * size_of::<Option<Vec<Piece>>>();
-        }
+        let budget = std::mem::take(self).budget;
+        *self = Self::new(budget, levels);
     }
 
     /// Resident entries, including the outer level table and both slot arrays.
@@ -168,32 +154,27 @@ impl ReadCache {
     pub(crate) fn release(&mut self) {
         self.scratch = Vec::new();
         self.temp = Vec::new();
-        self.decoded = Decoded::empty();
+        self.decoded = Decoded::default();
         self.writer = None;
     }
 
-    /// The value stored under `key`: the newest write in the replayed log,
-    /// then the newest level that holds the key, as `live_levels::get` reads.
-    /// None when the budget cannot hold what this read needs; the caller then
-    /// reads through the levels' bounded caches.
-    pub(crate) fn get<'a>(
-        &'a mut self,
+    /// Search the immutable levels newest first. An outer None means the
+    /// budget requires falling back to the levels' bounded caches. Some(None)
+    /// is a definitive miss, including a tombstone.
+    pub(super) fn lookup_with_probe(
+        &mut self,
         levels: &[Level],
-        delta: &'a Delta,
-        key: &[u8],
-    ) -> io::Result<Option<Option<&'a [u8]>>> {
-        if let Some(change) = delta.get(key) {
-            return Ok(Some(change.as_deref()));
-        }
+        query: &mut PointProbe<'_>,
+    ) -> io::Result<Option<Option<&[u8]>>> {
         if self.usable && self.levels.len() != levels.len() {
             self.reset(levels.len());
         }
         if !self.usable {
             return Ok(None);
         }
-        let mut query = PointProbe::new(key);
+        let key = query.key();
         for (level_at, level) in levels.iter().enumerate() {
-            if level.root.is_none() || !level.may_contain(&mut query) {
+            if level.root.is_none() || !level.may_contain(query) {
                 continue;
             }
             if !self.load_table(level_at, level)? {
@@ -261,8 +242,10 @@ impl ReadCache {
             true
         })?;
         if !fits {
-            self.reset(0);
-            self.usable = false;
+            *self = Self {
+                budget: self.budget,
+                ..Self::default()
+            };
             return Ok(false);
         }
         // Only empty slot arrays can prevent a half-budget table from

@@ -1,10 +1,17 @@
 use super::*;
 use crate::{
     BlockCodec,
-    live_levels::{node_reads, write_pieces},
+    live_levels::{WriterFilter, filter::POINT_HASHES, get, node_reads, write_pieces},
+    live_merge::Delta,
     read::DIRECTORY_OPENS,
 };
 use std::cell::Cell;
+
+impl ReadCache {
+    fn get(&mut self, levels: &[Level], key: &[u8]) -> io::Result<Option<Option<&[u8]>>> {
+        self.lookup_with_probe(levels, &mut PointProbe::new(key))
+    }
+}
 
 fn level(data: &Delta, piece_target: usize) -> Level {
     let mut file = tempfile::tempfile().unwrap();
@@ -30,11 +37,10 @@ fn cache_table_admission_and_rejection_boundaries() {
         level(&Delta::from([(b"warm".to_vec(), Some(vec![2]))]), 1),
         level(&cold, 1),
     ];
-    let delta = Delta::new();
     for (budget, admitted) in [(MIN_BUDGET - 1, false), (MIN_BUDGET, true)] {
         let mut cache = ReadCache::new(budget, levels.len());
         assert_eq!(
-            cache.get(&levels, &delta, b"warm").unwrap(),
+            cache.get(&levels, b"warm").unwrap(),
             admitted.then_some(Some(&[2][..]))
         );
         if !admitted {
@@ -49,13 +55,10 @@ fn cache_table_admission_and_rejection_boundaries() {
         + cold.len() * (size_of::<Piece>() + 2 * size_of::<u16>());
     for (budget, admitted) in [(2 * tables - 1, false), (2 * tables, true)] {
         let mut cache = ReadCache::new(budget, levels.len());
-        assert_eq!(
-            cache.get(&levels, &delta, b"warm").unwrap(),
-            Some(Some(&[2][..]))
-        );
+        assert_eq!(cache.get(&levels, b"warm").unwrap(), Some(Some(&[2][..])));
         assert!(cache.blocks > 0 && cache.directories > 0);
         assert_eq!(
-            cache.get(&levels, &delta, &0u16.to_be_bytes()).unwrap(),
+            cache.get(&levels, &0u16.to_be_bytes()).unwrap(),
             admitted.then_some(Some(&[1][..]))
         );
         if admitted {
@@ -64,7 +67,7 @@ fn cache_table_admission_and_rejection_boundaries() {
             assert_eq!(cache.charged(), 0);
             assert!(cache.writer.is_none() && cache.scratch.capacity() == 0);
             let before = node_reads();
-            assert_eq!(cache.get(&levels, &delta, b"warm").unwrap(), None);
+            assert_eq!(cache.get(&levels, b"warm").unwrap(), None);
             assert_eq!(node_reads(), before);
         }
     }
@@ -129,11 +132,10 @@ fn compressible_block_near_a_quarter_of_the_budget_is_kept() {
         .map(|n| (vec![b'k', n], Some(vec![n; 1000])))
         .collect();
     let levels = [level(&data, usize::MAX)];
-    let delta = Delta::new();
     let mut cache = ReadCache::new(128 << 10, levels.len());
     let before = block_reads();
     assert_eq!(
-        cache.get(&levels, &delta, b"k\x07").unwrap(),
+        cache.get(&levels, b"k\x07").unwrap(),
         Some(Some(&[7; 1000][..]))
     );
     assert_eq!(block_reads(), before + 1);
@@ -141,11 +143,11 @@ fn compressible_block_near_a_quarter_of_the_budget_is_kept() {
     assert!(cache.charged() <= 128 << 10);
     for n in [7u8, 0, 29, 15] {
         assert_eq!(
-            cache.get(&levels, &delta, &[b'k', n]).unwrap(),
+            cache.get(&levels, &[b'k', n]).unwrap(),
             Some(Some(&vec![n; 1000][..]))
         );
     }
-    assert_eq!(cache.get(&levels, &delta, b"k\xff").unwrap(), Some(None));
+    assert_eq!(cache.get(&levels, b"k\xff").unwrap(), Some(None));
     assert_eq!(block_reads(), before + 1, "a kept block was read again");
 }
 
@@ -160,15 +162,25 @@ fn a_block_larger_than_the_working_buffers_bypasses_the_cache() {
     ]
     .into_iter()
     .collect();
-    let levels = [level(&data, usize::MAX)];
-    let delta = Delta::new();
+    let mut levels = [level(&data, usize::MAX)];
+    let mut filter = WriterFilter::for_merge(&mut [], 0);
+    for key in data.keys() {
+        filter.insert(key);
+    }
+    levels[0].writer_filter = filter;
     let mut cache = ReadCache::new(64 << 20, levels.len());
     // The ordinary reader answers it: the cache reports no decision.
-    assert_eq!(cache.get(&levels, &delta, b"big").unwrap(), None);
+    assert_eq!(cache.get(&levels, b"big").unwrap(), None);
     assert_eq!(cache.blocks, 0);
     let charged = cache.charged();
+    let delta = Delta::new();
     for _ in 0..3 {
-        assert_eq!(cache.get(&levels, &delta, b"big").unwrap(), None);
+        let before = POINT_HASHES.with(Cell::get);
+        assert_eq!(
+            get(&mut levels, &delta, &mut cache, b"big").unwrap(),
+            Some(big.as_slice())
+        );
+        assert_eq!(POINT_HASHES.with(Cell::get) - before, 1);
     }
     assert_eq!(
         cache.charged(),
@@ -203,7 +215,6 @@ fn a_full_slot_table_reuses_one_slot_and_keeps_the_other_hot_blocks() {
         })
         .collect();
     let levels = [level(&data, usize::MAX)];
-    let delta = Delta::new();
     let value = |key: &[u8]| data[key].as_deref().unwrap().to_vec();
 
     // With room to spare, find five keys in five different blocks and what
@@ -212,7 +223,7 @@ fn a_full_slot_table_reuses_one_slot_and_keeps_the_other_hot_blocks() {
     let mut found: Vec<(Vec<u8>, usize)> = Vec::new();
     for key in data.keys() {
         let (before, charged) = (block_reads(), cache.blocks);
-        cache.get(&levels, &delta, key).unwrap();
+        cache.get(&levels, key).unwrap();
         if block_reads() == before {
             continue;
         }
@@ -231,7 +242,7 @@ fn a_full_slot_table_reuses_one_slot_and_keeps_the_other_hot_blocks() {
     keys.push(last_key);
     let mut cache = ReadCache::new(8 << 20, levels.len());
     for key in &keys[..4] {
-        cache.get(&levels, &delta, key).unwrap();
+        cache.get(&levels, key).unwrap();
     }
     let after_four = cache.charged();
     assert_eq!(
@@ -257,7 +268,7 @@ fn a_full_slot_table_reuses_one_slot_and_keeps_the_other_hot_blocks() {
     let mut cache = ReadCache::new(budget, levels.len());
     for key in &keys[..4] {
         assert_eq!(
-            cache.get(&levels, &delta, key).unwrap(),
+            cache.get(&levels, key).unwrap(),
             Some(Some(&value(key)[..]))
         );
     }
@@ -266,7 +277,7 @@ fn a_full_slot_table_reuses_one_slot_and_keeps_the_other_hot_blocks() {
 
     let before = block_reads();
     assert_eq!(
-        cache.get(&levels, &delta, &keys[4]).unwrap(),
+        cache.get(&levels, &keys[4]).unwrap(),
         Some(Some(&value(&keys[4])[..]))
     );
     assert_eq!(block_reads(), before + 1);
@@ -284,7 +295,7 @@ fn a_full_slot_table_reuses_one_slot_and_keeps_the_other_hot_blocks() {
     // The clock took the first block; the other three and the newcomer stay.
     for key in keys[1..].iter() {
         assert_eq!(
-            cache.get(&levels, &delta, key).unwrap(),
+            cache.get(&levels, key).unwrap(),
             Some(Some(&value(key)[..]))
         );
     }
@@ -295,7 +306,7 @@ fn a_full_slot_table_reuses_one_slot_and_keeps_the_other_hot_blocks() {
     );
     // The evicted block is read again and returns its own rows.
     assert_eq!(
-        cache.get(&levels, &delta, &keys[0]).unwrap(),
+        cache.get(&levels, &keys[0]).unwrap(),
         Some(Some(&value(&keys[0])[..]))
     );
     assert_eq!(block_reads(), before + 2);

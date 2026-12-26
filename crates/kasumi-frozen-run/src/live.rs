@@ -6,8 +6,8 @@ use crate::{
     live_levels::{self, Level, ReadCache},
     live_merge::Delta,
     live_wal::{Reach, Wal, sync_to, validate_wal_batch, wal_header},
+    read::Scan,
 };
-use arrayvec::ArrayVec;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -297,8 +297,7 @@ pub struct LiveDb {
     fenced: bool,
     /// Present with interval durability.
     syncer: Option<sync::Syncer>,
-    /// Present with a point-read cache budget.
-    cache: Option<ReadCache>,
+    cache: ReadCache,
     // Release the directory lock after the WAL and all immutable readers close.
     files: Files,
 }
@@ -500,7 +499,7 @@ impl LiveDb {
             directory_syncs: dir_syncs,
             fenced: false,
             syncer,
-            cache: (options.cache_bytes != 0).then(|| ReadCache::new(options.cache_bytes, 0)),
+            cache: ReadCache::new(options.cache_bytes, 0),
         })
     }
 
@@ -555,8 +554,7 @@ impl LiveDb {
             files.sync(&mut dir_syncs)?;
         }
         let syncer = Self::syncer(options, &wal)?;
-        let cache =
-            (options.cache_bytes != 0).then(|| ReadCache::new(options.cache_bytes, levels.len()));
+        let cache = ReadCache::new(options.cache_bytes, levels.len());
         Ok(Self {
             instance: std::sync::Arc::new(()),
             files,
@@ -742,16 +740,14 @@ impl LiveDb {
         } else {
             live_levels::WriterFilter::for_merge(&mut self.levels, take)
         };
-        let mut old: ArrayVec<_, MAX_LEVELS> = self.levels[..take].iter_mut().collect();
         entry.root = live_levels::write_level(
             &mut file,
             &self.delta,
-            &mut old,
+            &mut self.levels[..take],
             includes_oldest,
             self.head.codec,
             &mut filter,
         )?;
-        drop(old);
         self.publish_level(entry, file, take)?;
         self.levels[0].writer_filter = filter;
         Ok(())
@@ -808,9 +804,7 @@ impl LiveDb {
             .saturating_add(self.wal.syncs());
         self.head = head;
         self.levels.splice(..take, [level]);
-        if let Some(cache) = &mut self.cache {
-            cache.reset(self.levels.len());
-        }
+        self.cache.reset(self.levels.len());
         self.wal = wal;
         self.delta.clear();
         self.pending = 0;
@@ -840,20 +834,12 @@ impl LiveDb {
     /// Borrow a value from the live delta or its verified level until the next database operation.
     pub fn get_ref(&mut self, key: &[u8]) -> io::Result<Option<&[u8]>> {
         self.check()?;
-        if key.len() > crate::MAX_KEY {
-            return Ok(None);
-        }
-        if let Some(cache) = &mut self.cache
-            && let Some(found) = cache.get(&self.levels, &self.delta, key)?
-        {
-            return Ok(found);
-        }
-        live_levels::get(&mut self.levels, &self.delta, key)
+        live_levels::get(&mut self.levels, &self.delta, &mut self.cache, key)
     }
 
     /// Heap bytes the point-read cache holds, as it charges them.
     pub fn cache_bytes(&self) -> usize {
-        self.cache.as_ref().map_or(0, ReadCache::charged)
+        self.cache.charged()
     }
 
     /// Export all current rows and verify every physical key in a filtered
@@ -863,11 +849,8 @@ impl LiveDb {
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
         self.check()?;
-        if let Some(cache) = &mut self.cache {
-            cache.release();
-        }
-        let mut levels: ArrayVec<_, MAX_LEVELS> = self.levels.iter_mut().collect();
-        live_levels::visit_verified(&mut levels, &self.delta, emit)
+        self.cache.release();
+        live_levels::visit_verified(&mut self.levels, &self.delta, emit)
     }
 
     /// Visit current rows in ascending order between the given bounds.
@@ -878,7 +861,7 @@ impl LiveDb {
         limit: usize,
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
-        self.visit(lower, upper, limit, false, emit)
+        self.visit(Scan::new(lower, upper, false), limit, emit)
     }
 
     /// Visit current rows in descending order, using the same ascending bounds.
@@ -889,23 +872,18 @@ impl LiveDb {
         limit: usize,
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
-        self.visit(lower, upper, limit, true, emit)
+        self.visit(Scan::new(lower, upper, true), limit, emit)
     }
 
     fn visit(
         &mut self,
-        lower: Bound<&[u8]>,
-        upper: Bound<&[u8]>,
+        scan: Scan<'_>,
         limit: usize,
-        reverse: bool,
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
         self.check()?;
-        if let Some(cache) = &mut self.cache {
-            cache.release();
-        }
-        let mut levels: ArrayVec<_, MAX_LEVELS> = self.levels.iter_mut().collect();
-        live_levels::visit(&mut levels, &self.delta, lower, upper, limit, reverse, emit)
+        self.cache.release();
+        live_levels::visit(&mut self.levels, &self.delta, scan, limit, emit)
     }
 }
 

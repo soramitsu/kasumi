@@ -535,7 +535,9 @@ fn reverse_and_forward_visits_match_the_writer_for_every_bound_combination() {
         drop(db);
         // Without a cache, with one too small to hold anything, one that
         // keeps evicting and one that holds everything.
-        for cache_bytes in [0, 1, 96 << 10, 64 << 20] {
+        for (cache_bytes, keeps_entries) in
+            [(0, false), (1, false), (96 << 10, true), (64 << 20, true)]
+        {
             let options = ReadOnlyOptions {
                 cache_bytes,
                 ..ReadOnlyOptions::default()
@@ -567,7 +569,7 @@ fn reverse_and_forward_visits_match_the_writer_for_every_bound_combination() {
                     }
                 }
                 assert!(ro.cache_bytes() <= cache_bytes);
-                assert_eq!(ro.cache.is_some(), cache_bytes != 0);
+                assert_eq!(ro.cache_bytes() > 0, keeps_entries);
                 scans
             });
             assert_eq!(reader, writer, "cache_bytes {cache_bytes}");

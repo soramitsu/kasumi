@@ -1,7 +1,7 @@
 //! Prepare dependent batches against a private view, then submit their
 //! original frames through the existing durable group-commit path.
-use super::{Delta, LiveDb, MAX_LEVELS, WalOp, apply, group::Batches, live_levels};
-use arrayvec::ArrayVec;
+use super::{Delta, LiveDb, WalOp, apply, group::Batches, live_levels};
+use crate::read::Scan;
 use std::{io, ops::Bound, sync::Arc};
 
 /// A bounded, unpublished group of ordered batches for one writer.
@@ -93,18 +93,13 @@ impl ReplayGroup {
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
         self.check(writer)?;
-        if let Some(cache) = &mut writer.cache {
-            cache.release();
-        }
-        let mut levels: ArrayVec<_, MAX_LEVELS> = writer.levels.iter_mut().collect();
+        writer.cache.release();
         live_levels::visit_overlay(
-            &mut levels,
+            &mut writer.levels,
             &writer.delta,
             &self.changes,
-            lo,
-            hi,
+            Scan::new(lo, hi, reverse),
             limit,
-            reverse,
             emit,
         )
     }

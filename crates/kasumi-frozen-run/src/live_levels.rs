@@ -2,8 +2,10 @@
 //! levels in descending age order (newest first). Only a newly produced run and
 //! its bounded merge inputs participate in a flush.
 use crate::{
-    BlockCodec, FrozenRun, invalid, live_bulk_filter::BulkFilter, live_merge::Delta,
-    read::RunCursor,
+    BlockCodec, FrozenRun, invalid,
+    live_bulk_filter::BulkFilter,
+    live_merge::Delta,
+    read::{RunCursor, Scan},
 };
 use std::{
     cmp::Ordering,
@@ -402,14 +404,21 @@ fn is_deleted(deletes: &mut Option<FrozenRun>, key: &[u8]) -> io::Result<bool> {
 }
 
 pub(super) fn get<'a>(
-    levels: impl IntoIterator<Item = &'a mut Level>,
+    levels: &'a mut [Level],
     delta: &'a Delta,
+    cache: &'a mut ReadCache,
     key: &[u8],
 ) -> io::Result<Option<&'a [u8]>> {
+    if key.len() > crate::MAX_KEY {
+        return Ok(None);
+    }
     if let Some(change) = delta.get(key) {
         return Ok(change.as_deref());
     }
     let mut query = PointProbe::new(key);
+    if let Some(found) = cache.lookup_with_probe(levels, &mut query)? {
+        return Ok(found);
+    }
     for level in levels {
         if let Some(change) = level.lookup_with_probe(&mut query)? {
             return Ok(change);
@@ -420,55 +429,43 @@ pub(super) fn get<'a>(
 
 struct Cursor {
     later: Vec<Link>,
-    scan: Option<RunCursor>,
+    run: Option<RunCursor>,
     pos: Option<(usize, u16)>,
     key: Vec<u8>,
     verify_membership: bool,
 }
 
 impl Cursor {
-    fn start(
-        level: &mut Level,
-        lo: Bound<&[u8]>,
-        hi: Bound<&[u8]>,
-        rev: bool,
-        verify_membership: bool,
-    ) -> io::Result<Self> {
+    fn start(level: &mut Level, scan: Scan<'_>, verify_membership: bool) -> io::Result<Self> {
         let mut c = Self {
             later: Vec::new(),
-            scan: None,
+            run: None,
             pos: None,
             key: Vec::new(),
             verify_membership,
         };
         if let Some(root) = level.root {
             if !level.only_piece {
-                level.descend(root, if rev { hi } else { lo }, rev, Some(&mut c.later))?;
+                level.descend(
+                    root,
+                    if scan.reverse { scan.upper } else { scan.lower },
+                    scan.reverse,
+                    Some(&mut c.later),
+                )?;
             }
-            c.scan = Some(RunCursor::new(
-                &level.loaded.as_ref().unwrap().rows,
-                lo,
-                hi,
-                rev,
-            ));
-            c.advance(level, lo, hi, rev)?;
+            c.run = Some(RunCursor::new(&level.loaded.as_ref().unwrap().rows, scan));
+            c.advance(level, scan)?;
         }
         Ok(c)
     }
-    fn advance(
-        &mut self,
-        level: &mut Level,
-        lo: Bound<&[u8]>,
-        hi: Bound<&[u8]>,
-        rev: bool,
-    ) -> io::Result<()> {
+    fn advance(&mut self, level: &mut Level, scan: Scan<'_>) -> io::Result<()> {
         self.pos = None;
         loop {
-            let Some(scan) = &mut self.scan else {
+            let Some(cursor) = &mut self.run else {
                 return Ok(());
             };
             let shard = level.loaded.as_mut().unwrap();
-            if let Some((row, key)) = scan.next(&mut shard.rows, lo, hi)? {
+            if let Some((row, key)) = cursor.next(&mut shard.rows, scan)? {
                 self.key.clear();
                 self.key.extend_from_slice(key);
                 if self.verify_membership
@@ -484,15 +481,15 @@ impl Cursor {
             }
             // Ascending/descending pieces are disjoint. The opposite bound
             // can terminate the scan before loading the next piece.
-            let finished = if rev {
-                match lo {
+            let finished = if scan.reverse {
+                match scan.lower {
                     Bound::Included(k) | Bound::Excluded(k) => {
                         k >= shard.descriptor.first.as_slice()
                     }
                     Bound::Unbounded => false,
                 }
             } else {
-                match hi {
+                match scan.upper {
                     Bound::Included(k) | Bound::Excluded(k) => {
                         k <= shard.descriptor.last.as_slice()
                     }
@@ -500,16 +497,11 @@ impl Cursor {
                 }
             };
             let Some(next) = self.later.pop().filter(|_| !finished) else {
-                self.scan = None;
+                self.run = None;
                 return Ok(());
             };
-            level.descend(next, Bound::Unbounded, rev, Some(&mut self.later))?;
-            self.scan = Some(RunCursor::new(
-                &level.loaded.as_ref().unwrap().rows,
-                lo,
-                hi,
-                rev,
-            ));
+            level.descend(next, Bound::Unbounded, scan.reverse, Some(&mut self.later))?;
+            self.run = Some(RunCursor::new(&level.loaded.as_ref().unwrap().rows, scan));
         }
     }
     fn value<'a>(&self, level: &'a mut Level) -> io::Result<Option<&'a [u8]>> {
@@ -525,49 +517,44 @@ impl Cursor {
     }
 }
 
-fn empty(lo: Bound<&[u8]>, hi: Bound<&[u8]>) -> bool {
-    use Bound::*;
-    match (lo, hi) {
-        (Unbounded, _) | (_, Unbounded) => false,
-        (Included(a), Included(b)) => a > b,
-        (Included(a) | Excluded(a), Included(b) | Excluded(b)) => a >= b,
-    }
-}
-
 type Change<'a> = (&'a Vec<u8>, &'a Option<Vec<u8>>);
 
-/// Call after checking for inverted or empty bounds, which a BTreeMap
-/// range can reject. Neither direction needs to collect the matching keys.
-fn ordered_changes<'a>(
-    delta: &'a Delta,
-    lo: Bound<&[u8]>,
-    hi: Bound<&[u8]>,
-    rev: bool,
-) -> impl Iterator<Item = Change<'a>> {
-    let mut changes = delta.range::<[u8], _>((lo, hi));
-    std::iter::from_fn(move || {
-        if rev {
-            changes.next_back()
-        } else {
-            changes.next()
+impl Scan<'_> {
+    const ALL: Self = Self::new(Bound::Unbounded, Bound::Unbounded, false);
+
+    fn is_empty(&self) -> bool {
+        use Bound::*;
+        match (self.lower, self.upper) {
+            (Unbounded, _) | (_, Unbounded) => false,
+            (Included(a), Included(b)) => a > b,
+            (Included(a) | Excluded(a), Included(b) | Excluded(b)) => a >= b,
         }
-    })
+    }
+
+    fn before(&self) -> Ordering {
+        if self.reverse {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        }
+    }
+
+    /// Check for empty or inverted bounds first, as a BTreeMap range can reject them.
+    fn changes<'a>(self, delta: &'a Delta) -> impl Iterator<Item = Change<'a>> {
+        let mut changes = delta.range::<[u8], _>((self.lower, self.upper));
+        std::iter::from_fn(move || self.next(&mut changes))
+    }
 }
 
 /// Merge the bounded, ordered changes with the immutable levels. The
 /// callback stops a limited scan without advancing or decoding another row.
 fn merge<'a>(
-    levels: &mut [&mut Level],
+    levels: &mut [Level],
     mut changes: impl Iterator<Item = Change<'a>>,
-    lo: Bound<&[u8]>,
-    hi: Bound<&[u8]>,
-    rev: bool,
+    scan: Scan<'_>,
     verify_membership: bool,
     mut emit: impl FnMut(&[u8], Option<&[u8]>) -> io::Result<bool>,
 ) -> io::Result<()> {
-    if empty(lo, hi) {
-        return Ok(());
-    }
     // One bit per immutable level. The delta competes separately, so even
     // a full manifest can advance every version of a key in one pass.
     if levels.len() > u64::BITS as usize {
@@ -575,14 +562,10 @@ fn merge<'a>(
     }
     let mut cursors = levels
         .iter_mut()
-        .map(|l| Cursor::start(l, lo, hi, rev, verify_membership))
+        .map(|l| Cursor::start(l, scan, verify_membership))
         .collect::<io::Result<Vec<_>>>()?;
     let mut change = changes.next();
-    let before = if rev {
-        Ordering::Greater
-    } else {
-        Ordering::Less
-    };
+    let before = scan.before();
     loop {
         let mut chosen = None;
         let mut advance = 0u64;
@@ -605,7 +588,7 @@ fn merge<'a>(
             return Ok(());
         };
         let value = match chosen {
-            Some(i) => cursors[i].value(levels[i])?,
+            Some(i) => cursors[i].value(&mut levels[i])?,
             None => change.unwrap().1.as_deref(),
         };
         if !emit(selected_key, value)? {
@@ -617,21 +600,19 @@ fn merge<'a>(
         while advance != 0 {
             let i = advance.trailing_zeros() as usize;
             advance &= advance - 1;
-            cursors[i].advance(levels[i], lo, hi, rev)?;
+            cursors[i].advance(&mut levels[i], scan)?;
         }
     }
 }
 
 pub(super) fn visit(
-    levels: &mut [&mut Level],
+    levels: &mut [Level],
     delta: &Delta,
-    lo: Bound<&[u8]>,
-    hi: Bound<&[u8]>,
+    scan: Scan<'_>,
     limit: usize,
-    rev: bool,
     emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
 ) -> io::Result<usize> {
-    if limit == 0 || empty(lo, hi) {
+    if limit == 0 || scan.is_empty() {
         return Ok(0);
     }
     if delta.is_empty()
@@ -640,50 +621,36 @@ pub(super) fn visit(
     {
         let shard = one.loaded.as_mut().unwrap();
         if shard.deletes.is_none() {
-            return if rev {
-                shard.rows.visit_reverse(lo, hi, limit, emit)
-            } else {
-                shard.rows.visit_forward(lo, hi, limit, emit)
-            };
+            return shard.rows.visit(scan, limit, emit);
         }
     }
-    let changes = ordered_changes(delta, lo, hi, rev);
-    visit_changes(levels, changes, lo, hi, limit, rev, emit)
+    let changes = scan.changes(delta);
+    visit_changes(levels, changes, scan, limit, emit)
 }
 
 /// Merge staged updates with the committed delta before consulting the
 /// levels. Only the next entry from each delta needs to be held. A staged
 /// deletion must still reach the level merge to suppress an older value.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "same scan as visit with a second delta"
-)]
 pub(super) fn visit_overlay(
-    levels: &mut [&mut Level],
+    levels: &mut [Level],
     delta: &Delta,
     overlay: &Delta,
-    lo: Bound<&[u8]>,
-    hi: Bound<&[u8]>,
+    scan: Scan<'_>,
     limit: usize,
-    rev: bool,
     emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
 ) -> io::Result<usize> {
     if overlay.is_empty() {
-        return visit(levels, delta, lo, hi, limit, rev, emit);
+        return visit(levels, delta, scan, limit, emit);
     }
     if delta.is_empty() {
-        return visit(levels, overlay, lo, hi, limit, rev, emit);
+        return visit(levels, overlay, scan, limit, emit);
     }
-    if limit == 0 || empty(lo, hi) {
+    if limit == 0 || scan.is_empty() {
         return Ok(0);
     }
-    let mut older = ordered_changes(delta, lo, hi, rev).peekable();
-    let mut newer = ordered_changes(overlay, lo, hi, rev).peekable();
-    let before = if rev {
-        Ordering::Greater
-    } else {
-        Ordering::Less
-    };
+    let mut older = scan.changes(delta).peekable();
+    let mut newer = scan.changes(overlay).peekable();
+    let before = scan.before();
     let changes = std::iter::from_fn(move || {
         let Some((a, _)) = older.peek() else {
             return newer.next();
@@ -700,20 +667,18 @@ pub(super) fn visit_overlay(
         }
         newer.next()
     });
-    visit_changes(levels, changes, lo, hi, limit, rev, emit)
+    visit_changes(levels, changes, scan, limit, emit)
 }
 
 fn visit_changes<'a>(
-    levels: &mut [&mut Level],
+    levels: &mut [Level],
     changes: impl Iterator<Item = Change<'a>>,
-    lo: Bound<&[u8]>,
-    hi: Bound<&[u8]>,
+    scan: Scan<'_>,
     limit: usize,
-    rev: bool,
     mut emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
 ) -> io::Result<usize> {
     let mut count = 0;
-    merge(levels, changes, lo, hi, rev, false, |key, value| {
+    merge(levels, changes, scan, false, |key, value| {
         if let Some(row) = value {
             emit(key, row)?;
             count += 1;
@@ -726,36 +691,19 @@ fn visit_changes<'a>(
 /// The full merge visits keys in every input, including tombstones and values
 /// shadowed by newer writes. Validate the Bloom bits on that same traversal.
 pub(super) fn visit_verified(
-    levels: &mut [&mut Level],
+    levels: &mut [Level],
     delta: &Delta,
     mut emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
     if !levels.iter().any(|level| level.membership.is_some()) {
-        return visit(
-            levels,
-            delta,
-            Bound::Unbounded,
-            Bound::Unbounded,
-            usize::MAX,
-            false,
-            emit,
-        )
-        .map(|_| ());
+        return visit(levels, delta, Scan::ALL, usize::MAX, emit).map(|_| ());
     }
-    merge(
-        levels,
-        delta.iter(),
-        Bound::Unbounded,
-        Bound::Unbounded,
-        false,
-        true,
-        |key, value| {
-            if let Some(value) = value {
-                emit(key, value)?;
-            }
-            Ok(true)
-        },
-    )
+    merge(levels, delta.iter(), Scan::ALL, true, |key, value| {
+        if let Some(value) = value {
+            emit(key, value)?;
+        }
+        Ok(true)
+    })
 }
 
 #[path = "live_levels_piece.rs"]
@@ -765,7 +713,7 @@ mod piece;
 pub(super) fn write_level(
     file: &mut File,
     delta: &Delta,
-    older: &mut [&mut Level],
+    older: &mut [Level],
     drop_tombstones: bool,
     codec: BlockCodec,
     filter: &mut WriterFilter,
@@ -784,7 +732,7 @@ pub(super) fn write_level(
 fn write_pieces(
     file: &mut File,
     delta: &Delta,
-    older: &mut [&mut Level],
+    older: &mut [Level],
     drop_tombstones: bool,
     target: usize,
     codec: BlockCodec,
@@ -799,45 +747,29 @@ fn write_pieces(
     let mut membership = None;
     if older.iter().any(|level| level.membership.is_some()) {
         let mut count = 0u64;
-        merge(
-            older,
-            delta.iter(),
-            Bound::Unbounded,
-            Bound::Unbounded,
-            false,
-            true,
-            |_, value| {
-                if !drop_tombstones || value.is_some() {
-                    count = count
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("compacted row count overflow"))?;
-                }
-                Ok(true)
-            },
-        )?;
+        merge(older, delta.iter(), Scan::ALL, true, |_, value| {
+            if !drop_tombstones || value.is_some() {
+                count = count
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("compacted row count overflow"))?;
+            }
+            Ok(true)
+        })?;
         if count != 0 {
             membership = Some(BulkFilter::for_rows(count)?);
         }
     }
-    merge(
-        older,
-        delta.iter(),
-        Bound::Unbounded,
-        Bound::Unbounded,
-        false,
-        false,
-        |key, value| {
-            if value.is_none() && drop_tombstones {
-                return Ok(true);
-            }
-            if let Some(filter) = &mut membership {
-                filter.insert(key);
-            }
-            pieces.push(key, value)?;
-            writer_filter.insert(key);
-            Ok(true)
-        },
-    )?;
+    merge(older, delta.iter(), Scan::ALL, false, |key, value| {
+        if value.is_none() && drop_tombstones {
+            return Ok(true);
+        }
+        if let Some(filter) = &mut membership {
+            filter.insert(key);
+        }
+        pieces.push(key, value)?;
+        writer_filter.insert(key);
+        Ok(true)
+    })?;
     pieces.finish(membership.as_ref())
 }
 
