@@ -64,6 +64,23 @@ the rename can see either the full record or its exact compact length.
 A later write in the same session authenticates any full v2 record before
 reclaiming its padding. A session with a v1 intent can publish a v2 outcome.
 
+## Release binary checks
+
+On 2026-12-27 (JST), `68ddd81d` passed the [standalone and replicated
+rehearsals](post-quantum.md#rehearsal) on macOS arm64. Two Linux arm64
+builds produced identical server, authority and CLI binaries. The
+[Linux standalone checks](post-quantum.md#platforms-and-builds) passed
+on arm64 and under x86-64 emulation, including a restart and verification
+of a local filesystem backup. Native x86-64 operation and cloud S3 backup
+and restore remain unverified.
+
+The macOS arm64 functional gate on `3515ad02` passed all 22 steps,
+including 4,731 workspace tests (200 ignored), 28 documentation tests
+and strict Clippy. The workspace count excludes six helper invocations.
+The three production binaries matched those from the `68ddd81d`
+rehearsals byte for byte. The changes since those builds were confined
+to tests and documentation.
+
 ## Service compatibility evidence
 
 Outbound HTTPS to Transit, S3 and OAuth JWKS requires [TLS 1.3 with
@@ -102,7 +119,10 @@ that day.
 On 2026-12-26 OpenBao 2.6.2 served Transit during the six-process
 ML-DSA-65 rehearsal with `ad6c9e31`. The separate `openbao_live` test
 passed on macOS arm64 with the all-features test binary from `cf790d11`.
-It used an isolated loopback server.
+It used an isolated loopback server. On 2026-12-27 the same test passed
+with the `68ddd81d` all-features binary. The replicated rehearsal also
+used OpenBao Transit during the upgrade, rotation and rollback. The
+`3515ad02` test binary also passed `openbao_live` on the same host.
 
 ```sh
 bao_binary="$(python3 scripts/fetch_openbao.py)"

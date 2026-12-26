@@ -319,6 +319,11 @@ refused writes for capacity and one old voter exited during shutdown. The
 repeat with the same binaries and more free disk space passed. The logs
 did not identify which capacity limit was reached.
 
+The 2026-12-27 macOS arm64 run with `68ddd81d` release binaries passed
+both rehearsals. It verified 32 documents and 30 handshakes on the
+standalone installation, then 108 handshakes, six key rotations and
+600 documents through each leader on the replicated installation.
+
 A separate cluster started with ECDSA identities. The new authority refused
 the old certificates, then refused ML-DSA-65 replacements that did not match
 the configured pin. Changing all three pins in the configuration left them
@@ -444,6 +449,40 @@ support in the identity provider and token verifier.
 
 ## Measured cost
 
+### ML-DSA-65 on Linux arm64
+
+On 2026-12-27 (JST), two runs of the optimized `tls_cost` example from
+`68ddd81d` used a six-CPU Linux arm64 VM on an Apple M1 Ultra. Each run
+interleaved 2,000 mutually authenticated handshakes per group in memory.
+Both ends used ML-DSA-65. The example uses X25519 alone as an in-memory
+comparison. Kasumi listeners require `X25519MLKEM768`.
+
+| Per handshake | X25519, runs 1 and 2 | X25519MLKEM768, runs 1 and 2 |
+|---|---|---|
+| Median client CPU | 211.2 and 209.4 µs | 235.1 and 232.1 µs |
+| Median server CPU | 207.8 and 207.6 µs | 220.8 and 220.6 µs |
+| Median combined CPU | 434.9 and 431.8 µs | 470.5 and 466.2 µs |
+| Sent by the client | 9,118 bytes | 10,302 bytes |
+| Sent by the server | 9,122 bytes | 10,210 bytes |
+
+Hybrid exchange added 35.6 and 34.4 µs to median combined CPU time and
+2,272 bytes to the handshake. With 1,000 idle connections, the two ends
+together used 47.6 KiB of Rust heap per connection with either group.
+
+The native client and server also ran over loopback in the VM. The guest
+one-minute load average was 1.3 at the start and 1.2 at the end. The host
+load average was about 74, so these latencies include scheduling delays.
+
+| Operation | Median, run 1 | Median, run 2 |
+|---|---|---|
+| Connect | 2.44 ms | 1.94 ms |
+| Connect and send one request | 3.59 ms | 2.91 ms |
+| Request on an open connection | 0.45 ms | 0.32 ms |
+| First answer after a listener restart | 1.06 ms | 0.98 ms |
+| 100 clients connecting at once, all answered | 42.34 ms | 43.17 ms |
+
+### Earlier ECDSA measurements
+
 **Historical measurements, 2026-12-23 to 2026-12-25.** The optimized builds
 below used ECDSA P-256 certificates at both ends. They measured the extra
 cost of hybrid key exchange before ML-DSA-65 became mandatory. The handshake
@@ -528,8 +567,9 @@ average of 120–375. It allowed 0.4 seconds per write and gave up on a round af
 | Kept stopped | Classical | 30 | 11 | 7.7 s |
 | Kept stopped | Hybrid | 30 | 10 | 7.9 s |
 
-Nothing was measured across a real network, on Linux x86-64 or on separate Linux
-hardware. Raft re-election was measured only on macOS. To measure connection
+The performance measurements cover memory and loopback on a single physical
+host. They exclude real network links and Linux x86-64. Raft re-election
+was measured only on macOS. To measure connection
 cost with the current ML-DSA-65 identities on your own host, run
 
 ```sh
@@ -544,6 +584,20 @@ on the host. Building needs a C compiler. Linux builds use the
 [validation image](../scripts/linux-validation.Dockerfile), which also builds
 the OpenSSL 3.5 libraries for the Python probes. The probes and test certificate
 generator use those libraries. Kasumi release binaries do not need them.
+
+On 2026-12-27 (JST), Linux arm64 and cross-compiled Linux x86-64 release
+binaries from `68ddd81d` ran in isolated containers in an arm64 VM. The
+x86-64 run used QEMU user-mode emulation. All three binaries on each target
+returned help successfully. The standalone server and CLI passed authenticated
+readiness, the MCP probe over mutual TLS, document readback and filesystem
+backup verification before and after restart. This exercise did not run an
+authority group on Linux or establish native x86-64 operation.
+
+Two clean arm64 builds used different source and Cargo home paths, the same
+locked inputs and the release path remapping flags. Each build generated its
+own dictionary from the verified IPADIC archive. Direct byte comparisons and
+SHA-256 hashes agreed for `kasumid`, `kasumi-authority` and `kasumictl`.
+Both builds used the same validation image in the same VM.
 
 On 2026-12-23, before the ML-DSA-65 requirement, Linux arm64 and macOS
 arm64 release binaries served live standalone installations. All three
