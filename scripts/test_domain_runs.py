@@ -600,8 +600,11 @@ class SoakTests(DomainFixture):
     def test_heartbeats_count_only_replies_received_before_each_second(self):
         rows = [{"received_elapsed_seconds": second, "verdict": verdict}
                 for second, verdict in ((.2, "ok"), (.9, "ok"), (1.0, "ok"), (1.5, "error"),
-                                        (2.2, "mismatch"), (2.9, "ok"))]
-        self.assertEqual(soak.heartbeat_rows(rows, 3, 1), [
+                                        (2.2, "mismatch"), (2.9, "ok"), (3.0, "error"),
+                                        (3.1, "mismatch"))]
+        beats, counts = soak.workload_summary(iter(rows), 3, 1)
+        self.assertEqual(counts, {"ok": 4, "error": 2, "mismatch": 2})
+        self.assertEqual(beats, [
             {"elapsed_seconds": 0, "successful_operations": 0, "unexpected_errors": 0, "integrity_mismatches": 0},
             {"elapsed_seconds": 1, "successful_operations": 2, "unexpected_errors": 0, "integrity_mismatches": 0},
             {"elapsed_seconds": 2, "successful_operations": 3, "unexpected_errors": 1, "integrity_mismatches": 0},

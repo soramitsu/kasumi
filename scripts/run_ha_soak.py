@@ -23,6 +23,7 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.no_site
 
 import argparse
 import hashlib
+from itertools import pairwise
 import json
 import os
 from pathlib import Path
@@ -265,18 +266,24 @@ def judge(attempt_id, request, reply):
     return "ok"
 
 
-def heartbeat_rows(rows, duration, interval):
-    """Each heartbeat counts the replies received before its nominal second."""
-    result, index = [], 0
+def workload_summary(rows, duration, interval):
+    """Count every reply, including those arriving after the final heartbeat."""
+    beats = []
+    beat_count = duration // interval + 1
     counts = {"ok": 0, "error": 0, "mismatch": 0}
-    for beat in range(duration // interval + 1):
-        while index < len(rows) and rows[index]["received_elapsed_seconds"] < beat * interval:
-            counts[rows[index]["verdict"]] += 1
-            index += 1
-        result.append({"elapsed_seconds": beat * interval, "successful_operations": counts["ok"],
-                       "unexpected_errors": counts["error"],
-                       "integrity_mismatches": counts["mismatch"]})
-    return result
+
+    def emit_through(second):
+        while len(beats) < beat_count and (elapsed := len(beats) * interval) <= second:
+            beats.append({"elapsed_seconds": elapsed, "successful_operations": counts["ok"],
+                          "unexpected_errors": counts["error"],
+                          "integrity_mismatches": counts["mismatch"]})
+
+    for row in rows:
+        # A reply exactly on a boundary counts toward the next heartbeat.
+        emit_through(row["received_elapsed_seconds"])
+        counts[row["verdict"]] += 1
+    emit_through(duration)
+    return beats, counts
 
 
 class Workload:
@@ -370,6 +377,11 @@ class Workload:
         require(not self.thread.is_alive(), "soak workload thread did not stop")
 
 
+def topology_member(node, process_id):
+    return {"id": node["id"], "role": node["role"], "group": node["group"],
+            "certificate_sha256": node["certificate"]["leaf_sha256"], "process_id": process_id}
+
+
 def execute(run, parameters, topology_path, plan_path, pause):
     target = run.bind()
     require(target == "aarch64-unknown-linux-gnu" or run.report["qualification"]
@@ -388,7 +400,7 @@ def execute(run, parameters, topology_path, plan_path, pause):
     membership = "membership-maintenance"
     maintenance[membership], member_requests = membership_commands(maintenance[membership], retain_request)
     profile = run.configuration("soak-profile", plan["profile"])
-    profile_sha256 = hashlib.sha256(profile.read_bytes()).hexdigest()
+    profile_sha256 = owned.sha256(profile)
     admitted = topology.inspect(Path(topology_path).resolve(strict=True), run.environment)
     require(owned.read(topology_file) == owned.read(Path(topology_path)),
             "HA topology plan changed while it was retained")
@@ -401,14 +413,10 @@ def execute(run, parameters, topology_path, plan_path, pause):
     duration, interval = parameters["duration_seconds"], parameters["heartbeat_seconds"]
     services = run.start_services(duration + interval, parameters["startup_seconds"],
                                   parameters["drain_seconds"])
-    members = {}
     for node in admitted["nodes"]:
-        members[node["id"]] = run.service(node["id"], [node["executable"]["path"], "serve",
-                                                       node["config"]], node["executable"])
-        run.report["topology"].append({
-            "id": node["id"], "role": node["role"], "group": node["group"],
-            "certificate_sha256": node["certificate"]["leaf_sha256"],
-            "process_id": members[node["id"]]})
+        executable = node["executable"]
+        process_id = run.service(node["id"], [executable["path"], "serve", node["config"]], executable)
+        run.report["topology"].append(topology_member(node, process_id))
     domain_run.durable_json(run.output / "topology-admission.json", admitted)
     details = {"duration_seconds": duration, "heartbeat_seconds": interval, "phases": None,
                "admission": owned.ref(run.output, run.output / "topology-admission.json"),
@@ -515,10 +523,10 @@ def execute(run, parameters, topology_path, plan_path, pause):
     topology.verify_unchanged(admitted, run.environment)
     for node in reversed(admitted["nodes"]):
         stopped.append(services.stop(node["id"]))
-    rows = [json.loads(line) for line in (run.output / "workload.jsonl").read_bytes().splitlines()]
-    beats = heartbeat_rows(rows, duration, interval)
+    with (run.output / "workload.jsonl").open("rb") as stream:
+        beats, counts = workload_summary(map(json.loads, stream), duration, interval)
     with (run.output / "heartbeats.jsonl").open("xb") as stream:
-        stream.write(b"".join(json.dumps(row).encode() + b"\n" for row in beats))
+        stream.writelines(json.dumps(row).encode() + b"\n" for row in beats)
         stream.flush()
         os.fsync(stream.fileno())
     # A failed run keeps the same raw facts as a passed one.
@@ -529,9 +537,9 @@ def execute(run, parameters, topology_path, plan_path, pause):
     run.save()
     for receipt in stopped:
         domain_run.service_disposition(receipt)
-    require(all(row["verdict"] == "ok" for row in rows)
+    require(counts["error"] == counts["mismatch"] == 0
             and all(later["successful_operations"] > earlier["successful_operations"]
-                    for earlier, later in zip(beats, beats[1:])),
+                    for earlier, later in pairwise(beats)),
             "soak workload had errors, mismatches or a stalled heartbeat")
     # Maintenance that finishes after the last measured second proves nothing
     # about the soak; the adapter applies the same bound to the same numbers.
@@ -590,6 +598,23 @@ def gate_details(root, report_path):
 
 # ---- Acceptance adapter: recompute the soak from retained raw evidence. ----
 
+def verified_workload(rows, replies, attempt_id, collection):
+    previous = 0.0
+    for index, row in enumerate(rows):
+        owned.exact(row, {"sequence", "session", "line", "sent_elapsed_seconds",
+                          "received_elapsed_seconds", "verdict"}, "soak workload row")
+        lines = replies.get(row["session"])
+        request = cycle_requests(attempt_id, collection, index // 2)[index % 2]
+        require(row["sequence"] == index and lines is not None
+                and type(row["line"]) is int and 0 <= row["line"] < len(lines)
+                and 0 <= row["sent_elapsed_seconds"] <= row["received_elapsed_seconds"]
+                and row["received_elapsed_seconds"] >= previous
+                and row["verdict"] == judge(attempt_id, request, lines[row["line"]]),
+                "soak workload row differs from its original session reply")
+        previous = row["received_elapsed_seconds"]
+        yield row
+
+
 def verify_domain(root, domain, files, configs, artifacts, candidates):
     import verify_release_acceptance as acceptance
 
@@ -646,9 +671,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
                 "soak daemon did not serve its installed configuration for the measured interval: "
                 + node["id"])
         paths[binary] = record["executable"]["path"]
-        members.append({"id": node["id"], "role": node["role"], "group": node["group"],
-                        "certificate_sha256": node["certificate"]["leaf_sha256"],
-                        "process_id": member["process_id"]})
+        members.append(topology_member(node, member["process_id"]))
     require(report["topology"] == members and domain["topology"] == members,
             "soak topology differs from the nine original daemons")
     # Sessions: candidate kasumictl, each ended by closing its input.
@@ -668,24 +691,12 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
     require(len(replies) >= 2 and names.count("workload") == len(replies),
             "soak workload never rotated its session or ran an unlisted one")
     # Recompute every verdict and heartbeat from the raw replies.
-    rows = list(acceptance.rows(custody, details["workload"]))
-    previous = 0.0
-    for index, row in enumerate(rows):
-        owned.exact(row, {"sequence", "session", "line", "sent_elapsed_seconds",
-                          "received_elapsed_seconds", "verdict"}, "soak workload row")
-        lines = replies.get(row["session"])
-        request = cycle_requests(report["attempt_id"], plan["collection"], index // 2)[index % 2]
-        require(row["sequence"] == index and lines is not None
-                and type(row["line"]) is int and 0 <= row["line"] < len(lines)
-                and 0 <= row["sent_elapsed_seconds"] <= row["received_elapsed_seconds"]
-                and row["received_elapsed_seconds"] >= previous
-                and row["verdict"] == judge(report["attempt_id"], request, lines[row["line"]]),
-                "soak workload row differs from its original session reply")
-        previous = row["received_elapsed_seconds"]
-    require(sum(len(lines) for lines in replies.values()) == len(rows),
+    rows = verified_workload(acceptance.rows(custody, details["workload"]), replies,
+                             report["attempt_id"], plan["collection"])
+    beats, counts = workload_summary(rows, duration, interval)
+    require(sum(map(len, replies.values())) == sum(counts.values()),
             "soak session replies are not all accounted for")
-    require(list(acceptance.rows(custody, details["heartbeats"]))
-            == heartbeat_rows(rows, duration, interval),
+    require(list(acceptance.rows(custody, details["heartbeats"])) == beats,
             "soak heartbeats differ from the recomputed raw workload")
     # Maintenance: the plan's exact candidate commands, inside the interval.
     commands = check_plan(plan, paths, installed=False)
@@ -694,20 +705,21 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
         reference = next(item["file"] for item in report["configurations"] if item["id"] == name)
         return Path(report["custody_root"]) / reference["path"], owned.read(retained[name])
 
+    def completed(step, command, binary="kasumid"):
+        receipt = receipts[step]
+        return (receipt["exit_code"] == 0 and receipt["record"]["command"] == command
+                and receipt["record"]["executable"]["sha256"] == domain["binaries"][binary])
+
     membership = "membership-maintenance"
     commands[membership], member_requests = membership_commands(commands[membership], original_request)
     archive_command = archive_observer(commands)
     for step in ("archive-baseline", "archive-progress"):
-        require(receipts[step]["exit_code"] == 0
-                and receipts[step]["record"]["command"] == archive_command
-                and receipts[step]["record"]["executable"]["sha256"] == domain["binaries"]["kasumid"],
+        require(completed(step, archive_command),
                 "soak archival observation differs from the planned audit stream")
     archive_progress(acceptance.json_reference(custody, logs["archive-baseline"]),
                      acceptance.json_reference(custody, logs["archive-progress"]))
     observe = [paths["kasumid"], "credential", "observe", plan["profile"]]
-    baseline = receipts["credential-baseline"]
-    require(baseline["exit_code"] == 0 and baseline["record"]["command"] == observe
-            and baseline["record"]["executable"]["sha256"] == domain["binaries"]["kasumid"],
+    require(completed("credential-baseline", observe),
             "soak credential baseline differs from the candidate observation")
     profile_sha256 = acceptance.sha256(retained["soak-profile"])
     previous_credential = credential_observation(
@@ -723,10 +735,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
         expected = commands[kind] if kind != RENEWAL else [observe] * len(observed)
         require(0 < event["elapsed_seconds"] <= event["finished_elapsed_seconds"] < duration
                 and event["steps"] == observed and len(observed) == len(expected)
-                and all(receipts[step]["record"]["command"] == command
-                        and receipts[step]["exit_code"] == 0
-                        and receipts[step]["record"]["executable"]["sha256"]
-                        == domain["binaries"][Path(command[0]).name]
+                and all(completed(step, command, Path(command[0]).name)
                         for step, command in zip(observed, expected)),
                 "soak maintenance did not run its planned candidate commands in the interval: "
                 + kind)
@@ -747,8 +756,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
             verified = {}
             for op, argv in backup_readback(create, created).items():
                 step = "backup-proof-" + op
-                require(receipts[step]["record"]["command"] == argv and receipts[step]["exit_code"] == 0
-                        and receipts[step]["record"]["executable"]["sha256"] == domain["binaries"]["kasumid"],
+                require(completed(step, argv),
                         "soak backup readback differs from the original session")
                 verified[op] = acceptance.json_reference(custody, logs[step])
             check_completed_backup(create, created, owned.read(retained["soak-checkpoint"]), verified,
