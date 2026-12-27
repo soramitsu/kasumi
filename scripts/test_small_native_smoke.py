@@ -249,6 +249,27 @@ class SmokeTests(unittest.TestCase):
         return smoke.Runner(SimpleNamespace(output=root, stop_timeout=1, command_timeout=1,
                                             ready_timeout=1, execution_description="pure mocked tests"))
 
+    def test_init_holds_all_three_ports_until_failure_and_then_releases_them(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = self.runner(Path(directory))
+            runner.binaries = {"kasumid": "never-executed"}
+            listeners = [Mock() for _ in range(3)]
+            for port, listener in enumerate(listeners, 19443):
+                listener.getsockname.return_value = ("127.0.0.1", port)
+
+            def fail_init(installation, network):
+                for listener in listeners:
+                    listener.bind.assert_called_once_with(("127.0.0.1", 0))
+                    listener.close.assert_not_called()
+                raise OSError("init failed")
+
+            with patch.object(smoke.socket, "socket", side_effect=listeners), \
+                    patch.object(runner, "initialize_installation", side_effect=fail_init), \
+                    self.assertRaisesRegex(OSError, "init failed"):
+                runner.exercise()
+            for listener in listeners:
+                listener.close.assert_called_once_with()
+
     def test_init_retains_explicit_private_audit_map_and_rejects_obsolete_output(self):
         for output_shape in ("exact", "missing", "empty", "legacy", "changed"):
             with self.subTest(output_shape=output_shape), tempfile.TemporaryDirectory() as directory:
@@ -276,6 +297,10 @@ class SmokeTests(unittest.TestCase):
                     evidence = smoke.read_json(root / "evidence.json")["tenant_audit_placements"]
                     self.assertEqual(evidence["placements"], placements)
                     self.assertEqual(evidence["sha256"], smoke.sha256(selected))
+                    network_file = command[command.index("--network") + 1]
+                    self.assertEqual(Path(network_file).read_bytes(), json.dumps(network, sort_keys=True).encode())
+                    self.assertEqual(runner.record["standalone_network"], {
+                        "file": str(network_file), "network": network, "sha256": smoke.sha256(network_file)})
                     config = {"mode": "standalone", "serving_authorities": {}, "replication": None,
                               "persistent_disk": {"directory_policy": runner.record["directory_policy"]["policy"],
                                                   "file_allocation_policy": runner.record["file_allocation_policy"]["policy"]},

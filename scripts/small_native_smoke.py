@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from contextlib import ExitStack
 import datetime as dt
 import hashlib
 import http.client
@@ -44,11 +45,8 @@ def require(condition, message):
 
 
 def sha256(path):
-    digest = hashlib.sha256()
     with Path(path).open("rb") as source:
-        for block in iter(lambda: source.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
 def utc_now():
@@ -104,11 +102,11 @@ def private_inventory(root):
         require(not stat.S_ISLNK(info.st_mode), "private installation contains a symbolic link")
         require(info.st_uid == os.getuid() and info.st_mode & 0o077 == 0,
                 "private installation has wrong ownership or permissions: " + str(path))
-        require(stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode),
-                "private installation contains a special file")
+        regular = stat.S_ISREG(info.st_mode)
+        require(regular or stat.S_ISDIR(info.st_mode), "private installation contains a special file")
         entry = {"mode": oct(stat.S_IMODE(info.st_mode)), "uid": info.st_uid,
-                 "kind": "file" if path.is_file() else "directory"}
-        if path.is_file():
+                 "kind": "file" if regular else "directory"}
+        if regular:
             entry.update(bytes=info.st_size, sha256=sha256(path))
         result[str(path.relative_to(root))] = entry
     return result
@@ -365,6 +363,13 @@ class Runner:
     def persist(self):
         write_json(self.output / "evidence.json", self.record)
 
+    def retain_input(self, name, field, value, *, raw=None):
+        """Keep supplied policy bytes verbatim and encode generated settings deterministically."""
+        path = self.output / "provenance" / (name.replace("_", "-") + ".json")
+        private_write(path, json.dumps(value, sort_keys=True).encode() if raw is None else raw)
+        self.record[name] = {"file": str(path), "sha256": sha256(path), field: value}
+        return path
+
     def cleanup_child(self, child, *, propagate):
         def attempt(action):
             try:
@@ -407,28 +412,23 @@ class Runner:
         require(re.fullmatch(r"[0-9a-f]{40}", commit) is not None, "unexpected source commit identity")
         tree = git("rev-parse", commit + "^{tree}").decode().strip()
         lock = git("show", commit + ":Cargo.lock")
+        lock_digest = hashlib.sha256(lock).hexdigest()
         evidence_bytes = read_bounded(self.args.build_evidence, 128 << 20, "build evidence exceeds input bound")
         evidence = json.loads(evidence_bytes)
-        artifacts = validate_build_evidence(evidence, commit, tree, hashlib.sha256(lock).hexdigest())
+        artifacts = validate_build_evidence(evidence, commit, tree, lock_digest)
         provenance = self.output / "provenance"
         provenance.mkdir(mode=0o700)
         private_write(provenance / "build-evidence.json", evidence_bytes)
         private_write(provenance / "Cargo.lock", lock)
 
-        def retain_policy(name, raw, policy):
-            path = provenance / (name.replace("_", "-") + ".json")
-            private_write(path, raw)
-            self.record[name] = {"file": str(path), "sha256": sha256(path), "policy": policy}
-            return path
-
-        self.directory_policy_file = retain_policy(
-            "directory_policy", *load_directory_policy(self.args.directory_policy))
-        self.file_allocation_policy_file = retain_policy(
-            "file_allocation_policy", *load_file_allocation_policy(self.args.file_allocation_policy))
+        raw, directory = load_directory_policy(self.args.directory_policy)
+        self.directory_policy_file = self.retain_input("directory_policy", "policy", directory, raw=raw)
+        raw, allocation = load_file_allocation_policy(self.args.file_allocation_policy)
+        self.file_allocation_policy_file = self.retain_input("file_allocation_policy", "policy", allocation, raw=raw)
         collection = git("show", commit + ":benchmarks/capacity-collection.json")
         require(json.loads(collection)["name"] == "capacity", "unexpected source collection schema")
         private_write(self.output / "collection.json", collection)
-        self.record.update(source_commit=commit, source_tree=tree, lockfile_sha256=hashlib.sha256(lock).hexdigest(),
+        self.record.update(source_commit=commit, source_tree=tree, lockfile_sha256=lock_digest,
                            source_repository=str(self.args.repository),
                            build_evidence_sha256=sha256(provenance / "build-evidence.json"),
                            build_overall_status=evidence.get("status"),
@@ -566,18 +566,12 @@ class Runner:
             self.persist()
 
     def initialize_installation(self, installation, network):
-        network_file = self.output / "provenance/standalone-network.json"
-        private_write(network_file, json.dumps(network, sort_keys=True).encode())
-        self.record["standalone_network"] = {
-            "file": str(network_file), "sha256": sha256(network_file), "network": network}
+        network_file = self.retain_input("standalone_network", "network", network)
         placements = {
             "__kasumi_control": {"kind": "local_replica_only"},
             "capacity-smoke": {"kind": "local_replica_only"},
         }
-        placements_file = self.output / "provenance/tenant-audit-placements.json"
-        private_write(placements_file, json.dumps(placements, sort_keys=True).encode())
-        self.record["tenant_audit_placements"] = {
-            "file": str(placements_file), "sha256": sha256(placements_file), "placements": placements}
+        placements_file = self.retain_input("tenant_audit_placements", "placements", placements)
         self.persist()
         self.command("init", [self.binaries["kasumid"], "init", "--mode", "standalone", installation,
                               "--directory-policy", self.directory_policy_file,
@@ -604,12 +598,11 @@ class Runner:
     def exercise(self):
         daemon = self.binaries["kasumid"]
         installation = self.output / "installation"
-        held = []
-        try:
+        with ExitStack() as held:
             ports = {}
             for name in ("native", "admin", "mcp"):
                 listener = socket.socket()
-                held.append(listener)
+                held.callback(listener.close)
                 listener.bind(("127.0.0.1", 0))
                 ports[name] = listener.getsockname()[1]
             network = {
@@ -633,9 +626,6 @@ class Runner:
             self.record["ports"] = ports
             write_json(self.output / "installation-initial.json", private_inventory(installation))
             self.command("check-config", [daemon, "check-config", self.config_file])
-        finally:
-            for listener in held:
-                listener.close()
         # Ports cannot be inherited by these binaries; a bind race is retained
         # as a failed startup, never repaired by silently changing identities.
         self.start("daemon-initial")
@@ -651,18 +641,21 @@ class Runner:
                                            "create-collection", self.output / "collection.json"])
         run_id = str(uuid.uuid4())
         corpus = self.output / "capacity.json"
-        write_json(corpus, capacity_config(profile, run_id))
-        self.record["corpus"] = capacity_config(profile, run_id)["corpus"]
+        capacity = capacity_config(profile, run_id)
+        write_json(corpus, capacity)
+        self.record["corpus"] = capacity["corpus"]
         load = self.output / "load"
         self.command("load", [self.binaries["kasumi-bench-capacity"], corpus, "load", load, "--allow-writes"])
         result = driver_result(load, corpus, self.record["binaries"]["kasumi-bench-capacity"]["sha256"])
         digest = result["observed_sha256"]
         before = sha256(profile["bearer_file"])
         renewal = read_json(self.command("renew", [daemon, "credential", "renew", profile_file]))
-        require(renewal["family_id"] == profile["family_id"] and sha256(profile["bearer_file"]) != before,
-                "credential renewal did not update its exact installed token file")
+        renewal_error = "credential renewal did not update its exact installed token file"
+        require(renewal["family_id"] == profile["family_id"], renewal_error)
+        after = sha256(profile["bearer_file"])
+        require(after != before, renewal_error)
         self.record["renewal"] = {"family_id": renewal["family_id"], "expires_at_ms": renewal["expires_at_ms"],
-                                   "before_file_sha256": before, "after_file_sha256": sha256(profile["bearer_file"])}
+                                   "before_file_sha256": before, "after_file_sha256": after}
         self.verify("verify-renewed", corpus, digest)
         # Native tokens are bound to their certificates and refused on MCP;
         # the installation's MCP credential has MCP's own audience.
