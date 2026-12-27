@@ -8,9 +8,11 @@ break classical key exchange. There is no fallback to a classical group.
 Kasumi also requires [ML-DSA-65](https://csrc.nist.gov/pubs/fips/204/final)
 for its TLS certificate keys, certificate signatures and handshake signatures.
 This includes installation CAs, servers and clients. New standalone
-installations issue these certificates automatically. For an existing
-classical installation, [plan downtime and replace the trust material](#upgrade)
-before starting the new servers.
+installations issue these certificates automatically. A classical standalone
+installation needs [offline CA replacement](#standalone-with-a-classical-ca).
+For a [replicated cluster with classical identities](#replicated-installations),
+keep the existing quorum running. This release has no supported migration
+for that configuration.
 
 External HTTPS providers may use classical signatures. Local access tokens
 and signed application records still use Ed25519. See
@@ -174,13 +176,18 @@ peer identity constraints **before** stopping any processes.
 
 ### Prepare the recovery point
 
+Use these steps only for a supported upgrade path. Stop here if any
+replicated group still uses classical identities.
+
 1. Inventory all CA files, keys, certificate pins, client allowlists, profiles,
    credential bindings and external copies. Record the installation identity
    and current incarnation independently.
-2. Drain application writes. Take and verify a backup. In a replicated
-   deployment, use a voter that leads both the tenant and Control. Some older
+2. Drain application writes. Take and verify a backup. With colocated
+   voters, select a voter that leads both the tenant and Control. Some older
    versions stopped a voter when another voter led Control. See
-   [Control leadership](backup-sessions.md#control-leadership).
+   [Control leadership](backup-sessions.md#control-leadership). With dedicated
+   groups, use the tenant leader and verify the
+   [remote Control backup binding](operations.md#backup-bindings-on-dedicated-data-and-control-members).
 3. Stop clients, credential watchers and daemons. Resolve any pending
    certificate rotation or local recovery with the old version first.
    Record the final recovery point. Preserve a consistent offline copy of
@@ -224,19 +231,67 @@ until rotation finishes. The command needs them to match existing bindings.
 
 ### Replicated installations
 
-Approved peer pins are durable and immutable. Editing the configured pin,
-reissuing a leaf with the same key or restarting all processes with new
-certificates cannot replace an approved peer identity. The normal
-[membership workflow](administration.md#membership-replacement) requires
-mutually compatible peers to replicate and catch up before changing voters.
+**Keep a classical cluster in service.** Neither staged voter replacement
+nor a coordinated restart with new certificates provides a supported
+ECDSA-to-ML-DSA-65 migration. The [successful replicated rehearsal](#rehearsal)
+started with ML-DSA-65 peers. The standalone stopped rotation command cannot
+move a replicated cluster.
 
-There is no general rolling upgrade from classical peers to ML-DSA-only
-peers. Do not stop a working quorum on the assumption that a binary swap will
-migrate it. Before scheduling the outage, establish and rehearse a supported
-transition for each authority, Control and tenant group, including every
-pinned route and required quorum. If no such transition is available, keep
-the existing deployment in service. Never edit persisted topology, reduce
-membership or reactivate a retired source to complete a migration.
+Use clients compatible with the running cluster to inventory three separate
+approvals before scheduling an upgrade. A leaf pin hashes the entire
+certificate, so reissuing it with the same key changes its identity.
+
+- **Data and Control replication.** Compare each group's applied voters
+  with its approved routes, failure domains and peer pins.
+  `kasumictl --profile <profile> manage <request.json>` with
+  `{"operation":"status"}` reports local committed state. The
+  [membership workflow](administration.md#membership-replacement) requires
+  a compatible learner to catch up before promotion. An ML-DSA-only learner
+  cannot authenticate to ECDSA-only peers. `approve_peer_pool` preserves
+  every existing approved node and its full pin set. On a dedicated
+  Control voter, check both the
+  [local replication pool](../crates/kasumi-server/src/administration_topology.rs)
+  and the separate
+  [remote Data catalog](control-recovery.md#installed-dispatch) for each
+  target before planning recovery.
+- **Authority replication.** Use
+  `kasumictl --config <authority-client.json> authority-maintenance <request.json>`
+  with `{"kind":"configuration"}` to read the operational membership.
+  The [Authority service](../crates/kasumi-authority/src/maintenance_service.rs)
+  checks installed members against committed identities. `enroll_learner`,
+  `replace_voters` and `revoke_member` change the Authority group. They
+  cannot reissue a tenant's serving identity.
+- **Tenant serving leases.** Even if a replacement peer already has both
+  leaf pins approved for replication, the [Data service](../crates/kasumi-server/src/serving_runtime.rs)
+  presents one exact TLS leaf to Authority. Each enrolled `NodeIdentity`
+  binds the node ID, physical verifier, principal and leaf digest. The
+  [enrollment protocol](../crates/kasumi-types/src/authority_protocol.rs)
+  rejects duplicate node IDs. The [issuer](../crates/kasumi-authority/src/state.rs)
+  checks that exact identity on lease acquisition and rejects a second
+  enrollment for an existing tenant. A listener reload, bearer renewal or
+  signer rotation cannot replace that binding.
+
+[Control recovery](control-recovery.md) can activate a new tenant incarnation.
+It requires an authenticated Control quorum, an independent issuer quorum
+and approved targets. It cannot repair a loss of trust among the voters
+needed to authorize recovery. Never edit persisted topology, reduce quorum
+or reactivate a fenced source to complete a migration.
+
+#### Evidence required for a future transition
+
+A migration needs an authenticated way to authorize each replacement
+identity while the old quorums can still act. It must bind the old and new
+identities, preserve the voter sets or use normal quorum changes, and
+prevent stale leases or replay from restoring an old identity. Include
+verifier and callback routes, backup access and credential bindings.
+
+Rehearse on an isolated ECDSA installation with three Data, three Control
+and three Authority processes. Interrupt each durable transition, exercise
+leader loss and prove the pre-commit rollback and post-commit recovery
+paths. After cold restart, verify fresh leases, denied old identities,
+acknowledged writes and receipts, audit continuity and backup restoration.
+The candidate binaries must enforce the hybrid exchange and ML-DSA-65
+policy throughout the exercise.
 
 ### After the switch
 
