@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -527,6 +528,120 @@ class LimitAndOutputTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cap.project(rows, 1.0, 3.0, ["n", "other"])
 
+    def test_projection_keeps_stopped_disk_peaks_and_requires_two_distinct_live_rows(self):
+        def sample(elapsed, rss):
+            return {"elapsed_seconds": elapsed, "disk": {"n": {"persistent_bytes": 100,
+                                                              "scratch_bytes": 50 if not rss else 5}},
+                    "processes": [{"node": "n", "rss_bytes": size} for size in rss]}
+
+        stopped = sample(2.0, [])
+        live = sample(1.0, [12, 17])
+        for rows in ([stopped, sample(3.0, [])], [live, stopped], [live, sample(3.0, [0])], [live, live]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "two live RSS"):
+                cap.project(rows, 1.0, 3.0, ["n"])
+        projected = cap.project([live, stopped, sample(3.0, [9])], 1.0, 3.0, ["n"])
+        self.assertEqual([row["rss_bytes"] for row in projected], [17, 0, 9])
+        self.assertEqual(projected[1]["allocated_disk_bytes"], 150)
+        with self.assertRaisesRegex(ValueError, "maintenance_workspace_bytes"):
+            cap.within_limits(projected, {"maintenance_workspace_bytes": 49})
+
+    def test_boundary_follows_measured_ha_servers_through_replacement(self):
+        first = {"name": "data-0001", "node": "data", "rss_bytes": 12}
+        old = {"name": "old-0002", "node": "old", "rss_bytes": 17}
+        new = {"name": "new-0003", "node": "new", "rss_bytes": 19}
+        active = {"data-0001": "data", "new-0003": "new"}
+        cap.check_boundary_sample({"processes": [first, old]}, {"data-0001": "data", "old-0002": "old"})
+        cap.check_boundary_sample({"processes": [first, new]}, active)
+        for processes in ([first], [first, old], [first, first, new], [first, {**new, "rss_bytes": 0}]):
+            with self.subTest(processes=processes), self.assertRaisesRegex(ValueError, "boundary"):
+                cap.check_boundary_sample({"processes": processes}, active)
+        disk = {node: {"persistent_bytes": 5, "scratch_bytes": 1} for node in ("data", "old", "new")}
+        rows = [{"elapsed_seconds": 1.0, "processes": [first, old], "disk": disk},
+                {"elapsed_seconds": 2.0, "processes": [first, new], "disk": disk}]
+        self.assertEqual([r["rss_bytes"] for r in cap.project(rows, 1.0, 2.0, list(disk))], [17, 19])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux scratch descriptor accounting")
+    def test_linux_sampler_counts_owned_unlinked_scratch_once_and_releases_closed_files(self):
+        with tempfile.TemporaryDirectory() as work:
+            scratch = Path(work) / "scratch"
+            scratch.mkdir()
+            log = Path(work) / "samples.jsonl"
+            sampler = cap.Sampler(log, iter([1.0, 2.0]).__next__, {"n": {"persistent": [], "scratch": str(scratch)}})
+            program = """
+import os, sys
+def opened(path, keep=False):
+    stream = open(path, 'xb')
+    if not keep:
+        os.unlink(path)
+    stream.write(b'x' * 65536)
+    stream.flush()
+    os.fsync(stream.fileno())
+    return stream
+hidden = opened('scratch/kasumi-scratch-hidden')
+duplicate = os.dup(hidden.fileno())
+other = opened('outside')
+named = opened('scratch/named', keep=True)
+print(os.fstat(hidden.fileno()).st_blocks * 512, flush=True)
+sys.stdin.readline()
+hidden.close()
+os.close(duplicate)
+print('closed', flush=True)
+sys.stdin.read()
+"""
+            with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-c", program], cwd=work, start_new_session=True,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                hidden = int(child.stdout.readline())
+                self.assertGreater(hidden, 0)
+                named = cap.allocated_bytes(scratch)
+                sampler.track("server", "n", child.pid, cap.gate_process.leader_identity(child.pid)["birth"])
+                sampler.sample(boundary=True)
+                child.stdin.write(b"close\n")
+                child.stdin.flush()
+                self.assertEqual(child.stdout.readline(), b"closed\n")
+                sampler.sample(boundary=True)
+                child.communicate(timeout=10)
+            self.assertEqual([r["disk"]["n"]["scratch_bytes"] for r in cap.raw_samples(log)], [named + hidden, named])
+
+    def test_sample_clock_precedes_a_disk_walk_that_outlives_the_server(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "samples.jsonl"
+            clock = mock.Mock(return_value=1.0)
+            sampler = cap.Sampler(path, clock, {"n": {"persistent": [], "scratch": work}})
+            sampler.track("server", "n", 42, "original")
+
+            def walk(_):
+                # The server drains at t=2 after RSS was collected.
+                clock.return_value = 3.0
+                return 123
+
+            with mock.patch.object(cap.gate_process, "leader_identity", return_value={"group": 42, "birth": "original"}), \
+                    mock.patch.object(cap, "resident_bytes", return_value=456), \
+                    mock.patch.object(cap, "anonymous_scratch", return_value={}), \
+                    mock.patch.object(cap, "allocated_bytes", side_effect=walk):
+                self.assertEqual(sampler.sample(), 1.0)
+            self.assertEqual(cap.raw_samples(path)[0]["processes"][0]["rss_bytes"], 456)
+
+    def test_sampler_observes_live_process_and_refuses_missing_identity_at_boundary(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "samples.jsonl"
+            sampler = cap.Sampler(path, iter([1.0, 2.0, 3.0, 4.0]).__next__,
+                                  {"n": {"persistent": [], "scratch": work}})
+            program = "import sys; print('ready', flush=True); sys.stdin.read()"
+            with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-c", program], start_new_session=True,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                self.assertEqual(child.stdout.readline(), b"ready\n")
+                birth = cap.gate_process.leader_identity(child.pid)["birth"]
+                sampler.track("server", "n", child.pid, birth)
+                sampler.sample(boundary=True)
+                sampler.sample(boundary=True)
+                child.communicate(timeout=10)
+            sampler.sample()
+            with self.assertRaisesRegex(ValueError, "boundary"):
+                sampler.sample(boundary=True)
+            rows = cap.raw_samples(path)
+            self.assertTrue(all(row["processes"][0]["rss_bytes"] > 0 for row in rows[:2]))
+            self.assertEqual([row["processes"] for row in rows[2:]], [[], []])
+
     def test_pressure_replies_accept_exact_bodies_or_the_capacity_refusal_only(self):
         corpus = {"run_id": RUN_ID, "seed_sha256": "12" * 32, "collection": "capacity", "documents": 5,
                   "document_bytes": 256, "batch_documents": 1}
@@ -760,6 +875,12 @@ class HARecoveryTests(unittest.TestCase):
             initial = cap.backup_session(io, "filesystem-backup", "disk", "/kasumid", "/source-operator", TENANT, INCARNATION, 20)
             self.assertEqual(ha.recover_and_verify(io, plan, RUN_ID, TENANT, INCARNATION, initial, "/status",
                                                    {"/target-node": "target"}, controls, native, verify), ["target"])
+            # Replay checks strict chronological order. The S3 backup belongs
+            # to the first recovered generation, after replacement and restore.
+            self.assertEqual(cap.HA_OPERATIONS[:6], ("snapshot", "compaction", "restart", "filesystem-backup",
+                                                      "retained-read-pressure", "follower-replacement"))
+            self.assertEqual(io.mark.call_args_list, [mock.call(op, edge) for op in cap.HA_OPERATIONS[6:]
+                                                      for edge in ("started", "finished")])
             self.assertEqual(backups, [("/source-operator", "disk"),
                                        (str(Path(work) / "ops/filesystem-restore/operator-11.json"), "objects")])
             fs_verify, s3_verify = (verify.call_args_list[i].args[1] for i in [0, 2])
@@ -899,6 +1020,23 @@ class ReplayTests(unittest.TestCase):
         entry = self.facts["report"]["details"]["operations"]["compaction"]
         entry["resources"] = owned.ref(self.facts["custody"], self.facts["custody"] / entry["resources"]["path"])
         self.rejected()
+
+    def test_restore_command_cannot_substitute_for_reopened_server_sample(self):
+        details = self.facts["report"]["details"]
+        entry = details["operations"]["s3-restore"]
+        path = self.facts["custody"] / details["samples"]["path"]
+        rows = cap.raw_samples(path)
+        reopened, = [row for row in rows if row["elapsed_seconds"] == entry["finished"]]
+        reopened["processes"] = []
+        path.write_bytes(b"".join(cap.canonical(row) + b"\n" for row in rows))
+        details["samples"] = owned.ref(self.facts["custody"], path)
+        # The original server and the stopped restore command still give two live rows.
+        projected = cap.project(rows, entry["started"], entry["finished"], ["node"])
+        result = self.facts["custody"] / entry["resources"]["path"]
+        result.write_bytes(cap.projection_bytes(projected))
+        entry["resources"] = owned.ref(self.facts["custody"], result)
+        with self.assertRaisesRegex(ValueError, "boundary lacks live RSS"):
+            replay(self.facts)
 
     def test_sample_naming_another_process_is_rejected(self):
         path = self.facts["custody"] / "resources" / "samples.jsonl"

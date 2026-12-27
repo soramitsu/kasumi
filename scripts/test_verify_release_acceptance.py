@@ -665,6 +665,24 @@ class AcceptanceTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 acceptance.check_capacity(self.root, value, "capacity-ha")
 
+    def test_capacity_requires_multiple_live_rss_samples_even_across_stops(self):
+        value = self.capacity()
+        operation = next(op for op in value["operations"] if op["id"] == "restart")
+        limits = operation["limits"]
+        samples = [{"elapsed_seconds": i, **limits, "rss_bytes": size} for i, size in enumerate((10, 0, 12))]
+        operation["resources"] = self.lines("restart.jsonl", samples)
+        acceptance.check_capacity(self.root, value, "capacity-ha")
+        samples[1]["allocated_disk_bytes"] += 1
+        operation["resources"] = self.lines("restart.jsonl", samples)
+        with self.assertRaisesRegex(ValueError, "exceeds admitted limit"):
+            acceptance.check_capacity(self.root, value, "capacity-ha")
+        samples[1]["allocated_disk_bytes"] -= 1
+        for index in (0, 2):
+            samples[index]["rss_bytes"] = 0
+            operation["resources"] = self.lines("restart.jsonl", samples)
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, "multiple live RSS"):
+                acceptance.check_capacity(self.root, value, "capacity-ha")
+
     def test_soak_requires_real_full_interval_unbroken_workload_and_maintenance(self):
         value = self.soak()
         acceptance.check_soak(self.root, value, 86400)

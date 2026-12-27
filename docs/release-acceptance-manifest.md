@@ -236,8 +236,13 @@ The structural workload validators enforce:
   snapshot, compaction, restart, filesystem/S3 backup/restore, retained-read,
   and HA follower-replacement operation needs exhaustive contiguous integrity
   batches of at most 256 documents, matching hashes, complete bytes, and
-  multiple actual RSS/disk/workspace samples within recorded limits. Each operation
-  references its original installed `verify` events and integrity journal. The
+  multiple actual RSS/disk/workspace samples within recorded limits. Both
+  boundaries must observe every active measured server. Stopped intervals
+  retain their disk peaks and do not count toward the two live RSS readings.
+  On the Linux reference host the sampler also counts unlinked scratch files
+  held open by the measured processes, once per device and inode. Run it
+  with access to those processes’ descriptor metadata in the same mount
+  namespace. Each operation references its original installed `verify` events and integrity journal. The
   verifier replays each prefix and binds the complete observed digest to the
   measured corpus, driver, platform and integrity file.
   In the HA run, a filesystem recovery publishes the first target generation.

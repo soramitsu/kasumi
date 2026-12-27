@@ -733,7 +733,7 @@ def check_capacity(root, details, kind):
         require(limits["maintenance_workspace_bytes"] <= size // 4, "maintenance workspace is not bounded below corpus size")
         retention = uint(operation["read_retention_budget_bytes"], "read retention budget", 1)
         require(retention <= size // 4, "retained-read budget must be substantially smaller than corpus")
-        count = 0
+        live_samples = 0
         previous = -1
         for sample in rows(root, operation["resources"]):
             exact(sample, {"elapsed_seconds", *limits}, "resource sample")
@@ -742,8 +742,9 @@ def check_capacity(root, details, kind):
             previous = observed
             for key, ceiling in limits.items():
                 require(uint(sample[key], key) <= ceiling, "measured resource exceeds admitted limit")
-            count += 1
-        require(count >= 2, "resource peaks require multiple actual samples")
+            if sample["rss_bytes"] > 0:
+                live_samples += 1
+        require(live_samples >= 2, "resource peaks require multiple live RSS samples")
 
 
 def check_soak(root, details, elapsed):
