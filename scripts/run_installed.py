@@ -58,9 +58,7 @@ class Live:
         self.attempt = run.attempt_id
         self.daemon = None
         self.count = 0
-        self.times = {}
         self.witness = {}
-        self.checked = []
 
     def input(self, name, obj):
         path = self.output / (name + ".json")
@@ -75,7 +73,6 @@ class Live:
             scenario=scenario,
             expected_exit=expected,
         )
-        self.checked.append(name)
         return data.read_bytes()
 
     def stderr(self, name):
@@ -93,7 +90,6 @@ class Live:
             self.daemon == f"daemon-{self.count:04d}",
             "unexpected installed process ordinal",
         )
-        self.checked.append(self.daemon)
 
     def stop(self, scenario=None):
         record = self.run.services.stop("daemon", 180)
@@ -163,6 +159,9 @@ def lifecycle(run):
     )
     root = private / "installation"
     profiles = root / "profiles"
+    default = profiles / "default.json"
+    operator = profiles / "operator.json"
+    control = profiles / "control.json"
     config = root / "kasumi.json"
     run.config = config
     prog = run.binary
@@ -170,11 +169,8 @@ def lifecycle(run):
     python = [p["python"], "-I", "-B", "-S"]
     helper = [*python, str(run.source / RUNNER), "helper"]
 
-    def command(name, args, scenario=None, expected=0):
-        return run.command(name, list(map(str, args)), scenario, expected)
-
     def obj(name, args, scenario=None, expected=0):
-        return json.loads(command(name, args, scenario, expected))
+        return json.loads(run.command(name, args, scenario, expected))
 
     def observation(name, op, *values, scenario=None):
         return obj(name, [*helper, op, *values], scenario)
@@ -182,8 +178,23 @@ def lifecycle(run):
     def data(name, profile, *args, scenario=None, expected=0):
         return obj(name, [ctl, "--profile", profile, *args], scenario, expected)
 
+    def request(name, profile, *args, scenario):
+        response = data(name, profile, *args, scenario=scenario)
+        require(
+            response.get("ok") is True and isinstance(response.get("result"), dict),
+            "native application request failed",
+        )
+        return response["result"]
+
+    def expect_denial(name, profile, scenario):
+        response = data(name, profile, "collections", scenario=scenario, expected=4)
+        require(
+            response.get("ok") is False and response["error"]["class"] == "unauthorized",
+            "credential was not refused for lack of authority",
+        )
+
     def mcp(name, scenario, profile_name=None):
-        result = command(
+        result = run.command(
             name,
             [
                 *python,
@@ -199,9 +210,11 @@ def lifecycle(run):
         package.check_output("mcp-1", result, p, prog)
         return json.loads(result)
 
-    def listeners(n):
-        output = command(
-            "listeners-" + str(n),
+    def start(*, ready_profile=control):
+        run.serve()
+        name = f"listeners-{run.count}"
+        output = run.command(
+            name,
             [
                 *python,
                 str(run.source / "scripts/run_package_smoke.py"),
@@ -209,10 +222,10 @@ def lifecycle(run):
                 str(p["base_port"]),
             ],
         )
-        package.check_output("listeners-" + str(n), output, p, prog)
-
-    def ready(n, profile=None):
-        result = data("ready-" + str(n), profile or profiles / "control.json", "ready")
+        package.check_output(name, output, p, prog)
+        if ready_profile is None:
+            return
+        result = data(f"ready-{run.count}", ready_profile, "ready")
         require(
             result["ready"] is True and result["lifecycle"] == "serving",
             "candidate is not ready",
@@ -242,20 +255,7 @@ def lifecycle(run):
             "operator backup verification omitted key dependencies",
         )
 
-    def record(x):
-        require(
-            x.get("ok") is True and isinstance(x.get("result"), dict),
-            "native application request failed",
-        )
-        return x["result"]
-
-    def denial(x):
-        require(
-            x.get("ok") is False and x["error"]["class"] == "unauthorized",
-            "credential was not refused for lack of authority",
-        )
-
-    command("init", [node, *install.init_args(root, run.inputs)], "offline-initialize")
+    run.command("init", [node, *install.init_args(root, run.inputs)], "offline-initialize")
     initial = observation(
         "installation", "installation", root, scenario="offline-initialize"
     )
@@ -299,17 +299,10 @@ def lifecycle(run):
         {"tenant": install.TENANT, "expected_incarnation": incarnation},
     )
     schema = run.input("schema-request", {"selection": "all"})
-    default, operator, control = [
-        profiles / (name + ".json") for name in ("default", "operator", "control")
-    ]
     before = observation("jwt-before", "token", default, scenario="one-hour-jwt")
     claims(before, native, incarnation)
-    run.serve()
-    listeners(1)
-    ready(1)
-    grant = record(
-        data("original-authorized", default, "collections", scenario="one-hour-jwt")
-    )
+    start()
+    grant = request("original-authorized", default, "collections", scenario="one-hour-jwt")
     require(grant["collections"] == [], "initial namespace is not empty")
     result = obj(
         "create-schema",
@@ -376,7 +369,7 @@ def lifecycle(run):
         and renewed["expires_at_ms"] // 1000 == after["exp"],
         "renewal did not produce the enrolled one-hour family",
     )
-    record(data("renewed-authorized", default, "collections", scenario="renewal"))
+    request("renewed-authorized", default, "collections", scenario="renewal")
     family = str(uuid.uuid5(uuid.NAMESPACE_URL, run.attempt + "/revocation"))
     issue = run.input(
         "credential-request",
@@ -407,23 +400,23 @@ def lifecycle(run):
         == family,
         "another family was issued",
     )
-    record(data("family-authorized", rev, "collections", scenario="revocation"))
-    command("revoke", [node, "credential", "revoke", control, family], "revocation")
-    denial(data("family-denied", rev, "collections", scenario="revocation", expected=4))
-    body = json.dumps({"marker": run.attempt}, separators=(",", ":"))
-    put = record(
-        data(
-            "put",
-            default,
-            "put",
-            COLLECTION,
-            "kept",
-            body,
-            "--if",
-            "absent",
-            scenario="native-mtls",
+    request("family-authorized", rev, "collections", scenario="revocation")
+    run.command("revoke", [node, "credential", "revoke", control, family], "revocation")
+    expect_denial("family-denied", rev, "revocation")
+
+    marker = {"marker": run.attempt}
+    body = json.dumps(marker, separators=(",", ":"))
+
+    def put_marker(name, key, scenario):
+        return request(
+            name, default, "put", COLLECTION, key, body, "--if", "absent", scenario=scenario
         )
-    )
+
+    def check_marker(name, profile, scenario, message):
+        result = request(name, profile, "get", COLLECTION, "kept", scenario=scenario)
+        require(result["document"]["body"] == marker, message)
+
+    put = put_marker("put", "kept", "native-mtls")
     require(
         put["receipt"]["versions"]
         == {"/" + COLLECTION + "/kept": put["receipt"]["revision"]},
@@ -456,20 +449,8 @@ def lifecycle(run):
         ),
         "checkpoint did not authenticate original data",
     )
-    record(
-        data(
-            "post-checkpoint",
-            default,
-            "put",
-            COLLECTION,
-            "later",
-            body,
-            "--if",
-            "absent",
-            scenario="backup",
-        )
-    )
-    command(
+    put_marker("post-checkpoint", "later", "backup")
+    run.command(
         "live-admin-refused",
         [node, "recover-administrator", config, private / "refused"],
         "exclusive-stopped-admin-recovery",
@@ -500,7 +481,7 @@ def lifecycle(run):
     )
     run.stop("restart")
     backup = private / "operator-backup"
-    command(
+    run.command(
         "operator-backup",
         [node, "backup-operator-keys", config, backup],
         "operator-key-backup",
@@ -519,7 +500,7 @@ def lifecycle(run):
         protection["private"] and protection["files"] >= operator_backup["files"],
         "unsafe operator key backup",
     )
-    command(
+    run.command(
         "wrapping",
         [node, "maintenance", "rotate-wrapping-keys", config],
         "wrapping-rotation",
@@ -537,24 +518,16 @@ def lifecycle(run):
             "wrapping rotation failed to retain an original generation",
         )
     require(signer["generation"] >= 2, "signer generation did not advance")
-    run.serve()
-    listeners(2)
-    ready(2)
+    start()
     obj("renew-rotated", [node, "credential", "renew", default], "signer-rotation")
     current = observation("jwt-rotated", "token", default, scenario="signer-rotation")
     claims(current, native, incarnation)
     require(current["kid"] != after["kid"], "renewal reused the retired signer")
-    retained = record(
-        data("retained", default, "get", COLLECTION, "kept", scenario="restart")
-    )
-    require(
-        retained["document"]["body"] == json.loads(body),
-        "original document failed restart",
-    )
+    check_marker("retained", default, "restart", "original document failed restart")
     run.stop("restore")
     operation = str(uuid.uuid5(uuid.NAMESPACE_URL, run.attempt + "/restore"))
     restored = str(uuid.uuid5(uuid.NAMESPACE_URL, run.attempt + "/new-incarnation"))
-    request = {
+    restore_request = {
         "operation_id": operation,
         "tenant": install.TENANT,
         "expected_active_incarnation": incarnation,
@@ -571,7 +544,7 @@ def lifecycle(run):
         "destination": "local",
         "phase_timeout_ms": 600000,
     }
-    restore = run.input("restore-request", request)
+    restore = run.input("restore-request", restore_request)
     obj("restore", [node, "local-recovery", "start", config, restore], "restore")
     status = obj(
         "restore-status",
@@ -589,43 +562,18 @@ def lifecycle(run):
         "stopped restore did not activate the original checkpoint",
     )
     restored_profile = status["client_profile"]
-    run.serve()
-    listeners(3)
-    ready(3)
-    recovered_doc = record(
-        data(
-            "restored-read",
-            restored_profile,
-            "get",
-            COLLECTION,
-            "kept",
-            scenario="restore",
-        )
-    )
-    require(
-        recovered_doc["document"]["body"] == json.loads(body),
+    start()
+    check_marker(
+        "restored-read",
+        restored_profile,
+        "restore",
         "restored data differs from checkpoint",
     )
-    missing = record(
-        data(
-            "restored-absence",
-            restored_profile,
-            "get",
-            COLLECTION,
-            "later",
-            scenario="restore",
-        )
+    missing = request(
+        "restored-absence", restored_profile, "get", COLLECTION, "later", scenario="restore"
     )
     require(missing["document"] is None, "restore included a post-checkpoint write")
-    denial(
-        data(
-            "old-generation-denied",
-            default,
-            "collections",
-            scenario="restore",
-            expected=4,
-        )
-    )
+    expect_denial("old-generation-denied", default, "restore")
     run.stop("restore")
     recovery = private / "recovered"
     admin_paths = obj(
@@ -638,9 +586,7 @@ def lifecycle(run):
         set(admin_paths) == {str(recovery / "control.json"), str(recovered)},
         "administrator recovery did not replace the installed authorities",
     )
-    run.serve()
-    listeners(4)
-    ready(4, recovery / "control.json")
+    start(ready_profile=recovery / "control.json")
     require(
         data(
             "control-before-rotation", control, "ready", scenario="certificate-rotation"
@@ -648,18 +594,10 @@ def lifecycle(run):
         is True,
         "enrolled Control family lost admission before rotation",
     )
-    result = record(
-        data(
-            "recovered-admin-read",
-            recovered,
-            "get",
-            COLLECTION,
-            "kept",
-            scenario="exclusive-stopped-admin-recovery",
-        )
-    )
-    require(
-        result["document"]["body"] == json.loads(body),
+    check_marker(
+        "recovered-admin-read",
+        recovered,
+        "exclusive-stopped-admin-recovery",
         "newly recovered administrator cannot read the activated checkpoint",
     )
     # Restore fences the original database incarnation. Exercise certificate
@@ -710,8 +648,7 @@ def lifecycle(run):
         "wrong isolated external OAuth installation",
     )
     run.config = Path(external["config"])
-    run.serve()
-    listeners(5)
+    start(ready_profile=None)
     observed = observation(
         "oauth-external",
         "external-discovery",
@@ -768,9 +705,7 @@ def lifecycle(run):
         and renewed_tls["tls"]["admin"] == certificate["admin_certificate_pin"],
         "new listener generation missing",
     )
-    run.serve()
-    listeners(6)
-    ready(6)
+    start()
     live = mcp("mcp-rotated", "certificate-rotation", "restored-mcp.json")
     require(
         live["certificate_sha256"] == renewed_tls["tls"]["mcp"],
