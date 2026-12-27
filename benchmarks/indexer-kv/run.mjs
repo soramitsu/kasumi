@@ -1,12 +1,11 @@
 // node benchmarks/indexer-kv/run.mjs TRACE_JSONL ROCKSDB_JS_PACKAGE [ROUNDS] [after-ingest|inline] [fixed|lz4|compact]
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {fileSha256, footprint, hashRow, sha256} from './checks.mjs';
+import {fileSha256, footprint, rowsSha256, sha256} from './checks.mjs';
 
 const [traceArg, rocksArg, roundsArg = '1', kasumiMaintenance = 'after-ingest', pageFormat = 'fixed', ...extra] = process.argv.slice(2);
 if (!traceArg || !rocksArg || extra.length || !['after-ingest', 'inline'].includes(kasumiMaintenance) ||
@@ -42,21 +41,23 @@ for (const {ops} of blocks) {
 }
 assert(finalRows.size, 'trace must leave at least one live row');
 const orderedKeys = [...finalRows.keys()].sort(); // Lowercase hex preserves unsigned byte order.
-const stateHash = createHash('sha256');
-for (const key of orderedKeys) hashRow(stateHash, Buffer.from(key, 'hex'), Buffer.from(finalRows.get(key), 'hex'));
-const expectedState = stateHash.digest('hex');
+function* orderedRows() {
+  for (const key of orderedKeys) yield {key:Buffer.from(key, 'hex'), value:Buffer.from(finalRows.get(key), 'hex')};
+}
+const expectedState = rowsSha256(orderedRows());
 const prefix = Buffer.from('x\0networkSnapshots\0y-t\0BLOCK\0').toString('hex');
 const primary = Buffer.from('d\0networkSnapshots\0');
-const latest = orderedKeys.filter(key => key.startsWith(prefix)).reverse().slice(0, 24);
-const pageHash = createHash('sha256');
-for (const key of latest) {
+const latest = [];
+for (let i = orderedKeys.length - 1; i >= 0 && latest.length < 24; --i) {
+  const key = orderedKeys[i];
+  if (!key.startsWith(prefix)) continue;
   const marker = Buffer.from(key, 'hex');
   const document = Buffer.concat([primary, marker.subarray(marker.lastIndexOf(0) + 1)]);
   const value = finalRows.get(document.toString('hex'));
   assert(value !== undefined, 'timestamp index refers to a missing document');
-  hashRow(pageHash, document, Buffer.from(value, 'hex'));
+  latest.push({key:document, value:Buffer.from(value, 'hex')});
 }
-const expectedPage = latest.length ? pageHash.digest('hex') : undefined;
+const expectedPage = latest.length ? rowsSha256(latest) : undefined;
 const run = (command, args, options = {}) => {
   const result = spawnSync(command, args, {cwd:repo, encoding:'utf8', maxBuffer:32 << 20, ...options});
   if (result.error) throw result.error;
@@ -91,7 +92,7 @@ try {
   const nativeRocks = process.env.INDEXER_KV_NATIVE_ROCKS
     ? freezeWorker(process.env.INDEXER_KV_NATIVE_ROCKS, 'rocksdb-native') : undefined;
   const nativeInput = nativeRocks
-    ? (await import('./native-live-input.mjs')).prepareNativeInput(blocks, trial) : undefined;
+    ? (await import('./native-live-input.mjs')).prepareNativeInput(blocks, orderedRows(), trial) : undefined;
   const engines = [...(baseline ? ['kasumi-baseline'] : []), compact ? 'kasumi-live' : 'kasumi', 'rocksdb',
     ...(addon ? ['kasumi-node'] : []), ...(nativeRocks ? ['rocksdb-native'] : [])];
   const usage = path.join(trial, 'process-usage');

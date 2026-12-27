@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {footprint, liveBounds, livePages, rowsAfterPuts, rowsSha256, sha256, verifyRows} from './checks.mjs';
 import {readBlockBatches, readBlockValues} from './fixtures/network-blocks.mjs';
+import {prepareNativeInput} from './native-live-input.mjs';
 
 test('a trace prefix keeps both documents and only the latest counters', () => {
   const batches = readBlockBatches(2);
@@ -17,6 +18,20 @@ test('a trace prefix keeps both documents and only the latest counters', () => {
 test('the state digest includes a big-endian length for each field, even an empty value', () => {
   const rows = [{key: Buffer.from([0, 255]), value: Buffer.alloc(0)}];
   assert.equal(rowsSha256(rows), sha256(Buffer.from('0000000200ff00000000', 'hex')));
+});
+
+test('native input preserves every operation and frames final rows like the state digest', t => {
+  const root = mkdtempSync(join(tmpdir(), 'kasumi-trace-'));
+  t.after(() => rmSync(root, {recursive: true}));
+  const blocks = [{ops: [['put', 'ff', 'ba'], ['put', '00', 'ab']]},
+    {ops: [['del', 'ff'], ['put', '00', '']]}];
+  const rows = [{key: Buffer.from([0]), value: Buffer.alloc(0)}];
+  const files = prepareNativeInput(blocks, rows.values(), root);
+  assert.equal(readFileSync(files.batches, 'hex'),
+    '00000002' + '50' + '00000001ff00000001ba' + '50' + '000000010000000001ab' +
+    '00000002' + '44' + '00000001ff' + '50' + '000000010000000000');
+  assert.equal(sha256(readFileSync(files.rows)), rowsSha256(rows));
+  assert.throws(() => prepareNativeInput(blocks, rows, root), {code: 'EEXIST'});
 });
 
 test('footprints count nested files, separate SST bytes and never follow symlinks', t => {
