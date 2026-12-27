@@ -386,20 +386,42 @@ def corpus_body(ordinal, tenants):
     token = local % 1000
     body = {"ordinal": ordinal, "version": 0, "padding": "",
             "text": f"searchable document token{token:04d} feature{token:04d} "
-                    f"{'図書館' if local % 1000 == 0 else '動物'} revision0 "}
+                    f"{'図書館' if token == 0 else '動物'} revision0 "}
     body["padding"] = "x" * max(0, 1024 - len(canonical_json(body)))
     return body
 
 
-def corpus_batch_digest(key, ordinals, tenants):
-    """MutationBatch::digest of one corpus load batch, rebuilt from its identity."""
+def corpus_batch_digests(key, ordinals, tenants):
+    """Rebuild the request and per-document digests from the same encoded bodies."""
     digest = hashlib.sha256(b'{"idempotency_key":' + json.dumps(key).encode() + b',"operations":[')
+    bodies = []
     for n, ordinal in enumerate(ordinals):
+        body = canonical_json(corpus_body(ordinal, tenants))
+        bodies.append(hashlib.sha256(body).hexdigest())
         digest.update((b"," if n else b"") + b'{"op":"put","collection":"docs","id":'
-                      + json.dumps(str(ordinal)).encode() + b',"body":'
-                      + canonical_json(corpus_body(ordinal, tenants)) + b',"expected":"absent"}')
+                      + json.dumps(str(ordinal)).encode() + b',"body":' + body + b',"expected":"absent"}')
     digest.update(b"]}")
-    return digest.hexdigest()
+    return digest.hexdigest(), bodies
+
+
+def check_disputed_batch(row, ordinals, tenants):
+    """A disputed batch needs both its retained receipt and the durable effect on each target."""
+    receipt, revision = row["receipt"], row["revision"]
+    exact(receipt, {"scope", "request_digest", "revision", "versions"}, "disputed batch receipt")
+    request, bodies = corpus_batch_digests(row["idempotency_key"], ordinals, tenants)
+    require(strict_equal(receipt["scope"], row["scope"])
+            and receipt["request_digest"] == row["request_digest"] == request
+            and type(receipt["revision"]) is int and receipt["revision"] == revision
+            and strict_equal(receipt["versions"], {f"/docs/{o}": revision for o in ordinals}),
+            "disputed batch receipt differs from its scope, digest, revision or targets")
+    effects = row["effects"]
+    require(isinstance(effects, list) and len(effects) == len(ordinals), "disputed batch lacks one effect per target")
+    for effect, target, digest in zip(effects, ordinals, bodies, strict=True):
+        exact(effect, {"id", "version", "body_sha256"}, "disputed batch effect")
+        require(effect["id"] == str(target) and type(effect["version"]) is int
+                and effect["version"] == revision and effect["body_sha256"] == digest,
+                "durable document state does not show one effect per target")
+    uint(row["effects_elapsed_ns"], "disputed batch effect evidence duration")
 
 
 def load_bounds(bounds):
@@ -419,7 +441,8 @@ def load_steps(steps, label, bounds):
     doubled after every backoff and capped at the declared maximum.
     """
     require(isinstance(steps, list) and steps, "corpus load batch has no recorded attempt")
-    sends = lookups = finish = backoffs = 0
+    sends = lookups = finish = 0
+    delay = bounds["initial_backoff_milliseconds"]
     expect, acknowledged = "send", False
     for n, step in enumerate(steps):
         exact(step, {"action", "offset_ns", "elapsed_ns", "outcome", "code", "message"}, "corpus load attempt")
@@ -435,28 +458,34 @@ def load_steps(steps, label, bounds):
             require(step["code"] is None and step["message"] is None, "settled corpus load attempt carries an error")
         if action == "send":
             sends += 1
-            allowed = (("committed",) if last else ("uncertain",)) if n == 0 else \
-                (() if last else ("committed", "uncertain", "refused"))
-            require(outcome in allowed, "corpus load send outcome breaks the resolution protocol")
+            if n == 0:
+                valid = outcome == ("committed" if last else "uncertain")
+            else:
+                # A resend always needs a confirming lookup, even after an acknowledgement.
+                valid = not last and outcome in ("committed", "uncertain", "refused")
+            require(valid, "corpus load send outcome breaks the resolution protocol")
             acknowledged = outcome == "committed"
             expect = "lookup"
         elif action == "lookup":
             lookups += 1
-            allowed = ("found",) if last else (
-                ("uncertain", "refused") if acknowledged else ("absent", "uncertain", "refused"))
-            require(outcome in allowed, "corpus load lookup outcome breaks the resolution protocol")
+            if last:
+                valid = outcome == "found"
+            else:
+                valid = outcome in ("uncertain", "refused") or (outcome == "absent" and not acknowledged)
+            require(valid, "corpus load lookup outcome breaks the resolution protocol")
             expect = "backoff"
         else:
             require(outcome == "slept" and not last, "corpus load backoff breaks the resolution protocol")
-            delay = min(bounds["initial_backoff_milliseconds"] << backoffs, bounds["maximum_backoff_milliseconds"])
             require(step["elapsed_ns"] >= delay * 1_000_000, "corpus load backoff is shorter than its declared delay")
-            backoffs += 1
+            delay = min(2 * delay, bounds["maximum_backoff_milliseconds"])
             expect = "lookup" if acknowledged else "send"
-    first = steps[0]["outcome"] == "committed"
-    require((label == LOAD_FIRST_ATTEMPT) == first
-            and (label == LOAD_FOUND_BEFORE_RESEND) == (not first and sends == 1)
-            and (label == LOAD_CONFIRMED_AFTER_RESEND) == (sends > 1),
-            "corpus load label claims more than its attempts show")
+    if sends > 1:
+        resolution = LOAD_CONFIRMED_AFTER_RESEND
+    elif lookups:
+        resolution = LOAD_FOUND_BEFORE_RESEND
+    else:
+        resolution = LOAD_FIRST_ATTEMPT
+    require(label == resolution, "corpus load label claims more than its attempts show")
     return sends, lookups, finish
 
 
@@ -468,92 +497,76 @@ def check_load(root, records, bounds, tenants, documents):
     """
     load_bounds(bounds)
     budget = bounds["budget_milliseconds"] * 1_000_000
-    order, scopes, cursor, revisions = [], {}, {}, {}
-    prefix, end, sequence = None, 0, 0
-    counts = dict.fromkeys(("documents", "canonical_bytes", "misses", "affected", "found", "confirmed",
-                            "resends", "lookups"), 0)
+    scopes = {}
+    current = prefix = None
+    ordinal = revision = end = 0
+    loaded = misses = found = confirmed = resends = lookups = 0
     first, total = [], []
-    for row in rows(root, records):
+    for sequence, row in enumerate(rows(root, records)):
         exact(row, LOAD_RECORD_FIELDS, "corpus load record")
         require(type(row["sequence"]) is int and row["sequence"] == sequence,
                 "corpus load record gap, duplicate or reordering")
         tenant = row["tenant"]
-        if not order or order[-1] != tenant:
-            require(isinstance(tenant, str) and tenant and len(order) < tenants
-                    and (not order or (order[-1] < tenant and cursor[order[-1]] >= documents)),
+        if current is None or current != tenant:
+            # A completed tenant cannot recur, so only the current position is needed.
+            require(isinstance(tenant, str) and tenant and len(scopes) < tenants
+                    and (current is None or (current < tenant and ordinal >= documents)),
                     "tenant loads are not complete, contiguous and in sorted order")
             scope = row["scope"]
             exact(scope, {"tenant", "incarnation", "principal"}, "corpus load receipt scope")
             require(scope["tenant"] == tenant and all(isinstance(scope[k], str) and scope[k]
                                                       for k in ("incarnation", "principal")),
                     "corpus load receipt scope is incomplete")
-            cursor[tenant], revisions[tenant], scopes[tenant] = len(order), 0, scope
-            order.append(tenant)
+            current, ordinal, revision = tenant, len(scopes), 0
+            scopes[tenant] = scope
         require(strict_equal(row["scope"], scopes[tenant]), "corpus load receipt scope changed within a tenant")
         key, suffix = row["idempotency_key"], "-load-" + str(sequence)
         require(isinstance(key, str) and key.endswith(suffix) and len(key) > len(suffix)
                 and (prefix is None or key == prefix + suffix),
                 "corpus load idempotency key is not the attempt's sequence key")
         prefix = key[:-len(suffix)]
-        ordinal = cursor[tenant]
-        count = min(LOAD_BATCH_DOCUMENTS, len(range(ordinal, documents, tenants)))
+        ordinals = range(ordinal, documents, tenants)[:LOAD_BATCH_DOCUMENTS]
+        count = len(ordinals)
         require(count > 0 and type(row["first"]) is int and row["first"] == ordinal
                 and type(row["documents"]) is int and row["documents"] == count
                 and type(row["canonical_bytes"]) is int and row["canonical_bytes"] == count * 1024,
                 "corpus load ordinal gap, duplicate or batch size differs")
-        ordinals = range(ordinal, ordinal + count * tenants, tenants)
-        cursor[tenant] = ordinal + count * tenants
+        ordinal = ordinals.stop
         checksum(row["request_digest"])
         label = row["resolution"]
         require(row["failure"] is None and label in (LOAD_FIRST_ATTEMPT, LOAD_FOUND_BEFORE_RESEND,
                                                      LOAD_CONFIRMED_AFTER_RESEND),
                 "unresolved, rejected or mismatched corpus load batch")
-        sends, lookups, finish = load_steps(row["steps"], label, bounds)
+        sends, batch_lookups, finish = load_steps(row["steps"], label, bounds)
         require(sends <= bounds["attempts"], "corpus load batch exceeded its declared attempt limit")
         require(type(row["elapsed_ns"]) is int and row["elapsed_ns"] == finish <= budget,
                 "corpus load batch exceeded its declared budget")
+        previous = revision
         revision = uint(row["revision"], "corpus load revision", 1)
-        require(revision > revisions[tenant], "corpus load revisions do not advance")
-        revisions[tenant] = revision
+        require(revision > previous, "corpus load revisions do not advance")
         step = row["steps"][0]
         if label == LOAD_FIRST_ATTEMPT:
             require(row["receipt"] is None and row["effects"] is None and type(row["effects_elapsed_ns"]) is int
                     and row["effects_elapsed_ns"] == 0, "first-attempt batch carries dispute evidence")
         else:
-            # A disputed batch settles only by its own retained receipt, rebuilt
-            # here from the batch identity, and by durable per-target state.
-            receipt = row["receipt"]
-            exact(receipt, {"scope", "request_digest", "revision", "versions"}, "disputed batch receipt")
-            require(strict_equal(receipt["scope"], row["scope"])
-                    and receipt["request_digest"] == row["request_digest"] == corpus_batch_digest(key, ordinals, tenants)
-                    and type(receipt["revision"]) is int and receipt["revision"] == revision
-                    and strict_equal(receipt["versions"], {f"/docs/{o}": revision for o in ordinals}),
-                    "disputed batch receipt differs from its scope, digest, revision or targets")
-            effects = row["effects"]
-            require(isinstance(effects, list) and len(effects) == count, "disputed batch lacks one effect per target")
-            for effect, target in zip(effects, ordinals):
-                exact(effect, {"id", "version", "body_sha256"}, "disputed batch effect")
-                require(effect["id"] == str(target) and type(effect["version"]) is int and effect["version"] == revision
-                        and effect["body_sha256"] == hashlib.sha256(canonical_json(corpus_body(target, tenants))).hexdigest(),
-                        "durable document state does not show one effect per target")
-            uint(row["effects_elapsed_ns"], "disputed batch effect evidence duration")
-            counts["affected"] += 1
-            counts["found" if label == LOAD_FOUND_BEFORE_RESEND else "confirmed"] += 1
-            counts["misses"] += step["code"] == "UNKNOWN_OUTCOME" and step["message"].startswith(LOAD_DEADLINE_MISS)
+            check_disputed_batch(row, ordinals, tenants)
+            if label == LOAD_FOUND_BEFORE_RESEND:
+                found += 1
+            else:
+                confirmed += 1
+            misses += step["code"] == "UNKNOWN_OUTCOME" and step["message"].startswith(LOAD_DEADLINE_MISS)
         started = uint(row["started_ns"], "corpus load batch start")
         require(started >= end, "corpus load batches overlap")
         end = started + row["elapsed_ns"] + row["effects_elapsed_ns"]
-        counts["documents"] += count
-        counts["canonical_bytes"] += row["canonical_bytes"]
-        counts["resends"] += sends - 1
-        counts["lookups"] += lookups
+        loaded += count
+        resends += sends - 1
+        lookups += batch_lookups
         first.append(step["elapsed_ns"])
         total.append(row["elapsed_ns"])
-        sequence += 1
-    require(len(order) == tenants and all(cursor[t] >= documents for t in order) and end > 0
-            and counts["documents"] == documents and counts["canonical_bytes"] == documents * 1024,
+    require(len(scopes) == tenants and ordinal >= documents and end > 0 and loaded == documents,
             "corpus load does not cover every tenant-strided ordinal exactly once")
-    require(counts["affected"] <= bounds["maximum_affected_batches"],
+    affected = found + confirmed
+    require(affected <= bounds["maximum_affected_batches"],
             "uncertain first attempts exceed the declared bound")
 
     def spread(values):
@@ -561,16 +574,14 @@ def check_load(root, records, bounds, tenants, documents):
         return {"p50": values[(len(values) * 50 + 99) // 100 - 1],
                 "p99": values[(len(values) * 99 + 99) // 100 - 1], "max": values[-1]}
 
-    summary = {"bounds": bounds, "batches": sequence, "documents": counts["documents"],
-               "canonical_bytes": counts["canonical_bytes"],
-               "first_attempt_deadline_misses": counts["misses"],
-               "first_attempt_deadline_miss_rate": counts["misses"] / sequence,
-               "affected_batches": counts["affected"], "receipt_found_before_resend": counts["found"],
-               "commit_confirmed_after_resend": counts["confirmed"], "resends": counts["resends"],
-               "lookups": counts["lookups"], "unresolved": 0, "first_attempt_ns": spread(first),
-               "end_to_end_ns": spread(total), "wall_ns": end,
-               "documents_per_second": counts["documents"] * 1e9 / end}
-    return summary, order, scopes, prefix
+    summary = {"bounds": bounds, "batches": len(total), "documents": loaded,
+               "canonical_bytes": loaded * 1024, "first_attempt_deadline_misses": misses,
+               "first_attempt_deadline_miss_rate": misses / len(total),
+               "affected_batches": affected, "receipt_found_before_resend": found,
+               "commit_confirmed_after_resend": confirmed, "resends": resends, "lookups": lookups,
+               "unresolved": 0, "first_attempt_ns": spread(first), "end_to_end_ns": spread(total),
+               "wall_ns": end, "documents_per_second": loaded * 1e9 / end}
+    return summary, list(scopes), scopes, prefix
 
 
 def check_load_summary(root, load, tenants, documents):

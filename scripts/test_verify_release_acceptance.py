@@ -412,6 +412,21 @@ class AcceptanceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "exceed the declared bound"):
                 self.corpus_load(records, documents=9)
 
+    def test_corpus_load_requires_complete_tenants_and_advancing_local_revisions(self):
+        with patch.object(acceptance, "LOAD_BATCH_DOCUMENTS", 2):
+            rows = load_records(["a", "b", "c"], 10, "run", size=2)
+            # Each tenant starts at its own ordinal and may reuse earlier tenants' revisions.
+            _, order, scopes, _ = self.corpus_load(rows, tenants=3, documents=10)
+            self.assertEqual(order, ["a", "b", "c"])
+            self.assertEqual(list(scopes), order)
+            rows[3]["revision"] = rows[2]["revision"]
+            with self.assertRaisesRegex(ValueError, "revisions do not advance"):
+                self.corpus_load(rows, tenants=3, documents=10)
+            # Keep sequence numbers contiguous so the incomplete tenant is detected at the switch.
+            rows[2]["sequence"] = 1
+            with self.assertRaisesRegex(ValueError, "tenant loads are not complete"):
+                self.corpus_load([rows[0], rows[2]], tenants=3, documents=10)
+
     def test_corpus_load_rejects_incomplete_unsettled_or_overclaimed_batches(self):
         base = load_records(["a", "b"], 5, "run", {1: CONFIRMED})
         self.corpus_load(base)
@@ -530,12 +545,10 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_corpus_batch_digest_matches_the_driver(self):
         # crates/kasumi-bench/src/corpus_load_tests.rs pins the same vectors.
-        self.assertEqual(acceptance.corpus_batch_digest("unit-load-0", [0, 3], 3),
-                         "dd19f062d74cb61fa8d6b56be2619c0c78325842c317d6c25abea052618997da")
-        self.assertEqual([hashlib.sha256(acceptance.canonical_json(acceptance.corpus_body(n, 3))).hexdigest()
-                          for n in (0, 3)],
-                         ["224169d68453ee4cc5a0461aa6d44ee016a711e5bfab723f74785e25aaa9a560",
-                          "25af119de508f39cf6e36570ed791d713f2856c46a3e308b1d6f41a08ab36f8b"])
+        request, bodies = acceptance.corpus_batch_digests("unit-load-0", [0, 3], 3)
+        self.assertEqual(request, "dd19f062d74cb61fa8d6b56be2619c0c78325842c317d6c25abea052618997da")
+        self.assertEqual(bodies, ["224169d68453ee4cc5a0461aa6d44ee016a711e5bfab723f74785e25aaa9a560",
+                                  "25af119de508f39cf6e36570ed791d713f2856c46a3e308b1d6f41a08ab36f8b"])
         self.assertEqual(len(acceptance.canonical_json(acceptance.corpus_body(999_999, 1))), 1024)
 
     def test_benchmark_processes_bind_the_driver_embedding_the_qualified_daemon(self):
