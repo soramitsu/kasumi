@@ -357,16 +357,7 @@ impl JournalEntry {
         {
             return Err(invalid("entry requires chunked journal storage"));
         }
-        Ok(MutationBatch {
-            idempotency_key: self.document_id(),
-            read_set: Vec::new(),
-            operations: vec![Mutation::Put {
-                collection: collection.to_owned(),
-                id: self.document_id(),
-                body,
-                expected: Precondition::Absent,
-            }],
-        })
+        Ok(put_batch(collection, self.document_id(), body))
     }
 }
 
@@ -658,6 +649,12 @@ pub enum AppendOutcome {
     AlreadyPresent,
 }
 
+enum Submission {
+    Acknowledged,
+    NoDirectReply,
+    Rejected(kasumi_types::Error),
+}
+
 pub struct Journal<B> {
     backend: B,
     collection: String,
@@ -687,10 +684,8 @@ impl<B: JournalBackend> Journal<B> {
         phase: PhaseKind,
         timeout: Duration,
     ) -> Result<Option<JournalEntry>> {
-        let view = self
-            .recover_until(identity, deadline_after(timeout)?)
-            .await?;
-        Ok(view.entries.get(phase.index()).cloned())
+        let view = self.recover(identity, timeout).await?;
+        Ok(view.entries.into_iter().nth(phase.index()))
     }
 
     async fn read_chunked(
@@ -765,6 +760,29 @@ impl<B: JournalBackend> Journal<B> {
         Ok(entry)
     }
 
+    /// Both callers must read back before acting on an authenticated refusal.
+    async fn submit(&mut self, batch: &MutationBatch, deadline: Instant) -> Result<Submission> {
+        if self.backend.mutate(batch, left(deadline)).await.is_ok() {
+            return Ok(Submission::Acknowledged);
+        }
+        let Ok(Some(receipt)) = self
+            .backend
+            .resolve(&self.scope, batch, left(deadline))
+            .await
+        else {
+            return Ok(Submission::NoDirectReply);
+        };
+        let digest = batch.digest().map_err(|_| JournalError::Inconsistent)?;
+        if receipt.scope != self.scope || receipt.request_digest != digest {
+            return Err(JournalError::Inconsistent);
+        }
+        Ok(match receipt.outcome {
+            // A receipt recovered after a lost reply is still a recovered append.
+            Ok(_) => Submission::NoDirectReply,
+            Err(error) => Submission::Rejected(error),
+        })
+    }
+
     async fn append_chunk(
         &mut self,
         id: String,
@@ -786,30 +804,13 @@ impl<B: JournalBackend> Journal<B> {
             return Err(JournalError::Inconsistent);
         }
         let batch = put_batch(&self.collection, id.clone(), body.clone());
-        let submission = self.backend.mutate(&batch, left(deadline)).await;
-        let resolution = if submission.is_err() {
-            self.backend
-                .resolve(&self.scope, &batch, left(deadline))
-                .await
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        if let Some(receipt) = &resolution {
-            let digest = batch.digest().map_err(|_| JournalError::Inconsistent)?;
-            if receipt.scope != self.scope || receipt.request_digest != digest {
-                return Err(JournalError::Inconsistent);
-            }
-        }
+        let submission = self.submit(&batch, deadline).await?;
         let after = self
             .backend
             .read_records(&self.collection, std::slice::from_ref(&id), left(deadline))
             .await
             .map_err(|_| JournalError::UnknownOutcome(id.clone()))?;
-        if let Some(receipt) = resolution
-            && let Err(error) = receipt.outcome
-        {
+        if let Submission::Rejected(error) = submission {
             return Err(JournalError::Rejected(error.to_string()));
         }
         match after.as_slice() {
@@ -853,32 +854,30 @@ impl<B: JournalBackend> Journal<B> {
             return Err(JournalError::Inconsistent);
         }
         let mut entries = Vec::new();
-        let mut gap = false;
-        for ((document, id), phase) in documents.iter().zip(&ids).zip(PhaseKind::ORDER) {
-            match document {
-                None => gap = true,
-                Some(document) => {
-                    if gap || document.id != *id || document.version == 0 {
-                        return Err(JournalError::Inconsistent);
-                    }
-                    let entry: JournalEntry = if document.body.get("payload_sha256").is_some() {
-                        let manifest: ChunkManifest = serde_json::from_value(document.body.clone())
-                            .map_err(|_| JournalError::Inconsistent)?;
-                        if manifest.identity != *identity {
-                            return Err(JournalError::Conflict);
-                        }
-                        self.read_chunked(&manifest, phase, deadline).await?
-                    } else {
-                        serde_json::from_value(document.body.clone())
-                            .map_err(|_| JournalError::Inconsistent)?
-                    };
-                    entry.validate().map_err(|_| JournalError::Inconsistent)?;
-                    if entry.identity != *identity || entry.phase.kind() != phase {
-                        return Err(JournalError::Conflict);
-                    }
-                    entries.push(entry);
-                }
+        for (index, (document, id)) in documents.into_iter().zip(ids).enumerate() {
+            let Some(document) = document else {
+                continue;
+            };
+            // A present phase after a missing predecessor would leave a gap.
+            if entries.len() != index || document.id != id || document.version == 0 {
+                return Err(JournalError::Inconsistent);
             }
+            let phase = PhaseKind::ORDER[index];
+            let entry: JournalEntry = if document.body.get("payload_sha256").is_some() {
+                let manifest: ChunkManifest = serde_json::from_value(document.body)
+                    .map_err(|_| JournalError::Inconsistent)?;
+                if manifest.identity != *identity {
+                    return Err(JournalError::Conflict);
+                }
+                self.read_chunked(&manifest, phase, deadline).await?
+            } else {
+                serde_json::from_value(document.body).map_err(|_| JournalError::Inconsistent)?
+            };
+            entry.validate().map_err(|_| JournalError::Inconsistent)?;
+            if entry.identity != *identity || entry.phase.kind() != phase {
+                return Err(JournalError::Conflict);
+            }
+            entries.push(entry);
         }
         validate_sequence(&entries)?;
         Ok(JournalView { entries })
@@ -910,50 +909,33 @@ impl<B: JournalBackend> Journal<B> {
             return Err(JournalError::MissingPredecessor);
         }
         let mut proposed = view.entries;
-        proposed.push(entry.clone());
+        proposed.push(entry);
         validate_sequence(&proposed)?;
-        let payload = serde_json::to_vec(&entry).map_err(anyhow::Error::from)?;
+        let entry = &proposed[index];
+        let payload = serde_json::to_vec(entry).map_err(anyhow::Error::from)?;
         let batch = if payload.len() <= INLINE_ENTRY_BYTES {
             entry.mutation(&self.collection)?
         } else {
-            let (manifest, chunks) = chunked_storage(&entry, &self.collection, &payload)?;
+            let (manifest, chunks) = chunked_storage(entry, &self.collection, &payload)?;
             for (id, body) in chunks {
                 self.append_chunk(id, body, deadline).await?;
             }
             manifest
         };
-        let submission = self.backend.mutate(&batch, left(deadline)).await;
-        let resolution = if submission.is_err() {
-            self.backend
-                .resolve(&self.scope, &batch, left(deadline))
-                .await
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        if let Some(receipt) = &resolution {
-            let digest = batch.digest().map_err(|_| JournalError::Inconsistent)?;
-            if receipt.scope != self.scope || receipt.request_digest != digest {
-                return Err(JournalError::Inconsistent);
-            }
-        }
-        let after = self.recover_until(&entry.identity, deadline);
-        let after = match after.await {
+        let submission = self.submit(&batch, deadline).await?;
+        let after = match self.recover_until(&entry.identity, deadline).await {
             Ok(view) => view,
             Err(JournalError::Backend(_)) => {
                 return Err(JournalError::UnknownOutcome(entry.document_id()));
             }
             Err(error) => return Err(error),
         };
-        if let Some(receipt) = resolution
-            && let Err(error) = receipt.outcome
-        {
+        if let Submission::Rejected(error) = submission {
             return Err(JournalError::Rejected(error.to_string()));
         }
         match after.entries.get(index) {
-            Some(existing) if *existing == entry => {
-                if submission.is_ok() {
+            Some(existing) if existing == entry => {
+                if matches!(submission, Submission::Acknowledged) {
                     Ok(AppendOutcome::Committed)
                 } else {
                     Ok(AppendOutcome::Recovered)
@@ -1301,6 +1283,44 @@ mod tests {
             journal.append(ready, Duration::from_secs(1)).await.unwrap(),
             AppendOutcome::Committed
         );
+    }
+
+    #[tokio::test]
+    async fn only_an_exact_refusal_is_reported_after_readback() {
+        let identity = identity();
+        let mut journal = journal(&identity);
+        let intent = entry(&identity, DeploymentPhase::Intent);
+        let id = intent.document_id();
+        let timeout = Duration::from_secs(1);
+        let batch = intent.mutation(&journal.collection).unwrap();
+        journal.backend.receipts.insert(
+            id.clone(),
+            MutationReceipt {
+                scope: journal.scope.clone(),
+                request_digest: batch.digest().unwrap(),
+                outcome: Err(kasumi_types::Error::new(
+                    kasumi_types::ErrorCode::Conflict,
+                    "refused",
+                )),
+            },
+        );
+        assert!(matches!(
+            journal.append(intent.clone(), timeout).await,
+            Err(JournalError::Rejected(_))
+        ));
+        assert_eq!(journal.backend.read_calls, 2);
+        journal
+            .backend
+            .receipts
+            .get_mut(&id)
+            .unwrap()
+            .request_digest
+            .clear();
+        assert!(matches!(
+            journal.append(intent, timeout).await,
+            Err(JournalError::Inconsistent)
+        ));
+        assert_eq!(journal.backend.read_calls, 3);
     }
 
     #[tokio::test]
