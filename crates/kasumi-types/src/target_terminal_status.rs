@@ -80,7 +80,7 @@ pub struct SignedTargetCompletionTerminalStatus {
 }
 fn bounded(value: &impl Serialize) -> Result<()> {
     require(
-        staged_digest(value)?.1 <= MAX_TARGET_COMPLETION_TERMINAL_STATUS_BYTES as usize,
+        staged_len(value)? <= MAX_TARGET_COMPLETION_TERMINAL_STATUS_BYTES as usize,
         "terminal status exceeds bounded record work",
     )
 }

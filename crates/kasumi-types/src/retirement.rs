@@ -1,7 +1,8 @@
 //! Planned retirement observations and exact request identity. These are wire
 //! records, never constructors for a verified engine or SDK proof.
 use crate::{
-    Error, ErrorCode, FullBackupCheckpoint, Result, staged_digest, validate_name, validate_sha256,
+    Error, ErrorCode, FullBackupCheckpoint, Result, staged_digest, staged_len, validate_name,
+    validate_sha256,
 };
 use serde::{Deserialize, Serialize};
 
@@ -130,8 +131,8 @@ pub const PERMANENT_OUTCOME_HEADROOM: u64 = Error::MAX_MESSAGE_BYTES as u64 * 6 
 
 impl StoredRetirement {
     pub fn entry_bytes(&self, key: &str) -> Result<u64> {
-        let value = staged_digest(self)?.1 as u64;
-        (staged_digest(&key)?.1 as u64)
+        let value = staged_len(self)? as u64;
+        (staged_len(key)? as u64)
             .checked_add(1)
             .and_then(|n| n.checked_add(value))
             .ok_or_else(|| Error::new(ErrorCode::Corruption, "retirement accounting overflow"))

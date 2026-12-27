@@ -68,7 +68,7 @@ impl TargetInitializationAssociation {
                 && self.start.sequence < self.initialize.sequence
                 && self.start.effect_attempts[&RecoveryEffect::TargetCommand].begun_revision
                     < self.initialize.prepared_revision
-                && staged_digest(self)?.1 <= 256 << 10,
+                && staged_len(self)? <= 256 << 10,
             "initialization cause order, identity or bound differs",
         )
     }

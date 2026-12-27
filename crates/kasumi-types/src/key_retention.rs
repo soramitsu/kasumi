@@ -3,7 +3,7 @@
 //! report is an observation, never proof that a version is unreferenced and
 //! never a retirement or key-access capability.
 use crate::{
-    AuditArchiveKeyDependency, Error, ErrorCode, Result, staged_digest, validate_name,
+    AuditArchiveKeyDependency, Error, ErrorCode, Result, staged_digest, staged_len, validate_name,
     validate_sha256,
 };
 use serde::{
@@ -1019,7 +1019,7 @@ pub struct SignedTargetWriterObservation {
 }
 impl KeyRetirementState {
     pub fn require_writer_catalog(&self, minimums: &KeyDependencySet) -> Result<()> {
-        if minimums.is_empty() || staged_digest(minimums)?.1 > MAX_KEY_RETIREMENT_STATE_BYTES {
+        if minimums.is_empty() || staged_len(minimums)? > MAX_KEY_RETIREMENT_STATE_BYTES {
             return Err(invalid(
                 "target writer physical catalog minimums are absent or too large",
             ));
@@ -1141,7 +1141,7 @@ impl KeyRetirementState {
     }
 
     fn check_bytes(&self) -> Result<()> {
-        if staged_digest(self)?.1 > MAX_KEY_RETIREMENT_STATE_BYTES {
+        if staged_len(self)? > MAX_KEY_RETIREMENT_STATE_BYTES {
             return Err(Error::new(
                 ErrorCode::QuotaExceeded,
                 "key retirement state exceeds its byte bound",

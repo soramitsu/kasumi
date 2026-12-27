@@ -43,6 +43,11 @@ pub(crate) fn measure(
     Ok(counter.bytes)
 }
 
+/// Byte length of the ordinary JSON encoding, without allocating the payload.
+pub(crate) fn encoded_len(value: &(impl Serialize + ?Sized)) -> serde_json::Result<usize> {
+    measure(value, usize::MAX as u64, |_| {}).map(|bytes| bytes as usize)
+}
+
 /// Borrowed JSON serialization with recursively sorted object keys.
 ///
 /// Keys use Rust string ordering, matching serde_json's default BTreeMap order.

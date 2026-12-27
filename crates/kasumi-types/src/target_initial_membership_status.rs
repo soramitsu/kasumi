@@ -107,7 +107,7 @@ impl TargetInitialMembershipStatusInput {
             )?;
         }
         require(
-            staged_digest(self)?.1 <= 256 << 10,
+            staged_len(self)? <= 256 << 10,
             "initial membership status exceeds bounded input",
         )?;
         Ok(staged_digest(&("kasumi.target-initial-membership-status-input.v1", self))?.0)

@@ -354,9 +354,8 @@ impl TargetExecutionState {
 pub fn validate_target_history(state: &TenantState) -> Result<()> {
     require(
         state.target_lifecycle.len() <= MAX_TARGET_HISTORY
-            && serde_json::to_vec(&state.target_lifecycle)
+            && canonical_json::encoded_len(&state.target_lifecycle)
                 .map_err(|_| invalid("target history encoding failed"))?
-                .len()
                 <= MAX_TARGET_HISTORY_BYTES,
         "target lifecycle history limit exceeded",
     )?;

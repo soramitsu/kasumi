@@ -228,6 +228,15 @@ impl StagedTransaction {
     }
 }
 
+fn staging_error(_: serde_json::Error) -> Error {
+    crate::invalid("staging encoding failed")
+}
+
+/// The length returned by `staged_digest` when no digest is needed.
+pub(crate) fn staged_len(value: &(impl Serialize + ?Sized)) -> Result<usize> {
+    crate::canonical_json::encoded_len(value).map_err(staging_error)
+}
+
 /// SHA-256 and length of the type's JSON encoding, without an encoded payload buffer.
 ///
 /// Durable Kasumi payload fields serialize literal JSON through `CanonicalJsonValue`;
@@ -239,7 +248,7 @@ pub fn staged_digest(value: &impl Serialize) -> Result<(String, usize)> {
     let mut digest = Sha256::new();
     let bytes =
         crate::canonical_json::measure(value, usize::MAX as u64, |part| digest.update(part))
-            .map_err(|_| Error::new(ErrorCode::InvalidArgument, "staging encoding failed"))?;
+            .map_err(staging_error)?;
     Ok((format!("{:x}", digest.finalize()), bytes as usize))
 }
 
@@ -332,4 +341,19 @@ pub struct SnapshotScanPage {
     pub data_epoch: u64,
     pub documents: Vec<crate::Document>,
     pub next_after_id: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_length_matches_digest_for_values_and_errors() {
+        let key = "東京\"\n";
+        assert_eq!(staged_len(key).unwrap(), staged_digest(&key).unwrap().1);
+        let bad_keys = BTreeMap::from([((1, 2), 3)]);
+        let error = staged_len(&bad_keys).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert_eq!(error.message, staged_digest(&bad_keys).unwrap_err().message);
+    }
 }

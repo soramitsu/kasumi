@@ -636,7 +636,7 @@ pub enum RecoveryControlCommand {
 
 fn bounded_recovery<T: Serialize>(value: &T, limit: usize) -> Result<()> {
     require(
-        staged_digest(value)?.1 <= limit,
+        staged_len(value)? <= limit,
         "recovery record exceeds its work limit",
     )
 }

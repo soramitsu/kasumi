@@ -535,14 +535,31 @@ fn bounded(value: &impl Serialize) -> Result<()> {
     bounded_to(value, MAX_TARGET_COMPLETION_RECORD_BYTES)
 }
 fn bounded_to(value: &impl Serialize, maximum: u64) -> Result<()> {
-    let bytes = serde_json::to_vec(value).map_err(|_| {
-        Error::new(
-            ErrorCode::InvalidArgument,
-            "completion record encoding failed",
-        )
-    })?;
+    let bytes = canonical_json::encoded_len(value)
+        .map_err(|_| invalid("completion record encoding failed"))?;
     require(
-        u64::try_from(bytes.len()).is_ok_and(|length| length <= maximum),
+        bytes as u64 <= maximum,
         "completion record exceeds bounded canonical format",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completion_limit_uses_exact_encoded_bytes() {
+        let text = "雪\n\"";
+        let bytes = serde_json::to_vec(text).unwrap().len() as u64;
+        bounded_to(&text, bytes).unwrap();
+        assert_eq!(
+            bounded_to(&text, bytes - 1).unwrap_err().message,
+            "completion record exceeds bounded canonical format"
+        );
+        let bad_keys = std::collections::BTreeMap::from([((1, 2), 3)]);
+        assert_eq!(
+            bounded(&bad_keys).unwrap_err().message,
+            "completion record encoding failed"
+        );
+    }
 }

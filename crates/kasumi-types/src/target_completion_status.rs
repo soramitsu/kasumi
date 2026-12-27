@@ -80,7 +80,7 @@ pub struct SignedTargetCompletionAttemptStatus {
 }
 fn bounded(value: &impl Serialize) -> Result<()> {
     require(
-        staged_digest(value)?.1 <= MAX_TARGET_COMPLETION_RECORD_BYTES as usize,
+        staged_len(value)? <= MAX_TARGET_COMPLETION_RECORD_BYTES as usize,
         "preparation status exceeds its bounded record budget",
     )
 }
