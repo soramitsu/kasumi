@@ -560,6 +560,34 @@ class LimitAndOutputTests(unittest.TestCase):
                 {"elapsed_seconds": 2.0, "processes": [first, new], "disk": disk}]
         self.assertEqual([r["rss_bytes"] for r in cap.project(rows, 1.0, 2.0, list(disk))], [17, 19])
 
+    def test_anonymous_scratch_checks_ownership_aliases_and_descriptor_reuse(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            dev = root.stat().st_dev
+            target = str(root / "kasumi-scratch-fixture") + " (deleted)"
+            os = cap.os
+            with mock.patch.object(cap, "os", wraps=os) as filesystem:
+                filesystem.O_RDONLY = os.O_RDONLY
+                filesystem.O_DIRECTORY = os.O_DIRECTORY
+                filesystem.open.return_value = 17
+                filesystem.listdir.return_value = ["3", "4", "5", "6", "7", "8", "9", "10"]
+                filesystem.close.return_value = None
+                filesystem.readlink.side_effect = [target, target, target, target, target,
+                                                   target + ".named", target, target, target,
+                                                   "/outside (deleted)", FileNotFoundError()]
+                def file(ino, device=dev, links=0):
+                    return mock.Mock(st_ino=ino, st_dev=device, st_nlink=links, st_blocks=12, st_mode=0o100600)
+                # 3 and 4 alias one inode, 5 is replaced during the read,
+                # 6 is still linked, 7 is foreign, and 8 closes mid-sample.
+                filesystem.stat.side_effect = [file(3), file(3), file(5), file(6, links=1),
+                                               file(7, device=dev + 1), FileNotFoundError()]
+                self.assertEqual(cap.anonymous_scratch(71, root), {(dev, 3): 12 * 512})
+                filesystem.close.assert_called_once_with(17)
+                filesystem.listdir.side_effect = PermissionError()
+                with self.assertRaises(PermissionError):
+                    cap.anonymous_scratch(71, root)
+                self.assertEqual(filesystem.close.call_count, 2)
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux scratch descriptor accounting")
     def test_linux_sampler_counts_owned_unlinked_scratch_once_and_releases_closed_files(self):
         with tempfile.TemporaryDirectory() as work:
