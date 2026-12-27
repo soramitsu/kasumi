@@ -36,6 +36,18 @@ def service_settings(path):
 
 
 class SystemdUnitTests(unittest.TestCase):
+    def test_operator_guide_matches_every_installed_service(self):
+        guide = (ROOT / "docs/operations.md").read_text().splitlines()
+        for unit in UNITS:
+            with self.subTest(unit=unit):
+                settings = service_settings(ROOT / unit)
+                command, = settings["ExecStart"]
+                account, = settings["User"]
+                startup, = settings["Type"]
+                rows = [row for row in guide if f"](../{unit}) |" in row]
+                self.assertEqual(len(rows), 1)
+                self.assertIn(f"| `{account}` | `{command.split()[-1]}` | `Type={startup}` |", rows[0])
+
     def test_each_unit_denies_core_files_swap_capabilities_and_foreign_writes(self):
         for unit, state in UNITS.items():
             with self.subTest(unit=unit):

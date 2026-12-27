@@ -1,10 +1,9 @@
 # Operating Kasumi
 
 Linux is the server target. Use the locked source and dependency versions from
-the release evidence; deployment is gated by [the implementation ledger](IMPLEMENTATION.md).
-The repository supplies a [systemd unit template](../deploy/kasumi.service),
-not an installed or running production service. Validate the template on the
-chosen distribution before enabling it.
+the release evidence. Check the [release gates](release-checklist.md) before
+deployment. Validate the selected systemd units on the chosen distribution
+before enabling them.
 
 ## Protected readiness coverage
 
@@ -51,9 +50,20 @@ The host filesystem and device must honor those flush requests. These costs belo
 write measurements. They still depend on the filesystem/device honoring them.
 See [the pinned Rust implementation](https://raw.githubusercontent.com/rust-lang/rust/1.97.1/library/std/src/sys/fs/unix.rs).
 
-The unit expects `/usr/local/bin/kasumid`, `/etc/kasumi/node.json` and an
-operator-created credential files beneath `/etc/kasumi/credentials`. Keep these
-files owned by the service account and mode 0600. Configuration uses absolute
+Choose one node unit for an installation. The release package and the
+repository's deployment template use different configuration locations.
+
+| Unit | Service account | Configuration | Startup |
+| --- | --- | --- | --- |
+| [Packaged node](../release/systemd/kasumid.service) | `kasumi` | `/var/lib/kasumi/installation/kasumi.json` | `Type=exec` |
+| [Packaged authority](../release/systemd/kasumi-authority.service) | `kasumi-authority` | `/var/lib/kasumi-authority/authority.json` | `Type=exec` |
+| [Deployment template](../deploy/kasumi.service) | `kasumi` | `/etc/kasumi/node.json` | `Type=notify` |
+
+Install the executables under `/usr/local/bin`. For packaged units, wait for
+protected readiness and check the intended tenant's quorum before admitting
+traffic. A successful exec only establishes that the process started.
+Keep configuration and credential files owned by the corresponding service
+account and mode 0600. Configuration uses absolute
 `token_file` paths, an exhaustive `bearer_files` map keyed by authority partition,
 and one `credentials_file` JSON bundle for S3. Every authority partition needs
 its own token file because JWT resources name one exact partition. Missing,
@@ -329,9 +339,14 @@ exclude document bodies, query values and tokens. Strict successful-read
 auditing persists authorization to release a particular revision; it does not
 claim the client received the bytes. Audit quotas block associated successful
 operations when exhausted, while denials remain enforced. Capacity must include
-audit growth. There is currently no automatic audit deletion or export-and-prune
-policy; preserve records and increase an authorized quota within the overall
-state/RAM budget before exhaustion. Do not delete storage records manually.
+audit growth. Where tenant audit maintenance is installed, it starts at 75%
+of the hot byte budget and drains toward 50%. The leader publishes a verified
+archive segment before proposing a prune. Each replica verifies the hot prefix
+and preserves the ciphertext before advancing its pruning position. If
+publication fails, restore the archive destination and check the backlog,
+worker failures and remaining archive capacity. Service audit archives have
+a separate [export and prune procedure](standalone.md#pruning-exported-archives).
+Do not delete storage records manually.
 
 ## Persistent storage on more than one filesystem
 
@@ -516,18 +531,23 @@ original members recover, or an explicit backup recovery creates a new
 incarnation. Keep source evidence intact while investigating.
 
 For a failed disk/member, add an approved spare, wait for learner catch-up, then
-change the three-voter membership and publish its final control route. For
-logical backup recovery, restore to empty new generation stores, verify every
-target, complete the durable restore audit, retire the old source and publish
-the route before explicit activation. The exact multi-leader commands and
-failure handling are in [administration](administration.md). Source retirement
-is permanent; a failed route CAS after retirement is resolved by inspecting and
-retrying controlled activation, never by resuming the old source.
+change the three-voter membership and publish its final Control route.
+
+For replicated backup recovery, check the [installed target approvals](control-recovery.md#installed-dispatch)
+and follow the [coordinator procedure](administration.md#recovery-through-the-installed-coordinator).
+Restore to empty target stores, verify target quorum and fence the source.
+Planned recovery requires source retirement. Source-unavailable recovery
+requires a complete issuer drain. After the issuer commits the single
+activation winner, all three target voters must confirm it before Control
+can publish the route. If publication fails, inspect the original operation
+and current topology, resolve the mismatch and resume the same operation.
+Never restart the retired source or start a competing activation.
 
 `UNKNOWN_OUTCOME` means use the same principal, idempotency key and identical
 batch to resolve/retry a mutation. Never issue a new key merely because a
-response was lost. A missing receipt after its retention window does not prove
-the operation never committed. External backup/rotation effects also require
+response was lost. Mutation receipts are permanent within the tenant's byte
+budget. Check the original tenant, incarnation and principal when resolving
+the outcome. External backup/rotation effects also require
 artifact/status inspection after a timeout.
 
 ### First-release storage format `KASUMI-KVROOT005`
