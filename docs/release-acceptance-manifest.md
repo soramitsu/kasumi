@@ -32,8 +32,15 @@ unchecked-hash `.pyc` files:
 
 ```sh
 python3 -I -S -B scripts/verify_release_acceptance.py /absolute/evidence/acceptance.json \
-  --repository /absolute/frozen-checkout
+  --repository /absolute/frozen-checkout \
+  --journal-heads /operator/native-journal-heads.json
 ```
+
+Keep the operator's journal heads outside the evidence bundle. Supply a JSON
+array with one object per native journal. Each object contains the final
+`head` returned by `attempt_index.py head` and `original_root`, the absolute
+custody path on its producing host. Follow the [transfer procedure](release-artifacts.md)
+to preserve the original journal and every admitted attempt.
 
 The evidence bundle belongs outside the checkout. Keep its original failed
 and interrupted attempts. Stop all writers before verification and preserve the
@@ -60,7 +67,7 @@ exactly these fields:
 | `candidates` | Exactly three native platform entries, each with primary functional evidence and an independent production compilation. |
 | `gates` | The fixed 27 domain gates below, each binding its identifier to a hashed receipt. |
 | `artifacts` | The fixed 25 deliverables below. |
-| `attempts` | Every retained attempt, including failed/interrupted attempts and every selected result. |
+| `attempts` | One entry per retained native journal, with its `id` and a `journal` file reference to `native-attempts/<id>/attempts/index.jsonl`. |
 
 Identifiers must be nonempty and unique. Duplicate JSON keys, nonfinite
 numbers, booleans used as integer sample counts, unsupported fields in typed
@@ -501,9 +508,9 @@ hash-chained rows, and syncs each admission to disk. Its terminal row binds
 the immutable `attempts/<id>/attempt.json` receipt and the original launcher
 outcome. Admitted output directories are disjoint: no attempt may run inside
 another attempt's retained output tree or contain it. The verifier enumerates
-every entry in `attempts/` before and after receipt checks, replays the entire
-index, and requires its exact attempt IDs
-and receipt hashes in the manifest. A missing, truncated, reordered,
+every entry in each journal's `attempts/` before and after receipt checks,
+replays the index against its operator-held head and matches the retained
+attempt IDs and receipt hashes to the index. A missing, truncated, reordered,
 duplicated, or unfinished admission rejects acceptance. An extra file,
 symlink, attempt directory without a regular terminal receipt, or directory
 omitted from the manifest also rejects. A receipt has schema/id/status, evidence,
@@ -537,9 +544,21 @@ and third-party notices. It also requires both Linux OCI images and image
 SBOMs. Packages must contain the exact candidate binaries and source-bound
 legal/systemd files, the delivered dependency SBOM/notices, and candidate-bound
 provenance. Delivered source must exactly match the frozen inventory.
-Checksums cover every other delivered file exactly once. Smoke receipts must
+Each deliverable has a distinct bundle path. Checksums cover every other
+delivered file exactly once. Smoke receipts must
 bind the actual package/image/unit digests; repeat assembly must produce
 distinct files with identical package and source hashes.
+
+Select the following files from the frozen source for the three operator
+guides. Copy their bytes unchanged into the bundle and map each ID to its
+bundle-relative path in the [manifest selections](release-artifacts.md#composing-the-release-manifest).
+The verifier compares each file's length and SHA-256 with the Git archive.
+
+| Artifact ID | Frozen file | Procedure |
+| --- | --- | --- |
+| `installation` | [`docs/standalone.md`](standalone.md) | Initialize a standalone installation and enroll its clients. |
+| `maintenance` | [`docs/operations.md`](operations.md) | Operate nodes, manage storage and rotate credentials. |
+| `recovery` | [`docs/administration.md`](administration.md#recovery-through-the-installed-coordinator) | Recover through the installed coordinator and resolve uncertain outcomes. |
 
 The installed runner calls `check_native_admin_readback` to check retained
 `kasumictl` policy, schema, and policy readbacks against independently pinned

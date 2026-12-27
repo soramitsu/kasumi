@@ -321,6 +321,9 @@ SOURCE_DELIVERABLES = {
     "notice": "NOTICE",
     "contribution": "CONTRIBUTING.md",
     "security": "SECURITY.md",
+    "installation": "docs/standalone.md",
+    "maintenance": "docs/operations.md",
+    "recovery": "docs/administration.md",
     "systemd-data": "release/systemd/kasumid.service",
     "systemd-authority": "release/systemd/kasumi-authority.service",
 }
@@ -1130,9 +1133,13 @@ def check_independent_compiler_transcript(root, build, process):
 def verify_artifacts(root, manifest, source_files, candidates, binaries):
     artifacts = unique(manifest["artifacts"], "id", "deliverables")
     require(set(artifacts) == required_artifacts(), "release deliverables roster differs")
+    paths = set()
     for artifact in artifacts.values():
         exact(artifact, {"id", "file"}, "deliverable")
-        require(reference(root, artifact["file"]).stat().st_size > 0, "empty deliverable")
+        path = reference(root, artifact["file"])
+        require(path.stat().st_size > 0, "empty deliverable")
+        require(path not in paths, "two deliverables selected the same file")
+        paths.add(path)
     check_source_deliverables(source_files, artifacts)
     for target in PLATFORMS:
         contents = archive_inventory(reference(root, artifacts["package:" + target]["file"]))

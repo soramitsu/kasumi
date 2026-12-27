@@ -306,6 +306,30 @@ class AcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from frozen source: notice"):
             acceptance.check_source_deliverables(files, replaced)
 
+    def test_delivered_runbooks_match_their_frozen_operator_guides(self):
+        guides = {"installation": "docs/standalone.md", "maintenance": "docs/operations.md",
+                  "recovery": "docs/administration.md"}
+        source = Path(__file__).resolve().parents[1]
+        files, artifacts = {}, {}
+        for key, name in {**acceptance.SOURCE_DELIVERABLES, **guides}.items():
+            ref = self.file("delivery/" + name, (source / name).read_bytes())
+            files[name] = {"sha256": ref["sha256"], "bytes": ref["bytes"], "executable": False}
+            artifacts[key] = {"id": key, "file": ref}
+        acceptance.check_source_deliverables(files, artifacts)
+        for key in guides:
+            with self.subTest(guide=key):
+                changed = copy.deepcopy(artifacts)
+                changed[key]["file"] = self.file(key + ".md", b"superseded instructions\n")
+                with self.assertRaisesRegex(ValueError, "differs from frozen source: " + key):
+                    acceptance.check_source_deliverables(files, changed)
+
+    def test_two_deliverables_cannot_select_one_checksum_path(self):
+        artifacts = [{"id": key, "file": self.file("artifacts/" + str(index))}
+                     for index, key in enumerate(sorted(acceptance.required_artifacts()))]
+        artifacts[-1]["file"] = artifacts[0]["file"]
+        with self.assertRaisesRegex(ValueError, "two deliverables selected the same file"):
+            acceptance.verify_artifacts(self.root, {"artifacts": artifacts}, {}, {}, {})
+
     def test_sample_stream_is_complete_contiguous_and_successful(self):
         measurement = self.measurement()
         acceptance.check_samples(self.root, measurement)
