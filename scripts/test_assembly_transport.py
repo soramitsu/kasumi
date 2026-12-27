@@ -105,6 +105,21 @@ class AssemblyTransportTests(unittest.TestCase):
         subprocess.run(["tar", "-xpf", str(self.archive), "-C", str(extracted)], check=True)
         self.assertEqual(stat.S_IMODE((extracted / "assembly/empty").stat().st_mode), 0o750)
 
+    def test_manifest_checks_every_parent_and_the_last_allowed_depth(self):
+        paths = ["/".join(["d"] * depth) for depth in range(1, 65)]
+        tree = {"root_mode": 0o700, "max_bytes": 100, "directories": dict.fromkeys(paths[:-1], 0o700),
+                "files": {paths[-1]: {"mode": 0o600, "bytes": 7, "sha256": "a" * 64}}}
+        self.assertEqual(transport.validate_tree(tree, "test", 1, 64), 7)
+        for parent in (paths[0], paths[32], paths[-2]):
+            with self.subTest(parent=parent), self.assertRaisesRegex(ValueError, "parent"):
+                missing = copy.deepcopy(tree)
+                del missing["directories"][parent]
+                transport.validate_tree(missing, "test", 1, 64)
+        tree["directories"][paths[-1]] = 0o700
+        tree["files"][paths[-1] + "/file"] = tree["files"].pop(paths[-1])
+        with self.assertRaisesRegex(ValueError, "work limit"):
+            transport.validate_tree(tree, "test", 1, 64)
+
     def test_publication_only_cleans_up_its_own_files(self):
         pending = self.producer.with_suffix(".json.pending")
         pending.write_bytes(b"other producer")

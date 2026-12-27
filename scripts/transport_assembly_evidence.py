@@ -78,15 +78,25 @@ def fresh(path, protected=()):
     return path
 
 
+def supported_mode(mode, directory):
+    required = 0o700 if directory else 0o400
+    return type(mode) is int and mode & ~0o777 == 0 and mode & required == required
+
+
 def checked_mode(path, directory):
     status = path.lstat()
     require(stat.S_ISDIR(status.st_mode) if directory else stat.S_ISREG(status.st_mode),
             "assembly contains a symlink or special file")
     mode = stat.S_IMODE(status.st_mode)
-    allowed = (mode & 0o700) == 0o700 if directory else mode & 0o400 != 0
-    require(mode & ~0o777 == 0 and allowed,
-            "assembly file or directory mode is unsupported")
+    require(supported_mode(mode, directory), "assembly file or directory mode is unsupported")
     return mode, status.st_size
+
+
+def check_path(relative):
+    acceptance.relative_path(relative)
+    # Canonical relative paths have exactly one fewer separator than components.
+    require(len(relative.encode()) <= MAX_PATH_BYTES and relative.count("/") < 64,
+            "transport path exceeds work limit")
 
 
 def census(root, max_bytes, *, require_receipts=True):
@@ -103,10 +113,7 @@ def census(root, max_bytes, *, require_receipts=True):
             for entry in entries:
                 path = Path(entry.path)
                 relative = path.relative_to(root).as_posix()
-                acceptance.relative_path(relative)
-                require(len(relative.encode()) <= MAX_PATH_BYTES
-                        and len(path.relative_to(root).parts) <= 64,
-                        "assembly path exceeds work limit")
+                check_path(relative)
                 status = entry.stat(follow_symlinks=False)
                 if stat.S_ISDIR(status.st_mode):
                     mode, _ = checked_mode(path, True)
@@ -173,6 +180,35 @@ def validate_identity(identity, *, passed=True):
     return identity
 
 
+def validate_tree(manifest, label, max_files, max_directories):
+    """Check the complete directory and file roster and return its payload size."""
+    cap(manifest["max_bytes"])
+    files, directories = manifest["files"], manifest["directories"]
+    require(supported_mode(manifest["root_mode"], True), label + " root mode is unsupported")
+    require(isinstance(files, dict) and isinstance(directories, dict)
+            and len(files) <= max_files and len(directories) <= max_directories
+            and files.keys().isdisjoint(directories), label + " file or directory roster is malformed")
+
+    def placed(relative):
+        check_path(relative)
+        # Each directory passes this same check, so its ancestors need no second walk.
+        parent = relative.rpartition("/")[0]
+        require(not parent or parent in directories, label + " parent is absent: " + relative)
+
+    for relative, mode in directories.items():
+        placed(relative)
+        require(supported_mode(mode, True), label + " directory mode is malformed")
+    total = 0
+    for relative, item in files.items():
+        placed(relative)
+        acceptance.exact(item, {"sha256", "bytes", "mode"}, label + " file")
+        require(supported_mode(item["mode"], False), label + " file mode is malformed")
+        acceptance.checksum(item["sha256"])
+        total += acceptance.uint(item["bytes"], label + " file length")
+        require(total <= manifest["max_bytes"], label + " payload exceeds byte cap")
+    return total
+
+
 def validate_manifest(data, expected_sha256):
     require(len(data) <= acceptance.MAX_JSON_BYTES
             and hashlib.sha256(data).hexdigest() == acceptance.checksum(expected_sha256),
@@ -186,41 +222,8 @@ def validate_manifest(data, expected_sha256):
                and manifest["status"] in {"failed", "interrupted"})
     require(success or failure, "assembly transport manifest has no typed disposition")
     validate_identity(manifest["identity"], passed=success)
-    cap(manifest["max_bytes"])
-    require(type(manifest["root_mode"]) is int and 0o700 <= manifest["root_mode"] <= 0o777,
-            "assembly root mode is unsupported")
+    total = validate_tree(manifest, "assembly", MAX_FILES, MAX_DIRECTORIES)
     files, directories = manifest["files"], manifest["directories"]
-    require(isinstance(files, dict) and (files or failure) and isinstance(directories, dict)
-            and len(files) <= MAX_FILES and len(directories) <= MAX_DIRECTORIES
-            and not set(files) & set(directories),
-            "assembly file or directory roster is malformed")
-    total = 0
-    for relative, mode in directories.items():
-        acceptance.relative_path(relative)
-        require(len(relative.encode()) <= MAX_PATH_BYTES
-                and len(Path(relative).parts) <= 64 and type(mode) is int
-                and mode & ~0o777 == 0 and mode & 0o700 == 0o700,
-                "assembly directory identity is malformed")
-    for relative, item in files.items():
-        acceptance.relative_path(relative)
-        acceptance.exact(item, {"sha256", "bytes", "mode"}, "assembly file")
-        require(len(relative.encode()) <= MAX_PATH_BYTES
-                and len(Path(relative).parts) <= 64
-                and type(item["mode"]) is int and item["mode"] & ~0o777 == 0
-                and item["mode"] & 0o400 != 0,
-                "assembly file mode is malformed")
-        acceptance.checksum(item["sha256"])
-        total += acceptance.uint(item["bytes"], "assembly file length")
-        require(total <= manifest["max_bytes"], "assembly payload exceeds byte cap")
-        for parent in Path(relative).parents:
-            if str(parent) == ".":
-                break
-            require(parent.as_posix() in directories, "assembly file parent is absent")
-    for relative in directories:
-        for parent in Path(relative).parents:
-            if str(parent) == ".":
-                break
-            require(parent.as_posix() in directories, "assembly directory parent is absent")
     require((failure or ("launcher.json" in files and "assembly/attempt.json" in files
                          and "assembly" in directories))
             and type(manifest["file_count"]) is int and manifest["file_count"] == len(files)

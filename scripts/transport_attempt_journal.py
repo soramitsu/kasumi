@@ -123,14 +123,12 @@ def decode(data):
                       parse_constant=attempt_index.reject_constant)
 
 
-def comparable(facts):
-    """What the original and a relocated copy must be judged alike on."""
-    return [{key: fact[key] for key in ("id", "kind", "status", "output", "selectable")} for fact in facts]
-
-
 def require_same(original, relocated):
+    # Refusal text can include paths that change when the journal moves.
+    fields = ("id", "kind", "status", "output", "selectable")
     changed = [fact["id"] + " (" + str(fact["refusal"]) + ")"
-               for fact, before in zip(relocated, original) if comparable([fact]) != comparable([before])]
+               for fact, before in zip(relocated, original)
+               if any(fact[key] != before[key] for key in fields)]
     require(len(relocated) == len(original) and not changed,
             "the relocated journal is judged differently from its original: " + ", ".join(changed))
 
@@ -187,12 +185,13 @@ def judge(root, head, original_root=None):
         acceptance.verify_attempts(root, retained, selected, head=head, original_root=original_root)
 
     verify({})
-    facts, passed, records = [], {}, {}
-    for name in sorted(entries):
+    facts, passed, records = [], [], {}
+    for item in retained:
+        name = item["id"]
         begin = entries[name]["begin"]
-        record = acceptance.read_json(root / entries[name]["terminal"]["receipt"]["path"])
-        outcome = acceptance.read_json(root / record["evidence"]["path"])
+        record = acceptance.read_json(root / item["receipt"]["path"])
         selected, evidence = record["evidence"]["path"], None
+        outcome = acceptance.read_json(root / selected)
         if begin["kind"] in BUILD_KINDS and "build_evidence" in outcome:
             selected = records[name] = begin["output"] + "/" + outcome["build_evidence"]["path"]
             evidence = root / selected
@@ -204,31 +203,30 @@ def judge(root, head, original_root=None):
             # The journal would accept the selection; the domain gate itself never does.
             fact["refusal"] = "the domain run is a non-qualifying rehearsal"
         else:
-            passed[name] = (fact, selected, evidence)
+            passed.append((fact, selected, evidence))
         facts.append(fact)
-    refused = {}
     try:
         # One replay usually settles every selection; a refusal is then attributed singly.
-        verify({selected: fact["kind"] for fact, selected, _ in passed.values()})
+        verify({selected: fact["kind"] for fact, selected, _ in passed})
     except REJECTIONS:
-        for name, (fact, selected, _) in passed.items():
+        for fact, selected, _ in passed:
             try:
                 verify({selected: fact["kind"]})
             except REJECTIONS as error:
-                refused[name] = str(error)
-    needed = set()
-    for name, (fact, _, evidence) in passed.items():
-        if name in refused:
-            fact["refusal"] = refused[name]
-        elif evidence is None and fact["kind"] in BUILD_KINDS:
-            fact["refusal"] = "the build retained no qualification record"
-        else:
-            try:
-                if evidence is not None:
-                    needed |= selection_needs(root, head["journal_id"], fact["kind"], evidence)
-                fact["selectable"] = True
-            except REJECTIONS as error:
                 fact["refusal"] = str(error)
+    needed = set()
+    for fact, _, evidence in passed:
+        if fact["refusal"] is not None:
+            continue
+        if evidence is None and fact["kind"] in BUILD_KINDS:
+            fact["refusal"] = "the build retained no qualification record"
+            continue
+        try:
+            if evidence is not None:
+                needed |= selection_needs(root, head["journal_id"], fact["kind"], evidence)
+            fact["selectable"] = True
+        except REJECTIONS as error:
+            fact["refusal"] = str(error)
     return facts, needed, records
 
 
@@ -268,11 +266,15 @@ def roster(root, facts, needed, seen, trees):
     files, directories = {}, {}
 
     def keep_directory(relative):
-        for part in reversed((PurePosixPath(relative), *PurePosixPath(relative).parents)):
-            key = part.as_posix()
-            if key != "." and key not in directories:
-                acceptance.relative_path(key)
-                directories[key] = mode(key, True)[0]
+        if not relative or relative in directories:
+            return
+        acceptance.relative_path(relative)
+        missing = []
+        while relative and relative not in directories:
+            missing.append(relative)
+            relative = relative.rpartition("/")[0]
+        for key in reversed(missing):
+            directories[key] = mode(key, True)[0]
 
     def mode(relative, directory):
         try:
@@ -285,7 +287,7 @@ def roster(root, facts, needed, seen, trees):
         if relative not in files:
             acceptance.relative_path(relative)
             permissions, length = mode(relative, False)
-            keep_directory(PurePosixPath(relative).parent.as_posix())
+            keep_directory(relative.rpartition("/")[0])
             files[relative] = {"sha256": sha256(root / relative), "bytes": length, "mode": permissions}
 
     def keep_children(relative, deep):
@@ -375,33 +377,8 @@ def validate_manifest(data, expected_sha256):
             "native custody manifest has another schema or disposition")
     attempt_index.check_head(manifest["head"])
     attempt_index.original_custody_path(manifest["original_root"])
-    transport.cap(manifest["max_bytes"])
+    total = transport.validate_tree(manifest, "native custody", MAX_FILES, MAX_DIRECTORIES)
     files, directories = manifest["files"], manifest["directories"]
-    require(type(manifest["root_mode"]) is int and 0o700 <= manifest["root_mode"] <= 0o777
-            and isinstance(files, dict) and isinstance(directories, dict)
-            and len(files) <= MAX_FILES and len(directories) <= MAX_DIRECTORIES
-            and not set(files) & set(directories), "native custody roster is malformed")
-
-    def placed(relative):
-        acceptance.relative_path(relative)
-        parts = PurePosixPath(relative).parts
-        require(len(relative.encode()) <= transport.MAX_PATH_BYTES and len(parts) <= 64
-                and all(parent.as_posix() in directories
-                        for parent in PurePosixPath(relative).parents if parent.as_posix() != "."),
-                "native custody path exceeds a bound or lacks its parent: " + relative)
-
-    for relative, permissions in directories.items():
-        placed(relative)
-        require(type(permissions) is int and permissions & ~0o777 == 0 and permissions & 0o700 == 0o700,
-                "native custody directory mode is malformed")
-    total = 0
-    for relative, item in files.items():
-        placed(relative)
-        acceptance.exact(item, {"sha256", "bytes", "mode"}, "native custody file")
-        require(type(item["mode"]) is int and item["mode"] & ~0o777 == 0 and item["mode"] & 0o400,
-                "native custody file mode is malformed")
-        acceptance.checksum(item["sha256"])
-        total += acceptance.uint(item["bytes"], "native custody file length")
     attempts = manifest["attempts"]
     require(isinstance(attempts, list) and attempts, "native custody manifest names no attempt")
     names = []
