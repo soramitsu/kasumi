@@ -156,27 +156,20 @@ def assembly_identity(root, evidence=None):
             "launcher_sha256": sha256(launcher)}
 
 
-def validate_identity(identity):
-    acceptance.exact(identity, {"target", "source_commit", "source_tree",
-                                "functional_sha256", "launcher_sha256"}, "assembly identity")
+def validate_identity(identity, *, passed=True):
+    keys = {"target", "source_commit", "source_tree"}
+    if passed:
+        keys.update(("functional_sha256", "launcher_sha256"))
+    acceptance.exact(identity, keys, "assembly identity" if passed else "failed assembly attempt identity")
     require(identity["target"] in package.TARGETS
             and all(isinstance(identity[key], str)
                     and re.fullmatch(r"[0-9a-f]{40}", identity[key])
                     for key in ("source_commit", "source_tree")),
-            "assembly target or Git identity is malformed")
-    acceptance.checksum(identity["functional_sha256"])
-    acceptance.checksum(identity["launcher_sha256"])
-    return identity
-
-
-def validate_failure_identity(identity):
-    acceptance.exact(identity, {"target", "source_commit", "source_tree"},
-                     "failed assembly attempt identity")
-    require(identity["target"] in package.TARGETS
-            and all(isinstance(identity[key], str)
-                    and re.fullmatch(r"[0-9a-f]{40}", identity[key])
-                    for key in ("source_commit", "source_tree")),
-            "failed assembly attempt source or target is malformed")
+            "assembly target or Git identity is malformed" if passed
+            else "failed assembly attempt source or target is malformed")
+    if passed:
+        acceptance.checksum(identity["functional_sha256"])
+        acceptance.checksum(identity["launcher_sha256"])
     return identity
 
 
@@ -192,10 +185,7 @@ def validate_manifest(data, expected_sha256):
     failure = (manifest["schema"] == FAILURE_SCHEMA
                and manifest["status"] in {"failed", "interrupted"})
     require(success or failure, "assembly transport manifest has no typed disposition")
-    if success:
-        validate_identity(manifest["identity"])
-    else:
-        validate_failure_identity(manifest["identity"])
+    validate_identity(manifest["identity"], passed=success)
     cap(manifest["max_bytes"])
     require(type(manifest["root_mode"]) is int and 0o700 <= manifest["root_mode"] <= 0o777,
             "assembly root mode is unsupported")
@@ -419,25 +409,35 @@ def publish_receipts(manifest, manifest_sha, archive, archive_sha, producer, rec
     return native
 
 
+def native_outputs(archive, producer, receipt, protected):
+    archive = fresh(archive, protected)
+    producer = fresh(producer, (*protected, archive))
+    receipt = fresh(receipt, (*protected, archive, producer))
+    return archive, producer, receipt
+
+
+def prepare_manifest(observed, max_bytes, identity, status):
+    manifest = {"schema": SCHEMA if status == "passed" else FAILURE_SCHEMA,
+                "status": status, "identity": identity, **observed, "max_bytes": max_bytes}
+    data = canonical(manifest)
+    digest = hashlib.sha256(data).hexdigest()
+    validate_manifest(data, digest)
+    return manifest, data, digest
+
+
 def produce(root, evidence, archive, producer, receipt, max_bytes,
             expected_target, expected_commit, expected_tree):
     """Native side: publish transport only after actual owned verification."""
     root, evidence = rooted(root), rooted(evidence)
     cap(max_bytes)
-    archive = fresh(archive, (root, evidence))
-    producer = fresh(producer, (root, evidence, archive))
-    receipt = fresh(receipt, (root, evidence, archive, producer))
+    archive, producer, receipt = native_outputs(archive, producer, receipt, (root, evidence))
     identity = validate_identity(assembly_identity(root, evidence))
     require(identity["target"] == expected_target
             and identity["source_commit"] == expected_commit
             and identity["source_tree"] == expected_tree,
             "assembly differs from expected native source or target")
     observed = census(root, max_bytes)
-    manifest = {"schema": SCHEMA, "status": "passed", "identity": identity,
-                **observed, "max_bytes": max_bytes}
-    data = canonical(manifest)
-    manifest_sha = hashlib.sha256(data).hexdigest()
-    validate_manifest(data, manifest_sha)
+    manifest, data, manifest_sha = prepare_manifest(observed, max_bytes, identity, "passed")
     archive_sha = archive_write(root, manifest, data, archive)
     require(census(root, max_bytes) == observed
             and assembly_identity(root, evidence) == identity,
@@ -450,12 +450,9 @@ def produce_failure(root, archive, producer, receipt, max_bytes,
     """Preserve a failed or interrupted original as raw bytes, never success."""
     root = rooted(root)
     cap(max_bytes)
-    archive = fresh(archive, (root,))
-    producer = fresh(producer, (root, archive))
-    receipt = fresh(receipt, (root, archive, producer))
-    identity = validate_failure_identity({"target": expected_target,
-                                          "source_commit": expected_commit,
-                                          "source_tree": expected_tree})
+    archive, producer, receipt = native_outputs(archive, producer, receipt, (root,))
+    identity = validate_identity({"target": expected_target, "source_commit": expected_commit,
+                                  "source_tree": expected_tree}, passed=False)
     # An interrupted launcher may have no JSON or only its initial running
     # receipt. Only an original typed terminal failure earns "failed"; every
     # other state is explicitly unresolved and cannot be selected as success.
@@ -469,11 +466,7 @@ def produce_failure(root, archive, producer, receipt, max_bytes,
         except (OSError, ValueError, TypeError):
             pass
     observed = census(root, max_bytes, require_receipts=False)
-    manifest = {"schema": FAILURE_SCHEMA, "status": disposition,
-                "identity": identity, **observed, "max_bytes": max_bytes}
-    data = canonical(manifest)
-    manifest_sha = hashlib.sha256(data).hexdigest()
-    validate_manifest(data, manifest_sha)
+    manifest, data, manifest_sha = prepare_manifest(observed, max_bytes, identity, disposition)
     archive_written = False
     try:
         archive_sha = archive_write(root, manifest, data, archive)
@@ -505,10 +498,7 @@ def read_producer(path, expected_sha256):
     require((success or failure)
             and acceptance.checksum(record["script_sha256"]) == sha256(__file__),
             "assembly producer has no typed disposition or frozen implementation")
-    if success:
-        validate_identity(record["identity"])
-    else:
-        validate_failure_identity(record["identity"])
+    validate_identity(record["identity"], passed=success)
     transport = record["transport"]
     acceptance.exact(transport, {"archive_name", "archive_sha256", "archive_bytes",
                                  "manifest_sha256", "max_bytes", "file_count",
@@ -541,10 +531,7 @@ def read_native_receipt(path):
     require(record["schema"] == NATIVE_SCHEMA
             and record["status"] in {"passed", "failed", "interrupted"},
             "assembly native transport has no typed disposition")
-    if record["status"] == "passed":
-        validate_identity(record["identity"])
-    else:
-        validate_failure_identity(record["identity"])
+    validate_identity(record["identity"], passed=record["status"] == "passed")
     acceptance.checksum(record["manifest_sha256"])
     for label in ("archive", "producer"):
         entry = record[label]
@@ -613,25 +600,18 @@ def collect(archive, producer, producer_sha256, max_bytes, output):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    native = commands.add_parser("produce")
-    native.add_argument("--assembly", required=True, type=Path)
-    native.add_argument("--evidence", required=True, type=Path)
-    native.add_argument("--archive", required=True, type=Path)
-    native.add_argument("--producer", required=True, type=Path)
-    native.add_argument("--receipt", required=True, type=Path)
-    native.add_argument("--max-bytes", required=True, type=int)
-    native.add_argument("--expected-target", required=True)
-    native.add_argument("--expected-source-commit", required=True)
-    native.add_argument("--expected-source-tree", required=True)
-    failed = commands.add_parser("snapshot-failure")
-    failed.add_argument("--assembly", required=True, type=Path)
-    failed.add_argument("--archive", required=True, type=Path)
-    failed.add_argument("--producer", required=True, type=Path)
-    failed.add_argument("--receipt", required=True, type=Path)
-    failed.add_argument("--max-bytes", required=True, type=int)
-    failed.add_argument("--expected-target", required=True)
-    failed.add_argument("--expected-source-commit", required=True)
-    failed.add_argument("--expected-source-tree", required=True)
+    for command in ("produce", "snapshot-failure"):
+        native = commands.add_parser(command)
+        native.add_argument("--assembly", required=True, type=Path)
+        if command == "produce":
+            native.add_argument("--evidence", required=True, type=Path)
+        native.add_argument("--archive", required=True, type=Path)
+        native.add_argument("--producer", required=True, type=Path)
+        native.add_argument("--receipt", required=True, type=Path)
+        native.add_argument("--max-bytes", required=True, type=int)
+        native.add_argument("--expected-target", required=True)
+        native.add_argument("--expected-source-commit", required=True)
+        native.add_argument("--expected-source-tree", required=True)
     downloaded = commands.add_parser("collect")
     downloaded.add_argument("--archive", required=True, type=Path)
     downloaded.add_argument("--producer-manifest", required=True, type=Path)
@@ -644,16 +624,14 @@ def main(argv=None):
             result = produce(args.assembly, args.evidence, args.archive, args.producer,
                              args.receipt, args.max_bytes, args.expected_target,
                              args.expected_source_commit, args.expected_source_tree)
-            print(json.dumps(result, sort_keys=True))
         elif args.command == "snapshot-failure":
             result = produce_failure(args.assembly, args.archive, args.producer,
                                      args.receipt, args.max_bytes, args.expected_target,
                                      args.expected_source_commit, args.expected_source_tree)
-            print(json.dumps(result, sort_keys=True))
         else:
             result = collect(args.archive, args.producer_manifest, args.producer_sha256,
                              args.max_bytes, args.output)
-            print(json.dumps(result, sort_keys=True))
+        print(json.dumps(result, sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
         print("assembly transport failed: " + str(error), file=sys.stderr)
         return 1

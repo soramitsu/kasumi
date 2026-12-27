@@ -143,6 +143,16 @@ class AssemblyTransportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fields differ"):
             transport.read_native_receipt(self.receipt)
 
+    def test_success_and_interruption_require_distinct_identity_fields(self):
+        passed = self.produce()
+        interrupted = self.snapshot_failure()
+        for native, other in ((passed, interrupted), (interrupted, passed)):
+            with self.subTest(status=native["status"]):
+                changed = {**native, "identity": other["identity"]}
+                self.receipt.write_bytes(transport.canonical(changed))
+                with self.assertRaisesRegex(ValueError, "identity fields differ"):
+                    transport.read_native_receipt(self.receipt)
+
     def test_rehashed_member_mode_extra_and_missing_are_rejected(self):
         native = self.produce()
         manifest_sha = native["manifest_sha256"]
