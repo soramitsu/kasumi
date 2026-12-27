@@ -125,6 +125,30 @@ fn block_reads() -> usize {
 }
 
 #[test]
+fn blocks_leave_before_directories_and_reused_slots_keep_tombstones_distinct() {
+    let data = Delta::from([(b"a".to_vec(), None), (b"b".to_vec(), Some(vec![]))]);
+    let levels = [level(&data, usize::MAX)];
+    let mut cache = ReadCache::new(MIN_BUDGET, 1);
+    assert_eq!(cache.get(&levels, b"a").unwrap(), Some(None));
+    assert_eq!(cache.slots.len(), 2);
+
+    // Both the row and tombstone blocks can leave while their piece is in use.
+    let directories = cache.directories;
+    let need = cache.budget - cache.charged() + cache.blocks + 1;
+    assert!(!cache.make_room(need, Some((0, 0))));
+    assert_eq!(cache.blocks, 0);
+    assert_eq!(cache.free.len(), 2);
+    assert_eq!(cache.directories, directories);
+    assert!(cache.make_room(need, None));
+    assert_eq!(cache.directories, 0);
+
+    assert_eq!(cache.get(&levels, b"b").unwrap(), Some(Some(&[][..])));
+    assert_eq!(cache.get(&levels, b"a").unwrap(), Some(None));
+    assert_eq!(cache.slots.len(), 2);
+    assert!(cache.free.is_empty());
+}
+
+#[test]
 fn compressible_block_near_a_quarter_of_the_budget_is_kept() {
     // One ordinary block of about 30 KiB that compresses well: its chunks
     // fit a quarter of a 128 KiB budget although its decoded rows do not.
