@@ -79,6 +79,44 @@ fn assert_encoding(value: &impl Serialize, expected: &str) -> String {
 }
 
 #[test]
+fn signing_and_custody_digests_include_their_exact_domains() {
+    use kasumi_types::{CustodyAction, CustodyRequest, RetirementRef, SigningDomain};
+
+    fn digest(domain: &str, record: &impl Serialize) -> String {
+        let bytes = serde_json::to_vec(&(domain, record)).unwrap();
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    let signing = SigningDomain {
+        authority_id: uuid::Uuid::from_u128(42),
+        partition: 7,
+        manifest_sha256: "a".repeat(64),
+        root_public_key: "b".repeat(64),
+        retirement_drain_ms: 100,
+    };
+    assert_eq!(
+        signing.digest().unwrap(),
+        digest("kasumi.signing-domain.v1", &signing)
+    );
+
+    let request = CustodyRequest {
+        retirement: RetirementRef {
+            source_incarnation: "source".into(),
+            retirement_id: "retired".into(),
+            request_digest: "c".repeat(64),
+        },
+        command_id: "owner-\"東京\"".into(),
+        expected_policy_epoch: 1,
+        not_after_ms: u64::MAX,
+        action: CustodyAction::ReplaceAdministrators(["b".into(), "a".into()].into()),
+    };
+    assert_eq!(
+        request.digest().unwrap(),
+        digest("kasumi.retirement-custody-command.v1", &request)
+    );
+}
+
+#[test]
 fn literal_json_has_one_explicit_byte_contract() {
     for reverse in [false, true] {
         let value = body(reverse);

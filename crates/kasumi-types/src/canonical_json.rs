@@ -48,6 +48,20 @@ pub(crate) fn encoded_len(value: &(impl Serialize + ?Sized)) -> serde_json::Resu
     measure(value, usize::MAX as u64, |_| {}).map(|bytes| bytes as usize)
 }
 
+/// Hash the exact writer output, preserving the type's field order.
+pub(crate) fn digest_and_len(value: &impl Serialize) -> serde_json::Result<(String, usize)> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    let bytes = measure(value, usize::MAX as u64, |part| digest.update(part))?;
+    Ok((format!("{:x}", digest.finalize()), bytes as usize))
+}
+
+pub(crate) fn sha256(value: &impl Serialize, failure: &str) -> crate::Result<String> {
+    digest_and_len(value)
+        .map(|(digest, _)| digest)
+        .map_err(|_| crate::invalid(failure))
+}
+
 /// Borrowed JSON serialization with recursively sorted object keys.
 ///
 /// Keys use Rust string ordering, matching serde_json's default BTreeMap order.

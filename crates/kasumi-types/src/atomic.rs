@@ -244,12 +244,7 @@ pub(crate) fn staged_len(value: &(impl Serialize + ?Sized)) -> Result<usize> {
 /// does not reorder arbitrary `Serialize` implementations. Wrap an untyped `Value`
 /// in `CanonicalJsonValue` explicitly when its object order must be canonical.
 pub fn staged_digest(value: &impl Serialize) -> Result<(String, usize)> {
-    use sha2::{Digest, Sha256};
-    let mut digest = Sha256::new();
-    let bytes =
-        crate::canonical_json::measure(value, usize::MAX as u64, |part| digest.update(part))
-            .map_err(staging_error)?;
-    Ok((format!("{:x}", digest.finalize()), bytes as usize))
+    crate::canonical_json::digest_and_len(value).map_err(staging_error)
 }
 
 impl StagedManifest {
