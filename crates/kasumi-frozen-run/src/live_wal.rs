@@ -28,6 +28,15 @@ pub enum WalOp<'a> {
     Delete(&'a [u8]),
 }
 
+impl<'a> WalOp<'a> {
+    pub(crate) fn parts(self) -> (&'a [u8], Option<&'a [u8]>) {
+        match self {
+            Self::Put(key, value) => (key, Some(value)),
+            Self::Delete(key) => (key, None),
+        }
+    }
+}
+
 #[cfg(test)]
 std::thread_local! {
     /// File and directory synchronizations this thread has requested, so a
@@ -195,10 +204,7 @@ pub(crate) fn validate_wal_batch(ops: &[WalOp<'_>]) -> io::Result<usize> {
     }
     let mut size = 0usize;
     for op in ops {
-        let (key, value) = match *op {
-            WalOp::Put(key, value) => (key, Some(value)),
-            WalOp::Delete(key) => (key, None),
-        };
+        let (key, value) = op.parts();
         if key.len() > MAX_KEY || value.is_some_and(|value| value.len() > MAX_VALUE) {
             return Err(limit());
         }
@@ -215,17 +221,14 @@ pub(crate) fn validate_wal_batch(ops: &[WalOp<'_>]) -> io::Result<usize> {
 
 fn encode_ops(out: &mut Vec<u8>, ops: &[WalOp<'_>]) {
     for op in ops {
-        match *op {
-            WalOp::Put(key, value) => {
-                put_varint(out, key.len() * 2);
-                put_varint(out, value.len());
-                out.extend_from_slice(key);
-                out.extend_from_slice(value);
-            }
-            WalOp::Delete(key) => {
-                put_varint(out, key.len() * 2 + 1);
-                out.extend_from_slice(key);
-            }
+        let (key, value) = op.parts();
+        put_varint(out, key.len() * 2 + usize::from(value.is_none()));
+        if let Some(value) = value {
+            put_varint(out, value.len());
+        }
+        out.extend_from_slice(key);
+        if let Some(value) = value {
+            out.extend_from_slice(value);
         }
     }
 }
@@ -795,27 +798,66 @@ fn seal_frame(
 /// The file is held under the engine's exclusive lock for the complete lifetime
 /// of this writer. A write or device synchronization failure seals it until reopen.
 pub(crate) struct Wal {
+    encoder: FrameEncoder,
+    writer: WalWriter,
+}
+
+// Keep the append position separate from the scratch buffers that hold
+// the encoded bytes until the write completes.
+struct WalWriter {
     file: File,
+    serial: SerialWriter,
     end: u64,
     sequence: u64,
     previous: [u8; DIGEST],
     fenced: bool,
     syncs: u64,
-    encoder: FrameEncoder,
-    serial: SerialWriter,
+}
+
+impl WalWriter {
+    fn check(&self) -> io::Result<()> {
+        if self.fenced {
+            return Err(io::Error::other("WAL writer requires recovery"));
+        }
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        bytes: &[u8],
+        sequence: u64,
+        digest: [u8; DIGEST],
+        write: impl FnOnce(&mut SerialWriter, &mut File, u64, &[u8]) -> io::Result<u64>,
+    ) -> io::Result<()> {
+        let end = self
+            .end
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| io::Error::other("WAL file size exhausted"))?;
+        // Mark uncertain before the first effect and keep the writer fenced on error.
+        self.fenced = true;
+        let syncs = write(&mut self.serial, &mut self.file, self.end, bytes)?;
+        self.syncs = self.syncs.saturating_add(syncs);
+        self.previous = digest;
+        self.sequence = sequence;
+        self.end = end;
+        self.fenced = false;
+        Ok(())
+    }
 }
 
 impl Wal {
     fn new(file: File, end: u64, sequence: u64, syncs: u64, previous: [u8; DIGEST]) -> Self {
         Self {
-            file,
-            end,
-            sequence,
-            previous,
-            fenced: false,
-            syncs,
             encoder: FrameEncoder::new(),
-            serial: SerialWriter::default(),
+            writer: WalWriter {
+                file,
+                serial: SerialWriter::default(),
+                end,
+                sequence,
+                previous,
+                fenced: false,
+                syncs,
+            },
         }
     }
 
@@ -907,16 +949,16 @@ impl Wal {
     }
 
     pub(crate) fn len(&self) -> u64 {
-        self.end
+        self.writer.end
     }
     pub(crate) fn sequence(&self) -> u64 {
-        self.sequence
+        self.writer.sequence
     }
     pub(crate) fn syncs(&self) -> u64 {
-        self.syncs
+        self.writer.syncs
     }
     pub(crate) fn is_fenced(&self) -> bool {
-        self.fenced
+        self.writer.fenced
     }
 
     pub(crate) fn append(&mut self, ops: &[WalOp<'_>]) -> io::Result<u64> {
@@ -935,7 +977,7 @@ impl Wal {
 
     /// A second descriptor for this WAL, for synchronizing it from elsewhere.
     pub(crate) fn duplicate(&self) -> io::Result<File> {
-        self.file.try_clone()
+        self.writer.file.try_clone()
     }
 
     fn append_with(
@@ -943,27 +985,16 @@ impl Wal {
         ops: &[WalOp<'_>],
         write: impl FnOnce(&mut SerialWriter, &mut File, u64, &[u8]) -> io::Result<u64>,
     ) -> io::Result<u64> {
-        if self.fenced {
-            return Err(io::Error::other("WAL writer requires recovery"));
-        }
+        self.writer.check()?;
         let size = validate_wal_batch(ops)?;
         let next = self
-            .sequence
+            .sequence()
             .checked_add(1)
             .ok_or_else(|| io::Error::other("WAL sequence exhausted"))?;
-        let (frame, digest) = self.encoder.encode(ops, size, next, &self.previous)?;
-        let end = self
-            .end
-            .checked_add(frame.len() as u64)
-            .ok_or_else(|| io::Error::other("WAL file size exhausted"))?;
-        // Mark uncertain before the first effect and keep the writer fenced on error.
-        self.fenced = true;
-        let syncs = write(&mut self.serial, &mut self.file, self.end, frame)?;
-        self.syncs = self.syncs.saturating_add(syncs);
-        self.previous = digest;
-        self.sequence = next;
-        self.end = end;
-        self.fenced = false;
+        let (frame, digest) = self
+            .encoder
+            .encode(ops, size, next, &self.writer.previous)?;
+        self.writer.append(frame, next, digest, write)?;
         Ok(next)
     }
 }

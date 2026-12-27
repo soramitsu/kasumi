@@ -67,20 +67,18 @@ impl Wal {
         group: WalGroup,
         write: impl FnOnce(&mut SerialWriter, &mut File, u64, &[u8]) -> io::Result<u64>,
     ) -> io::Result<()> {
-        if self.fenced {
-            return Err(io::Error::other("WAL writer requires recovery"));
-        }
+        self.writer.check()?;
         debug_assert_ne!(group.len(), 0);
         let last = self
-            .sequence
+            .sequence()
             .checked_add(group.len() as u64)
             .ok_or_else(|| io::Error::other("WAL sequence exhausted"))?;
         let WalGroup { mut bytes, frames } = group;
-        let mut previous = self.previous;
+        let mut previous = self.writer.previous;
         let mut start = 0;
         let mut written = 0;
         for (index, (end, count)) in frames.into_iter().enumerate() {
-            let sequence = self.sequence + index as u64 + 1;
+            let sequence = self.sequence() + index as u64 + 1;
             // Compact toward the front. Compression only shortens a frame,
             // so the next raw payload can never be overwritten.
             let size = end - start - HEADER - DIGEST;
@@ -107,23 +105,7 @@ impl Wal {
             written += len;
             start = end;
         }
-        let end = self
-            .end
-            .checked_add(written as u64)
-            .ok_or_else(|| io::Error::other("WAL file size exhausted"))?;
-        self.fenced = true;
-        let syncs = write(
-            &mut self.serial,
-            &mut self.file,
-            self.end,
-            &bytes[..written],
-        )?;
-        self.syncs = self.syncs.saturating_add(syncs);
-        self.previous = previous;
-        self.end = end;
-        self.sequence = last;
-        self.fenced = false;
-        Ok(())
+        self.writer.append(&bytes[..written], last, previous, write)
     }
 }
 
