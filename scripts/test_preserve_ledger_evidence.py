@@ -439,9 +439,10 @@ class PreservationTests(unittest.TestCase):
     def test_oversized_binary_is_recorded_but_not_copied(self):
         binary = b"\x7fELF\0\0" + bytes(range(256)) * 4
         self.write("target/run/kasumid", binary)
-        self.write("target/run/small.bin", b"\0\1\2")
-        self.write("target/run/large.log", b"line\n" * 1000)
-        self.cite("target/run/kasumid", "target/run/small.bin", "target/run/large.log")
+        small, log = b"\0\1\2", b"line\n" * 1000
+        self.write("target/run/small.bin", small).chmod(0o700)
+        self.write("target/run/large.log", log)
+        self.cite("target/run", "target/run/kasumid", "target/run/small.bin", "target/run/large.log")
 
         self.assertEqual(self.run_tool("--binary-cap", "512"), 0, self.stderr)
         manifest = self.manifest()
@@ -450,10 +451,16 @@ class PreservationTests(unittest.TestCase):
                          ("hash-only", len(binary), digest(binary)))
         self.assertFalse(self.copied("target/run/kasumid").exists())
         self.assertEqual(self.entry(manifest, "target/run/small.bin")["disposition"], "copied")
+        self.assertEqual(self.copied("target/run/small.bin").stat().st_mode & 0o777, 0o755)
         self.assertEqual(self.entry(manifest, "target/run/large.log")["disposition"], "copied")
-        self.assertEqual(self.copied("target/run/large.log").read_bytes(), b"line\n" * 1000)
-        self.assertEqual((manifest["summary"]["hash_only_files"], manifest["summary"]["hash_only_bytes"]),
-                         (1, len(binary)))
+        self.assertEqual(self.copied("target/run/large.log").read_bytes(), log)
+        directory = self.entry(manifest, "target/run")
+        self.assertEqual(directory["bytes"], len(small) + len(log) + len(binary))
+        self.assertEqual(directory["files"], 3)
+        self.assertEqual(manifest["summary"]["distinct_files"], 3)
+        for totals in (directory, manifest["summary"]):
+            self.assertEqual((totals["hash_only_files"], totals["hash_only_bytes"]), (1, len(binary)))
+            self.assertEqual((totals["copied_files"], totals["copied_bytes"]), (2, len(small) + len(log)))
 
     def test_source_changed_while_copying_is_refused_without_publishing(self):
         growing = self.write("target/run/growing.log", b"first\n")
