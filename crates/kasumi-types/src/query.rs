@@ -143,33 +143,18 @@ impl Filter {
         if self.is_all() {
             return other;
         }
-        let Filter {
-            fields,
-            and,
-            or,
-            not,
-        } = other;
-        for (path, condition) in fields {
-            match self.fields.get_mut(&path) {
-                None => {
-                    self.fields.insert(path, condition);
-                }
-                Some(existing) if existing.disjoint(&condition) => existing.merge(condition),
-                Some(_) => self.and.push(Filter {
-                    fields: BTreeMap::from([(path, condition)]),
-                    ..Filter::default()
-                }),
-            }
+        for (path, condition) in other.fields {
+            self.add_condition(path, condition);
         }
-        self.and.extend(and);
-        if !or.is_empty() {
+        self.and.extend(other.and);
+        if !other.or.is_empty() {
             if self.or.is_empty() {
-                self.or = or;
+                self.or = other.or;
             } else {
-                self.and.push(Filter::or(or));
+                self.and.push(Filter::or(other.or));
             }
         }
-        if let Some(not) = not {
+        if let Some(not) = other.not {
             if self.not.is_none() {
                 self.not = Some(not);
             } else {
@@ -190,16 +175,21 @@ impl Filter {
     ) -> Self {
         let mut condition = Condition::default();
         *slot(&mut condition) = Some(value);
-        let existing = self.fields.entry(path.clone()).or_default();
-        if existing.disjoint(&condition) {
-            existing.merge(condition);
-        } else {
-            self.and.push(Filter {
+        self.add_condition(path, condition);
+        self
+    }
+
+    fn add_condition(&mut self, path: String, condition: Condition) {
+        match self.fields.get_mut(&path) {
+            None => {
+                self.fields.insert(path, condition);
+            }
+            Some(existing) if existing.disjoint(&condition) => existing.merge(condition),
+            Some(_) => self.and.push(Filter {
                 fields: BTreeMap::from([(path, condition)]),
                 ..Filter::default()
-            });
+            }),
         }
-        self
     }
 }
 
@@ -302,7 +292,6 @@ impl<'de> Deserialize<'de> for Filter {
             }
             fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<Filter, A::Error> {
                 let mut filter = Filter::default();
-                let mut combinators = [false; 3];
                 while let Some(key) = input.next_key::<String>()? {
                     if key.starts_with('/') {
                         if filter.fields.contains_key(&key) {
@@ -314,30 +303,24 @@ impl<'de> Deserialize<'de> for Filter {
                         filter.fields.insert(key, condition);
                         continue;
                     }
-                    let slot = match key.as_str() {
-                        "and" => 0,
-                        "or" => 1,
-                        "not" => 2,
+                    // Empty lists are invalid, so each field also tells us if it was seen.
+                    let filters = match key.as_str() {
+                        "and" if filter.and.is_empty() => &mut filter.and,
+                        "or" if filter.or.is_empty() => &mut filter.or,
+                        "not" if filter.not.is_none() => {
+                            filter.not = Some(Box::new(input.next_value()?));
+                            continue;
+                        }
+                        "and" | "or" | "not" => {
+                            return Err(de::Error::custom(format!("duplicate filter key `{key}`")));
+                        }
                         _ => return Err(de::Error::custom(unknown_filter_key(&key))),
                     };
-                    if std::mem::replace(&mut combinators[slot], true) {
-                        return Err(de::Error::custom(format!("duplicate filter key `{key}`")));
-                    }
-                    match slot {
-                        2 => filter.not = Some(Box::new(input.next_value()?)),
-                        _ => {
-                            let filters: Vec<Filter> = input.next_value()?;
-                            if filters.is_empty() {
-                                return Err(de::Error::custom(format!(
-                                    "`{key}` requires at least one filter"
-                                )));
-                            }
-                            if slot == 0 {
-                                filter.and = filters;
-                            } else {
-                                filter.or = filters;
-                            }
-                        }
+                    *filters = input.next_value()?;
+                    if filters.is_empty() {
+                        return Err(de::Error::custom(format!(
+                            "`{key}` requires at least one filter"
+                        )));
                     }
                 }
                 Ok(filter)
@@ -1039,6 +1022,14 @@ mod tests {
         }
         let duplicate = r#"{"collection":"docs","filter":{"/a":1,"/a":2}}"#;
         assert!(serde_json::from_str::<QueryRequest>(duplicate).is_err());
+        for duplicate in [
+            r#"{"and":[{}],"and":null}"#,
+            r#"{"or":[{}],"or":null}"#,
+            r#"{"not":{},"not":null}"#,
+        ] {
+            let error = serde_json::from_str::<Filter>(duplicate).unwrap_err();
+            assert!(error.to_string().contains("duplicate filter key"));
+        }
         let duplicate = r#"{"collection":"docs","filter":{"/a":{"gt":1,"gt":2}}}"#;
         let error = serde_json::from_str::<QueryRequest>(duplicate).unwrap_err();
         assert!(error.to_string().contains("only once"), "{error}");
@@ -1074,6 +1065,15 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&merged).unwrap(),
             json!({"/n": {"gte": 1, "lt": 5}})
+        );
+        let joined = merged.and(Filter::new().gt("/n", 2).exists("/n").eq("/other", 3));
+        assert_eq!(
+            serde_json::to_value(&joined).unwrap(),
+            json!({
+                "/n": {"gte": 1, "lt": 5},
+                "/other": 3,
+                "and": [{"/n": {"gt": 2, "exists": true}}]
+            })
         );
         assert!(Filter::new().and(Filter::new()).is_all());
     }
