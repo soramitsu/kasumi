@@ -847,13 +847,9 @@ def check_processes(root, processes, elapsed, passed=True, expected_exits=None):
                 and record.get("process_exit_code") == cleanup["process_returncode"],
                 "process ownership has not drained")
         if passed:
-            gate = {"command": command, "process": process["receipt"]["path"],
-                    "process_sha256": process["receipt"]["sha256"], "process_cleanup": cleanup,
-                    "timeout_seconds": record.get("timeout_seconds"), "timed_out": record.get("timed_out"),
-                    "received_signals": record.get("received_signals"), "process_error": record.get("error")}
             number(record.get("timeout_seconds"), "original process deadline", 1)
-            package.verify_process_receipt(root, gate, record["timeout_seconds"],
-                                           (expected_exits or {}).get(process["id"], 0))
+            package.verify_recorded_process(root, process["receipt"], record, command, record["timeout_seconds"],
+                                            (expected_exits or {}).get(process["id"], 0))
         duration = number(record.get("duration_seconds"), "process elapsed time")
         require(duration <= elapsed + 1, "process duration exceeds attempt wall time")
         longest = max(longest, duration)

@@ -142,11 +142,7 @@ def check_owned(root, item, command, cwd, timeout):
             "assembly process executable is unbound")
     require(process.get("stdout") == item["stdout"] and process.get("stderr") == item["stderr"],
             "assembly output is not the original process output")
-    gate = {"command": command, "process": item["receipt"]["path"],
-            "process_sha256": item["receipt"]["sha256"], "process_cleanup": process.get("cleanup"),
-            "timeout_seconds": timeout, "timed_out": process.get("timed_out"),
-            "received_signals": process.get("received_signals"), "process_error": process.get("error")}
-    package.verify_process_receipt(root, gate, timeout)
+    package.verify_recorded_process(root, item["receipt"], process, command, timeout)
     return process
 
 

@@ -186,10 +186,7 @@ def verify_polls(acceptance, custody, report, steps):
             require(type(code) is int and 0 <= code <= 255 and record["executable"] == runtime
                     and record["working_directory"] == str(Path(report["evidence_root"]) / "source"),
                     "OCI readiness poll used another runtime or source")
-            gate = {"command": command, "process": expected, "process_sha256": ref["sha256"],
-                    "process_cleanup": record["cleanup"], "timeout_seconds": TIMEOUT,
-                    "received_signals": [], "timed_out": False, "process_error": None}
-            acceptance.package.verify_process_receipt(custody, gate, TIMEOUT, expected_exit=code)
+            acceptance.package.verify_recorded_process(custody, ref, record, command, TIMEOUT, expected_exit=code)
             directory = Path(expected).parent
             for stream in ("stdout", "stderr"):
                 require(record[stream]["path"] == (directory / (stream + ".log")).as_posix(),

@@ -241,6 +241,15 @@ def verify_process_receipt(directory, gate, timeout, expected_exit=0):
     return process
 
 
+def verify_recorded_process(directory, receipt, process, command, timeout, expected_exit=0):
+    """Apply the functional gate checks to a retained process and its expected invocation."""
+    gate = {"command": command, "process": receipt["path"], "process_sha256": receipt["sha256"],
+            "process_cleanup": process.get("cleanup"), "timeout_seconds": timeout,
+            "timed_out": process.get("timed_out"), "received_signals": process.get("received_signals"),
+            "process_error": process.get("error")}
+    return verify_process_receipt(directory, gate, timeout, expected_exit)
+
+
 def verify_architecture(path, target):
     with Path(path).open("rb") as source:
         header = source.read(20)
@@ -436,12 +445,7 @@ def verify_metadata_capture(directory, target, expected_source_files):
         raise ValueError("metadata command differs from frozen contract")
     if process.get("working_directory") != record["source_root"]:
         raise ValueError("metadata process working directory differs from frozen source")
-    gate = {"command": command, "process": refs["process"]["path"],
-            "process_sha256": refs["process"]["sha256"],
-            "process_cleanup": process.get("cleanup"), "timeout_seconds": METADATA_TIMEOUT_SECONDS,
-            "timed_out": process.get("timed_out"), "received_signals": process.get("received_signals"),
-            "process_error": process.get("error")}
-    verify_process_receipt(directory, gate, METADATA_TIMEOUT_SECONDS)
+    verify_recorded_process(directory, refs["process"], process, command, METADATA_TIMEOUT_SECONDS)
     if process.get("stdout") != refs["stdout"] or process.get("stderr") != refs["stderr"]:
         raise ValueError("metadata outputs do not belong to the drained process")
     raw = _metadata_bytes(paths["stdout"])
