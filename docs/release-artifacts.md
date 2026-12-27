@@ -118,7 +118,7 @@ the primary functional run, and may use the same physical host. Run it with the
 declared native Python from a frozen source that has no `__pycache__`:
 
 ```sh
-python3 /frozen/source/scripts/release_host.py \
+python3 -I -S -B /frozen/source/scripts/release_host.py \
   --output /operator/host-preflight.json --target <target>
 python3 -I -S -B /frozen/source/scripts/run_independent_build.py \
   --journal /absolute/artifacts --attempt-id independent-001 \
