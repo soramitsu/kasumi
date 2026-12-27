@@ -129,15 +129,18 @@ def plan(parameters, image, python, probe):
     ]
 
 
-def check_step(parameters, image, step, output):
+def observe_step(parameters, image, step, log, pending):
+    """Check ownership immediately. Only load verified logs needed for verdicts."""
     if step == "identify":
-        require(output.decode().strip() in (image["manifest_digest"], image["config_digest"]),
+        require(log.read_bytes().decode().strip() in (image["manifest_digest"], image["config_digest"]),
                 "runtime loaded another image than the verified archive")
     elif step in ("volume-owner", "remove-volume-owner"):
-        require(output.decode().strip() == resource_owner(parameters),
+        require(log.read_bytes().decode().strip() == resource_owner(parameters),
                 "smoke volume belongs to another owner")
     elif step.startswith("remaining-"):
-        require(not output.strip(), "smoke resources survived removal: " + step)
+        require(not log.read_bytes().strip(), "smoke resources survived removal: " + step)
+    elif step in {"native", "native-restarted", "mcp", "mcp-restarted", "exit"}:
+        pending[step] = log.read_bytes()
 
 
 def check_outputs(outputs):
@@ -146,13 +149,16 @@ def check_outputs(outputs):
         document = json.loads(outputs[step])
         require(document.get("ok") is True and isinstance(document.get("result"), dict),
                 "authenticated native request did not succeed: " + step)
-    for step in ("mcp", "mcp-restarted"):
+
+    def mcp(step):
         summary = json.loads(outputs[step])
         require(summary.get("status") == 200 and summary.get("tls") == "TLSv1.3"
                 and "kasumi_get" in summary.get("tools", []),
                 "MCP request did not succeed: " + step)
-    require(json.loads(outputs["mcp"])["certificate_sha256"]
-            == json.loads(outputs["mcp-restarted"])["certificate_sha256"],
+        return summary
+
+    before, after = mcp("mcp"), mcp("mcp-restarted")
+    require(before["certificate_sha256"] == after["certificate_sha256"],
             "MCP TLS identity changed across the restart")
     require(outputs["exit"].decode().split() == ["0", "false"],
             "container daemon did not exit zero on its stop signal")
@@ -170,15 +176,15 @@ def verify_polls(acceptance, custody, report, steps):
     require(isinstance(retries, list) and len(retries) <= 2 * (READY_POLLS - 1)
             and all(isinstance(ref, dict) for ref in retries), "invalid OCI readiness poll roster")
     pending = iter(retries)
-    successful = {p["id"]: p["receipt"] for p in report["processes"]}
     runtime = report["details"]["tools"]["runtime"]
-    for step, _, command in steps:
+    for (step, _, command), item in zip(steps, report["processes"], strict=True):
         if not step.startswith("ready-"):
             continue
+        success = item["receipt"]
         for poll in range(READY_POLLS):
             expected = f"{step}-{poll:04d}/process.json"
-            last = successful[step]["path"] == expected
-            ref = successful[step] if last else next(pending, None)
+            last = success["path"] == expected
+            ref = success if last else next(pending, None)
             require(isinstance(ref, dict) and ref.get("path") == expected,
                     "missing or reordered OCI readiness poll")
             record = acceptance.json_reference(custody, ref)
@@ -247,17 +253,44 @@ def cleanup_resources(run, parameters):
     return errors
 
 
+def wait_ready(run, step, command, pause, received):
+    polls = run.report["details"]["ready_polls"]
+    for poll in range(READY_POLLS):
+        if received:
+            raise KeyboardInterrupt("OCI smoke interrupted")
+        item = owned.run_owned(run.output, f"{step}-{poll:04d}", command, str(run.source),
+                               run.environment, TIMEOUT)
+        result = owned.read(owned.check_ref(run.output, item["receipt"]))
+        polls.append(item["receipt"])
+        run.save()
+        if result["received_signals"]:
+            raise KeyboardInterrupt("OCI readiness probe interrupted")
+        require(result["outputs_stable"] and not result["timed_out"] and not result["error"]
+                and result["exit_code"] == result["process_exit_code"],
+                "OCI readiness probe did not complete cleanly")
+        if result["exit_code"] == 0 and ready_response(owned.check_ref(run.output, item["stdout"]).read_bytes()):
+            # Only the successful attempt becomes a planned process. Keep all retries separately.
+            polls.pop()
+            run.report["processes"].append({"id": step, "receipt": item["receipt"],
+                                            "log": item["stdout"], "executable": item["executable"]})
+            run.save()
+            return
+        time.sleep(pause)
+    raise ValueError("container daemon never became ready: " + step)
+
+
 def execute(run, parameters, image_path, sbom_path, record_path, pause):
     target = run.bind()
     require(target in oci_image.ARCHITECTURES, "OCI smoke runs on a native Linux target")
     image = oci_image.verify(run.source, image_path, sbom_path, target, run.report["binaries"])
-    check_record(owned.read(run.configuration("oci-image", record_path)), image, target,
-                 sha256(image_path), sha256(sbom_path))
+    record = owned.read(run.configuration("oci-image", record_path))
+    image_digest, sbom_digest = sha256(image_path), sha256(sbom_path)
+    check_record(record, image, target, image_digest, sbom_digest)
     for tool in (parameters["runtime"], sys.executable):
         require(Path(tool).is_absolute(), "smoke tools must be absolute executables")
     details = {"image": image,
-               "image_file": {"sha256": sha256(image_path), "bytes": Path(image_path).stat().st_size},
-               "image_sbom": {"sha256": sha256(sbom_path), "bytes": Path(sbom_path).stat().st_size},
+               "image_file": {"sha256": image_digest, "bytes": Path(image_path).stat().st_size},
+               "image_sbom": {"sha256": sbom_digest, "bytes": Path(sbom_path).stat().st_size},
                "tools": {name: gate_process.executable_identity([path], run.source, run.environment)
                          for name, path in (("runtime", parameters["runtime"]),
                                             ("python", str(Path(sys.executable).resolve())))},
@@ -265,7 +298,6 @@ def execute(run, parameters, image_path, sbom_path, record_path, pause):
     run.report["details"] = details
     run.environment["PATH"] = str(Path(parameters["runtime"]).parent) + os.pathsep + "/usr/bin:/bin"
     run.save()
-    outputs = {}
     export = Path(parameters["export"])
     require(export.is_absolute() and not export.is_symlink()
             and export.is_dir() and export.stat().st_uid == os.getuid()
@@ -283,7 +315,15 @@ def execute(run, parameters, image_path, sbom_path, record_path, pause):
     try:
         for n in handlers:
             signal.signal(n, lambda number, _: received.append(number))
-        run_steps(run, parameters, image, steps, outputs, pause, received)
+        outputs = {}
+        for step, scenario, command in steps:
+            if received:
+                raise KeyboardInterrupt("OCI smoke interrupted")
+            if step.startswith("ready-"):
+                wait_ready(run, step, command, pause, received)
+            else:
+                log = run.command(step, command, TIMEOUT, scenario=scenario)
+                observe_step(parameters, image, step, log, outputs)
         check_outputs(outputs)
         if received:
             raise KeyboardInterrupt("OCI smoke interrupted")
@@ -298,41 +338,6 @@ def execute(run, parameters, image_path, sbom_path, record_path, pause):
         for n, handler in handlers.items():
             signal.signal(n, handler)
     run.passed(details)
-
-
-def run_steps(run, parameters, image, steps, outputs, pause, received):
-    for step, scenario, command in steps:
-        if received:
-            raise KeyboardInterrupt("OCI smoke interrupted")
-        if step.startswith("ready-"):
-            for poll in range(READY_POLLS):
-                if received:
-                    raise KeyboardInterrupt("OCI smoke interrupted")
-                item = owned.run_owned(run.output, f"{step}-{poll:04d}", command, str(run.source),
-                                       run.environment, TIMEOUT)
-                result = owned.read(owned.check_ref(run.output, item["receipt"]))
-                polls = run.report["details"]["ready_polls"]
-                polls.append(item["receipt"])
-                run.save()
-                if result["received_signals"]:
-                    raise KeyboardInterrupt("OCI readiness probe interrupted")
-                require(result["outputs_stable"] and not result["timed_out"] and not result["error"]
-                        and result["exit_code"] == result["process_exit_code"],
-                        "OCI readiness probe did not complete cleanly")
-                if result["exit_code"] == 0 and ready_response(
-                        owned.check_ref(run.output, item["stdout"]).read_bytes()):
-                    polls.pop()
-                    run.report["processes"].append({
-                        "id": step, "receipt": item["receipt"], "log": item["stdout"],
-                        "executable": item["executable"]})
-                    run.save()
-                    break
-                time.sleep(pause)
-            else:
-                raise ValueError("container daemon never became ready: " + step)
-        else:
-            outputs[step] = run.command(step, command, TIMEOUT, scenario=scenario).read_bytes()
-            check_step(parameters, image, step, outputs[step])
 
 
 def main(argv=None):
@@ -404,15 +409,14 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
     require(roster == [step for step, _, _ in steps], "OCI smoke process roster differs from its plan")
     verify_polls(acceptance, custody, report, steps)
     outputs, attributed = {}, {}
-    logs = {item["id"]: item["log"] for item in report["processes"]}
-    for step, scenario, command in steps:
+    for (step, scenario, command), item in zip(steps, report["processes"], strict=True):
         record = receipts[step]["record"]
         tool = tools["python"] if step.startswith("mcp") else tools["runtime"]
         require(record["command"] == command and record["executable"] == tool
                 and receipts[step]["exit_code"] == 0,
                 "OCI smoke step differs from its planned runtime command: " + step)
-        outputs[step] = acceptance.reference(custody, logs[step]).read_bytes()
-        check_step(parameters, image, step, outputs[step])
+        log = acceptance.reference(custody, item["log"])
+        observe_step(parameters, image, step, log, outputs)
         if scenario is not None:
             attributed.setdefault(scenario, []).append(step)
     require({name: [row["step"] for row in rows] for name, rows in facts["scenarios"].items()}

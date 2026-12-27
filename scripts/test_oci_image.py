@@ -349,6 +349,16 @@ class AssemblyTests(ImageFixture):
             oci_image.verify(self.source, rebuilt(extra_layer), sbom, TARGET, self.candidates)
 
 
+class SmokeOutputTests(unittest.TestCase):
+    def test_restart_must_preserve_the_mcp_certificate_even_when_both_requests_pass(self):
+        native = b'{"ok":true,"result":{}}'
+        reply = {"status": 200, "tls": "TLSv1.3", "tools": ["kasumi_get"]}
+        with self.assertRaisesRegex(ValueError, "MCP TLS identity changed across the restart"):
+            smoke.check_outputs({"native": native, "native-restarted": native, "exit": b"0 false",
+                                 "mcp": json.dumps(dict(reply, certificate_sha256="a" * 64)).encode(),
+                                 "mcp-restarted": json.dumps(dict(reply, certificate_sha256="b" * 64)).encode()})
+
+
 @unittest.skipUnless(shutil.which("openssl"), "the MCP probe needs a generated TLS identity")
 class SmokeTests(ImageFixture):
     def setUp(self):
