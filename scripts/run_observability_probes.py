@@ -202,24 +202,37 @@ def verified(stage, log):
     return value
 
 
+def native_cases(evidence, functional, original, command):
+    """Select and verify the same protected tests for capture and replay."""
+    selected = libtest.artifacts(evidence, functional, {
+        key: [("kasumi-server", "kasumi_server", leaf)] for key, leaf in CASES.items()})
+    relative, digest = selected["kasumi-server", "kasumi_server"]
+    binary = str(original / "target" / relative)
+    listing = libtest.test_list(command("list", [binary, "--list", "--format", "terse"], digest))
+    checks = {}
+    for key, leaf in CASES.items():
+        name = libtest.resolve(listing, leaf)
+        args = [binary, "--exact", name, "--test-threads=1", "--format", "pretty", "--show-output"]
+        output = command(key, args, digest)
+        libtest.check_pass(output, name, len(listing))
+        checks[key] = verified(key, output)
+    return checks
+
+
 def execute(run):
     run.bind()
     source = run.evidence / "evidence.json"
-    selected = libtest.artifacts(run.evidence, owned.read(source), {
-        key: [("kasumi-server", "kasumi_server", leaf)] for key, leaf in CASES.items()})
-    relative, digest = selected["kasumi-server", "kasumi_server"]
-    binary = str(run.evidence / "target" / relative)
-    state = run.command("list", [binary, "--list", "--format", "terse"], 180).read_bytes()
-    listing = libtest.test_list(state)
-    checks = {}
-    run.environment["KASUMI_CAPTURE_PROTECTED_RESPONSES"] = "1"
-    for key, leaf in CASES.items():
-        name = libtest.resolve(listing, leaf)
-        output = run.command(key, [binary, "--exact", name, "--test-threads=1", "--format", "pretty", "--show-output"],
-                             1200, scenario=key).read_bytes()
+
+    def command(key, args, digest):
+        if key == "list":
+            listing = run.command(key, args, 180).read_bytes()
+            run.environment["KASUMI_CAPTURE_PROTECTED_RESPONSES"] = "1"
+            return listing
+        output = run.command(key, args, 1200, scenario=key).read_bytes()
         require(run.report["processes"][-1]["executable"]["sha256"] == digest, "another native unit binary was run")
-        libtest.check_pass(output, name, len(listing))
-        checks[key] = verified(key, output)
+        return output
+
+    checks = native_cases(run.evidence, owned.read(source), run.evidence, command)
     run.passed({"functional_sha256": sha256(source), "observations": checks})
 
 

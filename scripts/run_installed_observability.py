@@ -22,7 +22,6 @@ import installed_observation as io
 import process_ha_topology as topology
 import repeatable_assembly as owned
 import run_concurrency as ha
-import run_correctness as libtest
 import run_observability_probes as probes
 import verify_release_acceptance as acceptance
 
@@ -38,17 +37,11 @@ NATIVE = {"readiness": "more-than-128-groups", "protection": "protected-health",
 
 
 def native(evidence, functional, original, command):
-    targets = libtest.artifacts(evidence, functional, {k: [("kasumi-server", "kasumi_server", leaf)]
-                                                       for k, leaf in probes.CASES.items()})
-    relative, digest = targets["kasumi-server", "kasumi_server"]
-    binary = str(original / "target" / relative)
-    listing = libtest.test_list(command("native-list", [binary, "--list", "--format", "terse"], digest, ()))
-    for name, leaf in probes.CASES.items():
-        case = libtest.resolve(listing, leaf)
-        raw = command("native-" + name, [binary, "--exact", case, "--test-threads=1", "--format", "pretty",
-                                         "--show-output"], digest, (NATIVE[name],))
-        libtest.check_pass(raw, case, len(listing))
-        probes.verified(name, raw)
+    def run(step, args, digest):
+        scenarios = () if step == "list" else (NATIVE[step],)
+        return command("native-" + step, args, digest, scenarios)
+
+    probes.native_cases(evidence, functional, original, run)
 
 
 def check_inputs(nodes, configs, certificates, custody, profiles, plan, request):
@@ -329,8 +322,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
                 and (node["role"] != "control" or (not cfg["tenants"] and not cfg.get("target_recovery"))),
                 "native HA daemon or its original storage, identity, placement or lifetime differs")
         used.add(identifier)
-        members.append({"id":key,"role":node["role"],"group":node["group"],"process_id":identifier,
-                        "certificate_sha256":cert["leaf_sha256"]})
+        members.append(topology.member(node, identifier))
     require(members == domain["topology"] == report["topology"], "observations use another topology")
     acceptance.check_topology(members, domain["processes"], domain["binaries"], "required")
     inputs = check_inputs(nodes, configs_by_node, details["certificates"], custody, profiles, plan, request)
