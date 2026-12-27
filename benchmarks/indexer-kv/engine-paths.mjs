@@ -38,7 +38,7 @@ function parseArgs(argv) {
 
 function stats(samples) {
   const s = [...samples].sort((a, b) => a - b);
-  const q = p => s[Math.min(s.length - 1, Math.max(0, Math.ceil(s.length * p) - 1))];
+  const q = p => s[Math.ceil(s.length * p) - 1];
   return {n: s.length, median: q(0.5), p95: q(0.95), p99: q(0.99), min: s[0], max: s.at(-1),
     sum: s.reduce((a, b) => a + b, 0)};
 }
@@ -49,18 +49,6 @@ function storageBytes(directory) {
 }
 
 // ------------------------------------------------------------------ inputs
-
-async function load(spec) {
-  const adapter = await import(pathToFileURL(spec.adapter));
-  const dep = createRequire(spec.adapter);
-  const {fromBufferKey, toBufferKey} = dep('ordered-binary');
-  const {unpack} = dep('msgpackr');
-  const blocks = readBlockBatches().map(batch => batch.map(({key, value}) => {
-    const parts = fromBufferKey(key);
-    return {key: parts, raw: Buffer.from(toBufferKey(parts)), value: unpack(value)};
-  }));
-  return {adapter, blocks, fromBufferKey, unpack};
-}
 
 function rocks(spec) {
   const {RocksDatabase} = createRequire(SELF)(spec.rocks);
@@ -85,7 +73,9 @@ function kasumiBinding(spec, durability) {
 
 // ------------------------------------------------------------------ phases
 
-async function write(spec, {blocks, adapter}) {
+async function write(spec, {adapter, fromBufferKey, unpack}) {
+  const blocks = readBlockBatches().map(batch => batch.map(({key, value}) =>
+    ({key: fromBufferKey(key), value: unpack(value)})));
   const directory = spec.directory;
   const report = {engine: spec.engine, blocks: blocks.length};
   let db;
@@ -119,26 +109,21 @@ async function write(spec, {blocks, adapter}) {
   return report;
 }
 
-async function maintain(spec, {adapter}) {
-  const directory = spec.directory;
-  const report = {engine: spec.engine};
+function maintain(spec) {
+  const {engine, directory} = spec;
+  const report = {engine};
+  const interval = engine === 'kasumi-interval';
   let start = now();
-  if (spec.engine === 'rocksdb') {
-    const db = openRocks(rocks(spec), directory);
-    report.open_ms = Number(now() - start) / 1e6;
+  const db = engine === 'rocksdb'
+    ? openRocks(rocks(spec), directory)
+    : kasumiBinding(spec, interval ? 'interval' : 'commit').LiveDatabase.open(directory);
+  report.open_ms = Number(now() - start) / 1e6;
+  try {
     start = now();
-    db.flushSync();
-    db.compactSync();
-    report.maintenance_ms = Number(now() - start) / 1e6;
-    start = now();
-    db.close();
-  } else {
-    const interval = spec.engine === 'kasumi-interval';
-    const binding = kasumiBinding(spec, interval ? 'interval' : 'commit');
-    const db = binding.LiveDatabase.open(directory);
-    report.open_ms = Number(now() - start) / 1e6;
-    start = now();
-    db.checkpoint();
+    if (engine === 'rocksdb') {
+      db.flushSync();
+      db.compactSync();
+    } else db.checkpoint();
     report.maintenance_ms = Number(now() - start) / 1e6;
     if (interval) {
       // Measure a full sync separately from the checkpoint.
@@ -146,16 +131,17 @@ async function maintain(spec, {adapter}) {
       db.sync();
       report.sync_ms = Number(now() - start) / 1e6;
     }
+  } finally {
     start = now();
     db.close();
+    report.close_ms = Number(now() - start) / 1e6;
   }
-  report.close_ms = Number(now() - start) / 1e6;
   report.footprint = storageBytes(directory);
-  void adapter;
   return report;
 }
 
-async function read(spec, {adapter, blocks, fromBufferKey}) {
+function read(spec, {adapter, fromBufferKey}) {
+  const heights = readBlockBatches().map(([{key}]) => fromBufferKey(key)[2]);
   const binding = kasumiBinding(spec, 'commit');
   const kasumi = adapter.KasumiStorage.openExisting(spec.kasumi, binding);
   const rocksDb = openRocks(rocks(spec), spec.rocksdb);
@@ -174,7 +160,6 @@ async function read(spec, {adapter, blocks, fromBufferKey}) {
   } finally {
     interval.close();
   }
-  const heights = blocks.map(ops => ops[0].key[2]);
   // The indexer's rangeForPrefix, forward.
   const prefix = (parts, options = {}) => ({start: parts, end: [...parts, HIGH_KEY], inclusiveEnd: true, ...options});
   const workloads = {
@@ -220,7 +205,6 @@ async function read(spec, {adapter, blocks, fromBufferKey}) {
     report.workloads[name] = Object.fromEntries(Object.entries(samples).map(([engine, s]) =>
       [engine, {wall_ms: stats(s.wall), cpu_ms: stats(s.cpu)}]));
   }
-  void fromBufferKey;
   kasumi.close();
   rocksDb.close();
   return report;
@@ -230,8 +214,11 @@ async function read(spec, {adapter, blocks, fromBufferKey}) {
 
 async function child(phase, specFile) {
   const spec = JSON.parse(fs.readFileSync(specFile, 'utf8'));
-  const inputs = await load(spec);
-  const result = await {write, maintain, read}[phase](spec, inputs);
+  const adapter = await import(pathToFileURL(spec.adapter));
+  const dep = createRequire(spec.adapter);
+  const {fromBufferKey} = dep('ordered-binary');
+  const {unpack} = dep('msgpackr');
+  const result = await {write, maintain, read}[phase](spec, {adapter, fromBufferKey, unpack});
   result.loadavg = os.loadavg();
   process.stdout.write(JSON.stringify(result));
 }
