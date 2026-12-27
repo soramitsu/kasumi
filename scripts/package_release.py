@@ -285,16 +285,21 @@ def license_files(package, source, supplements):
     package_root = Path(package["manifest_path"]).parent.resolve(strict=True)
     if package["id"] in supplements["workspace_members"]:
         return [(owned_file(source, name), name, None) for name in ("LICENSE", "NOTICE")]
-    files = {}
-    for path in sorted(package_root.rglob("*")):
-        if path.is_file() and NOTICE_NAME.match(path.name):
-            relative = path.relative_to(package_root).as_posix()
-            files[relative] = (owned_file(package_root, relative), relative, None)
+    notices, attributions = [], []
+    for path in package_root.rglob("*"):
+        if NOTICE_NAME.match(path.name) and path.is_file():
+            notices.append(path.relative_to(package_root))
+        elif ATTRIBUTION_NAME.match(path.name) and path.is_file():
+            attributions.append(path.relative_to(package_root))
+    notices.sort()
     if package.get("license_file"):
         declared = Path(package["license_file"])
-        relative = declared.relative_to(package_root) if declared.is_absolute() else declared
-        path = owned_file(package_root, relative)
-        files[str(relative)] = (path, str(relative), None)
+        notices.append(declared.relative_to(package_root) if declared.is_absolute() else declared)
+
+    def local_files(paths):
+        return {name: (owned_file(package_root, name), name, None) for name in map(str, paths)}
+
+    files = local_files(notices)
     extra = supplements["packages"].get((package["name"], package["version"]))
     if extra:
         vendored = package["source"] is None and "vendored_manifest" in extra
@@ -315,10 +320,7 @@ def license_files(package, source, supplements):
         raise ValueError("missing upstream license text: " + package["name"] + " " + package["version"])
     # Notices may identify copyright holders through a separate author list.
     # Retain such lists, but never treat an author list alone as a license grant.
-    for path in sorted(package_root.rglob("*")):
-        if path.is_file() and ATTRIBUTION_NAME.match(path.name):
-            relative = path.relative_to(package_root).as_posix()
-            files[relative] = (owned_file(package_root, relative), relative, None)
+    files.update(local_files(sorted(attributions)))
     return list(files.values())
 
 
