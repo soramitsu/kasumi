@@ -1,9 +1,7 @@
 //! A reader for a stopped live database, or for a copy of a running one. It
 //! opens every file read-only and never creates, changes, truncates, syncs or
 //! removes anything in the directory or its parent.
-use super::{
-    Delta, Files, Head, Level, admit_frame, batch_charge, live_levels, open_levels, replay_delta,
-};
+use super::{Delta, Files, Head, Level, live_levels, open_levels, replay_delta};
 use crate::live_levels::ReadCache;
 use crate::live_wal::Wal;
 use crate::read::Scan;
@@ -111,13 +109,8 @@ impl ReadOnlyLiveDb {
             head.binding(),
             options.allow_incomplete_tail,
             |sequence, ops| {
-                if sequence <= through {
-                    return replay_delta(&head, &mut delta, &mut pending, ops);
-                }
-                // Recovery would admit this frame against the same tail.
-                admit_frame(&head, pending)?;
-                pending += batch_charge(ops);
-                Ok(())
+                let visible = (sequence <= through).then_some(&mut delta);
+                replay_delta(&head, visible, &mut pending, ops)
             },
         )?;
         let bounds = SequenceBounds {

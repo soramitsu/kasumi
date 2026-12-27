@@ -247,8 +247,13 @@ impl Head {
         let tier = self.entries.first().map_or(0, |e| e.tier);
         Files::name(&self.id, &format!("wal-{}-{tier}", self.seq))
     }
+    fn encoded_with_binding(&self) -> (Vec<u8>, [u8; 32]) {
+        let encoded = self.encode();
+        let binding = Sha256::digest(&encoded).into();
+        (encoded, binding)
+    }
     fn binding(&self) -> [u8; 32] {
-        Sha256::digest(self.encode()).into()
+        self.encoded_with_binding().1
     }
     fn keep(&self) -> BTreeSet<String> {
         let mut keep: BTreeSet<_> = self.entries.iter().map(|e| e.name(&self.id)).collect();
@@ -304,33 +309,25 @@ pub struct LiveDb {
 
 const FRAME_CHARGE: u64 = 128;
 
-fn op_charge(key: &[u8], value: Option<&[u8]>) -> u64 {
-    256 + (key.len() + value.map_or(0, <[u8]>::len)) as u64
-}
-
-/// The conservative checkpoint charge of one batch. A positive frame charge
-/// also bounds recovery of empty batches. Repeated writes are charged in full
-/// even when their map storage can be reused.
-fn batch_charge(ops: &[WalOp<'_>]) -> u64 {
-    ops.iter().fold(FRAME_CHARGE, |charge, op| {
-        charge
-            + match *op {
-                WalOp::Put(key, value) => op_charge(key, Some(value)),
-                WalOp::Delete(key) => op_charge(key, None),
-            }
-    })
-}
-
-/// Apply one validated batch and return its conservative checkpoint charge,
-/// `batch_charge(ops)`, computed in the same pass.
-fn apply(delta: &mut Delta, ops: &[WalOp<'_>]) -> u64 {
+/// Charge each operation in order, even if a repeated key reuses storage.
+/// The positive frame charge also bounds recovery of empty batches.
+fn visit_batch(ops: &[WalOp<'_>], mut visit: impl FnMut(&[u8], Option<&[u8]>)) -> u64 {
     let mut charge = FRAME_CHARGE;
-    for &op in ops {
-        let (key, value) = match op {
-            WalOp::Put(key, value) => (key, Some(value)),
-            WalOp::Delete(key) => (key, None),
-        };
-        charge += op_charge(key, value);
+    for op in ops {
+        let (key, value) = op.parts();
+        charge += 256 + (key.len() + value.map_or(0, <[u8]>::len)) as u64;
+        visit(key, value);
+    }
+    charge
+}
+
+fn batch_charge(ops: &[WalOp<'_>]) -> u64 {
+    visit_batch(ops, |_, _| {})
+}
+
+/// Apply and charge a validated batch in one pass.
+fn apply(delta: &mut Delta, ops: &[WalOp<'_>]) -> u64 {
+    visit_batch(ops, |key, value| {
         if let Some(current) = delta.get_mut(key) {
             if let Some(bytes) = value {
                 bytes.clone_into(current.get_or_insert_with(Vec::new));
@@ -340,8 +337,7 @@ fn apply(delta: &mut Delta, ops: &[WalOp<'_>]) -> u64 {
         } else {
             delta.insert(key.to_vec(), value.map(<[u8]>::to_vec));
         }
-    }
-    charge
+    })
 }
 
 fn open_levels(files: &Files, head: &Head) -> io::Result<Vec<Level>> {
@@ -369,21 +365,20 @@ fn open_levels(files: &Files, head: &Head) -> io::Result<Vec<Level>> {
 
 /// Recovery admits a frame only while the tail before it is under the budget,
 /// so the final frame alone may cross the checkpoint boundary.
-fn admit_frame(head: &Head, pending: u64) -> io::Result<()> {
-    if pending >= head.budget.unwrap_or(LIVE_CHECKPOINT_BYTES) {
-        return Err(invalid("live WAL exceeds checkpoint interval"));
-    }
-    Ok(())
-}
-
+/// Frames after a read-only view's cutoff still consume the same budget.
 fn replay_delta(
     head: &Head,
-    delta: &mut Delta,
+    delta: Option<&mut Delta>,
     pending: &mut u64,
     ops: &[WalOp<'_>],
 ) -> io::Result<()> {
-    admit_frame(head, *pending)?;
-    *pending += apply(delta, ops);
+    if *pending >= head.budget.unwrap_or(LIVE_CHECKPOINT_BYTES) {
+        return Err(invalid("live WAL exceeds checkpoint interval"));
+    }
+    *pending += match delta {
+        Some(delta) => apply(delta, ops),
+        None => batch_charge(ops),
+    };
     Ok(())
 }
 
@@ -470,8 +465,7 @@ impl LiveDb {
         files.sync(&mut dir_syncs)?;
         let wal_name = head.wal_name();
         let next = Files::name(&id, "head-next");
-        let binding = head.binding();
-        let encoded = head.encode();
+        let (encoded, binding) = head.encoded_with_binding();
         files.reset_bootstrap(
             &id,
             shape,
@@ -483,35 +477,9 @@ impl LiveDb {
         files.publish(&id, &encoded, &mut dir_syncs, Reach::Durable)?;
         files.remove_marker(&id, shape)?;
         files.sync(&mut dir_syncs)?;
-        let syncer = Self::syncer(options, &wal)?;
-        Ok(Self {
-            instance: std::sync::Arc::new(()),
-            files,
-            head,
-            levels: vec![],
-            wal,
-            delta: Delta::new(),
-            pending: 0,
-            checkpoints: 0,
-            level_bytes_written: 0,
-            largest_flush_bytes: 0,
-            file_syncs: 1,
-            directory_syncs: dir_syncs,
-            fenced: false,
-            syncer,
-            cache: ReadCache::new(options.cache_bytes, 0),
-        })
-    }
-
-    fn syncer(options: LiveOptions, wal: &Wal) -> io::Result<Option<sync::Syncer>> {
-        match options.durability {
-            Durability::Commit => Ok(None),
-            Durability::Interval(interval) => Ok(Some(sync::Syncer::start(
-                interval,
-                wal.duplicate()?,
-                wal.sequence(),
-            )?)),
-        }
+        let mut db = Self::from_wal(files, head, vec![], wal, dir_syncs, options)?;
+        db.file_syncs = 1;
+        Ok(db)
     }
 
     /// Acquire exclusive ownership, verify the selected levels' indexes, and
@@ -543,7 +511,7 @@ impl LiveDb {
             head.seq,
             head.binding(),
             options.recovery == Recovery::ValidPrefix,
-            |_, ops| replay_delta(&head, &mut delta, &mut pending, ops),
+            |_, ops| replay_delta(&head, Some(&mut delta), &mut pending, ops),
         )?;
         // A previous process may have renamed the selector and exited before
         // syncing the directory. Persist the observed winner before reclaiming.
@@ -553,7 +521,28 @@ impl LiveDb {
         if changed {
             files.sync(&mut dir_syncs)?;
         }
-        let syncer = Self::syncer(options, &wal)?;
+        let mut db = Self::from_wal(files, head, levels, wal, dir_syncs, options)?;
+        db.delta = delta;
+        db.pending = pending;
+        Ok(db)
+    }
+
+    fn from_wal(
+        files: Files,
+        head: Head,
+        levels: Vec<Level>,
+        wal: Wal,
+        dir_syncs: u64,
+        options: LiveOptions,
+    ) -> io::Result<Self> {
+        let syncer = match options.durability {
+            Durability::Commit => None,
+            Durability::Interval(interval) => Some(sync::Syncer::start(
+                interval,
+                wal.duplicate()?,
+                wal.sequence(),
+            )?),
+        };
         let cache = ReadCache::new(options.cache_bytes, levels.len());
         Ok(Self {
             instance: std::sync::Arc::new(()),
@@ -561,8 +550,8 @@ impl LiveDb {
             head,
             levels,
             wal,
-            delta,
-            pending,
+            delta: Delta::new(),
+            pending: 0,
             checkpoints: 0,
             level_bytes_written: 0,
             largest_flush_bytes: 0,
@@ -793,9 +782,10 @@ impl LiveDb {
         };
         let file = self.files.fresh(&head.wal_name())?;
         file.try_lock()?;
-        let wal = Wal::initialize_to(file, head.seq, head.binding(), Reach::Handed)?;
+        let (encoded, binding) = head.encoded_with_binding();
+        let wal = Wal::initialize_to(file, head.seq, binding, Reach::Handed)?;
         self.files
-            .publish(&head.id, &head.encode(), &mut self.directory_syncs, barrier)?;
+            .publish(&head.id, &encoded, &mut self.directory_syncs, barrier)?;
         let retired_wal = self.head.wal_name();
         let retired: Vec<_> = self.head.entries[..take]
             .iter()
