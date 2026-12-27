@@ -872,14 +872,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
     ctx = Context(inputs, admitted, paths, report["attempt_id"], PARAMETERS)
     d = driver.Replay(facts, paths)
     original = script(d, ctx, _NoLoad())
-    d.finish()
-    require(details["facts"] == original, "HA fault facts differ from the replayed script")
-    require(driver.scenario_rows(facts) == d.expected and set(d.expected) == set(SCENARIOS)
-            == acceptance.SCENARIOS[KIND], "HA fault scenario rows differ from the replayed script")
-    topology_members = driver.members(ctx.nodes, original["members"])
-    require(report["topology"] == topology_members == domain["topology"],
-            "HA fault topology differs from the nine original spawns")
-    acceptance.check_topology(topology_members, domain["processes"], domain["binaries"], "required")
+    d.finish(domain, ctx.nodes, original, SCENARIOS)
     staged = {ctx.plan["trust_rotation"][key]: name for key, name in (
         ("certificate", "trust-certificate"), ("invalid_certificate", "trust-invalid-certificate"),
         ("restore_certificate", "trust-certificate"))}

@@ -1009,15 +1009,8 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
     ctx = Context(inputs, admitted, paths, report["attempt_id"], PARAMETERS)
     d = driver.Replay(facts, paths)
     original = script(d, ctx)
-    d.finish()
-    require(details["facts"] == original and not original["open"],
-            "recovery facts differ from the replayed script or leave cells open")
-    require(driver.scenario_rows(facts) == d.expected and set(d.expected) == SCENARIOS
-            == acceptance.SCENARIOS[KIND], "recovery scenario rows differ from the replayed script")
-    topology_members = driver.members(ctx.nodes, original["members"])
-    require(report["topology"] == topology_members == domain["topology"],
-            "recovery topology differs from the nine original spawns")
-    acceptance.check_topology(topology_members, domain["processes"], domain["binaries"], "required")
+    d.finish(domain, ctx.nodes, original, SCENARIOS)
+    require(not original["open"], "recovery replay left cells open")
     require(domain["details"] == {"source_voters": len(ctx.voters),
                                   "available_source_voters": original["available_source_voters"],
                                   "activation_winners": original["activation_winners"],

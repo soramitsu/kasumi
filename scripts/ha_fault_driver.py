@@ -23,7 +23,6 @@ import stat
 import threading
 import time
 
-import domain_run
 from domain_run import require
 import gate_process
 import process_ha_topology as topology
@@ -176,6 +175,13 @@ def check_attempt_exit(step, record):
 class Driver:
     """Composite steps built only from primitive, journaled actions."""
 
+    def _step(self, label):
+        self.steps += 1
+        require(isinstance(label, str) and label and len(label) <= 96
+                and all(c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in label),
+                "invalid owned step label")
+        return f"a{self.steps:04d}-{label}"
+
     def poll(self, label, argv, predicate, *, limit, pause=1.0):
         """Retain every refusal; return the first decoded sample that settles."""
         for index in range(limit):
@@ -227,13 +233,6 @@ class Live(Driver):
         os.fsync(self.stream.fileno())
         return row
 
-    def _step(self, label):
-        self.steps += 1
-        require(isinstance(label, str) and label and len(label) <= 96
-                and all(c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in label),
-                "invalid owned step label")
-        return f"a{self.steps:04d}-{label}"
-
     def clock(self):
         value = round(self.run.services.elapsed(), 6)
         self._row("clock", elapsed=value)
@@ -251,10 +250,11 @@ class Live(Driver):
         path = self.run.output / "requests" / (name + ".json")
         with path.open("xb") as stream:
             os.chmod(path, 0o600)
-            stream.write(canonical(value))
+            data = canonical(value)
+            stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        self._row("request", name=name, sha256=hashlib.sha256(canonical(value)).hexdigest())
+        self._row("request", name=name, sha256=hashlib.sha256(data).hexdigest())
         return str(path)
 
     def call(self, label, argv, scenarios=()):
@@ -325,12 +325,13 @@ class Live(Driver):
         self._row("spawn", name=name, process=identifier, config=config)
         return identifier
 
-    def _bind(self, record):
+    def _bind(self, record, scenarios=(), expected_exit=0):
         item = next(item for item in self.run.report["processes"] if item["id"] == record["id"])
         item["receipt"] = owned.ref(self.run.output, self.run.output / item["receipt"]["path"])
         item["log"] = owned.ref(self.run.output, self.run.output / item["log"]["path"])
         self.run.save()
-        return item
+        for scenario in scenarios:
+            self.run.observe(scenario, record["id"], item["receipt"], expected_exit, record["process_exit_code"])
 
     def crash(self, name, observation, scenarios=()):
         """SIGKILL an owned daemon after retaining the reply that selected it."""
@@ -340,18 +341,14 @@ class Live(Driver):
             record = self.run.services.crash(name, path)
         finally:
             path.unlink()
-        item = self._bind(record)
-        for scenario in scenarios:
-            self.run.observe(scenario, record["id"], item["receipt"], -9, record["process_exit_code"])
+        self._bind(record, scenarios, expected_exit=-9)
         self._row("crash", name=name, process=record["id"], scenarios=list(scenarios),
                   observation_sha256=hashlib.sha256(observation).hexdigest())
         return record
 
     def stop(self, name, scenarios=()):
         record = self.run.services.stop(name)
-        item = self._bind(record)
-        for scenario in scenarios:
-            self.run.observe(scenario, record["id"], item["receipt"], 0, record["process_exit_code"])
+        self._bind(record, scenarios)
         self._row("stop", name=name, process=record["id"], scenarios=list(scenarios))
         return record
 
@@ -468,10 +465,7 @@ class Live(Driver):
         require("error" not in outcome, "in-flight fault failed: " + repr(outcome.get("error")))
         finished = self.clock()
         record = outcome["record"]
-        bound = self._bind(record)
-        for scenario in scenarios:
-            self.run.observe(scenario, record["id"], bound["receipt"], -9,
-                             record["process_exit_code"])
+        self._bind(record, scenarios, expected_exit=-9)
         self.details["attempts"].append(item)
         self.run.save()
         receipt = owned.read(owned.check_ref(self.run.output, item["receipt"]))
@@ -583,13 +577,8 @@ class Replay(Driver):
         self.steps = 0
         self.used = set()
         self.expected = {}
-        self.signals = []
         self.replacements = []
-        self.faults = []
-        self.phases = {}
-        self.clients = []
-        self.spawns = []
-        self.races = list(details.get("races", []))
+        self.races = iter(details.get("races", ()))
 
     def _next(self, kind, **expected):
         require(self.index < len(self.rows), "action ledger ended before the scenario script")
@@ -601,21 +590,28 @@ class Replay(Driver):
         self.index += 1
         return row
 
-    def _step(self, label):
-        self.steps += 1
-        return f"a{self.steps:04d}-{label}"
-
     def _executable(self, argv):
         name = Path(argv[0]).name
         require(name in self.binaries and argv[0] == self.paths[name],
                 "owned command selects an unqualified executable")
         return name
 
-    def finish(self):
-        """Every ledger row, attempt, command and daemon belongs to the script."""
+    def finish(self, domain, nodes, original, scenarios):
+        """Match the complete replay to the recorded actions, scenarios and original spawns."""
         require(self.index == len(self.rows), "action ledger has rows the scenario never took")
         require(set(self.attempts) <= self.used and set(self.processes) <= self.used,
                 "an owned process is not part of the scenario script")
+        report = self.facts["report"]
+        kind = report["kind"]
+        require(report["details"]["facts"] == original, kind + " facts differ from the replayed script")
+        rows = {name: [(row["step"], row["expected_exit"]) for row in items]
+                for name, items in self.facts["scenarios"].items()}
+        require(rows == self.expected and set(rows) == set(scenarios) == self.acceptance.SCENARIOS[kind],
+                kind + " scenario rows differ from the replayed script")
+        roster = members(nodes, original["members"])
+        require(report["topology"] == roster == domain["topology"],
+                kind + " topology differs from the nine original spawns")
+        self.acceptance.check_topology(roster, domain["processes"], domain["binaries"], "required")
 
     def clock(self):
         row = self._next("clock")
@@ -629,9 +625,10 @@ class Replay(Driver):
         return str(self.original / relative)
 
     def request(self, name, value):
-        self._next("request", name=name, sha256=hashlib.sha256(canonical(value)).hexdigest())
+        data = canonical(value)
+        self._next("request", name=name, sha256=hashlib.sha256(data).hexdigest())
         path = self.local / "requests" / (name + ".json")
-        require(path.is_file() and not path.is_symlink() and path.read_bytes() == canonical(value),
+        require(path.is_file() and not path.is_symlink() and path.read_bytes() == data,
                 "retained management request differs from the scenario script")
         self.acceptance.reference(self.local, owned.ref(self.local, path))
         return self.custody("requests/" + name + ".json")
@@ -695,18 +692,24 @@ class Replay(Driver):
                 "recovery scenario differs from the successful observation")
         self.expected.setdefault(scenario, []).append((step, 0))
 
-    def _service(self, identifier, name):
+    def _end_service(self, row, disposition, scenarios=()):
+        identifier, name = row["process"], row["name"]
         original = self.facts["receipts"].get(identifier)
         require(original is not None and original["service"] and identifier not in self.used
-                and original["record"]["name"] == name,
-                "owned daemon differs from its original receipt: " + identifier)
-        return original
+                and original["record"]["name"] == name and original["disposition"] == disposition,
+                "owned service differs from its original receipt: " + identifier)
+        record = original["record"]
+        if disposition == "fault":
+            require(record["fault"]["observation_sha256"] == row["observation_sha256"],
+                    "owned daemon fault differs from its original receipt: " + name)
+        self.used.add(identifier)
+        for scenario in scenarios:
+            self.expected.setdefault(scenario, []).append((identifier, -9 if disposition == "fault" else 0))
+        return record
 
     def phase(self, name):
         row = self._next("phase", name=name)
-        value = self.acceptance.number(row["elapsed"], "phase start")
-        self.phases[name] = value
-        return value
+        return self.acceptance.number(row["elapsed"], "phase start")
 
     def spawn_client(self, name, argv):
         row = self._next("client", name=name, argv=argv)
@@ -716,7 +719,6 @@ class Replay(Driver):
                 and original["record"]["executable"]["sha256"]
                 == self.binaries[self._executable(argv)],
                 "interactive client differs from its original receipt: " + name)
-        self.clients.append(row["process"])
         return row["process"]
 
     def send(self, name, data):
@@ -724,11 +726,7 @@ class Replay(Driver):
 
     def end_client(self, name):
         row = self._next("end-client", name=name)
-        original = self._service(row["process"], name)
-        require(original["disposition"] == "input-closed",
-                "interactive client did not end on closed input: " + name)
-        self.used.add(row["process"])
-        return original["record"]
+        return self._end_service(row, "input-closed")
 
     def spawn(self, name, executable, config):
         row = self._next("spawn", name=name, config=config)
@@ -739,32 +737,16 @@ class Replay(Driver):
                 and original["record"]["executable"] == executable
                 and executable["sha256"] in self.binaries.values(),
                 "owned daemon spawn differs from its original receipt: " + name)
-        self.spawns.append(row["process"])
         return row["process"]
 
     def crash(self, name, observation, scenarios=()):
         row = self._next("crash", name=name, scenarios=list(scenarios),
                          observation_sha256=hashlib.sha256(observation).hexdigest())
-        original = self._service(row["process"], name)
-        fault = original["record"]["fault"]
-        require(original["disposition"] == "fault"
-                and fault["observation_sha256"] == row["observation_sha256"],
-                "owned daemon fault differs from its original receipt: " + name)
-        self.used.add(row["process"])
-        self.faults.append(original["record"])
-        for scenario in scenarios:
-            self.expected.setdefault(scenario, []).append((row["process"], -9))
-        return original["record"]
+        return self._end_service(row, "fault", scenarios)
 
     def stop(self, name, scenarios=()):
         row = self._next("stop", name=name, scenarios=list(scenarios))
-        original = self._service(row["process"], name)
-        require(original["disposition"] == "clean-stop",
-                "owned daemon stop differs from its original receipt: " + name)
-        self.used.add(row["process"])
-        for scenario in scenarios:
-            self.expected.setdefault(scenario, []).append((row["process"], 0))
-        return original["record"]
+        return self._end_service(row, "clean-stop", scenarios)
 
     def signal(self, name, signame):
         row = self._next("signal", name=name, signal=signame)
@@ -775,7 +757,6 @@ class Replay(Driver):
                 and original["record"]["started_elapsed_seconds"] <= row["elapsed"]
                 <= original["record"]["finished_elapsed_seconds"],
                 "owned daemon signal is outside its original process lifetime: " + name)
-        self.signals.append(row)
 
     def cut_peers(self, links, isolated, names):
         row = self._next("cut-peers", isolated=isolated)
@@ -816,17 +797,10 @@ class Replay(Driver):
                          scenarios=list(scenarios),
                          observation_sha256=hashlib.sha256(observation).hexdigest())
         record, raw = self._attempt(step, argv, COMMAND_SECONDS)
-        original = self._service(row["process"], name)
-        fault = original["record"]["fault"]
-        require(original["disposition"] == "fault"
-                and fault["observation_sha256"] == row["observation_sha256"]
-                and row["exit_code"] == record["exit_code"]
+        fault = self._end_service(row, "fault", scenarios)["fault"]
+        require(row["exit_code"] == record["exit_code"]
                 and started <= fault["elapsed_seconds"] <= finished,
                 "in-flight fault differs from its original receipts: " + step)
-        self.used.add(row["process"])
-        self.faults.append(original["record"])
-        for scenario in scenarios:
-            self.expected.setdefault(scenario, []).append((row["process"], -9))
         return {"exit_code": record["exit_code"], "started": started, "finished": finished,
                 "client_live": fault_client_live(fault, step, record),
                 "process": row["process"], "fault_elapsed": fault["elapsed_seconds"],
@@ -838,7 +812,7 @@ class Replay(Driver):
         results = row["results"]
         require(isinstance(results, list) and len(results) == len(argvs),
                 "race differs from the scenario script")
-        recorded = self.races.pop(0) if self.races else None
+        recorded = next(self.races, None)
         require(recorded is not None and len(recorded) == len(argvs),
                 "race receipts are absent")
         outputs = []
@@ -907,16 +881,6 @@ def interrupted(result):
     """
     return (result["exit_code"] != 0 and result["client_live"]
             and result["started"] <= result["fault_elapsed"] <= result["finished"])
-
-
-def scenario_rows(facts):
-    """(step, expected exit) per scenario, exactly as the runner recorded them."""
-    return {name: [(row["step"], row["expected_exit"]) for row in rows]
-            for name, rows in facts["scenarios"].items()}
-
-
-def durable(path, value):
-    domain_run.durable_json(path, value)
 
 
 WALK_ENTRIES = 4096
