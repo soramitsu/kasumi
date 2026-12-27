@@ -19,6 +19,8 @@ from verify_release_acceptance import (BACKUP_SESSION_FLOOR, checksum, decode, n
 
 SCHEMA = "kasumi-backup-session-floor-v1"
 LABELS = ("pre-restart", "post-restart", "post-replay")
+# Native cohort definitions in crates/kasumi-engine/src/backup_session_floor_tests.rs.
+DEFAULT_FAILURE_STRIDES = {"regression": 3, "page": 2, "full": 389}
 
 
 def document(root, name):
@@ -64,6 +66,13 @@ def index_originals(db, root, plan, summary, minimum_failed=257):
     resolutions = {}
     total = plan["sessions"]
     nonce = identity(plan["nonce"])
+    reserve_start = total - plan["kill_reserve"]
+    profile = plan.get("profile")
+    interval = profile["complete_interval"] if profile is not None else None
+    if interval is None:
+        stride = uint(plan.get("failure_stride"), "failure stride", 2)
+        require(stride == DEFAULT_FAILURE_STRIDES.get(plan.get("cohort")),
+                "failure stride differs from the native session cohort")
 
     def insert(row):
         ordinal = uint(row["ordinal"], "session ordinal")
@@ -74,16 +83,20 @@ def index_originals(db, root, plan, summary, minimum_failed=257):
         kind = row["kind"]
         require(kind in ("complete", "aborted") and row["stage"] in ("populate", "resolve"),
                 "original result is not terminal")
-        if (ordinal < total - plan["kill_reserve"] and (profile := plan.get("profile"))
-                and (interval := profile["complete_interval"]) is not None):
-            expected = "complete" if ordinal % interval == 0 else "aborted"
+        # Mirror Plan::kind for the initial population. check_kills verifies the
+        # original interrupted requests, whose eventual outcomes can differ.
+        if ordinal < reserve_start:
+            if interval is None:
+                expected = "aborted" if (ordinal + 1) % stride == 0 else "complete"
+            else:
+                expected = "complete" if ordinal % interval == 0 else "aborted"
             require(kind == expected and row["stage"] == "populate", "original differs from the prospective workload")
         result = row["checkpoint"] if kind == "complete" else row["outcome"]
         require(isinstance(result, dict) and
                 (row["outcome"] is None if kind == "complete" else row["checkpoint"] is None),
                 "original result is ambiguous")
         if row["resolution"] is not None:
-            require(row["stage"] == "resolve" and ordinal >= total - plan["kill_reserve"],
+            require(row["stage"] == "resolve" and ordinal >= reserve_start,
                     "resolution belongs to the wrong stage or target")
             resolutions[ordinal] = row["resolution"]
         db.execute("INSERT INTO original VALUES(?,?,?,?)",
