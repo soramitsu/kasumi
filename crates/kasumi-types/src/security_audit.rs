@@ -3,8 +3,8 @@
 //! the exact record returned before it and to the exact last hot record of the
 //! snapshot; transports must never restart them against another snapshot.
 use crate::{
-    AuditArchiveLink, AuditArchiveReference, AuditRetentionBudget, AuditRetentionState, Error,
-    ErrorCode, Result, validate_name, validate_sha256,
+    AuditArchiveLink, AuditArchiveReference, AuditRetentionBudget, AuditRetentionState, Result,
+    invalid, is_sha256, require, validate_name, validate_sha256,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -126,23 +126,14 @@ pub struct SecurityEvent {
 }
 impl SecurityEvent {
     pub fn validate(&self) -> Result<()> {
-        for value in [
-            self.principal.as_deref(),
-            self.tenant.as_deref(),
-            Some(&self.request_id),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for value in [&self.principal, &self.tenant].into_iter().flatten() {
             validate_name(value)?;
         }
+        validate_name(&self.request_id)?;
         match &self.kind {
             SecurityEventKind::AuthenticationRepeated { requests } => {
                 if *requests == 0 || self.principal.is_none() || self.tenant.is_none() {
-                    return Err(Error::new(
-                        ErrorCode::InvalidArgument,
-                        "invalid repeated authentication count",
-                    ));
+                    return Err(invalid("invalid repeated authentication count"));
                 }
             }
             SecurityEventKind::ControlCommitmentObserved {
@@ -157,10 +148,7 @@ impl SecurityEvent {
                     || !identity(command_id)
                     || *committed_revision == 0
                 {
-                    return Err(Error::new(
-                        ErrorCode::InvalidArgument,
-                        "invalid control observation identity",
-                    ));
+                    return Err(invalid("invalid control observation identity"));
                 }
                 validate_sha256(commitment_sha256)?;
             }
@@ -175,10 +163,7 @@ impl SecurityEvent {
                 validate_name(retirement_id)?;
                 validate_sha256(request_digest)?;
                 if *source_revision == 0 || *custody_policy_epoch == 0 {
-                    return Err(Error::new(
-                        ErrorCode::InvalidArgument,
-                        "invalid retirement observation position",
-                    ));
+                    return Err(invalid("invalid retirement observation position"));
                 }
             }
             // Counted events identify no client: no identity is claimed.
@@ -194,10 +179,7 @@ impl SecurityEvent {
                 || self.tenant.is_some()
                 || self.outcome != event.outcome() =>
             {
-                return Err(Error::new(
-                    ErrorCode::InvalidArgument,
-                    "invalid counted events",
-                ));
+                return Err(invalid("invalid counted events"));
             }
             // An administrator's committed action: always attributed, and
             // every pruned segment held at least one record.
@@ -216,10 +198,7 @@ impl SecurityEvent {
                     || retained_index < segments
                     || retained_sequence < retained_index
                 {
-                    return Err(Error::new(
-                        ErrorCode::InvalidArgument,
-                        "invalid archive prune record",
-                    ));
+                    return Err(invalid("invalid archive prune record"));
                 }
                 validate_sha256(pruned_record_sha256)?;
             }
@@ -239,17 +218,10 @@ pub struct TransportAuditMetadata {
 }
 impl TransportAuditMetadata {
     pub fn validate(&self) -> Result<()> {
-        if self
-            .certificate_pin
-            .as_deref()
-            .is_some_and(|pin| validate_sha256(pin).is_err())
-        {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid transport audit certificate pin",
-            ));
-        }
-        Ok(())
+        require(
+            self.certificate_pin.as_deref().is_none_or(is_sha256),
+            "invalid transport audit certificate pin",
+        )
     }
 }
 
@@ -268,10 +240,7 @@ pub struct SecurityAuditRecord {
 impl SecurityAuditRecord {
     pub fn validate(&self) -> Result<()> {
         if self.format != SECURITY_AUDIT_RECORD_FORMAT {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "unsupported service audit record format",
-            ));
+            return Err(invalid("unsupported service audit record format"));
         }
         self.event.validate()?;
         if let Some(transport) = &self.transport {
@@ -281,13 +250,7 @@ impl SecurityAuditRecord {
     }
     /// Digest of this record's exact current-writer bytes.
     pub fn sha256(&self) -> Result<String> {
-        let bytes = serde_json::to_vec(self).map_err(|_| {
-            Error::new(
-                ErrorCode::InvalidArgument,
-                "service audit record encoding failed",
-            )
-        })?;
-        Ok(audit_record_sha256(&bytes))
+        crate::canonical_json::sha256(self, "service audit record encoding failed")
     }
 }
 
@@ -324,14 +287,13 @@ impl SecurityAuditStatus {
         if self.archive_segments != self.position.archive_segments
             || self.archived_bytes != self.position.archive_bytes
             || self.draining != self.position.draining
-            || self.position.hot_bytes > self.budget.hot_bytes
-            || self.position.archive_bytes > self.budget.archive_bytes
-            || !hot_tail_valid(&self.position, self.hot_tail_sha256.as_deref())
+            || !snapshot_valid(
+                &self.position,
+                &self.budget,
+                self.hot_tail_sha256.as_deref(),
+            )
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "service audit status differs from its position",
-            ));
+            return Err(invalid("service audit status differs from its position"));
         }
         if let Some(retired) = &self.retired {
             retired.validate(&self.position)?;
@@ -387,10 +349,7 @@ impl SecurityAuditRetirement {
             || self.sequence < self.index
             || self.deleting_from.is_some_and(|from| from >= self.index)
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid service audit archive retirement",
-            ));
+            return Err(invalid("invalid service audit archive retirement"));
         }
         validate_sha256(&self.record_sha256)
     }
@@ -400,8 +359,7 @@ impl SecurityAuditRetirement {
     pub fn validate(&self, position: &AuditRetentionState) -> Result<()> {
         self.validate_shape()?;
         if self.index >= position.archive_segments || self.sequence >= position.pruned_before {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
+            return Err(invalid(
                 "service audit archive retirement differs from its position",
             ));
         }
@@ -429,10 +387,7 @@ impl SecurityAuditPruneRequest {
             || self.exported.stream_id != self.stream_id
             || self.exported.next_sequence < self.through_index
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid service audit prune request",
-            ));
+            return Err(invalid("invalid service audit prune request"));
         }
         Ok(())
     }
@@ -462,8 +417,7 @@ impl SecurityAuditPruneResult {
             || (self.pruned_segments > 0 && self.retired.index != request.through_index)
             || self.pruned_segments > self.retired.index
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
+            return Err(invalid(
                 "service audit prune result differs from its request",
             ));
         }
@@ -471,11 +425,17 @@ impl SecurityAuditPruneResult {
     }
 }
 
-/// A position has a hot tail exactly when it retains records after its
-/// archived prefix.
-pub(crate) fn hot_tail_valid(position: &AuditRetentionState, hot_tail: Option<&str>) -> bool {
-    (position.next_sequence > position.pruned_before) == hot_tail.is_some()
-        && hot_tail.is_none_or(|digest| validate_sha256(digest).is_ok())
+/// The retained snapshot must fit its budget and carry a tail digest
+/// exactly when hot records follow the archived prefix.
+pub(crate) fn snapshot_valid(
+    position: &AuditRetentionState,
+    budget: &AuditRetentionBudget,
+    hot_tail: Option<&str>,
+) -> bool {
+    position.hot_bytes <= budget.hot_bytes
+        && position.archive_bytes <= budget.archive_bytes
+        && (position.next_sequence > position.pruned_before) == hot_tail.is_some()
+        && hot_tail.is_none_or(is_sha256)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -502,7 +462,6 @@ pub struct SecurityAuditCursor {
 impl SecurityAuditCursor {
     pub fn validate(&self) -> Result<()> {
         if self.stream_id.is_nil()
-            || self.next_sequence > self.through_sequence
             || !record_anchors_valid(
                 self.next_sequence,
                 self.through_sequence,
@@ -512,10 +471,7 @@ impl SecurityAuditCursor {
                 self.previous_record_sha256.as_deref(),
             )
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid service audit cursor",
-            ));
+            return Err(invalid("invalid service audit cursor"));
         }
         Ok(())
     }
@@ -535,16 +491,17 @@ pub(crate) fn record_anchors_valid(
     previous_record_sha256: Option<&str>,
 ) -> bool {
     let archived = snapshot_head.map_or(0, |head| head.next_sequence);
-    (snapshot_segments == 0) == snapshot_head.is_none()
+    next_sequence <= through_sequence
+        && (snapshot_segments == 0) == snapshot_head.is_none()
         && snapshot_head.is_none_or(|head| {
             head.validate().is_ok()
                 && head.next_sequence <= through_sequence
                 && head.next_sequence >= snapshot_segments
         })
         && (through_sequence > archived) == snapshot_tail_sha256.is_some()
-        && snapshot_tail_sha256.is_none_or(|digest| validate_sha256(digest).is_ok())
+        && snapshot_tail_sha256.is_none_or(is_sha256)
         && (next_sequence == 0) == previous_record_sha256.is_none()
-        && previous_record_sha256.is_none_or(|digest| validate_sha256(digest).is_ok())
+        && previous_record_sha256.is_none_or(is_sha256)
         && (next_sequence < through_sequence
             || snapshot_tail_sha256.is_none()
             || previous_record_sha256 == snapshot_tail_sha256)
@@ -593,16 +550,13 @@ pub struct SecurityAuditExportRequest {
 }
 impl SecurityAuditExportRequest {
     pub fn validate(&self) -> Result<()> {
-        if !(1..=1024).contains(&self.limit) {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "service audit page limit must be 1..1024",
-            ));
-        }
-        if let Some(cursor) = &self.cursor {
-            cursor.validate()?;
-        }
-        Ok(())
+        require(
+            (1..=1024).contains(&self.limit),
+            "service audit page limit must be 1..1024",
+        )?;
+        self.cursor
+            .as_ref()
+            .map_or(Ok(()), SecurityAuditCursor::validate)
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -628,10 +582,7 @@ impl SecurityAuditArchiveCursor {
                 self.previous.as_ref(),
             )
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid service audit archive cursor",
-            ));
+            return Err(invalid("invalid service audit archive cursor"));
         }
         Ok(())
     }
@@ -661,16 +612,13 @@ pub struct SecurityAuditArchivePageRequest {
 }
 impl SecurityAuditArchivePageRequest {
     pub fn validate(&self) -> Result<()> {
-        if !(1..=256).contains(&self.limit) {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "service audit archive page limit must be 1..256",
-            ));
-        }
-        if let Some(cursor) = &self.cursor {
-            cursor.validate()?;
-        }
-        Ok(())
+        require(
+            (1..=256).contains(&self.limit),
+            "service audit archive page limit must be 1..256",
+        )?;
+        self.cursor
+            .as_ref()
+            .map_or(Ok(()), SecurityAuditArchiveCursor::validate)
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -685,7 +633,7 @@ pub struct SecurityAuditArchivePage {
 }
 impl SecurityAuditArchivePage {
     pub fn cursor(&self) -> Option<SecurityAuditArchiveCursor> {
-        (self.next_index < self.through_index).then_some(SecurityAuditArchiveCursor {
+        (self.next_index < self.through_index).then(|| SecurityAuditArchiveCursor {
             stream_id: self.stream_id,
             next_index: self.next_index,
             through_index: self.through_index,
@@ -703,8 +651,7 @@ pub struct SecurityAuditVerifyRequest {
 impl SecurityAuditVerifyRequest {
     pub fn validate(&self) -> Result<()> {
         if self.stream_id.is_nil() {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
+            return Err(invalid(
                 "audit archive verification requires an exact stream",
             ));
         }

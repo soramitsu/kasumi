@@ -4,8 +4,8 @@
 //! state.
 use crate::{
     AuditArchiveLink, AuditArchiveReference, AuditEvent, AuditRetentionBudget, AuditRetentionState,
-    Error, ErrorCode, MAX_SECURITY_AUDIT_PAGE_BYTES, Result, audit_record_sha256,
-    security_audit::{archive_anchors_valid, hot_tail_valid, record_anchors_valid},
+    MAX_SECURITY_AUDIT_PAGE_BYTES, Result, invalid, is_lower_hex, require,
+    security_audit::{archive_anchors_valid, record_anchors_valid, snapshot_valid},
     validate_name,
 };
 use serde::{Deserialize, Serialize};
@@ -18,13 +18,6 @@ fn identity_valid(tenant: &str, incarnation: &str) -> bool {
     validate_name(tenant).is_ok()
         && Uuid::parse_str(incarnation)
             .is_ok_and(|id| !id.is_nil() && id.to_string() == incarnation)
-}
-
-fn page_limit(limit: u16, max: u16, message: &'static str) -> Result<()> {
-    if !(1..=max).contains(&limit) {
-        return Err(Error::new(ErrorCode::InvalidArgument, message));
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,10 +41,7 @@ pub struct TenantAuditCapacity {
 impl TenantAuditCapacity {
     pub fn validate(&self) -> Result<()> {
         if !identity_valid(&self.tenant, &self.incarnation) || self.stream_id.is_nil() {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid tenant audit capacity identity",
-            ));
+            return Err(invalid("invalid tenant audit capacity identity"));
         }
         self.capacity.validate()
     }
@@ -75,14 +65,13 @@ impl TenantAuditStatus {
         self.position.validate()?;
         self.budget.validate()?;
         if !identity_valid(&self.tenant, &self.incarnation)
-            || self.position.hot_bytes > self.budget.hot_bytes
-            || self.position.archive_bytes > self.budget.archive_bytes
-            || !hot_tail_valid(&self.position, self.hot_tail_sha256.as_deref())
+            || !snapshot_valid(
+                &self.position,
+                &self.budget,
+                self.hot_tail_sha256.as_deref(),
+            )
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid tenant audit status",
-            ));
+            return Err(invalid("invalid tenant audit status"));
         }
         Ok(())
     }
@@ -136,13 +125,10 @@ impl TenantAuditCursor {
     pub fn validate(&self) -> Result<()> {
         if !identity_valid(&self.tenant, &self.incarnation)
             || self.stream_id.is_nil()
-            || self.ticket.as_ref().is_some_and(|tag| {
-                tag.len() != 80
-                    || !tag
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            })
-            || self.next_sequence > self.through_sequence
+            || self
+                .ticket
+                .as_deref()
+                .is_some_and(|tag| tag.len() != 80 || !is_lower_hex(tag))
             || !record_anchors_valid(
                 self.next_sequence,
                 self.through_sequence,
@@ -152,10 +138,7 @@ impl TenantAuditCursor {
                 self.previous_record_sha256.as_deref(),
             )
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid tenant audit cursor",
-            ));
+            return Err(invalid("invalid tenant audit cursor"));
         }
         Ok(())
     }
@@ -172,13 +155,7 @@ pub struct TenantAuditRecord {
 impl TenantAuditRecord {
     /// Digest of the exact current-writer event bytes stored for this sequence.
     pub fn event_sha256(&self) -> Result<String> {
-        let bytes = serde_json::to_vec(&self.event).map_err(|_| {
-            Error::new(
-                ErrorCode::InvalidArgument,
-                "tenant audit event encoding failed",
-            )
-        })?;
-        Ok(audit_record_sha256(&bytes))
+        crate::canonical_json::sha256(&self.event, "tenant audit event encoding failed")
     }
 }
 
@@ -191,11 +168,13 @@ pub struct TenantAuditExportRequest {
 }
 impl TenantAuditExportRequest {
     pub fn validate(&self) -> Result<()> {
-        page_limit(self.limit, 1024, "tenant audit page limit must be 1..1024")?;
-        if let Some(cursor) = &self.cursor {
-            cursor.validate()?;
-        }
-        Ok(())
+        require(
+            (1..=1024).contains(&self.limit),
+            "tenant audit page limit must be 1..1024",
+        )?;
+        self.cursor
+            .as_ref()
+            .map_or(Ok(()), TenantAuditCursor::validate)
     }
 }
 
@@ -224,14 +203,8 @@ pub struct TenantAuditPage {
 impl TenantAuditPage {
     pub fn validate(&self, request: &TenantAuditExportRequest) -> Result<()> {
         request.validate()?;
-        let invalid = || {
-            Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid tenant audit export page",
-            )
-        };
-        let end = self.resumed();
-        end.validate()?;
+        let invalid = || crate::invalid("invalid tenant audit export page");
+        self.resumed().validate()?;
         let start = request
             .cursor
             .as_ref()
@@ -317,10 +290,7 @@ impl TenantAuditArchiveCursor {
                 self.previous.as_ref(),
             )
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid tenant audit archive cursor",
-            ));
+            return Err(invalid("invalid tenant audit archive cursor"));
         }
         Ok(())
     }
@@ -335,15 +305,13 @@ pub struct TenantAuditArchivePageRequest {
 }
 impl TenantAuditArchivePageRequest {
     pub fn validate(&self) -> Result<()> {
-        page_limit(
-            self.limit,
-            256,
+        require(
+            (1..=256).contains(&self.limit),
             "tenant audit archive page limit must be 1..256",
         )?;
-        if let Some(cursor) = &self.cursor {
-            cursor.validate()?;
-        }
-        Ok(())
+        self.cursor
+            .as_ref()
+            .map_or(Ok(()), TenantAuditArchiveCursor::validate)
     }
 }
 
@@ -395,26 +363,23 @@ pub struct TenantAuditVerifyRequest {
 }
 impl TenantAuditVerifyRequest {
     pub fn validate(&self) -> Result<()> {
-        page_limit(
-            self.limit,
-            MAX_TENANT_AUDIT_VERIFY_LIMIT,
+        require(
+            (1..=MAX_TENANT_AUDIT_VERIFY_LIMIT).contains(&self.limit),
             "tenant audit verification limit must be 1..8",
         )?;
-        if let Some(cursor) = &self.cursor
-            && (cursor.len() < 66
-                || cursor.len() > 8192
-                || !cursor.len().is_multiple_of(2)
-                || !cursor
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-        {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid tenant audit continuation",
-            ));
-        }
-        Ok(())
+        validate_continuation(self.cursor.as_deref())
     }
+}
+
+fn validate_continuation(cursor: Option<&str>) -> Result<()> {
+    require(
+        cursor.is_none_or(|value| {
+            (66..=8192).contains(&value.len())
+                && value.len().is_multiple_of(2)
+                && is_lower_hex(value)
+        }),
+        "invalid tenant audit continuation",
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -447,12 +412,7 @@ pub struct TenantAuditVerificationPage {
 impl TenantAuditVerificationPage {
     pub fn validate(&self, request: &TenantAuditVerifyRequest) -> Result<()> {
         request.validate()?;
-        let invalid = || {
-            Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid tenant audit verification page",
-            )
-        };
+        let invalid = || crate::invalid("invalid tenant audit verification page");
         if !identity_valid(&self.tenant, &self.incarnation)
             || self.stream_id.is_nil()
             || self.results.len() > usize::from(request.limit)
@@ -465,18 +425,12 @@ impl TenantAuditVerificationPage {
         {
             return Err(invalid());
         }
-        let mut expected = if request.cursor.is_none() {
-            self.snapshot_head.as_ref()
-        } else {
-            self.results.first().map(|row| &row.object)
-        };
-        let mut remaining = if request.cursor.is_none() {
-            self.through_index
-        } else {
-            self.results
-                .first()
-                .map_or(Some(0), |row| row.index.checked_add(1))
-                .ok_or_else(invalid)?
+        let (mut expected, mut remaining) = match (request.cursor.as_ref(), self.results.first()) {
+            (Some(_), Some(row)) => (
+                Some(&row.object),
+                row.index.checked_add(1).ok_or_else(invalid)?,
+            ),
+            _ => (self.snapshot_head.as_ref(), self.through_index),
         };
         for (offset, row) in self.results.iter().enumerate() {
             let verified = row.cache == AuditObjectCheck::Verified
@@ -506,21 +460,14 @@ impl TenantAuditVerificationPage {
         if self.cursor.is_some() != (remaining > 0) {
             return Err(invalid());
         }
-        if self.cursor.is_some() {
-            TenantAuditVerifyRequest {
-                cursor: self.cursor.clone(),
-                limit: 1,
-            }
-            .validate()?;
-        }
-        Ok(())
+        validate_continuation(self.cursor.as_deref())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AuditArchiveKeyDependency, exact_json::decode_exact};
+    use crate::{AuditArchiveKeyDependency, audit_record_sha256, exact_json::decode_exact};
     use serde_json::{Value, json};
 
     fn link(first_sequence: u64, next_sequence: u64) -> AuditArchiveLink {
@@ -726,6 +673,46 @@ mod tests {
         ];
         for (case, cursor) in invalid.into_iter().enumerate() {
             assert!(cursor.validate().is_err(), "archive case {case}");
+        }
+    }
+
+    #[test]
+    fn verification_requests_and_replies_enforce_the_same_continuation_bounds() {
+        let head = link(3, 4);
+        let mut page = TenantAuditVerificationPage {
+            tenant: "tenant-a".into(),
+            incarnation: incarnation(),
+            stream_id: Uuid::from_u128(3),
+            through_index: 2,
+            snapshot_head: Some(head.clone()),
+            cursor: None,
+            results: vec![TenantAuditObjectVerification {
+                index: 1,
+                object: head,
+                reference: None,
+                cache: AuditObjectCheck::Missing,
+                destination: AuditObjectCheck::Unavailable,
+            }],
+        };
+        let first = TenantAuditVerifyRequest {
+            cursor: None,
+            limit: 1,
+        };
+        for (token, valid) in [
+            ("a".repeat(64), false),
+            ("a".repeat(66), true),
+            ("a".repeat(67), false),
+            ("A".repeat(80), false),
+            ("0".repeat(8192), true),
+            ("0".repeat(8194), false),
+        ] {
+            page.cursor = Some(token);
+            let next = TenantAuditVerifyRequest {
+                cursor: page.cursor.clone(),
+                limit: 1,
+            };
+            assert_eq!(page.validate(&first).is_ok(), valid);
+            assert_eq!(next.validate().is_ok(), valid);
         }
     }
 
