@@ -132,7 +132,7 @@ def run_owned(root, name, command, source, environment, timeout, *, before_clean
             "stdout": process["stdout"], "stderr": process["stderr"], "executable": retained}
 
 
-def check_owned(root, item, command, cwd, timeout):
+def check_owned(root, item, command, cwd, timeout, *, expected_exit=0):
     exact(item, {"id", "receipt", "stdout", "stderr", "executable"}, "assembly process")
     paths = {key: check_ref(root, item[key]) for key in ("receipt", "stdout", "stderr", "executable")}
     process = read(paths["receipt"])
@@ -142,7 +142,7 @@ def check_owned(root, item, command, cwd, timeout):
             "assembly process executable is unbound")
     require(process.get("stdout") == item["stdout"] and process.get("stderr") == item["stderr"],
             "assembly output is not the original process output")
-    package.verify_recorded_process(root, item["receipt"], process, command, timeout)
+    package.verify_recorded_process(root, item["receipt"], process, command, timeout, expected_exit)
     return process
 
 

@@ -343,14 +343,14 @@ class ProcessReplay:
                 "missing, reordered or substituted process: " + step)
         return item, self.receipts[step]["record"]
 
-    def command(self, step, command, digest):
+    def command(self, step, command, digest, *, expected_exit=0):
         item, record = self._take(step, digest)
         require(item["receipt"]["path"] == step + "/process.json"
                 and item["log"]["path"] == step + "/stdout.log" and item["log"] == record["stdout"],
                 "command does not identify its original receipt and original stdout: " + step)
         owned.check_owned(self.custody, {"id": step, "receipt": item["receipt"], "stdout": item["log"],
                                          "stderr": record["stderr"], "executable": item["executable"]},
-                          command, self.source, self.command_timeout)
+                          command, self.source, self.command_timeout, expected_exit=expected_exit)
         return owned.check_ref(self.custody, item["log"]).read_bytes()
 
     def service(self, step, command, digest, *, timeout=None, disposition="clean-stop"):

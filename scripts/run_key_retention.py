@@ -181,15 +181,10 @@ def protocol(io):
     return {"coverage_complete": True, "maximum_page_entries": max(first_max, second_max)}
 
 
-class Replay(installed.Replay):
-    expected_refusals = REFUSALS
-
-
 def native_cases(io, functional_dir, original, functional):
     selected = libtest.artifacts(functional_dir, functional, CASES)
-    for path, sha in selected.values():
-        if isinstance(io, Replay):
-            io.hashes[str(original / "target" / path)] = sha
+    if isinstance(io, installed.Replay):
+        io.hashes.update({str(original / "target" / path): sha for path, sha in selected.values()})
 
     def run(step, command, sha, scenario):
         raw = io.command(step, command, scenario=scenario)
@@ -235,12 +230,10 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
     hashes = {path: domain["binaries"][name] for name, path in binaries.items()}
     hashes[params["python"]] = functional["python_executable"]["sha256"]
     inputs = install.replay_inputs(facts, "key-retention")
-    io = Replay(facts, params, binaries, hashes, inputs, None)
+    io = installed.Replay(facts, params, binaries, hashes, inputs, None)
     measured = protocol(io)
     native_cases(io, functional_path.parent, original, functional)
-    require(next(io.sequence, None) is None and io.scenarios ==
-            {key: [row["step"] for row in rows] for key, rows in facts["scenarios"].items()},
-            "key-retention original process or scenario roster differs")
+    io.finish()
     require(report["details"] == {**measured, "functional_sha256": primary["sha256"]}
             and domain["details"] == {**measured, "report": owned.ref(root, custody / "report.json")},
             "key-retention gate differs from measured originals")

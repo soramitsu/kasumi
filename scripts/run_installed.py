@@ -38,6 +38,7 @@ RUNNER = "scripts/run_installed.py"
 MODULES = ("scripts/installed_lifecycle.py", package.RUNNER, *package.MODULES)
 INTENT = "release/installed-default-intent.json"
 COLLECTION = "installed_docs"
+COMMAND_TIMEOUT = 600
 EXPECTED_REFUSALS = {
     "family-denied": 4,
     "old-generation-denied": 4,
@@ -69,7 +70,7 @@ class Live:
         data = self.run.command(
             name,
             list(map(str, command)),
-            600,
+            COMMAND_TIMEOUT,
             scenario=scenario,
             expected_exit=expected,
         )
@@ -717,8 +718,6 @@ def lifecycle(run):
 class Replay:
     """Replay every original binary, helper, input, refusal and service lifetime."""
 
-    expected_refusals = EXPECTED_REFUSALS
-
     def __init__(self, facts, params, binary, hashes, inputs, intent):
         self.facts = facts
         report = facts["report"]
@@ -731,7 +730,8 @@ class Replay:
         self.inputs = inputs
         self.intent = intent
         self.attempt = report["attempt_id"]
-        self.sequence = iter(report["processes"])
+        self.processes = domain_run.ProcessReplay(facts, COMMAND_TIMEOUT)
+        self.expected_refusals = acceptance.domain_expected_exits(report["kind"])
         self.count = 0
         self.daemon = None
         self.previous = None
@@ -745,50 +745,21 @@ class Replay:
         )
         return str(self.original / relative)
 
-    def take(self, name, args, service):
-        item = next(self.sequence, None)
-        require(
-            item is not None and item["id"] == name,
-            "missing or reordered original process: " + name,
-        )
-        original = self.facts["receipts"][name]
-        record = original["record"]
-        expected = self.hashes[args[0]]
-        require(
-            original["service"] is service
-            and record["command"] == args
-            and record["working_directory"] == str(self.source)
-            and item["executable"]["sha256"] == expected
-            and record["executable"] == {"path": args[0], "sha256": expected},
-            "original installation command or candidate substitution: " + name,
-        )
-        return item, record
-
     def command(self, name, args, scenario=None, expected=0):
-        item, record = self.take(name, list(map(str, args)), False)
+        receipt = self.facts["receipts"].get(name)
         require(
-            expected == self.expected_refusals.get(name, 0)
-            and record["exit_code"] == expected
-            and item["receipt"]["path"] == name + "/process.json"
-            and item["log"]["path"] == name + "/stdout.log"
-            and item["log"] == record["stdout"]
-            and record["stderr"]["path"] == name + "/stderr.log",
+            receipt is not None and receipt["service"] is False
+            and expected == self.expected_refusals.get(name, 0)
+            and receipt["record"]["stderr"]["path"] == name + "/stderr.log",
             "original command or refusal outcome differs: " + name,
         )
-        gate = {
-            "command": record["command"],
-            "process": item["receipt"]["path"],
-            "process_sha256": item["receipt"]["sha256"],
-            "process_cleanup": record["cleanup"],
-            "timeout_seconds": 600,
-            "timed_out": record["timed_out"],
-            "received_signals": record["received_signals"],
-            "process_error": record["error"],
-        }
-        domain_run.package.verify_process_receipt(self.output, gate, 600, expected)
+        command = list(map(str, args))
+        output = self.processes.command(
+            name, command, self.hashes[command[0]], expected_exit=expected
+        )
         if scenario:
             self.scenarios.setdefault(scenario, []).append(name)
-        return owned.check_ref(self.output, item["log"]).read_bytes()
+        return output
 
     def stderr(self, name):
         return owned.check_ref(
@@ -798,16 +769,9 @@ class Replay:
     def serve(self):
         self.count += 1
         self.daemon = f"daemon-{self.count:04d}"
-        item, record = self.take(
-            self.daemon, [self.binary["kasumid"], "serve", str(self.config)], True
-        )
-        require(
-            record["id"] == self.daemon
-            and record["name"] == "daemon"
-            and item["log"]["path"] == "services/" + self.daemon + ".log"
-            and item["receipt"]["path"] == "services/" + self.daemon + ".json"
-            and domain_run.service_disposition(record) == "clean-stop",
-            "daemon lacks original clean termination",
+        daemon = self.binary["kasumid"]
+        record, _ = self.processes.service(
+            self.daemon, [daemon, "serve", str(self.config)], self.hashes[daemon]
         )
         if self.previous is not None:
             require(
@@ -827,6 +791,14 @@ class Replay:
 
     def captured_rejection(self, payload):
         return verify_rejection(self.output, self.daemon, payload)
+
+    def finish(self):
+        self.processes.finish()
+        require(
+            self.scenarios == {key: [row["step"] for row in rows]
+                               for key, rows in self.facts["scenarios"].items()},
+            "installed scenario steps differ from original execution",
+        )
 
     def check_readback(self, witness, expected):
         self.witness = {"files": witness, "expected": expected}
@@ -914,12 +886,10 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
         owned.read(owned.check_ref(custody, configs_by_name["installed-intent"])),
     )
     lifecycle(replay)
+    replay.finish()
     require(
-        next(replay.sequence, None) is None
-        and replay.witness == details["readback"]
-        and set(replay.scenarios) == acceptance.SCENARIOS[KIND]
-        and {key: [v["step"] for v in rows] for key, rows in facts["scenarios"].items()}
-        == replay.scenarios,
+        replay.witness == details["readback"]
+        and set(replay.scenarios) == acceptance.SCENARIOS[KIND],
         "installed lifecycle lacks original complete scenario evidence",
     )
     return facts["evidence"]
