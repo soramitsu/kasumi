@@ -71,6 +71,20 @@ forward.
 
 ## Installed dispatch
 
+Before scheduling a recovery, compare each target voter with the node
+catalog on all three Control voters. In a dedicated installation,
+`control.remote_data.nodes` must include the new voter IDs as well as the
+current source members. Keep the source tenant routed to its original voters
+and incarnation. Check the advertised HTTPS origin, failure domain and
+approved leaf pins against each installed target and the recovery request.
+The installed dispatch route alone does not enroll a node in that catalog.
+
+`scripts/run_recovery.py` checks both the stopped and completing plans
+against the installed catalogs before starting services or taking down
+source voters. The installed files describe initial enrollment. Inspect the
+current authenticated Control topology separately before a drill. Editing
+configuration cannot update committed membership.
+
 `control.lifecycle.recovery` is an explicit nullable setting. A configured value
 contains `routes`, a bounded map of names to `RecoveryRoute`. Each route installs:
 

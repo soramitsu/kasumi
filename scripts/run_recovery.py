@@ -31,6 +31,7 @@ import json
 import os
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
 
 if __name__ == "__main__":
     _scripts = Path(__file__).resolve(strict=True).parent
@@ -171,9 +172,58 @@ def target_member(target, config, nodes, request, leaf):
                         and not Path(other).is_relative_to(root),
                         "recovery target storage overlaps an HA process")
     return {"id": target["id"], "config": target["config"], "node_id": node_id,
+            "endpoint": own[0]["endpoint"], "failure_domain": own[0]["failure_domain"],
             "leaf_sha256": leaf, "roots": sorted(roots), "scratch": scratch,
             "generation_root": generation_root,
             "control_observer": bool(config["target_recovery"].get("phase_observation_bearer_file"))}
+
+
+def replication_origin(endpoint):
+    """Control stores the serialized HTTPS origin, without a trailing slash."""
+    require(isinstance(endpoint, str) and not any(ch.isspace() for ch in endpoint),
+            "invalid target replication origin")
+    url = urlsplit(endpoint)
+    require(url.scheme == "https" and url.hostname and url.username is None and url.password is None
+            and url.path in ("", "/") and "?" not in endpoint and "#" not in endpoint,
+            "invalid target replication origin")
+    host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname.encode("idna").decode()
+    return "https://" + host + ("" if url.port in (None, 443) else f":{url.port}")
+
+
+def check_route_approvals(request, targets, controls):
+    """Check installed catalogs before disrupting the source quorum.
+
+    Control still checks the current committed topology during recovery.
+    The target's Control client and replication listener can have distinct leaves.
+    """
+    materialization = request.get("materialization") or {}
+    voters = materialization.get("voters")
+    roster = {str(t["node_id"]) for t in targets}
+    require(len(targets) == len(roster) == 3 and len(controls) == 3
+            and len({t["leaf_sha256"] for t in targets}) == 3
+            and len({t["failure_domain"] for t in targets}) == 3
+            and materialization.get("target_incarnation") == request["target_incarnation"]
+            and isinstance(voters, dict) and set(voters) == set(request["target_nodes"]) == roster,
+            "recovery placement differs from the three installed targets")
+    for target in targets:
+        key = str(target["node_id"])
+        identity, placement = request["target_nodes"][key], voters[key]
+        domain, origin = target["failure_domain"], replication_origin(target["endpoint"])
+        require(isinstance(identity, dict) and type(identity.get("node_id")) is int
+                and identity["node_id"] == target["node_id"]
+                and isinstance(identity.get("certificate_sha256"), str)
+                and re.fullmatch("[a-f0-9]{64}", identity["certificate_sha256"])
+                and isinstance(placement, dict) and placement.get("failure_domain") == domain
+                and replication_origin(placement.get("endpoint")) == origin,
+                "recovery identity or placement differs from installed target " + key)
+        for catalog in controls:
+            approved = catalog.get(key)
+            require(isinstance(approved, dict) and approved.get("endpoint") == origin
+                    and approved.get("failure_domain") == domain
+                    and isinstance(approved.get("certificate_pins"), list)
+                    and identity["certificate_sha256"] in approved["certificate_pins"]
+                    and target["leaf_sha256"] in approved["certificate_pins"],
+                    "target " + key + " is absent from the approved Control topology or differs")
 
 
 def retained_inputs(read, leaf, plan_path, admitted):
@@ -190,6 +240,10 @@ def retained_inputs(read, leaf, plan_path, admitted):
         targets.append(target_member(target, config, nodes, requests["finished"],
                                      leaf("target-certificate-" + target["id"],
                                           config["replication"]["listener"]["tls"]["certificate"])))
+    controls = [configs[node["id"]]["control"]["remote_data"]["nodes"]
+                for node in nodes if node["role"] == "control"]
+    for request in requests.values():
+        check_route_approvals(request, targets, controls)
     for declared, target in zip(plan["targets"], targets, strict=True):
         if "observer_profile" in declared:
             path = declared["observer_profile"]

@@ -958,6 +958,13 @@ class RecoveryFixture(FaultFixture):
         for home, config in configs:
             config["replication"].update(peers=peers, initial_voters=[11, 12, 13])
             (home / "config.json").write_text(json.dumps(config))
+        for number in (1, 2, 3):
+            path = self.homes[f"control-{number}"] / "config.json"
+            control_config = json.loads(path.read_text())
+            for peer in peers:
+                control_config["control"]["remote_data"]["nodes"][str(peer["node_id"])] = {
+                    key: peer[key] for key in ("endpoint", "failure_domain", "certificate_pins")}
+            path.write_text(json.dumps(control_config))
         registry["targets"] = [11, 12, 13]
         (release / "state/registry.json").write_text(json.dumps(registry))
         plan = json.loads(self.plan_path.read_text())
@@ -968,7 +975,12 @@ class RecoveryFixture(FaultFixture):
             path.write_text(json.dumps({
                 "operation_id": operation, "tenant": "unit", "source_incarnation": INCARNATION,
                 "target_incarnation": target, "source_mode": {"mode": "source_unavailable"},
-                "target_nodes": {str(n): {"failure_domain": f"zone-{n}"} for n in (11, 12, 13)},
+                "target_nodes": {str(p["node_id"]): {"node_id": p["node_id"],
+                                                       "certificate_sha256": p["certificate_pins"][0]}
+                                 for p in peers},
+                "materialization": {"target_incarnation": target,
+                                    "voters": {str(p["node_id"]): {k: p[k] for k in
+                                               ("endpoint", "failure_domain")} for p in peers}},
                 "phase_timeout_ms": 60000}))
             return str(path)
 
@@ -1176,6 +1188,67 @@ class RecoveryTests(RecoveryFixture):
             self.run_recovery("recovery-same")
         outcome = owned.read(self.root / "runs/recovery-same/outcome.json")
         self.assertEqual((outcome["status"], outcome["dispatch_started"]), ("failed", False))
+
+    def test_missing_target_approval_rejects_before_source_quorum_loss(self):
+        control = self.homes["control-3"] / "config.json"
+        config = json.loads(control.read_text())
+        del config["control"]["remote_data"]["nodes"]["12"]
+        control.write_text(json.dumps(config))
+        with patch.object(domain_run.Run, "start_services", side_effect=AssertionError("dispatched")):
+            with self.assertRaisesRegex(ValueError, "approved Control topology"):
+                self.run_recovery("missing-target")
+        outcome = owned.read(self.root / "runs/missing-target/outcome.json")
+        self.assertEqual((outcome["status"], outcome["dispatch_started"]), ("failed", False))
+
+
+class RecoveryRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.targets = [{"node_id": n, "endpoint": f"https://voter-{n}:443/",
+                         "failure_domain": f"zone-{n}", "leaf_sha256": str(n) * 64}
+                        for n in (1, 2, 3)]
+        self.request = {
+            "target_nodes": {str(n): {"node_id": n, "certificate_sha256": str(n) * 64}
+                             for n in (1, 2, 3)},
+            "target_incarnation": INCARNATION,
+            "materialization": {"target_incarnation": INCARNATION,
+                                "voters": {str(n): {"endpoint": f"https://voter-{n}",
+                                                    "failure_domain": f"zone-{n}"}
+                                           for n in (1, 2, 3)}}}
+        self.catalogs = [{str(n): {"endpoint": f"https://voter-{n}",
+                                  "failure_domain": f"zone-{n}", "certificate_pins": [str(n) * 64]}
+                          for n in (1, 2, 3)} for _ in range(3)]
+
+    def test_route_approval_requires_each_voter_and_permits_pin_overlap(self):
+        def check():
+            recovery.check_route_approvals(self.request, self.targets, self.catalogs)
+        check()
+        self.request["target_nodes"]["1"]["certificate_sha256"] = "a" * 64
+        for catalog in self.catalogs:
+            with self.assertRaisesRegex(ValueError, "approved Control topology"):
+                check()
+            catalog["1"]["certificate_pins"].append("a" * 64)
+        check()
+        for key, different in (("failure_domain", "zone-4"), ("endpoint", "https://voter-4"),
+                               ("certificate_pins", ["a" * 64])):
+            with self.subTest(key=key), patch.dict(self.catalogs[1]["1"], {key: different}):
+                with self.assertRaisesRegex(ValueError, "approved Control topology"):
+                    check()
+
+    def test_route_approval_binds_the_request_to_installed_targets(self):
+        for change in ({"endpoint": "https://wrong"}, {"failure_domain": "other"}):
+            with self.subTest(change=change), patch.dict(self.request["materialization"]["voters"]["2"], change):
+                with self.assertRaisesRegex(ValueError, "placement differs"):
+                    recovery.check_route_approvals(self.request, self.targets, self.catalogs)
+        self.targets[2] = self.targets[0]
+        with self.assertRaisesRegex(ValueError, "three installed targets"):
+            recovery.check_route_approvals(self.request, self.targets, self.catalogs)
+
+    def test_replication_origin_requires_a_plain_https_origin(self):
+        self.assertEqual(recovery.replication_origin("https://[::1]:8443/"), "https://[::1]:8443")
+        for url in ("http://node", "https://user@node", "https://node/other", "https://node?x",
+                    "https://node#x", "https://node:65536", "https://node\n", None):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                recovery.replication_origin(url)
 
 
 class DeletionObservationTests(unittest.TestCase):
