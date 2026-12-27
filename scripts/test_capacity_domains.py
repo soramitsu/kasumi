@@ -559,7 +559,11 @@ class LimitAndOutputTests(unittest.TestCase):
             io.start({})
             driver = cap.Corpus(io, fixture.corpus, profile, INCARNATION)
             driver.measure()
-            driver.load(fixture.plan)
+
+            def status(step):
+                return fixture.product.status()
+
+            corpus_index, _ = driver.load(fixture.plan, status)
             observers = {"1": "/first", "2": "/second", "3": "/third"}
             # Only the third voter still needs a second round of churn.
             before = fixture.product.metrics()
@@ -568,8 +572,7 @@ class LimitAndOutputTests(unittest.TestCase):
             after = fixture.product.metrics()
             samples = [before] * 3 + [after, after, before] + [after] * 3
             with mock.patch.object(fixture.product, "metrics", side_effect=samples):
-                driver.snapshot_and_compact(fixture.plan, "attempt-1", fixture.product.applied,
-                                            lambda step: fixture.product.status(), observers=observers)
+                driver.snapshot_and_compact(fixture.plan, "attempt-1", corpus_index, status, observers=observers)
             self.assertEqual([step for step in io.receipts if step.startswith("compaction-metrics-")],
                              [f"compaction-metrics-{i}-{member}" for i in range(3) for member in observers])
             recorded = io.details["operations"]["compaction"]["storage"]
@@ -1007,6 +1010,16 @@ class ReplayTests(unittest.TestCase):
         path = self.facts["custody"] / "ops" / "restart" / "driver" / "events.jsonl"
         path.write_bytes(path.read_bytes().replace(b'"mode":"verify"', b'"mode":"load"'))
         self.rejected()
+
+    def test_completed_load_still_requires_every_batch_receipt(self):
+        root = self.facts["custody"]
+        path = root / "corpus-load/driver/events.jsonl"
+        rows = cap.journal(path)
+        rows.remove(next(row for row in reversed(rows) if row["event"] == "committed"))
+        path.write_bytes(b"".join(cap.canonical(row) + b"\n" for row in rows))
+        self.facts["report"]["details"]["driver"]["load"]["events"] = owned.ref(root, path)
+        with self.assertRaisesRegex(ValueError, "missing original corpus mutation receipts"):
+            replay(self.facts)
 
     def test_resource_row_above_its_admitted_limit_fails_the_run(self):
         rows = [{"elapsed_seconds": 1.0, "rss_bytes": 5, "allocated_disk_bytes": 1, "maintenance_workspace_bytes": 1}]

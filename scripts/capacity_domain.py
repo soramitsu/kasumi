@@ -371,19 +371,20 @@ def check_measurement(directory, corpus, digest):
     rows = journal(Path(directory) / "events.jsonl")
     require(len(rows) == 2, "corpus measurement did not complete")
     start, end = rows
+    total = corpus_bytes(corpus)
     require(start.get("event") == "started" and start.get("mode") == "measure"
             and start.get("corpus") == corpus and start.get("executable_sha256") == digest
-            and start.get("expected_canonical_bytes") == corpus_bytes(corpus)
+            and start.get("expected_canonical_bytes") == total
             and end.get("event") == "measured" and end.get("algorithm") == "gzip-9"
-            and end.get("documents") == corpus["documents"] and end.get("input_bytes") == corpus_bytes(corpus)
-            and type(end.get("output_bytes")) is int and end["output_bytes"] * 4 >= corpus_bytes(corpus) * 3,
+            and end.get("documents") == corpus["documents"] and end.get("input_bytes") == total
+            and type(end.get("output_bytes")) is int and end["output_bytes"] * 4 >= total * 3,
             "corpus measurement differs from the plan or is compressible")
     return {"input_bytes": end["input_bytes"], "output_bytes": end["output_bytes"],
             "expected_sha256": end["expected_sha256"]}
 
 
 def check_driver(directory, mode, corpus, digest, profile, incarnation, expected):
-    """A completed driver run against this profile's endpoint and credential resource."""
+    """Validate the run and recover batch revisions from the same load journal."""
     directory = Path(directory)
     rows = journal(directory / "events.jsonl")
     start, end = rows[0], rows[-1]
@@ -401,6 +402,7 @@ def check_driver(directory, mode, corpus, digest, profile, incarnation, expected
             "driver did not exhaustively verify the measured corpus")
     if mode == "load":
         require(any(row.get("event") == "load_completed" for row in rows), "corpus load did not complete")
+        return committed_batches(rows, corpus)
 
 
 def churn_requests(attempt, label, start, count, pad_bytes):
@@ -426,12 +428,11 @@ def churn_reply(reply, request):
 
 def committed_batches(rows, corpus):
     revisions = []
-    remaining = corpus["documents"]
+    first = 0
     for row in rows:
         if row.get("event") != "committed":
             continue
-        first = corpus["documents"] - remaining
-        count = min(remaining, corpus["batch_documents"])
+        count = min(corpus["documents"] - first, corpus["batch_documents"])
         revision = integer(row["revision"], "original mutation revision", 1)
         expected = {"/" + corpus["collection"] + "/" + document_id(corpus, i): revision
                     for i in range(first, first + count)}
@@ -440,8 +441,8 @@ def committed_batches(rows, corpus):
                 and row["versions"] == expected and (not revisions or revision > revisions[-1]),
                 "original mutation receipts do not cover the exact corpus in commit order")
         revisions.append(revision)
-        remaining -= count
-    require(remaining == 0, "missing original corpus mutation receipts")
+        first += count
+    require(first == corpus["documents"], "missing original corpus mutation receipts")
     return revisions
 
 
@@ -1068,6 +1069,7 @@ class Corpus:
 
     def __init__(self, io, corpus, profile, incarnation):
         self.io, self.corpus = io, corpus
+        self.root = io.custody if io.replay else io.output
         self.profile, self.incarnation = profile, incarnation
         self.driver = io.paths["driver"]
         self.digest = io.digests["driver"]
@@ -1077,18 +1079,22 @@ class Corpus:
     def measure(self):
         connection = self.io.input("connection/measure.json", driver_config(self.profile, self.corpus))
         self.io.command("measure-corpus", [self.driver, connection, "measure", self.io.path("measure")], DRIVER_TIMEOUT)
-        root = self.io.custody if self.io.replay else self.io.output
-        self.measured = check_measurement(root / "measure", self.corpus, self.digest)
+        self.measured = check_measurement(self.root / "measure", self.corpus, self.digest)
         self.io.record(("measurement",), self.measured)
 
-    def load(self, plan):
+    def load(self, plan, status):
+        """Create both collections and record the corpus commit used by later operations."""
         admin = [self.io.paths["kasumictl"], "--profile", plan["operator_profile"]]
         self.io.command("set-limits", [*admin, "set-limits", plan["tenant_limits"]])
-        corpus = self.io.input("inputs/corpus-collection.json", corpus_collection(self.corpus["collection"]))
-        self.io.command("create-corpus-collection", [*admin, "create-collection", corpus])
-        churn = self.io.input("inputs/churn-collection.json", churn_collection())
-        self.io.command("create-churn-collection", [*admin, "create-collection", churn])
-        self._run("load", "load", "corpus-load", self.profile, self.incarnation)
+        for name, spec in (("corpus", corpus_collection(self.corpus["collection"])), ("churn", churn_collection())):
+            path = self.io.input(f"inputs/{name}-collection.json", spec)
+            self.io.command(f"create-{name}-collection", [*admin, "create-collection", path])
+        self.revisions = self._run("load", "load", "corpus-load", self.profile, self.incarnation)
+        loaded = status("corpus-status")
+        require(loaded["incarnation"] == self.incarnation, "corpus loaded into another generation")
+        index, revision = loaded["raft_applied_index"], loaded["revision"]
+        self.io.record(("corpus_commit",), {"index": index, "revision": revision})
+        return index, revision
 
     def verify(self, operation, profile, incarnation):
         self._run(operation + "-verify", "verify", "ops/" + operation, profile, incarnation, scenario=operation)
@@ -1100,27 +1106,25 @@ class Corpus:
 
     def _run(self, step, mode, directory, profile, incarnation, *, scenario=None):
         connection = self.io.input(directory + "/connection.json", driver_config(profile, self.corpus))
-        argv = [self.driver, connection, mode, self.io.path(directory + "/driver")]
+        output = self.io.path(directory + "/driver")
+        argv = [self.driver, connection, mode, output]
         if mode == "load":
             argv.append("--allow-writes")
         try:
             self.io.command(step, argv, DRIVER_TIMEOUT, scenario=scenario)
         except ValueError:
-            pending = Path(self.io.path(directory + "/driver")) / "last-original-batch.json"
-            if mode == "load" and not self.io.replay and pending.is_file():
+            if mode == "load" and not self.io.replay and (Path(output) / "last-original-batch.json").is_file():
                 # Read-only inspection of the original uncertain batch; never a retry.
                 self.io.command(step + "-resolve", [self.driver, connection, "resolve",
-                                                    self.io.path(directory + "/resolution"),
-                                                    self.io.path(directory + "/driver")], DRIVER_TIMEOUT)
+                                                    self.io.path(directory + "/resolution"), output], DRIVER_TIMEOUT)
             raise
-        root = self.io.custody if self.io.replay else self.io.output
-        check_driver(root / directory / "driver", mode, self.corpus, self.digest, profile, incarnation,
-                     self.measured["expected_sha256"])
-        if mode == "load":
-            self.revisions = committed_batches(journal(root / directory / "driver" / "events.jsonl"), self.corpus)
+        retained = self.root / directory / "driver"
+        revisions = check_driver(retained, mode, self.corpus, self.digest, profile, incarnation,
+                                 self.measured["expected_sha256"])
         self.io.record(("driver", step), {
-            "events": owned.ref(root, root / directory / "driver" / "events.jsonl"),
-            "integrity": owned.ref(root, root / directory / "driver" / "integrity.jsonl")})
+            "events": owned.ref(self.root, retained / "events.jsonl"),
+            "integrity": owned.ref(self.root, retained / "integrity.jsonl")})
+        return revisions
 
     def _metrics(self, step, plan, observers):
         """Sample the standalone control endpoint or each data voter's observer."""

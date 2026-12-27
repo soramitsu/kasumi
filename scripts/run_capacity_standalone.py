@@ -108,11 +108,7 @@ def procedure(io, plan_path, attempt):
                 "management status is not the standalone tenant's committed state")
         return value
 
-    driver.load(plan)
-    loaded = status("corpus-status")
-    require(loaded["incarnation"] == incarnation, "corpus loaded into another generation")
-    corpus_index, corpus_revision = loaded["raft_applied_index"], loaded["revision"]
-    io.record(("corpus_commit",), {"index": corpus_index, "revision": corpus_revision})
+    corpus_index, corpus_revision = driver.load(plan, status)
     driver.snapshot_and_compact(plan, attempt, corpus_index, status)
 
     # An orderly stop and physical reopen of the same installation.

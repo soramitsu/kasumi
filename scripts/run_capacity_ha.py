@@ -453,10 +453,7 @@ def procedure(io, plan_path, attempt):
     def status(step):
         return leader_status(io.command(step, status_argv), voters, incarnation)
 
-    driver.load(plan)
-    loaded = status("corpus-status")
-    corpus_index, corpus_revision = loaded["raft_applied_index"], loaded["revision"]
-    io.record(("corpus_commit",), {"index": corpus_index, "revision": corpus_revision})
+    corpus_index, corpus_revision = driver.load(plan, status)
     observer_paths = dict(sorted(plan["observer_profiles"].items()))
     driver.snapshot_and_compact(plan, attempt, corpus_index, status, observers=observer_paths)
 
