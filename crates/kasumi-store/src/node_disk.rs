@@ -179,6 +179,13 @@ impl FileAllocationPolicy {
         Ok(())
     }
 
+    /// Use the installed admission calculation when sizing a fixture on this volume.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn fixture_file_charge(&self, directory: &File, logical_len: u64) -> io::Result<u64> {
+        let (_, unit) = filesystem(directory)?;
+        file_ceiling(logical_len, unit, *self)
+    }
+
     /// Explicit local fixture allowance; not an implicit production policy or
     /// a claim that every filesystem operation fits this amount.
     #[cfg(any(test, feature = "test-utils"))]

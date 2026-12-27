@@ -47,6 +47,7 @@ const SOURCE_TENANT: &str = "floor-source";
 const PRINCIPAL: &str = "owner";
 /// Adopted new threshold. It is not a former limit.
 const FLOOR: u64 = 100_001;
+const FLOOR_DISK_BYTES: u64 = 200 << 30;
 const MIN_FAILED: u64 = 257;
 const INSTALLED_DEFAULT_BINDING_BYTES: u64 = 128 << 20;
 /// The original input is durably journaled; the operation is dispatched next.
@@ -141,17 +142,9 @@ impl SessionFloorProfile {
         kasumi_types::validate_sha256(&self.probe_sha256)?;
         self.directory_policy.validate()?;
         self.file_allocation_policy.validate()?;
-        // Every retained terminal session owns one directory and at least two
-        // regular inodes. Even empty files would retain both standing promises.
-        let minimum = u128::from(sessions)
-            * (u128::from(self.directory_policy.extent_bytes)
-                + 2 * u128::from(self.file_allocation_policy.maximum_extra_extent_bytes));
+        let directory = std::fs::File::open(root)?;
         anyhow::ensure!(
-            minimum <= 200_u128 << 30,
-            "permanent session inode allowances alone require {minimum} bytes of the 200 GiB installation"
-        );
-        anyhow::ensure!(
-            self.device == root.metadata()?.dev(),
+            self.device == directory.metadata()?.dev(),
             "session profile belongs to a different filesystem"
         );
         anyhow::ensure!(
@@ -159,14 +152,130 @@ impl SessionFloorProfile {
                 .is_none_or(|stride| (2..=256).contains(&stride)),
             "full workload must exercise both outcomes across at least one full page"
         );
+        // Reopens also check the fixed budget. Already-published files must
+        // not be charged a second time against the current free space.
+        let charge = self
+            .file_allocation_policy
+            .fixture_file_charge(&directory, 1)?;
+        let config = kasumi_store::NodeDisk::fixture_config(root.join("persistent/node.kv"))?;
+        let foreground = FLOOR_DISK_BYTES
+            .checked_sub(config.maintenance_reserve_bytes)
+            .context("maintenance reserve exceeds the session installation budget")?;
+        self.check_namespace(charge, foreground)
+    }
+
+    fn check_namespace(&self, file_charge: u64, foreground: u64) -> anyhow::Result<()> {
+        // The accepted boundary record and both oversized read probes
+        // persist beside the cohort. Each ID owns two nonempty terminal
+        // slots, its session directory and objects/. Count sessions/ too.
+        const IDS: u64 = FLOOR + 3;
+        const FILES: u64 = 2 * IDS;
+        const DIRECTORIES: u64 = 2 * IDS + 1;
         anyhow::ensure!(
-            self.directory_policy.max_entries >= sessions + 4
-                && self.max_persistent_files >= 2 * sessions
-                && self.max_persistent_subdirectories >= sessions,
-            "disk namespace cannot retain the requested original sessions"
+            self.directory_policy.max_entries > IDS
+                && self.max_persistent_files >= FILES
+                && self.max_persistent_subdirectories >= DIRECTORIES,
+            "disk namespace cannot retain the session cohort and boundary records"
+        );
+        let minimum = u128::from(DIRECTORIES) * u128::from(self.directory_policy.extent_bytes)
+            + u128::from(FILES) * u128::from(file_charge);
+        anyhow::ensure!(
+            minimum <= u128::from(foreground),
+            "permanent session namespace requires at least {minimum} bytes of the {foreground}-byte foreground budget"
         );
         Ok(())
     }
+}
+
+#[test]
+fn session_floor_counts_boundary_records_both_directories_and_foreground_reserve() {
+    let files = 2 * (FLOOR + 3);
+    let profile = SessionFloorProfile {
+        device: 0,
+        probe_sha256: "0".repeat(64),
+        directory_policy: kasumi_store::DirectoryPolicy::new(65_536, FLOOR + 4).unwrap(),
+        file_allocation_policy: kasumi_store::FileAllocationPolicy::new(1).unwrap(),
+        max_persistent_files: files,
+        max_persistent_subdirectories: files + 1,
+        complete_interval: None,
+    };
+    let charge = 8192;
+    let minimum = (files + 1) * 65_536 + files * charge;
+    profile.check_namespace(charge, minimum).unwrap();
+    assert!(profile.check_namespace(charge, minimum - 1).is_err());
+    let mut missing_entry = profile.clone();
+    missing_entry.directory_policy.max_entries -= 1;
+    assert!(missing_entry.check_namespace(charge, minimum).is_err());
+    let mut missing_file = profile.clone();
+    missing_file.max_persistent_files -= 1;
+    assert!(missing_file.check_namespace(charge, minimum).is_err());
+    let mut missing_directory = profile.clone();
+    missing_directory.max_persistent_subdirectories -= 1;
+    assert!(missing_directory.check_namespace(charge, minimum).is_err());
+    let mut large = profile;
+    large.directory_policy.extent_bytes = 1 << 20;
+    let foreground = FLOOR_DISK_BYTES - (1 << 30);
+    let dirs = (files + 1) * large.directory_policy.extent_bytes;
+    let last_charge = (foreground - dirs) / files;
+    large.check_namespace(charge, foreground).unwrap();
+    large.check_namespace(last_charge, foreground).unwrap();
+    // One extra byte per file would spend the maintenance reserve.
+    assert!(large.check_namespace(last_charge + 1, foreground).is_err());
+    large
+        .check_namespace(last_charge + 1, FLOOR_DISK_BYTES)
+        .unwrap();
+    // Even the unrounded extra extent of the default fixture is too large.
+    let extra = kasumi_store::FileAllocationPolicy::fixture().maximum_extra_extent_bytes;
+    assert!(large.check_namespace(extra, foreground).is_err());
+}
+
+#[test]
+fn session_floor_uses_installed_file_allocation_unit() -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = kasumi_store::test_utils::private_tempdir()?;
+    let directory = std::fs::File::open(temp.path())?;
+    let unit = kasumi_store::FileAllocationPolicy::new(0)?.fixture_file_charge(&directory, 1)?;
+    assert!(unit > 0);
+    let policy = kasumi_store::FileAllocationPolicy::new(unit + 1)?;
+    assert_eq!(policy.fixture_file_charge(&directory, 1)?, 3 * unit);
+
+    // The largest directory allowance that fits after rounding each file
+    // on this volume and protecting the installed 1 GiB maintenance reserve.
+    let files = 2 * (FLOOR + 3);
+    let directories = files + 1;
+    let extent = (199_u64 << 30)
+        .checked_sub(files * 3 * unit)
+        .context("filesystem allocation unit exceeds the session floor budget")?
+        / directories;
+    let mut profile = SessionFloorProfile {
+        device: directory.metadata()?.dev(),
+        probe_sha256: "0".repeat(64),
+        directory_policy: kasumi_store::DirectoryPolicy::new(extent, FLOOR + 8)?,
+        file_allocation_policy: policy,
+        max_persistent_files: 1_000_000,
+        max_persistent_subdirectories: 216_386,
+        complete_interval: Some(193),
+    };
+    profile.check(temp.path(), FLOOR)?;
+    let mut foreign = profile.clone();
+    foreign.device ^= 1;
+    assert!(
+        foreign
+            .check(temp.path(), FLOOR)
+            .unwrap_err()
+            .to_string()
+            .contains("different filesystem")
+    );
+    profile.directory_policy.extent_bytes += 1;
+    assert!(
+        profile
+            .check(temp.path(), FLOOR)
+            .unwrap_err()
+            .to_string()
+            .contains("foreground budget")
+    );
+    Ok(())
 }
 
 fn full_page() -> usize {
@@ -338,7 +447,7 @@ impl Installation {
             // checkpoint objects, and space for the original native stores.
             persistent.max_persistent_files += 4 * FLOOR;
             persistent.max_persistent_subdirectories += 2 * FLOOR;
-            persistent.max_bytes = 200 << 30;
+            persistent.max_bytes = FLOOR_DISK_BYTES;
         }
         if let Some(profile) = &plan.profile {
             profile.check(root, plan.sessions)?;
@@ -2608,6 +2717,34 @@ struct Cohort {
     page_limit: usize,
 }
 
+fn launch_profile_path(
+    sessions: u64,
+    path: Option<std::ffi::OsString>,
+) -> anyhow::Result<Option<PathBuf>> {
+    if sessions != FLOOR {
+        return Ok(None);
+    }
+    // The default fixture caps each directory at 32,768 entries.
+    let path = path.filter(|value| !value.is_empty()).context(
+        "100,001 sessions require KASUMI_BACKUP_FLOOR_PROFILE from scripts/probe_session_floor_filesystem.py",
+    )?;
+    Ok(Some(PathBuf::from(path)))
+}
+
+#[test]
+fn session_floor_requires_a_profile_only_for_fresh_full_launches() -> anyhow::Result<()> {
+    assert!(launch_profile_path(FLOOR, None).is_err());
+    assert!(launch_profile_path(FLOOR, Some("".into())).is_err());
+    let path = "session-profile.json";
+    assert_eq!(
+        launch_profile_path(FLOOR, Some(path.into()))?,
+        Some(PathBuf::from(path))
+    );
+    assert!(launch_profile_path(24, None)?.is_none());
+    assert!(launch_profile_path(520, Some("unused".into()))?.is_none());
+    Ok(())
+}
+
 async fn witness(test: &str, cohort: Cohort) -> anyhow::Result<()> {
     if let Ok(stage) = std::env::var(STAGE) {
         begin_stdout()?;
@@ -2621,6 +2758,10 @@ async fn witness(test: &str, cohort: Cohort) -> anyhow::Result<()> {
         };
     }
     begin_stdout()?;
+    let profile_path = launch_profile_path(
+        cohort.sessions,
+        std::env::var_os("KASUMI_BACKUP_FLOOR_PROFILE"),
+    )?;
     let started = Instant::now();
     let (_temporary, root) = match std::env::var(EVIDENCE) {
         Ok(directory) => {
@@ -2643,10 +2784,7 @@ async fn witness(test: &str, cohort: Cohort) -> anyhow::Result<()> {
         }
     };
     std::fs::create_dir_all(root.join("logs"))?;
-    let profile = if cohort.sessions == FLOOR
-        && let Some(path) = std::env::var_os("KASUMI_BACKUP_FLOOR_PROFILE")
-    {
-        let path = PathBuf::from(path);
+    let profile = if let Some(path) = profile_path {
         let profile: SessionFloorProfile = read_json(&path)?;
         profile.check(&root, cohort.sessions)?;
         let probe = std::fs::read(path.with_file_name("filesystem-probe.json"))?;

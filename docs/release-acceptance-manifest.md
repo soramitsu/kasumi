@@ -333,8 +333,13 @@ python3 -I -B -S scripts/run_audit_retention.py \
 
 The runner checks the measured directory and file policies, device, space
 and inodes before launching the cluster and again before population.
-The check covers the minimum permanent namespace. Reserve additional
-capacity for backup objects, database files, maintenance and evidence.
+The native full-cohort test requires the measured profile supplied by the
+runner in `KASUMI_BACKUP_FLOOR_PROFILE`. The 100,001 sessions and three
+boundary IDs require at least 200,008 nonempty files and 200,009 directories.
+The native check rounds file charges on the installation volume and protects
+the 1 GiB maintenance reserve inside the 200 GiB budget. This is a minimum
+for the permanent namespace. Allow additional capacity for backup objects,
+database files, maintenance and evidence.
 If the measured policies cannot fit the installation budget, retain the
 failed attempt and measure a suitable volume. Do not edit the measured
 allowances or reduce the 100,001-session floor.
