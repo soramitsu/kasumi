@@ -132,9 +132,7 @@ def replay_inputs(load, retained, admitted, label):
 
 def members(nodes, process_ids):
     """The nine original executions, excluding any restarts."""
-    return [{"id": node["id"], "role": node["role"], "group": node["group"],
-             "certificate_sha256": node["certificate"]["leaf_sha256"],
-             "process_id": process_ids[node["id"]]} for node in nodes]
+    return [topology.member(node, process_ids[node["id"]]) for node in nodes]
 
 
 def decode(raw):

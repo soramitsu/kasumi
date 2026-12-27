@@ -377,11 +377,6 @@ class Workload:
         require(not self.thread.is_alive(), "soak workload thread did not stop")
 
 
-def topology_member(node, process_id):
-    return {"id": node["id"], "role": node["role"], "group": node["group"],
-            "certificate_sha256": node["certificate"]["leaf_sha256"], "process_id": process_id}
-
-
 def execute(run, parameters, topology_path, plan_path, pause):
     target = run.bind()
     require(target == "aarch64-unknown-linux-gnu" or run.report["qualification"]
@@ -416,7 +411,7 @@ def execute(run, parameters, topology_path, plan_path, pause):
     for node in admitted["nodes"]:
         executable = node["executable"]
         process_id = run.service(node["id"], [executable["path"], "serve", node["config"]], executable)
-        run.report["topology"].append(topology_member(node, process_id))
+        run.report["topology"].append(topology.member(node, process_id))
     domain_run.durable_json(run.output / "topology-admission.json", admitted)
     details = {"duration_seconds": duration, "heartbeat_seconds": interval, "phases": None,
                "admission": owned.ref(run.output, run.output / "topology-admission.json"),
@@ -671,7 +666,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
                 "soak daemon did not serve its installed configuration for the measured interval: "
                 + node["id"])
         paths[binary] = record["executable"]["path"]
-        members.append(topology_member(node, member["process_id"]))
+        members.append(topology.member(node, member["process_id"]))
     require(report["topology"] == members and domain["topology"] == members,
             "soak topology differs from the nine original daemons")
     # Sessions: candidate kasumictl, each ended by closing its input.
