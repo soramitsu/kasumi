@@ -40,28 +40,30 @@ export async function chromeFromIndex() {
   return { HEADER: block(index, "header"), FOOTER: block(index, "footer") };
 }
 
-async function main() {
-  const check = process.argv.includes("--check");
+export async function* chromeUpdates() {
   const chrome = await chromeFromIndex();
-  let stale = 0;
   for (const name of PAGES) {
     const path = join(PUBLIC, name);
     const before = await readFile(path, "utf8");
     const after = syncPage(before, chrome);
-    if (after === before) continue;
-    stale++;
-    if (check) console.error(`out of date: public/${name}`);
-    else {
-      await writeFile(path, after);
-      console.log(`updated public/${name}`);
-    }
+    if (after !== before) yield { name, path, after };
   }
-  if (check && stale) process.exit(1);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  main().catch((err) => {
+  const check = process.argv.includes("--check");
+  try {
+    for await (const { name, path, after } of chromeUpdates()) {
+      if (check) {
+        console.error(`out of date: public/${name}`);
+        process.exitCode = 1;
+      } else {
+        await writeFile(path, after);
+        console.log(`updated public/${name}`);
+      }
+    }
+  } catch (err) {
     console.error(`sync-chrome: ${err.message}`);
-    process.exit(1);
-  });
+    process.exitCode = 1;
+  }
 }
