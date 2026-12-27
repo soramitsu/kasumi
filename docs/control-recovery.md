@@ -79,11 +79,34 @@ and incarnation. Check the advertised HTTPS origin, failure domain and
 approved leaf pins against each installed target and the recovery request.
 The installed dispatch route alone does not enroll a node in that catalog.
 
-`scripts/run_recovery.py` checks both the stopped and completing plans
-against the installed catalogs before starting services or taking down
-source voters. The installed files describe initial enrollment. Inspect the
+`scripts/run_recovery.py` checks every stopped and completing request
+against all three installed catalogs and the full target identities and
+placements in the dispatch routes. Before starting voters it runs the
+candidate's `control-recovery configuration-digest` for each matching route
+on each Control configuration. Exactly one digest per voter must match
+the request. The installed files describe initial enrollment. Inspect the
 current authenticated Control topology separately before a drill. Editing
 configuration cannot update committed membership.
+
+### Qualifying interruptions during cleanup
+
+For `scripts/run_recovery.py`, supply `stopped_request` and an
+`additional_stopped_requests` array of absolute paths to fresh start requests.
+Give every trial and the final `request` a distinct operation UUID and target
+incarnation. Keep the same tenant, source incarnation and target identities.
+Install a deletion observer for each target. Retain the original start and
+stop files, target journals and traces for every trial.
+
+A single new cleanup command on a voter offers at most one opportunity
+to interrupt a pending physical stage. Four stopped generations across
+three voters give at most twelve such opportunities, split evenly between
+crash and cancellation. Plan additional generations for missed windows and
+issuer observations. The runner records only observed pending stages.
+It checks the stopped journals before and after restart and verifies
+unrelated files after every trial. Missing stages or failed isolation
+checks leave the gate open.
+
+### Route configuration
 
 `control.lifecycle.recovery` is an explicit nullable setting. A configured value
 contains `routes`, a bounded map of names to `RecoveryRoute`. Each route installs:
