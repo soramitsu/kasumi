@@ -23,6 +23,7 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.no_site
 
 import argparse
 import hashlib
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,7 @@ from domain_run import require
 import process_ha_topology as topology
 import repeatable_assembly as owned
 import run_backup_cleanup
+import verify_release_acceptance as acceptance
 
 KIND = "ha-soak"
 RUNNER = "scripts/run_ha_soak.py"
@@ -251,32 +253,92 @@ def cycle_requests(attempt_id, collection, cycle):
 def judge(attempt_id, request, reply):
     """Classify one reply from its raw bytes: success, error or integrity mismatch."""
     try:
-        value = json.loads(reply)
+        value = acceptance.decode(reply)
     except ValueError:
         return "error"
+    return verdict(attempt_id, request, value)
+
+
+def verdict(attempt_id, request, value):
     document = value.get("document") if isinstance(value, dict) else None
-    if (not isinstance(value, dict) or value.get("id") != request["id"] or value.get("status") != 0
+    if (not isinstance(value, dict) or type(value.get("id")) is not int or value["id"] != request["id"]
+            or type(value.get("status")) is not int or value["status"] != 0
             or not isinstance(document, dict) or document.get("ok") is not True):
         return "error"
+    result = document.get("result")
+    if not isinstance(result, dict):
+        return "error"
     if request["argv"][0] == "get":
-        observed = document.get("result", {}).get("document", {})
-        if observed.get("body") != cycle_body(attempt_id, request["id"] // 2):
+        observed = result.get("document")
+        if (not isinstance(observed, dict)
+                or not acceptance.strict_equal(observed.get("body"), cycle_body(attempt_id, request["id"] // 2))):
             return "mismatch"
+    else:
+        receipt = result.get("receipt")
+        if not isinstance(receipt, dict) or type(receipt.get("revision")) is not int or receipt["revision"] <= 0:
+            return "error"
     return "ok"
 
 
-def heartbeat_rows(rows, duration, interval):
-    """Each heartbeat counts the replies received before its nominal second."""
-    result, index = [], 0
+def workload_summary(rows, duration, interval):
+    """Retain only the fixed heartbeat census while consuming every reply.
+
+    The last write/read pair may finish after the final heartbeat. Such replies
+    cannot count toward measured progress, but their verdicts still bind the run.
+    """
+    beats = []
     counts = {"ok": 0, "error": 0, "mismatch": 0}
-    for beat in range(duration // interval + 1):
-        while index < len(rows) and rows[index]["received_elapsed_seconds"] < beat * interval:
-            counts[rows[index]["verdict"]] += 1
-            index += 1
-        result.append({"elapsed_seconds": beat * interval, "successful_operations": counts["ok"],
-                       "unexpected_errors": counts["error"],
-                       "integrity_mismatches": counts["mismatch"]})
-    return result
+
+    def emit_until(second):
+        while len(beats) * interval <= second:
+            beats.append({"elapsed_seconds": len(beats) * interval, "successful_operations": counts["ok"],
+                          "unexpected_errors": counts["error"], "integrity_mismatches": counts["mismatch"]})
+
+    for row in rows:
+        emit_until(min(duration, row["received_elapsed_seconds"]))
+        counts[row["verdict"]] += 1
+    emit_until(duration)
+    return beats, counts["error"] == counts["mismatch"] == 0
+
+
+def replay_workload(rows, sessions, attempt_id, collection, duration):
+    """Match consecutive rows to each original session in dispatch order."""
+    rows = iter(rows)
+    sequence, previous = 0, 0.0
+    for identifier, opened, stopped, replies in sessions:
+        require(previous <= opened <= stopped, "overlapping soak workload sessions")
+        count = 0
+        for line, reply in enumerate(replies):
+            row = next(rows, None)
+            require(row is not None, "soak session replies are not all accounted for")
+            owned.exact(row, {"sequence", "session", "line", "sent_elapsed_seconds",
+                              "received_elapsed_seconds", "verdict"}, "soak workload row")
+            sent = acceptance.number(row["sent_elapsed_seconds"], "soak request time")
+            received = acceptance.number(row["received_elapsed_seconds"], "soak reply time")
+            if sequence % 2 == 0:
+                require(sent < duration, "new soak cycle started outside the measured interval")
+                requests = cycle_requests(attempt_id, collection, sequence // 2)
+            require(type(row["sequence"]) is int and row["sequence"] == sequence
+                    and row["session"] == identifier and type(row["line"]) is int and row["line"] == line
+                    and max(previous, opened) <= sent <= received <= stopped
+                    and row["verdict"] == verdict(attempt_id, requests[sequence % 2], reply),
+                    "soak workload row differs from its original session reply")
+            sequence += 1
+            count += 1
+            previous = received
+            yield row
+        require(count > 0 and count % 2 == 0, "soak session lacks complete write/read cycles")
+        previous = stopped
+    end = object()
+    require(next(rows, end) is end, "soak session replies are not all accounted for")
+
+
+def next_action(now, pending, rotation, duration, interval):
+    """A delayed scheduler must not let a later backup overtake a due renewal."""
+    renewal_due = rotation <= now < duration - interval
+    if pending and pending[0][0] <= now and (not renewal_due or pending[0][0] < rotation):
+        return pending.pop(0)[1]
+    return RENEWAL if renewal_due else None
 
 
 class Workload:
@@ -309,7 +371,10 @@ class Workload:
 
     def pause(self):
         """Finish the cycle in flight, then hold the writer between cycles."""
-        self.active.clear()
+        # Pair this with the writer's claim below. An active.wait() that
+        # already returned cannot start a cycle after we have observed idle.
+        with self.lock:
+            self.active.clear()
         require(self.idle.wait(REPLY_SECONDS * 3), "soak workload did not reach a cycle boundary")
         require(self.error is None, "soak workload failed: " + repr(self.error))
 
@@ -318,7 +383,8 @@ class Workload:
         while time.monotonic() < until:
             with self.log.open("rb") as stream:
                 stream.seek(self.offset)
-                line = stream.readline()
+                line = stream.readline((1 << 20) + 1)
+            require(len(line) <= 1 << 20, "oversized soak session reply")
             if line.endswith(b"\n"):
                 self.offset += len(line)
                 return line
@@ -330,34 +396,35 @@ class Workload:
             while not self.stopping:
                 if not self.active.wait(.05):
                     continue
-                if self.elapsed() >= self.duration:
-                    # The interval is over even if the scheduler is still busy
-                    # with a command: write nothing past the measured budget.
-                    self.active.clear()
-                    continue
-                self.idle.clear()
-                try:
-                    for request in cycle_requests(self.run.attempt_id, self.plan["collection"],
-                                                  self.cycle):
-                        sent = self.elapsed()
-                        self.run.services.send(self.name, (json.dumps(
-                            request, sort_keys=True, separators=(",", ":")) + "\n").encode())
-                        reply = self.reply()
-                        row = {"sequence": request["id"], "session": self.session,
-                               "line": self.line, "sent_elapsed_seconds": sent,
-                               "received_elapsed_seconds": self.elapsed(),
-                               "verdict": judge(self.run.attempt_id, request, reply)}
-                        self.line += 1
-                        with self.lock:
-                            self.rows.write((json.dumps(row, sort_keys=True,
-                                                        separators=(",", ":")) + "\n").encode())
-                            self.rows.flush()
-                    self.cycle += 1
-                finally:
-                    self.idle.set()
+                requests = cycle_requests(self.run.attempt_id, self.plan["collection"], self.cycle)
+                with self.lock:
+                    if not self.active.is_set():
+                        continue
+                    sent = self.elapsed()
+                    if sent >= self.duration:
+                        self.active.clear()
+                        continue
+                    self.idle.clear()
+                for request in requests:
+                    self.run.services.send(self.name, (json.dumps(
+                        request, sort_keys=True, separators=(",", ":")) + "\n").encode())
+                    reply = self.reply()
+                    row = {"sequence": request["id"], "session": self.session,
+                           "line": self.line, "sent_elapsed_seconds": sent,
+                           "received_elapsed_seconds": self.elapsed(),
+                           "verdict": judge(self.run.attempt_id, request, reply)}
+                    self.line += 1
+                    with self.lock:
+                        self.rows.write((json.dumps(row, sort_keys=True,
+                                                    separators=(",", ":")) + "\n").encode())
+                        self.rows.flush()
+                    sent = self.elapsed()
+                self.cycle += 1
+                self.idle.set()
         except BaseException as error:
             self.error = error
             self.active.clear()
+            self.idle.set()
 
     def close(self):
         self.stopping = True
@@ -460,9 +527,8 @@ def execute(run, parameters, topology_path, plan_path, pause):
         while workload.elapsed() < duration:
             services.assert_alive()
             require(workload.error is None, "soak workload failed: " + repr(workload.error))
-            now = workload.elapsed()
-            if pending and now >= pending[0][0]:
-                _, kind = pending.pop(0)
+            kind = next_action(workload.elapsed(), pending, rotation, duration, interval)
+            if kind in MAINTENANCE:
                 started = workload.elapsed()
                 steps = []
                 member_replies = []
@@ -489,7 +555,7 @@ def execute(run, parameters, topology_path, plan_path, pause):
                     membership_completed(maintenance[kind], member_requests, member_replies)
                 events[kind] = {"id": kind, "elapsed_seconds": started,
                                 "finished_elapsed_seconds": workload.elapsed(), "steps": steps}
-            elif now >= rotation and now < duration - interval:
+            elif kind == RENEWAL:
                 # The installed external issuer rotates the private file.
                 # The candidate proves the new bearer in a protected read.
                 started = workload.elapsed()
@@ -515,8 +581,8 @@ def execute(run, parameters, topology_path, plan_path, pause):
     topology.verify_unchanged(admitted, run.environment)
     for node in reversed(admitted["nodes"]):
         stopped.append(services.stop(node["id"]))
-    rows = [json.loads(line) for line in (run.output / "workload.jsonl").read_bytes().splitlines()]
-    beats = heartbeat_rows(rows, duration, interval)
+    workload_ref = owned.ref(run.output, run.output / "workload.jsonl")
+    beats, successful = workload_summary(acceptance.rows(run.output, workload_ref), duration, interval)
     with (run.output / "heartbeats.jsonl").open("xb") as stream:
         stream.write(b"".join(json.dumps(row).encode() + b"\n" for row in beats))
         stream.flush()
@@ -525,11 +591,11 @@ def execute(run, parameters, topology_path, plan_path, pause):
     details.update(phases={"measured": measured_start, "drain": drain_start},
                    maintenance=[events[kind] for kind in sorted(events)],
                    heartbeats=owned.ref(run.output, run.output / "heartbeats.jsonl"),
-                   workload=owned.ref(run.output, run.output / "workload.jsonl"))
+                   workload=workload_ref)
     run.save()
     for receipt in stopped:
         domain_run.service_disposition(receipt)
-    require(all(row["verdict"] == "ok" for row in rows)
+    require(successful
             and all(later["successful_operations"] > earlier["successful_operations"]
                     for earlier, later in zip(beats, beats[1:])),
             "soak workload had errors, mismatches or a stalled heartbeat")
@@ -591,8 +657,6 @@ def gate_details(root, report_path):
 # ---- Acceptance adapter: recompute the soak from retained raw evidence. ----
 
 def verify_domain(root, domain, files, configs, artifacts, candidates):
-    import verify_release_acceptance as acceptance
-
     facts = domain_run.verify_run(root, domain, files, configs, KIND, RUNNER, MODULES)
     report, custody, receipts = facts["report"], facts["custody"], facts["receipts"]
     require(report["invocation"]["parameters"] == QUALIFYING,
@@ -663,29 +727,20 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
                                                       "--profile", plan["profile"], "session"],
                 "soak workload session is not an original candidate kasumictl session")
         paths["kasumictl"] = original["record"]["executable"]["path"]
-        replies[identifier] = acceptance.reference(custody, logs[identifier]).read_bytes() \
-            .splitlines(keepends=True)
+        record = original["record"]
+        opened = acceptance.number(record["started_elapsed_seconds"], "session start") - phases["measured"]
+        stopped = acceptance.number(record["stop"]["elapsed_seconds"], "session stop") - phases["measured"]
+        replies[identifier] = (opened, min(stopped, measured), acceptance.rows(custody, logs[identifier]))
     require(len(replies) >= 2 and names.count("workload") == len(replies),
             "soak workload never rotated its session or ran an unlisted one")
-    # Recompute every verdict and heartbeat from the raw replies.
-    rows = list(acceptance.rows(custody, details["workload"]))
-    previous = 0.0
-    for index, row in enumerate(rows):
-        owned.exact(row, {"sequence", "session", "line", "sent_elapsed_seconds",
-                          "received_elapsed_seconds", "verdict"}, "soak workload row")
-        lines = replies.get(row["session"])
-        request = cycle_requests(report["attempt_id"], plan["collection"], index // 2)[index % 2]
-        require(row["sequence"] == index and lines is not None
-                and type(row["line"]) is int and 0 <= row["line"] < len(lines)
-                and 0 <= row["sent_elapsed_seconds"] <= row["received_elapsed_seconds"]
-                and row["received_elapsed_seconds"] >= previous
-                and row["verdict"] == judge(report["attempt_id"], request, lines[row["line"]]),
-                "soak workload row differs from its original session reply")
-        previous = row["received_elapsed_seconds"]
-    require(sum(len(lines) for lines in replies.values()) == len(rows),
-            "soak session replies are not all accounted for")
-    require(list(acceptance.rows(custody, details["heartbeats"]))
-            == heartbeat_rows(rows, duration, interval),
+    sessions = ((identifier, *session) for identifier, session in replies.items())
+    rows = replay_workload(acceptance.rows(custody, details["workload"]), sessions,
+                           report["attempt_id"], plan["collection"], duration)
+    beats, successful = workload_summary(rows, duration, interval)
+    require(successful, "soak workload had errors or integrity mismatches")
+    observed_beats = acceptance.rows(custody, details["heartbeats"])
+    require(all(acceptance.strict_equal(actual, expected) for actual, expected in
+                zip_longest(observed_beats, beats, fillvalue=object())),
             "soak heartbeats differ from the recomputed raw workload")
     # Maintenance: the plan's exact candidate commands, inside the interval.
     commands = check_plan(plan, paths, installed=False)
