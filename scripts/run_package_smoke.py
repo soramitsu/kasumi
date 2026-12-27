@@ -155,7 +155,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
 
     target = domain["id"].split(":")[1]
     facts = domain_run.verify_run(root, domain, files, configs, KIND, RUNNER, MODULES)
-    report, custody = facts["report"], facts["custody"]
+    report = facts["report"]
     params = report["invocation"]["parameters"]
     owned.exact(params, {"private_root", "base_port", "package", "package_sha256", "python"},
                 "package smoke parameters")
@@ -168,38 +168,21 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
             and params["package_sha256"] == artifact["sha256"], "smoked another package")
     paths = install.replay_inputs(facts, "package smoke")
     source = Path(report["evidence_root"]) / "source"
-    planned = steps(params, source, paths)
-    require([item["id"] for item in report["processes"]] == [item[0] for item in planned],
-            "package smoke omitted, reordered or added a process")
-    outputs, daemons = {}, []
-    scenarios = {"fresh-install": ["unpack"], "initialize": ["init"], "native": ["native-1"],
-                 "mcp": ["mcp-1"], "restart": ["daemon-0001", "native-2", "mcp-2"],
-                 "clean-stop": ["daemon-0002"]}
-    for (step, _, command), item in zip(planned, report["processes"], strict=True):
-        record = facts["receipts"][step]["record"]
+    processes = domain_run.ProcessReplay(facts, TIMEOUT)
+    outputs, daemons, scenarios = {}, [], {}
+    for step, scenario, command in steps(params, source, paths):
+        if scenario:
+            scenarios.setdefault(scenario, []).append(step)
         name = Path(command[0]).name
         expected_hash = (domain["binaries"][name] if name in package.BINARIES
                          else functional["python_executable"]["sha256"])
-        require(record["command"] == command and record["working_directory"] == str(source)
-                and record["executable"] == {"path": command[0], "sha256": expected_hash}
-                and item["executable"]["sha256"] == expected_hash,
-                "package smoke command or tool differs: " + step)
         if step.startswith("daemon-"):
-            require(record["id"] == step and record["name"] == DAEMON_COMMAND
-                    and domain_run.service_disposition(record) == "clean-stop"
-                    and item["receipt"]["path"] == "services/" + step + ".json"
-                    and item["log"]["path"] == "services/" + step + ".log",
-                    "package daemon did not stop cleanly")
+            record, _ = processes.service(step, command, expected_hash)
             daemons.append(record)
         else:
-            require(item["receipt"]["path"] == step + "/process.json"
-                    and item["log"]["path"] == step + "/stdout.log" and item["log"] == record["stdout"],
-                    "package probe output is not its original stdout")
-            owned.check_owned(custody, {"id": step, "receipt": item["receipt"], "stdout": item["log"],
-                                       "stderr": record["stderr"], "executable": item["executable"]},
-                              command, str(source), TIMEOUT)
-            outputs[step] = acceptance.reference(custody, item["log"]).read_bytes()
+            outputs[step] = processes.command(step, command, expected_hash)
             check_output(step, outputs[step], params, domain["binaries"])
+    processes.finish()
     check_restart(outputs["mcp-1"], outputs["mcp-2"])
     require(daemons[0]["finished_elapsed_seconds"] <= daemons[1]["started_elapsed_seconds"]
             and (daemons[0]["process_group"], daemons[0]["leader_birth"])

@@ -211,33 +211,14 @@ def verify_domain(root, domain, files, configs, _artifacts, candidates):
                 if item["test"] is False and item["sha256"] == domain["binaries"][item["target"]]}
     hashes = {**domain["binaries"], "python": functional["python_executable"]["sha256"]}
     paths = install.replay_inputs(facts, "backup cleanup")
-    inventory = iter(report["processes"])
+    processes = domain_run.ProcessReplay(facts, TIMEOUT)
     generations = []
 
-    def take(step):
-        item = next(inventory, None)
-        require(item and item["id"] == step, "backup process missing or reordered: " + step)
-        return item, facts["receipts"][step]["record"]
-
     def command(step, cmd, key):
-        item, record = take(step)
-        require(item["executable"]["sha256"] == hashes.get(key, key)
-                and item["receipt"]["path"] == step + "/process.json" and item["log"]["path"] == step + "/stdout.log",
-                "backup command receipt was substituted")
-        owned.check_owned(custody, {"id": step, "receipt": item["receipt"], "stdout": item["log"],
-                                    "stderr": record["stderr"], "executable": item["executable"]},
-                          cmd, str(source), TIMEOUT)
-        return acceptance.reference(custody, item["log"]).read_bytes()
+        return processes.command(step, cmd, hashes.get(key, key))
 
     def start(i, cmd):
-        step = f"daemon-{i:04}"
-        item, record = take(step)
-        require(record["id"] == step and record["name"] == "daemon" and record["command"] == cmd
-                and record["working_directory"] == str(source) and record["timeout_seconds"] == SERVICE_TIMEOUT
-                and record["executable"] == {"path": cmd[0], "sha256": hashes["kasumid"]}
-                and item["executable"]["sha256"] == hashes["kasumid"]
-                and item["receipt"]["path"] == "services/" + step + ".json" and item["log"]["path"] == "services/" + step + ".log"
-                and facts["receipts"][step]["disposition"] == "clean-stop", "backup daemon was substituted")
+        record, _ = processes.service(f"daemon-{i:04}", cmd, hashes["kasumid"], timeout=SERVICE_TIMEOUT)
         generations.append(record)
 
     saved = acceptance.json_reference(custody, details["checkpoint"])
@@ -249,10 +230,8 @@ def verify_domain(root, domain, files, configs, _artifacts, candidates):
     require(first["finished_elapsed_seconds"] <= second["started_elapsed_seconds"]
             and (first["process_group"], first["leader_birth"]) != (second["process_group"], second["leader_birth"]),
             "backup installation did not stop and start a new daemon")
-    require(next(inventory, None) is None and scenarios == {
-        key: [row["step"] for row in rows] for key, rows in facts["scenarios"].items()
-    } and all(row["expected_exit"] == 0 for rows in facts["scenarios"].values() for row in rows),
-            "backup cleanup outcome or native scenario roster differs")
+    processes.finish()
+    domain_run.check_successful_scenarios(facts, scenarios)
     return facts["evidence"]
 
 

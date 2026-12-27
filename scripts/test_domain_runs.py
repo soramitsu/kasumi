@@ -103,6 +103,35 @@ sys.exit(behavior.get("fail", {}).get(args[0], 0))
 '''
 
 
+class ProcessReplayTests(unittest.TestCase):
+    def test_service_replay_requires_original_order_timeout_and_stop_cause(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            step = "provider-probe-0001"
+            log = root / "services" / (step + ".log")
+            log.parent.mkdir()
+            log.write_bytes(b"original output")
+            executable = {"path": "/bin/probe", "sha256": "a" * 64}
+            item = {"id": step, "executable": executable, "log": owned.ref(root, log),
+                    "receipt": {"path": "services/" + step + ".json"}}
+            command = [executable["path"], "test"]
+            record = {"id": step, "name": "provider-probe", "working_directory": "/build/source",
+                      "command": command, "executable": executable, "timeout_seconds": 300}
+            facts = {"custody": root, "report": {"processes": [item], "evidence_root": "/build"},
+                     "receipts": {step: {"record": record, "disposition": "input-closed"}}}
+            replay = domain_run.ProcessReplay(facts, 120)
+            self.assertEqual(replay.service(step, command, executable["sha256"], timeout=300,
+                                            disposition="input-closed"), (record, log))
+            replay.finish()
+            for name, timeout, stop in [(step, 120, "input-closed"), (step, 300, "clean-stop"),
+                                        ("other", 300, "input-closed")]:
+                with self.subTest(name=name, timeout=timeout, stop=stop), self.assertRaises(ValueError):
+                    domain_run.ProcessReplay(facts, 120).service(name, command, executable["sha256"],
+                                                               timeout=timeout, disposition=stop)
+            with self.assertRaisesRegex(ValueError, "trailing process"):
+                domain_run.ProcessReplay(facts, 120).finish()
+
+
 class DomainFixture(unittest.TestCase):
     """A journal root holding synthetic frozen evidence and nine installed stand-ins."""
 

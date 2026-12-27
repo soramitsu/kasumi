@@ -39,6 +39,7 @@ MODULES = ("scripts/run_correctness.py", "scripts/provider_artifacts.py", "scrip
 CASES = {"openbao": ("openbao_live", "actual_openbao_transit_roundtrip_rotation_backups_and_warm_revocation"),
          "minio": ("kasumi_store", "actual_minio_tls_sigv4_encrypted_roundtrip_create_only_and_access_denial")}
 TIMEOUT = 120
+SERVICE_TIMEOUT = 2 * TIMEOUT + 60
 VERSION = {"openbao": providers.fetch_openbao.VERSION, "minio": providers.MINIO_RELEASE}
 
 
@@ -199,7 +200,7 @@ def execute(run, private, paths):
     selected = clients(run.evidence, owned.read(source))
     output = run.command("daemon-config", [run.binary_paths["kasumid"], "check-config", str(inputs["runtime"])], TIMEOUT)
     require("Configuration structure is valid" in output.read_text(), "daemon rejected provider configuration")
-    run.start_services(2 * TIMEOUT + 60, 0, 0)
+    run.start_services(SERVICE_TIMEOUT, 0, 0)
     details = {}
     for kind, (target_name, leaf) in CASES.items():
         client, digest = selected["kasumi-store", target_name]
@@ -232,47 +233,24 @@ def verify_domain(root, domain, files, configs, _artifacts, candidates):
     check_configuration(actual["runtime"])
     digests = {name: providers.digest(data) for name, data in extract(actual, target).items()}
     original = Path(report["evidence_root"])
-    source = str(original / "source")
     selected = clients(functional_path.parent, functional)
-    inventory = iter(report["processes"])
+    processes = domain_run.ProcessReplay(facts, TIMEOUT)
     scenarios = {"real-openbao": [], "real-minio": [], "credential-refresh": [], "provider-restart": []}
     published = {item["id"]: item for item in domain["details"]["services"]}
     exact_keys(published, CASES, "published providers")
-
-    def next_item(step, hash_, cmd, service=False, disposition=None):
-        item = next(inventory, None)
-        require(item and item["id"] == step and item["executable"]["sha256"] == hash_,
-                "provider process missing or changed: " + step)
-        record = facts["receipts"][step]["record"]
-        if service:
-            require(item["receipt"]["path"] == "services/" + step + ".json"
-                    and item["log"]["path"] == "services/" + step + ".log"
-                    and record["id"] == step and record["name"] == step.rsplit("-", 1)[0]
-                    and record["command"] == cmd and record["working_directory"] == source
-                    and record["executable"] == {"path": cmd[0], "sha256": hash_}
-                    and record["timeout_seconds"] == 2 * TIMEOUT + 60
-                    and facts["receipts"][step]["disposition"] == disposition,
-                    "provider service command or disposition differs: " + step)
-        else:
-            require(item["receipt"]["path"] == step + "/process.json"
-                    and item["log"]["path"] == step + "/stdout.log", "provider command output was substituted")
-            owned.check_owned(custody, {"id": step, "receipt": item["receipt"], "stdout": item["log"],
-                                       "stderr": record["stderr"], "executable": item["executable"]},
-                              cmd, source, TIMEOUT)
-        return record, acceptance.reference(custody, item["log"]).read_bytes()
 
     production, = (gate for gate in functional["gates"] if gate["name"] == "production")
     daemon, = (relative for relative, artifact in production["executables"].items()
                if artifact["target"] == "kasumid" and not artifact["test"]
                and artifact["sha256"] == domain["binaries"]["kasumid"])
     runtime = str(Path(report["custody_root"]) / actual["runtime"].relative_to(custody))
-    _, output = next_item("daemon-config", domain["binaries"]["kasumid"],
-                          [str(original / "target" / daemon), "check-config", runtime])
+    output = processes.command("daemon-config", [str(original / "target" / daemon), "check-config", runtime],
+                               domain["binaries"]["kasumid"])
     require(b"Configuration structure is valid" in output, "missing daemon configuration result")
     for i, (kind, (test_target, leaf)) in enumerate(CASES.items()):
         relative, digest = selected["kasumi-store", test_target]
         client = str(original / "target" / relative)
-        _, raw = next_item("list-" + kind, digest, [client, "--list", "--format", "terse"])
+        raw = processes.command("list-" + kind, [client, "--list", "--format", "terse"], digest)
         listing = libtest.test_list(raw)
         name = libtest.resolve(listing, leaf)
         data = details["services"][kind]
@@ -280,16 +258,17 @@ def verify_domain(root, domain, files, configs, _artifacts, candidates):
         probe = f"{kind}-probe-{i * 3 + 1:04}"
         service_ids = [f"{kind}-{i * 3 + j:04}" for j in (2, 3)]
         require(data["probe"] == probe and data["incarnations"] == service_ids, "provider run changed incarnations")
-        probe_receipt, raw = next_item(probe, digest, [client, "--exact", name, "--ignored", "--test-threads=1",
-                                                       "--format", "pretty"], True, "input-closed")
-        libtest.check_pass(raw, name, len(listing))
+        probe_command = [client, "--exact", name, "--ignored", "--test-threads=1", "--format", "pretty"]
+        probe_receipt, log = processes.service(probe, probe_command, digest, timeout=SERVICE_TIMEOUT,
+                                               disposition="input-closed")
+        libtest.check_pass(log.read_bytes(), name, len(listing))
         command = server_command(kind, str(private / kind), data["request"], private)
         if kind == "openbao":
             check_bao_listener(acceptance.json_reference(custody, data["bao_listener"]), Path(data["request"]["config"]))
         else:
             require(data["bao_listener"] is None, "unexpected OpenBao configuration for MinIO")
-        records = [next_item(step, digests[kind], command, True, "clean-stop")[0] for step in service_ids]
-        first, second = records
+        first, second = [processes.service(step, command, digests[kind], timeout=SERVICE_TIMEOUT)[0]
+                         for step in service_ids]
         require(probe_receipt["started_elapsed_seconds"] <= first["started_elapsed_seconds"]
                 < first["finished_elapsed_seconds"] <= second["started_elapsed_seconds"]
                 < second["finished_elapsed_seconds"] <= probe_receipt["finished_elapsed_seconds"]
@@ -301,10 +280,8 @@ def verify_domain(root, domain, files, configs, _artifacts, candidates):
                 "provider service identity is not the published native release")
         for scenario in ("real-" + kind, "credential-refresh", "provider-restart"):
             scenarios[scenario].append(probe)
-    require(next(inventory, None) is None and scenarios == {
-        scenario: [row["step"] for row in rows] for scenario, rows in facts["scenarios"].items()
-    } and all(row["expected_exit"] == 0 for rows in facts["scenarios"].values() for row in rows),
-            "provider process or scenario roster differs")
+    processes.finish()
+    domain_run.check_successful_scenarios(facts, scenarios)
     return facts["evidence"]
 
 

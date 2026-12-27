@@ -199,7 +199,7 @@ def verify_domain(root, domain, files, configs, _, candidates):
     require(plans.is_absolute() and report["details"]["functional_sha256"] == primary["sha256"]
             and domain["topology"] == [] and domain["artifacts"] == {}, "different functional run or platform")
     inputs = iter(report["configurations"])
-    steps = iter(report["processes"])
+    processes = domain_run.ProcessReplay(facts, TIMEOUT)
 
     def config(identifier, path):
         item = next(inputs)
@@ -207,22 +207,15 @@ def verify_domain(root, domain, files, configs, _, candidates):
         return owned.check_ref(custody, item["file"])
 
     def command(step, command):
-        item = next(steps)
-        require(item["id"] == step and item["receipt"]["path"] == step + "/process.json"
-                and item["log"]["path"] == step + "/stdout.log" and item["executable"]["sha256"] == digest, "matrix child was substituted")
-        original_command = facts["receipts"][step]["record"]
-        owned.check_owned(custody, {"id": step, "receipt": item["receipt"], "stdout": item["log"], "stderr": original_command["stderr"],
-                                    "executable": item["executable"]}, command, str(original / "source"), TIMEOUT)
-        return acceptance.reference(custody, item["log"]).read_bytes()
+        return processes.command(step, command, digest)
 
     verified = matrix(custody, Path(report["custody_root"]), plans, executable, digest, config, command, True)
-    require(next(inputs, None) is None and next(steps, None) is None and report["details"]["cases"] == verified,
+    processes.finish()
+    require(next(inputs, None) is None and report["details"]["cases"] == verified,
             "matrix report omitted or changed a case")
     require(domain["details"] == gate_details(root, custody / "report.json"), "matrix gate samples were substituted")
-    by_scenario = acceptance.unique(report["scenarios"], "id", "matrix scenarios")
-    require(set(by_scenario) == acceptance.SCENARIOS[KIND], "matrix scenario missing")
-    for name in by_scenario:
-        rows = domain_run.scenario_rows(acceptance, custody, by_scenario[name], facts["receipts"])
+    require(set(facts["scenarios"]) == acceptance.SCENARIOS[KIND], "matrix scenario missing")
+    for name, rows in facts["scenarios"].items():
         require(len(rows) == 1 and rows[0]["step"] == name and rows[0]["exit_code"] == rows[0]["expected_exit"] == 0,
                 "matrix scenario did not run its distinct original command")
     return facts["evidence"]
