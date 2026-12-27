@@ -125,7 +125,7 @@ impl Scan<'_> {
     fn value(&mut self, depth: usize) -> Result<(), ClientError> {
         self.node()?;
         match self.peek() {
-            Some(b'"') => self.string(),
+            Some(b'"') => self.string().map(drop),
             Some(b'n') => self.literal(b"null"),
             Some(b't') => self.literal(b"true"),
             Some(b'f') => self.literal(b"false"),
@@ -175,7 +175,7 @@ impl Scan<'_> {
         }
         Ok(result)
     }
-    fn string(&mut self) -> Result<(), ClientError> {
+    fn string(&mut self) -> Result<usize, ClientError> {
         self.byte(b'"')?;
         let mut decoded = 0usize;
         loop {
@@ -245,7 +245,7 @@ impl Scan<'_> {
             }
             self.charge((bytes as u64) * 8)?;
         }
-        Ok(())
+        Ok(decoded)
     }
     fn number(&mut self) -> Result<(), ClientError> {
         let start = self.index;
@@ -317,8 +317,16 @@ pub(crate) fn literal(input: &[u8], call: &Call) -> Result<serde_json::Value, Cl
 impl Scan<'_> {
     fn decoded_string(&mut self) -> Result<String, ClientError> {
         let start = self.index;
-        self.string()?;
-        Ok(serde_json::from_slice(&self.input[start..self.index])?)
+        let decoded = self.string()?;
+        let raw = &self.input[start..self.index];
+        // Every JSON escape consumes more bytes than it produces. A string
+        // of equal length has already been checked and needs no unescaping.
+        if decoded == raw.len() - 2 {
+            let text = std::str::from_utf8(&raw[1..raw.len() - 1])
+                .map_err(|_| invalid("invalid JSON string"))?;
+            return Ok(text.to_owned());
+        }
+        Ok(serde_json::from_slice(raw)?)
     }
     fn build(&mut self, depth: usize) -> Result<serde_json::Value, ClientError> {
         use serde_json::Value;
