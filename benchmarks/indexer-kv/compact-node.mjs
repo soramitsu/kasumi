@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
+import {liveBounds, livePages} from './checks.mjs';
 import {readTrace, verifyReads} from './live-js-replay.mjs';
 
 const {LiveDatabase} = createRequire(import.meta.url)(process.env.INDEXER_KV_ADDON);
@@ -38,24 +39,8 @@ try {
   } else {
     verifyReads({
       getSync: key => db.get(key),
-      *getRange({start, end, reverse = false, exclusiveStart = false, inclusiveEnd = false, limit = Infinity} = {}) {
-        let lower = reverse ? end : start;
-        let upper = reverse ? start : end;
-        let excludeLower = reverse ? !inclusiveEnd : exclusiveStart;
-        let includeUpper = reverse ? !exclusiveStart : inclusiveEnd;
-        while (limit > 0) {
-          const count = Math.min(limit, 256);
-          const page = db.range({
-            start:lower, end:upper, startExclusive:excludeLower, endInclusive:includeUpper,
-            reverse, limit:count,
-          });
-          yield* page;
-          if (page.length < count) return;
-          limit -= page.length;
-          const last = page.at(-1).key;
-          if (reverse) { upper = last; includeUpper = false; }
-          else { lower = last; excludeLower = true; }
-        }
+      *getRange(options) {
+        for (const page of livePages(db, liveBounds(options))) yield* page;
       },
     }, expected, rows, report);
   }

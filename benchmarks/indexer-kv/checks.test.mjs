@@ -3,7 +3,7 @@ import {mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync} fr
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {footprint, rowsAfterPuts, rowsSha256, sha256, verifyRows} from './checks.mjs';
+import {footprint, liveBounds, livePages, rowsAfterPuts, rowsSha256, sha256, verifyRows} from './checks.mjs';
 import {readBlockBatches, readBlockValues} from './fixtures/network-blocks.mjs';
 
 test('a trace prefix keeps both documents and only the latest counters', () => {
@@ -33,6 +33,25 @@ test('footprints count nested files, separate SST bytes and never follow symlink
   symlinkSync(sst, join(root, 'alias.sst'));
   assert.throws(() => footprint(root), assert.AssertionError);
   assert.deepEqual(footprint(root, {ignoreNonFiles: true}), total);
+});
+
+test('live scans resume exclusively in either direction and respect the remaining limit', () => {
+  const calls = [];
+  const pages = [[1, 2], [3], [5, 4], [3]];
+  const db = {range(options) {
+    calls.push(options);
+    return pages.shift().map(key => ({key}));
+  }};
+  const scan = options => [...livePages(db, liveBounds(options), 2)].flat().map(row => row.key);
+  assert.deepEqual(scan({start:1, end:5, inclusiveEnd:true, limit:3}), [1, 2, 3]);
+  assert.deepEqual(scan({start:5, end:1, reverse:true, limit:3}), [5, 4, 3]);
+  assert.deepEqual(scan({limit:0}), []);
+  const forward = {start:1, end:5, reverse:false, startExclusive:false, endInclusive:true};
+  const reverse = {start:1, end:5, reverse:true, startExclusive:true, endInclusive:true};
+  assert.deepEqual(calls, [
+    {...forward, limit:2}, {...forward, start:2, startExclusive:true, limit:1},
+    {...reverse, limit:2}, {...reverse, end:4, endInclusive:false, limit:1},
+  ]);
 });
 
 test('reopened scans must match every page and end at the expected row', () => {

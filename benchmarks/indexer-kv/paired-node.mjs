@@ -8,7 +8,7 @@ import {createRequire} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {fileSha256, footprint, hashRow, rowsSha256} from './checks.mjs';
+import {fileSha256, footprint, hashRow, livePages, rowsSha256} from './checks.mjs';
 import {readTrace} from './live-js-replay.mjs';
 import {durableRocksWriter} from './rocks-durable.mjs';
 
@@ -42,14 +42,7 @@ const expectedDigest = rowsSha256(rows);
 
 // A full traversal must also exercise native pagination across the Node result bound.
 function* liveRows(db, reverse) {
-  const options = {reverse, limit:256};
-  for (;;) {
-    const page = db.range(options);
-    yield* page;
-    if (page.length < options.limit) return;
-    if (reverse) options.end = page.at(-1).key;
-    else { options.start = page.at(-1).key; options.startExclusive = true; }
-  }
+  for (const page of livePages(db, {reverse})) yield* page;
 }
 
 function recover(directory, kind) {

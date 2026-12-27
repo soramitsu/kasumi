@@ -61,6 +61,27 @@ export function rowsAfterPuts(batches) {
   return [...rows.values()].sort((a, b) => Buffer.compare(a.key, b.key));
 }
 
+// RocksDB names bounds in traversal order. The live binding always takes lower then upper.
+export function liveBounds({start, end, reverse = false, exclusiveStart = false, inclusiveEnd = false, limit} = {}) {
+  return reverse
+    ? {reverse, start:end, end:start, startExclusive:!inclusiveEnd, endInclusive:!exclusiveStart, limit}
+    : {reverse, start, end, startExclusive:exclusiveStart, endInclusive:inclusiveEnd, limit};
+}
+
+// Resume strictly past the last key while keeping the opposite bound fixed.
+export function* livePages(db, {limit = Infinity, ...bounds}, pageSize = 256) {
+  while (limit > 0) {
+    const count = Math.min(limit, pageSize);
+    const page = db.range({...bounds, limit:count});
+    yield page;
+    if (page.length < count) return;
+    limit -= count;
+    const last = page.at(-1).key;
+    if (bounds.reverse) { bounds.end = last; bounds.endInclusive = false; }
+    else { bounds.start = last; bounds.startExclusive = true; }
+  }
+}
+
 export function verifyRows(db, expected) {
   const limit = 1024;
   let start;

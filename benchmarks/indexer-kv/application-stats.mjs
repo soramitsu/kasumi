@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {driverHashes, fileSha256, sha256} from './checks.mjs';
+import {driverHashes, fileSha256, liveBounds, livePages, sha256} from './checks.mjs';
 import {BLOCK_COUNT, readBlockBatches, TRACE_SHA256} from './fixtures/network-blocks.mjs';
 
 const [releaseArg, addonArg, mode, blocksArg = BLOCK_COUNT, roundsArg = '1', ...extra] = process.argv.slice(2);
@@ -92,22 +92,15 @@ function physicalReads(db, evidence) {
     },
     *getRange({start, end, reverse = false, exclusiveStart = false, inclusiveEnd = false, values = true, limit = Infinity, ...other} = {}) {
       assert.deepEqual(Object.keys(other), [], 'unexpected repository range options');
-      const lower = reverse ? end : start, upper = reverse ? start : end;
-      const options = {reverse, start:lower && Buffer.from(toBufferKey(lower)), end:upper && Buffer.from(toBufferKey(upper)),
-        startExclusive:reverse ? !inclusiveEnd : exclusiveStart, endInclusive:reverse ? !exclusiveStart : inclusiveEnd};
-      while (limit > 0) {
-        const count = Math.min(limit, 128);
-        const rows = db.range({...options, limit:count});
+      const bounds = liveBounds({start, end, reverse, exclusiveStart, inclusiveEnd, limit});
+      if (bounds.start) bounds.start = Buffer.from(toBufferKey(bounds.start));
+      if (bounds.end) bounds.end = Buffer.from(toBufferKey(bounds.end));
+      for (const rows of livePages(db, bounds, 128)) {
         for (const row of rows) {
           const key = fromBufferKey(row.key);
           if (reverse && key[0] === 'x' && key[1] === 'networkSnapshots') evidence.reverseIndexRows++;
           yield {key, value:values ? unpack(row.value) : undefined};
         }
-        if (rows.length < count) return;
-        limit -= count;
-        const last = rows.at(-1).key;
-        if (reverse) { options.end = last; options.endInclusive = false; }
-        else { options.start = last; options.startExclusive = true; }
       }
     },
   };
