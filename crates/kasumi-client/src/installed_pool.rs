@@ -4,7 +4,7 @@ use crate::{ClientError, KasumiClientConfig};
 use kasumi_clock::{LeaseClock, SystemLeaseClock};
 use kasumi_transport::credentials::{CredentialSource, token};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     future::Future,
     pin::Pin,
     sync::Arc,
@@ -137,11 +137,8 @@ impl<C: RoutedClient> Connections<C> {
             connecting: BTreeMap::new(),
         }
     }
-    pub(crate) fn members(&self) -> Vec<u64> {
-        self.endpoints.keys().copied().collect()
-    }
     pub(crate) fn members_from(&self, preferred: u64) -> Vec<u64> {
-        let mut members = self.members();
+        let mut members: Vec<_> = self.endpoints.keys().copied().collect();
         let index = members.iter().position(|id| *id == preferred).unwrap();
         members.rotate_left(index);
         members
@@ -151,26 +148,25 @@ impl<C: RoutedClient> Connections<C> {
     }
     /// The member's client, waiting for its connect until `end` at most.
     pub(crate) async fn client(&mut self, member: u64, end: Instant) -> Connected<'_, C> {
-        if !self.clients.contains_key(&member) {
-            let connecting = self.connecting.entry(member).or_insert_with(|| {
-                let config = self.endpoints[&member].clone();
-                let context = self.context.clone();
-                Connecting(tokio::spawn(
-                    async move { C::connect(&config, context).await },
-                ))
-            });
-            let Ok(connected) = tokio::time::timeout_at(end, &mut connecting.0).await else {
-                return Connected::Pending;
-            };
-            self.connecting.remove(&member);
-            match connected {
-                Ok(Ok(client)) => {
-                    self.clients.insert(member, client);
-                }
-                Ok(Err(_)) | Err(_) => return Connected::Failed,
-            }
+        let slot = match self.clients.entry(member) {
+            Entry::Occupied(entry) => return Connected::Ready(entry.into_mut()),
+            Entry::Vacant(entry) => entry,
+        };
+        let connecting = self.connecting.entry(member).or_insert_with(|| {
+            let config = self.endpoints[&member].clone();
+            let context = self.context.clone();
+            Connecting(tokio::spawn(
+                async move { C::connect(&config, context).await },
+            ))
+        });
+        let Ok(connected) = tokio::time::timeout_at(end, &mut connecting.0).await else {
+            return Connected::Pending;
+        };
+        self.connecting.remove(&member);
+        match connected {
+            Ok(Ok(client)) => Connected::Ready(slot.insert(client)),
+            Ok(Err(_)) | Err(_) => Connected::Failed,
         }
-        Connected::Ready(self.clients.get_mut(&member).unwrap())
     }
     /// Forget a client whose attempt got no answer in time. Its connection may
     /// be stalled; a member that answered, even with an error, keeps its client.

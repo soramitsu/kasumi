@@ -76,34 +76,31 @@ impl KasumiClientPool {
             credential,
         })
     }
-    async fn request<T, F>(
+    async fn request<I: ?Sized, T: Send>(
         &mut self,
         pinned: Option<u64>,
         resend: Resend,
         timeout: Duration,
-        dispatch: F,
-    ) -> NativeResult<(u64, T)>
-    where
-        T: Send,
-        F: for<'a> FnMut(&'a mut KasumiClient, &'a str) -> Reply<'a, T>,
-    {
+        input: &I,
+        dispatch: impl for<'a> FnMut(&'a mut KasumiClient, &'a str, &'a I) -> Reply<'a, T>,
+    ) -> NativeResult<T> {
         if timeout.is_zero() {
             return Err(deadline());
         }
         let end = Instant::now().checked_add(timeout).ok_or_else(deadline)?;
-        self.request_until(pinned, resend, end, dispatch).await
+        self.request_until(pinned, resend, end, input, dispatch)
+            .await
+            .map(|(_, reply)| reply)
     }
-    async fn request_until<T, F>(
+    // Lend the same input to each attempt, including retries after an uncertain write.
+    async fn request_until<I: ?Sized, T: Send>(
         &mut self,
         pinned: Option<u64>,
         resend: Resend,
         end: Instant,
-        mut dispatch: F,
-    ) -> NativeResult<(u64, T)>
-    where
-        T: Send,
-        F: for<'a> FnMut(&'a mut KasumiClient, &'a str) -> Reply<'a, T>,
-    {
+        input: &I,
+        mut dispatch: impl for<'a> FnMut(&'a mut KasumiClient, &'a str, &'a I) -> Reply<'a, T>,
+    ) -> NativeResult<(u64, T)> {
         let timeout = end.saturating_duration_since(Instant::now());
         if timeout.is_zero() {
             return Err(deadline());
@@ -117,10 +114,7 @@ impl KasumiClientPool {
             }
             vec![member]
         } else {
-            let mut members = self.connections.members();
-            let index = members.iter().position(|id| *id == self.preferred).unwrap();
-            members.rotate_left(index);
-            members
+            self.connections.members_from(self.preferred)
         };
         // Set once a dispatched write failed without a definite outcome. A
         // later refusal (expired bearer, admission, current policy) precedes
@@ -147,7 +141,8 @@ impl KasumiClientPool {
                     continue;
                 };
                 client.set_deadline(end);
-                let result = tokio::time::timeout_at(attempt_end, dispatch(client, &bearer)).await;
+                let result =
+                    tokio::time::timeout_at(attempt_end, dispatch(client, &bearer, input)).await;
                 let replay = resend != Resend::Never;
                 match result {
                     Ok(Ok(reply)) => {
@@ -188,12 +183,14 @@ impl KasumiClientPool {
         batch: &MutationBatch,
         timeout: Duration,
     ) -> NativeResult<WriteReceipt> {
-        self.request(None, Resend::Write, timeout, |client, token| {
-            let batch = batch.clone();
-            Box::pin(async move { client.mutate(token, &batch).await })
-        })
+        self.request(
+            None,
+            Resend::Write,
+            timeout,
+            batch,
+            |client, token, batch| Box::pin(client.mutate(token, batch)),
+        )
         .await
-        .map(|(_, reply)| reply)
     }
     /// Read-only resolution against approved members, preserving the complete
     /// original input. An absent record remains unknown and is never retried as
@@ -204,77 +201,86 @@ impl KasumiClientPool {
         original: &MutationBatch,
         timeout: Duration,
     ) -> NativeResult<Option<MutationReceipt>> {
-        self.request(None, Resend::Read, timeout, |client, token| {
-            let original = original.clone();
-            let scope = expected_scope.clone();
-            Box::pin(async move {
-                client
-                    .resolve_mutation(token, &scope, &original, timeout)
-                    .await
-            })
-        })
+        self.request(
+            None,
+            Resend::Read,
+            timeout,
+            &(expected_scope, original),
+            |client, token, (scope, batch)| {
+                Box::pin(client.resolve_mutation(token, scope, batch, timeout))
+            },
+        )
         .await
-        .map(|(_, reply)| reply)
     }
     pub async fn begin_staged_transaction(
         &mut self,
         request: &BeginStagedTransaction,
         timeout: Duration,
     ) -> NativeResult<WriteReceipt> {
-        self.request(None, Resend::Write, timeout, |client, token| {
-            let request = request.clone();
-            Box::pin(async move { client.begin_staged_transaction(token, &request).await })
-        })
+        self.request(
+            None,
+            Resend::Write,
+            timeout,
+            request,
+            |client, token, request| Box::pin(client.begin_staged_transaction(token, request)),
+        )
         .await
-        .map(|(_, reply)| reply)
     }
     pub async fn append_staged_chunk(
         &mut self,
         request: &AppendStagedChunk,
         timeout: Duration,
     ) -> NativeResult<WriteReceipt> {
-        self.request(None, Resend::Write, timeout, |client, token| {
-            let request = request.clone();
-            Box::pin(async move { client.append_staged_chunk(token, &request).await })
-        })
+        self.request(
+            None,
+            Resend::Write,
+            timeout,
+            request,
+            |client, token, request| Box::pin(client.append_staged_chunk(token, request)),
+        )
         .await
-        .map(|(_, reply)| reply)
     }
     pub async fn finalize_staged_transaction(
         &mut self,
         request: &StagedTransactionRef,
         timeout: Duration,
     ) -> NativeResult<WriteReceipt> {
-        self.request(None, Resend::Write, timeout, |client, token| {
-            let request = request.clone();
-            Box::pin(async move { client.finalize_staged_transaction(token, &request).await })
-        })
+        self.request(
+            None,
+            Resend::Write,
+            timeout,
+            request,
+            |client, token, request| Box::pin(client.finalize_staged_transaction(token, request)),
+        )
         .await
-        .map(|(_, reply)| reply)
     }
     pub async fn stop_staged_transaction(
         &mut self,
         request: &StopStagedTransaction,
         timeout: Duration,
     ) -> NativeResult<StagedTransactionStatus> {
-        self.request(None, Resend::Write, timeout, |client, token| {
-            let request = request.clone();
-            Box::pin(async move { client.stop_staged_transaction(token, &request).await })
-        })
+        self.request(
+            None,
+            Resend::Write,
+            timeout,
+            request,
+            |client, token, request| Box::pin(client.stop_staged_transaction(token, request)),
+        )
         .await
-        .map(|(_, reply)| reply)
     }
     pub async fn staged_transaction_status(
         &mut self,
         request: &StagedTransactionRef,
         timeout: Duration,
     ) -> NativeResult<StagedTransactionStatus> {
-        self.request(None, Resend::Read, timeout, |client, token| {
-            let request = request.clone();
-            Box::pin(async move { client.staged_transaction_status(token, &request).await })
-        })
+        self.request(
+            None,
+            Resend::Read,
+            timeout,
+            request,
+            |client, token, request| Box::pin(client.staged_transaction_status(token, request)),
+        )
         .await
-        .map(|(_, reply)| reply)
     }
     pub async fn read_snapshot(
         &mut self,
@@ -296,14 +302,19 @@ impl KasumiClientPool {
         options: &SnapshotReadOptions,
     ) -> NativeResult<(u64, AdmittedResponse<T>)> {
         let mut first = Some(first);
-        let options = options.clone();
-        self.request_until(member, resend, options.deadline, |client, token| {
-            // A cancelled attempt may still own transport/decode work. Each
-            // subsequent attempt acquires a separate aggregate reservation.
-            let call = first.take().map_or_else(|| options.admit(), Ok);
-            let prepared = prepared.clone();
-            Box::pin(async move { client.snapshot_prepared(token, prepared, call?).await })
-        })
+        self.request_until(
+            member,
+            resend,
+            options.deadline,
+            &prepared,
+            |client, token, prepared| {
+                // A cancelled attempt may still own transport/decode work. Each
+                // subsequent attempt acquires a separate aggregate reservation.
+                let call = first.take().map_or_else(|| options.admit(), Ok);
+                let prepared = prepared.clone();
+                Box::pin(async move { client.snapshot_prepared(token, prepared, call?).await })
+            },
+        )
         .await
         .map_err(snapshot_decode::normalize)
     }
@@ -338,12 +349,17 @@ impl KasumiClientPool {
         options: &JsonReadOptions,
     ) -> NativeResult<(u64, AdmittedResponse<QueryResponse>)> {
         let mut first = Some(first);
-        let options = options.clone();
-        self.request_until(member, Resend::Read, options.deadline, |client, token| {
-            let call = first.take().map_or_else(|| options.admit(), Ok);
-            let prepared = prepared.clone();
-            Box::pin(async move { client.query_prepared(token, prepared, call?).await })
-        })
+        self.request_until(
+            member,
+            Resend::Read,
+            options.deadline,
+            &prepared,
+            |client, token, prepared| {
+                let call = first.take().map_or_else(|| options.admit(), Ok);
+                let prepared = prepared.clone();
+                Box::pin(async move { client.query_prepared(token, prepared, call?).await })
+            },
+        )
         .await
         .map_err(snapshot_decode::normalize)
     }
@@ -435,13 +451,10 @@ impl KasumiClientPool {
             Some(lease.member),
             Resend::Read,
             timeout,
-            |client, token| {
-                let id = lease.lease.lease_id.clone();
-                Box::pin(async move { client.close_snapshot_lease(token, &id).await })
-            },
+            lease.lease.lease_id.as_str(),
+            |client, token, id| Box::pin(client.close_snapshot_lease(token, id)),
         )
         .await
-        .map(|(_, reply)| reply)
     }
     fn require_installation(&self, expected: uuid::Uuid) -> NativeResult<()> {
         if self.installation != expected {
