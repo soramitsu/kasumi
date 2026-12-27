@@ -84,11 +84,15 @@ def write_json(path, value):
     private_write(path, (json.dumps(value, indent=2, sort_keys=True) + "\n").encode())
 
 
-def read_json(path, limit=MAX_JSON):
+def read_bounded(path, limit, message):
     with Path(path).open("rb") as source:
         data = source.read(limit + 1)
-    require(len(data) <= limit, "JSON exceeds its bounded input limit")
-    return json.loads(data)
+    require(len(data) <= limit, message)
+    return data
+
+
+def read_json(path, limit=MAX_JSON):
+    return json.loads(read_bounded(path, limit, "JSON exceeds its bounded input limit"))
 
 
 def private_inventory(root):
@@ -311,17 +315,20 @@ class OwnedProcess:
         self.runner.persist()
 
 
-def load_directory_policy(path):
+def read_policy(path, name):
     def unique(pairs):
         value = {}
         for key, item in pairs:
-            require(key not in value, "duplicate directory policy field")
+            require(key not in value, f"duplicate {name} policy field")
             value[key] = item
         return value
-    with path.open("rb") as source:
-        raw = source.read(4097)
-    require(len(raw) <= 4096, "directory policy exceeds input bound")
-    value = json.loads(raw, object_pairs_hook=unique)
+
+    raw = read_bounded(path, 4096, f"{name} policy exceeds input bound")
+    return raw, json.loads(raw, object_pairs_hook=unique)
+
+
+def load_directory_policy(path):
+    raw, value = read_policy(path, "directory")
     require(isinstance(value, dict) and set(value) == {"extent_bytes", "max_entries"}
             and all(type(item) is int and item > 0 for item in value.values())
             and value["extent_bytes"] <= (1 << 63) - 1 and value["max_entries"] <= (1 << 64) - 1,
@@ -330,16 +337,7 @@ def load_directory_policy(path):
 
 
 def load_file_allocation_policy(path):
-    def unique(pairs):
-        value = {}
-        for key, item in pairs:
-            require(key not in value, "duplicate file allocation policy field")
-            value[key] = item
-        return value
-    with path.open("rb") as source:
-        raw = source.read(4097)
-    require(len(raw) <= 4096, "file allocation policy exceeds input bound")
-    value = json.loads(raw, object_pairs_hook=unique)
+    raw, value = read_policy(path, "file allocation")
     require(isinstance(value, dict) and set(value) == {"maximum_extra_extent_bytes"}
             and type(value["maximum_extra_extent_bytes"]) is int
             and 0 <= value["maximum_extra_extent_bytes"] <= (1 << 63) - 1,
@@ -367,13 +365,27 @@ class Runner:
     def persist(self):
         write_json(self.output / "evidence.json", self.record)
 
+    def cleanup_child(self, child, *, propagate):
+        def attempt(action):
+            try:
+                action()
+            except BaseException as error:
+                self.record["cleanup_errors"].append({"step": child.name, "error_type": type(error).__name__,
+                                                       "message": str(error)})
+                if propagate:
+                    raise
+
+        try:
+            attempt(child.terminate)
+        finally:
+            attempt(child.finish)
+
     def command(self, name, command, denied=False):
         child = OwnedProcess(self, name, command)
         primary = None
         try:
             code = child.process.wait(timeout=self.args.command_timeout)
-            child.entry["status"] = "passed" if code == 0 else "failed"
-            require((code != 0 and code > 0) if denied else code == 0,
+            require(code > 0 if denied else code == 0,
                     "command did not produce its expected exit: " + name)
             child.entry["status"] = "expected_nonzero_pending_validation" if denied else "passed"
         except BaseException as error:
@@ -382,56 +394,37 @@ class Runner:
                                error_type=type(error).__name__)
             raise
         finally:
-            try:
-                child.terminate()
-            except BaseException as error:
-                self.record["cleanup_errors"].append({"step": name, "error_type": type(error).__name__,
-                                                       "message": str(error)})
-                if primary is None:
-                    raise
-            finally:
-                try:
-                    child.finish()
-                except BaseException as error:
-                    self.record["cleanup_errors"].append({"step": name, "error_type": type(error).__name__,
-                                                           "message": str(error)})
-                    if primary is None:
-                        raise
+            self.cleanup_child(child, propagate=primary is None)
         return self.output / child.entry["stdout"]
 
     def prepare(self):
         def git(*arguments):
             log = self.command("source-git-" + str(len(self.record["steps"])),
                                ["git", "-C", self.args.repository, *arguments])
-            with log.open("rb") as source:
-                data = source.read(MAX_JSON + 1)
-            require(len(data) <= MAX_JSON, "source evidence object exceeded input bound")
-            return data
+            return read_bounded(log, MAX_JSON, "source evidence object exceeded input bound")
+
         commit = git("rev-parse", "--verify", "--end-of-options", self.args.source + "^{commit}").decode().strip()
         require(re.fullmatch(r"[0-9a-f]{40}", commit) is not None, "unexpected source commit identity")
         tree = git("rev-parse", commit + "^{tree}").decode().strip()
         lock = git("show", commit + ":Cargo.lock")
-        with self.args.build_evidence.open("rb") as source:
-            evidence_bytes = source.read((128 << 20) + 1)
-        require(len(evidence_bytes) <= 128 << 20, "build evidence exceeds input bound")
+        evidence_bytes = read_bounded(self.args.build_evidence, 128 << 20, "build evidence exceeds input bound")
         evidence = json.loads(evidence_bytes)
         artifacts = validate_build_evidence(evidence, commit, tree, hashlib.sha256(lock).hexdigest())
         provenance = self.output / "provenance"
         provenance.mkdir(mode=0o700)
         private_write(provenance / "build-evidence.json", evidence_bytes)
         private_write(provenance / "Cargo.lock", lock)
-        directory_policy_bytes, directory_policy = load_directory_policy(self.args.directory_policy)
-        self.directory_policy_file = provenance / "directory-policy.json"
-        private_write(self.directory_policy_file, directory_policy_bytes)
-        self.record["directory_policy"] = {"file": str(self.directory_policy_file),
-                                           "sha256": sha256(self.directory_policy_file),
-                                           "policy": directory_policy}
-        allocation_bytes, allocation_policy = load_file_allocation_policy(self.args.file_allocation_policy)
-        self.file_allocation_policy_file = provenance / "file-allocation-policy.json"
-        private_write(self.file_allocation_policy_file, allocation_bytes)
-        self.record["file_allocation_policy"] = {"file": str(self.file_allocation_policy_file),
-                                                 "sha256": sha256(self.file_allocation_policy_file),
-                                                 "policy": allocation_policy}
+
+        def retain_policy(name, raw, policy):
+            path = provenance / (name.replace("_", "-") + ".json")
+            private_write(path, raw)
+            self.record[name] = {"file": str(path), "sha256": sha256(path), "policy": policy}
+            return path
+
+        self.directory_policy_file = retain_policy(
+            "directory_policy", *load_directory_policy(self.args.directory_policy))
+        self.file_allocation_policy_file = retain_policy(
+            "file_allocation_policy", *load_file_allocation_policy(self.args.file_allocation_policy))
         collection = git("show", commit + ":benchmarks/capacity-collection.json")
         require(json.loads(collection)["name"] == "capacity", "unexpected source collection schema")
         private_write(self.output / "collection.json", collection)
@@ -734,17 +727,8 @@ class Runner:
 
     def cleanup(self):
         for child in reversed(self.children):
-            if child.entry.get("process_group_drained") is True:
-                continue
-            try:
-                child.terminate()
-            except BaseException as error:
-                self.record["cleanup_errors"].append({"step": child.name, "error_type": type(error).__name__, "message": str(error)})
-            finally:
-                try:
-                    child.finish()
-                except BaseException as error:
-                    self.record["cleanup_errors"].append({"step": child.name, "error_type": type(error).__name__, "message": str(error)})
+            if child.entry.get("process_group_drained") is not True:
+                self.cleanup_child(child, propagate=False)
         self.daemon = None
 
 

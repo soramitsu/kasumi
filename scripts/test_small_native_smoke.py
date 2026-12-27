@@ -354,6 +354,20 @@ class SmokeTests(unittest.TestCase):
             kill.assert_called_once_with(12345, signal.SIGTERM)
             self.assertTrue(runner.record["steps"][0]["process_group_drained"])
 
+    def test_command_cleanup_records_both_errors_without_masking_a_failed_command(self):
+        for code, raised in [(0, OSError), (7, ValueError)]:
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as directory:
+                runner = self.runner(Path(directory))
+                with patch.object(smoke, "OwnedProcess") as create:
+                    child = create.return_value
+                    child.name, child.entry = "sample", {}
+                    child.process.wait.return_value = code
+                    child.terminate.side_effect = RuntimeError("terminate")
+                    child.finish.side_effect = OSError("finish")
+                    with self.assertRaises(raised):
+                        runner.command("sample", ["never-executed"])
+                self.assertEqual([e["message"] for e in runner.record["cleanup_errors"]], ["terminate", "finish"])
+
     def test_descendant_forced_drain_waits_for_the_owned_group_and_retains_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             runner = self.runner(Path(directory))
