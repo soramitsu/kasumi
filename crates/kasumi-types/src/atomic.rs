@@ -236,30 +236,11 @@ impl StagedTransaction {
 /// in `CanonicalJsonValue` explicitly when its object order must be canonical.
 pub fn staged_digest(value: &impl Serialize) -> Result<(String, usize)> {
     use sha2::{Digest, Sha256};
-    struct Writer {
-        digest: Sha256,
-        bytes: usize,
-    }
-    impl std::io::Write for Writer {
-        fn write(&mut self, value: &[u8]) -> std::io::Result<usize> {
-            self.bytes = self
-                .bytes
-                .checked_add(value.len())
-                .ok_or_else(|| std::io::Error::other("staging size overflow"))?;
-            self.digest.update(value);
-            Ok(value.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut writer = Writer {
-        digest: Sha256::new(),
-        bytes: 0,
-    };
-    serde_json::to_writer(&mut writer, value)
-        .map_err(|_| Error::new(ErrorCode::InvalidArgument, "staging encoding failed"))?;
-    Ok((format!("{:x}", writer.digest.finalize()), writer.bytes))
+    let mut digest = Sha256::new();
+    let bytes =
+        crate::canonical_json::measure(value, usize::MAX as u64, |part| digest.update(part))
+            .map_err(|_| Error::new(ErrorCode::InvalidArgument, "staging encoding failed"))?;
+    Ok((format!("{:x}", digest.finalize()), bytes as usize))
 }
 
 impl StagedManifest {

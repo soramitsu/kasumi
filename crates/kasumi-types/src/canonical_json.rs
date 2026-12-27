@@ -4,6 +4,44 @@ use serde::{
     ser::{Error, SerializeMap, SerializeSeq},
 };
 use serde_json::Value;
+use std::io;
+
+/// Count the exact JSON encoding without buffering it. A caller can consume
+/// the same bytes as they are counted. Stop before accepting an oversized write.
+pub(crate) fn measure(
+    value: &(impl Serialize + ?Sized),
+    limit: u64,
+    consume: impl FnMut(&[u8]),
+) -> serde_json::Result<u64> {
+    struct Counter<F> {
+        bytes: u64,
+        limit: u64,
+        consume: F,
+    }
+    impl<F: FnMut(&[u8])> io::Write for Counter<F> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.bytes = self
+                .bytes
+                .checked_add(bytes.len() as u64)
+                .filter(|&total| total <= self.limit)
+                .ok_or_else(|| io::Error::other("document byte length overflow"))?;
+            (self.consume)(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut counter = Counter {
+        bytes: 0,
+        limit,
+        consume,
+    };
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.bytes)
+}
 
 /// Borrowed JSON serialization with recursively sorted object keys.
 ///
