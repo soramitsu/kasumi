@@ -10,7 +10,7 @@ use std::{
     cell::Cell,
     collections::BTreeMap,
     fs,
-    io::ErrorKind,
+    io::{self, ErrorKind},
     ops::{
         Bound::{self, Excluded, Included, Unbounded},
         RangeBounds,
@@ -62,15 +62,18 @@ fn random_batch(rng: &mut Rng, keys: u64, value_bytes: u64) -> Batch {
         .collect()
 }
 
-fn commit(db: &mut LiveDb, batch: &Batch) -> u64 {
-    let ops: Vec<_> = batch
+fn operations(batch: &Batch) -> Vec<WalOp<'_>> {
+    batch
         .iter()
         .map(|(k, v)| match v {
             Some(v) => WalOp::Put(k, v),
             None => WalOp::Delete(k),
         })
-        .collect();
-    db.commit(&ops).unwrap()
+        .collect()
+}
+
+fn commit(db: &mut LiveDb, batch: &Batch) -> u64 {
+    db.commit(&operations(batch)).unwrap()
 }
 
 fn apply(model: &mut Model, batch: &Batch) {
@@ -447,44 +450,60 @@ fn an_incomplete_tail_is_refused_by_default_and_read_as_recovery_would_keep_it()
     });
 }
 
-/// Every lower and upper bound around a probe key set, every limit shape and
-/// both directions, against the model and against the writer.
+/// Check the writer and every reader against the same model, one row at a time.
 fn bounded_scans(
     probes: &[Vec<u8>],
-    mut visit: impl FnMut(Bound<&[u8]>, Bound<&[u8]>, usize, bool) -> Vec<(Vec<u8>, Vec<u8>)>,
     model: &Model,
-) -> Vec<Vec<(Vec<u8>, Vec<u8>)>> {
+    mut visit: impl FnMut(
+        Bound<&[u8]>,
+        Bound<&[u8]>,
+        usize,
+        bool,
+        &mut dyn FnMut(&[u8], &[u8]) -> io::Result<()>,
+    ) -> io::Result<usize>,
+) {
     let mut bounds = vec![Unbounded];
     for probe in probes {
         bounds.push(Included(probe.as_slice()));
         bounds.push(Excluded(probe.as_slice()));
     }
-    let mut results = Vec::new();
     for &lower in &bounds {
         for &upper in &bounds {
+            // BTreeMap::range refuses inverted bounds, which scans accept.
+            let wanted: Vec<_> = model
+                .iter()
+                .filter(|(k, _)| (lower, upper).contains(&k.as_slice()))
+                .map(|(k, v)| (k.as_slice(), v.as_slice()))
+                .collect();
             for limit in [0, 1, 2, 7, usize::MAX] {
                 for reverse in [false, true] {
-                    // BTreeMap::range refuses inverted bounds, which scans accept.
-                    let mut wanted: Vec<_> = model
-                        .iter()
-                        .filter(|(k, _)| (lower, upper).contains(&k.as_slice()))
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect();
-                    if reverse {
-                        wanted.reverse();
-                    }
-                    wanted.truncate(limit);
-                    let found = visit(lower, upper, limit, reverse);
+                    let mut rows = wanted.iter().copied();
+                    let mut seen = 0;
+                    let count = visit(lower, upper, limit, reverse, &mut |k, v| {
+                        let next = if reverse {
+                            rows.next_back()
+                        } else {
+                            rows.next()
+                        };
+                        assert_eq!(
+                            Some((k, v)),
+                            next,
+                            "lower {lower:?} upper {upper:?} limit {limit} reverse {reverse}"
+                        );
+                        seen += 1;
+                        Ok(())
+                    })
+                    .unwrap();
                     assert_eq!(
-                        found, wanted,
+                        seen,
+                        wanted.len().min(limit),
                         "lower {lower:?} upper {upper:?} limit {limit} reverse {reverse}"
                     );
-                    results.push(found);
+                    assert_eq!(count, seen);
                 }
             }
         }
     }
-    results
 }
 
 #[test]
@@ -515,24 +534,23 @@ fn reverse_and_forward_visits_match_the_writer_for_every_bound_combination() {
         let mut probes: Vec<Vec<u8>> = vec![Vec::new(), vec![0], b"k/".to_vec(), vec![0xff; 4]];
         probes.extend(model.keys().step_by(29).cloned());
         probes.push(b"k/00050x".to_vec());
-        let writer = bounded_scans(
-            &probes,
-            |lower, upper, limit, reverse| {
-                let mut out = Vec::new();
-                let emit = |k: &[u8], v: &[u8]| {
-                    out.push((k.to_vec(), v.to_vec()));
-                    Ok(())
-                };
-                if reverse {
-                    db.visit_reverse(lower, upper, limit, emit).unwrap();
-                } else {
-                    db.visit_forward(lower, upper, limit, emit).unwrap();
-                }
-                out
-            },
-            &model,
-        );
+        bounded_scans(&probes, &model, |lo, hi, limit, reverse, emit| {
+            if reverse {
+                db.visit_reverse(lo, hi, limit, emit)
+            } else {
+                db.visit_forward(lo, hi, limit, emit)
+            }
+        });
         drop(db);
+        let check_reader = |ro: &mut ReadOnlyLiveDb| {
+            bounded_scans(&probes, &model, |lo, hi, limit, reverse, emit| {
+                if reverse {
+                    ro.visit_reverse(lo, hi, limit, emit)
+                } else {
+                    ro.visit_forward(lo, hi, limit, emit)
+                }
+            });
+        };
         // Without a cache, with one too small to hold anything, one that
         // keeps evicting and one that holds everything.
         for (cache_bytes, keeps_entries) in
@@ -542,26 +560,9 @@ fn reverse_and_forward_visits_match_the_writer_for_every_bound_combination() {
                 cache_bytes,
                 ..ReadOnlyOptions::default()
             };
-            let reader = unchanged(dir.path(), || {
+            unchanged(dir.path(), || {
                 let mut ro = ReadOnlyLiveDb::open_with(&path, options).unwrap();
-                let scans = bounded_scans(
-                    &probes,
-                    |lower, upper, limit, reverse| {
-                        let mut out = Vec::new();
-                        let emit = |k: &[u8], v: &[u8]| {
-                            out.push((k.to_vec(), v.to_vec()));
-                            Ok(())
-                        };
-                        let count = if reverse {
-                            ro.visit_reverse(lower, upper, limit, emit).unwrap()
-                        } else {
-                            ro.visit_forward(lower, upper, limit, emit).unwrap()
-                        };
-                        assert_eq!(count, out.len());
-                        out
-                    },
-                    &model,
-                );
+                check_reader(&mut ro);
                 for round in 0..2 {
                     for n in 0..170 {
                         let wanted = model.get(&key(n));
@@ -570,32 +571,12 @@ fn reverse_and_forward_visits_match_the_writer_for_every_bound_combination() {
                 }
                 assert!(ro.cache_bytes() <= cache_bytes);
                 assert_eq!(ro.cache_bytes() > 0, keeps_entries);
-                scans
             });
-            assert_eq!(reader, writer, "cache_bytes {cache_bytes}");
         }
-        let reader = unchanged(dir.path(), || {
+        unchanged(dir.path(), || {
             let mut ro = ReadOnlyLiveDb::open(&path).unwrap();
-            bounded_scans(
-                &probes,
-                |lower, upper, limit, reverse| {
-                    let mut out = Vec::new();
-                    let emit = |k: &[u8], v: &[u8]| {
-                        out.push((k.to_vec(), v.to_vec()));
-                        Ok(())
-                    };
-                    let count = if reverse {
-                        ro.visit_reverse(lower, upper, limit, emit).unwrap()
-                    } else {
-                        ro.visit_forward(lower, upper, limit, emit).unwrap()
-                    };
-                    assert_eq!(count, out.len());
-                    out
-                },
-                &model,
-            )
+            check_reader(&mut ro);
         });
-        assert_eq!(reader, writer);
     }
 }
 
@@ -699,18 +680,15 @@ fn the_replay_charge_is_the_charge_a_commit_applies() {
     let mut rng = Rng(0xc4a6);
     for _ in 0..200 {
         let batch = random_batch(&mut rng, 50, 3000);
-        let ops: Vec<_> = batch
-            .iter()
-            .map(|(k, v)| match v {
-                Some(v) => WalOp::Put(k, v),
-                None => WalOp::Delete(k),
-            })
-            .collect();
+        let ops = operations(&batch);
         let mut delta = super::super::Delta::new();
-        assert_eq!(
-            super::super::apply(&mut delta, &ops),
-            super::super::batch_charge(&ops)
-        );
+        let expected = 128
+            + batch
+                .iter()
+                .map(|(key, value)| 256 + (key.len() + value.as_ref().map_or(0, Vec::len)) as u64)
+                .sum::<u64>();
+        assert_eq!(super::super::apply(&mut delta, &ops), expected);
+        assert_eq!(super::super::batch_charge(&ops), expected);
     }
 }
 
