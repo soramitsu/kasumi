@@ -403,6 +403,19 @@ impl Generation {
         crate::target_resolution::with_permanent_bytes(&self.state, resident)
             .map_err(|error| Error::new(ErrorCode::Corruption, error.to_string()))
     }
+
+    /// Prefer one encode for small snapshots. Large local bundles can avoid
+    /// two simultaneous scratch images. Admission still checks actual usage.
+    fn stream_local_snapshot(&self, by_reference: bool, scratch_bytes: u64) -> Result<bool> {
+        let mut bytes = u128::from(self.encoded_snapshot_bytes()?);
+        if !by_reference {
+            // Embedded bundles append each encrypted segment with a one-byte
+            // tag and an eight-byte length. The logical state only names them.
+            let archive = &self.state.audit_retention;
+            bytes += u128::from(archive.archive_bytes) + 9 * u128::from(archive.archive_segments);
+        }
+        Ok(bytes > u128::from(scratch_bytes / 4))
+    }
 }
 
 /// A current application selection whose root predates the node's latest
@@ -724,15 +737,11 @@ fn decode_committed_command(bytes: &[u8]) -> anyhow::Result<Command> {
     decode_canonical_json(bytes)
 }
 
-/// Capture the current generation for a snapshot written by `write`: the
-/// transportable bundle, or a standalone group's own local one.
+/// Capture the current generation and choose its archive form once for both
+/// sizing and encoding. Transportable snapshots always embed their archive.
 fn capture_tenant_snapshot(
     engine: &TenantEngine,
-    write: fn(
-        &Generation,
-        &kasumi_store::TenantStore,
-        &mut dyn std::io::Write,
-    ) -> anyhow::Result<()>,
+    local: bool,
 ) -> std::result::Result<kasumi_raft::CapturedSnapshot, kasumi_store::ScratchOperationFailure> {
     kasumi_store::ScratchOperationFailure::ordinary(|| {
         let generation = engine.generation()?;
@@ -742,9 +751,18 @@ fn capture_tenant_snapshot(
             .get()
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("snapshot storage not installed"))?;
+        let by_reference = local && engine.stores_reference_local_snapshots();
+        let write = if by_reference {
+            snapshot_bundle::write_local
+        } else {
+            snapshot_bundle::write
+        };
+        let stream = local
+            && generation
+                .stream_local_snapshot(by_reference, store.scratch_disk().snapshot().max_bytes)?;
         let checkpoint_generation = generation.clone();
         let checkpoint_store = engine.application_sources.get().map(|_| store.clone());
-        Ok(
+        let captured =
             kasumi_raft::CapturedSnapshot::new(retirement, move |writer| {
                 write(&generation, &store, writer).map_err(Into::into)
             })
@@ -774,8 +792,12 @@ fn capture_tenant_snapshot(
                     )?;
                 }
                 Ok(writes)
-            }),
-        )
+            });
+        Ok(if stream {
+            captured.with_streaming_local_capture()
+        } else {
+            captured
+        })
     })
 }
 
@@ -922,7 +944,7 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
         &self,
     ) -> std::result::Result<kasumi_raft::CapturedSnapshot, kasumi_store::ScratchOperationFailure>
     {
-        capture_tenant_snapshot(self, snapshot_bundle::write)
+        capture_tenant_snapshot(self, false)
     }
     /// A standalone group's own snapshot. By reference, its archive chain stays in
     /// this node's cache and each reopen verifies it there (see
@@ -932,11 +954,7 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
         &self,
     ) -> std::result::Result<kasumi_raft::CapturedSnapshot, kasumi_store::ScratchOperationFailure>
     {
-        if self.stores_reference_local_snapshots() {
-            capture_tenant_snapshot(self, snapshot_bundle::write_local)
-        } else {
-            capture_tenant_snapshot(self, snapshot_bundle::write)
-        }
+        capture_tenant_snapshot(self, true)
     }
     fn validate_snapshot(
         &self,

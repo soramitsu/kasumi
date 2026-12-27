@@ -9,6 +9,14 @@ pub(super) fn load(
     domains: &TenantStorageSet,
     limit: u64,
 ) -> Result<Option<SnapshotEnvelope>, ScratchOperationFailure> {
+    load_while(domains, limit, &|| Ok(()))
+}
+
+pub(super) fn load_while(
+    domains: &TenantStorageSet,
+    limit: u64,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<Option<SnapshotEnvelope>, ScratchOperationFailure> {
     let store = domains.application();
     let view = store.read_view()?;
     let Some(bytes) = view.get(SNAPSHOT, b"current", MAX_SNAPSHOT_COVERAGE_BYTES)? else {
@@ -23,6 +31,7 @@ pub(super) fn load(
     // decoder before the complete stored manifest digest has been verified.
     let mut digest = Sha256::new();
     for index in 0..manifest.chunks {
+        check()?;
         digest.update(chunk(&view, &manifest, index)?.as_ref());
     }
     ensure!(
@@ -36,13 +45,38 @@ pub(super) fn load(
         next: 0,
         current: None,
         failure: None,
+        check,
     };
-    let decoded = SnapshotEnvelope::decode_bounded(
-        store.scratch_disk(),
-        &mut chunks,
-        limit,
-        Some(manifest.bytes),
-    );
+    // Preserve the detached one-spool path when it fits. Otherwise keep a
+    // fork of this authenticated root, without charging a whole second copy.
+    let decoded = if !EncryptedSpool::fits_budget(store.scratch_disk(), manifest.bytes)? {
+        let mut prefix = manifest.id.as_bytes().to_vec();
+        prefix.push(b'/');
+        SnapshotEnvelope::decode_stored(
+            &mut chunks,
+            limit,
+            &view,
+            kasumi_store::StoredSnapshotLayout {
+                namespace: SNAPSHOT,
+                prefix,
+                encoded_bytes: manifest.bytes,
+                chunk_bytes: SNAPSHOT_CHUNK_BYTES as u64,
+                // The decoder fills these from the authenticated DATA frames.
+                payload_start: 0,
+                payload_bytes: 0,
+                frame_bytes: 0,
+                gap_bytes: 0,
+            },
+            check,
+        )
+    } else {
+        SnapshotEnvelope::decode_bounded(
+            store.scratch_disk(),
+            &mut chunks,
+            limit,
+            Some(manifest.bytes),
+        )
+    };
     // Read only returns io::Error. Give the caller the actual storage error,
     // including typed access and capacity denials, when the decoder saw one.
     if let Some(original) = chunks.failure.take() {
@@ -77,6 +111,7 @@ struct Chunks<'a> {
     next: u64,
     current: Option<Cursor<PlaintextValue>>,
     failure: Option<anyhow::Error>,
+    check: &'a dyn Fn() -> Result<()>,
 }
 
 impl Read for Chunks<'_> {
@@ -95,10 +130,12 @@ impl Read for Chunks<'_> {
         if self.next == self.manifest.chunks {
             return Ok(0);
         }
-        let bytes = chunk(self.view, self.manifest, self.next).map_err(|original| {
-            self.failure = Some(original);
-            io::Error::other("original snapshot chunk read failed")
-        })?;
+        let bytes = (self.check)()
+            .and_then(|()| chunk(self.view, self.manifest, self.next))
+            .map_err(|original| {
+                self.failure = Some(original);
+                io::Error::other("original snapshot chunk read failed")
+            })?;
         self.next += 1;
         let cursor = self.current.insert(Cursor::new(bytes));
         cursor.read(dst)

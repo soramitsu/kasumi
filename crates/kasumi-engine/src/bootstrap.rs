@@ -1467,8 +1467,12 @@ impl OriginalRecoveryWorkspace {
                     .reserve(scan, None)
                     .inspect_err(|_| memory_refused("scan", scan))?;
                 let image = kasumi_raft::recovery_snapshot_backend(stores)?;
-                let layout = crate::state::snapshot_bundle::inspect_reopening(&mut image.reader())?;
-                let restore = layout.materialization_workspace()?;
+                let digest = image.sha256().to_owned();
+                let layout = crate::state::snapshot_bundle::inspect_reopening(&mut image.reader());
+                // Settle the selected root and its last admitted plaintext
+                // chunk before attempting the materialization reservation.
+                image.close()?;
+                let restore = layout?.materialization_workspace()?;
                 let additional = restore
                     .checked_sub(Self::SCAN_BYTES)
                     .ok_or_else(|| anyhow::anyhow!("invalid recovery workspace"))?;
@@ -1481,7 +1485,7 @@ impl OriginalRecoveryWorkspace {
                     bootstrap_workspace_bytes = bootstrap_bytes,
                     snapshot_workspace_bytes = restore
                 );
-                (reservation, Some(image.sha256().to_owned()))
+                (reservation, Some(digest))
             }
             Err(error) => {
                 memory_refused("full", full);

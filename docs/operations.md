@@ -129,10 +129,21 @@ Startup is visible. Each phase (`counting persistent files`, `opening the node
 database`, `opening tenant <name> (i/n)`, `starting tenant <name>`, ...) is a
 JSON `startup_phase` event with its elapsed time, `effective_admission` reports
 the memory high-water mark the node enforces, and `storage_placement` reports the
-free space on the persistent and scratch filesystems. Scratch spools snapshot
-builds and restores (tens of GB for a large tenant), so put
-`scratch_disk.directory` on a different volume from the persistent data; the
-daemon warns (`scratch_shares_persistent_filesystem`) when they share one. Under systemd the
+free space on the persistent and scratch filesystems. Put
+`scratch_disk.directory` on a separate volume. The daemon warns
+(`scratch_shares_persistent_filesystem`) when both use the same filesystem.
+
+Large standalone snapshots can write directly to encrypted staging chunks.
+The engine reads one immutable generation twice, first to measure and hash it
+and then to write it. The previous snapshot remains selected until the length
+and both digests agree and publication commits. Allow persistent space for
+both generations during this interval. On restart, if the full encrypted copy
+would exceed the available scratch budget, the engine can read the verified
+payload from the selected storage root. This trades extra reads for less
+temporary disk use. Keep sizing scratch for snapshot transfers, backup
+verification and restore, which can still require whole images.
+
+Under systemd the
 [unit template](../deploy/kasumi.service) uses `Type=notify`: `systemctl status
 kasumi` shows the current phase, dependent units ordered `After=kasumi.service`
 start only once the node serves (`READY=1`), and each phase may take up to 30

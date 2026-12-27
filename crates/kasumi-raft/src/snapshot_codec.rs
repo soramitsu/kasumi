@@ -18,6 +18,12 @@ const END: u8 = 5;
 const CHUNK: usize = 64 << 10;
 pub(crate) const MAX_METADATA: usize = 2 << 20;
 
+struct StoredSource<'a> {
+    view: &'a kasumi_store::TenantReadView,
+    layout: kasumi_store::StoredSnapshotLayout,
+    check: &'a dyn Fn() -> Result<()>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Header {
@@ -29,16 +35,246 @@ struct Header {
     #[serde(deserialize_with = "kasumi_types::require_explicit_option")]
     initialization_association: Option<crate::initialization_association::AssociationState>,
 }
-fn frame(writer: &mut dyn Write, tag: u8, bytes: &[u8], digest: &mut Sha256) -> Result<()> {
-    let mut header = [0; 9];
-    header[0] = tag;
-    header[1..].copy_from_slice(&(bytes.len() as u64).to_be_bytes());
-    writer.write_all(&header)?;
-    writer.write_all(bytes)?;
-    digest.update(header);
-    digest.update(bytes);
-    Ok(())
+impl Header {
+    fn validate(&self) -> Result<()> {
+        crate::initialization_association::validate_snapshot(
+            &self.meta,
+            self.first_membership.as_ref(),
+            self.initialization_association.as_ref(),
+        )?;
+        crate::control::validate_snapshot_first_membership(
+            &self.meta,
+            self.first_membership.as_ref(),
+        )?;
+        if let Some(retirement) = &self.retirement {
+            retirement.validate(&self.meta)?;
+        }
+        Ok(())
+    }
 }
+
+/// Both a frozen backend image and a producer use exactly the same framing.
+/// The terminal digest covers the prefix. Extending the same hash state with
+/// the footer gives the digest of every byte sent to the staging writer.
+struct Frames<'a> {
+    writer: &'a mut dyn Write,
+    limit: u64,
+    len: u64,
+    digest: Sha256,
+    total: u64,
+    records: u64,
+    commands: u64,
+    audit: u64,
+}
+
+impl<'a> Frames<'a> {
+    fn start(
+        writer: &'a mut dyn Write,
+        limit: u64,
+        header: &Header,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Self> {
+        let mut frames = Self {
+            writer,
+            limit,
+            len: 0,
+            digest: Sha256::new(),
+            total: 0,
+            records: 0,
+            commands: 0,
+            audit: 0,
+        };
+        let bytes = serde_json::to_vec(header)?;
+        ensure!(
+            bytes.len() <= MAX_METADATA,
+            "snapshot metadata limit exceeded"
+        );
+        frames.bytes(MAGIC)?;
+        frames.frame(METADATA, &bytes)?;
+        if let Some(retirement) = &header.retirement {
+            retirement.verified_records()?.visit(|tag, bytes| {
+                check()?;
+                let command = tag == 1;
+                frames.frame(if command { COMMAND } else { AUDIT }, bytes)?;
+                let count = if command {
+                    &mut frames.commands
+                } else {
+                    &mut frames.audit
+                };
+                *count = count
+                    .checked_add(1)
+                    .context("custody record count overflow")?;
+                Ok(())
+            })?;
+        }
+        Ok(frames)
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        let next = self
+            .len
+            .checked_add(bytes.len() as u64)
+            .filter(|len| *len <= self.limit)
+            .ok_or(std::io::ErrorKind::StorageFull)?;
+        self.writer.write_all(bytes)?;
+        self.digest.update(bytes);
+        self.len = next;
+        Ok(())
+    }
+
+    fn frame(&mut self, tag: u8, bytes: &[u8]) -> std::io::Result<()> {
+        let mut header = [0; 9];
+        header[0] = tag;
+        header[1..].copy_from_slice(&(bytes.len() as u64).to_be_bytes());
+        self.bytes(&header)?;
+        self.bytes(bytes)
+    }
+
+    fn data(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.frame(DATA, bytes)?;
+        // Both counts are bounded by the checked encoded length above.
+        self.total += bytes.len() as u64;
+        self.records += 1;
+        Ok(())
+    }
+
+    fn finish(&mut self) -> std::io::Result<()> {
+        let mut footer = [0; 65];
+        footer[0] = END;
+        for (slot, count) in footer[1..33].chunks_exact_mut(8).zip([
+            self.total,
+            self.records,
+            self.commands,
+            self.audit,
+        ]) {
+            slot.copy_from_slice(&count.to_be_bytes());
+        }
+        footer[33..].copy_from_slice(&self.digest.clone().finalize());
+        self.bytes(&footer)
+    }
+}
+
+/// The caller compares both passes before publishing any staged chunks.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StreamDigest {
+    pub(crate) len: u64,
+    pub(crate) sha256: String,
+    pub(crate) backend_len: u64,
+    pub(crate) backend_sha256: String,
+}
+
+pub(crate) struct StreamingSnapshot<'a> {
+    pub(crate) meta: &'a openraft::SnapshotMeta<u64, crate::BasicNode>,
+    pub(crate) backend: &'a crate::CapturedSnapshot,
+    pub(crate) retirement: Option<&'a crate::snapshot_custody::SnapshotRetirement>,
+    pub(crate) first_membership: Option<&'a crate::control::FirstAppliedMembership>,
+    pub(crate) initialization_association:
+        Option<&'a crate::initialization_association::AssociationState>,
+}
+
+impl StreamingSnapshot<'_> {
+    pub(crate) fn encode(
+        &self,
+        writer: &mut dyn Write,
+        limit: u64,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<StreamDigest, ScratchOperationFailure> {
+        check()?;
+        ensure!(
+            crate::storage::current_snapshot_id(&self.meta.snapshot_id),
+            "noncanonical snapshot identity"
+        );
+        ensure!(
+            self.retirement.map(|r| &r.state) == self.backend.retirement.as_ref(),
+            "snapshot retirement differs from captured backend"
+        );
+        let header = Header {
+            version: 2,
+            kind: SnapshotKind::Application,
+            meta: self.meta.clone(),
+            retirement: self.retirement.cloned(),
+            first_membership: self.first_membership.cloned(),
+            initialization_association: self.initialization_association.cloned(),
+        };
+        header.validate()?;
+        let mut frames = Frames::start(writer, limit, &header, &check)?;
+        drop(header);
+        check()?;
+        let mut payload = Payload {
+            frames: &mut frames,
+            check: &check,
+            pending: Vec::with_capacity(CHUNK),
+            digest: Sha256::new(),
+            failed: false,
+        };
+        // A failed constructor may own native cleanup. Keep that exact result.
+        self.backend.write(&mut payload)?;
+        ensure!(!payload.failed, "snapshot producer ignored a write failure");
+        check()?;
+        if !payload.pending.is_empty() {
+            payload.frames.data(&payload.pending)?;
+            payload.digest.update(&payload.pending);
+        }
+        let backend_sha256 = hex::encode(payload.digest.finalize());
+        frames.finish()?;
+        Ok(StreamDigest {
+            len: frames.len,
+            sha256: hex::encode(frames.digest.finalize()),
+            backend_len: frames.total,
+            backend_sha256,
+        })
+    }
+}
+
+/// Hide producer write boundaries. Only the last DATA frame can be short,
+/// even when a producer explicitly flushes between two partial writes.
+struct Payload<'a, 'b> {
+    frames: &'a mut Frames<'b>,
+    check: &'a dyn Fn() -> Result<()>,
+    pending: Vec<u8>,
+    digest: Sha256,
+    failed: bool,
+}
+
+impl Payload<'_, '_> {
+    fn begin(&mut self) -> std::io::Result<()> {
+        if self.failed {
+            return Err(std::io::Error::other("snapshot output already failed"));
+        }
+        self.failed = true;
+        // Keep the original cancellation as the source across native and JSON writes.
+        (self.check)()
+            .map_err(|e| std::io::Error::other(e.context("private snapshot output stopped")))
+    }
+}
+
+impl Write for Payload<'_, '_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.begin()?;
+        let count = (CHUNK - self.pending.len()).min(bytes.len());
+        if count == CHUNK {
+            self.frames.data(&bytes[..CHUNK])?;
+            self.digest.update(&bytes[..CHUNK]);
+        } else {
+            self.pending.extend_from_slice(&bytes[..count]);
+            if self.pending.len() == CHUNK {
+                self.frames.data(&self.pending)?;
+                self.digest.update(&self.pending);
+                self.pending.clear();
+            }
+        }
+        self.failed = false;
+        Ok(count)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.begin()?;
+        self.frames.writer.flush()?;
+        self.failed = false;
+        Ok(())
+    }
+}
+
 impl SnapshotEnvelope {
     pub(crate) fn encode(&self, limit: u64) -> Result<SnapshotImage> {
         self.encode_while(limit, || Ok(()))
@@ -57,72 +293,28 @@ impl SnapshotEnvelope {
         check: impl Fn() -> Result<()>,
     ) -> Result<SnapshotImage> {
         check()?;
+        let header = Header {
+            version: self.version,
+            kind: self.kind,
+            meta: self.meta.clone(),
+            retirement: self.retirement.clone(),
+            first_membership: self.first_membership.clone(),
+            initialization_association: self.initialization_association.clone(),
+        };
         if check_metadata {
-            crate::initialization_association::validate_snapshot(
-                &self.meta,
-                self.first_membership.as_ref(),
-                self.initialization_association.as_ref(),
-            )?;
-            crate::control::validate_snapshot_first_membership(
-                &self.meta,
-                self.first_membership.as_ref(),
-            )?;
+            header.validate()?;
         }
         SnapshotImage::capture(self.backend.disk(), limit, |writer| {
-            let header = serde_json::to_vec(&Header {
-                version: self.version,
-                kind: self.kind,
-                meta: self.meta.clone(),
-                retirement: self.retirement.clone(),
-                first_membership: self.first_membership.clone(),
-                initialization_association: self.initialization_association.clone(),
-            })?;
-            ensure!(
-                header.len() <= MAX_METADATA,
-                "snapshot metadata limit exceeded"
-            );
-            writer.write_all(MAGIC)?;
-            let mut digest = Sha256::new();
-            digest.update(MAGIC);
-            frame(writer, METADATA, &header, &mut digest)?;
-            let (mut commands, mut audit) = (0u64, 0u64);
-            if let Some(retirement) = &self.retirement {
-                if check_metadata {
-                    retirement.validate(&self.meta)?;
-                }
-                retirement.verified_records()?.visit(|tag, bytes| {
-                    check()?;
-                    let (tag, count) = if tag == 1 {
-                        (COMMAND, &mut commands)
-                    } else {
-                        (AUDIT, &mut audit)
-                    };
-                    frame(writer, tag, bytes, &mut digest)?;
-                    *count = count
-                        .checked_add(1)
-                        .context("custody record count overflow")?;
-                    Ok(())
-                })?;
-            }
+            let mut frames = Frames::start(writer, limit, &header, &check)?;
             let mut reader = self.backend.reader();
             let mut buffer = vec![0; CHUNK];
-            let (mut total, mut records) = (0u64, 0u64);
-            while total < self.backend.len() {
+            while frames.total < self.backend.len() {
                 check()?;
-                let count = (self.backend.len() - total).min(CHUNK as u64) as usize;
+                let count = (self.backend.len() - frames.total).min(CHUNK as u64) as usize;
                 reader.read_exact(&mut buffer[..count])?;
-                frame(writer, DATA, &buffer[..count], &mut digest)?;
-                total = total
-                    .checked_add(count as u64)
-                    .context("snapshot byte overflow")?;
-                records = records.checked_add(1).context("snapshot count overflow")?;
+                frames.data(&buffer[..count])?;
             }
-            writer.write_all(&[END])?;
-            for count in [total, records, commands, audit] {
-                writer.write_all(&count.to_be_bytes())?;
-            }
-            writer.write_all(&digest.finalize())?;
-            Ok(())
+            Ok(frames.finish()?)
         })
     }
     /// Decode the envelope frozen in `image`. Its length bounds the payload,
@@ -147,6 +339,37 @@ impl SnapshotEnvelope {
         limit: u64,
         encoded: Option<u64>,
     ) -> Result<Self, ScratchOperationFailure> {
+        Self::decode_records(disk, reader, limit, encoded, None)
+    }
+
+    pub(super) fn decode_stored(
+        reader: &mut dyn Read,
+        limit: u64,
+        view: &kasumi_store::TenantReadView,
+        layout: kasumi_store::StoredSnapshotLayout,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Self, ScratchOperationFailure> {
+        let disk = view.scratch_disk().clone();
+        Self::decode_records(
+            &disk,
+            reader,
+            limit,
+            Some(layout.encoded_bytes),
+            Some(StoredSource {
+                view,
+                layout,
+                check,
+            }),
+        )
+    }
+
+    fn decode_records(
+        disk: &std::sync::Arc<kasumi_store::ScratchDisk>,
+        reader: &mut dyn Read,
+        limit: u64,
+        encoded: Option<u64>,
+        stored: Option<StoredSource<'_>>,
+    ) -> Result<Self, ScratchOperationFailure> {
         let mut magic = [0; 8];
         reader.read_exact(&mut magic)?;
         ensure!(&magic == MAGIC, "unsupported snapshot stream format");
@@ -154,10 +377,18 @@ impl SnapshotEnvelope {
         digest.update(magic);
         let mut header: Option<Header> = None;
         let mut custody: Option<crate::custody_records::Builder> = None;
-        let mut spool = EncryptedSpool::new(disk, limit)?;
-        if let Some(encoded) = encoded {
-            spool.reserve(encoded.min(limit))?;
-        }
+        let mut spool = if stored.is_none() {
+            let mut spool = EncryptedSpool::new(disk, limit)?;
+            if let Some(encoded) = encoded {
+                spool.reserve(encoded.min(limit))?;
+            }
+            Some(spool)
+        } else {
+            None
+        };
+        let mut payload_start = None;
+        let mut payload_bytes = 0u64;
+        let mut backend_digest = Sha256::new();
         let (mut records, mut commands, mut audit) = (0u64, 0u64, 0u64);
         let mut encoded_bytes = 8u64;
         let mut previous_tag = 0u8;
@@ -170,7 +401,7 @@ impl SnapshotEnvelope {
                 let mut footer = [0; 64];
                 reader.read_exact(&mut footer)?;
                 ensure!(header.is_some(), "snapshot metadata absent");
-                for (slot, expected) in [spool.len(), records, commands, audit]
+                for (slot, expected) in [payload_bytes, records, commands, audit]
                     .into_iter()
                     .enumerate()
                 {
@@ -257,7 +488,18 @@ impl SnapshotEnvelope {
                     audit = audit.checked_add(1).context("custody count overflow")?;
                 }
                 DATA => {
-                    spool.write_all(&bytes)?;
+                    // Frames are ordered and all but the last DATA frame
+                    // are full. Their fixed nine-byte headers define a
+                    // seekable backend inside the selected encrypted chunks.
+                    if let Some(spool) = &mut spool {
+                        spool.write_all(&bytes)?;
+                    } else {
+                        payload_start.get_or_insert(encoded_bytes - size);
+                        backend_digest.update(&bytes);
+                    }
+                    payload_bytes = payload_bytes
+                        .checked_add(size)
+                        .context("snapshot payload overflow")?;
                     records = records.checked_add(1).context("snapshot count overflow")?;
                     short_record = size < CHUNK as u64;
                 }
@@ -287,6 +529,33 @@ impl SnapshotEnvelope {
             );
             retirement.records = Some(records);
         }
+        let backend = match (spool, stored) {
+            (Some(spool), None) => SnapshotImage::freeze(spool)?,
+            (
+                None,
+                Some(StoredSource {
+                    view,
+                    mut layout,
+                    check,
+                }),
+            ) => {
+                ensure!(
+                    encoded_bytes.checked_add(65) == Some(layout.encoded_bytes),
+                    "stored snapshot length differs"
+                );
+                layout.payload_start = payload_start.unwrap_or(encoded_bytes);
+                layout.payload_bytes = payload_bytes;
+                layout.frame_bytes = CHUNK as u64;
+                layout.gap_bytes = 9;
+                let image = SnapshotImage::from_stored_frames(view.fork()?, layout, check)?;
+                ensure!(
+                    image.sha256() == hex::encode(backend_digest.finalize()),
+                    "stored snapshot payload differs from validated frames"
+                );
+                image
+            }
+            _ => unreachable!("one snapshot backing"),
+        };
         Ok(Self {
             version: header.version,
             kind: header.kind,
@@ -294,7 +563,7 @@ impl SnapshotEnvelope {
             retirement: header.retirement,
             first_membership: header.first_membership,
             initialization_association: header.initialization_association,
-            backend: SnapshotImage::freeze(spool)?,
+            backend,
         })
     }
 }
