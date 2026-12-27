@@ -157,25 +157,28 @@ fn put_varint(out: &mut Vec<u8>, mut value: usize) {
     out.push(value as u8);
 }
 
-fn get_varint(input: &mut &[u8]) -> io::Result<usize> {
+/// Consume a canonical length, leaving an incomplete prefix for the tail
+/// checker. Reject a redundant final zero or a value beyond 32 bits.
+fn varint_prefix(input: &mut &[u8]) -> io::Result<Option<usize>> {
     let mut value = 0u32;
     for index in 0..5 {
-        let (&byte, rest) = input
-            .split_first()
-            .ok_or_else(|| invalid("truncated WAL length"))?;
-        *input = rest;
-        if index == 4 && byte > 15 {
+        let Some(&byte) = input.get(index) else {
+            return Ok(None);
+        };
+        if (index != 0 && byte == 0) || (index == 4 && byte > 15) {
             break;
         }
         value |= u32::from(byte & 127) << (7 * index);
         if byte < 128 {
-            if index != 0 && byte == 0 {
-                break;
-            }
-            return Ok(value as usize);
+            *input = &input[index + 1..];
+            return Ok(Some(value as usize));
         }
     }
     Err(invalid("invalid WAL length"))
+}
+
+fn get_varint(input: &mut &[u8]) -> io::Result<usize> {
+    varint_prefix(input)?.ok_or_else(|| invalid("truncated WAL length"))
 }
 
 /// Validate every operation before touching the file and return the exact raw
@@ -400,86 +403,59 @@ fn max_op_bytes() -> u64 {
     (varint_len(MAX_KEY * 2) + MAX_KEY + varint_len(MAX_VALUE) + MAX_VALUE) as u64
 }
 
-/// A varint prefix: its value when complete, None when the input ends inside
-/// it, or an error when no further bytes could make it canonical.
-fn varint_prefix(input: &mut &[u8]) -> io::Result<Option<usize>> {
-    let mut probe = *input;
-    match get_varint(&mut probe) {
-        Ok(value) => {
-            *input = probe;
-            Ok(Some(value))
-        }
-        Err(_) if input.len() < 5 && input.iter().all(|&byte| byte >= 128) => Ok(None),
-        Err(error) => Err(error),
-    }
+/// A cut varint can encode the least completion plus any multiple of the
+/// step. A nonempty prefix requires at least one more nonzero group.
+fn completion(prefix: &[u8]) -> (usize, usize) {
+    let low = prefix.iter().enumerate().fold(0, |low, (i, &byte)| {
+        low | usize::from(byte & 127) << (7 * i)
+    });
+    let step = 1 << (7 * prefix.len());
+    let least = if prefix.is_empty() { 0 } else { low + step };
+    (least, step)
 }
 
-/// Whether a put whose code and key take `base` bytes can, with some value
-/// length, occupy between `lo` and `hi` bytes in all. The value length must
-/// be congruent to `low` modulo `modulus`, at least `least` and encoded in at
-/// least `min_len` bytes, as the present bytes of its length require.
-fn value_fits(
-    base: usize,
-    (lo, hi): (usize, usize),
-    (low, modulus, least, min_len): (usize, usize, usize, usize),
-) -> bool {
-    (min_len.max(1)..=varint_len(MAX_VALUE)).any(|len| {
+/// Can the value length prefix complete a put of `lo` through `hi` bytes,
+/// including the `base` bytes of the code and key?
+fn value_fits(base: usize, (lo, hi): (usize, usize), prefix: &[u8]) -> bool {
+    let (least, step) = completion(prefix);
+    (prefix.len() + 1..=varint_len(MAX_VALUE)).any(|len| {
         let encodable_lo = if len == 1 { 0 } else { 1 << (7 * (len - 1)) };
         let encodable_hi = (1usize << (7 * len)) - 1;
         let Some(hi) = hi.checked_sub(base + len) else {
             return false;
         };
-        let lo = encodable_lo.max(least).max(lo.saturating_sub(base + len));
+        let lo = encodable_lo.max(lo.saturating_sub(base + len));
         let hi = encodable_hi.min(MAX_VALUE).min(hi);
-        lo <= hi && lo + (low + modulus - lo % modulus) % modulus <= hi
+        let first = least + lo.saturating_sub(least).div_ceil(step) * step;
+        first <= hi
     })
 }
 
-/// The values a cut varint can still complete to, given its present bytes
-/// (all with the continuation bit set): their low bits and the modulus and
-/// least value that fix them.
-fn completion(prefix: &[u8]) -> (usize, usize, usize) {
-    let low = prefix.iter().enumerate().fold(0, |low, (i, &byte)| {
-        low | usize::from(byte & 127) << (7 * i)
-    });
-    let modulus = 1 << (7 * prefix.len());
-    let least = if prefix.is_empty() { 0 } else { low + modulus };
-    (low, modulus, least)
-}
-
-/// Whether the present bytes of an unpacked payload of `raw` bytes could
-/// begin its `count` operations. Every length read so far must be canonical
+/// Whether the prefix of an unpacked payload could begin its `count`
+/// operations. Every length read so far must be canonical
 /// and within the storage limits, and some completion of what is cut short
 /// must let the operations, each one byte to its largest, fill the batch
 /// exactly.
-fn plausible_ops(mut rest: &[u8], count: usize, raw: usize) -> io::Result<()> {
+fn plausible_ops(mut rest: &[u8], count: usize, mut remaining: usize) -> io::Result<()> {
     let beyond = || invalid("WAL operations do not fit their batch");
     let largest = max_op_bytes() as usize;
-    let mut start = 0;
-    for done in 0..count {
-        let after = count - done - 1;
-        let remaining = raw.checked_sub(start).ok_or_else(beyond)?;
+    for after in (0..count).rev() {
         // The sizes this operation can have so that those after it fit.
-        let Some(hi) = remaining.checked_sub(after) else {
-            return Err(beyond());
-        };
+        let hi = remaining.checked_sub(after).ok_or_else(beyond)?;
         let span = (remaining.saturating_sub(after.saturating_mul(largest)), hi);
         let fits = |size: usize| (span.0..=span.1).contains(&size);
-        let code_bytes = rest.len();
+        let before = rest.len();
         let code = match varint_prefix(&mut rest)? {
             Some(code) => code,
             None => {
                 // Some key length and kind the present bytes allow must fit.
-                let (low, modulus, least) = completion(rest);
-                let mut codes = (least..=2 * MAX_KEY + 1)
-                    .skip((low + modulus - least % modulus) % modulus)
-                    .step_by(modulus);
-                let any = codes.any(|code| {
+                let (least, step) = completion(rest);
+                let any = (least..=2 * MAX_KEY + 1).step_by(step).any(|code| {
                     let base = varint_len(code) + (code >> 1);
                     if code & 1 == 1 {
                         fits(base)
                     } else {
-                        value_fits(base, span, (0, 1, 0, 1))
+                        value_fits(base, span, &[])
                     }
                 });
                 return if any { Ok(()) } else { Err(beyond()) };
@@ -489,18 +465,14 @@ fn plausible_ops(mut rest: &[u8], count: usize, raw: usize) -> io::Result<()> {
         if key > MAX_KEY {
             return Err(invalid("WAL key exceeds storage limit"));
         }
-        let code_len = code_bytes - rest.len();
-        let (value_len, value) = if code & 1 == 0 {
-            let value_bytes = rest.len();
+        let value = if code & 1 == 0 {
             match varint_prefix(&mut rest)? {
                 Some(value) if value > MAX_VALUE => {
                     return Err(invalid("WAL value exceeds storage limit"));
                 }
-                Some(value) => (value_bytes - rest.len(), value),
+                Some(value) => value,
                 None => {
-                    let (low, modulus, least) = completion(rest);
-                    let shape = (low, modulus, least, rest.len() + 1);
-                    return if least <= MAX_VALUE && value_fits(code_len + key, span, shape) {
+                    return if value_fits(before - rest.len() + key, span, rest) {
                         Ok(())
                     } else {
                         Err(beyond())
@@ -508,16 +480,17 @@ fn plausible_ops(mut rest: &[u8], count: usize, raw: usize) -> io::Result<()> {
                 }
             }
         } else {
-            (0, 0)
+            0
         };
-        if !fits(code_len + key + value_len + value) {
+        let size = before - rest.len() + key + value;
+        if !fits(size) {
             return Err(beyond());
         }
         if rest.len() < key + value {
             return Ok(());
         }
         rest = &rest[key + value..];
-        start += code_len + key + value_len + value;
+        remaining -= size;
     }
     Ok(())
 }
