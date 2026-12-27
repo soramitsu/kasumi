@@ -39,36 +39,47 @@ const PAGE = 4096;
 // value is repeated field structure) and 40% index entries ('x\0...', values
 // of at most 16 bytes). Row i is a pure function of i, so every process
 // regenerates the same keys and values without a fixture.
+function xorshift32(s) {
+  return () => {
+    s ^= s << 13;
+    s ^= s >>> 17;
+    s ^= s << 5;
+    return s >>> 0;
+  };
+}
 const POOL = (() => {
   const pool = Buffer.alloc(16 << 20);
-  let s = 0x9e3779b9;
-  for (let i = 0; i < pool.length; i += 4) {
-    s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0;
-    pool.writeUInt32LE(s, i);
-  }
+  const next = xorshift32(0x9e3779b9);
+  for (let i = 0; i < pool.length; i += 4) pool.writeUInt32LE(next(), i);
   return pool;
 })();
 const COLLECTIONS = ['accounts', 'assets', 'historyElements', 'networkSnapshots', 'poolXYKs'];
 const FIELDS = Buffer.from('\x8a\xa2id\xa9blockHeight\xa9timestamp\xa6amount\xa5price\xa6volume\xa7address');
 const mix = (i) => Math.imul(i ^ (i >>> 15), 0x2c1b3c6d) >>> 0;
+const isDocument = (i) => i % 5 < 3;
 
-function row(i) {
+function keyAt(i) {
   const h = mix(i + 1);
   const collection = COLLECTIONS[i % COLLECTIONS.length];
   const id = h.toString(16).padStart(8, '0') + i.toString(36);
-  if (i % 5 < 3) {
-    const length = 100 + (mix(h) % 1400);
-    const value = Buffer.alloc(length);
-    const structured = Math.floor(length * 0.4);
-    for (let at = 0; at < structured; at += FIELDS.length) FIELDS.copy(value, at, 0, Math.min(FIELDS.length, structured - at));
-    POOL.copy(value, structured, h % (POOL.length - length), (h % (POOL.length - length)) + length - structured);
-    return { key: Buffer.from(`d\0${collection}\0${id}`), value };
-  }
+  if (isDocument(i)) return Buffer.from(`d\0${collection}\0${id}`);
   const stamp = Buffer.alloc(8);
   stamp.writeBigUInt64BE(BigInt(1_700_000_000_000 + (h % 100_000_000)));
-  const key = Buffer.concat([Buffer.from(`x\0${collection}\0timestamp\0`), stamp, Buffer.from(`\0${id}`)]);
-  return { key, value: POOL.subarray(h % 1024, (h % 1024) + (h % 17)) };
+  return Buffer.concat([Buffer.from(`x\0${collection}\0timestamp\0`), stamp, Buffer.from(`\0${id}`)]);
 }
+
+function valueAt(i) {
+  const h = mix(i + 1);
+  if (!isDocument(i)) return POOL.subarray(h % 1024, (h % 1024) + (h % 17));
+  const length = 100 + (mix(h) % 1400);
+  const structured = Math.floor(length * 0.4);
+  const value = Buffer.alloc(length).fill(FIELDS, 0, structured);
+  const offset = h % (POOL.length - length);
+  POOL.copy(value, structured, offset, offset + length - structured);
+  return value;
+}
+
+const median = (xs) => xs.slice().sort((a, b) => a - b)[xs.length >> 1];
 
 function timings(samples) {
   const ordered = Float64Array.from(samples).sort();
@@ -102,7 +113,7 @@ function build(addon, packageRoot, workdir, rows) {
   try {
     for (let first = 0; first < rows; first += 2048) {
       const batch = [];
-      for (let i = first; i < Math.min(rows, first + 2048); i++) batch.push(row(i));
+      for (let i = first; i < Math.min(rows, first + 2048); i++) batch.push({ key: keyAt(i), value: valueAt(i) });
       kasumi.commit(batch);
     }
     kasumi.checkpoint();
@@ -114,19 +125,17 @@ function build(addon, packageRoot, workdir, rows) {
   try {
     for (let first = 0; first < rows; first += 1024) {
       db.transactionSync((tx) => {
-        for (let i = first; i < Math.min(rows, first + 1024); i++) {
-          const { key, value } = row(i);
-          tx.putSync(key, value);
-        }
+        for (let i = first; i < Math.min(rows, first + 1024); i++) tx.putSync(keyAt(i), valueAt(i));
       });
     }
     db.flushSync();
     db.compactSync();
   } finally { db.close(); }
   report.rocksdb_build_ns = elapsed(start);
-  // The expected ordered state digest, independent of either engine.
-  const all = Array.from({ length: rows }, (_, i) => row(i)).sort((a, b) => Buffer.compare(a.key, b.key));
-  for (const { key, value } of all) {
+  // Sort keys and regenerate each payload on demand for the independent digest.
+  const ordered = Array.from({ length: rows }, (_, i) => ({ key: keyAt(i), i })).sort((a, b) => Buffer.compare(a.key, b.key));
+  for (const { key, i } of ordered) {
+    const value = valueAt(i);
     logical += key.length + value.length;
     hashRow(digest, key, value);
   }
@@ -241,28 +250,27 @@ function read(kind, addon, packageRoot, workdir, rows, expected) {
         samples.push(elapsed(start));
         assert.equal(result.rows, rows);
       }
-      const best = Math.min(...samples);
+      const seconds = median(samples) / 1e9;
       report.scans[name] = {
         samples_ns: samples, rows: result.rows, bytes: result.bytes,
-        median_rows_per_s: Math.round(result.rows / (samples.slice().sort((a, b) => a - b)[samples.length >> 1] / 1e9)),
-        best_rows_per_s: Math.round(result.rows / (best / 1e9)),
-        median_mib_per_s: +(result.bytes / 2 ** 20 / (samples.slice().sort((a, b) => a - b)[samples.length >> 1] / 1e9)).toFixed(1),
+        median_rows_per_s: Math.round(result.rows / seconds),
+        best_rows_per_s: Math.round(result.rows / (Math.min(...samples) / 1e9)),
+        median_mib_per_s: +(result.bytes / 2 ** 20 / seconds).toFixed(1),
       };
     }
     // Uniform point reads of present keys, plus 10% absent keys, after a warm-up.
-    let state = 0x1234567;
-    const pick = () => { state ^= state << 13; state >>>= 0; state ^= state >>> 17; state ^= state << 5; state >>>= 0; return state; };
+    const pick = xorshift32(0x1234567);
     const keys = [];
     const values = [];
     for (let n = 0; n < POINTS; n++) {
       if (n % 10 === 9) { keys.push(Buffer.from(`d\0accounts\0absent-${n}`)); values.push(null); continue; }
-      const { key, value } = row(pick() % rows);
-      keys.push(key);
-      values.push(value);
+      const i = pick() % rows;
+      keys.push(keyAt(i));
+      values.push(valueAt(i));
     }
     // A long warm-up: a read-only service serves for hours, so its steady
     // state is what counts. The keys are drawn like the timed ones.
-    for (let n = 0; n < WARMUP; n++) get(row(pick() % rows).key);
+    for (let n = 0; n < WARMUP; n++) get(keyAt(pick() % rows));
     const samples = new Float64Array(POINTS);
     let checked = 0;
     for (let n = 0; n < POINTS; n++) {
@@ -335,7 +343,6 @@ if (phase === '--read') {
       process.stderr.write(`round ${round + 1}/${rounds} done\n`);
     }
     // Medians across rounds for the summary.
-    const median = (xs) => xs.slice().sort((a, b) => a - b)[xs.length >> 1];
     result.summary = Object.fromEntries(kinds.map((kind) => {
       const reports = result.rounds.map((r) => r.reports.find((x) => x.kind === kind));
       const scans = Object.fromEntries(Object.keys(reports[0].scans).map((name) => [name, {
