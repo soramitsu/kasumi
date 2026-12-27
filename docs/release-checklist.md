@@ -5,9 +5,10 @@ combined credential, Control lifecycle, target recovery, schema admission,
 streaming, standalone, HA maintenance and retention implementation. The precise
 implementation status is tracked in [the active ledger](production-release.md).
 The [approved plan](first-release-plan.md) is tracked through
-[fourteen workstream goals](first-release-goals.md). Backward compatibility is
-forbidden for this first release: remove superseded paths and explicitly reject
-unsupported APIs, configuration and storage formats.
+[fourteen workstream goals](first-release-goals.md). Preserve the two
+[deployed persistence formats](COMPATIBILITY.md#deployed-persisted-formats)
+and explicitly reject superseded prototype APIs, configuration and storage
+formats. Existing stores still require the [current TLS identities](post-quantum.md).
 
 ## Required release evidence
 
