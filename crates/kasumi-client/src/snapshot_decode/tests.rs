@@ -71,6 +71,34 @@ fn bounded_snapshot_requires_exact_trusted_leader_time_witness() {
     assert!(Expected::read(&inverted, &call).is_err());
 }
 #[test]
+fn snapshot_and_json_reads_share_admission_but_only_snapshots_bind_an_incarnation() {
+    let mut snapshot = options();
+    let limits = snapshot.limits;
+    let resources = ClientResources::new(limits.accounted_bytes().unwrap(), 1).unwrap();
+    snapshot.resources = resources.clone();
+    let json = JsonReadOptions {
+        resources: resources.clone(),
+        limits,
+        deadline: snapshot.deadline,
+    };
+    let call = snapshot.admit().unwrap();
+    assert_eq!(
+        call.expected_incarnation,
+        Some(snapshot.expected_incarnation)
+    );
+    assert!(json.admit().is_err());
+    drop(call);
+
+    let call = json.admit().unwrap();
+    assert_eq!(call.expected_incarnation, None);
+    assert!(snapshot.admit().is_err());
+    drop(call);
+    snapshot.expected_incarnation = uuid::Uuid::nil();
+    assert!(snapshot.admit().is_err());
+    assert_eq!(resources.usage(), ClientResourceUsage::default());
+}
+
+#[test]
 fn shared_response_retains_exact_original_reservation() {
     let mut options = options();
     options.resources = ClientResources::new(options.limits.accounted_bytes().unwrap(), 1).unwrap();
