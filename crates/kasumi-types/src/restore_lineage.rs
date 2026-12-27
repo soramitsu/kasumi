@@ -1,6 +1,6 @@
 //! Immutable restoration provenance. Wire records are observations, not live
 //! authority; only authenticated engine/SDK wrappers construct verified proofs.
-use crate::{Error, ErrorCode, FullBackupCheckpoint, Result, validate_name, validate_sha256};
+use crate::{FullBackupCheckpoint, Result, invalid, validate_name, validate_sha256};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -134,10 +134,6 @@ fn bounded<T: Serialize>(links: &[T]) -> Result<()> {
     crate::canonical_json::measure(links, MAX_RESTORE_LINEAGE_BYTES as u64, |_| {})
         .map_err(|_| invalid("restore lineage byte bound reached"))?;
     Ok(())
-}
-
-fn invalid(message: &str) -> Error {
-    Error::new(ErrorCode::InvalidArgument, message)
 }
 
 #[cfg(test)]

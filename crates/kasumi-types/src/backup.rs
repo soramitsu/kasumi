@@ -1,6 +1,6 @@
 //! Transport observations about a complete authenticated backup. These records
 //! are not authority: verified proof wrappers belong to the engine and secure SDK.
-use crate::{Error, ErrorCode, Result, validate_name, validate_sha256};
+use crate::{Error, ErrorCode, Result, invalid, validate_name, validate_sha256};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -76,10 +76,7 @@ impl BackupNamespaceBinding {
             }
         };
         if !valid {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid physical backup namespace binding",
-            ));
+            return Err(invalid("invalid physical backup namespace binding"));
         }
         Ok(())
     }
@@ -168,17 +165,11 @@ impl BackupBindingClaim {
             || self.intent_ciphertext.is_empty()
             || self.intent_ciphertext.len() > MAX_BACKUP_BINDING_INTENT_BYTES
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid Control backup binding claim",
-            ));
+            return Err(invalid("invalid Control backup binding claim"));
         }
         let digest = format!("{:x}", Sha256::digest(&self.intent_ciphertext));
         if digest != self.intent_ciphertext_sha256 {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "backup binding intent ciphertext digest differs",
-            ));
+            return Err(invalid("backup binding intent ciphertext digest differs"));
         }
         Ok(())
     }
@@ -211,10 +202,7 @@ impl BackupBindingTerminal {
             || self.ciphertext.len() > MAX_BACKUP_BINDING_INTENT_BYTES
             || self.ciphertext_sha256 != format!("{:x}", Sha256::digest(&self.ciphertext))
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid backup terminal ciphertext",
-            ));
+            return Err(invalid("invalid backup terminal ciphertext"));
         }
         Ok(())
     }
@@ -244,10 +232,7 @@ impl BackupBindingRecord {
         self.claim.validate()?;
         validate_sha256(&self.position.command_sha256)?;
         if self.position.term == 0 || self.position.index == 0 {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid committed Control backup position",
-            ));
+            return Err(invalid("invalid committed Control backup position"));
         }
         Ok(())
     }
@@ -273,10 +258,7 @@ impl FullBackupCheckpoint {
         validate_sha256(&self.manifest_ciphertext_sha256)?;
         validate_sha256(&self.key_lineage_digest)?;
         if self.backup_id.is_nil() {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "nil backup checkpoint identity",
-            ));
+            return Err(invalid("nil backup checkpoint identity"));
         }
         Ok(())
     }
@@ -312,10 +294,7 @@ impl BackupSessionIntent {
         validate_name(&self.source_incarnation)?;
         validate_name(&self.principal)?;
         if self.session_id.is_nil() || self.request_id.len() > 1024 {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid backup session intent",
-            ));
+            return Err(invalid("invalid backup session intent"));
         }
         Ok(())
     }
