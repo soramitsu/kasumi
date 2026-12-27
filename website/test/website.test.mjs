@@ -121,6 +121,17 @@ test("setup replaces a changed price and retires a tier that left checkout", asy
   assert.equal(response.status, 404);
 });
 
+test("setup replaces a price on the wrong product and archives it once", async () => {
+  const ctx = await seeded();
+  const price = priceFor(ctx.fake, "standard", "month", "usd");
+  price.product = "kasumi_support_business";
+  const actions = await planChanges(ctx.client, ctx.plans);
+  assert.deepEqual(actions.map((a) => a.kind), ["create-price", "archive-price"]);
+  assert.equal(actions[1].id, price.id);
+  await applyChanges(ctx.client, actions, () => {});
+  assert.deepEqual(await planChanges(ctx.client, ctx.plans), []);
+});
+
 test("setup archives leftover active prices from an interrupted run", async () => {
   const ctx = await seeded();
   // Simulate a run that moved the lookup key to a new price but died before archiving.
@@ -261,6 +272,8 @@ test("checkout refuses a Stripe price that disagrees with plans.js", async () =>
     return (await checkout(ctx, body)).status;
   };
   assert.equal(await tamper(({ fake }) => (priceFor(fake, "standard", "month", "usd").metadata.kasumi_tier = "business")), 404);
+  assert.equal(await tamper(({ fake }) => fake.products.delete("kasumi_support_standard")), 404);
+  assert.equal(await tamper(({ fake }) => (fake.products.get("kasumi_support_standard").active = false)), 404);
   assert.equal(await tamper(({ fake }) => (priceFor(fake, "standard", "month", "usd").unit_amount = 100)), 404);
   assert.equal(await tamper(({ fake }) => (priceFor(fake, "standard", "month", "usd").tax_behavior = "inclusive")), 404);
   assert.equal(await tamper(({ plans }) => (plans.tiers[0].price.USD.month = 500)), 404, "catalog changed, Stripe not yet");
