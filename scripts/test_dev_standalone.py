@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import warnings
@@ -70,7 +71,7 @@ class DevStandaloneTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def stopping(self, directory, remove=False):
-        return type("Arguments", (), {"directory": str(directory), "remove": remove})()
+        return SimpleNamespace(directory=str(directory), remove=remove)
 
     def fakes(self, cases):
         """kasumid and kasumictl as one POSIX shell script dispatching on its first argument."""
@@ -167,7 +168,7 @@ class DevStandaloneTests(unittest.TestCase):
     def arguments(self, **values):
         defaults = {"directory": str(self.root / "kasumi"), "base_port": 19443, "bin_dir": str(self.root),
                     "collection": [], "ready_timeout": 1, "allow_sleep": True}
-        return type("Arguments", (), {**defaults, **values})()
+        return SimpleNamespace(**{**defaults, **values})
 
     def test_a_definition_is_compared_with_the_defaults_the_server_reads_back(self):
         index = {"name": "status", "fields": [{"path": "/status", "kind": "string"}]}
@@ -183,10 +184,7 @@ class DevStandaloneTests(unittest.TestCase):
         self.assertEqual(definition, {"name": "claims", "indexes": [index, text]})
 
     def test_start_refuses_relative_existing_or_unusable_inputs_before_creating_anything(self):
-        for name in ("kasumid", "kasumictl"):
-            binary = self.root / name
-            binary.write_text("#!/bin/sh\nexit 1\n")
-            binary.chmod(0o700)
+        self.fakes("*) exit 1;;")
         (self.root / "existing").mkdir()
         with self.assertRaises(ValueError):
             dev.start(self.arguments(directory="relative/kasumi"))
@@ -204,12 +202,9 @@ class DevStandaloneTests(unittest.TestCase):
 
     def test_failed_start_removes_everything_it_created(self):
         # The fake kasumid records the temporary directory it was given.
-        for name in ("kasumid", "kasumictl"):
-            binary = self.root / name
-            binary.write_text("#!/bin/sh\necho \"$TMPDIR\" > \"$TMPDIR/seen\"\n"
-                              "cp \"$TMPDIR/seen\" " + str(self.root / "seen") + "\n"
-                              "echo init-failed >&2\nexit 1\n")
-            binary.chmod(0o700)
+        self.fakes('*) echo "$TMPDIR" > "$TMPDIR/seen"\n'
+                   f'cp "$TMPDIR/seen" {self.root}/seen\n'
+                   'echo init-failed >&2; exit 1;;')
         with self.assertRaisesRegex(ValueError, "init-failed"):
             dev.start(self.arguments())
         directory = self.root / "kasumi"
@@ -218,14 +213,9 @@ class DevStandaloneTests(unittest.TestCase):
 
     def test_a_failed_server_quotes_its_log_and_leaves_no_credentials(self):
         directory = self.root / "kasumi"
-        for name in ("kasumid", "kasumictl"):
-            binary = self.root / name
-            binary.write_text("#!/bin/sh\n"
-                              "if [ \"$1\" = init ]; then mkdir -p \"$4/profiles\" && "
-                              "echo secret > \"$4/profiles/default.token\" && "
-                              "cp \"$4/profiles/default.token\" " + str(self.root / "created") + "; exit 0; fi\n"
-                              "echo 'listener 127.0.0.1:19444: address in use' >&2\nexit 1\n")
-            binary.chmod(0o700)
+        self.fakes('init) mkdir -p "$4/profiles" && echo secret > "$4/profiles/default.token" && '
+                   f'cp "$4/profiles/default.token" {self.root}/created; exit 0;;\n'
+                   "*) echo 'listener 127.0.0.1:19444: address in use' >&2; exit 1;;")
         # The supervisor would restart the server; start fails at its first exit, well before the deadline.
         with self.assertRaisesRegex(ValueError, "(?s)serve exited with exit status 1.*address in use"):
             dev.start(self.arguments(ready_timeout=60))
@@ -238,22 +228,18 @@ class DevStandaloneTests(unittest.TestCase):
         # Let each simulated response wait for that child's completed startup.
         for name in ("server.ready", "default.json.ready", "operator.json.ready"):
             os.mkfifo(self.root / name, 0o600)
-        for name in ("kasumid", "kasumictl"):
-            binary = self.root / name
-            binary.write_text("#!/bin/sh\ncase \"$1\" in\n"
-                              f"init) mkdir -p \"$4/profiles\" && cp {self.root}/profile.json \"$4/profiles/default.json\" "
-                              f"&& cp {self.root}/profile.json \"$4/profiles/operator.json\";;\n"
-                              f"serve) echo $$ > {self.root}/server.pid; "
-                              f"echo ready > {self.root}/server.ready; exec sleep 30;;\n"
-                              'credential) name=${3##*/}; '
-                              f'echo $$ > "{self.root}/$name.pid"; '
-                              f'echo ready > "{self.root}/$name.ready"; exec sleep 30;;\n'
-                              f"--profile) read ready < {self.root}/server.ready; "
-                              "echo '{\"ok\":true,\"result\":{\"collections\":[]}}';;\n"
-                              f"*) read ready < {self.root}/default.json.ready; "
-                              f"read ready < {self.root}/operator.json.ready; "
-                              "echo 'create refused' >&2; exit 1;;\nesac\n")
-            binary.chmod(0o700)
+        self.fakes(f"init) mkdir -p \"$4/profiles\" && cp {self.root}/profile.json \"$4/profiles/default.json\" "
+                   f"&& cp {self.root}/profile.json \"$4/profiles/operator.json\";;\n"
+                   f"serve) echo $$ > {self.root}/server.pid; "
+                   f"echo ready > {self.root}/server.ready; exec sleep 30;;\n"
+                   'credential) name=${3##*/}; '
+                   f'echo $$ > "{self.root}/$name.pid"; '
+                   f'echo ready > "{self.root}/$name.ready"; exec sleep 30;;\n'
+                   f"--profile) read ready < {self.root}/server.ready; "
+                   "echo '{\"ok\":true,\"result\":{\"collections\":[]}}';;\n"
+                   f"*) read ready < {self.root}/default.json.ready; "
+                   f"read ready < {self.root}/operator.json.ready; "
+                   "echo 'create refused' >&2; exit 1;;")
         definition = self.root / "claims.collection.json"
         definition.write_text(json.dumps({"name": "claims"}))
         with self.assertRaisesRegex(ValueError, "create refused"):
@@ -264,10 +250,7 @@ class DevStandaloneTests(unittest.TestCase):
                 os.kill(int((self.root / name).read_text()), 0)
 
     def test_busy_ports_are_refused_before_anything_is_created(self):
-        for name in ("kasumid", "kasumictl"):
-            binary = self.root / name
-            binary.write_text("#!/bin/sh\nexit 1\n")
-            binary.chmod(0o700)
+        self.fakes("*) exit 1;;")
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
@@ -306,7 +289,7 @@ class DevStandaloneTests(unittest.TestCase):
                  "profile": str(directory / "installation/profiles/default.json"),
                  "server": os.getpid()}
         dev.save(directory, state)
-        arguments = type("Arguments", (), {"directory": str(directory), "remove": True})()
+        arguments = self.stopping(directory, remove=True)
         with patch("dev_standalone.os.kill") as kill:
             with self.assertRaisesRegex(ValueError, "did not start"):
                 dev.stop(arguments)
@@ -329,7 +312,7 @@ class DevStandaloneTests(unittest.TestCase):
         other.mkdir()
         (other / dev.STATE).write_text(json.dumps({**state, "directory": str(directory)}))
         with self.assertRaisesRegex(ValueError, "another directory"):
-            dev.stop(type("Arguments", (), {"directory": str(other), "remove": True})())
+            dev.stop(self.stopping(other, remove=True))
         self.assertTrue(other.exists())
         os.unlink(directory / dev.STATE)  # Nothing for tearDown to stop.
 
@@ -485,6 +468,17 @@ class DevStandaloneTests(unittest.TestCase):
         for kind in dev.RECORDED:
             self.assertFalse(dev.alive(current[kind]))
 
+    def test_failed_resume_keeps_existing_files_and_reports_only_the_log_tail(self):
+        directory = self.instance()
+        data = directory / "installation/data"
+        data.write_bytes(b"preserved")
+        (directory / "server.log").write_text("old entry" + "." * 2000 + "recent entry")
+        with patch.object(dev, "launch_supervisor", side_effect=ValueError("launch failed")):
+            with self.assertRaisesRegex(ValueError, "(?s)launch failed.*recent entry") as raised:
+                dev.resume(self.arguments(bin_dir=None))
+        self.assertNotIn("old entry", str(raised.exception))
+        self.assertEqual(data.read_bytes(), b"preserved")
+
     def test_resume_supervises_a_stopped_instance_again(self):
         self.fakes(f"serve|credential) {RUN};;")
         base = free_base_port()
@@ -497,7 +491,7 @@ class DevStandaloneTests(unittest.TestCase):
             (directory / f"installation/profiles/{name}.json").write_text("{}")
 
         def resuming(bin_dir=None):
-            return type("Arguments", (), {"directory": str(directory), "allow_sleep": True, "bin_dir": bin_dir})()
+            return self.arguments(bin_dir=bin_dir)
 
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", base))

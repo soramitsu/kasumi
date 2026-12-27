@@ -276,7 +276,7 @@ def alive(pid):
     return True
 
 
-def stop_process(entry, kind, wait):
+def stop_process(entry, kind):
     pid = entry.get(kind)
     if pid is None:
         return "absent"
@@ -285,7 +285,7 @@ def stop_process(entry, kind, wait):
     if not recorded(entry, kind, pid):
         return "not_owned"
     os.kill(pid, STOP_SIGNAL[kind])
-    deadline = time.monotonic() + wait
+    deadline = time.monotonic() + PATIENCE[kind]
     while time.monotonic() < deadline:
         if not alive(pid):
             return "stopped"
@@ -403,6 +403,12 @@ class Supervised:
         self.failures = 0  # Consecutive failed runs.
         self.due = 0.0  # time.monotonic() of its next start; None after a clean exit.
 
+    def schedule_restart(self):
+        self.failures += 1
+        delay = restart_delay(self.failures)
+        self.due = time.monotonic() + delay
+        return delay
+
 
 def supervised(state, directory, supervisor_pid):
     """The processes the supervisor of STATE runs, in start order."""
@@ -443,24 +449,13 @@ class Supervisor:
         except (OSError, ValueError) as error:
             announce("WARN", "could not update the state file", error=str(error))
 
-    def schedule(self, entry):
-        """Back off before the next start after a failed run or start."""
-        entry.failures += 1
-        delay = restart_delay(entry.failures)
-        entry.due = time.monotonic() + delay
-        return delay
-
     def launch(self, entry):
         try:
-            if entry.log is None:
-                entry.process = subprocess.Popen(entry.command, stdin=subprocess.DEVNULL,
-                                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            else:
-                with open(entry.log, "ab") as log:
-                    entry.process = subprocess.Popen(entry.command, stdin=subprocess.DEVNULL,
-                                                     stdout=log, stderr=log)
+            output = contextlib.nullcontext(subprocess.DEVNULL) if entry.log is None else open(entry.log, "ab")
+            with output as log:
+                entry.process = subprocess.Popen(entry.command, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         except OSError as error:
-            delay = self.schedule(entry)
+            delay = entry.schedule_restart()
             announce("ERROR", "could not start supervised process; retrying", process=entry.kind,
                      error=str(error), restart_in_seconds=delay, consecutive_failures=entry.failures)
             return
@@ -478,12 +473,13 @@ class Supervisor:
                 continue
             pid, returncode = entry.process.pid, entry.process.returncode
             ran = round(time.monotonic() - entry.started, 1)
+            status = exit_status(returncode)
             entry.process = None
             if entry.kind in CHILDREN:
-                self.record({entry.kind: None}, exited=(entry.kind, exit_status(returncode)))
+                self.record({entry.kind: None}, exited=(entry.kind, status))
             if self.stopping is not None:
                 announce("INFO", "supervised process exited while stopping", process=entry.kind, pid=pid,
-                         status=exit_status(returncode), ran_seconds=ran)
+                         status=status, ran_seconds=ran)
                 continue
             # caffeinate -w exits by itself only once the supervisor has exited.
             if returncode == 0 and entry.kind != "keep_awake":
@@ -495,9 +491,9 @@ class Supervisor:
                 continue
             if ran >= RESTART_RESET:
                 entry.failures = 0
-            delay = self.schedule(entry)
+            delay = entry.schedule_restart()
             announce("WARN", "supervised process exited; restarting", process=entry.kind, pid=pid,
-                     status=exit_status(returncode), ran_seconds=ran, restart_in_seconds=delay,
+                     status=status, ran_seconds=ran, restart_in_seconds=delay,
                      consecutive_failures=entry.failures)
 
     def timeout(self):
@@ -589,8 +585,8 @@ def require_supervising(directory, supervisor):
         raise ValueError(f"kasumid serve exited with {exited['status']}; see server.log")
 
 
-def abandon(directory, supervisor):
-    """Stop what a failed start or resume launched."""
+def abandon(directory, supervisor, error, *, remove):
+    """Stop a failed launch and preserve its diagnostics. Only start owns a fresh directory."""
     if supervisor is not None and supervisor.poll() is None:
         supervisor.send_signal(STOP_SIGNAL["supervisor"])
         wait_child(supervisor, PATIENCE["supervisor"])
@@ -598,7 +594,12 @@ def abandon(directory, supervisor):
     with contextlib.suppress(OSError, ValueError, KeyError):
         state = read_json(directory / STATE)
         for kind in CHILDREN:
-            stop_process(state, kind, PATIENCE[kind])
+            stop_process(state, kind)
+    tail = log_tail(directory / "server.log")
+    if remove:
+        shutil.rmtree(directory)
+    if isinstance(error, ValueError) and tail:
+        raise ValueError(f"{error}\nserver.log ends:\n{tail}") from error
 
 
 def with_definition_defaults(definition):
@@ -692,12 +693,7 @@ def start(arguments):
             "collections": names,
         })
     except BaseException as error:
-        abandon(directory, supervisor)
-        tail = log_tail(directory / "server.log")
-        # The directory holds keys and tokens, and nothing started here still runs.
-        shutil.rmtree(directory)
-        if isinstance(error, ValueError) and tail:
-            raise ValueError(f"{error}\nserver.log ends:\n{tail}") from error
+        abandon(directory, supervisor, error, remove=True)
         raise
     return state
 
@@ -715,12 +711,12 @@ def stop(arguments):
     running = [kind for kind in RECORDED if state.get(kind) is not None and alive(state[kind])]
     strangers = [kind for kind in running if not recorded(state, kind, state[kind])]
     require(not strangers, f"refusing to signal processes this script did not start: {strangers}")
-    result = {"directory": str(directory), "supervisor": stop_process(state, "supervisor", PATIENCE["supervisor"])}
+    result = {"directory": str(directory), "supervisor": stop_process(state, "supervisor")}
     # A supervisor stops its own processes and clears them; any left (for
     # example after it was killed) are stopped here.
     latest = read_json(directory / STATE)
     for kind in CHILDREN:
-        outcome = stop_process({**latest, kind: latest.get(kind) or state.get(kind)}, kind, PATIENCE[kind])
+        outcome = stop_process({**latest, kind: latest.get(kind) or state.get(kind)}, kind)
         result[kind] = "stopped" if outcome in ("absent", "exited") and kind in running else outcome
     require("not_owned" not in result.values(), f"refusing to signal processes this script did not start: {result}")
     if arguments.remove:
@@ -759,10 +755,7 @@ def resume(arguments):
             require(time.monotonic() < deadline, "the supervisor did not start kasumid serve; see supervisor.log")
             time.sleep(0.1)
     except BaseException as error:
-        abandon(directory, supervisor)
-        tail = log_tail(directory / "server.log")
-        if isinstance(error, ValueError) and tail:
-            raise ValueError(f"{error}\nserver.log ends:\n{tail}") from error
+        abandon(directory, supervisor, error, remove=False)
         raise
 
 
