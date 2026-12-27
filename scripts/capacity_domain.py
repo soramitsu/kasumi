@@ -777,8 +777,8 @@ class Live:
         with self.lock:
             identifier = self.run.service(name, argv, {"path": argv[0], "sha256": self.digest(argv[0])},
                                           interactive=interactive)
-        record = self.run.services.active[name]["record"]
         if node is not None:
+            record = self.run.services.active[name]["record"]
             self.sampler.track(identifier, node, record["process_group"], record["leader_birth"])
         return identifier
 
@@ -806,19 +806,13 @@ class Live:
     def end(self, name):
         self._ended(name, self.run.services.end_input(name, 180), "input-closed")
 
-    def spawn_session(self, name, argv):
-        with self.lock:
-            identifier = self.run.service(name, argv, {"path": argv[0], "sha256": self.digest(argv[0])},
-                                          interactive=True)
-        return identifier
-
     def converse(self, sessions, during=None):
         """Run every session's requests concurrently; ``during`` samples meanwhile.
 
         Sessions are spawned and ended on this thread; only replies move on
         worker threads. Returns the parsed replies and the number of samples.
         """
-        identifiers = {name: self.spawn_session(name, argv) for name, (argv, _) in sessions.items()}
+        identifiers = {name: self.serve(name, argv, interactive=True) for name, (argv, _) in sessions.items()}
         results, errors = {}, []
 
         def talk(name):
@@ -903,13 +897,12 @@ class Replay:
         self.source = str(Path(self.report["evidence_root"]) / "source")
         self.details = self.report["details"]
         self.paths, self.digests = paths, digests
-        self.items = list(self.report["processes"])
-        self.position = 0
+        self.items = iter(self.report["processes"])
         self.configurations = iter(self.report["configurations"])
         self.stops = iter(self.details.get("stops", []))
         self.nodes = {}
         self.services = {}
-        self.members = 0
+        self.members = iter(self.report["topology"])
 
     def save(self):
         pass
@@ -944,15 +937,11 @@ class Replay:
         require(len(names) == 1, "replayed command selects an unadmitted executable")
         return self.digests[names[0]]
 
-    def _next(self, step):
-        require(self.position < len(self.items), "run ended before step " + step)
-        item = self.items[self.position]
-        self.position += 1
-        require(item["id"] == step, "original step differs: expected " + step + ", found " + item["id"])
-        return item, self.receipts[step]
-
     def command(self, step, argv, timeout=COMMAND_TIMEOUT, *, node=None, scenario=None):
-        item, original = self._next(step)
+        item = next(self.items, None)
+        require(item is not None, "run ended before step " + step)
+        require(item["id"] == step, "original step differs: expected " + step + ", found " + item["id"])
+        original = self.receipts[step]
         record = original["record"]
         require(not original["service"] and record["command"] == argv and record["exit_code"] == 0
                 and record["timeout_seconds"] == timeout and record["working_directory"] == self.source
@@ -989,16 +978,17 @@ class Replay:
         return owned.read(self.custody / name)
 
     def member(self, entry):
-        topology = self.report["topology"]
-        require(self.members < len(topology) and topology[self.members] == entry,
-                "original HA member differs from its replay")
-        self.members += 1
+        require(next(self.members, None) == entry, "original HA member differs from its replay")
 
     def enter(self, phase):
         require(phase in self.details["phases"], "run omitted a controller phase")
 
     def serve(self, name, argv, *, node=None, interactive=False):
-        item, original = self._next_service(name)
+        item = next(self.items, None)
+        require(item is not None, "run ended before service " + name)
+        require(re.fullmatch(re.escape(name) + r"-[0-9]{4}", item["id"]) is not None,
+                "original service order differs at " + name)
+        original = self.receipts[item["id"]]
         record = original["record"]
         require(original["service"] and record["name"] == name and record["command"] == argv
                 and record["executable"]["sha256"] == self.digest(argv[0])
@@ -1009,14 +999,6 @@ class Replay:
             self.nodes[item["id"]] = node
         self.services[name] = item["id"]
         return item["id"]
-
-    def _next_service(self, name):
-        require(self.position < len(self.items), "run ended before service " + name)
-        item = self.items[self.position]
-        self.position += 1
-        require(re.fullmatch(re.escape(name) + r"-[0-9]{4}", item["id"]) is not None,
-                "original service order differs at " + name)
-        return item, self.receipts[item["id"]]
 
     def _ended(self, name, disposition):
         identifier = self.services.pop(name, None)
@@ -1073,9 +1055,10 @@ class Replay:
         return rows
 
     def done(self):
-        require(self.position == len(self.items) and next(self.configurations, None) is None
-                and next(self.stops, None) is None and self.members == len(self.report["topology"])
-                and not self.services, "run retained an unreplayed process, input, member or stop")
+        end = object()
+        streams = self.items, self.configurations, self.stops, self.members
+        require(all(next(stream, end) is end for stream in streams) and not self.services,
+                "run retained an unreplayed process, input, member or stop")
 
 
 # ---- Steps shared by both procedures. ----
@@ -1139,6 +1122,48 @@ class Corpus:
             "events": owned.ref(root, root / directory / "driver" / "events.jsonl"),
             "integrity": owned.ref(root, root / directory / "driver" / "integrity.jsonl")})
 
+    def _metrics(self, step, plan, observers):
+        """Sample the standalone control endpoint or each data voter's observer."""
+        if observers is None:
+            observers = {None: plan["control_profile"]}
+        for member, path in observers.items():
+            label = step if member is None else step + "-" + member
+            raw = self.io.command(label, [self.io.paths["kasumictl"], "--profile", path, "metrics"])
+            yield member, gauges(raw.decode())
+
+    def snapshot_and_compact(self, plan, attempt, corpus_index, status, *, observers=None):
+        """Cover the loaded corpus with a snapshot, then complete a compaction on every node."""
+        io, rounds = self.io, plan["churn"]["rounds"]
+        io.mark("snapshot", "started")
+        for index in range(rounds + 1):
+            snapshot = status(f"snapshot-status-{index}")["raft_snapshot_index"]
+            if snapshot is not None and snapshot >= corpus_index:
+                break
+            require(index < rounds, "no snapshot publication covered the corpus within the churn bound"
+                    if observers is None else "no Raft snapshot covered the corpus within the churn bound")
+            churn(io, attempt, "snapshot", index, plan)
+        io.record(("operations", "snapshot", "snapshot_index"), snapshot)
+        self.verify_and_finish("snapshot")
+
+        def metrics(index):
+            return {member: storage(values, self.profile["tenant"])
+                    for member, values in self._metrics(f"compaction-metrics-{index}", plan, observers)}
+
+        io.mark("compaction", "started")
+        before = metrics(0)
+        for index in range(rounds):
+            churn(io, attempt, "compaction", index, plan)
+            after = metrics(index + 1)
+            if all(compacted(before[m], after[m]) for m in before):
+                break
+        else:
+            raise ValueError("no complete compaction cycle within the churn bound" if observers is None
+                             else "not every data voter completed a compaction cycle within the churn bound")
+        if observers is None:
+            before, after = before[None], after[None]
+        io.record(("operations", "compaction", "storage"), {"before": before, "after": after})
+        self.verify_and_finish("compaction")
+
     def retained_read_pressure(self, plan, attempt, limits, *, observers=None):
         """Sample each data voter during concurrent reads and churn, or the single standalone node."""
         io, ctl = self.io, self.io.paths["kasumictl"]
@@ -1150,18 +1175,11 @@ class Corpus:
         churn = churn_requests(attempt, operation, 0, CHURN_REQUESTS, plan["churn"]["pad_bytes"])
         sessions = {name: ([ctl, "--profile", plan["data_profile"], "session"], requests)
                     for name, requests in {**readers, "pressure-churn": churn}.items()}
-        if observers is None:
-            observers = {None: plan["control_profile"]}
         observed = []
 
         def during(index):
-            for member, path in observers.items():
-                step = f"pressure-metrics-{index}"
-                sample = {}
-                if member is not None:
-                    step += "-" + member
-                    sample["member"] = member
-                values = gauges(io.command(step, [ctl, "--profile", path, "metrics"]).decode())
+            for member, values in self._metrics(f"pressure-metrics-{index}", plan, observers):
+                sample = {} if member is None else {"member": member}
                 sample["reserved_bytes"] = values.get("kasumi_admission_reserved_bytes")
                 sample["storage"] = storage(values, self.profile["tenant"])
                 observed.append(sample)
@@ -1184,12 +1202,14 @@ class Corpus:
         self.verify_and_finish(operation)
 
 
-def churn(io, attempt, label, round_index, plan, data_profile_path, ctl):
+def churn(io, attempt, label, round_index, plan):
     requests = churn_requests(attempt, label, round_index * CHURN_REQUESTS, CHURN_REQUESTS,
                               plan["churn"]["pad_bytes"])
     name = label + "-churn-" + str(round_index)
-    replies, _ = io.converse({name: ([ctl, "--profile", data_profile_path, "session"], requests)})
-    return [churn_reply(reply, request) for reply, request in zip(replies[name], requests)]
+    command = [io.paths["kasumictl"], "--profile", plan["data_profile"], "session"]
+    replies, _ = io.converse({name: (command, requests)})
+    for reply, request in zip(replies[name], requests):
+        churn_reply(reply, request)
 
 
 def backup(io, operation, alias, kasumid, operator, tenant, incarnation, revision):

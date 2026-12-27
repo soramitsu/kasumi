@@ -552,7 +552,7 @@ class LimitAndOutputTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 cap.pressure_reply(bad, request, corpus, INCARNATION, [3] * 5)
 
-    def test_pressure_samples_each_ha_member_in_order(self):
+    def test_compaction_and_pressure_sample_each_ha_member_in_order(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = Fixture(directory)
             io, profile = fixture.recorder, fixture.profiles["data"]
@@ -561,6 +561,19 @@ class LimitAndOutputTests(unittest.TestCase):
             driver.measure()
             driver.load(fixture.plan)
             observers = {"1": "/first", "2": "/second", "3": "/third"}
+            # Only the third voter still needs a second round of churn.
+            before = fixture.product.metrics()
+            fixture.product.cycle += 1
+            fixture.product.reclaimed += 1
+            after = fixture.product.metrics()
+            samples = [before] * 3 + [after, after, before] + [after] * 3
+            with mock.patch.object(fixture.product, "metrics", side_effect=samples):
+                driver.snapshot_and_compact(fixture.plan, "attempt-1", fixture.product.applied,
+                                            lambda step: fixture.product.status(), observers=observers)
+            self.assertEqual([step for step in io.receipts if step.startswith("compaction-metrics-")],
+                             [f"compaction-metrics-{i}-{member}" for i in range(3) for member in observers])
+            recorded = io.details["operations"]["compaction"]["storage"]
+            self.assertEqual(recorded["after"], dict.fromkeys(observers, cap.storage(cap.gauges(after.decode()), TENANT)))
             driver.retained_read_pressure(fixture.plan, "attempt-1", {"read_retention_budget_bytes": 256},
                                           observers=observers)
             samples = io.details["operations"]["retained-read-pressure"]["observations"]
@@ -921,6 +934,15 @@ class ReplayTests(unittest.TestCase):
         extra = copy.deepcopy(self.facts)
         extra["report"]["processes"].append(copy.deepcopy(extra["report"]["processes"][0]))
         self.rejected(extra)
+
+    def test_trailing_null_is_not_the_end_of_a_replay_stream(self):
+        for name in ("processes", "topology", "configurations", "stops"):
+            with self.subTest(stream=name):
+                extra = copy.deepcopy(self.facts)
+                report = extra["report"]
+                (report["details"] if name == "stops" else report)[name].append(None)
+                with self.assertRaisesRegex(ValueError, "unreplayed"):
+                    replay(extra)
 
     def test_other_executable_bytes_are_rejected(self):
         self.facts["receipts"]["load"]["record"]["executable"]["sha256"] = "0" * 64

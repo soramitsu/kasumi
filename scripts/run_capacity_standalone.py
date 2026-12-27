@@ -70,14 +70,6 @@ def check_installation(config, profiles, limits, plan, corpus):
     return name, incarnation, tenant
 
 
-def status_value(io, step, ctl, operator, status_path):
-    value = cap.parse_json(io.command(step, [ctl, "--profile", operator, "manage", status_path]), "status")
-    require(value["mode"] == "standalone" and value["observation"] == "local_committed_state"
-            and type(value["raft_applied_index"]) is int and type(value["revision"]) is int,
-            "management status is not the standalone tenant's committed state")
-    return value
-
-
 def procedure(io, plan_path, attempt):
     """Every capacity operation, in order; identical live and in replay."""
     plan = owned.read(io.config("capacity-plan", plan_path))
@@ -108,47 +100,27 @@ def procedure(io, plan_path, attempt):
     io.serve("renewal", cap.renewal_argv(io, data), interactive=True)
     io.serve("renewal-operator", cap.renewal_argv(io, operator), interactive=True)
     status_path = io.input("inputs/status.json", {"operation": "status"})
+
+    def status(step):
+        value = cap.parse_json(io.command(step, [ctl, "--profile", operator, "manage", status_path]), "status")
+        require(value["mode"] == "standalone" and value["observation"] == "local_committed_state"
+                and type(value["raft_applied_index"]) is int and type(value["revision"]) is int,
+                "management status is not the standalone tenant's committed state")
+        return value
+
     driver.load(plan)
-    loaded = status_value(io, "corpus-status", ctl, operator, status_path)
+    loaded = status("corpus-status")
     require(loaded["incarnation"] == incarnation, "corpus loaded into another generation")
     corpus_index, corpus_revision = loaded["raft_applied_index"], loaded["revision"]
     io.record(("corpus_commit",), {"index": corpus_index, "revision": corpus_revision})
-    rounds = plan["churn"]["rounds"]
-
-    def metrics(step):
-        return cap.storage(cap.gauges(io.command(step, [ctl, "--profile", control, "metrics"]).decode()), tenant)
-
-    # A local snapshot publication whose index covers every corpus commit.
-    io.mark("snapshot", "started")
-    for index in range(rounds + 1):
-        status = status_value(io, f"snapshot-status-{index}", ctl, operator, status_path)
-        covered = status["raft_snapshot_index"] is not None and status["raft_snapshot_index"] >= corpus_index
-        if covered:
-            break
-        require(index < rounds, "no snapshot publication covered the corpus within the churn bound")
-        cap.churn(io, attempt, "snapshot", index, plan, data, ctl)
-    io.record(("operations", "snapshot", "snapshot_index"), status["raft_snapshot_index"])
-    driver.verify_and_finish("snapshot")
-
-    # A storage compaction cycle that starts and completes with the corpus present.
-    io.mark("compaction", "started")
-    before = metrics("compaction-metrics-0")
-    for index in range(rounds):
-        cap.churn(io, attempt, "compaction", index, plan, data, ctl)
-        after = metrics(f"compaction-metrics-{index + 1}")
-        if cap.compacted(before, after):
-            break
-    else:
-        raise ValueError("no complete compaction cycle within the churn bound")
-    io.record(("operations", "compaction", "storage"), {"before": before, "after": after})
-    driver.verify_and_finish("compaction")
+    driver.snapshot_and_compact(plan, attempt, corpus_index, status)
 
     # An orderly stop and physical reopen of the same installation.
     io.mark("restart", "started")
     io.stop(NODE)
     io.serve(NODE, serve, node=NODE)
     io.poll("restart-ready", ready, cap.ready_output, cap.READY_POLLS)
-    reopened = status_value(io, "restart-status", ctl, operator, status_path)
+    reopened = status("restart-status")
     require(reopened["incarnation"] == incarnation and reopened["revision"] >= corpus_revision,
             "reopened installation lost the committed corpus generation")
     driver.verify_and_finish("restart")

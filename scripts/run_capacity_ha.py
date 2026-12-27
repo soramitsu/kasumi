@@ -449,42 +449,16 @@ def procedure(io, plan_path, attempt):
         io, "startup-leader", profiles["control"], status_argv, voters, incarnation, control_voters, cap.READY_POLLS)
     io.enter("measured")
     io.serve("renewal", cap.renewal_argv(io, data_path), interactive=True)
+
+    def status(step):
+        return leader_status(io.command(step, status_argv), voters, incarnation)
+
     driver.load(plan)
-    loaded = leader_status(io.command("corpus-status", status_argv), voters, incarnation)
+    loaded = status("corpus-status")
     corpus_index, corpus_revision = loaded["raft_applied_index"], loaded["revision"]
     io.record(("corpus_commit",), {"index": corpus_index, "revision": corpus_revision})
-    rounds = plan["churn"]["rounds"]
-
-    def status(step, members=voters):
-        return leader_status(io.command(step, status_argv), members, incarnation)
-
-    def metrics(step, member_profiles):
-        return {member: cap.storage(cap.gauges(io.command(step + "-" + member,
-                                                          [ctl, "--profile", path, "metrics"]).decode()), tenant)
-                for member, path in member_profiles.items()}
-
-    io.mark("snapshot", "started")
-    for index in range(rounds + 1):
-        observed = status(f"snapshot-status-{index}")
-        if observed["raft_snapshot_index"] is not None and observed["raft_snapshot_index"] >= corpus_index:
-            break
-        require(index < rounds, "no Raft snapshot covered the corpus within the churn bound")
-        cap.churn(io, attempt, "snapshot", index, plan, data_path, ctl)
-    io.record(("operations", "snapshot", "snapshot_index"), observed["raft_snapshot_index"])
-    driver.verify_and_finish("snapshot")
-
-    io.mark("compaction", "started")
     observer_paths = dict(sorted(plan["observer_profiles"].items()))
-    before = metrics("compaction-metrics-0", observer_paths)
-    for index in range(rounds):
-        cap.churn(io, attempt, "compaction", index, plan, data_path, ctl)
-        after = metrics(f"compaction-metrics-{index + 1}", observer_paths)
-        if all(cap.compacted(before[m], after[m]) for m in observer_paths):
-            break
-    else:
-        raise ValueError("not every data voter completed a compaction cycle within the churn bound")
-    io.record(("operations", "compaction", "storage"), {"before": before, "after": after})
-    driver.verify_and_finish("compaction")
+    driver.snapshot_and_compact(plan, attempt, corpus_index, status, observers=observer_paths)
 
     io.mark("restart", "started")
     for node in data:
