@@ -107,7 +107,7 @@ async fn query_pages_and_snapshot_reads_load_their_documents_through_one_reader(
     }
     // The idle monitor can open and retire a source cell for index
     // maintenance. Isolate the exact reader counts for these foreground calls.
-    let monitor = fixture.db.worker_test_hooks.monitor_iteration.lock().await;
+    let monitor = fixture.db.quiescent_monitor_for_test().await;
     let generation = fixture.db.engine().generation().unwrap();
     assert!(
         generation.state.collections["docs"]
@@ -259,7 +259,7 @@ async fn document_reads_start_no_load_after_their_native_deadline() {
         .unwrap();
     // The idle monitor can open and retire a source cell for index
     // maintenance. Isolate the exact reader counts for these foreground calls.
-    let monitor = fixture.db.worker_test_hooks.monitor_iteration.lock().await;
+    let monitor = fixture.db.quiescent_monitor_for_test().await;
     let generation = fixture.db.engine().generation().unwrap();
     let roots = fixture
         .db

@@ -1300,6 +1300,8 @@ pub struct Database {
     audit_worker_pause: Mutex<Option<Arc<audit_maintenance_service::WorkerPause>>>,
     #[cfg(test)]
     bounded_read_pause: Mutex<Option<Arc<BoundedReadPause>>>,
+    #[cfg(any(test, feature = "test-utils"))]
+    monitor_iteration: tokio::sync::Mutex<()>,
     #[cfg(test)]
     worker_test_hooks: database_worker_outcome_tests::BlockingHooks,
     audit_worker_started: AtomicBool,
@@ -1721,6 +1723,8 @@ impl Database {
             audit_worker_pause: Mutex::new(None),
             #[cfg(test)]
             bounded_read_pause: Mutex::new(None),
+            #[cfg(any(test, feature = "test-utils"))]
+            monitor_iteration: Default::default(),
             #[cfg(test)]
             worker_test_hooks: Default::default(),
             audit_worker_started: AtomicBool::new(false),
@@ -2032,6 +2036,13 @@ impl Database {
             .unwrap_or_else(|p| p.into_inner()) = sampled;
     }
 
+    /// Wait for the current retention pass and exclude idle index maintenance
+    /// during a fixture's exact admission measurements. Release before shutdown.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub async fn quiescent_monitor_for_test(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.monitor_iteration.lock().await
+    }
+
     /// TenantStore refreshes keys. Its watch signal plus independent expiry checks
     /// evict idle resident state even if no client makes another request.
     fn spawn_seal_monitor(self: &Arc<Self>) {
@@ -2056,8 +2067,8 @@ impl Database {
                         _ = tokio::time::sleep(Duration::from_secs(1)) => {},
                     }
                     let Some(db) = weak.upgrade() else { break };
-                    #[cfg(test)]
-                    let _iteration = db.worker_test_hooks.monitor_iteration.lock().await;
+                    #[cfg(any(test, feature = "test-utils"))]
+                    let _iteration = db.monitor_iteration.lock().await;
                     // Explicit shutdown stops the idle loop and joins this actual
                     // blocking child before discarding the monitor handle. The work
                     // registration also retains roots if an external actor aborts it.
