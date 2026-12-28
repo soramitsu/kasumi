@@ -320,6 +320,16 @@ class Run:
             time.sleep(0.15)
         raise RuntimeError("original issuer quorum did not elect a leader")
 
+    def begin_successor_drain(self, call, successor, reference):
+        first = call("verify", successor, "reference", reference)
+        # The issuer registers the interval after its quorum barrier. Only the
+        # refusal proves it has started. Count the cold reopen against this wait.
+        refused_at = time.monotonic()
+        self.record("successor-fresh-grace-refusal", first)
+        assert first["ok"] is False
+        assert "exact fence drain has not completed; retry the same identity" in first["error"]
+        return refused_at + self.plan["drain_ms"] / 1000
+
     def exercise(self):
         self.setup()
         active = {i: self.spawn(i, 1, True) for i in range(1, 4)}
@@ -413,10 +423,7 @@ class Run:
         before = call("status", successor, "query", query)
         self.record("successor-before-verify", before)
         assert before["ok"] and before["result"] is None
-        second_start = time.monotonic()
-        first = call("verify", successor, "reference", reference)
-        self.record("successor-fresh-grace-refusal", first)
-        assert first["ok"] is False
+        deadline = self.begin_successor_drain(call, successor, reference)
         second = call("status", successor, "query", query)
         self.record("successor-own-interval", second)
         new = second["result"]
@@ -439,7 +446,7 @@ class Run:
         local = reopened.call({"op": "cold_slot", "query": query})
         self.record("cold-original-physical-slot", local)
         assert local.get("ok") and local["result"] == old
-        time.sleep(max(0, second_start + self.plan["drain_ms"] / 1000 + 0.1 - time.monotonic()))
+        time.sleep(max(0, deadline - time.monotonic()))
         proof = call("verify", successor, "reference", reference)
         self.record("verified-successor-stop", proof)
         assert (
