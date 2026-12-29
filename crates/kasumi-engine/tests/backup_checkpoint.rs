@@ -1337,6 +1337,62 @@ impl BackupDestination for SessionFault {
 }
 
 #[tokio::test]
+async fn pending_outcome_retry_proves_original_checkpoint_after_a_new_write() {
+    let fixture = Fixture::new().await;
+    fixture.write("before-publication").await;
+    let session = uuid::Uuid::new_v4();
+    let fault = SessionFault {
+        inner: fixture.destination.clone(),
+        fail_objects: false,
+        fail_outcome: true,
+        lose_outcome_ack: false,
+    };
+    let failure = fixture
+        .db
+        .backup_checkpoint(context(), &fault, session)
+        .await
+        .unwrap_err();
+    let error = failure.operation_error().unwrap();
+    assert_eq!(error.code, ErrorCode::UnknownOutcome);
+    assert!(!error.has_physical_source());
+    let pending = fixture
+        .db
+        .backup_session_status(
+            context(),
+            BackupSessionRequest {
+                destination: "approved".into(),
+                session_id: session,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(pending.outcome.is_none());
+    assert_eq!(pending.intent.session_id, session);
+
+    // The current source has advanced. Resolving the original publication
+    // must prove its original revision, even after the client lost the reply.
+    fixture.write("after-publication").await;
+    let proof = fixture
+        .db
+        .backup_checkpoint(context(), fixture.destination.as_ref(), session)
+        .await
+        .unwrap();
+    assert_eq!(proof.backup_id(), session);
+    assert_eq!(
+        proof.source_incarnation(),
+        pending.intent.source_incarnation
+    );
+    assert_eq!(proof.revision(), pending.intent.revision);
+    let verified = fixture
+        .db
+        .verify_backup_checkpoint_named(context(), "approved", session)
+        .await
+        .unwrap();
+    assert_eq!(proof.checkpoint(), verified.checkpoint());
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn durable_session_resolves_lost_ack_and_never_reclaims_completed_graph() {
     let fixture = Fixture::new().await;
     fixture.write("before-backup").await;

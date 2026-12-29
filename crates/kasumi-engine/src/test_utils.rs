@@ -6,6 +6,52 @@ use kasumi_store::{SnapshotImage, TenantStorageSet};
 use kasumi_types::{Error, ErrorCode, Limits, Policy, Result, TenantState};
 use std::sync::Arc;
 
+/// Scope automatic campaigns on replicas with the default timers enabled.
+/// Followers still vote, persist, replicate and count toward every quorum.
+#[must_use]
+pub struct FollowerElectionTimers {
+    peers: Vec<kasumi_raft::Raft>,
+    held_heartbeats: bool,
+}
+
+impl FollowerElectionTimers {
+    pub fn hold<'a>(replicas: impl IntoIterator<Item = &'a Arc<Database>>, candidate: u64) -> Self {
+        let peers = replicas
+            .into_iter()
+            .map(|db| db.raft_group())
+            .filter(|group| group.node_id() != candidate)
+            .map(|group| group.raft().clone())
+            .collect();
+        let timers = Self {
+            peers,
+            held_heartbeats: false,
+        };
+        for raft in &timers.peers {
+            raft.runtime_config().elect(false);
+        }
+        timers
+    }
+
+    /// Allow the incumbent's lease to expire during a deliberate transfer.
+    pub fn pause_heartbeats(&mut self) {
+        self.held_heartbeats = true;
+        for raft in &self.peers {
+            raft.runtime_config().heartbeat(false);
+        }
+    }
+}
+
+impl Drop for FollowerElectionTimers {
+    fn drop(&mut self) {
+        for raft in &self.peers {
+            if self.held_heartbeats {
+                raft.runtime_config().heartbeat(true);
+            }
+            raft.runtime_config().elect(true);
+        }
+    }
+}
+
 /// Read the original terminal observations into the retained fixture stderr.
 #[cfg(test)]
 pub(crate) fn report_node_opening_failure(error: &kasumi_store::NodeStoreStartFailure) {

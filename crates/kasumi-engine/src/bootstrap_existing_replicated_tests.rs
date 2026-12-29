@@ -1176,6 +1176,11 @@ async fn existing_replicas_replay_committed_state_and_membership_after_full_clos
     let first = leader(&nodes)
         .await
         .context("elect initial leader with a successful linearizable barrier")?;
+    // A second campaign between the joint and uniform writes leaves a
+    // legitimate joint configuration. This fixture needs a completed
+    // replacement before shutdown. Keep the elected leader's heartbeats
+    // and all four replicas' real vote and replication paths active.
+    let campaigns = crate::test_utils::FollowerElectionTimers::hold(nodes.values(), first);
     nodes[&first]
         .administer(
             RequestContext {
@@ -1269,16 +1274,12 @@ async fn existing_replicas_replay_committed_state_and_membership_after_full_clos
                                 serde_json::to_vec(collection).is_ok_and(|bytes| bytes == retained_collection)
                             })
                     })
-                    && node
-                        .raft_group()
-                        .raft()
-                        .metrics()
-                        .borrow()
-                        .membership_config
-                        .membership()
-                        .voter_ids()
-                        .collect::<BTreeSet<_>>()
-                        == voters
+                    && {
+                        let metrics = node.raft_group().metrics();
+                        *metrics.membership_config.log_id() == Some(membership_log)
+                            && metrics.membership_config.membership().get_joint_config().as_slice()
+                                == std::slice::from_ref(&voters)
+                    }
             }) {
                 break;
             }
@@ -1303,6 +1304,7 @@ async fn existing_replicas_replay_committed_state_and_membership_after_full_clos
             "wait for replacement voters to apply collection revision and membership; observations={observations:?}"
         )
     })?;
+    drop(campaigns);
     let mut closed_positions = BTreeMap::new();
     for (&id, node) in &nodes {
         router.unregister(&group, id);
@@ -1410,6 +1412,15 @@ async fn existing_replicas_replay_committed_state_and_membership_after_full_clos
         );
         let metrics = database.raft_group().raft().metrics().borrow().clone();
         assert_eq!(metrics.last_applied, Some(closed_positions[&id]));
+        assert_eq!(*metrics.membership_config.log_id(), Some(membership_log));
+        assert_eq!(
+            metrics
+                .membership_config
+                .membership()
+                .get_joint_config()
+                .as_slice(),
+            std::slice::from_ref(&voters)
+        );
         assert_eq!(
             metrics
                 .membership_config
