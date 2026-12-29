@@ -1,5 +1,6 @@
 """Adversarial unit fixtures for independent native session evidence replay."""
 import copy
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -30,68 +31,89 @@ class SessionEvidenceTests(unittest.TestCase):
     def journal(self, name, rows):
         return self.file(name, b"".join(sessions.canonical(row) + b"\n" for row in rows))
 
-    def test_profile_cannot_substitute_an_abort_for_a_planned_complete_checkpoint(self):
-        plan = {"sessions": 4, "nonce": self.nonce, "kill_reserve": 2, "profile": {"complete_interval": 2}}
-        row = {"ordinal": 0, "session_id": sessions.session_id(self.nonce, 0), "request_id": "floor-000000",
-               "kind": "aborted", "stage": "populate", "seconds": 0.25, "checkpoint": None,
-               "outcome": {"reason": "other outcome"}, "resolution": None}
-        digest = self.journal("original.jsonl", [row])
+    def originals(self, count, aborted):
+        rows = []
+        for ordinal in range(count):
+            resolved = ordinal >= count - 2
+            failed = ordinal in aborted
+            rows.append(dict(ordinal=ordinal, session_id=sessions.session_id(self.nonce, ordinal),
+                             request_id=f"floor-{ordinal:06d}", kind="aborted" if failed else "complete",
+                             stage="resolve" if resolved else "populate", seconds=0.25,
+                             checkpoint=None if failed else {}, outcome={} if failed else None,
+                             resolution={"ordinal": ordinal} if resolved else None))
+        return rows
+
+    def index(self, plan, rows, minimum_failed=1):
+        digest = self.journal("original.jsonl", rows)
+        report = dict(original_journal_sha256=digest, originals=len(rows),
+                      original_failed=sum(row["kind"] == "aborted" for row in rows))
+        with closing(sqlite3.connect(":memory:")) as db:
+            return sessions.index_originals(db, self.root, plan, report, minimum_failed)
+
+    def test_default_profile_checks_the_original_stride_even_when_counts_match(self):
+        plan = dict(cohort="full", sessions=781, kill_reserve=2, failure_stride=389,
+                    nonce=self.nonce, profile={"complete_interval": None})
+        # Two stride boundaries and a killed checkpoint which resolved as aborted.
+        aborted = {388, 777, 779, 780}
+        self.assertEqual(self.index(plan, self.originals(781, aborted)),
+                         (4, {779: {"ordinal": 779}, 780: {"ordinal": 780}}))
+        for old, new in ((388, 387), (388, 389), (777, 778)):
+            with self.subTest(old=old, new=new), self.assertRaisesRegex(ValueError, "prospective workload"):
+                self.index(plan, self.originals(781, aborted - {old} | {new}))
+
+    def test_unprofiled_population_cannot_move_a_result_to_the_resolve_stage(self):
+        plan = dict(cohort="regression", sessions=24, kill_reserve=2, failure_stride=3, nonce=self.nonce)
+        rows = self.originals(24, {2, 5, 8, 11, 14, 17, 20, 23})
+        self.assertEqual(self.index(plan, rows)[0], 8)
+        rows[2]["stage"] = "resolve"
         with self.assertRaisesRegex(ValueError, "prospective workload"):
-            sessions.index_originals(self.db, self.root, plan, {"original_journal_sha256": digest})
+            self.index(plan, rows)
+
+    def test_default_stride_must_match_the_original_native_cohort(self):
+        rows = self.originals(6, {1, 3, 5})
+        plan = dict(cohort="full", sessions=6, kill_reserve=2, nonce=self.nonce, profile={"complete_interval": None})
+        for stride in (None, False, 0, 1, 2, 389.0):
+            with self.subTest(stride=stride), self.assertRaisesRegex(ValueError, "failure stride"):
+                self.index({**plan, "failure_stride": stride}, rows)
+
+    def test_profile_cannot_substitute_an_abort_for_a_planned_complete_checkpoint(self):
+        plan = dict(cohort="full", sessions=10, kill_reserve=2, failure_stride=389,
+                    nonce=self.nonce, profile={"complete_interval": 3})
+        # Explicit intervals count from zero and take precedence over the default stride.
+        self.assertEqual(self.index(plan, self.originals(10, {1, 2, 4, 5, 7, 9}))[0], 6)
+        with self.assertRaisesRegex(ValueError, "prospective workload"):
+            self.index(plan, self.originals(10, {1, 2, 3, 5, 7, 9}))
 
     def test_killed_checkpoint_can_resolve_to_a_durable_abort(self):
         plan = {"sessions": 4, "nonce": self.nonce, "kill_reserve": 2, "profile": {"complete_interval": 2}}
-        rows = []
-        for ordinal in range(4):
-            resolved = ordinal >= 2
-            rows.append({"ordinal": ordinal, "session_id": sessions.session_id(self.nonce, ordinal),
-                         "request_id": f"floor-{ordinal:06d}", "kind": "complete" if ordinal == 0 else "aborted",
-                         "stage": "resolve" if resolved else "populate", "seconds": 0.25,
-                         "checkpoint": {} if ordinal == 0 else None, "outcome": None if ordinal == 0 else {},
-                         "resolution": {"ordinal": ordinal} if resolved else None})
-        digest = self.journal("original.jsonl", rows)
-        report = {"original_journal_sha256": digest, "originals": 4, "original_failed": 3}
-        self.assertEqual(sessions.index_originals(self.db, self.root, plan, report, minimum_failed=1),
+        self.assertEqual(self.index(plan, self.originals(4, {1, 2, 3})),
                          (3, {2: {"ordinal": 2}, 3: {"ordinal": 3}}))
 
     def test_originals_require_distinct_planned_requests_and_permanent_failure_cohort(self):
-        rows = []
-        for ordinal in range(258):
-            rows.append(dict(ordinal=ordinal, session_id=sessions.session_id(self.nonce, ordinal),
-                             request_id=f"floor-{ordinal:06d}", kind="aborted", stage="populate",
-                             checkpoint=None, outcome={"reason": f"permanent {ordinal}"}, seconds=0.25,
-                             resolution=None))
-        plan = dict(sessions=258, kill_reserve=2, nonce=self.nonce)
-        for mutation in ("none", "duplicate", "missing", "wrong-id", "short-failure-cohort", "unplanned-resolution",
+        # A page-cohort prefix with exactly the minimum 257 failed outcomes.
+        plan = dict(cohort="page", sessions=514, kill_reserve=2, failure_stride=2, nonce=self.nonce)
+        rows = self.originals(514, range(1, 514, 2))
+        self.assertEqual(self.index(plan, rows, minimum_failed=257),
+                         (257, {512: {"ordinal": 512}, 513: {"ordinal": 513}}))
+        for mutation in ("duplicate", "missing", "wrong-id", "short-failure-cohort", "unplanned-resolution",
                          "resumed-population-resolution"):
             with self.subTest(mutation=mutation):
-                db = sqlite3.connect(":memory:")
-                try:
-                    current = copy.deepcopy(rows)
-                    if mutation == "duplicate":
-                        current[-1] = current[0]
-                    elif mutation == "missing":
-                        current.pop()
-                    elif mutation == "wrong-id":
-                        current[9]["session_id"] = current[10]["session_id"]
-                    elif mutation == "unplanned-resolution":
-                        current[7].update(stage="resolve", resolution={})
-                    elif mutation == "resumed-population-resolution":
-                        # A resumed population records its reopened abort in the populate stage.
-                        current[7].update(resolution={"before": {}, "after": {}})
-                    elif mutation == "short-failure-cohort":
-                        for row in current[:2]:
-                            row.update(kind="complete", checkpoint={}, outcome=None)
-                    digest = self.journal("original.jsonl", current)
-                    report = dict(original_journal_sha256=digest, originals=len(current),
-                                  original_failed=sum(row["kind"] == "aborted" for row in current))
-                    if mutation == "none":
-                        self.assertEqual(sessions.index_originals(db, self.root, plan, report), (258, {}))
-                    else:
-                        with self.assertRaises((ValueError, sqlite3.IntegrityError)):
-                            sessions.index_originals(db, self.root, plan, report)
-                finally:
-                    db.close()
+                current = copy.deepcopy(rows)
+                if mutation == "duplicate":
+                    current[-1] = current[0]
+                elif mutation == "missing":
+                    current.pop()
+                elif mutation == "wrong-id":
+                    current[9]["session_id"] = current[10]["session_id"]
+                elif mutation == "unplanned-resolution":
+                    current[7].update(stage="resolve", resolution={})
+                elif mutation == "resumed-population-resolution":
+                    # A resumed population records its reopened abort in the populate stage.
+                    current[7].update(resolution={"before": {}, "after": {}})
+                elif mutation == "short-failure-cohort":
+                    current[-1].update(kind="complete", checkpoint={}, outcome=None)
+                with self.assertRaises((ValueError, sqlite3.IntegrityError)):
+                    self.index(plan, current, minimum_failed=257)
 
     def test_full_cohort_binds_the_original_admitted_population(self):
         total, reserve = 100_001, 2

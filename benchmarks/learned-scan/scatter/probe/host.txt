@@ -1,0 +1,2 @@
+10:30  up 4 days, 22 mins, 20 users, load averages: 124.47 116.85 142.66
+10:30  up 4 days, 22 mins, 20 users, load averages: 124.35 117.20 142.33

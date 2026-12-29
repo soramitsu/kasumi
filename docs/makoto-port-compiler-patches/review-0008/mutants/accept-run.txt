@@ -1,0 +1,15 @@
+text: 44 guarded prefixes differ from the base in the attribute only; C and headers are identical
+text: 381 neighbours: 3 get the entry (u16, u32, u64 with a u8 flag), the same ones as in the base
+text: 683 Core programs with 592 inline definitions: 7 contain a prefix entry and differ in the attribute only, the others are identical
+interpreter: 35680 calls agree with the oracle
+differential: opt-level 0  C -O0: 8906664 cases agree
+differential: opt-level 1  C -O1: 17266664 cases agree
+differential: opt-level 2  C -O2: 17266664 cases agree
+differential: opt-level 3 -Ccodegen-units=1 C -O3: 96466664 cases agree
+differential: opt-level 3 -Ccodegen-units=16 C -O3: 17266664 cases agree
+differential: opt-level 3 -Cdebug-assertions=on -Coverflow-checks=on C -O2: 17266664 cases agree
+differential: opt-level 3 -Ctarget-cpu=native C -O3: 17266664 cases agree
+differential: opt-level s  C -Os: 17266664 cases agree
+differential: opt-level z  C -Os: 17266664 cases agree
+differential: 226239976 cases in all
+ACCEPT: all checks passed

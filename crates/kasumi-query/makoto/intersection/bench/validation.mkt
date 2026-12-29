@@ -1,0 +1,446 @@
+fn check_rows() -> bool
+    uses io
+{
+    let mut seed = 726u32;
+    let mut i = 0usize;
+    let mut day = 1u32;
+    let mut last = 470usize;
+    while i < 100000
+        invariant i <= 100000
+        decreases 100000 - i
+    {
+        if i == last {
+            day = day +% 1;
+            let rate = if day <= 50 { 600usize } else { 1400usize };
+            last = last +% rate +% 65 *% (((day -% 1) % 5) as usize) -% 130;
+        }
+        seed = seed *% 1664525 +% 1013904223;
+        let expected = (seed >> 4) % 100;
+        let delayed = if expected <= 4 && day > 2 {
+            day - 2
+        } else if expected <= 24 && day > 1 {
+            day - 1
+        } else {
+            day
+        };
+        let row = record(i, 0);
+        if row[0] != delayed || fixture_draw(i) != seed >> 4 || day != fixture_arrival(i) {
+            print_uint(i as u64);
+            println();
+            return false;
+        }
+        i = i + 1;
+    }
+    day == 100 && last == 100000
+}
+
+// Append to model.mkt in a stand-alone Makoto binary.
+fn lm_consistent(out: &[u32], id: u32) -> bool
+    requires out.len() == 34
+{
+    let mut covered = out[0] <= id && id <= out[1];
+    let mut k = 1usize;
+    while k < 17
+        invariant k >= 1 && k <= 17
+        decreases 17 - k
+    {
+        let x = out[2 * k];
+        let y = out[2 * k + 1];
+        if x <= y {
+            if x != y || (out[0] <= x && x <= out[1]) {
+                return false;
+            }
+            if k > 1 && (out[2 * k - 2] >= x || out[2 * k - 2] != out[2 * k - 1]) {
+                return false;
+            }
+            if x == id {
+                covered = true;
+            }
+        } else if x != 1 || y != 0 {
+            return false;
+        }
+        k = k + 1;
+    }
+    covered
+}
+
+fn lm_record(i: u32, mode: usize) -> [u32; 2] {
+    if mode == 0 {
+        return [i / 5, i];
+    }
+    if mode == 1 {
+        return [i, i];
+    }
+    if mode == 2 {
+        return [4294967295u32 -% i, 4294967295u32 -% (31u32 *% i)];
+    }
+    return [(221u32 *% i) % 263, (29989u32 *% i) % 100003];
+}
+
+fn lm_stream(mode: usize) -> bool {
+    let mut m = [0u32; 294];
+    let mut r = [0u32; 34];
+    let mut i = 0u32;
+    while i < 1200
+        invariant i <= 1200
+        decreases 1200 - i
+    {
+        let row = lm_record(i, mode);
+        observe(&mut m, row[0], row[1]);
+        i = i + 1;
+    }
+    if m[0] != 64 {
+        return false;
+    }
+    let mut j = 0u32;
+    while j < 1200
+        invariant j <= 1200
+        decreases 1200 - j
+    {
+        let row = lm_record(j, mode);
+        let x = row[0];
+        let id = row[1];
+        predict(&m, x, x, &mut r);
+        if !lm_consistent(&r, id) {
+            return false;
+        }
+        predict(&m, 0, x, &mut r);
+        if !lm_consistent(&r, id) {
+            return false;
+        }
+        predict(&m, x, 4294967295, &mut r);
+        if !lm_consistent(&r, id) {
+            return false;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+fn model_tests() -> u8
+    uses io
+{
+    let mut m = [0u32; 294];
+    let mut r = [0u32; 34];
+    predict(&m, 0, 4294967295, &mut r);
+    if r[0] != 1 || r[1] != 0 || lm_consistent(&r, 0) {
+        return 1;
+    }
+    if width(1, 0) != 0 || width(0, 4294967295) != 4294967295 {
+        return 2;
+    }
+    if lm_remote(4096, 0, 0) || !lm_remote(4097, 0, 0) {
+        return 3;
+    }
+    if lm_remote(0, 40000, 50000) || !lm_remote(0, 40001, 50000) {
+        return 4;
+    }
+
+    // A stale exception may repeat. Query output must include it once.
+    observe(&mut m, 10, 32768);
+    observe(&mut m, 10, 90000);
+    observe(&mut m, 10, 300);
+    observe(&mut m, 10, 300);
+    observe(&mut m, 10, 7000);
+    predict(&m, 10, 10, &mut r);
+    if m[1] != 4
+        || r[0] != 32768
+        || r[1] != 32768
+        || r[2] != 300
+        || r[4] != 7000
+        || r[6] != 90000
+        || r[8] <= r[9] {
+        return 5;
+    }
+    predict(&m, 11, 10, &mut r);
+    if r[0] != 1 || r[1] != 0 || r[2] != 1 || r[3] != 0 {
+        return 6;
+    }
+
+    // All 16 exception slots, then overflow must widen the main hull.
+    let mut full = [0u32; 294];
+    observe(&mut full, 77, 0);
+    let mut n = 0u32;
+    while n < 16
+        invariant n <= 16
+        decreases 16 - n
+    {
+        observe(&mut full, 77, 50000 - n);
+        n = n + 1;
+    }
+    predict(&full, 77, 77, &mut r);
+    if full[1] != 16
+        || r[0] != 0
+        || r[1] != 0
+        || r[2] != 49985
+        || r[32] != 50000
+        || !lm_consistent(&r, 50000) {
+        return 7;
+    }
+    observe(&mut full, 77, 4294967295);
+    predict(&full, 77, 77, &mut r);
+    if full[1] != 16 || r[0] != 0 || r[1] != 4294967295 || r[2] <= r[3] {
+        return 8;
+    }
+
+    // All 64 pair costs tie. The first pair must win.
+    let mut ties = [0u32; 294];
+    let mut t = 0u32;
+    while t < 65
+        invariant t <= 65
+        decreases 65 - t
+    {
+        observe(&mut ties, t, t);
+        t = t + 1;
+    }
+    predict(&ties, 1, 1, &mut r);
+    if ties[0] != 64 || r[0] != 0 || r[1] != 1 {
+        return 9;
+    }
+    if !lm_stream(0) || !lm_stream(1) || !lm_stream(2) || !lm_stream(3) {
+        return 10;
+    }
+    print_str(
+        "Per-field checks passed, including 14400 coverage probes and the exception, merge and boundary cases.",
+    );
+    println();
+    0
+}
+
+fn verify_index(a: &mut [u64], b: &mut [u64], s: usize, d: usize) -> bool
+    uses io
+    requires a.len() == 50000 && b.len() == 50000 && d < 4
+{
+    let mut raw = [0u64; 50000];
+    let mut i = 0usize;
+    while i < 100000
+        invariant i <= 100000
+        decreases 100000 - i
+    {
+        let values = record(i, s);
+        let x = if s == 8 { if i % 2 == 0 { 4294967295u32 } else { 0u32 } } else { values[d] };
+        let packed = ((x as u64) << 32) | (i as u64);
+        posting_set(&mut a, &mut b, i, packed);
+        if i < 50000 {
+            raw[i] = x as u64;
+        } else {
+            raw[i - 50000] = raw[i - 50000] | ((x as u64) << 32);
+        }
+        i = i + 1;
+    }
+    sort_postings(&mut a, &mut b);
+    let mut j = 1usize;
+    while j < 100000
+        invariant j >= 1 && j <= 100000
+        decreases 100000 - j
+    {
+        if posting_get(&a, &b, j - 1) >= posting_get(&a, &b, j) {
+            return false;
+        }
+        j = j + 1;
+    }
+    let mut q = 0usize;
+    let mut total = 0usize;
+    while q < 36
+        invariant q <= 36
+        decreases 36 - q
+    {
+        let mut mask = [0u64; 1563];
+        let f = query(q, s);
+        let lo = if q < 32 {
+            f[d * 2]
+        } else if q == 34 {
+            4294967295u32
+        } else if q == 35 {
+            1u32
+        } else {
+            0u32
+        };
+        let hi = if q < 32 {
+            f[d * 2 + 1]
+        } else if q == 34 || q == 32 {
+            4294967295u32
+        } else {
+            0u32
+        };
+        let found = postings(&a, &b, lo, hi, &mut mask);
+        let mut n = 0usize;
+        let mut k = 0usize;
+        while k < 100000
+            invariant k <= 100000
+            decreases 100000 - k
+        {
+            let x = if k < 50000 { raw[k] as% u32 } else { (raw[k - 50000] >> 32) as% u32 };
+            let hit = x >= lo && x <= hi;
+            if hit != (((mask[k / 64] >> ((k % 64) as% u32)) & 1) == 1) {
+                return false;
+            }
+            if hit {
+                n = n +% 1;
+            }
+            k = k + 1;
+        }
+        if found != n || mask[1562] >> 32 != 0 {
+            return false;
+        }
+        if q < 32 {
+            total = total +% found;
+        }
+        q = q + 1;
+    }
+    print_uint(s as u64);
+    print_str(",");
+    print_uint(d as u64);
+    print_str(",");
+    print_uint(total as u64);
+    println();
+    true
+}
+
+fn posting_tests() -> u8
+    uses io
+{
+    let mut a = [0u64; 50000];
+    let mut b = [0u64; 50000];
+    let mut s = 0usize;
+    while s < 9
+        invariant s <= 9
+        decreases 9 - s
+    {
+        let mut d = 0usize;
+        while d < dimensions(s) && d < 4
+            invariant d <= 4
+            decreases 4 - d
+        {
+            let ok = verify_index(&mut a, &mut b, s, d);
+            if !ok {
+                return 1;
+            }
+            d = d + 1;
+        }
+        s = s + 1;
+    }
+    0
+}
+
+// Recreate the original archived ordered workload, including the two
+// untimed warmups and each of the three query shapes. Count accesses
+// for returning bodies separately from scans that find their IDs.
+fn calibration() -> bool
+    uses io
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, 0, 1);
+    let mut mask = [0u64; 1563];
+    let mut reference = [0u64; 1563];
+    let mut shape = 0usize;
+    print_str("shape,queries,results,full_with_copy,learned_with_copy,joint_with_copy,postings");
+    println();
+    while shape < 3
+        invariant shape <= 3
+        decreases 3 - shape
+    {
+        let mut stats = [[0u64; 5]; 4];
+        let mut i = 0usize;
+        while i < 26
+            invariant i <= 26
+            decreases 26 - i
+        {
+            if i == 2 {
+                stats = [[0u64; 5]; 4];
+            }
+            let mut q = query(i, 0);
+            if shape == 1 {
+                q[1] = q[1] +% 2;
+            }
+            if shape == 2 {
+                q[0] = q[0] +% 100;
+                q[1] = q[0];
+            }
+            let mut arm = 0usize;
+            while arm < 4
+                invariant arm <= 4
+                decreases 4 - arm
+            {
+                let ok = execute(
+                    &rows,
+                    &tail,
+                    &a,
+                    &b,
+                    &models,
+                    1,
+                    q,
+                    arm,
+                    &mut mask,
+                    &mut stats[arm],
+                );
+                if !ok {
+                    return false;
+                }
+                let mut k = 0usize;
+                while k < 1563
+                    invariant k <= 1563
+                    decreases 1563 - k
+                {
+                    if arm == 0 {
+                        reference[k] = mask[k];
+                    }
+                    if mask[k] != reference[k] {
+                        return false;
+                    }
+                    k = k + 1;
+                }
+                arm = arm + 1;
+            }
+            i = i + 1;
+        }
+        let hits = stats[3][1];
+        if stats[1][0] != stats[2][0] || stats[0][0] != 2400000 {
+            return false;
+        }
+        let reads = hits +% stats[1][0];
+        print_uint(shape as u64);
+        column(24);
+        column(hits);
+        column(hits +% stats[0][0]);
+        column(reads);
+        column(hits +% stats[2][0]);
+        column(stats[3][1]);
+        println();
+        if shape == 0 && (hits != 25182 || reads != 113205) {
+            return false;
+        }
+        if shape == 2 && (hits != 0 || reads != 0) {
+            return false;
+        }
+        shape = shape + 1;
+    }
+    true
+}
+fn main() -> u8
+    uses io
+{
+    let days = check_rows();
+    if !days {
+        return 1;
+    }
+    let original = calibration();
+    if !original {
+        return 2;
+    }
+    let verified = model_tests();
+    if verified != 0 {
+        return 3;
+    }
+    let passed = posting_tests();
+    if passed != 0 {
+        return 4;
+    }
+    print_str("All posting bitmap comparisons passed.");
+    println();
+    0
+}

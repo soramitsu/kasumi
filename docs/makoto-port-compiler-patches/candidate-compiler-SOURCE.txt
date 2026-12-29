@@ -1,0 +1,14 @@
+CANDIDATE, not the installed toolchain. Release build of commit ae6d4a354de29cef5627f6e843c7a30dc7314fe5468a70a5dbfe29970723b8f7
+of the Makoto checkout with six patches, in order:
+f4605116e4fce968e2af67872492aaac3548b86e5a856994d84bd710c6812473  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/soundness/0001-release-big-integers-in-grouped-comparisons.patch
+42aaa56eb109480361964a7398aca9e484dd0c34748dc7aa638a1149ed3ca47a  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/soundness/0002-follow-only-64-bit-values-in-the-prefix-skip.patch
+d653e4acb94ce66104bdcacef738a6e0562cd7e1eea9add1f38872cd72c9cf87  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/extra-reads/0002a-test-the-guards-beside-a-skipped-prefix.patch
+7859aa778aed88e4b733899605674a593e5acea75ba6752f5fed92c82f539307  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/skipped-faults/0002b-test-the-fault-check-of-a-skipped-prefix.patch
+93b7a70d6d5df09145b427bd014813ba28640efc647633b35aadbc00b2b221b1  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/range-order/0004-order-two-byte-ranges-with-memcmp.patch
+9f250c427421ed9b67c3cc9e57eb385cf24476e84e28f04e5cffaf54f15df5f3  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/range-order/0005-compare-sixteen-bytes-inline.patch
+0001 to 0002b are in the live checkout, uncommitted. 0004 is accepted and held. 0005 waits for review.
+Built from /private/tmp/claude-501/s/487294313792/scratchpad/cgen/snap/candidate (scratch commit 0666fe3f8e17d13b5b7cbdde9802a45b03dcf3c4)
+with cargo build --release --locked --offline -p kamotsu -p makotoc.
+44f17058950ed7db5c85acb3fe5d785ff1300d2a1c0e16f050567f622cea8ebc  kamotsu
+335b98c13317a4117310e1c2e5294eb9dc5a7c68c58562f85a75042c00b3f75d  makotoc
+This build replaced the withdrawn one with 0003, which is kept in /private/tmp/claude-501/s/487294313792/scratchpad/compiler-0003-defective for comparison only.

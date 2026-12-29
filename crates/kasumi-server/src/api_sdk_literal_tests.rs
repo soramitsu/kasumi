@@ -43,7 +43,7 @@ async fn native_sdk_query_feed_schema_preserve_literal_values_and_admission() {
         rcgen::KeyUsagePurpose::KeyCertSign,
         rcgen::KeyUsagePurpose::DigitalSignature,
     ];
-    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
     let ca_pem = ca.self_signed(&ca_key).unwrap().pem().into_bytes();
     let issuer = rcgen::Issuer::new(ca, ca_key);
     let identity = || {
@@ -53,7 +53,7 @@ async fn native_sdk_query_feed_schema_preserve_literal_values_and_admission() {
             rcgen::ExtendedKeyUsagePurpose::ClientAuth,
         ];
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = params.signed_by(&key, &issuer).unwrap();
         TlsIdentity::from_pem(certificate.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap()
     };

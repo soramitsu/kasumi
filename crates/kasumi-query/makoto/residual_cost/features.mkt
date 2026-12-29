@@ -1,0 +1,246 @@
+// A stop code < n means failure at that zero-based field. Code n passes.
+// This is logical work. The generated machine code may combine comparisons.
+fn stop_at(v: [u32; 4], q: [u32; 8], n: usize) -> u32
+    requires n >= 1 && n <= 4
+    ensures result <= n as u32
+{
+    if v[0] < q[0] || v[0] > q[1] {
+        return 0;
+    }
+    if n > 1 && (v[1] < q[2] || v[1] > q[3]) {
+        return 1;
+    }
+    if n > 2 && (v[2] < q[4] || v[2] > q[5]) {
+        return 2;
+    }
+    if n > 3 && (v[3] < q[6] || v[3] > q[7]) {
+        return 3;
+    }
+    n as u32
+}
+fn expand(count: u32, size: usize, observations: usize) -> u32 {
+    if observations == 0 {
+        return 0;
+    }
+    (((count as u64) *% (size as u64) +% ((observations / 2) as u64))
+        / (observations as u64)) as% u32
+}
+// Make a list of physical spans in execution order. Each entry stores
+// the first row and the exclusive cumulative rank of the last row.
+// Only partial leaves feed accept(). Direct covers are separate.
+fn intervals(
+    h: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    arm: usize,
+    least: u32,
+    spans: &mut [[u32; 2]],
+) -> [u32; 2]
+    requires n >= 1 && n <= 4 && h.len() == 128 && spans.len() == 128
+{
+    if arm == 0 || arm == 4 {
+        let count = if arm == 0 { 100000u32 } else { least };
+        spans[0] = [0, count];
+        return [count, 0];
+    }
+    let mut total = 0u32;
+    let mut accepted = 0u32;
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < 128
+        invariant i <= 128 && j <= i
+        decreases 128 - i
+    {
+        let leaf = h[i];
+        let kind = regions::decide(leaf, q, n);
+        let size = leaf[1] -% leaf[0];
+        if kind == 1 {
+            total = total +% size;
+            spans[j] = [leaf[0], total];
+            j = j + 1;
+        }
+        if kind == 2 {
+            accepted = accepted +% size;
+        }
+        i = i + 1;
+    }
+    [total, accepted]
+}
+// 1000, bodies, field tests after the first, writes, changes in stop
+// code, jumps across 1024-row blocks, directly covered IDs, unused.
+// In sample mode take adjacent pairs at the midpoints of equal strata.
+// The census visits each rank once and is for calibration and audit only.
+fn residuals(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    h: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    cuts: [usize; 8],
+    info: [u32; 8],
+    arm: usize,
+    census: bool,
+) -> [u32; 8]
+    requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 4 && b.len() == 4
+    requires n >= 2 && n <= 4 && h.len() == 128
+{
+    let mut spans = [[0u32; 2]; 128];
+    let count = intervals(&h, n, q, arm, info[2], &mut spans);
+    let size = count[0] as usize;
+    let d = info[6] as usize;
+    if d >= n || size > 100000 {
+        return [0; 8];
+    }
+    let complete = census || size <= 32;
+    let m = if complete { size } else { 32usize };
+    let mut last = 0usize;
+    let mut code = 0u32;
+    let mut extra = 0u32;
+    let mut marks = 0u32;
+    let mut changes = 0u32;
+    let mut jumps = 0u32;
+    let mut k = 0usize;
+    let mut j = 0usize;
+    while j < m
+        invariant j <= m && k <= 128
+        decreases m - j
+    {
+        let mut rank = j;
+        if !complete && size > 32 {
+            rank = (((2 *% (j / 2) +% 1) *% (size - 1)) / 32) +% j % 2;
+        }
+        let mut id = rank;
+        if arm == 4 {
+            let at = cuts[2 * d] +% rank;
+            if at >= cuts[2 * d + 1] {
+                return [0; 8];
+            }
+            if at >= 100000 {
+                return [0; 8];
+            }
+            id = driver_row(&a[d], &b[d], at);
+        } else {
+            while k < 128 && (spans[k][1] as usize) <= rank
+                invariant k <= 128
+                decreases 128 - k
+            {
+                k = k + 1;
+            }
+            if k >= 128 {
+                return [0; 8];
+            }
+            let prior = if k == 0 { 0u32 } else { spans[k - 1][1] };
+            id = (spans[k][0] as usize) +% rank -% (prior as usize);
+        }
+        if id >= 100000 {
+            return [0; 8];
+        }
+        let v = if id < 50000 { rows[id] } else { tail[id - 50000] };
+        let stop = stop_at(v, q, n);
+        if stop == n as u32 {
+            marks = marks +% 1;
+            extra = extra +% ((n - 1) as u32);
+        } else {
+            extra = extra +% stop;
+        }
+        if j > 0 && (complete || j % 2 == 1) {
+            if stop != code {
+                changes = changes +% 1;
+            }
+            if id / 1024 != last / 1024 {
+                jumps = jumps +% 1;
+            }
+        }
+        last = id;
+        code = stop;
+        j = j + 1;
+    }
+    if !complete && size > 32 {
+        extra = expand(extra, size, 32);
+        marks = expand(marks, size, 32);
+        changes = expand(changes, size - 1, 16);
+        jumps = expand(jumps, size - 1, 16);
+    }
+    let res = [1000, count[0], extra, marks, changes, jumps, count[1], 0];
+    return res;
+}
+// Alternative accounts for the known pass on the driver and estimates
+// every other field as an independent draw from its global histogram.
+// Retain block jumps to keep the same locality information.
+fn marginal(x: [u32; 8], n: usize, cuts: [usize; 8], driver: usize) -> [u32; 8]
+    requires n >= 2 && n <= 4
+{
+    let mut v = x;
+    let mut live = 100000u32;
+    let mut extra = 0u32;
+    let mut agree = 0u32;
+    let mut i = 0usize;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        if i > 0 {
+            extra = extra +% live;
+        }
+        let a = cuts[2 * i];
+        let b = cuts[2 * i + 1];
+        let p = if i == driver { 100000usize } else { if b > a { b - a } else { 0usize } };
+        let left = expand(live, p, 100000);
+        let fail = live -% left;
+        agree = agree +% expand(fail, fail as usize, 100000);
+        live = left;
+        i = i + 1;
+    }
+    agree = agree +% expand(live, live as usize, 100000);
+    let r = x[1] as usize;
+    v[2] = expand(extra, r, 100000);
+    v[3] = expand(live, r, 100000);
+    v[4] = if agree < 100000 && r > 0 { expand(100000 - agree, r - 1, 100000) } else { 0u32 };
+    v
+}
+fn bitmap_inputs(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    n: usize,
+    cuts: [usize; 8],
+    total: u32,
+) -> [u32; 8]
+    requires a.len() == 4 && b.len() == 4 && n >= 2 && n <= 4
+{
+    let mut same = 0u32;
+    let mut i = 0usize;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        let lo = cuts[2 * i];
+        let end = cuts[2 * i + 1];
+        if end > 100000 || lo > 100000 {
+            return [0; 8];
+        }
+        let m = sample_ids(&a[i], &b[i], lo, end);
+        same = same +% m[0];
+        i = i + 1;
+    }
+    [1000, total -% same, same, 1000 * ((n - 1) as u32), 0, 0, 0, 0]
+}
+fn predict_ps(x: [u32; 8], w: [u32; 8]) -> u64 {
+    let mut cost = 0u64;
+    let mut i = 0usize;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        cost = cost +% (x[i] as u64) * (w[i] as u64);
+        i = i + 1;
+    }
+    cost
+}
+fn driver_row(lo: &[u64], hi: &[u64], rank: usize) -> usize {
+    if lo.len() != 50000 || hi.len() != 50000 || rank >= 100000 {
+        return 100000;
+    }
+    (posting_get(&lo, &hi, rank) as% u32) as usize
+}

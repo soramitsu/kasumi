@@ -1,0 +1,10 @@
+CANDIDATE, not the installed toolchain. Release build of the Makoto checkout
+Base     2388a218ee3be01b468c52d540774907f81b65347ef284300b29c8516c4f9e49 (branch std-uint-and-bigint)
+Patches  in order:
+93b7a70d6d5df09145b427bd014813ba28640efc647633b35aadbc00b2b221b1  /Users/mtakemiya/dev/kasumi/docs/makoto-port-compiler-patches/patches/range-order/0004-order-two-byte-ranges-with-memcmp.patch
+Tree     /private/tmp/claude-501/s/929253801893/scratchpad/compiler/src-0004
+Command  CARGO_TARGET_DIR=/private/tmp/claude-501/s/929253801893/scratchpad/compiler/target-src-0004-release cargo build --release --locked --offline -p kamotsu -p makotoc
+Tools    rustc 1.95.0 (59807616e 2026-04-14), cargo 1.95.0 (f2d3ce0bd 2026-03-21), Apple clang version 21.0.0 (clang-2100.4.1.1)
+Built    Wed Dec 23 16:51:59 JST 2026
+1ea452eb68be6ba0f7e82be09f3f1d68faeae8dc8299d296e1982a6d460176d7  kamotsu
+7b160763d9e8b8b654d3e35f680cb72dabd8f67069a47a8ca63cca5cee89fec2  makotoc

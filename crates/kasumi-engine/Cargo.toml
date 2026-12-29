@@ -9,6 +9,14 @@ description = "Document execution, resource admission and recovery for Kasumi."
 
 [features]
 default = []
+learned-scan = ["kasumi-query/learned-scan"]
+makoto-tuples = ["kasumi-query/makoto-tuples"]
+makoto-seek = ["kasumi-query/makoto-seek"]
+makoto-decimal = ["kasumi-query/makoto-decimal"]
+makoto-exact = ["kasumi-query/makoto-exact"]
+makoto-rank = ["kasumi-query/makoto-rank"]
+makoto-counts = ["kasumi-query/makoto-counts"]
+makoto-pages = ["kasumi-store/makoto-pages"]
 test-utils = ["kasumi-store/test-utils", "kasumi-raft/test-utils"]
 
 [dependencies]

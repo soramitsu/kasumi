@@ -1,0 +1,14 @@
+Independent counts
+     Makotoc  front end checked holdout 0.1.0 (2 source files; Core sha256:a29d8e12090c7c6c3ae313e18c2434af20165c956a117e8b8e6e9c24c4384627)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 178 goals
+          cc  built 33592 bytes under recipe cc-macos-arm64/1 (sha256:8df9d07dc6596db59129f162571fa96c2e4ce5ccd8aac7bb0c74d5fbce383aa0); a second build reproduced the bytes
+Address, row and predicate comparisons
+     Makotoc  front end checked holdout 0.1.0 (2 source files; Core sha256:3f12deef531e37cc5c803777ead2d3025e4652c7524365372235642ca549bd6c)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 198 goals
+          cc  built 33672 bytes under recipe cc-macos-arm64/1 (sha256:8df9d07dc6596db59129f162571fa96c2e4ce5ccd8aac7bb0c74d5fbce383aa0); a second build reproduced the bytes
+12,13,3,100000,16
+14,15,4,100000,16
+16,17,3,100000,16
+18,19,4,100000,16

@@ -1,0 +1,63 @@
+// The all-plan experiment uses the same margin against work and extends
+// the set of challengers. Mode 0 is the timed path, 1 substitutes global
+// marginal probabilities, 2 enumerates all residual outcomes offline.
+fn price_all(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    cuts: [usize; 8],
+    info: [u32; 8],
+    mode: usize,
+) -> [u64; 8]
+    requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 4 && b.len() == 4
+    requires models.len() == 4 && fixed.len() == 128 && tree.len() == 128 && n >= 2 && n <= 4
+{
+    let w = rates();
+    let z = extra_rates();
+    let prices = [w[2], z[0], z[1], w[0], w[1], z[2], w[3], z[3]];
+    let mut cost = [0u64; 8];
+    let mut arm = 0usize;
+    while arm < 8
+        invariant arm <= 8
+        decreases 8 - arm
+    {
+        let mut v = if arm == 3 {
+            bitmap_inputs(&a, &b, n, cuts, info[3])
+        } else if arm == 1 || arm == 2 || arm == 7 {
+            window_rows(&rows, &tail, &a, &b, &models, &tree, n, q, cuts, info, arm, mode == 2)
+        } else if arm == 5 {
+            residuals(&rows, &tail, &a, &b, &fixed, n, q, cuts, info, 5, mode == 2)
+        } else {
+            residuals(&rows, &tail, &a, &b, &tree, n, q, cuts, info, arm, mode == 2)
+        };
+        if v[0] == 0 {
+            return [0; 8];
+        }
+        if mode == 1 && arm != 3 {
+            let field = if arm == 4 { info[6] as usize } else { 4usize };
+            v = marginal(v, n, cuts, field);
+        }
+        cost[arm] = predict_ps(v, prices[arm]);
+        arm = arm + 1;
+    }
+    cost
+}
+fn expand_search(n: usize, units: u32) -> bool {
+    n >= 2 && units >= 1024
+}
+fn ranked_choice(cost: [u64; 8], work: usize) -> usize
+    requires work < 8
+    ensures result < 8
+{
+    let best = routing::pick(cost);
+    if cost[best] == 0 || cost[best] >= cost[work] {
+        return work;
+    }
+    if cost[work] - cost[best] > 2000000 + cost[best] / 20 { best } else { work }
+}

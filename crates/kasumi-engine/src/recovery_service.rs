@@ -568,7 +568,7 @@ impl Database {
             database: self.clone(),
             command,
             term,
-            _reservation: reservation,
+            reservation,
             _registration: registration,
         };
         let result = tokio::time::timeout(Duration::from_secs(10), tokio::spawn(worker.run()))
@@ -613,7 +613,7 @@ impl Database {
         } else {
             0
         };
-        let _reservation = self.admission().reserve(
+        let mut reservation = self.admission().reserve(
             workspace
                 .checked_add((MAX_RECOVERY_RECORD_BYTES * 4) as u64)
                 .ok_or_else(|| {
@@ -788,6 +788,10 @@ impl Database {
                 ));
             }
         }
+        recovery::route::preflight(state, operation, current.document_resolver(), |bytes| {
+            reservation.reserve_additional(bytes)
+        })
+        .map_err(source_read_error)?;
         let input = match operation.phase {
             RecoveryPhase::Prepare | RecoveryPhase::StopTarget | RecoveryPhase::FenceSource => {
                 let action = recovery::issuer_action(operation, operation.phase)?;
@@ -1096,13 +1100,41 @@ struct RecoveryProposal {
     database: Arc<Database>,
     command: RecoveryCommand,
     term: u64,
-    _reservation: Reservation,
+    reservation: Reservation,
     _registration: WorkRegistration,
 }
 impl RecoveryProposal {
+    fn preflight_effect(&mut self) -> Result<()> {
+        let RecoveryMutation::BeginEffect {
+            operation_id,
+            phase_id,
+            effect,
+            ..
+        } = &self.command.mutation
+        else {
+            return Ok(());
+        };
+        let current = self.database.engine.generation()?;
+        let state = &current.state;
+        let operation = state
+            .recovery_control
+            .operations
+            .get(&operation_id.to_string())
+            .ok_or_else(|| error(ErrorCode::NotFound, "recovery operation absent"))?;
+        recovery::route::preflight_effect(
+            state,
+            operation,
+            *phase_id,
+            *effect,
+            current.document_resolver(),
+            |bytes| self.reservation.reserve_additional(bytes),
+        )
+        .map_err(source_read_error)
+    }
+
     async fn run(mut self) -> anyhow::Result<Result<RecoveryRecord>> {
         let _gate = self.database.proposal_gate.clone().lock_owned().await;
-        let authorization = &mut self.command.authorization;
+        let authorization = &self.command.authorization;
         if let Err(error) = self
             .database
             .recovery_release(
@@ -1114,6 +1146,12 @@ impl RecoveryProposal {
         {
             return Ok(Err(error));
         }
+        // The topology may have changed since planning or before a restart.
+        // Recheck under the proposal gate, before consuming a dispatch ticket.
+        if let Err(error) = self.preflight_effect() {
+            return Ok(Err(error));
+        }
+        let authorization = &mut self.command.authorization;
         authorization.admitted_at_ms = self.database.lifecycle_now()?;
         if authorization.admitted_at_ms >= authorization.expires_at_ms {
             return Ok(Err(error(

@@ -1,0 +1,21 @@
+--- a/crates/kasumi-query/src/group_counts/request.rs
++++ b/crates/kasumi-query/src/group_counts/request.rs
+@@ -27,17 +27,13 @@
+ fn ranked<const RUST: bool>(request: &QueryRequest) -> bool {
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        // An unlimited request ignores the sort word, even on a group sort.
+-        if request.limit.is_none() {
+-            return inline::makoto_6kasumi_7request_ranks(0, 0) == 1;
+-        }
+         // No short or missing field can start with the eight-byte prefix.
+         let head = request
+             .sort
+             .first()
+             .and_then(|key| key.field.as_bytes().first_chunk())
+             .map_or(0, |bytes| u64::from_be_bytes(*bytes));
+-        return inline::makoto_6kasumi_7request_ranks(1, head) == 1;
++        return inline::makoto_6kasumi_7request_ranks(u8::from(request.limit.is_some()), head) == 1;
+     }
+     request.limit.is_none()
+         || request

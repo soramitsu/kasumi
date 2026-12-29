@@ -8,6 +8,9 @@ use crate::group::FileKind;
 use crate::root::CompactionPhase;
 use std::collections::BTreeMap;
 
+#[path = "disk_reach_model_tests.rs"]
+mod reach_model;
+
 const SEGMENT_CAPACITY: u64 = 16 << 10;
 const ARENA_PAGES: u64 = 16;
 const ARENA_CAPACITY: u64 =

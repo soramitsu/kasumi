@@ -268,7 +268,7 @@ impl BlockEncoder {
         };
         let mut prefix_len = None;
         if allow_prefix {
-            prefix::encode_into(raw, &mut self.prefixed)?;
+            blocks::encode_into(raw, &mut self.prefixed)?;
             let candidate =
                 Self::compress(&mut self.table, &self.prefixed, &mut self.packed_prefix)?;
             // Charge the additional directory field. A tie keeps canonical rows.

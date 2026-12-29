@@ -1,0 +1,559 @@
+// Append to the F141 executors, slices fixture and race radix builder.
+// A horizon is a prefix of one query stream. Each timed pass starts
+// with an empty online directory and the same ready-to-query postings.
+fn horizon(i: usize) -> usize
+    requires i < 6
+{
+    let stops = [1usize, 8, 32, 128, 512, 2048];
+    stops[i]
+}
+
+// Preserve the original serial digest for direct comparison. The second
+// consumer reduces the same 1,563 words in eight independent lanes. These
+// are timing sinks only. The untimed oracle checks every bit separately.
+fn consume(mask: &[u64], prior: u64, lanes: bool) -> u64
+    requires mask.len() == 1563
+{
+    let mut stamp = prior;
+    let mut i = 0usize;
+    if lanes {
+        let mut a = 0u64;
+        let mut b = 0u64;
+        let mut c = 0u64;
+        let mut d = 0u64;
+        let mut e = 0u64;
+        let mut f = 0u64;
+        let mut g = 0u64;
+        let mut h = 0u64;
+        while i <= 1552
+            invariant i <= 1560
+            decreases 1560 - i
+        {
+            a = a +% mask[i];
+            b = b +% mask[i + 1];
+            c = c +% mask[i + 2];
+            d = d +% mask[i + 3];
+            e = e +% mask[i + 4];
+            f = f +% mask[i + 5];
+            g = g +% mask[i + 6];
+            h = h +% mask[i + 7];
+            i = i + 8;
+        }
+        stamp = stamp *% 37
+            +% a
+            +% b *% 3
+            +% c *% 5
+            +% d *% 7
+            +% e *% 11
+            +% f *% 13
+            +% g *% 17
+            +% h *% 19;
+    }
+    while i < 1563
+        invariant i <= 1563
+        decreases 1563 - i
+    {
+        stamp = stamp *% 37 +% mask[i];
+        i = i + 1;
+    }
+    stamp
+}
+
+// Evaluate the original polynomial on sparse masks. A zero block still
+// contributes sixteen factors of 37. Read every word before taking that
+// shortcut, and use the original recurrence for nonempty blocks and tails.
+fn blocked_digest(mask: &[u64], prior: u64) -> u64
+    requires mask.len() == 1563
+{
+    let square = 37u64 *% 37;
+    let fourth = square *% square;
+    let eighth = fourth *% fourth;
+    let stride = eighth *% eighth;
+    let mut stamp = prior;
+    let mut i = 0usize;
+    while i <= 1547 && i + 15 < mask.len()
+        invariant i <= 1563
+        decreases 1563 - i
+    {
+        let a = mask[i] | mask[i + 1] | mask[i + 2] | mask[i + 3];
+        let b = mask[i + 4] | mask[i + 5] | mask[i + 6] | mask[i + 7];
+        let c = mask[i + 8] | mask[i + 9] | mask[i + 10] | mask[i + 11];
+        let d = mask[i + 12] | mask[i + 13] | mask[i + 14] | mask[i + 15];
+        if (a | b | c | d) == 0 {
+            stamp = stamp *% stride;
+        } else {
+            let mut j = 0usize;
+            while j < 16
+                invariant j <= 16
+                decreases 16 - j
+            {
+                stamp = stamp *% 37 +% mask[i + j];
+                j = j + 1;
+            }
+        }
+        i = i + 16;
+    }
+    while i < 1563 && i < mask.len()
+        invariant i <= 1563
+        decreases 1563 - i
+    {
+        stamp = stamp *% 37 +% mask[i];
+        i = i + 1;
+    }
+    stamp
+}
+
+// The same executor call is used in the preflight and in timed batches.
+// Exactly one active field, so both conventional plans visit one posting
+// for each hit. The caller resets the work counters once per sequence.
+fn issue(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    q: [u32; 8],
+    arm: usize,
+    state: &mut [[u32; 40]],
+    pool: &mut [[u64; 1563]],
+    mask: &mut [u64],
+    totals: &mut [u64],
+) -> bool
+    requires rows.len() == 50000 && tail.len() == 50000
+    requires a.len() == 4 && b.len() == 4 && mask.len() == 1563 && totals.len() == 3
+{
+    if arm == 8 {
+        let mut work = [0u64; 4];
+        let ok = online::select(&rows, &tail, 1, q, &mut state, &mut pool, &mut mask, &mut work);
+        totals[0] = totals[0] +% work[0];
+        totals[1] = totals[1] +% work[1];
+        return ok;
+    }
+    clear(&mut mask);
+    let mut stats = [0u64; 5];
+    if arm == 3 {
+        indexed(&a, &b, 1, q, &mut mask, &mut stats);
+    } else {
+        drive(&rows, &tail, &a, &b, 1, q, &mut mask, &mut stats);
+    }
+    totals[2] = totals[2] +% stats[1];
+    stats[0] == 0
+}
+
+// Save cumulative work and digests at every horizon and at the end
+// of a shorter sweep, including a two-key prefix. Each check starts
+// with the bitwise complement of the answer.
+fn checkpoints(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    qs: &[[u32; 8]],
+    s: usize,
+    pool: &mut [[u64; 1563]],
+    out: &mut [[u64; 5]],
+) -> bool
+    requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 4 && b.len() == 4
+    requires out.len() == 6
+{
+    let mut state = [[0u32; 40]; 4];
+    let mut mask = [0u64; 1563];
+    let mut expected = [0u64; 1563];
+    let mut totals = [0u64; 3];
+    let mut serial = 0u64;
+    let mut lanes = 0u64;
+    let plans = [3usize, 4, 8];
+    let mut step = 0usize;
+    let mut k = 0usize;
+    while k < qs.len()
+        invariant k <= qs.len() && step <= 6
+        decreases qs.len() - k
+    {
+        let q = qs[k];
+        clear(&mut expected);
+        let mut hits = 0u64;
+        let mut id = 0usize;
+        while id < 100000
+            invariant id <= 100000
+            decreases 100000 - id
+        {
+            let body = if id < 50000 { rows[id] } else { tail[id - 50000] };
+            if body[0] == q[0] {
+                mark(&mut expected, id as u32);
+                hits = hits +% 1;
+            }
+            id = id + 1;
+        }
+        if q[0] != q[1] || (s == 17 && hits != 1) {
+            return false;
+        }
+        let mut p = 0usize;
+        while p < 3
+            invariant p <= 3
+            decreases 3 - p
+        {
+            let mut w = 0usize;
+            while w < 1563
+                invariant w <= 1563
+                decreases 1563 - w
+            {
+                mask[w] = expected[w] ^ u64::MAX;
+                w = w + 1;
+            }
+            let mut work = [0u64; 3];
+            let ok = issue(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                q,
+                plans[p],
+                &mut state,
+                &mut pool,
+                &mut mask,
+                &mut work,
+            );
+            if !ok || mask != expected || (p < 2 && work[2] != hits) {
+                return false;
+            }
+            totals[0] = totals[0] +% work[0];
+            totals[1] = totals[1] +% work[1];
+            p = p + 1;
+        }
+        totals[2] = totals[2] +% hits;
+        let blocked = blocked_digest(&expected, serial);
+        serial = consume(&expected, serial, false);
+        if blocked != serial {
+            return false;
+        }
+        lanes = consume(&expected, lanes, true);
+        k = k + 1;
+        if step < 6 && (k == horizon(step) || k == qs.len()) {
+            out[step] = [totals[0], totals[1], totals[2], serial, lanes];
+            step = step + 1;
+        }
+    }
+    step > 0
+}
+
+// Choose repetitions before reading the clock. Reduce the number of
+// cold builds at short horizons. For single-hit postings, the cheaper
+// checksum warrants more repetitions to keep the timer resolution small.
+fn repeats(s: usize, arm: usize, lanes: bool, count: usize) -> usize
+    requires count >= 1 && count <= 2048
+{
+    let queries = if s == 17 && arm != 8 && lanes { 16384usize } else { 4096usize };
+    let passes = queries / count;
+    let limit = if s == 17 { 64usize } else { 128usize };
+    if arm == 8 && passes > limit { limit } else { passes }
+}
+
+fn sample(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    qs: &[[u32; 8]],
+    arm: usize,
+    lanes: bool,
+    pool: &mut [[u64; 1563]],
+    expected: [u64; 5],
+    passes: usize,
+    blocked: bool,
+) -> u64
+    uses time
+    requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 4 && b.len() == 4
+{
+    let mut mask = [0u64; 1563];
+    let digest = if lanes { expected[4] } else { expected[3] };
+    let begin = os_steady_ms();
+    let mut pass = 0usize;
+    while pass < passes
+        invariant pass <= passes
+        decreases passes - pass
+    {
+        let mut state = [[0u32; 40]; 4];
+        let mut totals = [0u64; 3];
+        let mut stamp = 0u64;
+        let mut k = 0usize;
+        while k < qs.len()
+            invariant k <= qs.len()
+            decreases qs.len() - k
+        {
+            let ok = issue(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                qs[k],
+                arm,
+                &mut state,
+                &mut pool,
+                &mut mask,
+                &mut totals,
+            );
+            if !ok {
+                return u64::MAX;
+            }
+            stamp = if blocked {
+                blocked_digest(&mask, stamp)
+            } else {
+                consume(&mask, stamp, lanes)
+            };
+            k = k + 1;
+        }
+        if stamp != digest {
+            return u64::MAX;
+        }
+        if arm == 8 {
+            if totals[0] != expected[0] || totals[1] != expected[1] {
+                return u64::MAX;
+            }
+        } else if totals[2] != expected[2] {
+            return u64::MAX;
+        }
+        pass = pass + 1;
+    }
+    let end = os_steady_ms();
+    if begin < 0 || end < begin {
+        return u64::MAX;
+    }
+    (end - begin) as u64
+}
+
+fn measure(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    qs: &[[u32; 8]],
+    s: usize,
+    lanes: bool,
+    pool: &mut [[u64; 1563]],
+    expected: [u64; 5],
+    trials: usize,
+) -> bool
+    uses io, time
+    requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 4 && b.len() == 4
+    requires qs.len() >= 1 && qs.len() <= 2048
+{
+    let orders = [[3usize, 4, 8], [4, 8, 3], [8, 3, 4], [3, 8, 4], [8, 4, 3], [4, 3, 8]];
+    let mut trial = 0usize;
+    while trial < trials
+        invariant trial <= trials
+        decreases trials - trial
+    {
+        let order = orders[trial % 6];
+        let mut slot = 0usize;
+        while slot < 3
+            invariant slot <= 3
+            decreases 3 - slot
+        {
+            let arm = order[slot];
+            let passes = repeats(s, arm, lanes, qs.len());
+            if passes < 2 || passes > 16384 {
+                return false;
+            }
+            let ms = sample(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                &qs,
+                arm,
+                lanes,
+                &mut pool,
+                expected,
+                passes,
+                false,
+            );
+            if ms > 1000000 {
+                return false;
+            }
+            let count = (passes as u64) *% (qs.len() as u64);
+            if count < 2 || count > 16384 {
+                return false;
+            }
+            print_uint(s as u64);
+            column(qs.len() as u64);
+            column(if lanes { 1u64 } else { 0u64 });
+            column(trial as u64);
+            column(arm as u64);
+            column(passes as u64);
+            column(ms);
+            column((ms * 1000000 + count / 2) / count);
+            column(if arm == 8 { expected[0] } else { 0u64 });
+            column(if arm == 8 { expected[1] } else { 0u64 });
+            column(if arm == 8 { 0u64 } else { expected[2] });
+            column(if lanes { expected[4] } else { expected[3] });
+            println();
+            slot = slot + 1;
+        }
+        trial = trial + 1;
+    }
+    true
+}
+
+fn points(s: usize, trials: usize, consumer: usize, last: usize) -> bool
+    uses io, time
+    requires last < 6
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut pool = [[0u64; 1563]; 40];
+    let mut i = 0usize;
+    while i < 100000
+        invariant i <= 100000
+        decreases 100000 - i
+    {
+        let v = record(i, if s == 17 { 12usize } else { 0usize });
+        if i < 50000 {
+            rows[i] = v;
+        } else {
+            tail[i - 50000] = v;
+        }
+        i = i + 1;
+    }
+    let built = build_postings(&rows, &tail, &mut a, &mut b, 1);
+    if !built {
+        return false;
+    }
+    let mut qs = [[0u32; 8]; 2048];
+    let mut seen = [0u64; 1563];
+    let count = horizon(last);
+    if count > 2048 {
+        return false;
+    }
+    let mut k = 0usize;
+    while k < count
+        invariant k <= count
+        decreases count - k
+    {
+        if s == 0 {
+            qs[k] = query(k, 0);
+        } else {
+            let at = (7919 * k + 431) % 100000;
+            let bit = 1u64 << ((at % 64) as u32);
+            if seen[at / 64] & bit != 0 {
+                return false;
+            }
+            seen[at / 64] = seen[at / 64] | bit;
+            let v = if at < 50000 { rows[at] } else { tail[at - 50000] };
+            qs[k] = [v[0], v[0], 0, 0, 0, 0, 0, 0];
+        }
+        k = k + 1;
+    }
+    let mut expected = [[0u64; 5]; 6];
+    let ok = checkpoints(&rows, &tail, &a, &b, &qs[0..count], s, &mut pool, &mut expected);
+    if !ok {
+        return false;
+    }
+    let mut j = 0usize;
+    while j <= last
+        invariant j <= 6
+        decreases 6 - j
+    {
+        let len = horizon(j);
+        if len == 0 || len > count {
+            return false;
+        }
+        let e = expected[j];
+        if trials == 0 {
+            print_uint(s as u64);
+            column(len as u64);
+            column(e[2]);
+            column(e[0]);
+            column(e[1]);
+            column(e[3]);
+            column(e[4]);
+            println();
+        } else {
+            let mut mode = 0usize;
+            while mode < 2
+                invariant mode <= 2
+                decreases 2 - mode
+            {
+                if consumer == 2 || consumer == mode {
+                    let passed = measure(
+                        &rows,
+                        &tail,
+                        &a,
+                        &b,
+                        &qs[0..len],
+                        s,
+                        mode == 1,
+                        &mut pool,
+                        e,
+                        trials,
+                    );
+                    if !passed {
+                        return false;
+                    }
+                }
+                mode = mode + 1;
+            }
+        }
+        j = j + 1;
+    }
+    true
+}
+
+// Sweep a single nonzero word across every block and the final tail.
+// A nonzero seed also catches a lost power of 37 in an all-zero block.
+fn digest_checks() -> bool {
+    let mut mask = [0u64; 1563];
+    let mut seed = u64::MAX;
+    if blocked_digest(&mask, seed) != consume(&mask, seed, false) {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < 1563
+        invariant i <= 1563
+        decreases 1563 - i
+    {
+        mask[i] = u64::MAX;
+        let serial = consume(&mask, seed, false);
+        if blocked_digest(&mask, seed) != serial {
+            return false;
+        }
+        seed = serial;
+        mask[i] = 0;
+        i = i + 1;
+    }
+    let full = [u64::MAX; 1563];
+    blocked_digest(&full, seed) == consume(&full, seed, false)
+}
+
+// pointbench [trials=6] [consumer=2] [scenario=99] [last=5]
+// Zero trials audits only. 0 rolling, 1 lanes, 2 both. Scenario 99 runs
+// 0 then 17. Last is the inclusive index into 1, 8, 32, 128, 512, 2048.
+fn main() -> u8
+    uses io, time, env
+{
+    let trials = race_arg(1, 6);
+    let consumer = race_arg(2, 2);
+    let s = race_arg(3, 99);
+    let last = race_arg(4, 5);
+    if trials > 99 || consumer > 2 || (s != 0 && s != 17 && s != 99) || last > 5 {
+        return 1;
+    }
+    if trials == 0 {
+        if !digest_checks() {
+            return 4;
+        }
+        print_str("scenario,horizon,hits,rows,build_rows,rolling_digest,lanes_digest");
+    } else {
+        print_str(
+            "scenario,horizon,consumer,trial,arm,passes,ms,mean_ns,rows,build_rows,postings,digest",
+        );
+    }
+    println();
+    if (s == 0 || s == 99) && !points(0, trials, consumer, last) {
+        return 2;
+    }
+    if (s == 17 || s == 99) && !points(17, trials, consumer, last) {
+        return 3;
+    }
+    0
+}

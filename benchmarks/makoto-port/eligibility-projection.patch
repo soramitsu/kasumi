@@ -1,0 +1,57 @@
+--- a/crates/kasumi-query/src/group_counts/classify/residual.rs
++++ b/crates/kasumi-query/src/group_counts/classify/residual.rs
+@@ -47,7 +47,8 @@
+         // Unknown or empty universes never require reading posting lengths.
+         let size = resident.filter(|&size| size != 0)?;
+         let values = lengths.len();
+-        let total = lengths.try_fold(0, histogram::checked_add)?;
++        // A failed sum cannot equal a positive resident size.
++        let total = lengths.try_fold(0, histogram::checked_add).unwrap_or(0);
+         return inline::reduced_makoto_6kasumi_8residual_limit(
+             size as u64,
+             total as u64,
+--- a/crates/kasumi-query/makoto/offset/inline.rs
++++ b/crates/kasumi-query/makoto/offset/inline.rs
+@@ -86,34 +86,13 @@
+ pub fn makoto_6kasumi_6offset_common(v0: &[u8], v1: &[u8]) -> usize {
+     let n = v0.len().min(v1.len());
+     let (a, b) = (&v0[..n], &v1[..n]);
+-    if n > 16 {
+-        if a[0] != b[0] { return 0; }
+-        if a == b { return n; }
+-        #[inline(never)]
+-        fn mismatch(a: &[u8], b: &[u8]) -> usize {
+-            let (a, x) = a.as_chunks::<8>();
+-            let (b, y) = b.as_chunks::<8>();
+-            for (i, (&l, &r)) in a.iter().zip(b).enumerate() {
+-                let diff = u64::from_le_bytes(l) ^ u64::from_le_bytes(r);
+-                if diff != 0 { return i * 8 + diff.trailing_zeros() as usize / 8; }
+-            }
+-            a.len() * 8 + x.iter().zip(y).take_while(|(l, r)| l == r).count()
+-        }
+-        return mismatch(a, b);
++    if n < 8 { return a.iter().zip(b).take_while(|(l, r)| l == r).count(); }
++    if n > 8 && a == b { return n; }
++    let (a, x) = a.as_chunks::<8>();
++    let (b, y) = b.as_chunks::<8>();
++    for (i, (&l, &r)) in a.iter().zip(b).enumerate() {
++        let diff = u64::from_le_bytes(l) ^ u64::from_le_bytes(r);
++        if diff != 0 { return i * 8 + diff.trailing_zeros() as usize / 8; }
+     }
+-    if n >= 8 {
+-        let diff = u64::from_le_bytes(*a.first_chunk().unwrap()) ^ u64::from_le_bytes(*b.first_chunk().unwrap());
+-        if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+-        let diff = u64::from_le_bytes(*a.last_chunk().unwrap()) ^ u64::from_le_bytes(*b.last_chunk().unwrap());
+-        if diff == 0 { return n; }
+-        return n - 8 + diff.trailing_zeros() as usize / 8;
+-    }
+-    if n >= 4 {
+-        let diff = u32::from_le_bytes(*a.first_chunk().unwrap()) ^ u32::from_le_bytes(*b.first_chunk().unwrap());
+-        if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+-        let diff = u32::from_le_bytes(*a.last_chunk().unwrap()) ^ u32::from_le_bytes(*b.last_chunk().unwrap());
+-        if diff == 0 { return n; }
+-        return n - 4 + diff.trailing_zeros() as usize / 8;
+-    }
+-    a.iter().zip(b).take_while(|(l, r)| l == r).count()
++    n - x.len() + x.iter().zip(y).take_while(|(l, r)| l == r).count()
+ }

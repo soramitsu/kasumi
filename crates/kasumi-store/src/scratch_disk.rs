@@ -433,7 +433,7 @@ impl ScratchDisk {
             .checked_mul(self.allocation_unit)
             .ok_or_else(|| io::ErrorKind::StorageFull.into())
     }
-    fn file_ceiling(&self, ciphertext_len: u64) -> io::Result<u64> {
+    pub(crate) fn file_ceiling(&self, ciphertext_len: u64) -> io::Result<u64> {
         self.rounded(ciphertext_len)?
             .checked_add(
                 self.rounded(

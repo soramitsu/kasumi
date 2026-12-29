@@ -1,0 +1,19 @@
+pub fn stop(cutoff: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> cutoff == 1;
+example stop(0) == 0;
+example stop(1) == 1;
+example stop(2) == 0;
+example stop(18446744073709551615) != 1;
+
+pub fn replace(count: u64, cutoff: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> count < cutoff;
+example replace(0, 0) == 0;
+example replace(0, 1) == 1;
+example replace(1, 1) != 1;
+example replace(1, 2) == 1;
+example replace(2, 1) == 0;
+example replace(18446744073709551614, 18446744073709551615) == 1;
+example replace(18446744073709551615, 18446744073709551615) == 0;
+example replace(18446744073709551615, 0) == 0;

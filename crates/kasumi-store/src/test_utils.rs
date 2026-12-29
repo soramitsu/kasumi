@@ -825,18 +825,7 @@ impl kasumi_kv::StorageAdmission for FixtureStorageAdmission {
         self.failed.store(true, Ordering::Release);
     }
 
-    fn quote_cache_memory(
-        &self,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryQuote, kasumi_kv::AdmissionError> {
-        crate::test_utils::cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: std::sync::Arc<Self>,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryLease, kasumi_kv::AdmissionError> {
-        crate::test_utils::cache_test::reserve(self, bytes)
-    }
+    crate::test_utils::cache_test::cache_memory_methods!(crate::test_utils::cache_test);
 }
 impl crate::test_utils::cache_test::Provider for FixtureStorageAdmission {
     fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), kasumi_kv::AdmissionError> {

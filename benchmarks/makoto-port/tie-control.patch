@@ -1,0 +1,35 @@
+--- a/crates/kasumi-query/makoto/direction/inline.rs
++++ b/crates/kasumi-query/makoto/direction/inline.rs
+@@ -27,9 +27,28 @@
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+ pub fn makoto_6kasumi_9direction_tie(v0: u8, v1: u8) -> u8 {
+-    match (v0, v1) {
+-        (2, _) => 0,
+-        (1, 1) => 2,
+-        _ => 1,
++    let mut v2: bool;
++    let mut v3: bool;
++    let mut v4: bool;
++    let mut v5: bool;
++    let mut v6: u8;
++    v2 = v0 == 2u8;
++    if v2 {
++        return 0u8;
+     }
++    v3 = v0 == 1u8;
++    if v3 {
++        v5 = v1 == 1u8;
++        v4 = v5;
++    }
++    else {
++        v4 = false;
++    }
++    if v4 {
++        v6 = 2u8;
++    }
++    else {
++        v6 = 1u8;
++    }
++    return v6;
+ }

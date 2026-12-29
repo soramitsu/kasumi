@@ -1,0 +1,14 @@
+// A complete nonempty partition can infer its final slot from a miss.
+pub fn limit(size: u64, total: u64, values: u64) -> u64 {
+    if size == 0 || total != size || values == 0 {
+        return values;
+    }
+    values - 1
+}
+
+pub fn prefer(present: u8, index: u64, fallback: u64) -> u64 {
+    if present == 0 {
+        return fallback;
+    }
+    index
+}

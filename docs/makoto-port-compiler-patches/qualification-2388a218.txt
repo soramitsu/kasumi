@@ -1,0 +1,135 @@
+Qualification of the compiler patches 0004 and 0005 on Makoto 2388a218, and of the committed state itself. 2026-12-23.
+Nothing was applied to the Makoto checkout and nothing was written into Kasumi's generated files.
+The independent review of 0005 is a separate task. This file reports test runs only.
+
+W = /private/tmp/claude-501/s/929253801893/scratchpad/compiler   (scratch: a reboot can clear it; logs in W/logs)
+Copies of the scripts, the summary lines of the logs and the two diffs: qualification-2388a218/ beside this file.
+
+BASE
+2388a218ee3be01b468c52d540774907f81b65347ef284300b29c8516c4f9e49  std-uint-and-bigint, working tree clean. It holds 0001, 0002, 0002a and 0002b as 6c100429.
+93b7a70d6d5df09145b427bd014813ba28640efc647633b35aadbc00b2b221b1  0004-order-two-byte-ranges-with-memcmp.patch   applies without offset or fuzz
+9f250c427421ed9b67c3cc9e57eb385cf24476e84e28f04e5cffaf54f15df5f3  0005-compare-sixteen-bytes-inline.patch        applies on top of 0004, likewise
+Trees: W/src-head (git archive, compared with the commit: no difference), W/src-0004, W/src-cand (0004 and 0005). Log: logs/apply.log
+
+BINARIES (cargo build --release --locked --offline -p kamotsu -p makotoc, one target directory for each tree)
+v3   0004+0005   f3491b6f98eac45eea22018040897accb6272097fa9f4104bbfb2bd9c1027bf8  W/v3/kamotsu
+                 688007d12fb985dee60c1d44e6ee90ef79cacbc358575c39eb0be767123d2d07  W/v3/makotoc
+v3a  0004        1ea452eb68be6ba0f7e82be09f3f1d68faeae8dc8299d296e1982a6d460176d7  W/v3a/kamotsu
+                 7b160763d9e8b8b654d3e35f680cb72dabd8f67069a47a8ca63cca5cee89fec2  W/v3a/makotoc
+base no patch    b015f4c69577e7892b31ab211e94b6222c5f36b3daa9b423a3ff671f213df7de  W/ref-head/kamotsu   (reference only)
+                 e240d3286ccb607843a0c256a796c6d5c77a8974a60fac265fab7cdb2ca97c67  W/ref-head/makotoc
+v3 and v3a are candidates. They are not the project's compiler until 0005 is accepted and the coordinator adopts one.
+
+KASUMI REGENERATION, dry run (W/regen.sh, W/kregen.py; logs/regen-v3, logs/regen-v3a)
+Source: copy of the working tree of 2026-12-23 16:43. Its 447 files below crates/*/makoto equal those of the last adoption run.
+The wrapper calls regenerate() of each package's own regenerate.py: format check, proofs and examples, mutation controls,
+native tests, release, verify, locked rebuild, emission. Each package had its own XDG_CACHE_HOME.
+  v3    32 of 32 packages passed, 347 mutation controls passed
+  v3a   32 of 32 packages passed, 347 mutation controls passed
+  63 generated files compared for each. The outputs of v3, v3a and the last candidate (44f17058) are the same bytes.
+Two checked-in files would change. inline.rs: none.
+  crates/kasumi-query/makoto/offset/offset.c
+    old add0c2d5ee522f733cccfadb583d1b6c2c8ab1fa20a1d09510e7d88a982f9bb9
+    new 577e7d41eb96ca8c161745d00f21dbe31f22d4f0b6ea8aa8cc23c008dd4902bb
+  crates/kasumi-store/makoto/pages/page.c
+    old e2f2e50a81ed1ec8fb4d4eb0462686a8c54e62d7de3235f2bdb0c3137f0551de
+    new f6f4400265e96deb23a7a12665a409e5b72b084223b676a7408ddfcac9634cb2
+  New files and diffs: W/adoption/changed-v3. Both compile with cc -std=c11 -O2 -Wall -Wextra -Werror.
+Where the change comes from: the compiler of 2388a218 without any patch already emits both changed functions
+(offset.c e3c33df8..., page.c 1c3c0322..., W/adoption/emit-ref-head). Against that, 0004 only replaces the body of the helper
+mk_order_bytes, which neither file calls. 0005 changes nothing in any Kasumi package. No other generated file holds these
+helpers. So the run shows that the patches do no harm there, but no Kasumi package as checked in executes code of 0004 or 0005.
+
+TESTS (debug profile, cargo test --locked --offline, load 200 to 440. passed/failed/ignored. W/ktests.sh, W/cgen.sh)
+src-cand   makoto-cgen, complete                           297/0/1    logs/cgen-src-cand/cgen.log   (the 2 comparison_loops tests of 941662f1 pass)
+src-cand   makotoc, complete                                17/0/1    logs/cgen-src-cand/makotoc.log
+src-cand   kamotsu byte_loops, byte_order                    2/0/0    logs/cgen-src-cand/order.log
+src-0004   kamotsu byte_loops, byte_order                    2/0/0    logs/attr-0004
+src-head   the 19 kamotsu files that never ran             198/3/65      logs/head19
+src-cand   all 86 kamotsu integration-test files           752/3/143     logs/cand-all
+v3, v3a    the five reproducers (bigint_sub, bigint_sum, big_leak, rust_ref_limit, head_step), proved results from both.
+           logs/repro-release.log. Control: the old "landed" compiler fails the first four and the defective 0003 build fails
+           head_step (logs/repro-control.log).
+
+FAILURES. Two files, three tests, the same on src-head, src-0004 and src-cand. None comes from 0004 or 0005.
+1. services_digests, s2_22_the_01_suite_keeps_its_core_digests. libraries/norito has Core digest a0aa3f8f..., the test expects
+   f578fa16.... Commit 941662f1 changed the expected value from a0aa3f8f to f578fa16 on 2026-12-23. The value f578fa16 belongs
+   to the closure with SHA-2 cd075577, but libraries/sources.toml pins SHA-2 234a3df9, and the closure with that pin gives
+   a0aa3f8f. Checked with v3, the last candidate and the older "landed" compiler: all three print a0aa3f8f for the pinned SHA-2
+   and f578fa16 for cd075577 (norito and simdutf8 unchanged). The front end did not drift. The expected value (or the pin) in
+   the Makoto checkout has to be corrected by whoever owns 941662f1. Not changed here.
+   The three libraries used were compared with the SHA-256 values in sources.toml.
+2. uint_arithmetic, uint_callers_can_use_the_integer_meaning and uint_division_proofs_reject_wrong_carries_and_guards.
+   The unoptimized kamotsu aborts with a stack overflow while it searches for a proof of a deliberately wrong program:
+   recursion of native_proof::linear4::exact::Exact::visit in a worker thread with the default 2 MiB stack (crash reports
+   kamotsu-2026-12-23-171102.ips and -171757.ips). It ends without a verdict. It accepts nothing.
+   With RUST_MIN_STACK=16777216 the debug build passes 4 of 4 (src-cand). In the release profile, the one
+   docs/native-proof-tasks.md gives for this file, 4 of 4 pass on src-head and on src-cand. Logs: logs/attr, logs/rel-src-cand.
+   A larger stack for the prover's worker threads (crates/kamotsu/src/prove.rs, parallel) should fix it. Not changed here.
+
+RELEASE PROFILE (the CI workflow uses it for the services files; W/relsvc.sh)
+src-head   uint_arithmetic 4/0/0   services_acceptance 46/0/18   services_std 20/0/2                          logs/rel-src-head, logs/attr
+src-cand   uint_arithmetic 4/0/0   services_acceptance 46/0/18   services_std 20/0/2   carried_std 2/0/0      logs/rel-src-cand
+
+PER FILE, debug profile, passed/failed/ignored
+  file                       src-cand   src-head       native_proofs              26/0/12    -
+  amount_arithmetic          1/0/0      -              native_records             2/0/1      -
+  big_integer_proofs         2/0/0      -              norito                     1/0/0      -
+  bigint                     7/0/0      -              order                      2/0/1      -
+  binary_input               7/0/2      -              package_plan               10/0/0     -
+  bounds                     10/0/0     -              parallel_loops             17/0/0     -
+  build_history              2/0/0      -              performance                2/0/1      -
+  byte_count                 4/0/0      -              predicate_reuse            1/0/0      -
+  byte_loops                 1/0/0      -              projected_calls            2/0/0      -
+  byte_order                 1/0/0      -              range_checks               13/0/0     -
+  carried_std                2/0/0      -              replace_and_approval       10/0/3     -
+  checked_cast               1/0/0      -              reviews                    12/0/0     -
+  checked_sum                1/0/0      -              scalar_text_boundaries     1/0/0      -
+  classroom                  6/0/0      -              scripts                    1/0/1      -
+  codec                      2/0/2      -              search                     3/0/2      -
+  compat                     27/0/0     -              semantic_depth             2/0/0      -
+  compat_labels              9/0/0      -              services_acceptance        46/0/18    46/0/18
+  compiler_contracts         4/0/0      -              services_core              10/0/0     -
+  constant_tables            3/0/0      -              services_digests           1/1/0      1/1/0
+  core_golden                1/0/1      -              services_env               2/0/2      2/0/2
+  crc_loop                   12/0/0     -              services_gate              3/0/8      3/0/8
+  declared_references        14/0/0     -              services_native_arguments  1/0/1      -
+  delimiter_scan             8/0/0      -              services_reserve           4/0/0      -
+  directional_copy           4/0/0      -              services_soundness         50/0/4     50/0/4
+  divrem                     2/0/2      -              services_std               20/0/2     20/0/2
+  editable_registry          20/0/1     -              services_tcp               3/0/1      3/0/1
+  editable_release           7/0/1      -              services_wording           1/0/2      1/0/2
+  editable_updates           14/0/0     -              sha256_block               11/0/0     -
+  fill                       2/0/2      -              shared_witnesses           2/0/1      2/0/1
+  gate                       3/0/12     -              signed_product             1/0/0      -
+  generator                  5/0/0      -              slice_compare              4/0/0      -
+  host                       16/0/15    -              slice_sum                  2/0/0      -
+  instance_coverage          2/0/0      -              soundness                  7/0/19     7/0/19
+  iroha_pasta_generator      0/0/1      -              source_bundles             0/0/2      0/0/2
+  kernel_recheck             1/0/2      -              source_libraries           6/0/2      6/0/2
+  lean_full_state            7/0/6      -              source_updates             41/0/0     41/0/0
+  learn                      179/0/0    -              spec_casts                 2/0/0      2/0/0
+  ledger                     3/0/2      -              superoptimize              3/0/1      3/0/1
+  linked_countdown           7/0/0      -              test_coverage              4/0/0      4/0/0
+  linked_operations          2/0/0      -              toolchain_inventory        2/0/0      2/0/0
+  lock                       2/0/3      -              transfer                   3/0/3      3/0/3
+  manifest_profile           7/0/2      -              uint_arithmetic            2/2/0      2/2/0
+  mask                       2/0/2      -              utf8_words                 4/0/0      -
+  native_induction           2/0/0      -
+
+AGENTS.md CHECKS
+The files the two patches touch are stream_prefix.h, stream_prefix.rs, stream_first/order/same.rs.txt, rust_inline.rs and tests
+in makoto-cgen, kamotsu/tests/byte_order.rs and kotowari/05-toolchain.md. No file below formal, docs or scripts names them
+or the helpers they define. (byte_order there is another thing.) The audits that read makoto-cgen sources use emit_02.rs, tasks.rs,
+drop_glue.rs, layout.rs, parallel.c, crc16.c, crc64.c, copy_crc.c, utf8.c, host_crypto.c and recipe/windows, all unchanged. So these were judged out of scope and not run:
+  goal translation, proof rules and kernel (acceptance fixtures, signed Norito release regression, core_witness.py,
+  formal/lean/audit/NativeProof/*): the patches change neither the front end, the goals, the kernel nor the interpreter;
+  runtime suites (crates/makoto-cgen/tests/runtime/run.sh, linux-musl.sh): the C runtime is unchanged.
+The makoto-cgen behavior and differential suites, byte_loops and byte_order are the checks that cover the emission. They ran.
+
+NOT DONE
+- Tests marked ignored. Most name a requirement: the pinned Lean, the native release tools, Git checkouts of libraries.
+- kamotsu unit tests (--lib), the makoto-cgen suite on src-head and src-0004, other crates.
+- The reviewer's accept.sh and new mutants for 0005: part of the independent review.
+- No build or test of Kasumi with the new offset.c and page.c, no benchmark. pages-plain.patch was not applied.
+- Linux, Windows, big-endian targets.

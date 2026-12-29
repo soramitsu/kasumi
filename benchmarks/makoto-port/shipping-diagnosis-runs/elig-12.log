@@ -1,0 +1,18 @@
+
+running 1 test
+test group_counts::intake_queries::eligibility::bench_makoto_eligibility_queries ... KERNEL eligibility_query_suffix pairs=30 ops_per_batch=4 cpu_makoto_ns=8890.500 cpu_rust_ns=8833.250 cpu_ratio=0.993 wall_makoto_ns=8927.000 wall_rust_ns=8859.250 wall_ratio=0.992
+KERNEL eligibility_only_query_suffix pairs=30 ops_per_batch=4 cpu_makoto_ns=8708.250 cpu_rust_ns=8958.250 cpu_ratio=1.031 wall_makoto_ns=8739.625 wall_rust_ns=8989.625 wall_ratio=1.031
+KERNEL eligibility_query_mixed pairs=30 ops_per_batch=4 cpu_makoto_ns=14271.000 cpu_rust_ns=14031.250 cpu_ratio=0.981 wall_makoto_ns=14312.500 wall_rust_ns=14067.625 wall_ratio=0.981
+KERNEL eligibility_only_query_mixed pairs=30 ops_per_batch=4 cpu_makoto_ns=14583.250 cpu_rust_ns=14302.125 cpu_ratio=0.971 wall_makoto_ns=14625.125 wall_rust_ns=14343.750 wall_ratio=0.969
+KERNEL eligibility_query_prefix pairs=30 ops_per_batch=4 cpu_makoto_ns=21947.875 cpu_rust_ns=15255.125 cpu_ratio=0.991 wall_makoto_ns=22005.125 wall_rust_ns=15328.125 wall_ratio=0.991
+KERNEL eligibility_only_query_prefix pairs=30 ops_per_batch=4 cpu_makoto_ns=28286.375 cpu_rust_ns=28213.500 cpu_ratio=0.999 wall_makoto_ns=28385.375 wall_rust_ns=28281.250 wall_ratio=0.998
+KERNEL eligibility_query_short pairs=30 ops_per_batch=4 cpu_makoto_ns=12713.625 cpu_rust_ns=12135.500 cpu_ratio=0.954 wall_makoto_ns=12755.250 wall_rust_ns=12171.875 wall_ratio=0.954
+KERNEL eligibility_only_query_short pairs=30 ops_per_batch=4 cpu_makoto_ns=19250.000 cpu_rust_ns=17494.875 cpu_ratio=0.999 wall_makoto_ns=24057.250 wall_rust_ns=17536.375 wall_ratio=0.998
+KERNEL eligibility_query_ties pairs=30 ops_per_batch=4 cpu_makoto_ns=18734.375 cpu_rust_ns=18520.875 cpu_ratio=0.988 wall_makoto_ns=18770.875 wall_rust_ns=18557.250 wall_ratio=0.988
+KERNEL eligibility_only_query_ties pairs=30 ops_per_batch=4 cpu_makoto_ns=18807.375 cpu_rust_ns=18474.000 cpu_ratio=0.983 wall_makoto_ns=18828.000 wall_rust_ns=18515.625 wall_ratio=0.982
+KERNEL eligibility_query_switch pairs=30 ops_per_batch=4 cpu_makoto_ns=13697.750 cpu_rust_ns=13901.000 cpu_ratio=1.015 wall_makoto_ns=13734.375 wall_rust_ns=13942.625 wall_ratio=1.015
+KERNEL eligibility_only_query_switch pairs=30 ops_per_batch=4 cpu_makoto_ns=13760.500 cpu_rust_ns=13869.875 cpu_ratio=1.009 wall_makoto_ns=13791.625 wall_rust_ns=13916.625 wall_ratio=1.010
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 590 filtered out; finished in 2.80s
+

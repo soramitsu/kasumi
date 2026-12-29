@@ -1,0 +1,15 @@
+pub fn leaf(words: &[u64]) -> usize
+{
+    let mut at = 0usize;
+    let mut child = 1usize;
+    while child + 1 < words.len()
+        invariant words.len() <= 65536
+        invariant child == 2 * at + 1 && at <= words.len()
+        invariant words.len() < 3 ==> at == 0
+        decreases words.len() - at
+    {
+        at = if words[child] < words[child + 1] { child + 1 } else { child };
+        child = 2 * at + 1;
+    }
+    at
+}

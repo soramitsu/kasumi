@@ -1,0 +1,2 @@
+ld64.lld: warning: /tmp/lto.tmp has version 27.2.0, which is newer than target minimum of 11.0.0
+ld64.lld: warning: /tmp/lto.tmp has version 27.2.0, which is newer than target minimum of 11.0.0

@@ -1,0 +1,33 @@
+// Return an action in 0..3, 4 for the left child, 5 for the right.
+pub fn step(row: [u32; 3], value: u32) -> usize {
+    if row[0] < 8 {
+        return if value <= row[1] { 4usize } else { 5usize };
+    }
+    if row[0] == 8 && row[2] < 4 {
+        return row[2] as usize;
+    }
+    3
+}
+// Each row stores a dimension (8 for leaves), inclusive threshold and
+// action. Malformed or incomplete trees fall back to work counts.
+pub fn decide(x: [u32; 8], nodes: [[u32; 3]; 15]) -> usize {
+    let mut depth = 0usize;
+    let mut node = 0usize;
+    while depth <= 3
+        invariant depth <= 4 && node <= 31
+        decreases 4 - depth
+    {
+        if node >= 15 {
+            return 3;
+        }
+        let row = nodes[node];
+        let value = if row[0] < 8 { x[row[0] as usize] } else { 0u32 };
+        let direction = step(row, value);
+        if direction < 4 {
+            return direction;
+        }
+        node = 2 * node + (if direction == 4 { 1usize } else { 2usize });
+        depth = depth + 1;
+    }
+    3
+}

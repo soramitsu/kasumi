@@ -1,0 +1,56 @@
+// Two rank permutations with identical global posting locality.
+// Transpose each complete block so almost every posting updates a new
+// bitmap word. Reverse the second list in the second snapshot.
+fn address(rank: usize) -> u64
+    requires rank < 100000
+{
+    if rank >= 99328 {
+        return rank as u64;
+    }
+    (rank / 1024 * 1024 + (rank % 16) * 64 + rank % 1024 / 16) as u64
+}
+fn main() -> u8 {
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut grid = [0u16; 6144];
+    let mut meta = [0u32; 8];
+    let mut prior = [0u32; 8];
+    let cuts = [0usize, 25000, 0, 43750, 0, 0, 0, 0];
+    let work = [4u32, 0, 25000, 68750, 25000, 50000, 0, 100000];
+    let mut run = 0usize;
+    while run < 2
+        invariant run <= 2
+        decreases 2 - run
+    {
+        let mut j = 0usize;
+        while j < 50000
+            invariant j <= 50000
+            decreases 50000 - j
+        {
+            let x = (j as u64) * 4294967296;
+            let y = ((50000 + j) as u64) * 4294967296;
+            a[0][j] = x +% address(j);
+            b[0][j] = y +% address(j + 50000);
+            a[1][j] = x +% address(if run == 0 { j } else { 99999 - j });
+            b[1][j] = y +% address(if run == 0 { 50000 + j } else { 49999 - j });
+            j = j + 1;
+        }
+        let ok = joint::prepare(&a, &b, 2, &mut grid, &mut meta);
+        if !ok || grid[1023] != 34464 {
+            return 1;
+        }
+        let choice = joint::plan(&grid, meta, 2, cuts, work);
+        if run == 0 {
+            prior = meta;
+            if choice != 3 || grid[7 * 32 + 13] != 25000 {
+                return 2;
+            }
+        } else {
+            if meta != prior || grid[7 * 32 + 13] != 0 || choice != 4 {
+                return 3;
+            }
+        }
+        run = run + 1;
+    }
+    0
+}

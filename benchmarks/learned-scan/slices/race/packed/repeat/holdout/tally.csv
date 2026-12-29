@@ -1,0 +1,2 @@
+scope,groups,trials,wins,losses,ties,total_wins,total_losses,total_ties,median_wins,median_losses,median_ties,median_total_wins,median_total_losses,median_total_ties,paired_median_wins,paired_median_losses,paired_median_ties
+holdout,8,144,134,10,0,141,3,0,8,0,0,8,0,0,8,0,0

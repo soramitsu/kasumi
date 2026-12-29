@@ -1,0 +1,32 @@
+--- a/crates/kasumi-query/src/structured/posting.rs
++++ b/crates/kasumi-query/src/structured/posting.rs
+@@ -34,5 +34,5 @@
+ }
+ 
+-#[cfg(all(test, feature = "makoto-counts"))]
++#[cfg(feature = "makoto-counts")]
+ #[inline]
+ fn order_tag(order: Ordering) -> u8 {
+@@ -161,6 +161,5 @@
+         #[cfg(feature = "makoto-counts")]
+         if !self.rust_full {
+-            return inline::slot_makoto_6kasumi_7posting_full::Slot::new(slot as u64)
+-                .is_some_and(|slot| slot.precedes(capacity as u64));
++            return inline::makoto_6kasumi_7posting_full(slot as u64, capacity as u64) == 1;
+         }
+         slot + 1 == capacity
+@@ -171,5 +170,5 @@
+         #[cfg(feature = "makoto-counts")]
+         if !self.rust_resume {
+-            return inline::order_makoto_6kasumi_7posting_resume(order);
++            return inline::predicate_makoto_6kasumi_7posting_resume(order_tag(order));
+         }
+         order.is_lt()
+--- a/crates/kasumi-query/makoto/posting/inline.rs
++++ b/crates/kasumi-query/makoto/posting/inline.rs
+@@ -143,4 +143,4 @@
+     #[inline(always)]
+     pub fn precedes(self, end: u64) -> bool {
+-        self.advance() == end
++        makoto_6kasumi_7posting_full(self.index(), end) == 1
+     }

@@ -1,0 +1,22 @@
+[workspace]
+members = [".", "kv-off", "kv-off2", "kv-on", "kv-on2", "kv-l1", "kv-l2"]
+resolver = "2"
+
+[package]
+name = "m55bench"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kasumi-kv-off = { path = "kv-off" }
+kasumi-kv-off2 = { path = "kv-off2" }
+kasumi-kv-on = { path = "kv-on" }
+kasumi-kv-on2 = { path = "kv-on2" }
+kasumi-kv-l1 = { path = "kv-l1" }
+kasumi-kv-l2 = { path = "kv-l2" }
+libc = "0.2"
+sha2 = { version = "0.10", features = ["asm"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

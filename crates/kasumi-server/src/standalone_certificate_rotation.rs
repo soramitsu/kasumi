@@ -13,6 +13,15 @@
 //! and profiles, and only then retires the replaced files and the journal.
 use super::*;
 
+#[path = "standalone_tls_upgrade.rs"]
+mod upgrade;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Rotate,
+    Upgrade,
+}
+
 const NS: &str = "standalone-certificate-rotation";
 const PENDING: &[u8] = b"pending";
 const MAX_JOURNAL: usize = 64 << 10;
@@ -24,10 +33,27 @@ const GENERATION_PREFIX: &str = "generation-";
 #[serde(deny_unknown_fields)]
 struct Journal {
     generation: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upgrade: Option<upgrade::Plan>,
     /// The listener files being replaced, by listener.
     listeners: BTreeMap<String, TlsFiles>,
     /// The generated client identities being replaced, by name.
     clients: BTreeMap<String, TlsFiles>,
+}
+
+impl Journal {
+    fn save(&self, store: &TenantStore) -> Result<()> {
+        let bytes = serde_json::to_vec(self)?;
+        // Reserve space for the public ML-DSA-65 issuer before fencing the
+        // installation. The upgrade records it after its initial plan.
+        let reserve = self.upgrade.as_ref().map_or(0, upgrade::Plan::reserve);
+        ensure!(
+            bytes.len() + reserve <= MAX_JOURNAL,
+            "certificate rotation journal too large"
+        );
+        store.write_batch(&[kasumi_store::WriteOp::put(NS, PENDING, bytes)])?;
+        Ok(())
+    }
 }
 
 /// The complete replacement generation.
@@ -49,14 +75,31 @@ pub(super) async fn rotate(
     configuration: &Path,
     owner: &OperatorState,
     attempt: &str,
+    mode: Mode,
 ) -> Result<serde_json::Value> {
     let config = RuntimeConfig::load(configuration)?;
     let root = installation_root(&config)?.to_owned();
     let store = owner.audit.store().clone();
-    let issuer_material = Issuer::load(&root)?;
-    let journal = match store.get_bounded(NS, PENDING, MAX_JOURNAL)? {
-        Some(bytes) => serde_json::from_slice::<Journal>(bytes.as_bytes())?,
+    let watch_locks = match mode {
+        Mode::Upgrade => Some(upgrade::lock_watchers(&root)?),
+        Mode::Rotate => None,
+    };
+    let mut existing_issuer = None;
+    let mut journal = match store.get_bounded(NS, PENDING, MAX_JOURNAL)? {
+        Some(bytes) => {
+            let journal = serde_json::from_slice::<Journal>(bytes.as_bytes())?;
+            ensure!(
+                journal.upgrade.is_some() == (mode == Mode::Upgrade),
+                "resume the original certificate maintenance operation first"
+            );
+            journal
+        }
         None => {
+            if mode == Mode::Upgrade
+                && let Some(receipt) = upgrade::completed(&store, &root, &config)?
+            {
+                return Ok(receipt);
+            }
             let clients = installed_client_identities(&root)?;
             ensure!(
                 clients.len() <= MAX_CLIENT_IDENTITIES,
@@ -64,6 +107,15 @@ pub(super) async fn rotate(
             );
             let journal = Journal {
                 generation: Uuid::new_v4(),
+                upgrade: match mode {
+                    Mode::Rotate => {
+                        existing_issuer = Some(Issuer::load(&root)?);
+                        None
+                    }
+                    Mode::Upgrade => {
+                        Some(upgrade::plan(&root, &config, &clients, &owner.credentials)?)
+                    }
+                },
                 listeners: BTreeMap::from([
                     ("mcp".to_owned(), config.mcp.tls.clone()),
                     ("native".to_owned(), config.native.tls.clone()),
@@ -71,21 +123,27 @@ pub(super) async fn rotate(
                 ]),
                 clients,
             };
-            store.write_batch(&[kasumi_store::WriteOp::put(
-                NS,
-                PENDING,
-                serde_json::to_vec(&journal)?,
-            )])?;
+            journal.save(&store)?;
             journal
         }
     };
     boundary(&root, "journal")?;
-    let issuer = issuer_material.issuer()?;
+    if journal.upgrade.is_some() {
+        upgrade::install_ca(&root, &mut journal, &store)?;
+    }
+    let issuer = match existing_issuer {
+        Some(material) => material,
+        None => Issuer::load(&root)?,
+    }
+    .issuer()?;
     let listeners = LISTENERS.map(|name| (name.to_owned(), false));
-    let clients = journal
-        .clients
-        .keys()
-        .map(|name| (name.clone(), true))
+    let names = match &journal.upgrade {
+        Some(plan) => plan.names(),
+        None => journal.clients.keys().cloned().collect(),
+    };
+    let clients = names
+        .into_iter()
+        .map(|name| (name, true))
         .collect::<Vec<_>>();
     let generation = Generation {
         listeners: publish_directory(
@@ -125,27 +183,60 @@ pub(super) async fn rotate(
         &native_pin,
         &admin_pin,
         &owner.credentials,
+        watch_locks.as_ref(),
     )?;
     for (name, pin) in &client_pins {
         crate::client_pins::retire_configured(&config, name, *pin)?;
         boundary(&root, "retired-pin")?;
     }
     retire_replaced(&root, &journal, &generation)?;
-    store.write_batch(&[kasumi_store::WriteOp::delete(NS, PENDING)])?;
-    Ok(serde_json::json!({
+    let report = serde_json::json!({
         "native_certificate_pin": native_pin,
         "admin_certificate_pin": admin_pin,
         "client_identities": generation.clients,
-    }))
+    });
+    let mut changes = vec![kasumi_store::WriteOp::delete(NS, PENDING)];
+    if let Some(plan) = &journal.upgrade {
+        changes.push(upgrade::receipt(&root, &config, plan, &report)?);
+    }
+    store.write_batch(&changes)?;
+    Ok(report)
+}
+
+// rcgen 0.14 can generate ML-DSA keys but its automatic PEM key detector
+// only recognizes traditional keys. Parse the retained CA as ML-DSA-65.
+pub(super) struct CaSigner(aws_lc_rs::signature::PqdsaKeyPair);
+
+impl rcgen::PublicKeyData for CaSigner {
+    fn der_bytes(&self) -> &[u8] {
+        use aws_lc_rs::signature::KeyPair;
+        self.0.public_key().as_ref()
+    }
+
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        &rcgen::PKCS_ML_DSA_65
+    }
+}
+
+impl rcgen::SigningKey for CaSigner {
+    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+        let mut signature = vec![0; self.0.algorithm().signature_len()];
+        let len = self
+            .0
+            .sign(msg, &mut signature)
+            .map_err(|_| rcgen::Error::RemoteKeyError)?;
+        signature.truncate(len);
+        Ok(signature)
+    }
 }
 
 /// The retained CA, checked as a matching pair before any leaf is signed.
-struct Issuer {
+pub(super) struct Issuer {
     certificate: Vec<u8>,
     key: zeroize::Zeroizing<Vec<u8>>,
 }
 impl Issuer {
-    fn load(root: &Path) -> Result<Self> {
+    pub(super) fn load(root: &Path) -> Result<Self> {
         let key = private_files::read(&root.join("operator/ca-key.pem"), 1 << 20)?;
         let certificate = private_files::read(&root.join("tls/ca.pem"), 1 << 20)?.to_vec();
         // Rustls checks the certificate's public key against the private key.
@@ -154,8 +245,14 @@ impl Issuer {
         kasumi_transport::server_config(&identity, kasumi_transport::ClientAuthentication::OAuth)?;
         Ok(Self { certificate, key })
     }
-    fn issuer(&self) -> Result<rcgen::Issuer<'static, rcgen::KeyPair>> {
-        let key = rcgen::KeyPair::from_pem(std::str::from_utf8(&self.key)?)?;
+    pub(super) fn issuer(&self) -> Result<rcgen::Issuer<'static, CaSigner>> {
+        use aws_lc_rs::signature::{ML_DSA_65_SIGNING, PqdsaKeyPair};
+        use rustls::pki_types::{PrivatePkcs8KeyDer, pem::PemObject};
+        let der = zeroize::Zeroizing::new(PrivatePkcs8KeyDer::from_pem_slice(&self.key)?);
+        let key = CaSigner(
+            PqdsaKeyPair::from_pkcs8(&ML_DSA_65_SIGNING, der.secret_pkcs8_der())
+                .map_err(|_| anyhow::anyhow!("invalid ML-DSA-65 installation CA key"))?,
+        );
         Ok(rcgen::Issuer::from_ca_cert_pem(
             std::str::from_utf8(&self.certificate)?,
             key,
@@ -364,8 +461,13 @@ fn publish_profiles(
     native_pin: &str,
     admin_pin: &str,
     credentials: &LocalCredentials,
+    watch_locks: Option<&BTreeMap<PathBuf, private_files::ExclusiveLock>>,
 ) -> Result<()> {
-    for (path, mut profile) in installed_profiles(&root.join("profiles"))? {
+    let profiles = match &journal.upgrade {
+        Some(plan) => plan.check_profiles(root, &journal.clients, &generation.clients)?,
+        None => installed_profiles(&root.join("profiles"))?,
+    };
+    for (path, mut profile) in profiles {
         let before = serde_json::to_vec_pretty(&profile)?;
         profile.native_certificate_pin = native_pin.to_owned();
         // Generated profiles name only this installation's admin listener.
@@ -373,16 +475,22 @@ fn publish_profiles(
             member.certificate_pins = BTreeSet::from([admin_pin.to_owned()]);
         }
         let identity = TlsFiles::from(profile.identity.clone());
-        if let Some(name) = journal.clients.iter().find_map(|(name, replaced)| {
-            (*replaced == identity || generation.clients[name] == identity).then_some(name)
-        }) {
+        let route = match &journal.upgrade {
+            Some(plan) => Some(plan.route(&path)?),
+            None => journal.clients.iter().find_map(|(name, replaced)| {
+                (*replaced == identity || generation.clients[name] == identity)
+                    .then_some((name, name))
+            }),
+        };
+        if let Some((previous, name)) = route {
             let next = &generation.clients[name];
             credentials.rotate_installed_certificate(
                 &path,
                 &profile,
-                || Ok(journal.clients[name].load()?.certificate_pin()),
+                || Ok(journal.clients[previous].load()?.certificate_pin()),
                 next.load()?.certificate_pin(),
                 || boundary(root, "credential-ledger"),
+                watch_locks,
             )?;
             boundary(root, "credential")?;
             profile.identity = next.clone().into();
@@ -414,23 +522,23 @@ fn retire_replaced(root: &Path, journal: &Journal, generation: &Generation) -> R
     let replaced = journal
         .listeners
         .iter()
-        .map(|(name, files)| (files, &generation.listeners[name]))
+        .map(|(name, files)| (files, generation.listeners.get(name)))
         .chain(
             journal
                 .clients
                 .iter()
-                .map(|(name, files)| (files, &generation.clients[name])),
+                .map(|(name, files)| (files, generation.clients.get(name))),
         );
     let mut directories = BTreeSet::new();
     for (old, new) in replaced {
         for (path, current) in [
-            (&old.certificate, &new.certificate),
-            (&old.private_key, &new.private_key),
+            (&old.certificate, new.map(|files| &files.certificate)),
+            (&old.private_key, new.map(|files| &files.private_key)),
         ] {
             let Some(directory) = path.parent() else {
                 continue;
             };
-            if path == current || !owned(directory) {
+            if Some(path) == current || !owned(directory) {
                 continue;
             }
             match std::fs::remove_file(path) {

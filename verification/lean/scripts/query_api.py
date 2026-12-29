@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Extract the normalized unindexed scan, default row order, and API result path."""
+"""Extract the normalized unindexed scan, default row order, and API result path.
+
+The Lean projection covers the default scan and Rust short-decimal parser.
+Check the optional dispatches separately. Completeness of learned windows
+and arithmetic equivalence of generated code are outside this projection.
+"""
 from functools import cache
 from publication import at, sequence
 from mutation import exactly
-from rust_source import body, read, reviewed_body, write_or_check
+from rust_source import Cursor, body, read, reviewed_body, tokens, write_or_check
 
 FENCES = {
-    ('kasumi-query/src/structured', 'pub(crate) fn fallback_candidates<', None): "613f0203ff41c7306ed8148c25d08df30e618cec5ee84747c772f0b356c6781a",
+    ('kasumi-query/src/structured', 'pub(crate) fn fallback_candidates<', None): "c9b8fe488ebeccbfdf6bf3e7b25887a19245ad5ec5633ba3112f10d098486719",
+    ('kasumi-query/src/learned', 'pub(super) fn candidates<', "impl Prediction<'_>"): "b90f1184a4a9b6bfa238162053d696d7cab23415cce65c0b2fd50c7ddd10648d",
+    ('kasumi-query/makoto/decimal/inline', 'pub fn makoto_6kasumi_7decimal_short_parts(', None): "34b39e26f159fbb819d1807bbb7ad42de3b9f1bc7a5be4fbc77531fe0ec85c7c",
     ('kasumi-query/src/page', 'fn bytes_with(', None): "5373a5df31fbc9c1068ee8206d171dabc8711d3129f7521c239473e644f2fbb8",
     ('kasumi-query/src/page', 'pub(crate) fn push_with_cursor_bytes<', None): "9d2164997dd362090fe5be24bd0f0b25dc3f13ed7463bb61556a218e00380f35",
     ('kasumi-query/src/page', 'pub(crate) fn is_full(', None): "0a9853aa067d6871303f856d7df53fa9996e260a52a2e7043f21daeb15cdf0f4",
@@ -16,7 +23,7 @@ FENCES = {
     ('kasumi-query/src/structured', 'fn prepare(', "impl<'a> Scan<'a>"): "3fe6e30ad12b391295d16d50ac77c4772ee096d9eeb3ac3b838b8291479c2095",
     ('kasumi-query/src/structured', 'fn evaluate(', "impl<'a> Scan<'a>"): "e382163780cf6b960e76a220906039aeb4c0453ffe28ee384ff9547767371d52",
     ('kasumi-query/src/structured', 'fn evaluate(', 'impl PreparedTest'): "5b3f2c37afd1fc21827085963eb5a2e99f5beaa607542a9fbd078bc6f984e828",
-    ('kasumi-query/src/structured', 'pub(crate) fn candidates<', None): "055c515fb2a1b520bd8dbfbd4e407b4cf4421b45b96a8d501b3bab1a09a31538",
+    ('kasumi-query/src/structured', 'pub(crate) fn candidates<', None): "8bb9e48032d12ad317b785fd8eb852c213348bafcc7db01c0bc9058cb57bc982",
 
     ('kasumi-engine/src/service', 'pub async fn query(', None): "59b282d43b34ebc4137375673cc783dcf0f882c8c5d698b699cdff57fd64b9e0",
     ('kasumi-engine/src/service', 'async fn query_inner(', None): "7b8db762271b8b876071bea4dfb332c9b1d66b1f26d2ccd9304c7fd72d64613d",
@@ -29,12 +36,51 @@ FENCES = {
 }
 
 
+def default_scan_source(raw, decl):
+    # Only this exact leading statement is absent in the default build.
+    # The entire remaining body must still pass its original review fence.
+    optional = """
+        #[cfg(feature = "learned-scan")]
+        if allow_scan && restricted.is_none()
+            && let Some(prediction) = self.learned.plan(filter, cap)
+            && let Some(scan) = Scan::prepare(filter, &self.structured.fields)?
+            && let Some(ids) = prediction.candidates(self, source, cap, cancellation, memory, |body| {
+                scan.evaluate(body, cancellation)
+            })?
+        { return Ok(ids); }
+    """
+    prefix = Cursor(body(raw, decl))
+    prefix.expect(optional)
+    start = at(raw, optional)
+    return raw[:start] + raw[start + prefix.pos:]
+
+
+def default_candidates_source(raw):
+    # Only these three statements are absent in the default build. The rest
+    # must still pass its original review fence. `predicate_program` checks them.
+    for optional, count in (
+        ('#[cfg(feature = "makoto-predicate")] let scan = predicate::Filter::new(&scan, universe.len());', 1),
+        ('#[cfg(feature = "makoto-predicate")] let prepared = predicate::Test::new(&prepared, universe.len());', 2),
+    ):
+        words = tokens(optional)
+        found = [i for i in range(len(raw)) if raw[i:i + len(words)] == words]
+        if len(found) != count:
+            raise ValueError(f"expected {count} of {optional!r}, found {len(found)}")
+        for i in reversed(found):
+            raw = raw[:i] + raw[i + len(words):]
+    return raw
+
+
 def generate():
     fetch = cache(read)
     def checked(path, decl, scope=None):
         raw = fetch("crates/" + path + ".rs")
         if scope:
             raw = body(raw, scope)
+        if decl == "pub(crate) fn fallback_candidates<":
+            raw = default_scan_source(raw, decl)
+        if decl == "pub(crate) fn candidates<":
+            raw = default_candidates_source(raw)
         reviewed_body(raw, decl, FENCES[path, decl, scope])
         return body(raw, decl)
 
@@ -84,16 +130,50 @@ def generate():
                                           "std::mem::discriminant(key) != std::mem::discriminant(&actual)",
                                           "(lower.as_ref(), upper.as_ref()).contains(&actual)"]),
         ("pub(crate) fn candidates<", None, ["let Some(scan) = Scan::prepare", "scan.evaluate(&document.body",
-                                          "return Ok(selected); } match node",
+                                          "return Ok(selected); } let policy = posting::BooleanPolicy::current();",
+                                          "match node { Node::All =>",
                                           "Node::All =>", "Node::Leaf { path, test } =>", "match self.fields.get(*path)"]),
-        ("pub(crate) fn fallback_candidates<", None, ["(None, None) => &self.structured.ids",
-                                                    "logical.visit_selected(", "self.structured.candidates("]),
+        # GroupPrimary proves the universe, admission and resident decisions.
+        ("pub(crate) fn fallback_candidates<", None, ["let policy = primary::Policy::current();",
+                                                    "let choice = policy.universe(restricted.is_some(), self.logical_ids.is_some());",
+                                                    "let universe = match (choice, restricted, &self.logical_ids) {",
+                                                    "(primary::Universe::Restricted, Some(ids), _) => ids",
+                                                    "(primary::Universe::Resident, None, None) => &self.structured.ids",
+                                                    "(primary::Universe::Directory, None, Some(logical)) =>",
+                                                    "logical.visit_selected(", "match policy.insert(last, id, selected.len(), cap) {",
+                                                    "self.structured.candidates( source, filter, universe,",
+                                                    "policy.resident(universe.ptr_eq(&self.structured.ids), universe.len())"]),
     ]:
         cursor = checked(structured, decl, scope)
         for expr in calls:
             at(cursor, expr)
+    # Both sources of predicted IDs go through the same checked visitor.
+    at(fetch("crates/kasumi-query/src/lib.rs"), '#[cfg(feature = "learned-scan")] mod learned;')
+    prediction = checked("kasumi-query/src/learned", "pub(super) fn candidates<", "impl Prediction<'_>")
+    sequence(prediction, "let mut visit =", "check_size(visited, cap)?",
+             "if document_source::with_live(source, id, version, cancellation, |document| { matches(&document.body) })?",
+             "selected.insert(owned)", "visit(id, Some(id), None)?", "source.visit_primary_window(",
+             "visit(id, None, Some(version))", "return Ok(None)", "Ok(Some(selected))")
     scalar = fetch("crates/kasumi-query/src/scalar.rs")
-    exactly(body(scalar, "pub(crate) fn short_parts("), """
+    at(scalar, """
+        #[cfg(feature = "makoto-decimal")] mod makoto;
+        #[cfg(feature = "makoto-decimal")] use makoto::limits;
+        #[cfg(feature = "makoto-decimal")] pub(crate) use makoto::short_parts;
+        #[cfg(not(feature = "makoto-decimal"))] use rust_limits as limits;
+        #[cfg(not(feature = "makoto-decimal"))] pub(crate) use rust_short_parts as short_parts;
+    """)
+    binding = fetch("crates/kasumi-query/src/scalar/makoto.rs")
+    at(binding, 'mod inline { include!("../../makoto/decimal/inline.rs"); }')
+    exactly(body(binding, "pub(crate) fn short_parts("), """
+        let (mut coefficient, mut scale) = (0, 0);
+        (inline::makoto_6kasumi_7decimal_short_parts(text.as_bytes(), &mut coefficient, &mut scale)
+            == 1).then_some((coefficient, scale))
+    """)
+    checked("kasumi-query/makoto/decimal/inline",
+            "pub fn makoto_6kasumi_7decimal_short_parts(")
+    at(scalar, """#[cfg(any(test, not(feature = "makoto-decimal")))]
+                  pub(crate) fn rust_short_parts(text: &str) -> Option<(i64, i64)>""")
+    exactly(body(scalar, "pub(crate) fn rust_short_parts("), """
         let (negative, unsigned) = match text.as_bytes() {
             [b'-', rest @ ..] => (true, rest), bytes => (false, bytes), };
         let mut coefficient = 0i64; let mut digits = 0; let mut whole_digits = 0;

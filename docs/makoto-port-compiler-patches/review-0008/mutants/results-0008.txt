@@ -1,0 +1,34 @@
+E01 no attribute on the comparison: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison
+E02 comparison inline(always): killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison
+E03 comparison inline(never) again: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison
+E04 comparison also cold: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison
+E05 little-endian key: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison, guarded_prefix_is_lazy_and_matches_big_endian_words
+E06 native-endian key: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison, guarded_prefix_is_lazy_and_matches_big_endian_words
+E07 last chunk: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison, guarded_prefix_is_lazy_and_matches_big_endian_words
+E08 short slice accepted: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison, guarded_prefix_is_lazy_and_matches_big_endian_words
+E09 last byte ignored: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison, guarded_prefix_is_lazy_and_matches_big_endian_words
+E10 exact length required: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison, guarded_prefix_is_lazy_and_matches_big_endian_words
+E11 eager callback: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison, guarded_prefix_is_lazy_and_matches_big_endian_words
+E12 absent key accepted: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison, guarded_prefix_is_lazy_and_matches_big_endian_words
+E13 flag inverted: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison, guarded_prefix_is_lazy_and_matches_big_endian_words
+E14 entry only inline: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison
+E15 second evaluation of the callback: killed by makoto-cgen guarded_prefix_only_hints_at_inlining_its_comparison, guarded_prefix_is_lazy_and_matches_big_endian_words
+R01 zero key: killed by makoto-cgen guarded_predicates_check_both_short_circuit_arms_and_byte_results, guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word
+R02 any flag literal: killed by makoto-cgen guarded_predicates_check_both_short_circuit_arms_and_byte_results, guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word
+R03 any flag type: SURVIVES makoto-cgen predicate tests and word_prefix
+R04 u8 word: killed by makoto-cgen guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word
+R05 u128 word: SURVIVES makoto-cgen predicate tests and word_prefix
+R06 no u16 word: killed by makoto-cgen guarded_quotient_agrees_at_word_limits, guarded_prefix_only_hints_at_inlining_its_comparison, guarded_prefix_is_lazy_and_matches_big_endian_words
+R07 skip arm unchecked: SURVIVES makoto-cgen predicate tests and word_prefix
+R08 stored result unchecked: SURVIVES makoto-cgen predicate tests and word_prefix
+R09 result tags unchecked: killed by makoto-cgen guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word
+R10 comparison by >=: killed by makoto-cgen guarded_prefix_is_lazy_and_matches_big_endian_words, guarded_prefix_only_hints_at_inlining_its_comparison, guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word
+R11 any return type: SURVIVES makoto-cgen predicate tests and word_prefix
+R12 parameter modes unchecked: SURVIVES makoto-cgen predicate tests and word_prefix
+R13 keys without the top bit only: killed by makoto-cgen guarded_prefix_is_lazy_and_matches_big_endian_words
+R14 compared operand unchecked: killed by makoto-cgen guarded_range_requires_a_closed_interval_and_the_exact_flag_tests, guarded_predicates_check_both_short_circuit_arms_and_byte_results
+R15 literal destination unchecked: SURVIVES makoto-cgen predicate tests and word_prefix
+R16 literal type unchecked: SURVIVES makoto-cgen predicate tests and word_prefix
+R17 number of locals unchecked: SURVIVES makoto-cgen predicate tests and word_prefix
+R18 tag of the true arm unchecked: BUILD FAILED error[E0308]: mismatched types
+R19 branch condition unchecked: SURVIVES makoto-cgen predicate tests and word_prefix

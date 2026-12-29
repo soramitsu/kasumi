@@ -81,17 +81,6 @@ pub(crate) async fn initialize_with_storage(
     Ok(())
 }
 
-struct Initialized;
-impl crate::startup_owner::Runtime for Initialized {
-    fn close(
-        &mut self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = kasumi_types::drain::DrainResult> + Send + '_>,
-    > {
-        Box::pin(async { Ok(()) })
-    }
-}
-
 #[allow(
     clippy::result_large_err,
     reason = "the native constructor returns whole inline custody into the same preadmitted inventory before any foreign marker; boxing the error would allocate outside that boundary"
@@ -99,7 +88,7 @@ impl crate::startup_owner::Runtime for Initialized {
 async fn initialize_owned(
     config: RuntimeConfig,
     storage: crate::runtime_memory::RuntimeStorage,
-) -> Result<Initialized> {
+) -> Result<crate::startup_owner::Drained<()>> {
     let installed: &TargetRecoveryConfig = config
         .target_recovery
         .as_ref()
@@ -182,7 +171,7 @@ async fn initialize_owned(
     .await;
     let drained = crate::startup_owner::finish(&mut pending).await;
     match (prepared, drained) {
-        (Ok(()), Ok(())) => Ok(Initialized),
+        (Ok(()), Ok(())) => Ok(crate::startup_owner::Drained(())),
         (Err(error), Ok(())) => Err(error),
         (Ok(()), Err(drain)) => Err(drain.into()),
         (Err(error), Err(drain)) => Err(error.context(drain)),

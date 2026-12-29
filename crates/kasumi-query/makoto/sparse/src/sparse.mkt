@@ -1,0 +1,78 @@
+// Round up after dividing so even the maximum collection size fits.
+pub fn cutoff(universe: u64) -> u64 {
+    let whole = universe / 8;
+    if universe % 8 == 0 { whole } else { whole + 1 }
+}
+
+pub fn single(rows: u64, cutoff: u64) -> u8 {
+    if rows >= 2 && rows < cutoff { 1 } else { 0 }
+}
+
+// Stop as soon as the cumulative posting length reaches the cutoff.
+pub fn below(rows: u64, cutoff: u64) -> u8 {
+    if rows < cutoff { 1 } else { 0 }
+}
+
+// The selected postings must average at least two rows per value.
+pub fn multiple(values: u64, rows: u64) -> u8 {
+    if values != 0 && values <= rows / 2 { 1 } else { 0 }
+}
+
+// Use the rounded-up threshold so the strict comparison is exact even
+// when eight times the remaining size would overflow a machine word.
+pub fn narrow(remaining: u64, collection: u64) -> u8 {
+    below(remaining, cutoff(collection))
+}
+
+// Bound the work spent estimating a range, even for a large collection.
+pub fn limit(budget: u64) -> u64 {
+    if budget < 4096 { budget } else { 4096 }
+}
+
+// The count includes the current posting. Its ordinal starts at zero.
+pub fn stop(total: u64, visited: u64, limit: u64) -> u8 {
+    if total > limit || visited >= limit { 1 } else { 0 }
+}
+
+// A narrowed universe can be smaller than the observed posting prefix.
+pub fn broad(universe: u64, total: u64) -> u64 {
+    if universe > total { universe } else { total }
+}
+
+// Keep the tightest known conjunction bound or cap an estimate by its universe.
+pub fn minimum(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+// Decide before touching either posting. A resident index has a missing key.
+pub fn existence(wanted: u8, resident: u8) -> u8 {
+    if wanted != 0 {
+        return 0;
+    }
+    if resident != 0 { 1 } else { 2 }
+}
+
+// Visit range leaves on the second pass, after cheaper estimates set the budget.
+pub fn scheduled(range: u8, pass: u8) -> u8 {
+    if range == pass { 1 } else { 0 }
+}
+
+// The unknown flag precedes size so even a known MAX sorts before an unknown.
+pub fn priority(au: u8, an: u64, ap: u64, bu: u8, bn: u64, bp: u64) -> u8 {
+    if au < bu {
+        return 0;
+    }
+    if au > bu {
+        return 2;
+    }
+    if an < bn {
+        return 0;
+    }
+    if an > bn {
+        return 2;
+    }
+    if ap < bp {
+        return 0;
+    }
+    if ap > bp { 2 } else { 1 }
+}

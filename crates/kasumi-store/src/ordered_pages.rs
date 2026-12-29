@@ -21,6 +21,10 @@ mod cache;
 mod cursor;
 mod edit_journal;
 mod editor;
+#[cfg(feature = "makoto-pages")]
+mod makoto;
+#[cfg(all(test, feature = "makoto-pages"))]
+mod makoto_tests;
 #[cfg(test)]
 mod tests;
 
@@ -313,15 +317,18 @@ impl<'a> Reader<'a> {
         self.offset = end;
         Ok(slice)
     }
+    #[cfg(any(test, not(feature = "makoto-pages")))]
     fn u8(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
     }
     fn u16(&mut self) -> Result<u16> {
         Ok(u16::from_be_bytes(self.take(2)?.try_into()?))
     }
+    #[cfg(any(test, not(feature = "makoto-pages")))]
     fn u32(&mut self) -> Result<u32> {
         Ok(u32::from_be_bytes(self.take(4)?.try_into()?))
     }
+    #[cfg(any(test, not(feature = "makoto-pages")))]
     fn u64(&mut self) -> Result<u64> {
         Ok(u64::from_be_bytes(self.take(8)?.try_into()?))
     }
@@ -341,6 +348,27 @@ impl Page {
             <[u8; 32]>::from(Sha256::digest(bytes)) == expected.sha256,
             "ordered page hash differs from its reference"
         );
+        #[cfg(not(feature = "makoto-pages"))]
+        let offsets = Self::offsets(bytes, tree, expected)?;
+        #[cfg(feature = "makoto-pages")]
+        let offsets = makoto::offsets(bytes, tree, expected)?;
+        let mut owned = Vec::new();
+        owned.try_reserve_exact(bytes.len())?;
+        owned.extend_from_slice(bytes);
+        Ok(Self {
+            bytes: owned.into_boxed_slice(),
+            offsets: offsets.into_boxed_slice(),
+            level: expected.level,
+            count: expected.count,
+            logical: expected.bytes,
+        })
+    }
+
+    /// Check the structure of a page within its size bound and return where
+    /// each entry starts. Its level and totals are those of `expected`. The
+    /// `makoto-pages` feature replaces this decoder and tests against it.
+    #[cfg(any(test, not(feature = "makoto-pages")))]
+    fn offsets(bytes: &[u8], tree: &[u8; 16], expected: &PageRef) -> Result<Vec<u32>> {
         let mut reader = Reader { bytes, offset: 0 };
         ensure!(reader.take(4)? == MAGIC, "unsupported ordered page format");
         ensure!(&reader.array::<16>()? == tree, "ordered page tree differs");
@@ -415,16 +443,7 @@ impl Page {
             entries == expected.count && logical == expected.bytes,
             "ordered page aggregates differ from its reference"
         );
-        let mut owned = Vec::new();
-        owned.try_reserve_exact(bytes.len())?;
-        owned.extend_from_slice(bytes);
-        Ok(Self {
-            bytes: owned.into_boxed_slice(),
-            offsets: offsets.into_boxed_slice(),
-            level,
-            count: entries,
-            logical,
-        })
+        Ok(offsets)
     }
 
     /// A cached page under another reference: its hash binds the bytes, tree

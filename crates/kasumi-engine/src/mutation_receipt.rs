@@ -129,23 +129,25 @@ fn decode_path_segment(segment: &str) -> Result<String> {
     validate_name(&decoded)?;
     Ok(decoded)
 }
-fn digest(value: &str) -> bool {
+// The other permanent row tables share these helpers. The Lean receipt check
+// fences their bodies here (verification/lean/scripts/receipt_api.py).
+pub(crate) fn digest(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn id_key(key: &str) -> Vec<u8> {
+pub(crate) fn id_key(key: &str) -> Vec<u8> {
     [b"id/".as_slice(), key.as_bytes()].concat()
 }
-fn ordinal_key(ordinal: u64) -> Vec<u8> {
+pub(crate) fn ordinal_key(ordinal: u64) -> Vec<u8> {
     [b"ordinal/".as_slice(), &ordinal.to_be_bytes()].concat()
 }
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Ordinal {
-    key: String,
-    sha256: String,
+pub(crate) struct Ordinal {
+    pub(crate) key: String,
+    pub(crate) sha256: String,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -719,27 +721,7 @@ impl DurableReopen {
     }
 }
 
-/// Prepared namespace activation. Rows reach a fresh namespace in bounded
-/// batches before the coordinator publishes its catalog binding with the
-/// checkpoint/applied cursor. An abandoned stage remains durably reclaimable.
-pub(crate) struct Installation {
-    rows: Option<PreparedRows>,
-    writes: Vec<WriteOp>,
-    pub(crate) view: View,
-    // Last: selection-write buffers retire before the stage's descriptor credit.
-    staging: Option<kasumi_store::NamespaceStage>,
-}
-impl Installation {
-    pub(crate) fn stage(&self) -> Result<()> {
-        if let Some(rows) = &self.rows {
-            rows.stage(self.staging.as_ref().context("namespace stage absent")?)?;
-        }
-        Ok(())
-    }
-    pub(crate) fn writes(&self) -> &[WriteOp] {
-        &self.writes
-    }
-}
+pub(crate) type Installation = crate::namespace_installation::Installation<View>;
 impl View {
     /// Whether this view reads exactly `binding`'s rows in `store`.
     fn is_durable(&self, store: &Arc<TenantStore>, binding: &NamespaceBinding) -> bool {

@@ -81,7 +81,7 @@ class PackageSmokeTests(ImageFixture):
         super().setUp()
         tls = self.root / "tls"
         tls.mkdir()
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ML-DSA-65", "-nodes", "-days", "2",
                         "-keyout", str(tls / "key.pem"), "-out", str(tls / "leaf.pem"),
                         "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"],
                        check=True, capture_output=True)

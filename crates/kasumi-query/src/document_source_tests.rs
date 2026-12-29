@@ -1083,6 +1083,29 @@ impl CollectionRecords for LoanSource {
     }
 }
 impl DocumentSource for LoanSource {
+    #[cfg(feature = "learned-scan")]
+    fn visit_primary_window(
+        &self,
+        after: Option<&str>,
+        through: &str,
+        cancel: &QueryCancellation,
+        mut lend: impl FnMut(&str, u64) -> ReadResult<(), Marker>,
+    ) -> ReadResult<bool, Marker> {
+        let Some(ids) = &self.primary_ids else {
+            return Ok(false);
+        };
+        for id in ids {
+            cancel.check()?;
+            if id.as_str() <= through && after.is_none_or(|previous| id.as_str() > previous) {
+                lend(id, 7)?;
+                if self.fail_primary {
+                    return Err(ReadFailure::Source(Marker(self.failure.clone())));
+                }
+            }
+        }
+        Ok(true)
+    }
+
     fn visit_primary_ids(
         &self,
         cancellation: &QueryCancellation,
@@ -1776,4 +1799,86 @@ fn no_field_source_keeps_context_free_pages_and_the_original_native_error() {
         )
         .unwrap();
     assert_eq!(selected.rows[0].id, "d2");
+}
+
+#[cfg(feature = "learned-scan")]
+#[test]
+fn learned_windows_obey_primary_selection_version_and_native_failure() {
+    let mut source = LoanSource::new();
+    let mut rows = CollectionState {
+        definition: source.definition.clone().into(),
+        documents: Default::default(),
+        archived_documents: Default::default(),
+        archived_document_bytes: 0,
+        data_epoch: 7,
+    };
+    source.encoded.clear();
+    for n in 0..512 {
+        let id = format!("d{n:04}");
+        let doc = Document {
+            id: id.clone(),
+            version: 7,
+            body: serde_json::json!({"day":n/10}),
+        };
+        source
+            .encoded
+            .insert(id.clone(), serde_json::to_string(&doc).unwrap());
+        rows.documents.insert(id, pending(doc));
+    }
+    source.indexes = QueryIndexes::build_installed_with_residency(
+        [crate::source_test_utils::FixtureRecords { collection: &rows }],
+        TextResidency::Directory,
+    )
+    .unwrap();
+    let req = source.query().filter(Filter::new().eq("/day", 1));
+    let run = |s: &LoanSource| {
+        s.indexes
+            .execute(s, &req, &Limits::default(), &mut query_memory())
+    };
+    source.primary_ids = Some(vec![
+        "d0001".into(),
+        "d0011".into(),
+        "d0014".into(),
+        "d0120".into(),
+    ]);
+    let response = run(&source).unwrap();
+    assert_eq!(
+        response
+            .rows
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        ["d0011", "d0014"]
+    );
+    assert_eq!(&source.expected.borrow()[..2], &[Some(7), Some(7)]);
+    source.fail_primary = true;
+    assert!(
+        matches!(run(&source),Err(ReadFailure::Source(Marker(x))) if Arc::ptr_eq(&x,&source.failure))
+    );
+    source.fail_primary = false;
+    source.primary_ids = Some(vec!["d0011".into(), "d0011".into()]);
+    assert!(matches!(
+        run(&source),
+        Err(ReadFailure::Query(Error {
+            code: ErrorCode::Corruption,
+            ..
+        }))
+    ));
+    source.primary_ids = Some(vec!["d0011".into()]);
+    source.encoded.insert(
+        "d0011".into(),
+        serde_json::to_string(&Document {
+            id: "d0011".into(),
+            version: 8,
+            body: serde_json::json!({"day":1}),
+        })
+        .unwrap(),
+    );
+    assert!(matches!(
+        run(&source),
+        Err(ReadFailure::Query(Error {
+            code: ErrorCode::Corruption,
+            ..
+        }))
+    ));
 }

@@ -1,0 +1,38 @@
+start Thu Dec 24 02:17:19 JST 2026  2:17  up 6 days, 16:09, 5 users, load averages: 216.73 202.80 233.63
+root /private/tmp/claude-501/s/929253801893/scratchpad/compiler5/kasumi-dry 
+493d1d2d1505ef593477e6106032a6718c6d323d373096b80469bbeec0a650e0  /private/tmp/claude-501/s/929253801893/scratchpad/compiler5/v5/kamotsu
+37adf45d414707fcaa27b63f2d9d085e47852008d4bb26af9b6703a8457c83f3  /private/tmp/claude-501/s/929253801893/scratchpad/compiler5/v5/makotoc
+model exit 0, 1 controls:  RESULT model passed 8 s
+tuple exit 0, 2 controls:  RESULT tuple passed 17 s
+posting exit 0, 74 controls:  RESULT posting passed 25 s
+exact exit 0, 1 controls:  RESULT exact passed 15 s
+decimal exit 0, 2 controls:  RESULT decimal passed 20 s
+rank exit 0, 4 controls:  RESULT rank passed 11 s
+packed exit 0, 9 controls:  RESULT packed passed 26 s
+primary exit 0, 18 controls:  RESULT primary passed 89 s
+cost exit 0, 16 controls:  RESULT cost passed 43 s
+words exit 1, 5 controls: RESULT words SystemExit words/inline.rs differs. Review tool versions before using --write.; RESULT words FAILED 7 s
+cursor exit 0, 8 controls:  RESULT cursor passed 6 s
+cutoff exit 0, 10 controls:  RESULT cutoff passed 21 s
+bounds exit 0, 5 controls:  RESULT bounds passed 20 s
+winner exit 0, 6 controls:  RESULT winner passed 20 s
+pages exit 0, 17 controls:  RESULT pages passed 102 s
+lowest exit 0, 5 controls:  RESULT lowest passed 14 s
+directory exit 0, 31 controls:  RESULT directory passed 130 s
+remaining exit 0, 6 controls:  RESULT remaining passed 15 s
+admission exit 0, 6 controls:  RESULT admission passed 21 s
+direction exit 0, 6 controls:  RESULT direction passed 14 s
+request exit 0, 10 controls:  RESULT request passed 14 s
+intake exit 0, 6 controls:  RESULT intake passed 13 s
+tally exit 0, 6 controls:  RESULT tally passed 12 s
+histogram exit 0, 5 controls:  RESULT histogram passed 7 s
+residual exit 0, 6 controls:  RESULT residual passed 8 s
+eligibility exit 0, 5 controls:  RESULT eligibility passed 8 s
+offset exit 0, 7 controls:  RESULT offset passed 9 s
+tiny exit 0, 5 controls:  RESULT tiny passed 8 s
+schedule exit 0, 9 controls:  RESULT schedule passed 12 s
+sample exit 0, 8 controls:  RESULT sample passed 9 s
+ordinal exit 0, 7 controls:  RESULT ordinal passed 9 s
+sparse exit 0, 34 controls:  RESULT sparse passed 20 s
+field exit 0, 38 controls:  RESULT field passed 319 s
+finished Thu Dec 24 02:22:42 JST 2026  2:22  up 6 days, 16:14, 5 users, load averages: 109.63 145.87 197.58

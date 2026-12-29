@@ -1,0 +1,4 @@
+pub fn same(a: &[u32], b: &[u32], x: u64) -> bool
+    ensures result ==> a.len() == b.len();
+example same([1], [1, 2], 5) == false;
+example same([1], [1, 2], 5) != true;

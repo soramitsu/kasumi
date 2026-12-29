@@ -23,7 +23,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 zeroize = "1"
-tonic = { version = "0.14", default-features = false, features = ["router", "transport", "codegen", "tls-ring"] }
+tonic = { version = "0.14", default-features = false, features = ["router", "transport", "codegen"] }
 tonic-prost = "0.14"
 prost = "0.14"
 bytes = "1"

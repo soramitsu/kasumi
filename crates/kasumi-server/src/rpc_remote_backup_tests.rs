@@ -123,7 +123,7 @@ impl Identities {
             KeyUsagePurpose::KeyCertSign,
             KeyUsagePurpose::DigitalSignature,
         ];
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let ca = dir.join("ca.crt");
         private_files::create(&ca, params.self_signed(&key).unwrap().pem().as_bytes()).unwrap();
         let issuer = Issuer::new(params, key);
@@ -135,7 +135,7 @@ impl Identities {
                     ExtendedKeyUsagePurpose::ServerAuth,
                 ];
                 params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-                let key = KeyPair::generate().unwrap();
+                let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
                 let files = TlsFiles {
                     certificate: dir.join(format!("identity-{i}.crt")),
                     private_key: dir.join(format!("identity-{i}.key")),

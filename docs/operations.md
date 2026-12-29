@@ -1,10 +1,9 @@
 # Operating Kasumi
 
 Linux is the server target. Use the locked source and dependency versions from
-the release evidence; deployment is gated by [the implementation ledger](IMPLEMENTATION.md).
-The repository supplies a [systemd unit template](../deploy/kasumi.service),
-not an installed or running production service. Validate the template on the
-chosen distribution before enabling it.
+the release evidence. Check the [release gates](release-checklist.md) before
+deployment. Validate the selected systemd units on the chosen distribution
+before enabling them.
 
 ## Protected readiness coverage
 
@@ -51,9 +50,20 @@ The host filesystem and device must honor those flush requests. These costs belo
 write measurements. They still depend on the filesystem/device honoring them.
 See [the pinned Rust implementation](https://raw.githubusercontent.com/rust-lang/rust/1.97.1/library/std/src/sys/fs/unix.rs).
 
-The unit expects `/usr/local/bin/kasumid`, `/etc/kasumi/node.json` and an
-operator-created credential files beneath `/etc/kasumi/credentials`. Keep these
-files owned by the service account and mode 0600. Configuration uses absolute
+Choose one node unit for an installation. The release package and the
+repository's deployment template use different configuration locations.
+
+| Unit | Service account | Configuration | Startup |
+| --- | --- | --- | --- |
+| [Packaged node](../release/systemd/kasumid.service) | `kasumi` | `/var/lib/kasumi/installation/kasumi.json` | `Type=exec` |
+| [Packaged authority](../release/systemd/kasumi-authority.service) | `kasumi-authority` | `/var/lib/kasumi-authority/authority.json` | `Type=exec` |
+| [Deployment template](../deploy/kasumi.service) | `kasumi` | `/etc/kasumi/node.json` | `Type=notify` |
+
+Install the executables under `/usr/local/bin`. For packaged units, wait for
+protected readiness and check the intended tenant's quorum before admitting
+traffic. A successful exec only establishes that the process started.
+Keep configuration and credential files owned by the corresponding service
+account and mode 0600. Configuration uses absolute
 `token_file` paths, an exhaustive `bearer_files` map keyed by authority partition,
 and one `credentials_file` JSON bundle for S3. Every authority partition needs
 its own token file because JWT resources name one exact partition. Missing,
@@ -119,10 +129,21 @@ Startup is visible. Each phase (`counting persistent files`, `opening the node
 database`, `opening tenant <name> (i/n)`, `starting tenant <name>`, ...) is a
 JSON `startup_phase` event with its elapsed time, `effective_admission` reports
 the memory high-water mark the node enforces, and `storage_placement` reports the
-free space on the persistent and scratch filesystems. Scratch spools snapshot
-builds and restores (tens of GB for a large tenant), so put
-`scratch_disk.directory` on a different volume from the persistent data; the
-daemon warns (`scratch_shares_persistent_filesystem`) when they share one. Under systemd the
+free space on the persistent and scratch filesystems. Put
+`scratch_disk.directory` on a separate volume. The daemon warns
+(`scratch_shares_persistent_filesystem`) when both use the same filesystem.
+
+Large standalone snapshots can write directly to encrypted staging chunks.
+The engine reads one immutable generation twice, first to measure and hash it
+and then to write it. The previous snapshot remains selected until the length
+and both digests agree and publication commits. Allow persistent space for
+both generations during this interval. On restart, if the full encrypted copy
+would exceed the available scratch budget, the engine can read the verified
+payload from the selected storage root. This trades extra reads for less
+temporary disk use. Keep sizing scratch for snapshot transfers, backup
+verification and restore, which can still require whole images.
+
+Under systemd the
 [unit template](../deploy/kasumi.service) uses `Type=notify`: `systemctl status
 kasumi` shows the current phase, dependent units ordered `After=kasumi.service`
 start only once the node serves (`READY=1`), and each phase may take up to 30
@@ -212,6 +233,46 @@ forwarding decision, fatal state, or key seal stops the barrier instead of using
 an earlier confirmation. This is bounded server work and is included in measured
 API latency.
 
+### TLS compatibility
+
+Every TLS connection requires TLS 1.3, the hybrid `X25519MLKEM768` group and
+either AES-256-GCM or ChaCha20-Poly1305. Each connection performs a full
+handshake. Check both ends of each connection, including TLS terminators.
+
+- **Kasumi listeners and clients** require ML-DSA-65 keys and signatures
+  throughout the certificate chain, including the CA. The only handshake
+  signature scheme is `mldsa65`. This applies to native, administrative, MCP,
+  authority and replication connections, including probes and credential
+  watchers. Client admission, certificate pinning and bearer checks still apply.
+- **Transit, S3 and OAuth JWKS** endpoints may use classical certificates
+  and handshake signatures. They must still support the same TLS version,
+  hybrid group and cipher suites. Verify Transit connectivity before restarting
+  nodes because key access depends on it.
+
+New standalone installations generate ML-DSA-65 certificates. An installation
+with a classical CA needs a [coordinated migration](post-quantum.md#upgrade)
+with downtime and a consistent offline recovery point. The stopped
+`maintenance rotate-certificates` command retains the CA. Neither a leaf
+rotation nor a binary swap upgrades a classical installation. The TLS change
+leaves the XChaCha20-Poly1305 storage and backup formats unchanged.
+
+For installation probes and local HTTPS fixtures, use Python 3.11+ linked with
+[OpenSSL 3.5 or newer](https://docs.openssl.org/3.5/man3/SSL_CTX_set1_curves/)
+with `X25519MLKEM768` and `mldsa65` enabled. Check the linked library with
+`python3 -c 'import ssl; print(ssl.OPENSSL_VERSION)'`. Run each probe as a
+fresh process with `python3 -I -B -S`. The probe loads a temporary
+[OpenSSL configuration](https://docs.openssl.org/3.5/man5/config/#ssl-configuration)
+before importing `ssl` or `hashlib`. It restricts the group, suites and
+handshake signatures for Kasumi. The separate external-service fixture
+may present a classical certificate. The probe leaves the host configuration
+and child environments unchanged.
+
+For generated standalone ECDSA installations, follow the
+[stopped TLS upgrade](standalone.md#upgrading-a-generated-standalone-tls-root).
+The command replaces the local root and generated identities under exclusive
+ownership. It does not distribute trust to other hosts. Replicated deployments
+and external issuers require their own coordinated PKI migration.
+
 Restrict the peer listener to approved cluster peers, and native/admin
 listeners to clients with the configured mTLS trust. MCP uses the separate
 TLS 1.3 endpoint with verified OAuth. Tokens must match the configured issuer,
@@ -220,7 +281,8 @@ the tenant's policy. Do not forward tokens to an inferred peer URL. Map
 authorized leader-node hints to the operator-configured endpoints.
 
 Keep Transit reachable independently from a tenant's data plane. Give every
-tenant a distinct wrapping key and protect control/security records with their
+tenant a distinct wrapping key of a
+[symmetric 256-bit type](post-quantum.md#data-at-rest) and protect control/security records with their
 own keys. Replicas perform their own decrypt probes for all resident key
 versions. A decrypt denial seals immediately; delayed probes cannot extend
 the access lease beyond 60 seconds from their suspend-aware start time.
@@ -294,9 +356,14 @@ exclude document bodies, query values and tokens. Strict successful-read
 auditing persists authorization to release a particular revision; it does not
 claim the client received the bytes. Audit quotas block associated successful
 operations when exhausted, while denials remain enforced. Capacity must include
-audit growth. There is currently no automatic audit deletion or export-and-prune
-policy; preserve records and increase an authorized quota within the overall
-state/RAM budget before exhaustion. Do not delete storage records manually.
+audit growth. Where tenant audit maintenance is installed, it starts at 75%
+of the hot byte budget and drains toward 50%. The leader publishes a verified
+archive segment before proposing a prune. Each replica verifies the hot prefix
+and preserves the ciphertext before advancing its pruning position. If
+publication fails, restore the archive destination and check the backlog,
+worker failures and remaining archive capacity. Service audit archives have
+a separate [export and prune procedure](standalone.md#pruning-exported-archives).
+Do not delete storage records manually.
 
 ## Persistent storage on more than one filesystem
 
@@ -481,18 +548,23 @@ original members recover, or an explicit backup recovery creates a new
 incarnation. Keep source evidence intact while investigating.
 
 For a failed disk/member, add an approved spare, wait for learner catch-up, then
-change the three-voter membership and publish its final control route. For
-logical backup recovery, restore to empty new generation stores, verify every
-target, complete the durable restore audit, retire the old source and publish
-the route before explicit activation. The exact multi-leader commands and
-failure handling are in [administration](administration.md). Source retirement
-is permanent; a failed route CAS after retirement is resolved by inspecting and
-retrying controlled activation, never by resuming the old source.
+change the three-voter membership and publish its final Control route.
+
+For replicated backup recovery, check the [installed target approvals](control-recovery.md#installed-dispatch)
+and follow the [coordinator procedure](administration.md#recovery-through-the-installed-coordinator).
+Restore to empty target stores, verify target quorum and fence the source.
+Planned recovery requires source retirement. Source-unavailable recovery
+requires a complete issuer drain. After the issuer commits the single
+activation winner, all three target voters must confirm it before Control
+can publish the route. If publication fails, inspect the original operation
+and current topology, resolve the mismatch and resume the same operation.
+Never restart the retired source or start a competing activation.
 
 `UNKNOWN_OUTCOME` means use the same principal, idempotency key and identical
 batch to resolve/retry a mutation. Never issue a new key merely because a
-response was lost. A missing receipt after its retention window does not prove
-the operation never committed. External backup/rotation effects also require
+response was lost. Mutation receipts are permanent within the tenant's byte
+budget. Check the original tenant, incarnation and principal when resolving
+the outcome. External backup/rotation effects also require
 artifact/status inspection after a timeout.
 
 ### First-release storage format `KASUMI-KVROOT005`

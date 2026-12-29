@@ -1,0 +1,22 @@
+start Wed Dec 23 16:46:58 JST 2026 src-head       19 files 16:46  up 6 days,  6:38, 4 users, load averages: 219.68 203.41 178.22
+build exit 0 Wed Dec 23 16:56:17 JST 2026
+services_env exit 0 4s | test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 2. | 
+services_digests exit 101 10s | test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished i | test s2_22_the_01_suite_keeps_its_core_digests ... FAILED;error: test failed, to rerun pass `-p kamotsu --test services_digests`;error: 1 target failed:;
+services_gate exit 0 164s | test result: ok. 3 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 16 | 
+services_tcp exit 0 9s | test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 4. | 
+services_wording exit 0 4s | test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0. | 
+shared_witnesses exit 0 8s | test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 4. | 
+soundness exit 0 82s | test result: ok. 7 passed; 0 failed; 19 ignored; 0 measured; 0 filtered out; finished in 7 | 
+source_bundles exit 0 2s | test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0. | 
+source_libraries exit 0 5s | test result: ok. 6 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 2. | 
+source_updates exit 0 54s | test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5 | 
+spec_casts exit 0 2s | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0. | 
+superoptimize exit 0 11s | test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 8. | 
+test_coverage exit 0 3s | test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1. | 
+toolchain_inventory exit 0 1s | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0. | 
+transfer exit 0 39s | test result: ok. 3 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 38 | 
+services_soundness exit 0 501s | test result: ok. 50 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 4 | 
+uint_arithmetic exit 101 1200s | test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished i | test uint_division_proofs_reject_wrong_carries_and_guards ... FAILED;test uint_callers_can_use_the_integer_meaning ... FAILED;error: test failed, to rerun pass `-p kamotsu --test uint_arithmetic`;error: 1 target failed:;
+services_std exit 0 6649s | test result: ok. 20 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 6 | 
+services_acceptance exit 0 6826s | test result: ok. 46 passed; 0 failed; 18 ignored; 0 measured; 0 filtered out; finished in  | 
+finished Wed Dec 23 18:50:03 JST 2026 18:50  up 6 days,  8:41, 4 users, load averages: 244.42 244.82 258.72

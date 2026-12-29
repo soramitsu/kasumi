@@ -1,0 +1,116 @@
+Subject: [PATCH] Test every guard beside an inline Rust skip, and positions against the interpreter
+
+Tests only. Applies after 0005-compare-sixteen-bytes-inline.patch.
+
+- The two tests that switch the skip off counted one text and replaced another. If the emitted
+  guard changes, the replacement could do nothing, and the tests would compare a function with
+  itself. One helper now counts and replaces the same text.
+- 0005 leaves only the other reads of an iteration in the list of guards. No test had two of
+  them, so joining them with || instead of && passed. A shape with two reads is added.
+- The range checks of position loops changed too, but the interpreter only checked orders and
+  equalities. byte_order gets a position loop.
+
+diff -ru a/crates/kamotsu/tests/byte_order.rs b/crates/kamotsu/tests/byte_order.rs
+--- a/crates/kamotsu/tests/byte_order.rs
++++ b/crates/kamotsu/tests/byte_order.rs
+@@ -43,9 +43,17 @@
+     }
+     1
+ }
++pub fn position(p: &[u8], a: usize, m: usize, b: usize, n: usize) -> usize {
++    let mut i = 0usize;
++    while i < m && i < n decreases m - i {
++        if p[a + i] != p[b + i] { return i; }
++        i += 1;
++    }
++    i + 1000
++}
+ fn main() {}
+ ";
+-const NAMES: [&str; 3] = ["order", "descending", "equal"];
++const NAMES: [&str; 4] = ["order", "descending", "equal", "position"];
+ 
+ /// The bytes of a buffer, and two ranges in it as starts and lengths.
+ type Case = (Vec<u8>, [usize; 4]);
+@@ -250,7 +258,7 @@
+ 
+     let library =
+         emit_library_bundle(&p, Mode::Release, &["main".into()].into(), Target::Portable).unwrap();
+-    for helper in ["mk_order_bytes(", "mk_same_bytes("] {
++    for helper in ["mk_order_bytes(", "mk_same_bytes(", "mk_shared_bytes("] {
+         assert!(library.source.matches(helper).count() > 1, "{helper}");
+     }
+     let dir = common::Dir::new("byte-order");
+diff -ru a/crates/makoto-cgen/src/emission_tests/stream_prefix.rs b/crates/makoto-cgen/src/emission_tests/stream_prefix.rs
+--- a/crates/makoto-cgen/src/emission_tests/stream_prefix.rs
++++ b/crates/makoto-cgen/src/emission_tests/stream_prefix.rs
+@@ -50,7 +50,7 @@
+     }
+     i";
+ 
+-const POSITIVE: [(&str, &str, &str); 17] = [
++const POSITIVE: [(&str, &str, &str); 18] = [
+     ("order", "mk_order_bytes(", ORDER),
+     ("position", "mk_shared_bytes(", SHARED),
+     (
+@@ -212,7 +212,21 @@
+         }
+         i + 1000",
+     ),
++    // Either read alone can leave the slice. The skip must test both.
+     (
++        "two reads beside the streams",
++        "mk_order_bytes(",
++        "let mut i = 0usize;
++        while i < m && i < n decreases m - i {
++            let y = p[n];
++            let z = p[m + i];
++            if p[a + i] < p[b + i] { return 3; }
++            if p[a + i] > p[b + i] { return 5; }
++            i += 1;
++        }
++        i + 1000",
++    ),
++    (
+         "a read only at the difference",
+         "mk_shared_bytes(",
+         "let mut i = 0usize;
+@@ -574,6 +588,18 @@
+     }
+ }
+ 
++/// The same inline Rust, which never takes the skip. The count and the replacement use one
++/// text. Otherwise a change of the emitted code could leave the copy as it was, and the tests
++/// below would compare a function with itself.
++fn without_skip(name: &str, rust: &str) -> String {
++    let skip = "if let Some((a, b)) = ranges {";
++    assert_eq!(rust.matches(skip).count(), 1, "{name}\n{rust}");
++    rust.replace(
++        skip,
++        "if let Some((a, b)) = ranges.filter(|_| usize::MAX == 0) {",
++    )
++}
++
+ #[test]
+ fn inline_rust_reads_a_limit_through_a_reference() {
+     let shapes = [
+@@ -626,8 +652,7 @@
+         ));
+         let release = library(&p, Mode::Release);
+         let rust = &release.rust_inline[PREFIX];
+-        assert_eq!(rust.matches("if let Some((a, b)) = ranges").count(), 1, "{name}\n{rust}");
+-        let original = rust.replace("= ranges {", "= ranges.filter(|_| usize::MAX == 0) {");
++        let original = without_skip(name, rust);
+         modules.push_str(&format!(
+             "mod fast{i} {{\n{rust}\n}}\nmod slow{i} {{\n{original}\n}}\n"
+         ));
+@@ -672,8 +697,7 @@
+         let Some(rust) = release.rust_inline.get(PREFIX) else {
+             continue;
+         };
+-        assert_eq!(rust.matches("if let Some((a, b)) = ranges").count(), 1, "{name}\n{rust}");
+-        let original = rust.replace("= ranges {", "= ranges.filter(|_| usize::MAX == 0) {");
++        let original = without_skip(name, rust);
+         modules.push_str(&format!(
+             "mod fast{i} {{\n{rust}\n}}\nmod slow{i} {{\n{original}\n}}\n"
+         ));

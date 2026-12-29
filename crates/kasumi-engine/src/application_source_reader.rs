@@ -764,8 +764,15 @@ impl SelectedApplication {
                     && manifest.layout_sha256 == layout_sha256(),
                 "selected structured directory differs from its generation"
             );
-            let tree =
-                TreeReader::new(view.as_ref(), &manifest.page_space, manifest.records, None)?;
+            // Consecutive tuple windows revisit the same branch and leaf
+            // pages. The cache key includes the page space, tree and digest.
+            let memory = kasumi_store::ordered_pages::PageSource::memory(view.as_ref());
+            let tree = TreeReader::new(
+                view.as_ref(),
+                &manifest.page_space,
+                manifest.records,
+                shared.map(|read| read.directory_pages(&memory)),
+            )?;
             read(&tree).map(Some)
         })
     }

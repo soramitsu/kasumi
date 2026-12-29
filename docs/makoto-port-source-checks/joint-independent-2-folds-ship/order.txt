@@ -1,0 +1,7 @@
+bench_makoto_joint_folds 1 exit 0 09:20:48 { 280.35 273.32 253.32 } builds: 0 qfix-group-debug pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_folds 2 exit 0 09:25:11 { 321.38 294.55 267.37 } builds: 0 qfix-group-ship pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_folds 3 exit 0 09:29:22 { 272.38 286.98 271.50 } builds: 0 qfix-group-ship pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_folds 4 exit 0 09:32:55 { 241.29 265.69 265.77 } builds: 0 qfix-group-ship pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_folds 5 exit 0 09:35:57 { 227.79 246.14 257.42 } builds: 0 qfix-group-ship pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_folds 6 exit 0 09:39:32 { 245.44 249.48 256.61 } builds: 0 qfix-group-ship pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_folds 7 exit 0 09:42:49 { 253.87 245.65 252.99 } builds: 0 qfix-group-ship pagesdb-instr2 harden4-accepted-2

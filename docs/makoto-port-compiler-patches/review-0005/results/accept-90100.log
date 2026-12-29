@@ -1,0 +1,9 @@
+PASS 311 short ranges with a condition block
+PASS condition blocks, C: 171 functions, 10260 inputs, 114 C skips cand, 0 rust skips cand, 0 BAD functions cand,
+PASS condition blocks, inline Rust: 173 functions, 10380 inputs, 115 C skips cand, 74 rust skips cand, 0 BAD functions cand,
+PASS limits and exits: 170 functions, 10200 inputs, 108 C skips cand, 60 rust skips cand, 0 BAD functions cand,
+PASS wrapping and falling cursors: 180 functions, 10800 inputs, 44 C skips cand, 38 rust skips cand, 0 BAD functions cand,
+PASS fixed programs g
+PASS fixed programs n
+PASS fixed programs last
+exit 0

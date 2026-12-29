@@ -306,6 +306,30 @@ class AcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from frozen source: notice"):
             acceptance.check_source_deliverables(files, replaced)
 
+    def test_delivered_runbooks_match_their_frozen_operator_guides(self):
+        guides = {"installation": "docs/standalone.md", "maintenance": "docs/operations.md",
+                  "recovery": "docs/administration.md"}
+        source = Path(__file__).resolve().parents[1]
+        files, artifacts = {}, {}
+        for key, name in {**acceptance.SOURCE_DELIVERABLES, **guides}.items():
+            ref = self.file("delivery/" + name, (source / name).read_bytes())
+            files[name] = {"sha256": ref["sha256"], "bytes": ref["bytes"], "executable": False}
+            artifacts[key] = {"id": key, "file": ref}
+        acceptance.check_source_deliverables(files, artifacts)
+        for key in guides:
+            with self.subTest(guide=key):
+                changed = copy.deepcopy(artifacts)
+                changed[key]["file"] = self.file(key + ".md", b"superseded instructions\n")
+                with self.assertRaisesRegex(ValueError, "differs from frozen source: " + key):
+                    acceptance.check_source_deliverables(files, changed)
+
+    def test_two_deliverables_cannot_select_one_checksum_path(self):
+        artifacts = [{"id": key, "file": self.file("artifacts/" + str(index))}
+                     for index, key in enumerate(sorted(acceptance.required_artifacts()))]
+        artifacts[-1]["file"] = artifacts[0]["file"]
+        with self.assertRaisesRegex(ValueError, "two deliverables selected the same file"):
+            acceptance.verify_artifacts(self.root, {"artifacts": artifacts}, {}, {}, {})
+
     def test_sample_stream_is_complete_contiguous_and_successful(self):
         measurement = self.measurement()
         acceptance.check_samples(self.root, measurement)
@@ -652,6 +676,24 @@ class AcceptanceTests(unittest.TestCase):
                     batches[0]["observed_sha256"] = "c" * 64
                 value["operations"][0]["integrity"] = self.lines("altered-integrity.jsonl", batches)
             with self.subTest(change=change), self.assertRaises(ValueError):
+                acceptance.check_capacity(self.root, value, "capacity-ha")
+
+    def test_capacity_requires_multiple_live_rss_samples_even_across_stops(self):
+        value = self.capacity()
+        operation = next(op for op in value["operations"] if op["id"] == "restart")
+        limits = operation["limits"]
+        samples = [{"elapsed_seconds": i, **limits, "rss_bytes": size} for i, size in enumerate((10, 0, 12))]
+        operation["resources"] = self.lines("restart.jsonl", samples)
+        acceptance.check_capacity(self.root, value, "capacity-ha")
+        samples[1]["allocated_disk_bytes"] += 1
+        operation["resources"] = self.lines("restart.jsonl", samples)
+        with self.assertRaisesRegex(ValueError, "exceeds admitted limit"):
+            acceptance.check_capacity(self.root, value, "capacity-ha")
+        samples[1]["allocated_disk_bytes"] -= 1
+        for index in (0, 2):
+            samples[index]["rss_bytes"] = 0
+            operation["resources"] = self.lines("restart.jsonl", samples)
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, "multiple live RSS"):
                 acceptance.check_capacity(self.root, value, "capacity-ha")
 
     def test_soak_requires_real_full_interval_unbroken_workload_and_maintenance(self):

@@ -1,0 +1,1904 @@
+//! Blocks of a sorted run: front coding, expansion, row offsets, boundary and
+//! order checks, and the search with four-byte key heads. `blocks.spec.mkt`
+//! states the results.
+//!
+//! Positions are 32-bit so that widened sums cannot wrap. Some guards repeat
+//! what a contract gives. They let the C compiler drop the bounds fallback of
+//! the reads and writes after them.
+
+// Little-endian loads. Each one first repeats its precondition, so that the C
+// compiler merges the bytes.
+#[inline(always)]
+fn half(s: &[u8], at: usize) -> u64
+    requires s.len() <= 67108864 && at as int + 2 <= s.len()
+    ensures result == half_at(s@, at as int)
+    ensures result <= 65535
+{
+    if at + 2 > s.len() {
+        return 0;
+    }
+    let low = s[at] as u64;
+    let high = s[at + 1] as u64;
+    assert low == byte(s@, at as int);
+    assert high == byte(s@, at as int + 1);
+    low | (high << 8)
+}
+
+#[inline(always)]
+fn quad(s: &[u8], at: usize) -> u64
+    requires s.len() <= 67108864 && at as int + 4 <= s.len()
+    ensures result == quad_at(s@, at as int)
+    ensures result <= 4294967295
+{
+    if at + 4 > s.len() {
+        return 0;
+    }
+    half(&s, at) | (half(&s, at + 2) << 16)
+}
+
+// The key length of the plain row at `at` and the value length, 16 bits higher.
+#[inline(always)]
+fn lengths(s: &[u8], at: usize) -> u64
+    requires s.len() <= 67108864 && at as int + 6 <= s.len()
+    ensures result == half_at(s@, at as int) + 65536 * quad_at(s@, at as int + 2)
+    ensures result <= 281474976710655
+{
+    if at + 6 > s.len() {
+        return 0;
+    }
+    half(&s, at) | (quad(&s, at + 2) << 16)
+}
+
+// The shared and the other key length of the coded row at `at` and the value
+// length, 16 and 32 bits higher.
+#[inline(always)]
+fn word(s: &[u8], at: usize) -> u64
+    requires s.len() <= 67108864 && at as int + 8 <= s.len()
+    ensures result == quad_at(s@, at as int) + 4294967296 * quad_at(s@, at as int + 4)
+{
+    if at + 8 > s.len() {
+        return 0;
+    }
+    quad(&s, at) | (quad(&s, at + 4) << 32)
+}
+
+#[inline(always)]
+fn put(out: &mut [u8], p: usize, a: u8, b: u8, c: u8, d: u8)
+    requires out.len() <= 67108864 && p as int + 4 <= out.len()
+    ensures out.len() == old(out).len()
+    ensures forall |k in 0..p as int| out[k] == old(out)[k]
+    ensures out[p as int] == a && out[p as int + 1] == b
+    ensures out[p as int + 2] == c && out[p as int + 3] == d
+{
+    if p + 4 > out.len() {
+        return;
+    }
+    out[p] = a;
+    out[p + 1] = b;
+    out[p + 2] = c;
+    out[p + 3] = d;
+}
+
+// Copies 16 bytes.
+#[inline(always)]
+fn move16(from: &[u8], q: usize, to: &mut [u8], p: usize)
+    requires from.len() <= 67108864 && to.len() <= 67108864
+    requires q as int + 16 <= from.len() && p as int + 16 <= to.len()
+    ensures to.len() == old(to).len()
+    ensures forall |k in 0..p as int| to[k] == old(to)[k]
+    ensures forall |k in p as int..p as int + 16| to[k] == from[k - p as int + q as int]
+{
+    if q + 16 > from.len() || p + 16 > to.len() {
+        return;
+    }
+    let x0 = from[q];
+    let x1 = from[q + 1];
+    let x2 = from[q + 2];
+    let x3 = from[q + 3];
+    let x4 = from[q + 4];
+    let x5 = from[q + 5];
+    let x6 = from[q + 6];
+    let x7 = from[q + 7];
+    let x8 = from[q + 8];
+    let x9 = from[q + 9];
+    let x10 = from[q + 10];
+    let x11 = from[q + 11];
+    let x12 = from[q + 12];
+    let x13 = from[q + 13];
+    let x14 = from[q + 14];
+    let x15 = from[q + 15];
+    ghost let t0 = to@;
+    put(&mut to, p, x0, x1, x2, x3);
+    proof {
+        joined(t0, to@, from@, p as int, q as int, 0);
+    }
+    ghost let t1 = to@;
+    put(&mut to, p + 4, x4, x5, x6, x7);
+    proof {
+        joined(t1, to@, from@, p as int, q as int, 4);
+    }
+    ghost let t2 = to@;
+    put(&mut to, p + 8, x8, x9, x10, x11);
+    proof {
+        joined(t2, to@, from@, p as int, q as int, 8);
+    }
+    ghost let t3 = to@;
+    put(&mut to, p + 12, x12, x13, x14, x15);
+    proof {
+        joined(t3, to@, from@, p as int, q as int, 12);
+    }
+}
+
+// Copies 16 bytes within `rows`. The reads precede the writes.
+#[inline(always)]
+fn again16(rows: &mut [u8], q: usize, p: usize)
+    requires rows.len() <= 67108864
+    requires q as int + 16 <= rows.len() && p as int + 16 <= rows.len()
+    ensures rows.len() == old(rows).len()
+    ensures forall |k in 0..p as int| rows[k] == old(rows)[k]
+    ensures forall |k in p as int..p as int + 16| rows[k] == old(rows)[k - p as int + q as int]
+{
+    if q + 16 > rows.len() || p + 16 > rows.len() {
+        return;
+    }
+    let x0 = rows[q];
+    let x1 = rows[q + 1];
+    let x2 = rows[q + 2];
+    let x3 = rows[q + 3];
+    let x4 = rows[q + 4];
+    let x5 = rows[q + 5];
+    let x6 = rows[q + 6];
+    let x7 = rows[q + 7];
+    let x8 = rows[q + 8];
+    let x9 = rows[q + 9];
+    let x10 = rows[q + 10];
+    let x11 = rows[q + 11];
+    let x12 = rows[q + 12];
+    let x13 = rows[q + 13];
+    let x14 = rows[q + 14];
+    let x15 = rows[q + 15];
+    ghost let t0 = rows@;
+    put(&mut rows, p, x0, x1, x2, x3);
+    proof {
+        joined(t0, rows@, old(rows)@, p as int, q as int, 0);
+    }
+    ghost let t1 = rows@;
+    put(&mut rows, p + 4, x4, x5, x6, x7);
+    proof {
+        joined(t1, rows@, old(rows)@, p as int, q as int, 4);
+    }
+    ghost let t2 = rows@;
+    put(&mut rows, p + 8, x8, x9, x10, x11);
+    proof {
+        joined(t2, rows@, old(rows)@, p as int, q as int, 8);
+    }
+    ghost let t3 = rows@;
+    put(&mut rows, p + 12, x12, x13, x14, x15);
+    proof {
+        joined(t3, rows@, old(rows)@, p as int, q as int, 12);
+    }
+}
+
+// Copies `n` bytes. May also change up to 63 bytes after them, where a later row
+// goes.
+#[inline(always)]
+fn copy(from: &[u8], q: u32, to: &mut [u8], p: u32, n: u32)
+    requires from.len() <= 67108864 && to.len() <= 67108864
+    requires q as int + n as int <= from.len()
+    requires p as int + n as int <= to.len()
+    ensures to.len() == old(to).len()
+    ensures forall |k in 0..p as int| to[k] == old(to)[k]
+    ensures forall |k in p as int..p as int + n as int| to[k] == from[k - p as int + q as int]
+{
+    let j = q as usize;
+    let k = p as usize;
+    let m = n as usize;
+    if m <= 64 && j + 64 <= from.len() && k + 64 <= to.len() {
+        move16(&from, j, &mut to, k);
+        if m <= 16 {
+            return;
+        }
+        ghost let t1 = to@;
+        move16(&from, j + 16, &mut to, k + 16);
+        proof {
+            longer(from@, t1, to@, p as int, q as int, 16, 32);
+        }
+        if m <= 32 {
+            return;
+        }
+        ghost let t2 = to@;
+        move16(&from, j + 32, &mut to, k + 32);
+        proof {
+            longer(from@, t2, to@, p as int, q as int, 32, 48);
+        }
+        ghost let t3 = to@;
+        move16(&from, j + 48, &mut to, k + 48);
+        proof {
+            longer(from@, t3, to@, p as int, q as int, 48, 64);
+        }
+        return;
+    }
+    let mut i: usize = 0;
+    while i < m
+        invariant i <= m && to.len() == old(to).len()
+        invariant forall |k in 0..p as int| to[k] == old(to)[k]
+        invariant forall |k in p as int..p as int + i as int| to[k] == from[k - p as int + q as int]
+        decreases m - i
+    {
+        to[k + i] = from[j + i];
+        i += 1;
+    }
+}
+
+// The same within `rows`, from bytes before the target.
+#[inline(always)]
+fn repeat(rows: &mut [u8], q: u32, p: u32, n: u32)
+    requires rows.len() <= 67108864
+    requires q as int + n as int <= p as int
+    requires p as int + n as int <= rows.len()
+    ensures rows.len() == old(rows).len()
+    ensures forall |k in 0..p as int| rows[k] == old(rows)[k]
+    ensures forall |k in p as int..p as int + n as int| rows[k] == rows[k - p as int + q as int]
+{
+    let j = q as usize;
+    let k = p as usize;
+    let m = n as usize;
+    if m <= 64 && k + 64 <= rows.len() {
+        again16(&mut rows, j, k);
+        if m <= 16 {
+            proof {
+                repeated(old(rows)@, rows@, p as int, q as int, n as int);
+            }
+            return;
+        }
+        ghost let t1 = rows@;
+        again16(&mut rows, j + 16, k + 16);
+        if m <= 32 {
+            proof {
+                further(old(rows)@, t1, rows@, p as int, q as int, 16, n as int);
+                repeated(old(rows)@, rows@, p as int, q as int, n as int);
+            }
+            return;
+        }
+        proof {
+            further(old(rows)@, t1, rows@, p as int, q as int, 16, 32);
+        }
+        ghost let t2 = rows@;
+        again16(&mut rows, j + 32, k + 32);
+        if m <= 48 {
+            proof {
+                further(old(rows)@, t2, rows@, p as int, q as int, 32, n as int);
+                repeated(old(rows)@, rows@, p as int, q as int, n as int);
+            }
+            return;
+        }
+        proof {
+            further(old(rows)@, t2, rows@, p as int, q as int, 32, 48);
+        }
+        ghost let t3 = rows@;
+        again16(&mut rows, j + 48, k + 48);
+        proof {
+            further(old(rows)@, t3, rows@, p as int, q as int, 48, n as int);
+            repeated(old(rows)@, rows@, p as int, q as int, n as int);
+        }
+        return;
+    }
+    let mut i: usize = 0;
+    while i < m
+        invariant i <= m && rows.len() == old(rows).len()
+        invariant forall |k in 0..p as int| rows[k] == old(rows)[k]
+        invariant forall |k in p as int..p as int + i as int|
+            rows[k] == rows[k - p as int + q as int]
+        decreases m - i
+    {
+        rows[k + i] = rows[j + i];
+        i += 1;
+    }
+}
+
+// The number of equal leading bytes.
+#[inline(always)]
+fn shared(left: &[u8], a: u32, right: &[u8], b: u32, n: u32) -> u32
+    requires left.len() <= 67108864 && right.len() <= 67108864
+    requires a as int + n as int <= left.len()
+    requires b as int + n as int <= right.len()
+    ensures result == common(left@, a as int, right@, b as int, n as int)
+    ensures result <= n
+{
+    let p = a as usize;
+    let q = b as usize;
+    let m = n as usize;
+    let mut i: usize = 0;
+    while i < m
+        invariant i <= m
+        invariant common(left@, a as int, right@, b as int, n as int)
+            == i as int
+                + common(
+                    left@,
+                    a as int + i as int,
+                    right@,
+                    b as int + i as int,
+                    n as int - i as int,
+                )
+        decreases m - i
+    {
+        if left[p + i] != right[q + i] {
+            return i as u32;
+        }
+        proof {
+            common_next(
+                left@,
+                a as int + i as int,
+                right@,
+                b as int + i as int,
+                n as int - i as int,
+            );
+        }
+        i += 1;
+    }
+    n
+}
+
+// The same for the rare long ranges and those at the end of a slice.
+fn long(left: &[u8], a: u32, right: &[u8], b: u32, n: u32) -> u32
+    requires left.len() <= 67108864 && right.len() <= 67108864
+    requires a as int + n as int <= left.len()
+    requires b as int + n as int <= right.len()
+    ensures result == common(left@, a as int, right@, b as int, n as int)
+    ensures result <= n
+{
+    shared(&left, a, &right, b, n)
+}
+
+// The same again. Reads eight bytes at a time, and up to seven after the ranges.
+#[inline(always)]
+fn prefix(left: &[u8], a: u32, right: &[u8], b: u32, n: u32) -> u32
+    requires left.len() <= 67108864 && right.len() <= 67108864
+    requires a as int + n as int <= left.len()
+    requires b as int + n as int <= right.len()
+    ensures result == common(left@, a as int, right@, b as int, n as int)
+    ensures result <= n
+{
+    let mut i: u32 = 0;
+    while i < n
+        invariant i as int <= n as int + 7
+        invariant i <= n
+            ==> common(left@, a as int, right@, b as int, n as int)
+                == i as int
+                    + common(
+                        left@,
+                        a as int + i as int,
+                        right@,
+                        b as int + i as int,
+                        n as int - i as int,
+                    )
+        invariant i > n ==> common(left@, a as int, right@, b as int, n as int) == n
+        decreases n as int + 8 - i as int
+    {
+        if i >= 32 || (a + i) as usize + 8 > left.len() || (b + i) as usize + 8 > right.len() {
+            return i + long(&left, a + i, &right, b + i, n - i);
+        }
+        let c = shared(&left, a + i, &right, b + i, 8);
+        proof {
+            clipped(
+                left@,
+                a as int + i as int,
+                right@,
+                b as int + i as int,
+                8,
+                n as int - i as int,
+            );
+        }
+        if c < 8 {
+            return if i + c < n { i + c } else { n };
+        }
+        i += 8;
+    }
+    n
+}
+
+// Whether the `an` bytes at `a` sort after the `bn` bytes at `b`. This suits
+// short ranges.
+#[inline(always)]
+fn after(left: &[u8], a: u32, an: u32, right: &[u8], b: u32, bn: u32) -> bool
+    requires left.len() <= 67108864 && right.len() <= 67108864
+    requires a as int + an as int <= left.len()
+    requires b as int + bn as int <= right.len()
+    ensures result == (rank(left@, a as int, an as int, right@, b as int, bn as int) == 2)
+{
+    let n: u32 = if an < bn { an } else { bn };
+    let c = prefix(&left, a, &right, b, n);
+    ghost let tie: int = if an < bn { 0 } else if an == bn { 1 } else { 2 };
+    proof {
+        decided(left@, a as int, right@, b as int, n as int, tie);
+        assert rank(left@, a as int, an as int, right@, b as int, bn as int)
+            == order(left@, a as int, right@, b as int, n as int, tie);
+    }
+    if c < n {
+        let p = (a + c) as usize;
+        let q = (b + c) as usize;
+        if p >= left.len() || q >= right.len() {
+            return false;
+        }
+        let x = left[p];
+        let y = right[q];
+        assert x == byte(left@, a as int + c as int);
+        assert y == byte(right@, b as int + c as int);
+        return x > y;
+    }
+    an > bn
+}
+
+// The same for ranges of any length.
+#[inline(always)]
+fn follows(left: &[u8], a: u32, an: u32, right: &[u8], b: u32, bn: u32) -> bool
+    requires left.len() <= 67108864 && right.len() <= 67108864
+    requires a as int + an as int <= left.len()
+    requires b as int + bn as int <= right.len()
+    ensures result == (rank(left@, a as int, an as int, right@, b as int, bn as int) == 2)
+{
+    let tie: bool = an > bn;
+    let n: u32 = if an < bn { an } else { bn };
+    let p = a as usize;
+    let q = b as usize;
+    let m = n as usize;
+    if p + m > left.len() || q + m > right.len() {
+        return false;
+    }
+    ghost let level: int = if an < bn { 0 } else if an == bn { 1 } else { 2 };
+    proof {
+        assert rank(left@, a as int, an as int, right@, b as int, bn as int)
+            == order(left@, a as int, right@, b as int, n as int, level);
+    }
+    let mut i: usize = 0;
+    while i < m
+        invariant i <= m
+        invariant order(left@, a as int, right@, b as int, n as int, level)
+            == order(
+                left@,
+                a as int + i as int,
+                right@,
+                b as int + i as int,
+                n as int - i as int,
+                level,
+            )
+        decreases m - i
+    {
+        let x = left[p + i];
+        let y = right[q + i];
+        assert x == byte(left@, a as int + i as int);
+        assert y == byte(right@, b as int + i as int);
+        if x != y {
+            return x > y;
+        }
+        proof {
+            order_next(
+                left@,
+                a as int + i as int,
+                right@,
+                b as int + i as int,
+                n as int - i as int,
+                level,
+            );
+        }
+        i += 1;
+    }
+    tie
+}
+
+// Whether the `n` bytes at `a` are all of `right`.
+#[inline(always)]
+fn equal(left: &[u8], a: u32, n: u32, right: &[u8]) -> bool
+    requires left.len() <= 67108864 && right.len() <= 67108864
+    requires a as int + n as int <= left.len()
+    ensures result == (rank(left@, a as int, n as int, right@, 0, right.len()) == 1)
+{
+    if n as usize != right.len() {
+        proof {
+            unequal(left@, a as int, right@, 0, n as int, 0);
+            unequal(left@, a as int, right@, 0, right.len(), 2);
+        }
+        return false;
+    }
+    let p = a as usize;
+    let m = n as usize;
+    if p + m > left.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < m
+        invariant i <= m
+        invariant order(left@, a as int, right@, 0, n as int, 1)
+            == order(left@, a as int + i as int, right@, i as int, n as int - i as int, 1)
+        decreases m - i
+    {
+        let x = left[p + i];
+        let y = right[i];
+        assert x == byte(left@, a as int + i as int);
+        assert y == byte(right@, i as int);
+        if x != y {
+            return false;
+        }
+        proof {
+            order_next(left@, a as int + i as int, right@, i as int, n as int - i as int, 1);
+        }
+        i += 1;
+    }
+    true
+}
+
+// Records one more row start.
+#[inline(always)]
+fn record(bytes: &[u8], offsets: &mut [u16], count: usize, at: u32)
+    requires count < offsets.len()
+    requires at <= 65535 && at as int == row_at(bytes@, count as int)
+    requires forall |k in 0..count as int| item(offsets@, k) == row_at(bytes@, k)
+    ensures offsets.len() == old(offsets).len()
+    ensures forall |k in 0..count as int + 1| item(offsets@, k) == row_at(bytes@, k)
+{
+    offsets[count] = at as u16;
+    proof {
+        recorded(bytes@, old(offsets)@, offsets@, count as int);
+    }
+}
+
+// The key length from `lengths`.
+#[inline(always)]
+fn key_part(s: &[u8], at: u32, head: u64) -> u32
+    requires head == half_at(s@, at as int) + 65536 * quad_at(s@, at as int + 2)
+    ensures result == half_at(s@, at as int)
+    ensures result <= 65535
+{
+    proof {
+        half_range(s@, at as int);
+        split(head as int, half_at(s@, at as int), quad_at(s@, at as int + 2));
+    }
+    (head & 65535) as u32
+}
+
+// The value length from `lengths`.
+#[inline(always)]
+fn value_part(s: &[u8], at: u32, head: u64) -> u32
+    requires head == half_at(s@, at as int) + 65536 * quad_at(s@, at as int + 2)
+    requires head <= 281474976710655
+    ensures result == quad_at(s@, at as int + 2)
+{
+    proof {
+        half_range(s@, at as int);
+        split(head as int, half_at(s@, at as int), quad_at(s@, at as int + 2));
+    }
+    (head >> 16) as u32
+}
+
+// Whether the key of the first plain row is the lower boundary.
+#[inline(always)]
+fn opens(bytes: &[u8], first: &[u8], n: u32) -> bool
+    requires bytes.len() <= 67108864 && first.len() <= 65535
+    requires n == half_at(bytes@, 0) && 6 + n as int <= bytes.len()
+    ensures result == continues(bytes@, first@, 0, 0, 0)
+{
+    equal(&bytes, 6, n, &first)
+}
+
+// Whether the key of a later plain row at `at` is above the one before.
+#[inline(always)]
+fn above_prior(bytes: &[u8], first: &[u8], at: u32, n: u32, prior: u32, width: u32) -> bool
+    requires bytes.len() <= 67108864 && at > 0
+    requires n == half_at(bytes@, at as int) && at as int + 6 + n as int <= bytes.len()
+    requires prior as int + width as int <= at as int
+    ensures result == continues(bytes@, first@, at as int, prior as int, width as int)
+{
+    follows(&bytes, at + 6, n, &bytes, prior, width)
+}
+
+// `index` after a first row with a key of `n` bytes, which ends at `second`.
+#[inline(always)]
+fn remaining(
+    bytes: &[u8],
+    first: &[u8],
+    last: &[u8],
+    offsets: &mut [u16],
+    second: u32,
+    n: u32,
+) -> u64
+    requires bytes.len() <= 67108864 && last.len() <= 65535
+    requires bytes.len() > 32768 ==> 1 <= offsets.len() && second == bytes.len()
+    requires bytes.len() <= 32768 ==> bytes.len() / 6 <= offsets.len()
+    requires 1 <= offsets.len() && 6 + n as int <= second as int && second as int <= bytes.len()
+    requires second as int == row_at(bytes@, 1) && item(offsets@, 0) == row_at(bytes@, 0)
+    requires 1 + rows_from(bytes@, second as int, bytes.len()) == row_count(bytes@)
+    requires indexed(bytes@, first@, last@)
+        == index_status(bytes@, first@, last@, second as int, 6, n as int, bytes.len())
+    ensures offsets.len() == old(offsets).len()
+    ensures indexed(bytes@, first@, last@) != 0 ==> result == indexed(bytes@, first@, last@)
+    ensures indexed(bytes@, first@, last@) == 0
+        ==> result == 8 + row_count(bytes@) && row_count(bytes@) <= offsets.len()
+    ensures indexed(bytes@, first@, last@) == 0
+        ==> forall |k in 0..row_count(bytes@)| item(offsets@, k) == row_at(bytes@, k)
+{
+    let size = bytes.len();
+    let room = offsets.len();
+    let total = size as u32;
+    let mut at: u32 = second;
+    let mut count: usize = 1;
+    let mut prior: u32 = 6;
+    let mut width: u32 = n;
+    while at < total
+        invariant 0 < at && at <= total && offsets.len() == room && count <= room
+        invariant prior as int + width as int <= at as int
+        invariant 6 * count as int <= at as int
+        invariant size > 32768 ==> at == total
+        invariant at as int == row_at(bytes@, count as int)
+        invariant count as int + rows_from(bytes@, at as int, size as int) == row_count(bytes@)
+        invariant indexed(bytes@, first@, last@)
+            == index_status(
+                bytes@,
+                first@,
+                last@,
+                at as int,
+                prior as int,
+                width as int,
+                size as int,
+            )
+        invariant forall |k in 0..count as int| item(offsets@, k) == row_at(bytes@, k)
+        decreases total - at
+    {
+        if at as usize + 6 > size {
+            proof {
+                index_lengths(
+                    bytes@,
+                    first@,
+                    last@,
+                    at as int,
+                    prior as int,
+                    width as int,
+                    size as int,
+                );
+            }
+            return 1;
+        }
+        let head = lengths(&bytes, at as usize);
+        let n = key_part(&bytes, at, head);
+        let value = value_part(&bytes, at, head);
+        if n > 4096 || value > 33554432 {
+            proof {
+                index_lengths(
+                    bytes@,
+                    first@,
+                    last@,
+                    at as int,
+                    prior as int,
+                    width as int,
+                    size as int,
+                );
+            }
+            return 2;
+        }
+        let next = at + 6 + n + value;
+        assert next == at as int + row_len(bytes@, at as int);
+        if next as usize > size {
+            proof {
+                index_lengths(
+                    bytes@,
+                    first@,
+                    last@,
+                    at as int,
+                    prior as int,
+                    width as int,
+                    size as int,
+                );
+            }
+            return 1;
+        }
+        if !above_prior(&bytes, &first, at, n, prior, width) {
+            proof {
+                index_order(
+                    bytes@,
+                    first@,
+                    last@,
+                    at as int,
+                    prior as int,
+                    width as int,
+                    size as int,
+                );
+            }
+            return 4;
+        }
+        proof {
+            roomy(size as int, room as int, count as int, at as int);
+        }
+        if count >= room {
+            return 7;
+        }
+        record(&bytes, &mut offsets, count, at);
+        proof {
+            index_next(bytes@, first@, last@, at as int, prior as int, width as int, size as int);
+            rows_next(bytes@, at as int, size as int);
+            row_next(bytes@, count as int);
+        }
+        count += 1;
+        prior = at + 6;
+        width = n;
+        at = next;
+    }
+    proof {
+        index_end(bytes@, first@, last@, at as int, prior as int, width as int, size as int);
+        rows_none(bytes@, at as int, size as int);
+    }
+    if !equal(&bytes, prior, width, &last) {
+        return 6;
+    }
+    8 + count as u64
+}
+
+// `index` for inputs and a buffer of suitable lengths.
+#[inline(always)]
+fn starts(bytes: &[u8], first: &[u8], last: &[u8], offsets: &mut [u16]) -> u64
+    requires bytes.len() <= 67108864 && first.len() <= 65535 && last.len() <= 65535
+    requires bytes.len() > 32768 ==> 1 <= offsets.len()
+    requires bytes.len() <= 32768 ==> bytes.len() / 6 <= offsets.len()
+    ensures offsets.len() == old(offsets).len()
+    ensures indexed(bytes@, first@, last@) != 0 ==> result == indexed(bytes@, first@, last@)
+    ensures indexed(bytes@, first@, last@) == 0
+        ==> result == 8 + row_count(bytes@) && row_count(bytes@) <= offsets.len()
+    ensures indexed(bytes@, first@, last@) == 0
+        ==> forall |k in 0..row_count(bytes@)| item(offsets@, k) == row_at(bytes@, k)
+{
+    let size = bytes.len();
+    let room = offsets.len();
+    let total = size as u32;
+    if size == 0 {
+        proof {
+            index_end(bytes@, first@, last@, 0, 0, 0, size as int);
+        }
+        return 6;
+    }
+    // The first row stands before the loop, so that the loop of `remaining` only compares rows.
+    if size < 6 {
+        proof {
+            index_lengths(bytes@, first@, last@, 0, 0, 0, size as int);
+        }
+        return 1;
+    }
+    let head = lengths(&bytes, 0);
+    let n = key_part(&bytes, 0, head);
+    let value = value_part(&bytes, 0, head);
+    if n > 4096 || value > 33554432 {
+        proof {
+            index_lengths(bytes@, first@, last@, 0, 0, 0, size as int);
+        }
+        return 2;
+    }
+    let at = 6 + n + value;
+    assert at == row_len(bytes@, 0);
+    if at as usize > size {
+        proof {
+            index_lengths(bytes@, first@, last@, 0, 0, 0, size as int);
+        }
+        return 1;
+    }
+    if !opens(&bytes, &first, n) {
+        proof {
+            index_order(bytes@, first@, last@, 0, 0, 0, size as int);
+        }
+        return 4;
+    }
+    if room == 0 {
+        return 7;
+    }
+    record(&bytes, &mut offsets, 0, 0);
+    if size > 32768 && at < total {
+        proof {
+            index_second(bytes@, first@, last@, 0, 0, 0, size as int);
+        }
+        return 5;
+    }
+    proof {
+        index_next(bytes@, first@, last@, 0, 0, 0, size as int);
+        rows_next(bytes@, 0, size as int);
+        row_next(bytes@, 0);
+    }
+    remaining(&bytes, &first, &last, &mut offsets, at, n)
+}
+
+pub fn index(bytes: &[u8], first: &[u8], last: &[u8], offsets: &mut [u16]) -> u64 {
+    let size = bytes.len();
+    let least: usize = if size > 32768 { 1 } else { size / 6 };
+    if size > 67108864 || first.len() > 65535 || last.len() > 65535 || offsets.len() < least {
+        return 7;
+    }
+    starts(&bytes, &first, &last, &mut offsets)
+}
+
+// Writes the header of a coded row: two numbers and the 4 bytes at `q`. A 32-bit
+// `q` keeps the C compiler from taking these bytes out of a number that it has
+// loaded, which would split the copy.
+#[inline(always)]
+fn header(out: &mut [u8], p: usize, low: u32, high: u32, from: &[u8], q: u32)
+    requires out.len() <= 67108864 && p as int + 8 <= out.len()
+    requires from.len() <= 67108864 && q as int + 4 <= from.len()
+    requires low <= 65535 && high <= 65535
+    ensures out.len() == old(out).len()
+    ensures forall |k in 0..p as int| out[k] == old(out)[k]
+    ensures out[p as int] as int == low % 256 && out[p as int + 1] as int == low / 256
+    ensures out[p as int + 2] as int == high % 256 && out[p as int + 3] as int == high / 256
+    ensures out[p as int + 4] == from[q as int] && out[p as int + 5] == from[q as int + 1]
+    ensures out[p as int + 6] == from[q as int + 2] && out[p as int + 7] == from[q as int + 3]
+{
+    let j = q as usize;
+    if p + 8 > out.len() || j + 4 > from.len() {
+        return;
+    }
+    let a = from[j];
+    let b = from[j + 1];
+    let c = from[j + 2];
+    let d = from[j + 3];
+    let l0 = (low & 255) as u8;
+    let l1 = (low >> 8) as u8;
+    let h0 = (high & 255) as u8;
+    let h1 = (high >> 8) as u8;
+    assert l0 as int == low % 256;
+    assert l1 as int == low / 256;
+    assert h0 as int == high % 256;
+    assert h1 as int == high / 256;
+    put(&mut out, p, l0, l1, h0, h1);
+    ghost let numbers = out@;
+    put(&mut out, p + 4, a, b, c, d);
+    proof {
+        assert out[p as int] == numbers[p as int];
+        assert out[p as int + 1] == numbers[p as int + 1];
+        assert out[p as int + 2] == numbers[p as int + 2];
+        assert out[p as int + 3] == numbers[p as int + 3];
+    }
+}
+
+// Front-codes the plain row at `at`, number `index`. The key before it has `width`
+// bytes at `prior`. Returns where the coded row ends.
+#[inline(always)]
+fn compress(
+    rows: &[u8],
+    out: &mut [u8],
+    index: usize,
+    at: u32,
+    pos: u32,
+    prior: u32,
+    width: u32,
+    n: u32,
+    value: u32,
+) -> u32
+    requires rows.len() <= 65535 && out.len() <= 67108864
+    requires n <= 4096 && n == half_at(rows@, at as int) && value == quad_at(rows@, at as int + 2)
+    requires at as int + 6 + n as int + value as int <= rows.len()
+    requires at == row_at(rows@, index as int) && pos == code_at(rows@, index as int)
+    requires prior as int + width as int <= at as int
+    requires index == 0 ==> width == 0
+    requires index > 0 ==> prior == row_at(rows@, index as int - 1) + 6
+    requires index > 0 ==> width == half_at(rows@, row_at(rows@, index as int - 1))
+    requires pos as int + 8 + n as int + value as int <= out.len()
+    requires forall |p in 0..pos as int| byte(out@, p) == code(rows@, index as int, p)
+    ensures out.len() == old(out).len()
+    ensures result == code_at(rows@, index as int + 1)
+    ensures result as int <= pos as int + 8 + n as int + value as int
+    ensures forall |p in 0..result as int| byte(out@, p) == code(rows@, index as int + 1, p)
+{
+    let key = at + 6;
+    let least: u32 = if n < width { n } else { width };
+    let shared = prefix(&rows, key, &rows, prior, least);
+    proof {
+        if index == 0 {
+            kept_first(rows@, key as int, prior as int, n as int);
+        } else {
+            kept_later(rows@, index as int);
+        }
+        code_next(rows@, index as int);
+    }
+    assert shared == kept(rows@, index as int);
+    let rest = n - shared;
+    let tail = pos + 8;
+    ghost let before = out@;
+    header(&mut out, pos as usize, shared, rest, &rows, at + 2);
+    ghost let headed = out@;
+    copy(&rows, key + shared, &mut out, tail, rest + value);
+    proof {
+        coded(
+            rows@,
+            before,
+            headed,
+            out@,
+            index as int,
+            at as int,
+            pos as int,
+            shared as int,
+            rest as int,
+            rest as int + value as int,
+        );
+    }
+    tail + rest + value
+}
+
+// `encode` for buffers of suitable lengths.
+#[inline(always)]
+fn shorten(rows: &[u8], out: &mut [u8]) -> u64
+    requires encodable(rows.len(), out.len())
+    ensures out.len() == old(out).len()
+    ensures encode_status(rows@, 0, rows.len()) != 0
+        ==> result == encode_status(rows@, 0, rows.len())
+    ensures encode_status(rows@, 0, rows.len()) == 0
+        ==> result == 8 + code_at(rows@, row_count(rows@)) && result <= 8 + out.len()
+    ensures encode_status(rows@, 0, rows.len()) == 0
+        ==> forall |p in 0..code_at(rows@, row_count(rows@))|
+            byte(out@, p) == code(rows@, row_count(rows@), p)
+{
+    let size = rows.len();
+    let room = out.len();
+    let total = size as u32;
+    let mut index: usize = 0;
+    let mut at: u32 = 0;
+    let mut pos: u32 = 0;
+    let mut prior: u32 = 0;
+    let mut width: u32 = 0;
+    while at < total
+        invariant at <= total && out.len() == room && pos as int <= room as int
+        invariant prior as int + width as int <= at as int
+        invariant 6 * index as int <= at as int
+        invariant pos as int <= at as int + 2 * index as int
+        invariant at == row_at(rows@, index as int) && pos == code_at(rows@, index as int)
+        invariant index as int + rows_from(rows@, at as int, size as int) == row_count(rows@)
+        invariant encode_status(rows@, 0, size as int)
+            == encode_status(rows@, at as int, size as int)
+        invariant index == 0 ==> width == 0
+        invariant index > 0 ==> prior == row_at(rows@, index as int - 1) + 6
+        invariant index > 0 ==> width == half_at(rows@, row_at(rows@, index as int - 1))
+        invariant forall |p in 0..pos as int| byte(out@, p) == code(rows@, index as int, p)
+        decreases total - at
+    {
+        if at as usize + 6 > size {
+            proof {
+                encode_lengths(rows@, at as int, size as int);
+            }
+            return 1;
+        }
+        let head = lengths(&rows, at as usize);
+        let n = key_part(&rows, at, head);
+        let value = value_part(&rows, at, head);
+        if n > 4096 || value > 33554432 {
+            proof {
+                encode_lengths(rows@, at as int, size as int);
+            }
+            return 2;
+        }
+        let next = at + 6 + n + value;
+        assert next == at as int + row_len(rows@, at as int);
+        if next as usize > size {
+            proof {
+                encode_lengths(rows@, at as int, size as int);
+            }
+            return 1;
+        }
+        proof {
+            coded_room(
+                size as int,
+                room as int,
+                index as int + 1,
+                next as int,
+                pos as int + 8 + n as int + value as int,
+            );
+        }
+        let end = compress(&rows, &mut out, index, at, pos, prior, width, n, value);
+        proof {
+            encode_next(rows@, at as int, size as int);
+            rows_next(rows@, at as int, size as int);
+            row_next(rows@, index as int);
+        }
+        index += 1;
+        prior = at + 6;
+        width = n;
+        at = next;
+        pos = end;
+    }
+    proof {
+        encode_end(rows@, at as int, size as int);
+        rows_none(rows@, at as int, size as int);
+    }
+    8 + pos as u64
+}
+
+pub fn encode(rows: &[u8], out: &mut [u8]) -> u64 {
+    let size = rows.len();
+    let room = out.len();
+    if size > 65535 || room > 67108864 || room < size + 2 * (size / 6) {
+        return 7;
+    }
+    shorten(&rows, &mut out)
+}
+
+// The three parts of `word`.
+#[inline(always)]
+fn shared_part(c: &[u8], at: u32, head: u64) -> u32
+    requires head == quad_at(c@, at as int) + 4294967296 * quad_at(c@, at as int + 4)
+    ensures result == half_at(c@, at as int)
+    ensures result <= 65535
+{
+    proof {
+        half_range(c@, at as int);
+        half_range(c@, at as int + 2);
+        split_code(
+            head as int,
+            half_at(c@, at as int),
+            half_at(c@, at as int + 2),
+            quad_at(c@, at as int + 4),
+        );
+    }
+    (head & 65535) as u32
+}
+
+#[inline(always)]
+fn rest_part(c: &[u8], at: u32, head: u64) -> u32
+    requires head == quad_at(c@, at as int) + 4294967296 * quad_at(c@, at as int + 4)
+    ensures result == half_at(c@, at as int + 2)
+    ensures result <= 65535
+{
+    proof {
+        half_range(c@, at as int);
+        half_range(c@, at as int + 2);
+        split_code(
+            head as int,
+            half_at(c@, at as int),
+            half_at(c@, at as int + 2),
+            quad_at(c@, at as int + 4),
+        );
+    }
+    ((head >> 16) & 65535) as u32
+}
+
+#[inline(always)]
+fn size_part(c: &[u8], at: u32, head: u64) -> u32
+    requires head == quad_at(c@, at as int) + 4294967296 * quad_at(c@, at as int + 4)
+    ensures result == quad_at(c@, at as int + 4)
+{
+    proof {
+        half_range(c@, at as int);
+        half_range(c@, at as int + 2);
+        split_code(
+            head as int,
+            half_at(c@, at as int),
+            half_at(c@, at as int + 2),
+            quad_at(c@, at as int + 4),
+        );
+    }
+    (head >> 32) as u32
+}
+
+// Writes the lengths of a plain row: a number and the 4 bytes at `q`.
+#[inline(always)]
+fn begin(out: &mut [u8], p: usize, low: u32, from: &[u8], q: usize)
+    requires out.len() <= 67108864 && p as int + 6 <= out.len()
+    requires from.len() <= 67108864 && q as int + 4 <= from.len()
+    requires low <= 65535
+    ensures out.len() == old(out).len()
+    ensures forall |k in 0..p as int| out[k] == old(out)[k]
+    ensures out[p as int] as int == low % 256 && out[p as int + 1] as int == low / 256
+    ensures out[p as int + 2] == from[q as int] && out[p as int + 3] == from[q as int + 1]
+    ensures out[p as int + 4] == from[q as int + 2] && out[p as int + 5] == from[q as int + 3]
+{
+    if p + 6 > out.len() || q + 4 > from.len() {
+        return;
+    }
+    let a = from[q];
+    let b = from[q + 1];
+    let c = from[q + 2];
+    let d = from[q + 3];
+    let l0 = (low & 255) as u8;
+    let l1 = (low >> 8) as u8;
+    assert l0 as int == low % 256;
+    assert l1 as int == low / 256;
+    out[p] = l0;
+    out[p + 1] = l1;
+    ghost let numbers = out@;
+    put(&mut out, p + 2, a, b, c, d);
+    proof {
+        assert out[p as int] == numbers[p as int];
+        assert out[p as int + 1] == numbers[p as int + 1];
+    }
+}
+
+// Whether coded row `index` continues the block. The bytes of the key before it
+// start at `prior` in `rows`.
+#[inline(always)]
+fn climbs(
+    input: &[u8],
+    first: &[u8],
+    rows: &[u8],
+    index: usize,
+    at: u32,
+    pos: u32,
+    prior: u32,
+    width: u32,
+    shared: u32,
+    rest: u32,
+) -> bool
+    requires input.len() <= 67108864 && rows.len() <= 65535 && first.len() <= 65535
+    requires code_status(input@, at as int, width as int) == 0
+    requires shared == half_at(input@, at as int) && rest == half_at(input@, at as int + 2)
+    requires at as int + 8 + rest as int <= input.len() && shared <= width
+    requires prior as int + width as int <= pos as int && pos as int <= rows.len()
+    requires (index == 0) == (pos == 0)
+    requires index == 0 ==> at == 0 && width == 0
+    requires index > 0
+        ==> forall |i in 0..width as int|
+            byte(rows@, prior as int + i) == letter(input@, index as int - 1, i)
+    ensures result == rises(input@, first@, index as int, at as int, width as int)
+{
+    if pos == 0 {
+        equal(&input, 8, rest, &first)
+    } else {
+        proof {
+            rank_letters(
+                input@,
+                at as int + 8,
+                rest as int,
+                rows@,
+                prior as int,
+                input@,
+                index as int - 1,
+                width as int,
+                shared as int,
+            );
+        }
+        after(&input, at + 8, rest, &rows, prior + shared, width - shared)
+    }
+}
+
+// Expands the coded row at `at`, number `index`. The key before it has `width`
+// bytes at `prior`.
+#[inline(always)]
+fn expand(
+    input: &[u8],
+    rows: &mut [u8],
+    index: usize,
+    at: u32,
+    pos: u32,
+    prior: u32,
+    width: u32,
+    shared: u32,
+    rest: u32,
+    value: u32,
+)
+    requires input.len() <= 67108864 && rows.len() <= 65535
+    requires shared == half_at(input@, at as int) && rest == half_at(input@, at as int + 2)
+    requires value == quad_at(input@, at as int + 4)
+    requires shared as int + rest as int <= 4096 && shared <= width
+    requires at as int + 8 + rest as int + value as int <= input.len()
+    requires at == start(input@, index as int) && pos == place(input@, index as int)
+    requires prior as int + width as int <= pos as int
+    requires pos as int + 6 + shared as int + rest as int + value as int <= rows.len()
+    requires index == 0 ==> width == 0
+    requires index > 0
+        ==> forall |i in 0..width as int|
+            byte(rows@, prior as int + i) == letter(input@, index as int - 1, i)
+    requires forall |p in 0..pos as int| byte(rows@, p) == plain(input@, index as int, p)
+    ensures rows.len() == old(rows).len()
+    ensures forall |p in 0..pos as int + 6 + shared as int + rest as int + value as int|
+        byte(rows@, p) == plain(input@, index as int + 1, p)
+{
+    let key = pos + 6;
+    ghost let before = rows@;
+    begin(&mut rows, pos as usize, shared + rest, &input, at as usize + 4);
+    ghost let headed = rows@;
+    repeat(&mut rows, prior, key, shared);
+    ghost let keyed = rows@;
+    copy(&input, at + 8, &mut rows, key + shared, rest + value);
+    proof {
+        expanded(
+            input@,
+            before,
+            headed,
+            keyed,
+            rows@,
+            index as int,
+            at as int,
+            pos as int,
+            prior as int,
+            width as int,
+            shared as int,
+            rest as int + value as int,
+        );
+    }
+}
+
+// Records one more place.
+#[inline(always)]
+fn settle(input: &[u8], offsets: &mut [u16], index: usize, pos: u32)
+    requires index < offsets.len()
+    requires pos <= 65535 && pos as int == place(input@, index as int)
+    requires forall |k in 0..index as int| item(offsets@, k) == place(input@, k)
+    ensures offsets.len() == old(offsets).len()
+    ensures forall |k in 0..index as int + 1| item(offsets@, k) == place(input@, k)
+{
+    offsets[index] = pos as u16;
+    proof {
+        placed(input@, old(offsets)@, offsets@, index as int);
+    }
+}
+
+// `decode` for inputs and buffers of suitable lengths.
+#[inline(always)]
+fn restore(input: &[u8], first: &[u8], last: &[u8], rows: &mut [u8], offsets: &mut [u16]) -> u64
+    requires decodable(input.len(), first.len(), last.len(), rows.len(), offsets.len())
+    ensures rows.len() == old(rows).len() && offsets.len() == old(offsets).len()
+    ensures decoded(input@, first@, last@, rows.len()) != 0
+        ==> result == decoded(input@, first@, last@, rows.len())
+    ensures decoded(input@, first@, last@, rows.len()) == 0
+        ==> result == 8 + code_count(input@) && result <= 8 + offsets.len()
+    ensures decoded(input@, first@, last@, rows.len()) == 0
+        ==> forall |p in 0..rows.len()| byte(rows@, p) == plain(input@, code_count(input@), p)
+    ensures decoded(input@, first@, last@, rows.len()) == 0
+        ==> forall |k in 0..code_count(input@)| item(offsets@, k) == place(input@, k)
+{
+    let size = input.len();
+    let raw = rows.len();
+    let room = offsets.len();
+    let total = size as u32;
+    let mut index: usize = 0;
+    let mut at: u32 = 0;
+    let mut pos: u32 = 0;
+    let mut prior: u32 = 0;
+    let mut width: u32 = 0;
+    while at < total
+        invariant at <= total && pos as int <= raw as int && index <= room
+        invariant rows.len() == raw && offsets.len() == room
+        invariant prior as int + width as int <= pos as int && width <= 4096
+        invariant 6 * index as int <= pos as int
+        invariant index == 0 ==> at == 0 && pos == 0 && width == 0
+        invariant at == start(input@, index as int) && pos == place(input@, index as int)
+        invariant index > 0 ==> prior == place(input@, index as int - 1) + 6
+        invariant index > 0 ==> width == width_at(input@, start(input@, index as int - 1))
+        invariant index as int + codes_from(input@, at as int, size as int) == code_count(input@)
+        invariant decoded(input@, first@, last@, raw as int)
+            == decode_status(
+                input@,
+                first@,
+                last@,
+                raw as int,
+                index as int,
+                at as int,
+                pos as int,
+                width as int,
+                size as int,
+            )
+        invariant index > 0
+            ==> forall |i in 0..width as int|
+                byte(rows@, prior as int + i) == letter(input@, index as int - 1, i)
+        invariant forall |p in 0..pos as int| byte(rows@, p) == plain(input@, index as int, p)
+        invariant forall |k in 0..index as int| item(offsets@, k) == place(input@, k)
+        decreases total - at
+    {
+        if at as usize + 8 > size {
+            proof {
+                decode_lengths(
+                    input@,
+                    first@,
+                    last@,
+                    raw as int,
+                    index as int,
+                    at as int,
+                    pos as int,
+                    width as int,
+                    size as int,
+                );
+            }
+            return 1;
+        }
+        let head = word(&input, at as usize);
+        let shared = shared_part(&input, at, head);
+        let rest = rest_part(&input, at, head);
+        let value = size_part(&input, at, head);
+        let n = shared + rest;
+        assert n == width_at(input@, at as int);
+        if shared > width || n > 4096 || value > 33554432 {
+            proof {
+                decode_lengths(
+                    input@,
+                    first@,
+                    last@,
+                    raw as int,
+                    index as int,
+                    at as int,
+                    pos as int,
+                    width as int,
+                    size as int,
+                );
+            }
+            return 2;
+        }
+        let next = at + 8 + rest + value;
+        assert next == at as int + code_len(input@, at as int);
+        if next as usize > size {
+            proof {
+                decode_lengths(
+                    input@,
+                    first@,
+                    last@,
+                    raw as int,
+                    index as int,
+                    at as int,
+                    pos as int,
+                    width as int,
+                    size as int,
+                );
+            }
+            return 1;
+        }
+        assert code_status(input@, at as int, width as int) == 0;
+        let end = pos + 6 + n + value;
+        assert end == pos as int + plain_len(input@, at as int);
+        if end as usize > raw {
+            proof {
+                decode_past(
+                    input@,
+                    first@,
+                    last@,
+                    raw as int,
+                    index as int,
+                    at as int,
+                    pos as int,
+                    width as int,
+                    size as int,
+                );
+            }
+            return 3;
+        }
+        if !climbs(&input, &first, &rows, index, at, pos, prior, width, shared, rest) {
+            proof {
+                decode_order(
+                    input@,
+                    first@,
+                    last@,
+                    raw as int,
+                    index as int,
+                    at as int,
+                    pos as int,
+                    width as int,
+                    size as int,
+                );
+            }
+            return 4;
+        }
+        proof {
+            enough(raw as int, room as int, index as int, pos as int);
+        }
+        if index >= room {
+            return 7;
+        }
+        settle(&input, &mut offsets, index, pos);
+        expand(&input, &mut rows, index, at, pos, prior, width, shared, rest, value);
+        proof {
+            decode_next(
+                input@,
+                first@,
+                last@,
+                raw as int,
+                index as int,
+                at as int,
+                pos as int,
+                width as int,
+                size as int,
+            );
+            codes_next(input@, at as int, size as int);
+            start_next(input@, index as int);
+            place_next(input@, index as int);
+            letters(input@, rows@, index as int + 1, pos as int + 6, n as int, end as int);
+        }
+        index += 1;
+        prior = pos + 6;
+        width = n;
+        pos = end;
+        at = next;
+    }
+    proof {
+        decode_end(
+            input@,
+            first@,
+            last@,
+            raw as int,
+            index as int,
+            at as int,
+            pos as int,
+            width as int,
+            size as int,
+        );
+        codes_none(input@, at as int, size as int);
+    }
+    if pos as usize != raw {
+        return 5;
+    }
+    if index == 0 {
+        return 6;
+    }
+    proof {
+        rank_letters(
+            last@,
+            0,
+            last.len(),
+            rows@,
+            prior as int,
+            input@,
+            index as int - 1,
+            width as int,
+            0,
+        );
+        mirrored(last@, 0, last.len(), rows@, prior as int, width as int);
+    }
+    if !equal(&rows, prior, width, &last) {
+        return 6;
+    }
+    8 + index as u64
+}
+
+pub fn decode(
+    input: &[u8],
+    first: &[u8],
+    last: &[u8],
+    rows: &mut [u8],
+    offsets: &mut [u16],
+) -> u64 {
+    let raw = rows.len();
+    if input.len() > 67108864
+        || first.len() > 65535
+        || last.len() > 65535
+        || raw > 65535
+        || offsets.len() < raw / 6 {
+        return 7;
+    }
+    restore(&input, &first, &last, &mut rows, &mut offsets)
+}
+
+// Four bytes as a big-endian number.
+#[inline(always)]
+fn big(a: u32, b: u32, c: u32, d: u32) -> u32
+    requires a <= 255 && b <= 255 && c <= 255 && d <= 255
+    ensures result as int == 16777216 * a as int + 65536 * b as int + 256 * c as int + d as int
+{
+    (a << 24) | ((b << 16) | ((c << 8) | d))
+}
+
+// The four bytes from `at`, zero from `end` onwards, as a big-endian number.
+#[inline(always)]
+fn sample(s: &[u8], at: u32, end: u32) -> u32
+    requires s.len() <= 67108864 && at <= end && end as int <= s.len()
+    ensures result == head_at(s@, at as int, end as int)
+{
+    let i = at as usize;
+    let n: u32 = end - at;
+    if n >= 4 && i + 4 <= s.len() {
+        let a = s[i] as u32;
+        let b = s[i + 1] as u32;
+        let c = s[i + 2] as u32;
+        let d = s[i + 3] as u32;
+        assert a == byte(s@, at as int);
+        assert b == byte(s@, at as int + 1);
+        assert c == byte(s@, at as int + 2);
+        assert d == byte(s@, at as int + 3);
+        proof {
+            head_sum(s@, at as int, end as int, a as int, b as int, c as int, d as int);
+        }
+        return big(a, b, c, d);
+    }
+    if i + 3 > s.len() {
+        let a: u32 = if at < end { s[i] as u32 } else { 0 };
+        let b: u32 = if at + 1 < end { s[i + 1] as u32 } else { 0 };
+        assert a == peek(s@, at as int, end as int);
+        assert b == peek(s@, at as int + 1, end as int);
+        proof {
+            head_sum(s@, at as int, end as int, a as int, b as int, 0, 0);
+        }
+        return big(a, b, 0, 0);
+    }
+    let a = s[i] as u32;
+    let b = s[i + 1] as u32;
+    let c = s[i + 2] as u32;
+    assert a == byte(s@, at as int);
+    assert b == byte(s@, at as int + 1);
+    assert c == byte(s@, at as int + 2);
+    if n == 3 {
+        proof {
+            head_sum(s@, at as int, end as int, a as int, b as int, c as int, 0);
+        }
+        return big(a, b, c, 0);
+    }
+    if n == 2 {
+        proof {
+            head_sum(s@, at as int, end as int, a as int, b as int, 0, 0);
+        }
+        return big(a, b, 0, 0);
+    }
+    if n == 1 {
+        proof {
+            head_sum(s@, at as int, end as int, a as int, 0, 0, 0);
+        }
+        return big(a, 0, 0, 0);
+    }
+    proof {
+        head_sum(s@, at as int, end as int, 0, 0, 0, 0);
+    }
+    0
+}
+
+// Whether the plain row at `at` keeps in the block a key of at least `shared`
+// bytes.
+#[inline(always)]
+fn holds(bytes: &[u8], at: u32, shared: u32) -> bool
+    requires bytes.len() <= 65535 && at <= 65535
+    ensures result == (fits(bytes@, at as int) && half_at(bytes@, at as int) >= shared)
+{
+    let size = bytes.len();
+    if at as usize + 6 > size {
+        return false;
+    }
+    let n = half(&bytes, at as usize) as u32;
+    (at + 6 + n) as usize <= size && n >= shared
+}
+
+// Writes the heads for a block whose first and last keys share `shared` bytes.
+#[inline(always)]
+fn mark(bytes: &[u8], offsets: &[u16], out: &mut [u32], shared: u32) -> u64
+    requires bytes.len() <= 65535 && offsets.len() <= 65535
+    requires out.len() == offsets.len() / 8 && shared <= 65535
+    ensures out.len() == old(out).len()
+    ensures sampled(bytes@, offsets@, shared as int, 0, out.len()) ==> result == shared
+    ensures !sampled(bytes@, offsets@, shared as int, 0, out.len()) ==> result == 65536
+    ensures sampled(bytes@, offsets@, shared as int, 0, out.len())
+        ==> forall |g in 0..out.len()|
+            entry(out@, g) == key_head(bytes@, item(offsets@, 8 * g + 7), shared as int)
+{
+    let size = bytes.len();
+    let groups = out.len();
+    let mut group: usize = 0;
+    let mut place: usize = 7;
+    while group < groups
+        invariant group <= groups && out.len() == groups && place as int == 8 * group as int + 7
+        invariant sampled(bytes@, offsets@, shared as int, 0, groups as int)
+            == sampled(bytes@, offsets@, shared as int, group as int, groups as int)
+        invariant forall |g in 0..group as int|
+            entry(out@, g) == key_head(bytes@, item(offsets@, 8 * g + 7), shared as int)
+        decreases groups - group
+    {
+        if place >= offsets.len() {
+            return 65536;
+        }
+        let at = offsets[place] as u32;
+        assert at == item(offsets@, 8 * group as int + 7);
+        if at as usize + 6 > size {
+            proof {
+                sampled_damaged(bytes@, offsets@, shared as int, group as int, groups as int);
+            }
+            return 65536;
+        }
+        let n = half(&bytes, at as usize) as u32;
+        let end = at + 6 + n;
+        if end as usize > size || n < shared {
+            proof {
+                sampled_damaged(bytes@, offsets@, shared as int, group as int, groups as int);
+            }
+            return 65536;
+        }
+        ghost let before = out@;
+        out[group] = sample(&bytes, at + 6 + shared, end);
+        proof {
+            topped(bytes@, offsets@, shared as int, before, out@, group as int);
+            sampled_next(bytes@, offsets@, shared as int, group as int, groups as int);
+        }
+        group += 1;
+        place += 8;
+    }
+    proof {
+        sampled_all(bytes@, offsets@, shared as int, group as int, groups as int);
+    }
+    shared as u64
+}
+
+// `heads` for a block whose first and last rows keep their keys in it.
+#[inline(always)]
+fn crown(bytes: &[u8], offsets: &[u16], out: &mut [u32], shared: u32) -> u64
+    requires bytes.len() <= 65535 && 1 <= offsets.len() && offsets.len() <= 65535
+    requires out.len() == offsets.len() / 8 && shared <= 65535
+    requires fits(bytes@, item(offsets@, 0))
+    requires fits(bytes@, item(offsets@, offsets.len() - 1))
+    requires shared == outer(bytes@, offsets@)
+    ensures out.len() == old(out).len()
+    ensures !headable(bytes@, offsets@, out.len()) ==> result == 65536
+    ensures headable(bytes@, offsets@, out.len())
+        ==> result == outer(bytes@, offsets@) && result <= 65535
+    ensures headable(bytes@, offsets@, out.len())
+        ==> forall |g in 0..out.len()|
+            entry(out@, g) == key_head(bytes@, item(offsets@, 8 * g + 7), outer(bytes@, offsets@))
+{
+    let marked = mark(&bytes, &offsets, &mut out, shared);
+    proof {
+        assert headable(bytes@, offsets@, out.len())
+            == sampled(bytes@, offsets@, outer(bytes@, offsets@), 0, out.len());
+        assert headable(bytes@, offsets@, out.len())
+            == sampled(bytes@, offsets@, shared as int, 0, out.len());
+        all_marked(bytes@, offsets@, out@, shared as int, marked as int);
+    }
+    marked
+}
+
+pub fn heads(bytes: &[u8], offsets: &[u16], out: &mut [u32]) -> u64 {
+    let count = offsets.len();
+    if bytes.len() > 65535 || count == 0 || count > 65535 || out.len() != count / 8 {
+        return 65536;
+    }
+    let low = offsets[0] as u32;
+    let high = offsets[count - 1] as u32;
+    assert low == item(offsets@, 0);
+    assert high == item(offsets@, count as int - 1);
+    proof {
+        half_range(bytes@, item(offsets@, 0));
+        half_range(bytes@, item(offsets@, offsets.len() - 1));
+    }
+    if !holds(&bytes, low, 0) {
+        assert !fits(bytes@, item(offsets@, 0));
+        assert !headable(bytes@, offsets@, out.len());
+        return 65536;
+    }
+    if !holds(&bytes, high, 0) {
+        assert !fits(bytes@, item(offsets@, offsets.len() - 1));
+        assert !headable(bytes@, offsets@, out.len());
+        return 65536;
+    }
+    let n = half(&bytes, low as usize) as u32;
+    let m = half(&bytes, high as usize) as u32;
+    let least: u32 = if n < m { n } else { m };
+    let shared = prefix(&bytes, low + 6, &bytes, high + 6, least);
+    assert shared == outer(bytes@, offsets@);
+    crown(&bytes, &offsets, &mut out, shared)
+}
+
+// The first head from `from` on that is not below `head`.
+#[inline(always)]
+fn cutoff(sampled: &[u32], head: u64, from: usize) -> usize
+    requires sampled.len() <= 8191 && from <= sampled.len()
+    ensures result == cut(sampled@, head as int, from as int, sampled.len())
+    ensures from <= result && result <= sampled.len()
+{
+    let groups = sampled.len();
+    let mut a = from;
+    let mut b: usize = groups;
+    while a < b
+        invariant from <= a && a <= b && b <= groups
+        invariant cut(sampled@, head as int, from as int, groups as int)
+            == cut(sampled@, head as int, a as int, b as int)
+        decreases b - a
+    {
+        let middle = a + (b - a) / 2;
+        let held = sampled[middle];
+        assert held == entry(sampled@, middle as int);
+        if (held as u64) < head {
+            proof {
+                cut_low(sampled@, head as int, a as int, b as int);
+            }
+            a = middle + 1;
+        } else {
+            proof {
+                cut_high(sampled@, head as int, a as int, b as int);
+            }
+            b = middle;
+        }
+    }
+    a
+}
+
+// The first head from `a` on that differs from `head`, where none is below it.
+#[inline(always)]
+fn stretch(sampled: &[u32], head: u32, a: usize) -> usize
+    requires sampled.len() <= 8191 && a <= sampled.len()
+    ensures result == run(sampled@, head as int, a as int, sampled.len())
+    ensures a <= result && result <= sampled.len()
+{
+    let groups = sampled.len();
+    if a >= groups {
+        return a;
+    }
+    let here = sampled[a];
+    assert here == entry(sampled@, a as int);
+    if here != head {
+        return a;
+    }
+    if a + 1 >= groups {
+        return a + 1;
+    }
+    let next = sampled[a + 1];
+    assert next == entry(sampled@, a as int + 1);
+    if next != head {
+        return a + 1;
+    }
+    cutoff(&sampled, head as u64 + 1, a + 2)
+}
+
+// How the `an` bytes at `a` sort against the `bn` bytes at `b`: 0 before, 1 equal,
+// 2 after.
+#[inline(always)]
+fn sort(left: &[u8], a: u32, an: u32, right: &[u8], b: u32, bn: u32) -> u32
+    requires left.len() <= 67108864 && right.len() <= 67108864
+    requires a as int + an as int <= left.len()
+    requires b as int + bn as int <= right.len()
+    ensures result == rank(left@, a as int, an as int, right@, b as int, bn as int)
+{
+    let tie: u32 = if an < bn { 0 } else if an == bn { 1 } else { 2 };
+    let n: u32 = if an < bn { an } else { bn };
+    let p = a as usize;
+    let q = b as usize;
+    let m = n as usize;
+    if p + m > left.len() || q + m > right.len() {
+        return 0;
+    }
+    proof {
+        assert rank(left@, a as int, an as int, right@, b as int, bn as int)
+            == order(left@, a as int, right@, b as int, n as int, tie as int);
+    }
+    let mut i: usize = 0;
+    while i < m
+        invariant i <= m
+        invariant order(left@, a as int, right@, b as int, n as int, tie as int)
+            == order(
+                left@,
+                a as int + i as int,
+                right@,
+                b as int + i as int,
+                n as int - i as int,
+                tie as int,
+            )
+        decreases m - i
+    {
+        let x = left[p + i];
+        let y = right[q + i];
+        assert x == byte(left@, a as int + i as int);
+        assert y == byte(right@, b as int + i as int);
+        if x != y {
+            return if x < y { 0 } else { 2 };
+        }
+        proof {
+            order_next(
+                left@,
+                a as int + i as int,
+                right@,
+                b as int + i as int,
+                n as int - i as int,
+                tie as int,
+            );
+        }
+        i += 1;
+    }
+    tie
+}
+
+// The start of the row with `key` among rows `from` to `stop`.
+#[inline(always)]
+fn halve(bytes: &[u8], offsets: &[u16], skip: u32, key: &[u8], from: usize, stop: usize) -> u64
+    requires bytes.len() <= 65535 && offsets.len() <= 65535 && key.len() <= 65535
+    requires skip as int <= key.len() && from <= stop && stop <= offsets.len()
+    ensures result == probe(bytes@, offsets@, key@, skip as int, from as int, stop as int)
+{
+    let width = key.len() as u32;
+    let mut low = from;
+    let mut high = stop;
+    while low < high
+        invariant from <= low && low <= high && high <= stop
+        invariant probe(bytes@, offsets@, key@, skip as int, from as int, stop as int)
+            == probe(bytes@, offsets@, key@, skip as int, low as int, high as int)
+        decreases high - low
+    {
+        let middle = low + (high - low) / 2;
+        let at = offsets[middle] as u32;
+        assert at == item(offsets@, middle as int);
+        if !holds(&bytes, at, skip) {
+            proof {
+                probe_damaged(
+                    bytes@,
+                    offsets@,
+                    key@,
+                    skip as int,
+                    low as int,
+                    high as int,
+                    middle as int,
+                );
+            }
+            return 65537;
+        }
+        let n = half(&bytes, at as usize) as u32;
+        let order = sort(&bytes, at + 6 + skip, n - skip, &key, skip, width - skip);
+        assert order == sought(bytes@, at as int, key@, skip as int);
+        if order == 1 {
+            proof {
+                probe_here(
+                    bytes@,
+                    offsets@,
+                    key@,
+                    skip as int,
+                    low as int,
+                    high as int,
+                    middle as int,
+                );
+            }
+            return at as u64;
+        }
+        if order == 0 {
+            proof {
+                probe_later(
+                    bytes@,
+                    offsets@,
+                    key@,
+                    skip as int,
+                    low as int,
+                    high as int,
+                    middle as int,
+                );
+            }
+            low = middle + 1;
+        } else {
+            proof {
+                probe_earlier(
+                    bytes@,
+                    offsets@,
+                    key@,
+                    skip as int,
+                    low as int,
+                    high as int,
+                    middle as int,
+                );
+            }
+            high = middle;
+        }
+    }
+    proof {
+        probe_none(bytes@, offsets@, key@, skip as int, low as int, high as int);
+    }
+    65536
+}
+
+// The search behind the row groups before `a`, the first head that is not below
+// `head`.
+#[inline(always)]
+fn near(
+    bytes: &[u8],
+    offsets: &[u16],
+    sampled: &[u32],
+    skip: u32,
+    key: &[u8],
+    head: u32,
+    a: usize,
+) -> u64
+    requires bytes.len() <= 65535 && offsets.len() <= 65535 && key.len() <= 65535
+    requires sampled.len() <= 8191 && a <= sampled.len() && skip as int <= key.len()
+    ensures result == narrow(bytes@, offsets@, sampled@, key@, skip as int, head as int, a as int)
+{
+    let count = offsets.len();
+    let c = stretch(&sampled, head, a);
+    let low = 8 * a;
+    if low > count {
+        return 65537;
+    }
+    let stop = 8 * (c + 1);
+    let high: usize = if stop < count { stop } else { count };
+    halve(&bytes, &offsets, skip, &key, low, high)
+}
+
+pub fn find(bytes: &[u8], offsets: &[u16], sampled: &[u32], shared: u64, key: &[u8]) -> u64 {
+    let count = offsets.len();
+    let groups = sampled.len();
+    if bytes.len() > 65535
+        || count > 65535
+        || groups > 8191
+        || key.len() > 65535
+        || shared > key.len() as u64 {
+        return 65537;
+    }
+    let skip = shared as u32;
+    if groups == 0 {
+        return halve(&bytes, &offsets, skip, &key, 0, count);
+    }
+    let head = sample(&key, skip, key.len() as u32);
+    let a = cutoff(&sampled, head as u64, 0);
+    near(&bytes, &offsets, &sampled, skip, &key, head, a)
+}

@@ -1,0 +1,123 @@
+--- a/crates/kasumi-query/makoto/histogram/inline.rs
++++ b/crates/kasumi-query/makoto/histogram/inline.rs
+@@ -1,15 +1,5 @@
+ // Generated from Makoto Core with --release --library-json --inline-rust.
+ const _: () = assert!(usize::BITS == 64);
+-#[inline(always)]
+-#[allow(dead_code)]
+-pub fn checked_makoto_6kasumi_9histogram_merge(v0: u64, v1: u64) -> Option<u64> {
+-    v0.checked_add(v1)
+-}
+-#[inline(always)]
+-#[allow(dead_code)]
+-pub fn overflowing_makoto_6kasumi_9histogram_merge(v0: u64, v1: u64) -> (u64, bool) {
+-    v0.overflowing_add(v1)
+-}
+ #[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+@@ -19,16 +9,6 @@
+ 
+ // Generated from Makoto Core with --release --library-json --inline-rust.
+ const _: () = assert!(usize::BITS == 64);
+-#[inline(always)]
+-#[allow(dead_code)]
+-pub fn checked_makoto_6kasumi_9histogram_increment(v0: u64) -> Option<u64> {
+-    v0.checked_add(1u64)
+-}
+-#[inline(always)]
+-#[allow(dead_code)]
+-pub fn overflowing_makoto_6kasumi_9histogram_increment(v0: u64) -> (u64, bool) {
+-    v0.overflowing_add(1u64)
+-}
+ #[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+--- a/crates/kasumi-query/makoto/tally/inline.rs
++++ b/crates/kasumi-query/makoto/tally/inline.rs
+@@ -37,16 +37,6 @@
+ // Generated from Makoto Core with --release --library-json --inline-rust.
+ const _: () = assert!(usize::BITS == 64);
+ #[inline(always)]
+-#[allow(dead_code)]
+-pub fn checked_makoto_6kasumi_5tally_accumulate(v0: u64, v1: u64) -> Option<u64> {
+-    v0.checked_add(v1)
+-}
+-#[inline(always)]
+-#[allow(dead_code)]
+-pub fn overflowing_makoto_6kasumi_5tally_accumulate(v0: u64, v1: u64) -> (u64, bool) {
+-    v0.overflowing_add(v1)
+-}
+-#[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+ pub fn makoto_6kasumi_5tally_accumulate(v0: u64, v1: u64) -> u64 {
+--- a/crates/kasumi-query/src/group_counts/histogram.rs
++++ b/crates/kasumi-query/src/group_counts/histogram.rs
+@@ -31,18 +31,14 @@
+ #[inline]
+ #[cfg(feature = "makoto-counts")]
+ pub(super) fn checked_add(total: usize, count: usize) -> Option<usize> {
+-    inline::checked_makoto_6kasumi_9histogram_merge(total as u64, count as u64)
+-        .map(|sum| sum as usize)
++    total.checked_add(count)
+ }
+ 
+ #[inline]
+ fn add<const RUST: bool>(total: usize, count: usize) -> usize {
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        let (sum, overflow) =
+-            inline::overflowing_makoto_6kasumi_9histogram_merge(total as u64, count as u64);
+-        debug_assert!(!overflow);
+-        return sum as usize;
++        return inline::makoto_6kasumi_9histogram_merge(total as u64, count as u64) as usize;
+     }
+     total + count
+ }
+@@ -62,9 +58,7 @@
+ fn increment_u64<const RUST: bool>(total: u64) -> u64 {
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        let (sum, overflow) = inline::overflowing_makoto_6kasumi_9histogram_increment(total);
+-        debug_assert!(!overflow);
+-        return sum;
++        return inline::makoto_6kasumi_9histogram_increment(total);
+     }
+     total + 1
+ }
+--- a/crates/kasumi-query/src/group_counts/histogram/kernels.rs
++++ b/crates/kasumi-query/src/group_counts/histogram/kernels.rs
+@@ -27,29 +27,18 @@
+         let next = x.saturating_add(1) as u64;
+         assert_eq!(inline::makoto_6kasumi_9histogram_increment(x as u64), next);
+         assert_eq!(makoto_6kasumi_9histogram_increment(x as u64), next);
+-        assert_eq!(
+-            inline::overflowing_makoto_6kasumi_9histogram_increment(x as u64),
+-            ((x as u128 + 1) as u64, x == usize::MAX)
+-        );
+-        if x < usize::MAX {
++        if x < HALF {
+             assert_eq!(increment::<false>(x), increment::<true>(x));
+         }
+         for y in words() {
+             let sum = x as u128 + y as u128;
+             let expected = sum.min(u64::MAX as u128) as u64;
+-            assert_eq!(
+-                inline::makoto_6kasumi_9histogram_merge(x as u64, y as u64),
+-                expected
+-            );
+-            assert_eq!(
+-                inline::overflowing_makoto_6kasumi_9histogram_merge(x as u64, y as u64),
+-                (sum as u64, sum > u64::MAX as u128)
+-            );
++            assert_eq!(add::<false>(x, y) as u64, expected);
+             assert_eq!(
+                 makoto_6kasumi_9histogram_merge(x as u64, y as u64),
+                 expected
+             );
+-            if sum <= usize::MAX as u128 {
++            if sum <= HALF as u128 {
+                 assert_eq!(add::<true>(x, y), add::<false>(x, y));
+             }
+         }

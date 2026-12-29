@@ -7,13 +7,17 @@ license.workspace = true
 repository.workspace = true
 description = "Authenticated native transport for Kasumi."
 
+[features]
+test-utils = []
+
 [dependencies]
 anyhow.workspace = true
 sha2.workspace = true
 x509-parser = "0.18"
 tokio.workspace = true
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rustls.workspace = true
+webpki-roots = "1"
+tokio-rustls.workspace = true
 tonic = { version = "0.14", default-features = false, features = ["transport", "codegen"] }
 tower = { version = "0.5", features = ["util"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -24,5 +28,5 @@ zeroize = "1"
 libc = "0.2"
 
 [dev-dependencies]
-rcgen = "0.14"
+rcgen = { version = "0.14.10", features = ["aws_lc_rs"] }
 tempfile.workspace = true

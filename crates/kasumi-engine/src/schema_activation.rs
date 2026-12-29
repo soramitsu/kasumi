@@ -4,6 +4,7 @@
 use super::*;
 use crate::index_source::SourceResult;
 use kasumi_query::ReadFailure;
+use kasumi_types::is_sha256_hex as valid_digest;
 
 /// The canonical command emits its operation tag before its typed payload.
 /// The change vector holds every decoded definition, but serde buffers an
@@ -432,13 +433,6 @@ pub(super) fn reject_budget(
         }
     }
     Ok(())
-}
-
-fn valid_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub(super) fn validate_restored(state: &TenantState) -> Result<()> {

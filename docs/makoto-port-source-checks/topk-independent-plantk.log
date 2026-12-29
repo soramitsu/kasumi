@@ -1,0 +1,37 @@
+missed | C greater: equal children go left | 
+CAUGHT | C greater: the last lone child compared one late | line 68 seed case 0: w >> 36 == ref[i].key && (w >> 16 & 0xfffff) == ref[i].place
+missed | C settle: stops only above the child | 
+CAUGHT | C settle: child index 2i+2 | line 68 seed case 1: w >> 36 == ref[i].key && (w >> 16 & 0xfffff) == ref[i].place
+missed | C rise: stops at equal parent only below | 
+CAUGHT | C rise: parent is i/2 | line 68 seed case 0: w >> 36 == ref[i].key && (w >> 16 & 0xfffff) == ref[i].place
+CAUGHT | C word: place shifted by 15 | line 68 seed case 0: w >> 36 == ref[i].key && (w >> 16 & 0xfffff) == ref[i].place
+CAUGHT | C fill: end not noticed before an offer | line 65 seed case 33: s.len == rl
+CAUGHT | C fill: a count equal to the rest is corrupt | line 65 seed case 4: code == want
+CAUGHT | C fill: asks for room one slot early | line 65 seed case 0: code == want
+CAUGHT | C fill: ascending key when descending | line 68 seed case 0: w >> 36 == ref[i].key && (w >> 16 & 0xfffff) == ref[i].place
+CAUGHT | C fill: count not subtracted | line 65 seed case 0: s.left == rleft
+CAUGHT | C fill: the final code 1 is lost | line 65 seed case 4: code == want
+CAUGHT | C fill: limit 2^28 on counts halved | line 65 seed case 0: code == want
+missed | C fill: limit 2^20 on places halved | 
+CAUGHT | C closed: descending needs less than the cutoff | line 65 seed case 37: code == want
+CAUGHT | C closed: ascending stops at 2 | line 65 seed case 3: s.left == rleft
+CAUGHT | C closed: ascending never stops at 1 | line 65 seed case 3: code == want
+CAUGHT | C closed: ascending ignores an empty rest | line 65 seed case 6: code == want
+CAUGHT | C replace: equal keys replace | line 68 seed case 10: w >> 36 == ref[i].key && (w >> 16 & 0xfffff) == ref[i].place
+CAUGHT | C replace: slot of the note is off by one | line 68 seed case 0: (offers[won[w & 0xffff]] & 0xffffffff) == ref[i].place
+CAUGHT | C replace: passed offers not subtracted | line 65 seed case 1: s.left == rleft
+CAUGHT | C replace: passed offers subtracted when descending | line 65 seed case 17: s.left == rleft
+CAUGHT | C replace: a count above the rest is no error | line 65 seed case 2: code == want
+CAUGHT | C offer: notes of an earlier call kept | line 66 seed case 0: s.placed <= s.used - first
+CAUGHT | C offer: does not go on to replace | line 65 seed case 0: s.left == rleft
+CAUGHT | C sift: takes the left of unequal children | line 102 seed case 0: total == steps
+CAUGHT | C sift: the lone last child is forgotten | line 102 seed case 0: total == steps
+CAUGHT | C sift: a comparison of the first loop not counted | line 102 seed case 0: total == steps
+CAUGHT | C sift: climbs past the place | line 102 seed case 0: total == steps
+CAUGHT | C gather: stops one node early | line 102 seed case 0: total == steps
+CAUGHT | C gather: budget ignored | line 99 seed case 4: spent < budget + 2 * level + 2
+CAUGHT | C empty: extraction not counted | line 102 seed case 0: total == steps
+CAUGHT | C empty: one extraction too many | line 102 seed case 0: total == steps
+CAUGHT | C empty: budget ignored | line 99 seed case 0: spent < budget + 2 * level + 2
+CAUGHT | C drain: ends with two words left | line 102 seed case 6: total == steps
+32 of 36

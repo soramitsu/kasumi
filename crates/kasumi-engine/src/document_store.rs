@@ -764,6 +764,7 @@ impl SelectedDocuments {
             documents: self.clone(),
             reader: Mutex::new(None),
             pages: OnceLock::new(),
+            seek_rows: OnceLock::new(),
             primary: OnceLock::new(),
         }
     }
@@ -983,14 +984,26 @@ pub(crate) struct SelectedRead {
     // A page of query results may visit adjacent descriptors through many
     // short-lived tree readers. These hints die with this selected read.
     pages: OnceLock<Arc<PageCache>>,
+    seek_rows: OnceLock<usize>,
     primary: OnceLock<(PrimaryManifest, kasumi_kv::CacheMemoryLease)>,
 }
 impl SelectedRead {
+    /// A seek walks index order, which can scatter adjacent results across
+    /// unrelated document leaves. Size the optional LRU for this page only.
+    pub(crate) fn prepare_seek(&self, rows: usize) {
+        self.seek_rows.get_or_init(|| rows);
+    }
+
     pub(crate) fn directory_pages(&self, memory: &Arc<dyn NodeDiskMemoryAdmission>) -> &PageCache {
-        // Keep a small ancestor path and its live and archive leaves. The LRU
-        // charges decoded bytes to the node and falls back to disk on refusal.
-        self.pages
-            .get_or_init(|| PageCache::new(memory.clone(), 8 * MAX_PAGE_BYTES as u64))
+        self.pages.get_or_init(|| {
+            // Keep the usual eight-page ceiling for point reads and short
+            // seeks. Allow one page per four results up to 4 MiB. Only actual
+            // pages admitted by the node consume credit. On refusal the
+            // reader can still use its bounded operation workspace.
+            let rows = self.seek_rows.get().copied().unwrap_or_default();
+            let pages = rows.div_ceil(4).clamp(8, 128);
+            PageCache::new(memory.clone(), (pages * MAX_PAGE_BYTES) as u64)
+        })
     }
 
     /// The paired source is immutable for the lifetime of this selection.

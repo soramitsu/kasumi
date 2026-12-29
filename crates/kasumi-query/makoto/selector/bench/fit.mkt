@@ -1,0 +1,242 @@
+// Reconstruct the nine batch latencies. The counts strictly below and
+// strictly above each reported statistic also handle ties exactly.
+fn load_clock_row(v: [u64; 31], index: usize) -> bool
+    requires index < 768
+{
+    if v[0] != (index / 64) as u64 || v[1] != (index / 8 % 8) as u64 || v[2] != (index % 8) as u64 {
+        return false;
+    }
+    if v[10] == 0 || v[10] > 1000000000 || v[11] < v[10] {
+        return false;
+    }
+    let mut below3 = 0usize;
+    let mut above3 = 0usize;
+    let mut below5 = 0usize;
+    let mut above5 = 0usize;
+    let mut j = 0usize;
+    while j < 9
+        invariant j <= 9 && below3 <= j && above3 <= j && below5 <= j && above5 <= j
+        decreases 9 - j
+    {
+        let ms = v[13 + 2 * j];
+        let passes = v[14 + 2 * j];
+        if ms == 0 || ms > 1000000000 || passes == 0 || passes > 65536 {
+            return false;
+        }
+        let ns = (ms * 1000000 + passes / 2) / passes;
+        if ns < v[10] {
+            below3 = below3 + 1;
+        }
+        if ns > v[10] {
+            above3 = above3 + 1;
+        }
+        if ns < v[11] {
+            below5 = below5 + 1;
+        }
+        if ns > v[11] {
+            above5 = above5 + 1;
+        }
+        j = j + 1;
+    }
+    below3 <= 2 && above3 <= 6 && below5 <= 4 && above5 <= 4
+}
+
+// Parse one header and 12 layouts x 8 queries x 8 plans in benchmark
+// order. Never pass measured row counts, hits or digests to the model.
+fn load_clock_file(fd: i64, y: &mut [[u64; 96]]) -> bool
+    uses fs
+    requires y.len() == 8
+{
+    let mut b = [0u8; 4096];
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut v = [0u64; 31];
+    let mut digits = 0usize;
+    let mut block = 0usize;
+    while block < 4096
+        invariant block <= 4096 && row <= 769 && col < 31 && digits <= 64
+        decreases 4096 - block
+    {
+        let got = os_read(fd, &mut b, 0, 4096);
+        if got < 0 || got > 4096 {
+            return false;
+        }
+        if got == 0 {
+            return row == 769 && col == 0 && digits == 0;
+        }
+        let end = got as usize;
+        let mut i = 0usize;
+        while i < end
+            invariant i <= end && row <= 769 && col < 31 && digits <= 64
+            decreases end - i
+        {
+            if row >= 769 {
+                return false;
+            }
+            let c = b[i];
+            if c == 44 || c == 10 {
+                if digits == 0 {
+                    return false;
+                }
+                digits = 0;
+                if c == 10 {
+                    if col != 30 {
+                        return false;
+                    }
+                    if row > 0 {
+                        let index = row - 1;
+                        if !load_clock_row(v, index) {
+                            return false;
+                        }
+                        y[index % 8][index / 8] = v[10];
+                    }
+                    row = row + 1;
+                    col = 0;
+                    v = [0u64; 31];
+                } else {
+                    if col >= 30 {
+                        return false;
+                    }
+                    col = col + 1;
+                }
+            } else if row == 0 {
+                if digits >= 64 || c < 33 || c > 126 {
+                    return false;
+                }
+                digits = digits + 1;
+            } else {
+                if c < 48 || c > 57 || digits >= 20 {
+                    return false;
+                }
+                digits = digits + 1;
+                if col != 12 {
+                    if v[col] > 10000000000000 {
+                        return false;
+                    }
+                    v[col] = 10 * v[col] + ((c - 48) as u64);
+                }
+            }
+            i = i + 1;
+        }
+        block = block + 1;
+    }
+    false
+}
+
+fn load_times(y: &mut [[u64; 96]]) -> bool
+    uses fs, env
+    requires y.len() == 8
+{
+    let mut path = [0u8; 4096];
+    let n = os_arg(1, &mut path);
+    if n < 1 || n > 4096 {
+        return false;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 1 {
+        return false;
+    }
+    let ok = load_clock_file(fd, &mut y);
+    let closed = os_close(fd);
+    ok && closed == 0
+}
+
+// Generate all calibration examples again from the source records.
+// The only imported labels are separately recorded per-arm timings.
+fn gather(s: usize, x: &mut [[[u32; 8]; 96]]) -> bool
+    requires s < 12 && x.len() == 8
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let n = dimensions(s);
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, s, n);
+    let base = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let trained = regions::fit(&rows, &tail, n, true, &mut tree);
+    if base != 128 || trained != 128 {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 8
+        invariant j <= 8
+        decreases 8 - j
+    {
+        let q = training_query(s, j);
+        let data = features(&a, &b, &models, &fixed, &tree, n, q);
+        let mut arm = 0usize;
+        while arm < 8
+            invariant arm <= 8
+            decreases 8 - arm
+        {
+            x[arm][8 * s + j] = data[arm];
+            arm = arm + 1;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+fn main() -> u8
+    uses io, fs, env
+{
+    let mut y = [[0u64; 96]; 8];
+    let mut x = [[[0u32; 8]; 96]; 8];
+    let ok = load_times(&mut y);
+    if !ok {
+        return 1;
+    }
+    let mut s = 0usize;
+    while s < 12
+        invariant s <= 12
+        decreases 12 - s
+    {
+        let valid = gather(s, &mut x);
+        if !valid {
+            return 2;
+        }
+        s = s + 1;
+    }
+    print_str("// Learned solely from the 96 calibration queries, one row per executor.");
+    println();
+    print_str("fn fitted() -> [[u64; 8]; 8] {");
+    println();
+    print_str("    [");
+    println();
+    let mut arm = 0usize;
+    while arm < 8
+        invariant arm <= 8
+        decreases 8 - arm
+    {
+        let w = routing::fit(&x[arm], &y[arm]);
+        if w == [0u64; 8] {
+            return 3;
+        }
+        print_str("        [");
+        let mut i = 0usize;
+        while i < 8
+            invariant i <= 8
+            decreases 8 - i
+        {
+            if i > 0 {
+                print_str(", ");
+            }
+            print_uint(w[i]);
+            i = i + 1;
+        }
+        print_str("],");
+        println();
+        arm = arm + 1;
+    }
+    print_str("    ]");
+    println();
+    print_str("}");
+    println();
+    0
+}

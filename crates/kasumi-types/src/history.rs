@@ -237,12 +237,13 @@ pub(crate) fn is_lower_hex(value: &str) -> bool {
         .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub(crate) fn is_sha256(value: &str) -> bool {
+/// Whether `value` is a SHA-256 digest in its canonical form, 64 lowercase hex digits.
+pub fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && is_lower_hex(value)
 }
 
 pub fn validate_sha256(value: &str) -> Result<()> {
-    require(is_sha256(value), "invalid SHA-256 digest")
+    require(is_sha256_hex(value), "invalid SHA-256 digest")
 }
 
 #[cfg(test)]

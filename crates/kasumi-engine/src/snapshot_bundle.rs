@@ -1197,6 +1197,23 @@ mod tests {
             .map(|reference| 9 + reference.ciphertext_bytes)
             .sum();
         assert_eq!(embedded.len() as u64 - local.len() as u64, archived);
+        // At this scratch limit the logical state fits the single-encode
+        // budget. Only the embedded chain pushes the snapshot over it,
+        // including the last byte of archive framing.
+        {
+            let generation = source.generation().unwrap();
+            let logical = generation.encoded_snapshot_bytes().unwrap();
+            let boundary = 4 * (logical + archived);
+            let streams = |by_reference, scratch| {
+                generation
+                    .stream_local_snapshot(by_reference, scratch)
+                    .unwrap()
+            };
+            assert!(!streams(false, boundary));
+            assert!(streams(false, boundary - 1));
+            assert!(!streams(true, boundary - 1));
+            assert!(streams(true, 4 * logical - 1));
+        }
         // It is never installed: not as a Raft install, not as a transported
         // snapshot's validation, and not on a node whose cache lacks the chain.
         let before = target.generation().unwrap().state.audit_retention.clone();

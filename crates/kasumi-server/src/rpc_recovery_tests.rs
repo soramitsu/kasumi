@@ -42,7 +42,7 @@ pub(super) async fn exercise(f: Fixture<'_>) {
         KeyUsagePurpose::KeyCertSign,
         KeyUsagePurpose::DigitalSignature,
     ];
-    let key = KeyPair::generate().unwrap();
+    let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
     let ca = parameters.self_signed(&key).unwrap();
     let issuer = Issuer::new(parameters, key);
     let issue = |name: &str| {
@@ -52,7 +52,7 @@ pub(super) async fn exercise(f: Fixture<'_>) {
             ExtendedKeyUsagePurpose::ClientAuth,
         ];
         parameters.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = parameters.signed_by(&key, &issuer).unwrap();
         (certificate.pem(), key.serialize_pem())
     };

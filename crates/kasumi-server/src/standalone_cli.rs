@@ -167,6 +167,12 @@ pub async fn command(arguments: &[String]) -> Result<bool> {
                     serde_json::json!({"generation":crate::standalone::rotate_signing_key(Path::new(configuration)).await?})
                 );
             }
+            "upgrade-tls" => {
+                println!(
+                    "{}",
+                    crate::standalone::upgrade_tls(Path::new(configuration)).await?
+                );
+            }
             "rotate-certificates" => {
                 println!(
                     "{}",

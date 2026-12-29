@@ -22,14 +22,13 @@ struct OriginalServingFixture {
 
 impl OriginalServingFixture {
     async fn open(dir: &Path) -> Self {
-        let (files, _) = certificate_files(dir);
+        let (files, _) = external_certificate_files(dir);
         let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("https://localhost:{}", socket.local_addr().unwrap().port());
         let (mock_stop, mock_stopped) = watch::channel(false);
         let mock = tokio::spawn(tls::serve_tls(
             socket,
-            kasumi_transport::server_config(&files.load().unwrap(), ClientAuthentication::OAuth)
-                .unwrap(),
+            kasumi_transport::external_service_fixture(&files.load().unwrap()).unwrap(),
             Router::new()
                 .route("/v1/transit/{*operation}", post(transit))
                 .with_state(Arc::new(TransitFixture::default())),
@@ -47,8 +46,8 @@ impl OriginalServingFixture {
         config.mcp.tls = public_files.clone();
         config.native.tls = public_files.clone();
         config.admin.tls = public_files.clone();
-        config.native.client_ca = files.certificate.clone();
-        config.admin.client_ca = files.certificate.clone();
+        config.native.client_ca = public_files.certificate.clone();
+        config.admin.client_ca = public_files.certificate.clone();
         let [mcp, native, admin] = listening_addresses();
         config.mcp.listen = mcp;
         config.native.listen = native;

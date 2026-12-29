@@ -1,0 +1,24 @@
+not caught | C settle: stops only above the child
+not caught | C greater: equal children go left
+not caught | C rise: stops at equal parent only below
+not caught | C fill: end not noticed before an offer
+not caught | C closed: ascending ignores an empty rest
+not caught | host: limit 1 keeps the later of equal counts
+CAUGHT by wide (no end) | C fill: limit 2^28 on counts halved
+CAUGHT by wide (no end) | C fill: limit 2^20 on places halved
+not caught | host: scan never ends at ones
+not caught | C replace: passed offers not subtracted
+not caught | host: threshold after a full page one too low
+CAUGHT by pages: thread 'main' (156333764) panicked at crates/driver/src/main.rs:151:9: | host: more postings than matches accepted
+not caught | host: limit 1 ascending keeps the later of equal counts
+not caught | host: scan ends one group of one early
+not caught | rank: any aggregate taken as a count
+CAUGHT by wide: thread 'main' (156374812) panicked at crates/driver/src/main.rs:151:9: | host: pages of 65,537 groups accepted
+not caught | walk: 2^20 entries between two checks
+not caught | host: filtered queries accepted
+restored 0 not caught
+not caught | rank: budget 2^20 steps
+not caught | host: 2^20 + 1 postings accepted
+restored 0 not caught
+not caught | host: a posting longer than 2^28 accepted
+CAUGHT by pages: thread 'main' (156554415) panicked at crates/driver/src/main.rs:154:25: | observe: no check in a production build

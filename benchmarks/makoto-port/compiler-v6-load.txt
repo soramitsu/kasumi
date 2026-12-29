@@ -1,0 +1,46 @@
+## ship
+# cba31244601a718d49bfbb0fc216d302e1ed7233e90ae81b7cdf16db3c43b946 base-ship, filters bench_makoto_request bench_makoto_word
+# 6926f92475f49124927f425d34c9598a4105433e78c117cd3210a50b75e0da5c adopt-ship, filters bench_makoto_request bench_makoto_word
+ship base 1 exit 0 | 119 cases | before 14:04:33 load averages: 176.84 174.73 210.18 | after 14:04:44 load averages: 177.52 174.96 209.84
+ship adopt 1 exit 0 | 119 cases | before 14:04:44 load averages: 177.52 174.96 209.84 | after 14:04:52 load averages: 175.47 174.61 209.31
+ship adopt 2 exit 0 | 119 cases | before 14:04:52 load averages: 175.47 174.61 209.31 | after 14:05:01 load averages: 167.08 172.84 208.28
+ship base 2 exit 0 | 119 cases | before 14:05:01 load averages: 167.08 172.84 208.28 | after 14:05:12 load averages: 168.19 172.84 207.86
+ship base 3 exit 0 | 119 cases | before 14:05:12 load averages: 168.19 172.84 207.86 | after 14:05:25 load averages: 181.33 175.50 208.19
+ship adopt 3 exit 0 | 119 cases | before 14:05:25 load averages: 181.33 175.50 208.19 | after 14:05:39 load averages: 187.91 177.10 208.38
+ship adopt 4 exit 0 | 119 cases | before 14:05:39 load averages: 191.36 177.99 208.51 | after 14:05:56 load averages: 196.56 179.79 208.62
+ship base 4 exit 0 | 119 cases | before 14:05:56 load averages: 196.56 179.79 208.62 | after 14:06:10 load averages: 204.04 182.25 208.99
+ship base 5 exit 0 | 119 cases | before 14:06:10 load averages: 204.04 182.25 208.99 | after 14:06:21 load averages: 200.80 182.30 208.70
+ship adopt 5 exit 0 | 119 cases | before 14:06:21 load averages: 200.80 182.30 208.70 | after 14:06:34 load averages: 200.02 183.05 208.50
+ship adopt 6 exit 0 | 119 cases | before 14:06:34 load averages: 200.02 183.05 208.50 | after 14:06:46 load averages: 200.77 183.77 208.46
+ship base 6 exit 0 | 119 cases | before 14:06:46 load averages: 200.77 183.77 208.46 | after 14:07:00 load averages: 191.10 182.45 207.56
+ship base 7 exit 0 | 119 cases | before 14:07:00 load averages: 191.10 182.45 207.56 | after 14:07:12 load averages: 187.62 181.99 207.10
+ship adopt 7 exit 0 | 119 cases | before 14:07:12 load averages: 187.62 181.99 207.10 | after 14:07:23 load averages: 188.07 182.25 206.90
+done 1-7
+## ship-work
+# 0a1608568234ece2106ad337197343e50ce00c23a280d915cb4c416f6ba77537 bench-ship, filters bench_review_word_workloads
+ship bench 1 exit 0 | 54 cases | before 14:07:23 load averages: 188.07 182.25 206.90 | after 14:08:20 load averages: 178.21 180.35 204.50
+ship bench 2 exit 0 | 54 cases | before 14:08:20 load averages: 178.21 180.35 204.50 | after 14:09:44 load averages: 169.49 178.41 201.68
+ship bench 3 exit 0 | 54 cases | before 14:09:44 load averages: 169.49 178.41 201.68 | after 14:10:50 load averages: 158.94 172.66 197.62
+ship bench 4 exit 0 | 54 cases | before 14:10:50 load averages: 158.94 172.66 197.62 | after 14:12:13 load averages: 187.02 177.63 197.23
+ship bench 5 exit 0 | 54 cases | before 14:12:13 load averages: 187.02 177.63 197.23 | after 14:13:54 load averages: 199.17 182.60 196.85
+ship bench 6 exit 0 | 54 cases | before 14:13:54 load averages: 199.17 182.60 196.85 | after 14:15:07 load averages: 222.37 193.55 199.81
+ship bench 7 exit 0 | 54 cases | before 14:15:07 load averages: 222.37 193.55 199.81 | after 14:16:29 load averages: 219.96 199.01 201.31
+done 1-7
+## est
+# fa7a6a4533c81a7b5f478fc0b10acc97af68554e1921a3b99ae521beff4a4f62 base-est, filters bench_makoto_request bench_makoto_word
+# 194105c540e79dbeb6f60ed635bdb1f6627101767e5ebfb3bd94cf9013f790dd adopt-est, filters bench_makoto_request bench_makoto_word
+est base 1 exit 0 | 119 cases | before 14:16:33 load averages: 218.36 199.02 201.30 | after 14:16:53 load averages: 221.18 200.86 201.90
+est adopt 1 exit 0 | 119 cases | before 14:16:53 load averages: 221.18 200.86 201.90 | after 14:17:14 load averages: 222.20 202.38 202.42
+est adopt 2 exit 0 | 119 cases | before 14:17:14 load averages: 222.20 202.38 202.42 | after 14:17:38 load averages: 226.63 204.97 203.35
+est base 2 exit 0 | 119 cases | before 14:17:38 load averages: 226.63 204.97 203.35 | after 14:17:57 load averages: 226.09 206.28 203.86
+est base 3 exit 0 | 119 cases | before 14:17:57 load averages: 226.09 206.28 203.86 | after 14:18:17 load averages: 224.18 207.10 204.21
+est adopt 3 exit 0 | 119 cases | before 14:18:17 load averages: 224.18 207.10 204.21 | after 14:18:31 load averages: 215.97 206.11 203.91
+est adopt 4 exit 0 | 119 cases | before 14:18:31 load averages: 215.97 206.11 203.91 | after 14:18:51 load averages: 211.29 205.89 203.89
+est base 4 exit 0 | 119 cases | before 14:18:51 load averages: 211.29 205.89 203.89 | after 14:19:08 load averages: 206.12 205.00 203.60
+est base 5 exit 0 | 119 cases | before 14:19:08 load averages: 206.12 205.00 203.60 | after 14:19:28 load averages: 203.97 204.55 203.47
+est adopt 5 exit 0 | 119 cases | before 14:19:28 load averages: 203.97 204.55 203.47 | after 14:19:51 load averages: 198.93 203.33 203.07
+est adopt 6 exit 0 | 119 cases | before 14:19:51 load averages: 198.93 203.33 203.07 | after 14:20:27 load averages: 215.89 206.98 204.40
+est base 6 exit 0 | 119 cases | before 14:20:27 load averages: 215.89 206.98 204.40 | after 14:20:49 load averages: 205.12 205.15 203.81
+est base 7 exit 0 | 119 cases | before 14:20:49 load averages: 205.12 205.15 203.81 | after 14:21:10 load averages: 171.74 197.43 201.07
+est adopt 7 exit 0 | 119 cases | before 14:21:10 load averages: 171.74 197.43 201.07 | after 14:21:22 load averages: 158.09 193.65 199.68
+done 1-7

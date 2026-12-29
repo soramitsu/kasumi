@@ -1,6 +1,6 @@
 //! Local credential administration. Families are durable identities; renewal
 //! preserves their exact principal, resource and scopes until explicit revocation.
-use crate::{Action, CredentialResource, Result, invalid, is_sha256, require};
+use crate::{Action, CredentialResource, Result, invalid, is_sha256_hex, require};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -68,7 +68,7 @@ impl CreateCredential {
         }
         if let Some(binding) = &self.client_certificate_sha256 {
             require(
-                is_sha256(binding),
+                is_sha256_hex(binding),
                 "client certificate binding must be 64 lowercase hex digits",
             )?;
             require(

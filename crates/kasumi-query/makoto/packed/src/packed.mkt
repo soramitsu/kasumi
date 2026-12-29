@@ -1,0 +1,59 @@
+// Each group of four low bits is one digit. The host loads a big-endian
+// suffix only after checking its byte length and the common prefix.
+pub fn compact(word: u64) -> u32 {
+    let low = word & 0x0f0f_0f0f_0f0f_0f0f;
+    let pairs = (low | (low >> 4)) & 0x00ff_00ff_00ff_00ff;
+    let halves = (pairs | (pairs >> 8)) & 0x0000_ffff_0000_ffff;
+    (halves | (halves >> 16)) as% u32
+}
+
+pub fn high(word: u64) -> u64 {
+    word & 0xf0f0_f0f0_f0f0_f0f0
+}
+
+// The span is inclusive. Zero declines the optional bitset. Budget one
+// machine word per candidate and no more than 1 MiB of bits overall.
+pub fn words(first: u32, last: u32, candidates: u64) -> u64 {
+    if last < first {
+        return 0;
+    }
+    let n = ((last - first) as u64) / 64 + 1;
+    if n > candidates || n > 131072 { 0 } else { n }
+}
+
+// Publish the two addressing parameters only for an admitted shape.
+pub fn layout(lo: u64, hi: u64, candidates: u64, first: &mut u32, shape: &mut u64) -> u64 {
+    let expected = high(lo);
+    if expected != high(hi) {
+        return 0;
+    }
+    let start = compact(lo);
+    let n = words(start, compact(hi), candidates);
+    if n != 0 {
+        first = start;
+        shape = expected;
+    }
+    n
+}
+
+// A different high nibble anywhere in the suffix rejects the lookup.
+// Subtraction is modulo 2^32, as in the Rust set. The host bounds-checks
+// the word index before reading or modifying the bitset.
+pub fn offset(word: u64, shape: u64, first: u32) -> u64 {
+    if high(word) != shape {
+        return u64::MAX;
+    }
+    (compact(word) -% first) as u64
+}
+
+pub fn mask(position: u64) -> u64 {
+    1u64 <<% ((position % 64) as u32)
+}
+
+pub fn mark(bits: u64, position: u64) -> u64 {
+    bits | mask(position)
+}
+
+pub fn member(bits: u64, position: u64) -> u8 {
+    if bits & mask(position) != 0 { 1 } else { 0 }
+}

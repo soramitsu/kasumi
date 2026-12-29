@@ -1,0 +1,127 @@
+// Combine common fixed clocks. The last input is kept separate for
+// matched-order analysis. Methods and input checking match orderstats.
+fn add(row: [u64; 15], ids: [u64; 15], m: usize, sums: &mut [u64]) -> bool
+    requires m < 6 && sums.len() == 16
+{
+    let p = method_arm(row, ids, m);
+    let w = ids[5];
+    let h = ids[3];
+    if p >= 8 || w >= 8 || h >= 8 {
+        return false;
+    }
+    let work = row[4 + w as usize];
+    let picked = row[4 + p as usize];
+    let base = row[4 + h as usize];
+    let best = row[4 + winner(row)];
+    let blocked = h != w && p == w;
+    sums[0] = sums[0] +% 1;
+    sums[1] = sums[1] +% flag(picked == best);
+    sums[2] = sums[2] +% flag(h != w);
+    sums[3] = sums[3] +% flag(p != w);
+    sums[4] = sums[4] +% flag(picked < work);
+    sums[5] = sums[5] +% flag(picked > work);
+    sums[6] = sums[6] +% flag(blocked && base < work);
+    sums[7] = sums[7] +% flag(blocked && base > work);
+    sums[8] = sums[8] +% picked;
+    sums[9] = sums[9] +% work;
+    sums[10] = sums[10] +% best;
+    sums[11] = sums[11] +% flag(picked > 2 *% best);
+    sums[12] = sums[12] +% flag(p != ids[4]);
+    let blind = ids[4];
+    if blind >= 8 {
+        return false;
+    }
+    let cost = row[4 + blind as usize];
+    sums[13] = sums[13] +% flag(picked < cost);
+    sums[14] = sums[14] +% flag(picked > cost);
+    sums[15] = sums[15] +% flag(p == w && h == w);
+    true
+}
+fn main() -> u8
+    uses io, fs, env
+{
+    let mut sums = [[0u64; 16]; 60];
+    let mut bytes = [0u8; 32768];
+    let mut t = [[0u64; 15]; 128];
+    let mut c = [[0u64; 15]; 128];
+    let mut panel = 0usize;
+    while panel < 5
+        invariant panel <= 5
+        decreases 5 - panel
+    {
+        let n = read_panel(1 + 2 * panel, &mut bytes);
+        if n < 1 || n > 32768 {
+            return 1;
+        }
+        let clock = parse(&bytes[0..n], &mut t, false);
+        let k = read_panel(2 + 2 * panel, &mut bytes);
+        if !clock || k < 1 || k > 32768 {
+            return 2;
+        }
+        let valid = parse(&bytes[0..k], &mut c, true);
+        if !valid {
+            return 3;
+        }
+        let mut i = 0usize;
+        while i < 128
+            invariant i <= 128
+            decreases 128 - i
+        {
+            let time = t[i];
+            let ids = c[i];
+            if time[3] != ids[5] {
+                return 4;
+            }
+            let mut g = 0usize;
+            while g < 10
+                invariant g <= 10
+                decreases 10 - g
+            {
+                let test = panel == 4;
+                let pooled = g == 0 || (g == 1 && !test) || (g == 2 && test);
+                let subgroup = (g == 3 && test && i / 16 % 2 == 0)
+                    || (g == 4 && test && i / 16 % 2 == 1)
+                    || (g == 5 && ids[8] == 1 && ids[5] == 0)
+                    || (g == 6 && ids[8] == 1 && ids[5] == 4)
+                    || (g == 7 && ids[8] == 1 && ids[5] == 6)
+                    || (g == 8 && !(panel == 0 && ids[0] == 17))
+                    || (g == 9 && ids[8] == 1);
+                if pooled || subgroup {
+                    let mut m = 0usize;
+                    while m < 6
+                        invariant m <= 6
+                        decreases 6 - m
+                    {
+                        let at = 6 * g + m;
+                        let mut counts = sums[at];
+                        let ok = add(time, ids, m, &mut counts);
+                        if !ok {
+                            return 5;
+                        }
+                        sums[at] = counts;
+                        m = m + 1;
+                    }
+                }
+                g = g + 1;
+            }
+            i = i + 1;
+        }
+        panel = panel + 1;
+    }
+    print_str(
+        "cohort,method,queries,exact,offers,changed,faster,slower,blocked,avoided,chosen_ns,work_ns,best_ns,over2x,differ_blind,faster_blind,slower_blind,kept_no_offer",
+    );
+    println();
+    let mut line = 0usize;
+    while line < 60
+        invariant line <= 60
+        decreases 60 - line
+    {
+        print_uint((line / 6) as u64);
+        column((line % 6) as u64);
+        columns(&sums[line]);
+        println();
+        line = line + 1;
+    }
+    0
+}

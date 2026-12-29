@@ -55,6 +55,7 @@ def operatorForms : List Form := [
   ⟨"maintenance", some "prune-service-audit", .exactly 6, []⟩,
   ⟨"maintenance", some "rotate-wrapping-keys", .exactly 3, []⟩,
   ⟨"maintenance", some "rotate-signer", .exactly 3, []⟩,
+  ⟨"maintenance", some "upgrade-tls", .exactly 3, []⟩,
   ⟨"maintenance", some "rotate-certificates", .exactly 3, []⟩,
   ⟨"init", none, .atLeast 1, []⟩,
   ⟨"credential", some "observe", .exactly 3, []⟩,

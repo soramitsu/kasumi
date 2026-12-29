@@ -1,0 +1,63 @@
+== on parallel 11:21  up 7 days,  1:13, 5 users, load averages: 30.02 36.43 32.13
+     Running unittests src/lib.rs (/Volumes/m57ramb/work/tests/debug/deps/kasumi_query-9e3fdfaa71cc479b)
+test result: ok. 229 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 2.36s
+     Running tests/output_allocation.rs (/Volumes/m57ramb/work/tests/debug/deps/output_allocation-1f64fecca91eea86)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/posting_residency.rs (/Volumes/m57ramb/work/tests/debug/deps/posting_residency-f329966b48c8348b)
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/predicate_cancellation.rs (/Volumes/m57ramb/work/tests/debug/deps/predicate_cancellation-e97ddcd9e6328915)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== on single 11:23  up 7 days,  1:15, 5 users, load averages: 43.37 39.64 33.89
+     Running unittests src/lib.rs (/Volumes/m57ramb/work/tests/debug/deps/kasumi_query-9e3fdfaa71cc479b)
+test result: ok. 229 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 5.87s
+     Running tests/output_allocation.rs (/Volumes/m57ramb/work/tests/debug/deps/output_allocation-1f64fecca91eea86)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/posting_residency.rs (/Volumes/m57ramb/work/tests/debug/deps/posting_residency-f329966b48c8348b)
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/predicate_cancellation.rs (/Volumes/m57ramb/work/tests/debug/deps/predicate_cancellation-e97ddcd9e6328915)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== off parallel 11:23  up 7 days,  1:15, 5 users, load averages: 41.58 39.33 33.81
+     Running unittests src/lib.rs (/Volumes/m57ramb/work/tests/debug/deps/kasumi_query-0d12f7bb55550c12)
+test result: ok. 218 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 1.07s
+     Running tests/output_allocation.rs (/Volumes/m57ramb/work/tests/debug/deps/output_allocation-a4d9449e9b70c35e)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/posting_residency.rs (/Volumes/m57ramb/work/tests/debug/deps/posting_residency-75268d9504e475a6)
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/predicate_cancellation.rs (/Volumes/m57ramb/work/tests/debug/deps/predicate_cancellation-f87d70bad2ebab84)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== off single 11:24  up 7 days,  1:16, 5 users, load averages: 58.33 43.77 35.65
+     Running unittests src/lib.rs (/Volumes/m57ramb/work/tests/debug/deps/kasumi_query-0d12f7bb55550c12)
+test result: ok. 218 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 4.00s
+     Running tests/output_allocation.rs (/Volumes/m57ramb/work/tests/debug/deps/output_allocation-a4d9449e9b70c35e)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/posting_residency.rs (/Volumes/m57ramb/work/tests/debug/deps/posting_residency-75268d9504e475a6)
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/predicate_cancellation.rs (/Volumes/m57ramb/work/tests/debug/deps/predicate_cancellation-f87d70bad2ebab84)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== all parallel 11:24  up 7 days,  1:16, 5 users, load averages: 66.88 45.78 36.40
+     Running unittests src/lib.rs (/Volumes/m57ramb/work/tests/debug/deps/kasumi_query-b9f0fa1af81cd9ff)
+test group_counts::makoto::ordered_pages::stored::stored_queries_match_scans_and_release_failed_candidates ... ok
+test result: ok. 474 passed; 0 failed; 162 ignored; 0 measured; 0 filtered out; finished in 19.80s
+     Running tests/output_allocation.rs (/Volumes/m57ramb/work/tests/debug/deps/output_allocation-e0bcd37b6f01dc7e)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/posting_residency.rs (/Volumes/m57ramb/work/tests/debug/deps/posting_residency-1b07dd98cab9fb3c)
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/predicate_cancellation.rs (/Volumes/m57ramb/work/tests/debug/deps/predicate_cancellation-8ade4a9ef77b112f)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+== all single 11:27  up 7 days,  1:19, 5 users, load averages: 140.13 97.79 61.09
+     Running unittests src/lib.rs (/Volumes/m57ramb/work/tests/debug/deps/kasumi_query-b9f0fa1af81cd9ff)
+test group_counts::makoto::ordered_pages::stored::stored_queries_match_scans_and_release_failed_candidates ... ok
+test result: ok. 474 passed; 0 failed; 162 ignored; 0 measured; 0 filtered out; finished in 60.23s
+     Running tests/output_allocation.rs (/Volumes/m57ramb/work/tests/debug/deps/output_allocation-e0bcd37b6f01dc7e)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/posting_residency.rs (/Volumes/m57ramb/work/tests/debug/deps/posting_residency-1b07dd98cab9fb3c)
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/predicate_cancellation.rs (/Volumes/m57ramb/work/tests/debug/deps/predicate_cancellation-8ade4a9ef77b112f)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+DONE

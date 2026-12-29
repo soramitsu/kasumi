@@ -1,0 +1,636 @@
+diff --git a/benchmarks/makoto-port/frozen-blocks.md b/benchmarks/makoto-port/frozen-blocks.md
+index d03d5b7..310bc10 100644
+--- a/benchmarks/makoto-port/frozen-blocks.md
++++ b/benchmarks/makoto-port/frozen-blocks.md
+@@ -8,10 +8,11 @@ without them **1.089–1.299×**. Checking and indexing a plain block measures
+ 
+ In [complete stores](#complete-stores) none of this shows. Loads, commits and reads
+ measure 1.001–1.104×, and Rust against a second copy of itself 0.976–1.076×. Imports
+-measure 0.96×, for a reason outside the ported functions.
++measure 0.96×, which their control does not support either.
+ 
+ The gains are not particular to Makoto. Coding gains from copying short runs in blocks
+-of 16 bytes, which Rust can do with `unsafe` pointers. Searches and key heads
++of 16 bytes, which Rust can do as well, [even without
++`unsafe`](#independent-check-2026-12-24). Searches and key heads
+ gain where two loops of the Rust code could be better, in safe Rust. [Against such
+ Rust code](#a-faster-rust-side) encoding measures **0.911** in the mean, decoding **0.900**,
+ key heads 1.041 and searches 0.947 and 0.987. `makoto-blocks` stays off by default.
+@@ -171,7 +172,8 @@ Release profile, seven rounds:
+   44 µs. Decoding its block takes about 1 µs of that and a search 0.1 µs. The rest is
+   system calls, SHA-256 and LZ4. The feature adds less than 0.6% to the instructions of a
+   read process.
+-- **Imports.** Importing 200,000 sorted rows takes 4% more CPU time with the feature, and
++- **Imports.** Importing 200,000 sorted rows took 4% more CPU time with the feature, within
++  the range of the [control](#independent-check-2026-12-24), and
+   2.3% (LZ4) and 0.9% (Zstandard) more instructions. The ported functions do not cause
+   this. In a scratch build that switches them all between Makoto and Rust at run time, nine
+   alternating [rounds](frozen-blocks-import-switched.txt) gave equal instructions (1.000
+@@ -210,7 +212,8 @@ Rust code and compares the results.
+   measure 0.947 against it and those without 0.987. The loop is eight lines of safe Rust
+   and would make reads of cached blocks faster without Makoto.
+ - **16-byte moves.** With the safe changes, the coders write through pointers and copy
+-  runs of up to 64 bytes in blocks of 16, as the Makoto code does. This needs `unsafe`.
++  runs of up to 64 bytes in blocks of 16, as the Makoto code does. This version uses
++  `unsafe`. The [independent check](#independent-check-2026-12-24) did it without.
+ 
+ Safe changes and the branching search:
+ 
+@@ -257,8 +260,80 @@ before each move. `shared` and `deep` stay ahead because the compiler's common-p
+ function reads up to 64 bytes at a time where the Rust encoder reads eight. Rust
+ could do that as well.
+ 
+-What Makoto adds here is therefore the proof that every access is in bounds. Such Rust
+-code would be about 10% faster and have no such proof.
++What Makoto adds here is therefore the proof that every access is in bounds. This Rust
++code is about 10% faster and has no such proof. Safe Rust has bounds checks instead and
++is still [slightly faster](#independent-check-2026-12-24).
++
++## Independent check, 2026-12-24
++
++A second implementer [checked the port](../../docs/makoto-port-source-checks/blocks-independent-OWN-RESULTS.md)
++with a harness, tests and defects of their own. The figures in this section are theirs.
++The tables above are unchanged. The check found no wrong result, no wrong error and no
++access outside a slice. This benchmark, built and run again, gave every group mean within
++0.02 in the release profile and 0.05 in the other. It also corrects four statements.
++
++**Safe Rust is enough.** The coding gain does not need `unsafe`. The checker's safe Rust
++moves 16, 32 or 64 bytes with `first_chunk` and `copy_from_slice`, keeps the length of the
++buffer instead of clearing it, compares eight bytes before `memcmp` and stops a
++search at an equal row. The safe changes tried [above](#a-faster-rust-side) left the
++copies as they were. Rust divided by Makoto, release profile:
++
++| Operation | Safe Rust | With `unsafe` |
++| --- | ---: | ---: |
++| Encode | 0.953 (0.620–2.206) | 0.861 |
++| Decode | 0.976 (0.754–1.299) | 0.868 |
++| Check and index a plain block | 0.976 | 0.946 |
++| Build key heads | 0.934 | – |
++| Search with heads, found and not found | 0.896, 0.909 | 0.879, 0.898 |
++| Search without heads, found and not found | 0.964, 0.966 | 0.943, 0.943 |
++| All | 0.950 | 0.905 |
++
++With only its two coders in place of the reference, the benchmark of this report gives
++encoding **0.983** (0.685–2.317) and decoding **0.926** (0.738–1.065), in three processes. So
++safe Rust alone removes the gain, and is a little faster than Makoto.
++
++**The worst case is 0.66, not 0.851.** The 13 shapes have none whose rows copy between
++65 and 100 bytes. The C moves up to 64 bytes inline and calls `memcpy` above that, after
++more tests than Rust makes. Encoding measures 0.658 for `k33-v33` (random 33-byte
++keys, 32 or 33 bytes of value), 0.660 for `rest65` (40-byte keys that share 8 bytes, 33 or 34
++bytes of value) and 0.854 for `v64-99` (values of 60 to 99 bytes). This is a known gap of the
++benchmark. It has no such case yet.
++
++**The import figure says nothing.** The 0.96× of [complete stores](#complete-stores) has a
++control of 1.041 with a range of 0.935–1.171. In user time the checker measures 0.994 with
++LZ4 and 0.973 with Zstandard, and 0.957–0.991 for the controls. The additional
++instructions are real: 16.36 against 15.94 billion for 200,000 rows with LZ4, 2.6%. The two
++executables differ in the size of only ten functions, the five of the port, their two
++helpers and their three callers. The cause is still unknown.
++
++**The tests cannot see a port that is not connected.** They compare results. Five planted
++defects that send production to the Rust code, in the binding, the reader and the writer,
++pass all of them. The [source check](../../verification/lean/scripts/frozen_block.py) rejects
++all five. It had missed a sixth, a parallel writer that never asks for a coded block, with
++which imports skip the ported encoder. It now compares the complete writer and its workers.
++
++The checker's harness has 16 shapes and also searches for the first and last row. Seven
++processes, release profile, load 15–19:
++
++| Operation | Cases | Mean (lowest–highest) |
++| --- | ---: | ---: |
++| Encode | 16 | 1.206 (0.658–2.995) |
++| Decode | 16 | 1.367 (0.893–2.521) |
++| Check and index a plain block | 16 | 0.931 (0.852–1.074) |
++| Build key heads | 12 | 1.109 (0.954–2.628) |
++| Search with heads, found | 12 | 1.137 (1.005–1.464) |
++| Search with heads, not found | 12 | 1.119 (0.919–1.401) |
++| Search with heads, first row | 12 | 1.004 (0.875–1.670) |
++| Search with heads, last row | 12 | 1.276 (0.991–1.503) |
++| Search without heads, found | 15 | 1.242 (0.956–1.550) |
++| Search without heads, not found | 15 | 1.193 (1.041–1.471) |
++| Search without heads, first row | 15 | 2.160 (1.032–3.463) |
++| Search without heads, last row | 15 | 2.456 (1.321–3.836) |
++| All | 168 | 1.306, 42 below 1 |
++
++Its control means are 0.994–1.002. No workload of the complete stores differs by more than
++its controls. The [summary](../../docs/makoto-port-source-checks/blocks-independent-summary.txt)
++has every case.
+ 
+ ## Without cross-unit inlining
+ 
+diff --git a/docs/makoto-port.md b/docs/makoto-port.md
+index 71b9df0..0f83bc4 100644
+--- a/docs/makoto-port.md
++++ b/docs/makoto-port.md
+@@ -1130,8 +1130,9 @@ for field encoding and decimal limit checks. All features remain opt-in.
+     83 cases 27 are below 1. Complete imports, loads, commits and reads through the
+     store show no gain.
+     The gain in coding comes from moving short runs 16 bytes at a time, which Rust
+-    can do with `unsafe` pointers. Against such Rust code encoding measures 0.911×
+-    and decoding 0.900×. The searches gain because the Rust code uses the standard
++    can do too. Against such code with `unsafe` pointers encoding measures 0.911×
++    and decoding 0.900×, against safe Rust 0.983× and 0.926×. The searches gain
++    because the Rust code uses the standard
+     library's binary search, which selects each half without a branch. Against a plain
+     loop in safe Rust they measure 0.947× and 0.987×. The feature stays off by default.
+ 
+@@ -1177,12 +1178,27 @@ for field encoding and decimal limit checks. All features remain opt-in.
+     returns what a scan of all rows finds. The
+     [source check](../verification/lean/scripts/frozen_block.py) compares the Rust
+     functions and the contract file with the reviewed text and holds digests of the
+-    code around them. Its self-test rejects 36 changed tokens and 131 other edits. Of
+-    180 outside edits in four lists it rejects 168. The other 12 change comments,
+-    whitespace, documentation, unrelated code or a lint table, add a test target,
+-    a further theorem or a trait without an implementation, or edit a version in
++    code around them. Its self-test rejects 36 changed tokens and 167 other edits. Of
++    180 outside edits in four lists it rejects 169. The other 11 change comments,
++    whitespace, documentation, unrelated code or a lint table, add a further theorem
++    or a trait without an implementation, or edit a version in
+     `Cargo.lock` that `--locked` refuses.
+ 
++    **Independent check, 2026-12-24.** A [second implementer](makoto-port-source-checks/blocks-independent-OWN-RESULTS.md)
++    found no wrong result, error or access, and the group means of the release profile
++    within 0.02. The [report](../benchmarks/makoto-port/frozen-blocks.md#independent-check-2026-12-24)
++    has the checker's table. The check also showed:
++
++    - Safe Rust alone removes the coding gain. `unsafe` is not needed.
++    - The worst encoding case is about 0.66×, for rows that copy just over 64 bytes.
++      The 13 shapes of the benchmark have no such rows.
++    - The CPU time of imports does not differ from its control. They do execute 2.6%
++      more instructions, for an unknown reason.
++    - The crate's tests pass when production does not call the port. Only the source check
++      notices it. The check had missed one such place, the parallel writer, and accepted
++      a renamed `std`, other directory limits and tests that were turned off. It now
++      rejects these. Of the checker's 150 edits it rejects 126 instead of 107.
++
+     Only reading connects the models with the two sources. The proof takes from the
+     Makoto release that its code meets the contract, that every access is in bounds and
+     that no sum wraps. It does not cover the hash, the compressors, the callers, the C
+diff --git a/verification/lean/README.md b/verification/lean/README.md
+index c70de45..9a744a4 100644
+--- a/verification/lean/README.md
++++ b/verification/lean/README.md
+@@ -1037,14 +1037,22 @@ On an accepted block of at most 32,768 bytes:
+ 
+ The [source check](scripts/frozen_block.py) compares the text of the modelled Rust
+ functions and of the whole contract file with the reviewed text beside the Lean
+-name that models it. It holds digests of the 32 Rust functions through which
+-blocks, offsets and rows pass, the binding, its comparison with Rust, the tests and
+-benchmarks, every import of the six files involved, every function of the
++name that models it. It holds digests of the 77 Rust functions through which
++blocks, offsets and rows pass. They include every function of the writer, its parallel
++workers and the readers, because no test notices a port that these do not call. It
++also holds digests of the binding, its comparison with Rust, the block tests and
++benchmarks, every import of the seven files involved, every function of the
+ Makoto package, the generated C, the regeneration script and the Lean statements with all
+ definitions beside them. The rest comes from the [shared part](#makoto-packages). No
+-manifest may turn the feature on. The self-test changes 36 tokens and makes 87
+-edits of its own in 13 groups and the 44 shared ones, one at a time. Each must be
+-rejected.
++manifest may turn the feature on, or the switch with which benchmarks select the Rust
++code. The self-test changes 36 tokens and makes 123 edits of its own in 17 groups and
++the 44 shared ones, one at a time. Each must be rejected.
++
++The tests that write and read blocks through this code are compared in full. In the
++other 22 files with tests or test modules, for the log, the levels, their filters and
++transfers, the check compares the names, attributes and places, but not the bodies.
++These test the live store and change with it. No test outside the block tests may use
++the reference or skip the comparison.
+ 
+ The texts were compared with the models by reading. The proof takes from the
+ Makoto release that its code meets the contract, that every access is in bounds
+@@ -1371,9 +1379,9 @@ The checks of the page decoder, the directory pages, the learned fields, the cou
+ pages, the row blocks and the filter programs share [makoto_package.py](scripts/makoto_package.py). Each records the reviewed text of its
+ package. The shared part refuses the ways around that text that independent lists of
+ edits have found: other files that a tool would pick up, symbols or macros of Rust in
+-place of the generated C or an imported macro, a Lean declaration that takes a name
+-from a reviewed statement, wrapped regeneration, a test harness that compares Makoto
+-with itself, and changed Cargo, `cc`, toolchain, Lake, audit or `check.py` settings.
++place of the generated C or an imported macro, another crate under the name of the
++standard library, a Lean declaration that takes a name from a reviewed statement,
++wrapped regeneration, a test harness that compares Makoto with itself, and changed Cargo, `cc`, toolchain, Lake, audit or `check.py` settings.
+ 
+ Not every caller is pinned. The rule is the same for the six packages:
+ 
+@@ -1386,8 +1394,8 @@ Not every caller is pinned. The rule is the same for the six packages:
+   accessors, the cache that keeps it, and the arithmetic that turns it into a position.
+ - A limit that this code applies to the values that enter or leave the port is pinned:
+   the returned groups and their bytes, the candidates of a prediction, the height of a
+-  tree. For the row blocks these are the sizes of a key and a value, but not `MAX_RAW`,
+-  `MAX_BLOCKS` and `MAX_DIRECTORY`. A limit of code further away is left to the tests.
++  tree. For the row blocks these are the sizes of a key, a value, a block and the
++  directory, and the number of blocks. A limit of code further away is left to the tests.
+ - The names that this code uses must be bound as before in its file and, where a module
+   imports everything from its parent, in the parent.
+ - Code that only uses the resulting Rust values is not pinned. Page editing, packing,
+diff --git a/verification/lean/scripts/frozen_block.py b/verification/lean/scripts/frozen_block.py
+index 8d15171..e5bbc39 100644
+--- a/verification/lean/scripts/frozen_block.py
++++ b/verification/lean/scripts/frozen_block.py
+@@ -7,7 +7,7 @@ import re
+ 
+ import makoto_package
+ from directory_page import imports, locate, places
+-from makoto_package import Package, closing, commands, common_edits, declarations, fence
++from makoto_package import Package, closing, commands, common_edits, declarations, fence, functions, is_test, outline
+ from mutation import Fragment, exactly
+ from publication import at
+ from rust_source import tokens, write_or_check
+@@ -18,9 +18,12 @@ CRATE = SRC + "lib.rs"
+ PREFIX = SRC + "prefix.rs"
+ READ = SRC + "read.rs"
+ WRITE = SRC + "write.rs"
++PARALLEL = SRC + "write_parallel.rs"
+ CHUNKED = SRC + "read_chunked.rs"
+ LEVELS = SRC + "live_levels_cache.rs"
+ CURSOR = SRC + "live_levels_cursor.rs"
++PIECE = SRC + "live_levels_piece.rs"
++MERGE = SRC + "live_levels.rs"
+ BINDING = SRC + "blocks_makoto.rs"
+ SHADOW = SRC + "blocks_makoto_shadow.rs"
+ TESTS = SRC + "blocks_makoto_tests.rs"
+@@ -51,6 +54,9 @@ CONSTANTS = (
+     (CRATE, "pub const MAX_KEY: usize = 4096;"),
+     (CRATE, "pub const MAX_VALUE: usize = 32 << 20;"),
+     (CRATE, "const ROW_HEADER: usize = 6;"),
++    (CRATE, "const MAX_RAW: usize = MAX_KEY + MAX_VALUE + ROW_HEADER;"),
++    (CRATE, "const MAX_DIRECTORY: usize = 64 << 20;"),
++    (CRATE, "const MAX_BLOCKS: usize = 1 << 18;"),
+     (READ, "const HEAD_STRIDE: usize = 8;"),
+     (READ, "const INDEX_AFTER_READS: u8 = 4;"),
+ )
+@@ -276,6 +282,12 @@ PLACES = {
+         ("",),
+     (CRATE, "const ROW_HEADER: usize = 6;"):
+         ("",),
++    (CRATE, "const MAX_RAW: usize = MAX_KEY + MAX_VALUE + ROW_HEADER;"):
++        ("",),
++    (CRATE, "const MAX_DIRECTORY: usize = 64 << 20;"):
++        ("",),
++    (CRATE, "const MAX_BLOCKS: usize = 1 << 18;"):
++        ("",),
+     (CRATE, "fn invalid(reason: &'static str) -> io::Error"):
+         ("",),
+     (CRATE, "fn take<'a>(input: &mut &'a [u8], len: usize) -> io::Result<&'a [u8]>"):
+@@ -1189,12 +1201,16 @@ def listed():
+ # The callers of the binding by the rule in verification/lean/README.md. First the
+ # functions that name it or an entry function, then the code through which results
+ # pass on: the lengths of rows, the boundary keys of the directory, the state of a
+-# decoded block and what reads its rows.
++# decoded block and what reads its rows. The writer, its workers and the readers are
++# there in full. A port that they no longer call would pass every test.
+ RECEIVERS = {
+     (CRATE, "invalid"): "caa143126ba386fc",
+     (CRATE, "take"): "38f29e1d1a7f5239",
+     (CRATE, "u16_from"): "8232ac6372585dc7",
+     (CRATE, "u32_from"): "e62bfc93c25ae60a",
++    (READ, "Block::first"): "f393b00808142f14",
++    (READ, "Block::last"): "bd831bf5c88cbb10",
++    (READ, "Block::expand"): "397c75052c158ae9",
+     (READ, "key_head"): "3424061bcc6694ff",
+     (READ, "Decoded::key"): "9e2cf79557b5a778",
+     (READ, "Decoded::build_heads"): "1f1a1cd205b867dc",
+@@ -1203,54 +1219,145 @@ RECEIVERS = {
+     (READ, "Decoded::row"): "6dccadc97cdad911",
+     (READ, "Decoded::empty"): "e57161e4bf86cb5d",
+     (READ, "Decoded::index_plain"): "71b72a1caa973f6b",
+-    (READ, "Block::first"): "f393b00808142f14",
+-    (READ, "Block::last"): "bd831bf5c88cbb10",
+-    (READ, "Block::expand"): "397c75052c158ae9",
+-    (READ, "RunIndex::locate"): "aa145d3075b46a4e",
++    (READ, "FrozenRun::open"): "32508a04c9c6644b",
++    (READ, "FrozenRun::from_file"): "39d36e4f44ebbe27",
++    (READ, "FrozenRun::from_extent"): "1cf523fc5e4fd0c8",
++    (READ, "RunIndex::open"): "511aaa1b57a1c694",
++    (READ, "RunIndex::open_if"): "eb2750503952e78c",
+     (READ, "RunIndex::raw_bytes"): "bcef1ec0dbf53720",
++    (READ, "RunIndex::block_count"): "03fd373a9197651d",
++    (READ, "RunIndex::locate"): "aa145d3075b46a4e",
+     (READ, "RunIndex::read_block"): "2c43e6fdeead2960",
+     (READ, "RunIndex::decode_into"): "92b1f2b3abfff517",
+     (READ, "RunIndex::index_decoded"): "2c164a488fc01a46",
+     (READ, "RunIndex::load_block"): "531031ab4934a3b9",
++    (READ, "RunIndex::bounds"): "647a13ff1b35ccc0",
++    (READ, "RunIndex::heap_bytes"): "e4dcd38f32948978",
++    (READ, "FrozenRun::index_heap_bytes"): "ad6af017ac69eb96",
++    (READ, "FrozenRun::discard_decoded"): "4d5d50c1bc96e347",
++    (READ, "FrozenRun::has_decoded"): "4ea6fc77340cd327",
++    (READ, "FrozenRun::forget_oversized"): "6be69564bb70b71a",
+     (READ, "FrozenRun::block"): "a72a94d5cd0ac76e",
++    (READ, "FrozenRun::get"): "ca589a9d27c242eb",
+     (READ, "FrozenRun::get_ref"): "9d83bca8e7cb42f3",
++    (READ, "FrozenRun::visit_forward"): "2e527d660766deea",
++    (READ, "FrozenRun::visit_reverse"): "6ba2fdde20334ef2",
+     (READ, "FrozenRun::visit"): "495cdd0eb5892851",
++    (WRITE, "seal"): "00fa107ebb2f115d",
++    (WRITE, "seal_with_codec"): "9b2d5b90655c97ee",
++    (WRITE, "RunWriter::new"): "b2b93a94f86ce06d",
++    (WRITE, "RunWriter::live"): "20966ebd87660cde",
++    (WRITE, "RunWriter::last_key"): "01e9558c41bd15bc",
++    (WRITE, "RunWriter::push"): "1d23a830d90dd693",
++    (WRITE, "RunWriter::flush_block"): "49c54efc616d9fd6",
++    (WRITE, "RunWriter::finish"): "473a04423a9bb88e",
++    (WRITE, "check_block"): "630e3f0de8e61da7",
++    (WRITE, "BlockEncoder::compress"): "dec2d48c661bb62f",
+     (WRITE, "BlockEncoder::encode"): "fa692756ad7b808c",
++    (WRITE, "emit_block"): "cd9093e474420264",
++    (PARALLEL, "Worker::start"): "b5156e666cd9fb9f",
++    (PARALLEL, "Worker::drop"): "cabe22195cf2c740",
++    (PARALLEL, "Queue::start"): "a7eac88af042b68b",
++    (PARALLEL, "Queue::new"): "d8100511b70282ff",
++    (PARALLEL, "Queue::receive"): "14c29a5e31f6e2ae",
++    (PARALLEL, "Queue::drain"): "d142a5631674594f",
++    (PARALLEL, "Queue::fits"): "92077577afc0570a",
++    (PARALLEL, "Queue::submit"): "49bf48e508854630",
+     (CHUNKED, "ChunkWriter::prepare"): "441e93ff6bf7e8fa",
++    (CHUNKED, "ChunkWriter::prepared_bytes"): "a2c4b2422936e5d5",
++    (CHUNKED, "ChunkWriter::finish"): "d632b10a68f397e9",
++    (CHUNKED, "Chunked::heap_bytes"): "19755893e23e0d4c",
++    (CHUNKED, "Chunked::find"): "b63103bfc23cb038",
++    (CHUNKED, "Chunked::start"): "264eccece53c04cc",
++    (CURSOR, "below"): "95c7e1241001d10a",
++    (CURSOR, "above"): "fc7fe7ea903e74f9",
+     (CURSOR, "RunCursor::new"): "4973a9321f764d07",
+     (CURSOR, "RunCursor::next"): "b7028b76fac89877",
++    (CURSOR, "FrozenRun::point_block"): "4cc9819a30ae1df5",
+     (CURSOR, "FrozenRun::get_with_filters"): "41c6b53b74e32d5c",
+     (CURSOR, "FrozenRun::cursor_row"): "be54f032ea5c96e4",
++    (CURSOR, "FrozenRun::extent_bounds"): "987a3df73dc57aa6",
++    (LEVELS, "ReadCache::get"): "b3f5e141a003cd70",
+     (LEVELS, "ReadCache::value"): "e55638005459e6a9",
++    (LEVELS, "ReadCache::find"): "6600b1d7f0ad60c3",
+     (LEVELS, "ReadCache::block"): "07c2299184a4ab45",
+ }
+ STATEMENTS_OF_CALLERS = {
+     (CRATE, ""): "06aac16b95a96c9b",
+-    (READ, "RunIndex::open_if"): "d4f8054093bfac99",
++    (WRITE, ""): "2147c8dffecfd732",
++    (PIECE, ""): "aba28d9ebb667bdc",
++    (PIECE, "PieceWriter::new"): "49fb73838bde9b30",
++    (PIECE, "PieceWriter::push"): "77f104fce67f8956",
++    (MERGE, "write_pieces"): "c8b89ad663f75947",
++    (MERGE, "write_sorted"): "837f1c485f7ad23a",
+ }
+ SCOPES = {
+-    CRATE: "3b0912ee7688356d",
+-    READ: "b48fe1ed769ed852",
+-    WRITE: "d02e09aee0b823e4",
+-    CHUNKED: "f22d04a6d69314ad",
+-    CURSOR: "16179e6a21971c54",
+-    LEVELS: "b0448bfb5bae1e5f",
++    CRATE: "94e52b97e158e41e",
++    READ: "510c1e3d7e180a4a",
++    WRITE: "8b0270480941efd5",
++    PARALLEL: "3adaf8b371ee8b25",
++    CHUNKED: "f4051fa969e7c4a0",
++    CURSOR: "33e66036390d4de3",
++    LEVELS: "455a6ea64932c7c8",
+ }
+ IMPORTS = {
+     CRATE: "7dce7ec63feb9934",
+     READ: "2bb3ba78a1a75104",
+     WRITE: "ca8178fb6084bc0d",
++    PARALLEL: "c34497d7dee118be",
+     CHUNKED: "94a4534b34214ec6",
+     CURSOR: "b33b63836241b97f",
+     LEVELS: "aff5e5db1f9a2605",
+ }
++# All functions of these files are in RECEIVERS, so that none can take the place of
++# one that calls the port.
++COMPLETE = (READ, CHUNKED, CURSOR, WRITE, PARALLEL)
++
++# In unit tests each call of the binding also runs the reference. These tests write
++# and read blocks through the code above. They are compared in full.
++BLOCK_TESTS = {
++    SRC + "tests.rs": "6d5d5ea12e0b985a",
++    WRITE: "340189f6e494f7c1",
++    PARALLEL: "18f25213d2fc4dea",
++    PIECE: "a316544a5770c975",
++    SRC + "live_levels_cache_tests.rs": "9052c3a867db2794",
++    FROZEN + "tests/live_bulk.rs": "95e0758bda6a5544",
++}
++# The other tests check the live store: its log, levels, filters, imports and
++# transfers. Here only the name, the attributes and the place of each test and test
++# module count. Their bodies change with the store and are left to review.
++OTHER_TESTS = {
++    CRATE: "b8d9135f79cc7160",
++    SRC + "live.rs": "28a1897fa78ebf3e",
++    SRC + "live_bulk_filter.rs": "77725eec8ae5a615",
++    SRC + "live_group.rs": "340a1c195ad1fca9",
++    MERGE: "f1bbc80a29daba01",
++    LEVELS: "40fd2fa3bfef1666",
++    SRC + "live_levels_filter.rs": "2bda0bb51ef155db",
++    SRC + "live_levels_tests.rs": "546d18b168a8817f",
++    SRC + "live_read_only.rs": "4348f2044fb9e9a7",
++    SRC + "live_read_only_tests.rs": "15f4e54e9401c2e8",
++    SRC + "live_replay.rs": "74f1295d019acbf7",
++    SRC + "live_sync.rs": "b4569348a43adc52",
++    SRC + "live_sync_race_tests.rs": "df84d0afc14254cb",
++    SRC + "live_sync_tests.rs": "0ca84c4d87c39db2",
++    SRC + "live_tests.rs": "c3095ec19543e14e",
++    SRC + "live_wal.rs": "eb9deedaaf00ea17",
++    SRC + "live_wal_group.rs": "ac5502d8628b0b77",
++    SRC + "live_wal_serial.rs": "fca06c508d1ea051",
++    SRC + "live_wal_tests.rs": "c34ed9c94b0df194",
++    READ: "3254da19dd44a3ad",
++    FROZEN + "tests/live_history.rs": "eb7491e86a2e8e85",
++    FROZEN + "tests/transfer_stream.rs": "e12e2ffe502cd685",
++}
+ 
+ PACKAGED = Package(
+     name="frozen_block", crate=FROZEN, feature="makoto-blocks", symbols="makoto_6kasumi_6blocks",
+     binding=BINDING, sources=SOURCES, generated={C: GENERATED},
+     forwarded={CARGO: ["dep:cc"]},
+     calls=("blocks::", '"makoto-blocks"', "prefix::", "encode_into", "decode_into", "index_plain", "index_decoded",
+-           "build_heads", "key_head", "load_block", "block.find", "decoded.find"),
++           "build_heads", "key_head", "load_block", "block.find", "decoded.find",
++           "BlockEncoder", "RunWriter", "PieceWriter", "Queue::", "flush_block", "check_block", "emit_block"),
+     whole=tuple(path for path in FILES if path != BUILD),
+     receivers=RECEIVERS, statements=STATEMENTS_OF_CALLERS, scopes=SCOPES,
+     namespace=NAMESPACE, modules=STATEMENTS,
+@@ -1339,9 +1446,6 @@ def check_gate():
+         mod blocks;
+     """)
+     at(source, '#[cfg(not(feature = "makoto-blocks"))] use prefix as blocks;')
+-    # `extern crate x as std` would replace the standard library in every path.
+-    if any(source[k:k + 2] == ["extern", "crate"] for k in range(len(source))):
+-        raise ValueError(f"{CRATE} renames a crate")
+     # Neither the reference nor what calls it comes from another file.
+     for module in ("prefix", "read", "write"):
+         k = at(source, f"mod {module};")
+@@ -1362,11 +1466,83 @@ def check_gate():
+ 
+ def check_callers():
+     makoto_package.check_callers(PACKAGED, text, listed())
++    # An import under another name would hide a caller from this rule.
++    for path in sorted(listed()):
++        if path.startswith(SRC) and path.endswith(".rs"):
++            for word, plain, *_ in outline(text(path)):
++                if word == "use" and any(a in ("blocks", "prefix") and b == "as" and path != CRATE for a, b in zip(plain, plain[1:])):
++                    raise ValueError(f"{path} renames the binding")
++    for path in COMPLETE:
++        found = {name for name, items in functions(text(path)).items()
++                 if not all(any(map(is_test, around)) for _, _, around in items)}
++        unknown = found - {name for file, name in RECEIVERS if file == path}
++        if unknown:
++            raise ValueError(f"unreviewed functions in {path}: {sorted(unknown)}")
+     # A trait in scope can take over a method call, so every import counts.
+     for path, expected in IMPORTS.items():
+         fence(f"imports of {path}", imports(read(path)), expected)
+ 
+ 
++def tests(source, bodies):
++    """The tests of a file with their attributes and the blocks around them, the
++    modules that only tests have, and the attributes of the file."""
++    items = makoto_package.cached_tokens(source)
++    result = []
++    for k in range(len(items) - 2):
++        if items[k:k + 3] == ("#", "!", "["):
++            depth, end = 1, k + 3
++            while depth:
++                depth += (items[end] == "[") - (items[end] == "]")
++                end += 1
++            result.append(list(items[k:end]))
++    for word, plain, low, body, high, around in outline(source):
++        header = items[low:body]
++        whole = bodies and is_test(header) and not any(map(is_test, around))
++        if whole or word == "mod" and is_test(header) or word == "fn" and "test" in header:
++            result.append([list(map(list, around)), list(items[low:high] if whole else header)])
++    return result
++
++
++def dependencies(manifest):
++    """Every dependency and feature of a manifest, also those of a target."""
++    for key, value in manifest.items():
++        if key.endswith("dependencies") or key == "features":
++            yield from value.items()
++        elif key == "target":
++            for part in value.values():
++                yield from dependencies(part)
++
++
++def check_tests():
++    """The tests that compare Makoto with Rust run, and on the port."""
++    for path, expected in BLOCK_TESTS.items():
++        source = text(path)
++        whole = path.startswith(FROZEN + "tests/") or path.endswith("tests.rs")
++        fence(f"tests in {path}", read(path) if whole else tests(source, True), expected)
++    for path, expected in OTHER_TESTS.items():
++        fence(f"tests in {path}", tests(text(path), False), expected)
++    for path in sorted(listed()):
++        if not path.startswith(FROZEN) or not path.endswith(".rs") or path in FILES:
++            continue
++        source = read(path)
++        if path not in {**BLOCK_TESTS, **OTHER_TESTS} and "test" in source and tests(text(path), False):
++            raise ValueError(f"unreviewed tests in {path}")
++        # They make the binding use the reference or skip a comparison.
++        if {"REFERENCE", "DAMAGED"} & set(source) or any(a == "shadow" and b == "::" for a, b in zip(source, source[1:])):
++            raise ValueError(f"{path} changes what the tests compare")
++        if path not in (CRATE, READ) and any(PACKAGED.feature in item for item in source):
++            raise ValueError(f"{path} depends on the feature")
++    manifest = makoto_package.manifest_of(text(CARGO))
++    if {"lib", "test", "bin", "example"} & set(manifest) or any(key.startswith("auto") for key in manifest["package"]):
++        raise ValueError(f"{CARGO} chooses the tests")
++    # `test-utils` adds the switch with which the benchmarks select the reference.
++    users = [text(path) for path in sorted(listed()) if re.fullmatch(r"crates/[^/]+/Cargo\.toml", path) and path != CARGO]
++    if "default" in manifest["features"] or any(
++            "test-utils" in str(value) for source in users if "kasumi-frozen-run" in source
++            for name, value in dependencies(makoto_package.manifest_of(source)) if "kasumi-frozen-run" in name + str(value)):
++        raise ValueError(f"a build could switch {PACKAGED.feature} off at run time")
++
++
+ def check_statements():
+     makoto_package.check_statements(PACKAGED, text)
+     # Another check compares that module in full. This one must not depend on it.
+@@ -1555,11 +1731,56 @@ EDITS = {
+         ((AUDIT, "``Kasumi.FrozenBlock.find_exact,", "-- ``Kasumi.FrozenBlock.find_exact,"),),
+         ((LIBRARY, "import Kasumi.FrozenBlock\n", "-- import Kasumi.FrozenBlock\n"),),
+     ),
++    "a port that production does not call": (
++        ((PARALLEL, "block.first != block.last, codec", "false, codec"),),
++        ((PARALLEL, "let mut encoder = BlockEncoder::default();", "let mut encoder = Other::default();"),),
++        ((PARALLEL, "<= MAX_DIRECTORY", "<= MAX_DIRECTORY / 2"),),
++        ((PARALLEL, "    pub(super) fn drain(", "    fn other(&mut self) {}\n\n    pub(super) fn drain("),),
++        ((WRITE, "self.encoder.encode(&self.raw, allow_prefix, self.codec)?", "self.encoder.encode(&self.raw, false, self.codec)?"),),
++        ((WRITE, "Ok(first != last && metadata_end + 4 <= MAX_DIRECTORY)", "Ok(false)"),),
++        ((WRITE, "            try_parallel: true,\n", "            try_parallel: false,\n"),),
++        ((WRITE, "tagged |= PREFIX_FLAG;", "tagged |= 0;"),),
++        ((READ, "if first > last\n", "if false\n"),),
++        ((PIECE, "rows: RunWriter::live(codec),", "rows: other::RunWriter::live(codec),"),),
++        ((MERGE, "piece::PieceWriter::new(file, PIECE_TARGET, codec)", "piece::PieceWriter::new(file, 1, codec)"),),
++        ((SRC + "live_wal.rs", "", "\nfn other(codec: crate::BlockCodec) {\n    crate::write::RunWriter::new(codec);\n}\n"),),
++        ((CHUNKED, "    pub(crate) fn heap_bytes(", "    fn other(&self) {}\n\n    pub(crate) fn heap_bytes("),),
++        ((SRC + "live_levels.rs", "", "\nuse crate::blocks as other;\n"),),
++    ),
++    "other limits": (
++        ((CRATE, "const MAX_RAW: usize = MAX_KEY + MAX_VALUE + ROW_HEADER;", "const MAX_RAW: usize = MAX_KEY + MAX_VALUE + ROW_HEADER + 1;"),),
++        ((CRATE, "const MAX_DIRECTORY: usize = 64 << 20;", "const MAX_DIRECTORY: usize = 32 << 20;"),),
++        ((CRATE, "const MAX_BLOCKS: usize = 1 << 18;", "const MAX_BLOCKS: usize = 1 << 17;"),),
++        ((CRATE, "const PREFIX_FLAG: u32 = 1 << 31;", "const PREFIX_FLAG: u32 = 1 << 29;"),),
++        ((PARALLEL, "const DEPTH: usize = 2;", "const DEPTH: usize = 1;"),),
++    ),
++    "a renamed standard library": (
++        ((CRATE, "mod prefix;", "mod prefix;\nextern crate lz4_flex as std;"),),
++        ((CHUNKED, "use super::*;\n", "extern crate lz4_flex as std;\nuse super::*;\n"),),
++        ((SRC + "codec.rs", "", "\nextern crate lz4_flex as other;\n"),),
++        ((SRC + "live_wal.rs", "", "\nuse lz4_flex as core;\n"),),
++    ),
++    "tests that do not run or compare": (
++        ((SRC + "live.rs", '#[path = "live_tests.rs"]', '#[cfg(any())]\n#[path = "live_tests.rs"]'),),
++        ((CRATE, "#[cfg(test)]\nmod tests;", "#[cfg(any())]\nmod tests;"),),
++        ((SRC + "tests.rs", "use super::*;\n", "#![cfg(any())]\nuse super::*;\n"),),
++        ((SRC + "live_tests.rs", "use super::*;\n", "use super::*;\n\nfn quiet() {\n    crate::read::shadow::REFERENCE.set(true);\n}\n"),),
++        ((SRC + "live_tests.rs", "use super::*;\n", "use super::*;\n\nfn quiet() -> bool {\n    cfg!(feature = \"makoto-blocks\")\n}\n"),),
++        ((SRC + "live_levels_tests.rs", "use super::*;\n", "use super::*;\n\n#[test]\n#[ignore]\nfn quiet() {}\n"),),
++        ((FROZEN + "tests/live_history.rs", "#![cfg(unix)]\n", "#![cfg(windows)]\n"),),
++        ((FROZEN + "tests/live_bulk.rs", "#[test]\nfn failed_multipiece_import_reopens_empty_and_success_survives_ordinary_writes() {\n",
++          "#[test]\nfn failed_multipiece_import_reopens_empty_and_success_survives_ordinary_writes() {\n    return;\n"),),
++        ((PARALLEL, "    #[test]\n    fn full_queue", "    #[test]\n    #[ignore]\n    fn full_queue"),),
++        ((CARGO, "[[bench]]\n", '[[test]]\nname = "live_bulk"\ntest = false\n\n[[bench]]\n'),),
++        ((FROZEN + "tests/other.rs", "", "#[test]\nfn quiet() {}\n"),),
++        ((CARGO, "test-utils = []", 'default = ["test-utils"]\ntest-utils = []'),),
++        ((USER, 'path = "../kasumi-frozen-run"', 'path = "../kasumi-frozen-run", features = ["test-utils"]'),),
++    ),
+ }
+ 
+ CHECKS = (
+     check_rust, check_places, check_binding, check_contracts, check_makoto, check_package, check_gate, check_callers,
+-    check_statements,
++    check_tests, check_statements,
+ )
+ 
+ 
+diff --git a/verification/lean/scripts/makoto_package.py b/verification/lean/scripts/makoto_package.py
+index ed80147..0f225a2 100644
+--- a/verification/lean/scripts/makoto_package.py
++++ b/verification/lean/scripts/makoto_package.py
+@@ -337,6 +337,20 @@ def macro_names(source):
+     return defined, imported
+ 
+ 
++def check_crates(package, text, listed):
++    """No file of the crate may give another crate or item the name of the standard
++    library: paths such as `std::cmp` in reviewed code would lead there. A module
++    of that name is seen by `scope`."""
++    own = ("self", "as", package.crate.split("/")[1].replace("-", "_"), ";")
++    for path in sorted(listed):
++        if path.startswith(package.crate) and path.endswith(".rs"):
++            items = cached_tokens(text(path))
++            for i, item in enumerate(items):
++                if (item == "crate" and items[i - 1:i] == ("extern",) and items[i + 1:i + 5] != own
++                        or item in ("std", "core", "alloc") and items[i - 1:i] == ("as",)):
++                    raise ValueError(f"{path} renames a crate")
++
++
+ def check_macros(package, text, listed):
+     """No macro of the crate may take the name of one that reviewed code uses."""
+     crate, used = package.crate, set()
+@@ -1277,6 +1291,7 @@ def check_surroundings(package, text, listed):
+     """The parts that do not depend on the package's own text."""
+     check_files(listed)
+     check_symbols(package, text, listed)
++    check_crates(package, text, listed)
+     check_macros(package, text, listed)
+     check_cargo(package, text, listed)
+     check_runner(text, package.name)

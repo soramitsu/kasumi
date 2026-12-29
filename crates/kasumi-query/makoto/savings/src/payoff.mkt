@@ -1,0 +1,19 @@
+// Rates use thousandths of a nanosecond per unit of estimated work.
+// At zero estimated work there is no reason to buy more information.
+pub fn forecast(rate: u32, units: u32) -> u32 {
+    if rate > 3000 || units > 100000 {
+        return 0;
+    }
+    if rate == 0 || units == 0 {
+        return 0;
+    }
+    let amount = rate *% units / 1000;
+    if amount > 300000 { 0u32 } else { amount }
+}
+
+pub fn decide(work: usize, challenger: usize, gain: u32, fee: u32) -> usize {
+    if work >= 8 {
+        return 0;
+    }
+    if gain > fee && challenger < 8 { challenger } else { work }
+}

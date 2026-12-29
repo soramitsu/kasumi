@@ -1,0 +1,1 @@
+Superseded: under the strict rule (8 timed and 4 control pairs on performance cores in three runs) only 6 of 31 cases are resolved. See joint-independent-2-offon-ship2.

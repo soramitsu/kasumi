@@ -31,7 +31,7 @@ def frameFits (c : SdkJsonEnvelope.Call) (t : Transport) (arg body : Bytes) : Pr
 def session (c : SdkJsonEnvelope.Call) (t : Transport) (arg : Bytes) (server : Bytes → Option Bytes)
     (sdk : Bytes → Option V) :=
   let site := SdkJsonEnvelope.site c
-  let run := fun input => ((server input).map (SdkJsonEnvelope.wrap c)).toExcept ()
+  let run := fun input => ((server input).map (SdkJsonEnvelope.wrap c)).elim (Except.error ()) Except.ok
   SdkRoutes.delivered site t.placement .admin t.auth t.headers t.lengths (fun method =>
     if method = (SdkRoutes.entry site).command then
       SdkReadExchange.literal .bytes (SdkJsonEnvelope.response c) run t.input t.output arg
@@ -44,7 +44,7 @@ private theorem received (c : SdkJsonEnvelope.Call) (t : Transport) (arg body : 
     (entry : ingress c t) (frames : frameFits c t arg body) (nonempty : body ≠ []) (small : body.length ≤ t.jsonLimit) :
     session c t arg server sdk = .dispatched (some (sdk body)) := by
   let run : Bytes → Except Unit (ResponseWire.Args (SdkJsonEnvelope.response c)) :=
-    fun input => ((server input).map (SdkJsonEnvelope.wrap c)).toExcept ()
+    fun input => ((server input).map (SdkJsonEnvelope.wrap c)).elim (Except.error ()) Except.ok
   have ok : run arg = .ok (SdkJsonEnvelope.wrap c body) := by simp [run,sent]
   obtain ⟨inf,ins,outf,outs,raws⟩ := frames
   have h := ApiExchange.exchange_result .bytes (SdkJsonEnvelope.response c) run t.input t.output arg ins inf
@@ -52,7 +52,7 @@ private theorem received (c : SdkJsonEnvelope.Call) (t : Transport) (arg body : 
   rw [ok] at h
   unfold session
   rw [SdkRoutes.admitted _ _ _ _ _ _ _ mounted entry.1 entry.2]
-  simp only [if_true,↓reduceIte]
+  simp only [↓reduceIte]
   have delivered := SdkReadExchange.literal_of_response .bytes (SdkJsonEnvelope.response c) run t.input t.output arg
     (SdkJsonEnvelope.wrap c body) (fun payload => (SdkJsonEnvelope.read t.jsonLimit payload).toOption.bind sdk) h
   dsimp only [run] at delivered
@@ -104,7 +104,7 @@ theorem policy_exchange (w : World (Policy G) L D) (c : Context) (j : Json G L M
     session .policy t arg (policyServer w c j decode) (policyClient j tenant inc limit) = .dispatched (some (some s)) := by
   intro s obj body fits nonempty budget small admit parsed grants
   have sent : policyServer w c j decode arg = some body := by
-    simp only [policyServer,request,Option.bind_some]
+    simp only [policyServer,request]
     apply (policy_read_exact w c tenant inc (fun p => some (j.encode (policyObj p))) body).mpr
     exact ⟨gates.entry.1,gates.entry.2.1,gates.entry.2.2.1,gates.entry.2.2.2,gates.before.1,gates.before.2,
       gates.identity.1,gates.identity.2,gates.release.1,gates.release.2,gates.size,gates.audit,gates.last.1,
@@ -112,7 +112,7 @@ theorem policy_exchange (w : World (Policy G) L D) (c : Context) (j : Json G L M
   rw [received .policy t arg body rfl _ _ sent entry fits nonempty budget]
   have good : policyValid tenant inc limit s :=
     ⟨gates.identity.1,gates.identity.2,by simpa only [s,policySnapshot,gates.identity.2] using gates.entry.2.2.2,grants⟩
-  simp [policyClient,small,admit,parsed,obj,(policy_exact (M := M) tenant inc limit s).mpr good]
+  simp [policyClient,guard,small,admit,parsed,obj,(policy_exact (M := M) tenant inc limit s).mpr good]
 
 def requestValid (sel : Selection) (maxRows : Nat) : Bool :=
   match sel with
@@ -192,12 +192,12 @@ theorem schema_exchange (w : World P L (Definition M)) (c : Context) (j : Json G
       some (.dispatched (some (some s))) := by
   intro s obj body fits nonempty budget size admit parsed
   have sent : schemaServer w c j decode arg = some body := by
-    simp only [schemaServer,req,Option.bind_some,schemaRead, gates.start,gates.count,gates.after,
-      gates.auth,gates.definitions,gates.bytes,gates.audit,gates.last,gates.release]
+    simp only [schemaServer,req,Option.bind_eq_bind,Option.bind_some,schemaRead,
+      gates.start,gates.count,gates.after,gates.auth,gates.definitions,gates.bytes,gates.audit,gates.last,gates.release]
     change (do guard (body.length ≤ 16*1024*1024 && true); pure body) = some body
-    simp [size]
+    simp [guard,size]
   have valid := schema_state_valid w.generation sel limit state gates.count
   rw [schemaCall,if_pos prepared,received .schema t arg body rfl _ _ sent entry fits nonempty budget]
-  simp [schemaClient,admit,parsed,obj,(schema_exact (G := G) (L := L) sel limit s).mpr valid]
+  simp [schemaClient,guard,admit,parsed,obj,(schema_exact (G := G) (L := L) sel limit s).mpr valid]
 
 end Kasumi.AdminReadSdk

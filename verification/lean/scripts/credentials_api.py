@@ -22,7 +22,7 @@ def generate():
             'async fn recover_credential(': 'c022224baae006ab4cb50389153dacdf3089d9267bbdd25ced6328ef6fdb8f5a',
         },
         'crates/kasumi-types/src/credentials.rs': {
-            'fn validate(': '49cbc0889cd5cea801d4419c072c4f93bdee94cf5dccd3e3eef0bce2445667b1',
+            'fn validate(': '38afceae52e5464675c3e54af7e65a5bd53d911024501b2ad922b2470860134b',
         },
     }
     for file, decls in functions.items():

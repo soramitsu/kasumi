@@ -1,0 +1,15 @@
+[package]
+name = "kasumi"
+version = "0.1.0"
+edition = "2027"
+
+[toolchain]
+makoto = "0.2.0"
+proof_profile = "makoto-linear/4"
+
+[library]
+modules = ["primary"]
+
+[dependencies]
+posting = { path = "../posting" }
+rank = { path = "../rank" }

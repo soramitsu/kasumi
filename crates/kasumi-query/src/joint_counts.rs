@@ -67,6 +67,8 @@ impl<'a> Lookup<'a> {
     }
 }
 
+// The port only builds with it outside of tests.
+#[cfg_attr(all(not(test), feature = "makoto-joint"), allow(dead_code))]
 impl JointCounts {
     pub(crate) fn build(index: &Structured) -> Option<Arc<Self>> {
         if index.ids.len() < MIN_ROWS {
@@ -417,6 +419,21 @@ impl JointCounts {
         }))
     }
 }
+
+#[cfg(feature = "makoto-joint")]
+mod makoto;
+#[cfg(all(test, feature = "makoto-joint"))]
+#[path = "joint_counts/paired.rs"]
+mod table;
+#[cfg(not(all(test, feature = "makoto-joint")))]
+mod table;
+pub(crate) use table::*;
+
+/// The type that an index keeps outside of tests.
+#[cfg(not(feature = "makoto-joint"))]
+use JointCounts as Kept;
+#[cfg(all(not(test), feature = "makoto-joint"))]
+use makoto::JointTable as Kept;
 
 #[cfg(test)]
 mod tests;

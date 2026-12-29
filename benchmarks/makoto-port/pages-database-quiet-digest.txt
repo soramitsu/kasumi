@@ -1,0 +1,67 @@
+# kasumi-bench database workload; Rust (kb-rust, kbi*-rust) and Makoto page decoder (kb-makoto, kbi*-makoto); host LOADED by other sessions, three builds of this project beside every run
+# four runs at once; _1g: cache limit 1 GiB and 64 files inside the benchmark's 512 MiB memory budget, not a node configuration
+# campaign log
+# 2026-12-25 13:42:04 digest kbi2-rust+kbi2-makoto+kbi2-makoto@1g+kbi2-rust@1g --digest --budget 100 load (396.54248046875, 379.07080078125, 356.5224609375)
+2026-12-25 13:50:16 001-kbi2-rust_1g 1g exit 0 492.1s load 397->370 mean 359 our builds 3.0
+2026-12-25 13:50:55 001-kbi2-makoto_1g 1g exit 0 531.3s load 397->369 mean 360 our builds 3.0
+2026-12-25 13:53:54 001-kbi2-makoto  exit 0 710.1s load 397->325 mean 359 our builds 3.0
+2026-12-25 13:54:19 001-kbi2-rust  exit 0 735.6s load 397->334 mean 358 our builds 3.0
+# 2026-12-25 13:54:19 end load (334.0224609375, 350.3271484375, 353.2001953125)
+# per run
+digest 001-kbi2-rust_1g cache 1g/64 in 512m budget ok el 492 cpu 39.1 Gi 214.8 Gc 112.1 load 397/359/408 | write 8.98 (syncs in it 2.73, decode 0.2ms) wl 5.97 commit 4.29 sync 1.09 n 615/2783 sum 71 | pages 37088 dec 2143ms parse 189.9ms | docs 10000 5275f20c6c05
+digest 001-kbi2-makoto_1g cache 1g/64 in 512m budget ok el 531 cpu 42.1 Gi 234.9 Gc 120.7 load 397/360/408 | write 8.27 (syncs in it 1.75, decode 0.2ms) wl 6.02 commit 4.58 sync 0.82 n 613/2773 sum 65 | pages 37076 dec 1797ms parse 194.2ms | docs 10000 5275f20c6c05
+digest 001-kbi2-makoto cache 0/8 ok el 710 cpu 60.8 Gi 349.4 Gc 174.5 load 397/359/408 | write 7.55 (syncs in it 1.69, decode 0.2ms) wl 6.35 commit 2.93 sync 0.79 n 629/2853 sum 78 | pages 37172 dec 3304ms parse 256.5ms | docs 10000 5275f20c6c05
+digest 001-kbi2-rust cache 0/8 ok el 736 cpu 60.9 Gi 351.6 Gc 174.6 load 397/358/408 | write 6.15 (syncs in it 0.60, decode 242.1ms) wl 6.16 commit 4.35 sync 0.93 n 636/2921 sum 77 | pages 37256 dec 3272ms parse 126.9ms | docs 10000 5275f20c6c05
+# counters at the end of each phase (cumulative; native counters restart at recovery) and digest of the documents read back
+== 001-kbi2-rust
+native_storage byte_limit=0 cached_files=8
+phase name=setup operations=1 cpu_ns=418524000 pages=0 decode_ns=0 parse_ns=0 tree_hits=0 tree_misses=0 tree_uncached=0 native_hits=0 native_misses=895 native_loads=895 native_uncached=895 native_resident=0
+phase name=load operations=40 cpu_ns=9647410000 pages=1162 decode_ns=7986582 parse_ns=1020080 tree_hits=0 tree_misses=0 tree_uncached=0 native_hits=0 native_misses=69040 native_loads=69040 native_uncached=69040 native_resident=0
+phase name=embedded_authorized_owned_point_get operations=50 cpu_ns=9898155000 pages=1462 decode_ns=10163574 parse_ns=1269954 tree_hits=0 tree_misses=300 tree_uncached=0 native_hits=0 native_misses=72182 native_loads=72182 native_uncached=72182 native_resident=0
+phase name=embedded_authorized_shared_point_get operations=50 cpu_ns=10144255000 pages=1762 decode_ns=12456204 parse_ns=1511129 tree_hits=0 tree_misses=600 tree_uncached=0 native_hits=0 native_misses=75312 native_loads=75312 native_uncached=75312 native_resident=0
+phase name=durable_single_document_write operations=50 cpu_ns=23360028000 pages=22880 decode_ns=1683601749 parse_ns=66268740 tree_hits=0 tree_misses=600 tree_uncached=20752 native_hits=0 native_misses=248288 native_loads=248288 native_uncached=248288 native_resident=0
+phase name=read_heavy_90_read_10_write operations=50 cpu_ns=24976328000 pages=25262 decode_ns=1764363087 parse_ns=68264229 tree_hits=0 tree_misses=870 tree_uncached=22828 native_hits=0 native_misses=268435 native_loads=268435 native_uncached=268435 native_resident=0
+phase name=balanced_50_read_50_write operations=50 cpu_ns=31925456000 pages=35972 decode_ns=3264084516 parse_ns=125581942 tree_hits=0 tree_misses=1020 tree_uncached=33204 native_hits=0 native_misses=356476 native_loads=356476 native_uncached=356476 native_resident=0
+phase name=structured_indexed_equality operations=50 cpu_ns=32326877000 pages=36423 decode_ns=3267011104 parse_ns=126036901 tree_hits=0 tree_misses=1320 tree_uncached=33355 native_hits=0 native_misses=361325 native_loads=361325 native_uncached=361325 native_resident=0
+phase name=recovery operations=1 cpu_ns=39560512000 pages=36594 decode_ns=3267577899 parse_ns=126188859 tree_hits=0 tree_misses=1320 tree_uncached=33526 native_hits=0 native_misses=102289 native_loads=102289 native_uncached=102289 native_resident=0
+recovered documents=10000 digest=5275f20c6c05127dcdd8983d9522968d5a469dc7175328f5226efaf3fca59ea4 seconds=318.027
+decoder pages=37256 refused=0 bytes=385548347 decode_ns=3272392488 decode_max_ns=504541292 parse_ns=126857522 parse_max_ns=25839500
+== 001-kbi2-makoto
+native_storage byte_limit=0 cached_files=8
+phase name=setup operations=1 cpu_ns=423799000 pages=0 decode_ns=0 parse_ns=0 tree_hits=0 tree_misses=0 tree_uncached=0 native_hits=0 native_misses=901 native_loads=901 native_uncached=901 native_resident=0
+phase name=load operations=40 cpu_ns=10084314000 pages=1162 decode_ns=9394427 parse_ns=1141213 tree_hits=0 tree_misses=0 tree_uncached=0 native_hits=0 native_misses=69865 native_loads=69865 native_uncached=69865 native_resident=0
+phase name=embedded_authorized_owned_point_get operations=50 cpu_ns=10340121000 pages=1462 decode_ns=23373862 parse_ns=1425629 tree_hits=0 tree_misses=300 tree_uncached=0 native_hits=0 native_misses=73007 native_loads=73007 native_uncached=73007 native_resident=0
+phase name=embedded_authorized_shared_point_get operations=50 cpu_ns=10601707000 pages=1762 decode_ns=25763570 parse_ns=1716220 tree_hits=0 tree_misses=600 tree_uncached=0 native_hits=0 native_misses=76143 native_loads=76143 native_uncached=76143 native_resident=0
+phase name=durable_single_document_write operations=50 cpu_ns=23765167000 pages=22880 decode_ns=2057292350 parse_ns=103104881 tree_hits=0 tree_misses=600 tree_uncached=20752 native_hits=0 native_misses=249053 native_loads=249053 native_uncached=249053 native_resident=0
+phase name=read_heavy_90_read_10_write operations=50 cpu_ns=25378202000 pages=25262 decode_ns=2177552571 parse_ns=109875898 tree_hits=0 tree_misses=870 tree_uncached=22828 native_hits=0 native_misses=269194 native_loads=269194 native_uncached=269194 native_resident=0
+phase name=balanced_50_read_50_write operations=50 cpu_ns=32343003000 pages=35972 decode_ns=3263579588 parse_ns=243162907 tree_hits=0 tree_misses=1020 tree_uncached=33204 native_hits=0 native_misses=357157 native_loads=357157 native_uncached=357157 native_resident=0
+phase name=structured_indexed_equality operations=50 cpu_ns=32732058000 pages=36423 decode_ns=3266877786 parse_ns=244064495 tree_hits=0 tree_misses=1320 tree_uncached=33355 native_hits=0 native_misses=362030 native_loads=362030 native_uncached=362030 native_resident=0
+phase name=recovery operations=1 cpu_ns=39955175000 pages=36594 decode_ns=3276744662 parse_ns=244244913 tree_hits=0 tree_misses=1320 tree_uncached=33526 native_hits=0 native_misses=102015 native_loads=102015 native_uncached=102015 native_resident=0
+recovered documents=10000 digest=5275f20c6c05127dcdd8983d9522968d5a469dc7175328f5226efaf3fca59ea4 seconds=282.695
+decoder pages=37172 refused=0 bytes=384903383 decode_ns=3303570653 decode_max_ns=441186417 parse_ns=256473782 parse_max_ns=51911167
+== 001-kbi2-rust_1g
+native_storage byte_limit=1073741824 cached_files=64
+phase name=setup operations=1 cpu_ns=401611000 pages=0 decode_ns=0 parse_ns=0 tree_hits=0 tree_misses=0 tree_uncached=0 native_hits=487 native_misses=86 native_loads=86 native_uncached=86 native_resident=69656
+phase name=load operations=40 cpu_ns=11541950000 pages=1162 decode_ns=12318432 parse_ns=2641715 tree_hits=0 tree_misses=0 tree_uncached=0 native_hits=8395 native_misses=29622 native_loads=29622 native_uncached=29622 native_resident=69656
+phase name=embedded_authorized_owned_point_get operations=50 cpu_ns=11718577000 pages=1462 decode_ns=23197062 parse_ns=2899336 tree_hits=0 tree_misses=300 tree_uncached=0 native_hits=8395 native_misses=31390 native_loads=31390 native_uncached=31390 native_resident=69656
+phase name=embedded_authorized_shared_point_get operations=50 cpu_ns=11891728000 pages=1762 decode_ns=28265226 parse_ns=3150048 tree_hits=0 tree_misses=600 tree_uncached=0 native_hits=8395 native_misses=33158 native_loads=33158 native_uncached=33158 native_resident=69656
+phase name=durable_single_document_write operations=50 cpu_ns=19166194000 pages=22880 decode_ns=1430497470 parse_ns=94094694 tree_hits=0 tree_misses=600 tree_uncached=20752 native_hits=29237 native_misses=111513 native_loads=111513 native_uncached=111513 native_resident=69656
+phase name=read_heavy_90_read_10_write operations=50 cpu_ns=20093892000 pages=25262 decode_ns=1557424714 parse_ns=95790140 tree_hits=0 tree_misses=870 tree_uncached=22828 native_hits=31307 native_misses=120917 native_loads=120917 native_uncached=120917 native_resident=69656
+phase name=balanced_50_read_50_write operations=50 cpu_ns=24009975000 pages=35972 decode_ns=2003126366 parse_ns=188846519 tree_hits=0 tree_misses=1020 tree_uncached=33204 native_hits=41668 native_misses=161022 native_loads=161022 native_uncached=161022 native_resident=69656
+phase name=structured_indexed_equality operations=50 cpu_ns=24268633000 pages=36423 decode_ns=2013376495 parse_ns=189249353 tree_hits=0 tree_misses=1320 tree_uncached=33355 native_hits=41669 native_misses=163749 native_loads=163749 native_uncached=163749 native_resident=69656
+phase name=recovery operations=1 cpu_ns=26164564000 pages=36594 decode_ns=2127769697 parse_ns=189421727 tree_hits=0 tree_misses=1320 tree_uncached=33526 native_hits=34347 native_misses=22753 native_loads=22753 native_uncached=22721 native_resident=200728
+recovered documents=10000 digest=5275f20c6c05127dcdd8983d9522968d5a469dc7175328f5226efaf3fca59ea4 seconds=172.855
+decoder pages=37088 refused=0 bytes=384289005 decode_ns=2142643330 decode_max_ns=305110791 parse_ns=189887598 parse_max_ns=83321750
+== 001-kbi2-makoto_1g
+native_storage byte_limit=1073741824 cached_files=64
+phase name=setup operations=1 cpu_ns=375409000 pages=0 decode_ns=0 parse_ns=0 tree_hits=0 tree_misses=0 tree_uncached=0 native_hits=487 native_misses=87 native_loads=87 native_uncached=87 native_resident=69656
+phase name=load operations=40 cpu_ns=11443678000 pages=1162 decode_ns=11370245 parse_ns=1023332 tree_hits=0 tree_misses=0 tree_uncached=0 native_hits=8784 native_misses=28836 native_loads=28836 native_uncached=28836 native_resident=69656
+phase name=embedded_authorized_owned_point_get operations=50 cpu_ns=11565898000 pages=1462 decode_ns=13752750 parse_ns=1286637 tree_hits=0 tree_misses=300 tree_uncached=0 native_hits=9238 native_misses=30144 native_loads=30144 native_uncached=30144 native_resident=69656
+phase name=embedded_authorized_shared_point_get operations=50 cpu_ns=11688638000 pages=1762 decode_ns=41513990 parse_ns=10312689 tree_hits=0 tree_misses=600 tree_uncached=0 native_hits=9692 native_misses=31452 native_loads=31452 native_uncached=31452 native_resident=69656
+phase name=durable_single_document_write operations=50 cpu_ns=20483711000 pages=22880 decode_ns=1265213409 parse_ns=118595536 tree_hits=0 tree_misses=600 tree_uncached=20752 native_hits=13446 native_misses=127318 native_loads=127318 native_uncached=127318 native_resident=69656
+phase name=read_heavy_90_read_10_write operations=50 cpu_ns=21507614000 pages=25262 decode_ns=1307129892 parse_ns=141335067 tree_hits=0 tree_misses=870 tree_uncached=22828 native_hits=14110 native_misses=138212 native_loads=138212 native_uncached=138212 native_resident=69656
+phase name=balanced_50_read_50_write operations=50 cpu_ns=26059923000 pages=35972 decode_ns=1782318372 parse_ns=186253357 tree_hits=0 tree_misses=1020 tree_uncached=33204 native_hits=16046 native_misses=186961 native_loads=186961 native_uncached=186961 native_resident=69656
+phase name=structured_indexed_equality operations=50 cpu_ns=26261111000 pages=36423 decode_ns=1786254995 parse_ns=186650187 tree_hits=0 tree_misses=1320 tree_uncached=33355 native_hits=16752 native_misses=188974 native_loads=188974 native_uncached=188974 native_resident=69656
+phase name=recovery operations=1 cpu_ns=28216320000 pages=36594 decode_ns=1786821533 parse_ns=186793805 tree_hits=0 tree_misses=1320 tree_uncached=33526 native_hits=34167 native_misses=22923 native_loads=22923 native_uncached=22891 native_resident=200728
+recovered documents=10000 digest=5275f20c6c05127dcdd8983d9522968d5a469dc7175328f5226efaf3fca59ea4 seconds=184.192
+decoder pages=37076 refused=0 bytes=384201710 decode_ns=1797006242 decode_max_ns=210963417 parse_ns=194174639 parse_max_ns=45204625

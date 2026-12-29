@@ -1,0 +1,32 @@
+Wed Dec 23 16:52:15 JST 2026
+== patches/soundness/repro
+/private/tmp/claude-501/s/929253801893/scratchpad/compiler/v3/makotoc
+  bigint_sub      0 (proved: 0)
+  bigint_sum      2 (proved: 2)
+  big_leak        0 blocks kept (proved: 0 blocks kept)
+  rust_ref_limit  1 2 (proved: 1 2)
+/private/tmp/claude-501/s/929253801893/scratchpad/compiler/v3a/makotoc
+  bigint_sub      0 (proved: 0)
+  bigint_sum      2 (proved: 2)
+  big_leak        0 blocks kept (proved: 0 blocks kept)
+  rust_ref_limit  1 2 (proved: 1 2)
+exit 0
+== review/ear_repro
+/private/tmp/claude-501/s/929253801893/scratchpad/compiler/v3/makotoc
+  C -O2: 2, C -O0: 2, inline Rust: 2 (proved: 2)
+/private/tmp/claude-501/s/929253801893/scratchpad/compiler/v3a/makotoc
+  C -O2: 2, C -O0: 2, inline Rust: 2 (proved: 2)
+exit 0
+== review/ser_repro
+/private/tmp/claude-501/s/929253801893/scratchpad/compiler/v3/makotoc
+  bigint_sub      0 (proved: 0)
+  bigint_sum      2 (proved: 2)
+  big_leak        0 blocks kept (proved: 0 blocks kept)
+  rust_ref_limit  1 2 (proved: 1 2)
+/private/tmp/claude-501/s/929253801893/scratchpad/compiler/v3a/makotoc
+  bigint_sub      0 (proved: 0)
+  bigint_sum      2 (proved: 2)
+  big_leak        0 blocks kept (proved: 0 blocks kept)
+  rust_ref_limit  1 2 (proved: 1 2)
+exit 0
+Wed Dec 23 16:52:48 JST 2026

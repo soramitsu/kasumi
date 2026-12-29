@@ -1,0 +1,44 @@
+base order: skip body entered 2764 times in the fast copy, 0 in the slow copy
+base position: skip body entered 2764 times in the fast copy, 0 in the slow copy
+base equality: skip body entered 264 times in the fast copy, 0 in the slow copy
+base bytes in the head: skip body entered 2764 times in the fast copy, 0 in the slow copy
+base one cursor per stream: skip body entered 2764 times in the fast copy, 0 in the slow copy
+base remaining count: skip body entered 2554 times in the fast copy, 0 in the slow copy
+base offsets computed in the loop: skip body entered 1176 times in the fast copy, 0 in the slow copy
+base widened bytes and offsets: skip body entered 2554 times in the fast copy, 0 in the slow copy
+base a returned comparison: skip body entered 2554 times in the fast copy, 0 in the slow copy
+base a limit beside the streams: skip body entered 2774 times in the fast copy, 0 in the slow copy
+base a read beside the streams: skip body entered 576 times in the fast copy, 0 in the slow copy
+base a fixed read: skip body entered 2614 times in the fast copy, 0 in the slow copy
+base a read only at the difference: skip body entered 2764 times in the fast copy, 0 in the slow copy
+base a division only at the difference: skip body entered 2764 times in the fast copy, 0 in the slow copy
+base a limit: skip body entered 2508 times in the fast copy, 0 in the slow copy
+base a longer limit: skip body entered 3432 times in the fast copy, 0 in the slow copy
+base a scaled limit: skip body entered 2508 times in the fast copy, 0 in the slow copy
+base a limit to subtract: skip body entered 3344 times in the fast copy, 0 in the slow copy
+base a narrow limit: skip body entered 2508 times in the fast copy, 0 in the slow copy
+base an offset: skip body entered 3432 times in the fast copy, 0 in the slow copy
+
+base 20 shapes with inline Rust, without: ['break with a result', 'limits tested in the body', 'continue on equality']
+cand order: skip body entered 3292 times in the fast copy, 0 in the slow copy
+cand position: skip body entered 3292 times in the fast copy, 0 in the slow copy
+cand equality: skip body entered 537 times in the fast copy, 0 in the slow copy
+cand bytes in the head: skip body entered 3292 times in the fast copy, 0 in the slow copy
+cand one cursor per stream: skip body entered 3292 times in the fast copy, 0 in the slow copy
+cand remaining count: skip body entered 3066 times in the fast copy, 0 in the slow copy
+cand offsets computed in the loop: skip body entered 1540 times in the fast copy, 0 in the slow copy
+cand widened bytes and offsets: skip body entered 3066 times in the fast copy, 0 in the slow copy
+cand a returned comparison: skip body entered 3066 times in the fast copy, 0 in the slow copy
+cand a limit beside the streams: skip body entered 3292 times in the fast copy, 0 in the slow copy
+cand a read beside the streams: skip body entered 1104 times in the fast copy, 0 in the slow copy
+cand a fixed read: skip body entered 3137 times in the fast copy, 0 in the slow copy
+cand a read only at the difference: skip body entered 3292 times in the fast copy, 0 in the slow copy
+cand a division only at the difference: skip body entered 3292 times in the fast copy, 0 in the slow copy
+cand a limit: skip body entered 3840 times in the fast copy, 0 in the slow copy
+cand a longer limit: skip body entered 3840 times in the fast copy, 0 in the slow copy
+cand a scaled limit: skip body entered 3840 times in the fast copy, 0 in the slow copy
+cand a limit to subtract: skip body entered 3840 times in the fast copy, 0 in the slow copy
+cand a narrow limit: skip body entered 3840 times in the fast copy, 0 in the slow copy
+cand an offset: skip body entered 3840 times in the fast copy, 0 in the slow copy
+
+cand 20 shapes with inline Rust, without: ['break with a result', 'limits tested in the body', 'continue on equality']

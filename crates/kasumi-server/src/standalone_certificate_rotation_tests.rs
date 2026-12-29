@@ -406,6 +406,7 @@ fn substituted_bearer_path_and_family_cannot_receive_rotated_credentials() -> Re
                 },
                 [99; 32],
                 || Ok(()),
+                None,
             );
             assert!(changed.is_err());
         }
@@ -421,6 +422,7 @@ fn substituted_bearer_path_and_family_cannot_receive_rotated_credentials() -> Re
             },
             [99; 32],
             || Ok(()),
+            None,
         );
         assert!(rejected.is_err());
         std::fs::remove_file(&linked)?;
@@ -429,3 +431,6 @@ fn substituted_bearer_path_and_family_cannot_receive_rotated_credentials() -> Re
         owner.finish(Ok(())).await
     })
 }
+
+#[path = "standalone_tls_upgrade_tests.rs"]
+mod upgrade_tests;

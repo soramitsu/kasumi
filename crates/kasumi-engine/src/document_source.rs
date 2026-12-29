@@ -361,6 +361,16 @@ impl GenerationDocumentSource<'_> {
     fn visit_selected_headers(
         &self,
         cancellation: &QueryCancellation,
+        lend: impl FnMut(&str, u64) -> ReadResult<(), DocumentSourceFailure>,
+    ) -> ReadResult<bool, DocumentSourceFailure> {
+        self.visit_selected_range(None, None, cancellation, lend)
+    }
+
+    fn visit_selected_range(
+        &self,
+        initial: Option<&str>,
+        through: Option<&str>,
+        cancellation: &QueryCancellation,
         mut lend: impl FnMut(&str, u64) -> ReadResult<(), DocumentSourceFailure>,
     ) -> ReadResult<bool, DocumentSourceFailure> {
         if let Some(selection) = self.generation.application_selection.get() {
@@ -371,9 +381,9 @@ impl GenerationDocumentSource<'_> {
             let mut cursor = [0; 256];
             let mut length = 0;
             loop {
-                let after = (length != 0).then(|| {
-                    std::str::from_utf8(&cursor[..length]).expect("validated document ID")
-                });
+                let after = (length != 0)
+                    .then(|| std::str::from_utf8(&cursor[..length]).expect("validated document ID"))
+                    .or(initial);
                 cancellation.check()?;
                 let selected = selection
                     .with_serving_primary(self.directory_reader(), state, |tree, memory, layout| {
@@ -392,6 +402,9 @@ impl GenerationDocumentSource<'_> {
                             state.revision,
                             |id, version, _| {
                                 self.check_primary_read(cancellation)?;
+                                if through.is_some_and(|end| id > end) {
+                                    return Ok(false);
+                                }
                                 page.push((id.to_owned(), version));
                                 Ok(page.len() < ROWS)
                             },
@@ -480,6 +493,17 @@ impl DocumentSource for GenerationDocumentSource<'_> {
         mut lend: impl FnMut(&str) -> Result<()>,
     ) -> ReadResult<bool, Self::Failure> {
         self.visit_selected_headers(cancellation, |id, _| Ok(lend(id)?))
+    }
+
+    #[cfg(feature = "learned-scan")]
+    fn visit_primary_window(
+        &self,
+        after: Option<&str>,
+        through: &str,
+        cancellation: &QueryCancellation,
+        lend: impl FnMut(&str, u64) -> ReadResult<(), Self::Failure>,
+    ) -> ReadResult<bool, Self::Failure> {
+        self.visit_selected_range(after, Some(through), cancellation, lend)
     }
 
     fn has_ordered_unique_source(&self) -> bool {

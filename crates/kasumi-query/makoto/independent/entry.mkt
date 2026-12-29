@@ -1,0 +1,71 @@
+// a through g audit choices, t adds a trace and s measures index setup.
+// m times all executors on the dependence panel, p and q time streams.
+fn main() -> u8
+    uses io, time, env
+{
+    let mut flag = [0u8; 8];
+    let len = os_arg(1, &mut flag);
+    let op = flag[0];
+    let checking = op >= 97 && op <= 103;
+    let trace = len == 2 && flag[1] == 116 && checking;
+    let setup = len == 2 && flag[1] == 115 && checking;
+    let paired = op == 112 || op == 113;
+    if (!checking && !paired && op != 109) || (len != 1 && !trace && !setup) {
+        return 1;
+    }
+    if !compatible() || prices(batches()) != charges() {
+        return 2;
+    }
+    if paired {
+        stream_header();
+    } else {
+        if checking {
+            if setup {
+                print_str(
+                    "scenario,n,repeats,ms,ns,digest,same0,jumps0,same1,jumps1,same2,jumps2,same3,jumps3",
+                );
+            } else if trace {
+                print_str(
+                    "scenario,q,n,work,entries,driver,tests,changes,hits,jumps,true_tests,true_changes,true_hits,true_jumps,bitmap_ps,driver_ps,sample_ps",
+                );
+            } else {
+                print_str(
+                    "scenario,q,independent,sampled,legacy,rule,fast,wide,uniform,work_units,driver,entries,tests,changes,hits",
+                );
+            }
+        } else {
+            print_str(
+                "s,q,arm,pick,heuristic,hits,rows,postings_or_accepted,fallbacks,windows,q1_ns,median_ns,digest,ms0,n0,ms1,n1,ms2,n2,ms3,n3,ms4,n4,ms5,n5,ms6,n6,ms7,n7,ms8,n8",
+            );
+        }
+        println();
+    }
+    let mut s = 12usize;
+    while s < 20
+        invariant s >= 12 && s <= 20
+        decreases 20 - s
+    {
+        let mut ok = false;
+        if paired {
+            ok = pair_layout(s, false, false, op == 113);
+        } else {
+            ok = scenario(
+                s,
+                checking,
+                op == 98,
+                op == 99,
+                op == 100,
+                op == 101,
+                op == 102,
+                op == 103 || op == 109,
+                setup,
+                trace,
+            );
+        }
+        if !ok {
+            return s as u8;
+        }
+        s = s + 1;
+    }
+    0
+}

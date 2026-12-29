@@ -13,7 +13,7 @@ async fn native_listener_reloads_complete_tls_and_rejects_invalid_replacement() 
         rcgen::KeyUsagePurpose::KeyCertSign,
         rcgen::KeyUsagePurpose::DigitalSignature,
     ];
-    let key = rcgen::KeyPair::generate().unwrap();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
     let ca_pem = ca.self_signed(&key).unwrap().pem().into_bytes();
     let issuer = rcgen::Issuer::new(ca, key);
     let make_identity = || {
@@ -23,7 +23,7 @@ async fn native_listener_reloads_complete_tls_and_rejects_invalid_replacement() 
             rcgen::ExtendedKeyUsagePurpose::ClientAuth,
         ];
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let cert = params.signed_by(&key, &issuer).unwrap().pem().into_bytes();
         let key = key.serialize_pem().into_bytes();
         (TlsIdentity::from_pem(&cert, &key).unwrap(), cert, key)
@@ -152,7 +152,7 @@ async fn native_listener_admits_only_allowlisted_clients_across_reloads() {
         ca.distinguished_name.push(rcgen::DnType::CommonName, name);
         ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         ca.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let pem = ca.self_signed(&key).unwrap().pem().into_bytes();
         (pem, rcgen::Issuer::new(ca, key))
     };
@@ -165,7 +165,7 @@ async fn native_listener_admits_only_allowlisted_clients_across_reloads() {
         } else {
             rcgen::ExtendedKeyUsagePurpose::ServerAuth
         }];
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let cert = params.signed_by(&key, issuer).unwrap().pem().into_bytes();
         let key = key.serialize_pem().into_bytes();
         (TlsIdentity::from_pem(&cert, &key).unwrap(), cert, key)

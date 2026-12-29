@@ -1,0 +1,22 @@
+# Base: bcaa7ddcf37dcb385549ae2c2e863ea3e32c6ff3070ecb477216578da02a845a with 0001 and 0002. 0003 applies before or after this patch.
+# SHA-256 of the patch and of the mutant script:
+d653e4acb94ce66104bdcacef738a6e0562cd7e1eea9add1f38872cd72c9cf87  0002a-test-the-guards-beside-a-skipped-prefix.patch
+234481d7e6a93230c76a2d68f0aced32901111b3c2c8cd4f1798375d1026ee31  mutants.sh
+
+# SHA-256 of each target file before and after the patch (- where it does not exist):
+crates/makoto-cgen/src/emission_tests.rs
+  cc00e0ed  dc68613c042e8183bd78f542d45eaaa1f7aa320385bca0777f26d9aad22eb134
+  extra-reads  473b72ed46461eca197a5f5e4703e4a100b988782b009782ece13358e5528edd
+crates/makoto-cgen/src/emission_tests/extra_reads.rs
+  cc00e0ed  -
+  extra-reads  60ebde3f1ba576dfeba8f850e2ce605fefe04c092ce65e0af50eaa2a9424b73d
+kotowari/05-toolchain.md
+  cc00e0ed  926f263cb4fee9db8786b59e57eb67d5aab910fcf5762476997a73ddfa3cf86b
+  extra-reads  0635f668c0a30e18fd2d05697599263928b46f881498b215713f7447f0f78aac
+
+git apply --check /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/extra-reads/0002a-test-the-guards-beside-a-skipped-prefix.patch
+git apply /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/extra-reads/0002a-test-the-guards-beside-a-skipped-prefix.patch
+
+# The tests, and each mutant failing them (CHECKOUT is a scratch checkout with the patch):
+cargo test --locked --offline -p makoto-cgen --lib -- extra_reads
+/private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/extra-reads/mutants.sh CHECKOUT TARGET_DIR

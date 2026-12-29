@@ -1,0 +1,410 @@
+pub lemma step(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+    requires left > 0
+    requires s[a] == s[b]
+    ensures less(s, a, b, left, tie) == less(s, a + 1, b + 1, left - 1, tie)
+{}
+
+pub lemma leaf_key(s: Seq<u8>, at: int, left: int, prior: int, width: int, total: int, bytes: int)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires left > 0
+    requires key_status(s, at, prior, width) != 0
+    ensures leaf_walk(s, at, left, prior, width, total, bytes) == key_status(s, at, prior, width)
+{}
+
+pub lemma leaf_value(s: Seq<u8>, at: int, left: int, prior: int, width: int, total: int, bytes: int)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires left > 0
+    requires key_status(s, at, prior, width) == 0
+    requires value_status(s, at + 2 + half_at(s, at)) != 0
+    ensures leaf_walk(s, at, left, prior, width, total, bytes)
+        == value_status(s, at + 2 + half_at(s, at))
+{}
+
+pub lemma inline_cut(s: Seq<u8>, r: int)
+    requires 0 <= r && r < s.len() && s[r] == 0
+    requires r + 5 <= s.len() ==> quad_at(s, r + 1) <= 2048 && r + 5 + quad_at(s, r + 1) > s.len()
+    ensures value_status(s, r) == 201
+{}
+
+pub lemma inline_long(s: Seq<u8>, r: int)
+    requires 0 <= r && r + 5 <= s.len() && s[r] == 0
+    requires quad_at(s, r + 1) > 2048
+    ensures value_status(s, r) == 208
+{}
+
+pub lemma inline_kept(s: Seq<u8>, r: int)
+    requires 0 <= r && r + 5 <= s.len() && s[r] == 0
+    requires quad_at(s, r + 1) <= 2048
+    requires r + 5 + quad_at(s, r + 1) <= s.len()
+    ensures value_status(s, r) == 0
+    ensures value_len(s, r) == quad_at(s, r + 1)
+    ensures value_end(s, r) == r + 5 + quad_at(s, r + 1)
+{}
+
+pub lemma overflow_cut(s: Seq<u8>, r: int)
+    requires 0 <= r && r < s.len() && s[r] == 1
+    requires r + 57 > s.len()
+    ensures value_status(s, r) == 201
+{}
+
+pub lemma overflow_bound(s: Seq<u8>, r: int)
+    requires 0 <= r && r + 57 <= s.len() && s[r] == 1
+    requires word_at(s, r + 17) <= 2048 || word_at(s, r + 17) > 33554432
+    ensures value_status(s, r) == 209
+{}
+
+pub lemma overflow_kept(s: Seq<u8>, r: int)
+    requires 0 <= r && r + 57 <= s.len() && s[r] == 1
+    requires 2048 < word_at(s, r + 17) && word_at(s, r + 17) <= 33554432
+    ensures value_status(s, r) == 0
+    ensures value_len(s, r) == word_at(s, r + 17)
+    ensures value_end(s, r) == r + 57
+{}
+
+pub lemma unknown(s: Seq<u8>, r: int)
+    requires 0 <= r && r < s.len() && s[r] != 0 && s[r] != 1
+    ensures value_status(s, r) == 210
+{}
+
+pub lemma leaf_next(s: Seq<u8>, at: int, left: int, prior: int, width: int, total: int, bytes: int)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires left > 0
+    requires key_status(s, at, prior, width) == 0
+    requires value_status(s, at + 2 + half_at(s, at)) == 0
+    ensures leaf_walk(s, at, left, prior, width, total, bytes)
+        == leaf_walk(
+            s,
+            value_end(s, at + 2 + half_at(s, at)),
+            left - 1,
+            at + 2,
+            half_at(s, at),
+            total + half_at(s, at) + value_len(s, at + 2 + half_at(s, at)),
+            bytes,
+        )
+{}
+
+pub lemma branch_key(
+    s: Seq<u8>,
+    at: int,
+    left: int,
+    prior: int,
+    width: int,
+    entries: int,
+    total: int,
+    count: int,
+    bytes: int,
+)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires left > 0
+    requires key_status(s, at, prior, width) != 0
+    ensures branch_walk(s, at, left, prior, width, entries, total, count, bytes)
+        == key_status(s, at, prior, width)
+{}
+
+pub lemma branch_child(
+    s: Seq<u8>,
+    at: int,
+    left: int,
+    prior: int,
+    width: int,
+    entries: int,
+    total: int,
+    count: int,
+    bytes: int,
+)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires left > 0
+    requires key_status(s, at, prior, width) == 0
+    requires child_status(s, at + 2 + half_at(s, at), entries, total) != 0
+    ensures branch_walk(s, at, left, prior, width, entries, total, count, bytes)
+        == child_status(s, at + 2 + half_at(s, at), entries, total)
+{}
+
+pub lemma branch_next(
+    s: Seq<u8>,
+    at: int,
+    left: int,
+    prior: int,
+    width: int,
+    entries: int,
+    total: int,
+    count: int,
+    bytes: int,
+)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires left > 0
+    requires key_status(s, at, prior, width) == 0
+    requires child_status(s, at + 2 + half_at(s, at), entries, total) == 0
+    ensures branch_walk(s, at, left, prior, width, entries, total, count, bytes)
+        == branch_walk(
+            s,
+            at + 66 + half_at(s, at),
+            left - 1,
+            at + 2,
+            half_at(s, at),
+            entries + word_at(s, at + 50 + half_at(s, at)),
+            total + word_at(s, at + 58 + half_at(s, at)),
+            count,
+            bytes,
+        )
+{}
+
+pub lemma accepted(s: Seq<u8>, x: int, y: int, width: int)
+    requires 0 <= x && 0 <= y && key_after(s, x, width)
+    requires x + 2 + width <= s.len() && 0 <= width
+    requires key_status(s, y, x + 2, width) == 0
+    ensures rises(s, x, y)
+{}
+
+pub lemma linked(s: Seq<u8>, leaf: bool, x: int, y: int, u: int, v: int)
+    requires x == u && y == v && link(s, leaf, u, v)
+    ensures link(s, leaf, x, y)
+{}
+
+/// One more entry keeps every entry linked to the one before it.
+pub lemma extend(s: Seq<u8>, leaf: bool, given: Seq<u32>, grown: Seq<u32>, index: int)
+    requires 0 <= index && index < given.len() && index < grown.len()
+    requires forall |k in 0..index| grown[k] == given[k]
+    requires forall |k in 1..index| link(s, leaf, given[k - 1] as int, given[k] as int)
+    requires index > 0 ==> link(s, leaf, given[index - 1] as int, grown[index] as int)
+    ensures forall |k in 1..index + 1| link(s, leaf, grown[k - 1] as int, grown[k] as int)
+{
+    assert forall |k in 1..index + 1| link(s, leaf, grown[k - 1] as int, grown[k] as int) by {
+        assert grown[k - 1] == given[k - 1];
+        if k < index {
+            assert grown[k] == given[k];
+            linked(
+                s,
+                leaf,
+                grown[k - 1] as int,
+                grown[k] as int,
+                given[k - 1] as int,
+                given[k] as int,
+            );
+        } else {
+            linked(
+                s,
+                leaf,
+                grown[k - 1] as int,
+                grown[k] as int,
+                given[index - 1] as int,
+                grown[index] as int,
+            );
+        }
+    };
+}
+
+pub lemma leaf_ends(s: Seq<u8>, at: int, prior: int, width: int)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires key_status(s, at, prior, width) == 0
+    requires value_status(s, at + 2 + half_at(s, at)) == 0
+    ensures entry_end(s, true, at) == value_end(s, at + 2 + half_at(s, at))
+{}
+
+/// Fields that fit on top of earlier totals are valid by themselves.
+pub lemma child_alone(s: Seq<u8>, r: int, entries: int, total: int)
+    requires 0 <= r && 0 <= entries && 0 <= total
+    requires child_status(s, r, entries, total) == 0
+    ensures child_status(s, r, 0, 0) == 0
+{}
+
+pub lemma branch_ends(s: Seq<u8>, at: int, prior: int, width: int, entries: int, total: int)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires 0 <= entries && 0 <= total
+    requires key_status(s, at, prior, width) == 0
+    requires child_status(s, at + 2 + half_at(s, at), entries, total) == 0
+    ensures entry_end(s, false, at) == at + 66 + half_at(s, at)
+{
+    child_alone(s, at + 2 + half_at(s, at), entries, total);
+}
+
+/// Before the first failure each entry has valid fields.
+pub lemma leaf_valid(s: Seq<u8>, at: int, left: int, prior: int, width: int, total: int, bytes: int)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires left > 0
+    requires leaf_walk(s, at, left, prior, width, total, bytes) == 0
+    ensures key_status(s, at, prior, width) == 0
+    ensures value_status(s, at + 2 + half_at(s, at)) == 0
+{
+    if key_status(s, at, prior, width) != 0 {
+        leaf_key(s, at, left, prior, width, total, bytes);
+    } else if value_status(s, at + 2 + half_at(s, at)) != 0 {
+        leaf_value(s, at, left, prior, width, total, bytes);
+    }
+}
+
+pub lemma leaf_step(s: Seq<u8>, at: int, left: int)
+    requires left > 0
+    ensures leaf_total(s, at, left) == leaf_bytes(s, at) + leaf_total(s, leaf_end(s, at), left - 1)
+{}
+
+pub lemma leaf_holds(s: Seq<u8>, at: int, prior: int, width: int)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires key_status(s, at, prior, width) == 0
+    requires value_status(s, at + 2 + half_at(s, at)) == 0
+    ensures leaf_bytes(s, at) == half_at(s, at) + value_len(s, at + 2 + half_at(s, at))
+{}
+
+pub lemma leaf_total_at(s: Seq<u8>, x: int, y: int, left: int)
+    requires x == y
+    ensures leaf_total(s, x, left) == leaf_total(s, y, left)
+{}
+
+/// An accepted leaf has the logical bytes that its reference gives.
+pub lemma leaf_sums(s: Seq<u8>, at: int, left: int, prior: int, width: int, total: int, bytes: int)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires leaf_walk(s, at, left, prior, width, total, bytes) == 0
+    ensures total + leaf_total(s, at, left) == bytes
+    decreases left
+{
+    if left > 0 {
+        leaf_valid(s, at, left, prior, width, total, bytes);
+        leaf_next(s, at, left, prior, width, total, bytes);
+        leaf_ends(s, at, prior, width);
+        leaf_step(s, at, left);
+        leaf_holds(s, at, prior, width);
+        leaf_total_at(s, leaf_end(s, at), value_end(s, at + 2 + half_at(s, at)), left - 1);
+        leaf_sums(
+            s,
+            value_end(s, at + 2 + half_at(s, at)),
+            left - 1,
+            at + 2,
+            half_at(s, at),
+            total + half_at(s, at) + value_len(s, at + 2 + half_at(s, at)),
+            bytes,
+        );
+    }
+}
+
+pub lemma branch_valid(
+    s: Seq<u8>,
+    at: int,
+    left: int,
+    prior: int,
+    width: int,
+    entries: int,
+    total: int,
+    count: int,
+    bytes: int,
+)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires left > 0
+    requires branch_walk(s, at, left, prior, width, entries, total, count, bytes) == 0
+    ensures key_status(s, at, prior, width) == 0
+    ensures child_status(s, at + 2 + half_at(s, at), entries, total) == 0
+{
+    if key_status(s, at, prior, width) != 0 {
+        branch_key(s, at, left, prior, width, entries, total, count, bytes);
+    } else if child_status(s, at + 2 + half_at(s, at), entries, total) != 0 {
+        branch_child(s, at, left, prior, width, entries, total, count, bytes);
+    }
+}
+
+pub lemma branch_step(s: Seq<u8>, at: int, left: int, skip: int)
+    requires left > 0
+    ensures branch_total(s, at, left, skip)
+        == field(s, at, skip) + branch_total(s, branch_end(s, at), left - 1, skip)
+{}
+
+pub lemma branch_holds(s: Seq<u8>, at: int, skip: int)
+    requires 0 <= at && at + 2 <= s.len() && 0 <= skip && skip <= 56
+    requires at + 66 + half_at(s, at) <= s.len()
+    ensures field(s, at, skip) == word_at(s, at + 2 + skip + half_at(s, at))
+{}
+
+pub lemma branch_total_at(s: Seq<u8>, x: int, y: int, left: int, skip: int)
+    requires x == y
+    ensures branch_total(s, x, left, skip) == branch_total(s, y, left, skip)
+{}
+
+pub lemma branch_done(
+    s: Seq<u8>,
+    at: int,
+    left: int,
+    prior: int,
+    width: int,
+    entries: int,
+    total: int,
+    count: int,
+    bytes: int,
+)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires left == 0 && at == s.len() && entries == count && total == bytes
+    ensures branch_walk(s, at, left, prior, width, entries, total, count, bytes) == 0
+{}
+
+pub lemma branch_fits(s: Seq<u8>, at: int, prior: int, width: int, entries: int, total: int)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires key_status(s, at, prior, width) == 0
+    requires child_status(s, at + 2 + half_at(s, at), entries, total) == 0
+    ensures at + 2 <= s.len() && 0 <= half_at(s, at) && at + 66 + half_at(s, at) <= s.len()
+{}
+
+pub lemma branch_unfold(
+    s: Seq<u8>,
+    at: int,
+    left: int,
+    prior: int,
+    width: int,
+    entries: int,
+    total: int,
+)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires 0 <= entries && 0 <= total && left > 0
+    requires key_status(s, at, prior, width) == 0
+    requires child_status(s, at + 2 + half_at(s, at), entries, total) == 0
+    ensures at + 2 <= s.len() && 0 <= half_at(s, at) && at + 66 + half_at(s, at) <= s.len()
+    ensures branch_total(s, at, left, 48)
+        == word_at(s, at + 50 + half_at(s, at))
+            + branch_total(s, at + 66 + half_at(s, at), left - 1, 48)
+    ensures branch_total(s, at, left, 56)
+        == word_at(s, at + 58 + half_at(s, at))
+            + branch_total(s, at + 66 + half_at(s, at), left - 1, 56)
+{
+    branch_fits(s, at, prior, width, entries, total);
+    branch_ends(s, at, prior, width, entries, total);
+    branch_step(s, at, left, 48);
+    branch_step(s, at, left, 56);
+    branch_holds(s, at, 48);
+    branch_holds(s, at, 56);
+    branch_total_at(s, branch_end(s, at), at + 66 + half_at(s, at), left - 1, 48);
+    branch_total_at(s, branch_end(s, at), at + 66 + half_at(s, at), left - 1, 56);
+}
+
+/// An accepted branch has the totals that its reference gives.
+pub lemma branch_sums(
+    s: Seq<u8>,
+    at: int,
+    left: int,
+    prior: int,
+    width: int,
+    entries: int,
+    total: int,
+    count: int,
+    bytes: int,
+)
+    requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+    requires 0 <= entries && 0 <= total
+    requires branch_walk(s, at, left, prior, width, entries, total, count, bytes) == 0
+    ensures entries + branch_total(s, at, left, 48) == count
+    ensures total + branch_total(s, at, left, 56) == bytes
+    decreases left
+{
+    if left > 0 {
+        branch_valid(s, at, left, prior, width, entries, total, count, bytes);
+        branch_next(s, at, left, prior, width, entries, total, count, bytes);
+        branch_unfold(s, at, left, prior, width, entries, total);
+        branch_sums(
+            s,
+            at + 66 + half_at(s, at),
+            left - 1,
+            at + 2,
+            half_at(s, at),
+            entries + word_at(s, at + 50 + half_at(s, at)),
+            total + word_at(s, at + 58 + half_at(s, at)),
+            count,
+            bytes,
+        );
+    }
+}

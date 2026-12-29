@@ -1,0 +1,128 @@
+KERNEL fwindows_0 rust_never/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=7.884 cpu_rust_ns=2.792 cpu_ratio=0.354 wall_makoto_ns=7.890 wall_rust_ns=2.795 wall_ratio=0.354
+CORE fwindows_0 rust_never/rust core=P pairs=29 cpu_makoto_ns=7.878 cpu_rust_ns=2.792 cpu_ratio=0.354
+KERNEL fwindows_0 c/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=3.676 cpu_rust_ns=2.782 cpu_ratio=0.757 wall_makoto_ns=3.679 wall_rust_ns=2.785 wall_ratio=0.757
+CORE fwindows_0 c/rust core=P pairs=22 cpu_makoto_ns=3.675 cpu_rust_ns=2.781 cpu_ratio=0.756
+CORE fwindows_0 c/rust core=E pairs=6 cpu_makoto_ns=8.618 cpu_rust_ns=7.537 cpu_ratio=0.876
+KERNEL fwindows_0 always/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=3.654 cpu_rust_ns=2.794 cpu_ratio=0.763 wall_makoto_ns=3.658 wall_rust_ns=2.796 wall_ratio=0.767
+CORE fwindows_0 always/rust core=P pairs=18 cpu_makoto_ns=3.648 cpu_rust_ns=2.777 cpu_ratio=0.761
+CORE fwindows_0 always/rust core=E pairs=7 cpu_makoto_ns=8.487 cpu_rust_ns=7.510 cpu_ratio=0.882
+KERNEL fwindows_0 hint/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=3.838 cpu_rust_ns=2.911 cpu_ratio=0.779 wall_makoto_ns=6.923 wall_rust_ns=5.251 wall_ratio=0.833
+CORE fwindows_0 hint/rust core=P pairs=15 cpu_makoto_ns=3.705 cpu_rust_ns=2.849 cpu_ratio=0.756
+CORE fwindows_0 hint/rust core=E pairs=8 cpu_makoto_ns=8.498 cpu_rust_ns=7.412 cpu_ratio=0.873
+KERNEL fwindows_0 in_place/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=4.772 cpu_rust_ns=2.798 cpu_ratio=0.594 wall_makoto_ns=4.776 wall_rust_ns=2.800 wall_ratio=0.594
+CORE fwindows_0 in_place/rust core=P pairs=18 cpu_makoto_ns=4.701 cpu_rust_ns=2.784 cpu_ratio=0.592
+CORE fwindows_0 in_place/rust core=E pairs=8 cpu_makoto_ns=11.305 cpu_rust_ns=7.825 cpu_ratio=0.697
+KERNEL fwindows_0 skip_empty/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=2.562 cpu_rust_ns=2.777 cpu_ratio=1.084 wall_makoto_ns=2.564 wall_rust_ns=2.781 wall_ratio=1.084
+CORE fwindows_0 skip_empty/rust core=P pairs=30 cpu_makoto_ns=2.562 cpu_rust_ns=2.777 cpu_ratio=1.084
+KERNEL fwindows_0 listed/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=5.360 cpu_rust_ns=2.930 cpu_ratio=0.552 wall_makoto_ns=7.702 wall_rust_ns=4.260 wall_ratio=0.551
+CORE fwindows_0 listed/rust core=P pairs=18 cpu_makoto_ns=5.107 cpu_rust_ns=2.821 cpu_ratio=0.550
+CORE fwindows_0 listed/rust core=E pairs=6 cpu_makoto_ns=13.245 cpu_rust_ns=7.484 cpu_ratio=0.564
+KERNEL fwindows_0 skip_copy/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=4.827 cpu_rust_ns=4.464 cpu_ratio=1.129 wall_makoto_ns=6.229 wall_rust_ns=7.486 wall_ratio=1.147
+CORE fwindows_0 skip_copy/rust core=P pairs=12 cpu_makoto_ns=2.620 cpu_rust_ns=2.822 cpu_ratio=1.075
+CORE fwindows_0 skip_copy/rust core=E pairs=12 cpu_makoto_ns=6.222 cpu_rust_ns=7.497 cpu_ratio=1.204
+KERNEL fwindows_0 borrowed/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=5.047 cpu_rust_ns=2.861 cpu_ratio=0.569 wall_makoto_ns=6.687 wall_rust_ns=3.593 wall_ratio=0.569
+CORE fwindows_0 borrowed/rust core=P pairs=17 cpu_makoto_ns=4.908 cpu_rust_ns=2.780 cpu_ratio=0.566
+CORE fwindows_0 borrowed/rust core=E pairs=9 cpu_makoto_ns=8.724 cpu_rust_ns=7.510 cpu_ratio=0.860
+KERNEL fwindows_0 borrowed_skip/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=3.331 cpu_rust_ns=2.779 cpu_ratio=0.834 wall_makoto_ns=3.333 wall_rust_ns=2.782 wall_ratio=0.834
+CORE fwindows_0 borrowed_skip/rust core=P pairs=27 cpu_makoto_ns=3.330 cpu_rust_ns=2.778 cpu_ratio=0.834
+CORE fwindows_0 borrowed_skip/rust core=E pairs=1 cpu_makoto_ns=7.669 cpu_rust_ns=7.975 cpu_ratio=1.040
+KERNEL fwindows_0 kernel_c/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=1.863 cpu_rust_ns=2.821 cpu_ratio=1.510 wall_makoto_ns=1.866 wall_rust_ns=2.824 wall_ratio=1.509
+CORE fwindows_0 kernel_c/rust core=P pairs=22 cpu_makoto_ns=1.859 cpu_rust_ns=2.807 cpu_ratio=1.509
+CORE fwindows_0 kernel_c/rust core=E pairs=4 cpu_makoto_ns=4.774 cpu_rust_ns=8.107 cpu_ratio=1.685
+KERNEL fwindows_0 kernel_always/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=1.756 cpu_rust_ns=3.057 cpu_ratio=1.658 wall_makoto_ns=1.759 wall_rust_ns=5.189 wall_ratio=1.619
+CORE fwindows_0 kernel_always/rust core=P pairs=15 cpu_makoto_ns=1.750 cpu_rust_ns=2.789 cpu_ratio=1.593
+CORE fwindows_0 kernel_always/rust core=E pairs=12 cpu_makoto_ns=4.187 cpu_rust_ns=7.530 cpu_ratio=1.801
+KERNEL fwindows_1 rust_never/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=9.158 cpu_rust_ns=4.010 cpu_ratio=0.466 wall_makoto_ns=9.161 wall_rust_ns=4.012 wall_ratio=0.459
+CORE fwindows_1 rust_never/rust core=P pairs=22 cpu_makoto_ns=8.780 cpu_rust_ns=4.006 cpu_ratio=0.458
+CORE fwindows_1 rust_never/rust core=E pairs=7 cpu_makoto_ns=17.921 cpu_rust_ns=9.595 cpu_ratio=0.534
+KERNEL fwindows_1 c/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=5.238 cpu_rust_ns=4.008 cpu_ratio=0.765 wall_makoto_ns=5.241 wall_rust_ns=4.011 wall_ratio=0.766
+CORE fwindows_1 c/rust core=P pairs=21 cpu_makoto_ns=5.232 cpu_rust_ns=4.005 cpu_ratio=0.765
+CORE fwindows_1 c/rust core=E pairs=4 cpu_makoto_ns=11.631 cpu_rust_ns=9.695 cpu_ratio=0.831
+KERNEL fwindows_1 always/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=5.250 cpu_rust_ns=4.020 cpu_ratio=0.767 wall_makoto_ns=5.253 wall_rust_ns=4.024 wall_ratio=0.766
+CORE fwindows_1 always/rust core=P pairs=27 cpu_makoto_ns=5.246 cpu_rust_ns=4.019 cpu_ratio=0.766
+CORE fwindows_1 always/rust core=E pairs=1 cpu_makoto_ns=9.883 cpu_rust_ns=9.932 cpu_ratio=1.005
+KERNEL fwindows_1 hint/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=5.258 cpu_rust_ns=4.022 cpu_ratio=0.766 wall_makoto_ns=5.260 wall_rust_ns=4.025 wall_ratio=0.765
+CORE fwindows_1 hint/rust core=P pairs=21 cpu_makoto_ns=5.253 cpu_rust_ns=4.019 cpu_ratio=0.765
+CORE fwindows_1 hint/rust core=E pairs=5 cpu_makoto_ns=11.688 cpu_rust_ns=9.675 cpu_ratio=0.832
+KERNEL fwindows_1 in_place/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=10.667 cpu_rust_ns=4.827 cpu_ratio=0.567 wall_makoto_ns=13.107 wall_rust_ns=9.509 wall_ratio=0.447
+CORE fwindows_1 in_place/rust core=P pairs=12 cpu_makoto_ns=9.103 cpu_rust_ns=4.005 cpu_ratio=0.448
+CORE fwindows_1 in_place/rust core=E pairs=10 cpu_makoto_ns=13.101 cpu_rust_ns=9.556 cpu_ratio=0.727
+KERNEL fwindows_1 skip_empty/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=6.868 cpu_rust_ns=4.053 cpu_ratio=0.638 wall_makoto_ns=6.872 wall_rust_ns=4.058 wall_ratio=0.624
+CORE fwindows_1 skip_empty/rust core=P pairs=19 cpu_makoto_ns=6.555 cpu_rust_ns=4.006 cpu_ratio=0.612
+CORE fwindows_1 skip_empty/rust core=E pairs=6 cpu_makoto_ns=13.708 cpu_rust_ns=9.536 cpu_ratio=0.697
+KERNEL fwindows_1 listed/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=6.462 cpu_rust_ns=4.008 cpu_ratio=0.620 wall_makoto_ns=6.466 wall_rust_ns=4.011 wall_ratio=0.620
+CORE fwindows_1 listed/rust core=P pairs=30 cpu_makoto_ns=6.462 cpu_rust_ns=4.008 cpu_ratio=0.620
+KERNEL fwindows_1 skip_copy/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=5.315 cpu_rust_ns=4.080 cpu_ratio=0.768 wall_makoto_ns=5.323 wall_rust_ns=4.082 wall_ratio=0.768
+CORE fwindows_1 skip_copy/rust core=P pairs=21 cpu_makoto_ns=5.304 cpu_rust_ns=4.063 cpu_ratio=0.765
+CORE fwindows_1 skip_copy/rust core=E pairs=4 cpu_makoto_ns=11.678 cpu_rust_ns=9.890 cpu_ratio=0.857
+KERNEL fwindows_1 borrowed/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=7.289 cpu_rust_ns=4.055 cpu_ratio=0.557 wall_makoto_ns=7.290 wall_rust_ns=4.057 wall_ratio=0.557
+CORE fwindows_1 borrowed/rust core=P pairs=29 cpu_makoto_ns=7.286 cpu_rust_ns=4.049 cpu_ratio=0.556
+KERNEL fwindows_1 borrowed_skip/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=6.833 cpu_rust_ns=4.052 cpu_ratio=0.593 wall_makoto_ns=6.836 wall_rust_ns=4.056 wall_ratio=0.593
+CORE fwindows_1 borrowed_skip/rust core=P pairs=26 cpu_makoto_ns=6.828 cpu_rust_ns=4.048 cpu_ratio=0.593
+CORE fwindows_1 borrowed_skip/rust core=E pairs=2 cpu_makoto_ns=12.931 cpu_rust_ns=9.497 cpu_ratio=0.735
+KERNEL fwindows_1 kernel_c/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=2.799 cpu_rust_ns=4.047 cpu_ratio=1.451 wall_makoto_ns=2.802 wall_rust_ns=4.049 wall_ratio=1.447
+CORE fwindows_1 kernel_c/rust core=P pairs=17 cpu_makoto_ns=2.773 cpu_rust_ns=4.008 cpu_ratio=1.446
+CORE fwindows_1 kernel_c/rust core=E pairs=7 cpu_makoto_ns=5.814 cpu_rust_ns=9.523 cpu_ratio=1.629
+KERNEL fwindows_1 kernel_always/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=2.769 cpu_rust_ns=4.023 cpu_ratio=1.447 wall_makoto_ns=2.772 wall_rust_ns=4.026 wall_ratio=1.448
+CORE fwindows_1 kernel_always/rust core=P pairs=30 cpu_makoto_ns=2.769 cpu_rust_ns=4.023 cpu_ratio=1.447
+KERNEL fwindows_4 rust_never/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=20.445 cpu_rust_ns=16.575 cpu_ratio=0.812 wall_makoto_ns=20.457 wall_rust_ns=16.579 wall_ratio=0.812
+CORE fwindows_4 rust_never/rust core=P pairs=24 cpu_makoto_ns=20.443 cpu_rust_ns=16.544 cpu_ratio=0.811
+KERNEL fwindows_4 c/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=14.767 cpu_rust_ns=16.682 cpu_ratio=1.122 wall_makoto_ns=14.771 wall_rust_ns=16.685 wall_ratio=1.122
+CORE fwindows_4 c/rust core=P pairs=24 cpu_makoto_ns=14.750 cpu_rust_ns=16.656 cpu_ratio=1.122
+CORE fwindows_4 c/rust core=E pairs=2 cpu_makoto_ns=28.587 cpu_rust_ns=36.285 cpu_ratio=1.269
+KERNEL fwindows_4 always/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=18.684 cpu_rust_ns=16.628 cpu_ratio=1.094 wall_makoto_ns=29.539 wall_rust_ns=16.631 wall_ratio=1.095
+CORE fwindows_4 always/rust core=P pairs=14 cpu_makoto_ns=15.086 cpu_rust_ns=16.496 cpu_ratio=1.095
+CORE fwindows_4 always/rust core=E pairs=5 cpu_makoto_ns=29.559 cpu_rust_ns=35.555 cpu_ratio=1.205
+KERNEL fwindows_4 hint/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=15.069 cpu_rust_ns=16.652 cpu_ratio=1.097 wall_makoto_ns=15.073 wall_rust_ns=16.655 wall_ratio=1.104
+CORE fwindows_4 hint/rust core=P pairs=18 cpu_makoto_ns=15.040 cpu_rust_ns=16.505 cpu_ratio=1.097
+CORE fwindows_4 hint/rust core=E pairs=2 cpu_makoto_ns=29.934 cpu_rust_ns=35.871 cpu_ratio=1.199
+KERNEL fwindows_4 in_place/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=15.380 cpu_rust_ns=16.512 cpu_ratio=1.074 wall_makoto_ns=15.382 wall_rust_ns=16.515 wall_ratio=1.073
+CORE fwindows_4 in_place/rust core=P pairs=18 cpu_makoto_ns=15.363 cpu_rust_ns=16.477 cpu_ratio=1.074
+CORE fwindows_4 in_place/rust core=E pairs=1 cpu_makoto_ns=30.415 cpu_rust_ns=37.971 cpu_ratio=1.248
+KERNEL fwindows_4 skip_empty/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=15.494 cpu_rust_ns=16.630 cpu_ratio=1.070 wall_makoto_ns=15.499 wall_rust_ns=16.633 wall_ratio=1.067
+CORE fwindows_4 skip_empty/rust core=P pairs=21 cpu_makoto_ns=15.444 cpu_rust_ns=16.513 cpu_ratio=1.068
+CORE fwindows_4 skip_empty/rust core=E pairs=3 cpu_makoto_ns=31.392 cpu_rust_ns=36.221 cpu_ratio=1.194
+KERNEL fwindows_4 listed/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=16.327 cpu_rust_ns=16.658 cpu_ratio=1.031 wall_makoto_ns=16.439 wall_rust_ns=16.670 wall_ratio=1.033
+CORE fwindows_4 listed/rust core=P pairs=22 cpu_makoto_ns=16.136 cpu_rust_ns=16.587 cpu_ratio=1.030
+CORE fwindows_4 listed/rust core=E pairs=1 cpu_makoto_ns=31.452 cpu_rust_ns=38.749 cpu_ratio=1.232
+KERNEL fwindows_4 skip_copy/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=15.551 cpu_rust_ns=16.716 cpu_ratio=1.069 wall_makoto_ns=15.579 wall_rust_ns=16.718 wall_ratio=1.069
+CORE fwindows_4 skip_copy/rust core=P pairs=19 cpu_makoto_ns=15.422 cpu_rust_ns=16.470 cpu_ratio=1.069
+CORE fwindows_4 skip_copy/rust core=E pairs=1 cpu_makoto_ns=29.497 cpu_rust_ns=35.581 cpu_ratio=1.206
+KERNEL fwindows_4 borrowed/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=18.558 cpu_rust_ns=16.662 cpu_ratio=0.931 wall_makoto_ns=18.562 wall_rust_ns=17.743 wall_ratio=0.931
+CORE fwindows_4 borrowed/rust core=P pairs=19 cpu_makoto_ns=18.517 cpu_rust_ns=16.493 cpu_ratio=0.900
+CORE fwindows_4 borrowed/rust core=E pairs=2 cpu_makoto_ns=29.481 cpu_rust_ns=36.365 cpu_ratio=1.233
+KERNEL fwindows_4 borrowed_skip/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=16.984 cpu_rust_ns=16.579 cpu_ratio=0.976 wall_makoto_ns=16.987 wall_rust_ns=16.584 wall_ratio=0.977
+CORE fwindows_4 borrowed_skip/rust core=P pairs=24 cpu_makoto_ns=16.941 cpu_rust_ns=16.553 cpu_ratio=0.976
+CORE fwindows_4 borrowed_skip/rust core=E pairs=1 cpu_makoto_ns=29.868 cpu_rust_ns=38.020 cpu_ratio=1.273
+KERNEL fwindows_4 kernel_c/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=10.532 cpu_rust_ns=16.681 cpu_ratio=1.580 wall_makoto_ns=10.534 wall_rust_ns=16.684 wall_ratio=1.578
+CORE fwindows_4 kernel_c/rust core=P pairs=17 cpu_makoto_ns=10.491 cpu_rust_ns=16.527 cpu_ratio=1.577
+CORE fwindows_4 kernel_c/rust core=E pairs=6 cpu_makoto_ns=19.486 cpu_rust_ns=35.939 cpu_ratio=1.850
+KERNEL fwindows_4 kernel_always/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=10.791 cpu_rust_ns=16.661 cpu_ratio=1.539 wall_makoto_ns=10.795 wall_rust_ns=16.683 wall_ratio=1.541
+CORE fwindows_4 kernel_always/rust core=P pairs=22 cpu_makoto_ns=10.767 cpu_rust_ns=16.597 cpu_ratio=1.539
+KERNEL fwindows_16 rust_never/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=163.410 cpu_rust_ns=135.452 cpu_ratio=0.873 wall_makoto_ns=2349.188 wall_rust_ns=1573.160 wall_ratio=0.484
+CORE fwindows_16 rust_never/rust core=P pairs=10 cpu_makoto_ns=153.810 cpu_rust_ns=132.944 cpu_ratio=0.931
+KERNEL fwindows_16 c/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=36.128 cpu_rust_ns=139.072 cpu_ratio=3.697 wall_makoto_ns=36.133 wall_rust_ns=2140.598 wall_ratio=7.700
+CORE fwindows_16 c/rust core=P pairs=15 cpu_makoto_ns=35.950 cpu_rust_ns=133.225 cpu_ratio=3.698
+KERNEL fwindows_16 always/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=41.036 cpu_rust_ns=137.455 cpu_ratio=3.261 wall_makoto_ns=41.781 wall_rust_ns=3898.798 wall_ratio=9.233
+CORE fwindows_16 always/rust core=P pairs=14 cpu_makoto_ns=40.943 cpu_rust_ns=133.490 cpu_ratio=3.257
+CORE fwindows_16 always/rust core=E pairs=1 cpu_makoto_ns=78.252 cpu_rust_ns=201.348 cpu_ratio=2.573
+KERNEL fwindows_16 hint/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=40.873 cpu_rust_ns=135.393 cpu_ratio=3.268 wall_makoto_ns=67.512 wall_rust_ns=2447.939 wall_ratio=3.274
+CORE fwindows_16 hint/rust core=P pairs=18 cpu_makoto_ns=40.802 cpu_rust_ns=133.357 cpu_ratio=3.271
+KERNEL fwindows_16 in_place/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=37.135 cpu_rust_ns=139.408 cpu_ratio=3.587 wall_makoto_ns=37.138 wall_rust_ns=2011.546 wall_ratio=3.918
+CORE fwindows_16 in_place/rust core=P pairs=20 cpu_makoto_ns=37.060 cpu_rust_ns=136.569 cpu_ratio=3.599
+KERNEL fwindows_16 skip_empty/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=37.908 cpu_rust_ns=137.156 cpu_ratio=3.557 wall_makoto_ns=54.568 wall_rust_ns=2392.126 wall_ratio=3.642
+CORE fwindows_16 skip_empty/rust core=P pairs=16 cpu_makoto_ns=36.662 cpu_rust_ns=134.194 cpu_ratio=3.655
+KERNEL fwindows_16 listed/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=37.059 cpu_rust_ns=137.335 cpu_ratio=3.608 wall_makoto_ns=37.126 wall_rust_ns=1703.577 wall_ratio=5.191
+CORE fwindows_16 listed/rust core=P pairs=19 cpu_makoto_ns=36.884 cpu_rust_ns=133.477 cpu_ratio=3.616
+CORE fwindows_16 listed/rust core=E pairs=1 cpu_makoto_ns=75.493 cpu_rust_ns=166.860 cpu_ratio=2.210
+KERNEL fwindows_16 skip_copy/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=36.322 cpu_rust_ns=141.569 cpu_ratio=3.692 wall_makoto_ns=36.392 wall_rust_ns=1699.152 wall_ratio=5.309
+CORE fwindows_16 skip_copy/rust core=P pairs=18 cpu_makoto_ns=36.215 cpu_rust_ns=136.559 cpu_ratio=3.771
+CORE fwindows_16 skip_copy/rust core=E pairs=1 cpu_makoto_ns=73.359 cpu_rust_ns=168.477 cpu_ratio=2.297
+KERNEL fwindows_16 borrowed/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=41.245 cpu_rust_ns=157.595 cpu_ratio=3.604 wall_makoto_ns=446.717 wall_rust_ns=3020.507 wall_ratio=6.424
+CORE fwindows_16 borrowed/rust core=P pairs=10 cpu_makoto_ns=39.719 cpu_rust_ns=138.041 cpu_ratio=3.447
+KERNEL fwindows_16 borrowed_skip/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=37.492 cpu_rust_ns=149.195 cpu_ratio=3.702 wall_makoto_ns=37.577 wall_rust_ns=2740.258 wall_ratio=30.043
+CORE fwindows_16 borrowed_skip/rust core=P pairs=20 cpu_makoto_ns=37.360 cpu_rust_ns=134.466 cpu_ratio=3.620
+KERNEL fwindows_16 kernel_c/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=25.551 cpu_rust_ns=143.806 cpu_ratio=5.257 wall_makoto_ns=26.562 wall_rust_ns=2430.545 wall_ratio=7.250
+CORE fwindows_16 kernel_c/rust core=P pairs=15 cpu_makoto_ns=25.344 cpu_rust_ns=133.825 cpu_ratio=5.271
+KERNEL fwindows_16 kernel_always/rust pairs=30 ops_per_batch=65536 cpu_makoto_ns=30.025 cpu_rust_ns=138.141 cpu_ratio=4.482 wall_makoto_ns=30.028 wall_rust_ns=2468.660 wall_ratio=5.229
+CORE fwindows_16 kernel_always/rust core=P pairs=19 cpu_makoto_ns=29.895 cpu_rust_ns=133.552 cpu_ratio=4.482

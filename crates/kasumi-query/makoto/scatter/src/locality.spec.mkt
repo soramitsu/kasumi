@@ -1,0 +1,21 @@
+pub fn event(a: u32, b: u32) -> [u32; 4]
+    ensures result[0] <= 1 && result[1] <= 1 && result[2] <= 1 && result[3] <= 1
+    ensures result[0] == 1 <==> a / 64 == b / 64
+    ensures result[1] == 1 <==> a / 8 != b / 8
+    ensures result[2] == 1 <==> a / 1024 != b / 1024
+    ensures result[3] == 1 <==> a / 50000 != b / 50000;
+example event(7, 8) == [1, 1, 0, 0];
+example event(49999, 50000) != [0, 0, 0, 0];
+example event(1023, 1024) == [0, 1, 1, 0];
+pub fn estimate(events: u32, samples: u32, length: u32) -> u32
+    ensures result <= length
+    ensures events > samples ==> result == 0
+    ensures length > 0 ==> result < length;
+example estimate(7, 10, 101) == 70;
+example estimate(17, 16, 101) != 100;
+pub fn driver(length: u32, body: bool, counts: [u32; 4], mixed: u32) -> [u32; 8]
+    ensures result[0] == 0 || result[0] == 100000
+    ensures result[0] == 100000
+        ==> result[1] + result[2] + result[3] + result[4] + result[5] == length;
+example driver(7, true, [3, 5, 1, 0], 1) == [100000, 0, 0, 2, 4, 1, 0, 1];
+example driver(7, false, [3, 5, 1, 0], 1) != [100000, 0, 0, 0, 0, 0, 0, 0];

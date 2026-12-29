@@ -1,0 +1,7 @@
+programs 754 marked 1416 refused 0: inline definitions that reach the marked function: kept 717, left out 0; others changed 0
+  kept: "corpus/cgen/000d684a7407f0a6.json" main::q reaches fn 5
+  kept: "corpus/cgen/01e51aedeb2686cf.json" main::shape reaches fn 5
+  kept: "corpus/cgen/02353abeaaad9c55.json" main::same reaches fn 5
+  kept: "corpus/cgen/039243b50504e959.json" main::find reaches fn 5
+  kept: "corpus/cgen/039243b50504e959.json" main::rank reaches fn 8
+timeout 100 bin/drv-base clear corpus/cgen  4.02s user 0.16s system 20% cpu 20.288 total

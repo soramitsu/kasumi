@@ -40,22 +40,10 @@ pub(crate) async fn initialize_with_storage(
     Ok(())
 }
 
-// Only an actually drained result may cross the acknowledged startup handoff.
-struct Enrolled;
-impl crate::startup_owner::Runtime for Enrolled {
-    fn close(
-        &mut self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = kasumi_types::drain::DrainResult> + Send + '_>,
-    > {
-        Box::pin(async { Ok(()) })
-    }
-}
-
 async fn initialize_owned(
     config: RuntimeConfig,
     storage: crate::runtime_memory::RuntimeStorage,
-) -> Result<Enrolled> {
+) -> Result<crate::startup_owner::Drained<()>> {
     let mut pending = crate::startup_resources::Resources::default();
     let result = crate::startup_preparation::capture("HA node enrollment", async {
         let admission = storage.facade(&config.admission)?;
@@ -98,7 +86,7 @@ async fn initialize_owned(
     .await;
     let drained = crate::startup_owner::finish(&mut pending).await;
     match (result, drained) {
-        (Ok(()), Ok(())) => Ok(Enrolled),
+        (Ok(()), Ok(())) => Ok(crate::startup_owner::Drained(())),
         (Err(error), Ok(())) => Err(error),
         (Ok(()), Err(drain)) => Err(drain.into()),
         (Err(error), Err(drain)) => Err(error.context(drain)),

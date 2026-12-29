@@ -47,6 +47,21 @@ class ReleaseGateTests(unittest.TestCase):
                     self.assertEqual("link-arg=-Wl,-S,-reproducible" in flags, platform == "darwin")
             self.assertEqual(supplied["CARGO_ENCODED_RUSTFLAGS"], '--cfg\x1ffeature="with space"')
 
+    def test_every_build_compiles_the_locked_aws_lc(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, target = Path(temporary) / "source", Path(temporary) / "target"
+            for supplied in ({}, {"AWS_LC_SYS_USE_SYSTEM": "0"}):
+                original = dict(supplied)
+                self.assertEqual(release_gate.locked_crypto_environment(supplied)["AWS_LC_SYS_USE_SYSTEM"], "0")
+                self.assertEqual(release_gate.production_environment(supplied, source, target)
+                                 ["AWS_LC_SYS_USE_SYSTEM"], "0")
+                self.assertEqual(supplied, original)
+            for name, value in (("AWS_LC_SYS_USE_SYSTEM", "1"), ("AWS_LC_SYS_SYSTEM_DIR", "/opt/aws-lc"),
+                                ("AWS_LC_SYS_USE_SYSTEM_x86_64_unknown_linux_gnu", "1"),
+                                ("AWS_LC_SYS_CFLAGS", "-O0")):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "AWS-LC build settings"):
+                    release_gate.production_environment({name: value}, source, target)
+
     def dispatch(self, root, gates, prepare=None):
         """Dispatch gates against a minimal frozen source and keep the record terminal."""
         output = root / "run"
@@ -61,6 +76,17 @@ class ReleaseGateTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), release_gate.terminal_record(record, output):
             release_gate.dispatch_gates(gates, source, output, os.environ.copy(), 5, record, original)
         return output, record
+
+    def test_workspace_thread_limit_does_not_become_a_benchmark_argument(self):
+        command = dict(release_gate.functional_gates(3, sys.executable))["workspace"]
+        self.assertIn("--all-targets", command)
+        self.assertNotIn("--", command)
+        probe = [sys.executable, "-c", "import os; print(os.environ['RUST_TEST_THREADS'])"]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RUST_TEST_THREADS="7"):
+            output, record = self.dispatch(Path(temp), [("workspace", probe), ("clippy", probe)])
+            self.assertEqual(record["status"], "passed")
+            self.assertEqual((output / "workspace.log").read_text().strip(), "2")
+            self.assertEqual((output / "clippy.log").read_text().strip(), "7")
 
     def test_export_must_match_committed_bytes_modes_and_file_set(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -12,6 +12,8 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import threading
+from types import SimpleNamespace
 import unittest
 import uuid
 from unittest.mock import patch
@@ -596,6 +598,78 @@ class SoakTests(DomainFixture):
         with self.assertRaisesRegex(ValueError, "did not complete"):
             soak.membership_completed(authority, [resume], [result("completed")])
         soak.membership_completed(authority * 2, [status, resume], [result("dispatched"), result("completed")])
+
+    def test_earlier_session_rotation_runs_before_an_overdue_backup(self):
+        pending = [(15, "backup"), (22.5, "membership-maintenance")]
+        self.assertEqual(soak.next_action(15.5, pending, 12, 30, 10), soak.RENEWAL)
+        self.assertEqual(soak.next_action(18.5, pending, 18, 30, 10), "backup")
+        self.assertEqual(soak.next_action(18.6, pending, 18, 30, 10), soak.RENEWAL)
+        self.assertIsNone(soak.next_action(19, pending, 24, 30, 10))
+        self.assertEqual(soak.next_action(25, pending, 24, 30, 10), "membership-maintenance")
+        self.assertIsNone(soak.next_action(25, pending, 24, 30, 10))
+        self.assertEqual(pending, [])
+
+    def test_pause_prevents_a_woken_writer_claiming_a_closed_session(self):
+        woke, resume = threading.Event(), threading.Event()
+        original = soak.cycle_requests
+
+        def before_claim(*args):
+            woke.set()
+            if not resume.wait(5):
+                raise ValueError("writer could not resume")
+            return original(*args)
+
+        def unexpected_send(*_):
+            raise AssertionError("a write was sent after pause returned")
+
+        services = SimpleNamespace(elapsed=lambda: 1, send=unexpected_send)
+        run = SimpleNamespace(output=self.root, attempt_id="unit", services=services)
+        with patch.object(soak, "cycle_requests", before_claim):
+            workload = soak.Workload(run, {"collection": "test"}, 0, 60)
+            try:
+                workload.attach("workload", "first")
+                self.assertTrue(woke.wait(5))
+                workload.pause()
+            finally:
+                resume.set()
+                workload.close()
+        self.assertIsNone(workload.error)
+        self.assertEqual(workload.cycle, 0)
+
+    def test_streaming_replay_binds_even_a_late_read_to_its_original_write(self):
+        put = {"id": 0, "status": 0, "document": {"ok": True, "result": {"receipt": {"revision": 3}}}}
+        get = {"id": 1, "status": 0, "document": {"ok": True, "result": {
+            "document": {"body": soak.cycle_body("unit", 0)}}}}
+        write = {"sequence": 0, "session": "first", "line": 0, "sent_elapsed_seconds": .1,
+                 "received_elapsed_seconds": .2, "verdict": "ok"}
+        read = {"sequence": 1, "session": "first", "line": 1, "sent_elapsed_seconds": .3,
+                "received_elapsed_seconds": 1.1, "verdict": "ok"}
+
+        def replay(rows, replies):
+            sessions = [("first", 0, 1.2, iter(replies))]
+            stream = soak.replay_workload(iter(rows), sessions, "unit", "test", 1)
+            return soak.workload_summary(stream, 1, 1)
+
+        beats, counts = replay([write, read], [put, get])
+        self.assertEqual(counts, {"ok": 2, "error": 0, "mismatch": 0})
+        self.assertEqual(beats[-1]["successful_operations"], 1)
+        corrupt = copy.deepcopy(get)
+        corrupt["document"]["result"]["document"]["body"]["cycle"] = False
+        late_beats, counts = replay([write, dict(read, verdict="mismatch")], [put, corrupt])
+        self.assertEqual(late_beats, beats)
+        self.assertEqual(counts, {"ok": 1, "error": 0, "mismatch": 1})
+        for change in ({"line": 0}, {"session": "second"}, {"sent_elapsed_seconds": .1},
+                       {"received_elapsed_seconds": 1.3}, {"sequence": True}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "original session reply"):
+                replay([write, dict(read, **change)], [put, get])
+        with self.assertRaisesRegex(ValueError, "complete write/read cycles"):
+            replay([write], [put])
+        with self.assertRaisesRegex(ValueError, "not all accounted for"):
+            replay([write, read, write], [put, get])
+        with self.assertRaisesRegex(ValueError, "outside the measured interval"):
+            replay([dict(write, sent_elapsed_seconds=1, received_elapsed_seconds=1)], [put])
+        with self.assertRaisesRegex(ValueError, "original session reply"):
+            replay([write, read], [dict(put, document={"ok": True, "result": {}}), get])
 
     def test_heartbeats_count_only_replies_received_before_each_second(self):
         rows = [{"received_elapsed_seconds": second, "verdict": verdict}

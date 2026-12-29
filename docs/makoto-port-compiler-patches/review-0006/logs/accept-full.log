@@ -1,0 +1,6 @@
+opt-level 3: 25782425880 differential cases
+0 failed, {'positive': 132, 'near': 119, 'still': 5, 'corpus': 0}, interpreter cases 8800
+
+real	10m25.068s
+user	1m32.423s
+sys	0m3.312s

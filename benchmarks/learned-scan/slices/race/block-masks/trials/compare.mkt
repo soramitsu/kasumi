@@ -1,0 +1,165 @@
+// Verify all three pilot schedules against the serial full-scan audit.
+fn count_per_trial(tags: bool, prefix: bool, first: bool) -> u64
+    ensures result >= 4096 && result <= 131072
+{
+    if prefix {
+        if first { 8192u64 } else { 32768u64 }
+    } else if tags {
+        32768u64
+    } else if first {
+        4096u64
+    } else {
+        131072u64
+    }
+}
+
+fn starts(tags: bool, first: bool) -> u64
+    ensures result >= 1024 && result <= 32768
+{
+    if !tags { 4096u64 } else if first { 32768u64 } else { 1024u64 }
+}
+
+fn main() -> u8
+    uses io, fs, env
+{
+    let mut data = [[0u64; 12]; 24];
+    let mut audit = [[0u64; 12]; 800];
+    let n = read_csv(
+        1,
+        9,
+        b"scenario,queries,arm,passes,ms,mean_ns,rows,build_rows,postings,digest\n",
+        &mut data,
+    );
+    let m = read_csv(
+        2,
+        11,
+        b"scenario,phase,query,hits,rows,build_rows,planes,evicted,bitmap_postings,driver_postings,driver_rows,digest\n",
+        &mut audit,
+    );
+    let mut user = [0u64; 24];
+    let ok = read_user(&mut user);
+    if n != 24 || m != 800 || !ok {
+        return 19;
+    }
+
+    let tags = data[0][2] == 13;
+    let prefix = data[0][1] == 2;
+    if tags && prefix {
+        return 1;
+    }
+    let arms = [21u64, 13, 17, 15];
+    let width = 8usize;
+    let rounds = 3usize;
+    let mut table = [[0u64; 6]; 8];
+    let mut c = 0usize;
+    while c < width && c < 8
+        invariant c <= 8
+        decreases 8 - c
+    {
+        let first = c < width / 2;
+        let index = if prefix {
+            if first { 1usize } else { 7usize }
+        } else if first {
+            0usize
+        } else {
+            31usize
+        };
+        if index > 31 {
+            return 1;
+        }
+        let keys = (index as u64) + 1;
+        let passes = starts(tags, first);
+        // The final 32 audit rows cover scenario 17 in request order.
+        let a = audit[768 + index];
+        if a[0] != 17 || a[1] != 0 || a[2] != index as u64 || a[3] != 1 {
+            return 2;
+        }
+        let plan = c % 4;
+        let arm = if prefix {
+            arms[plan]
+        } else if tags {
+            13u64
+        } else if plan == 3 {
+            21u64
+        } else {
+            15u64
+        };
+        let setup = if (arm == 21 || arm == 17) && keys > 1 { 200000u64 } else { 100000u64 };
+        let mut cpu = [0u64; 24];
+        let mut wall = [0u64; 24];
+        let mut visits = 0u64;
+        let mut t = 0usize;
+        while t < rounds && t < 6
+            invariant t <= 6
+            decreases 6 - t
+        {
+            if width > 8 || c >= width {
+                return 3;
+            }
+            let pos = t * width + (if t % 2 == 0 { c } else { width - 1 - c });
+            if pos >= 24 {
+                return 4;
+            }
+            let v = data[pos];
+            if v[0] != 17
+                || v[1] != keys
+                || v[2] != arm
+                || v[3] != passes
+                || v[4] > 1000000
+                || v[7] != setup
+                || v[8] != 0
+                || v[9] != a[11]
+                || (t > 0 && v[6] != visits) {
+                return 5;
+            }
+            let count = count_per_trial(tags, prefix, first);
+            if v[5] != (v[4] * 1000000 + count / 2) / count {
+                return 6;
+            }
+            visits = v[6];
+            insert(&mut wall, t, (v[4] * 1000000 + passes / 2) / passes);
+            insert(&mut cpu, t, (user[pos] *% 10000000 +% (passes / 2)) / passes);
+            t = t + 1;
+        }
+        let direct = [21u64, 13056, 4096, 256, 400, 389712, 104784, 197712];
+        let prefix_reads = [6912u64, 257, 265, 30, 49664, 272, 348, 113];
+        let expected = if prefix {
+            prefix_reads[c]
+        } else if !tags {
+            direct[c]
+        } else if first {
+            256u64
+        } else if plan == 0 {
+            328u64
+        } else {
+            12278u64
+        };
+        if visits != expected {
+            return 8;
+        }
+        table[c] = [keys, plan as u64, visits, setup, median(&wall, rounds), median(&cpu, rounds)];
+        c = c + 1;
+    }
+    print_str("queries,plan,rows,setup_rows,median_elapsed_ns,median_user_ns");
+    println();
+    let mut k = 0usize;
+    while k < width && k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        let mut j = 0usize;
+        while j < 6
+            invariant j <= 6
+            decreases 6 - j
+        {
+            if j > 0 {
+                print_str(",");
+            }
+            print_uint(table[k][j]);
+            j = j + 1;
+        }
+        println();
+        k = k + 1;
+    }
+    0
+}

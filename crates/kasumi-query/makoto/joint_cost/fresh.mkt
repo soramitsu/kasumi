@@ -1,0 +1,98 @@
+// F150. The last field is the driver. Inside a tile the high half
+// indicators form an even or odd parity table with fixed projections.
+fn freshjoint_dimensions(s: usize) -> usize {
+    if s < 16 { 3usize } else { 4usize }
+}
+fn freshjoint_base(s: usize) -> u32 {
+    71000000 + ((s % 20) as u32) * 100000
+}
+fn freshjoint_split(k: u32, copies: u32) -> bool {
+    k / 3125 != (k +% copies -% 1) / 3125
+}
+fn freshjoint_record(id: usize, s: usize) -> [u32; 4] {
+    let base = freshjoint_base(s);
+    let i = (id % 100000) as u32;
+    let c = if s < 16 { 2u32 } else { 4u32 };
+    let tile = i / (2 * c);
+    let shift = other_draw(74000000 + ((s / 2 % 10) as u32) * 30000 +% tile);
+    let slot = (i + shift) % (2 * c);
+    let a = slot % 2;
+    let b = (slot / 2) % 2;
+    let d = slot / c;
+    let stride = if s < 14 {
+        1u32
+    } else if s < 16 {
+        19997u32
+    } else if s < 18 {
+        4167u32
+    } else {
+        73u32
+    };
+    let x = (c *% tile *% 41) % 50000;
+    let y = (c *% tile *% 167) % 50000;
+    let z = (c *% tile *% 503) % 50000;
+    let w = (c *% tile *% stride) % 50000;
+    // A repeated key can cross a 3125-rank bucket edge. Preserve the
+    // entire tile at those edges, even the posting ties broken by row ID.
+    let edge = freshjoint_split(x, c)
+        || freshjoint_split(y, c)
+        || freshjoint_split(w, c)
+        || (s >= 16 && freshjoint_split(z, c));
+    let flip = if edge { 0u32 } else { (s % 2) as u32 };
+    let first = base +% x +% 50000 *% a;
+    let last = base +% w +% 50000 *% d;
+    if s < 16 {
+        let second = base +% y +% 50000 *% ((a +% d +% flip) % 2);
+        return [first, second, last, 0];
+    }
+    let second = base +% y +% 50000 *% b;
+    let third = base +% z +% 50000 *% ((a +% b +% d +% flip) % 2);
+    [first, second, third, last]
+}
+fn freshjoint_query(j: usize, s: usize) -> [u32; 8] {
+    let q = j % 16;
+    let base = freshjoint_base(s);
+    let hi = base +% 99999;
+    let mut lo = base;
+    let mut end = hi;
+    if q == 0 {
+        lo = base +% 45000;
+        end = lo;
+    } else if q == 2 {
+        lo = base +% 100100;
+        end = base +% 100200;
+    } else if q != 15 {
+        let widths = [
+            0u32,
+            3072,
+            0,
+            6144,
+            9376,
+            12500,
+            15624,
+            18752,
+            21876,
+            25000,
+            28124,
+            31248,
+            37500,
+            43752,
+            48124,
+            0,
+        ];
+        let d = (q % 2) as u32;
+        let a = ((q / 2) % 2) as u32;
+        let x = base +% 50000 *% a;
+        let y = base +% 50000 *% ((a + d) % 2);
+        lo = base +% 50000 *% d;
+        end = lo +% widths[q] -% 1;
+        if s < 16 {
+            return [x, x +% 49999, y, y +% 49999, lo, end, 0, 0];
+        }
+        return [x, x +% 49999, y, y +% 49999, base, base +% 49999, lo, end];
+    }
+    if s < 16 {
+        return [base, hi, base, hi, lo, end, 0, 0];
+    }
+    return [base, hi, base, hi, base, hi, lo, end];
+}

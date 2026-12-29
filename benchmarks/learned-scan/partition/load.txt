@@ -1,0 +1,5 @@
+ 9:27  up 3 days, 23:19, 20 users, load averages: 103.45 117.50 115.23
+ 9:29  up 3 days, 23:20, 20 users, load averages: 86.87 108.75 112.11
+ 9:30  up 3 days, 23:22, 20 users, load averages: 79.74 101.46 109.03
+ 9:31  up 3 days, 23:23, 20 users, load averages: 80.23 97.79 107.18
+ 9:31  up 3 days, 23:23, 20 users, load averages: 77.60 95.12 105.82

@@ -1,0 +1,11 @@
+pub fn agree(a: &[u8], b: &[u8], start: usize, k: usize, n: usize) -> usize {
+    let mut i = start;
+    while i < a.len() && i < b.len() && (i as BigUint) + (k as BigUint) < (n as BigUint)
+        invariant n <= k ==> i == start
+        decreases a.len() - i
+    {
+        if a[i] != b[i] { return i; }
+        i += 1;
+    }
+    i
+}

@@ -1,0 +1,87 @@
+--- a/online/src/online.mkt
++++ b/online/src/online.mkt
+@@ -372,7 +372,7 @@
+ {
+     let mut header = state[0];
+     if header[34] == 3 {
+-        work[3] = if pool.len() > 18 { 19u64 } else { 18u64 };
++        work[3] = point_slots(pool.len());
+         header[34] = 2;
+         state[0] = header;
+     }
+@@ -1398,7 +1398,7 @@
+ {
+     let mut info = state[0];
+     let first = info[34] == 2;
+-    work[2] = if pool.len() >= 21 { 21u64 } else if pool.len() > 18 { 19u64 } else { 18u64 };
++    work[2] = point_slots(pool.len());
+     if first {
+         let valid = build_links(
+             &rows,
+@@ -1648,11 +1648,7 @@
+         let ok = point_select(&rows, &tail, q[0], &mut state, &mut pool, &mut mask, &mut work);
+         return ok;
+     }
+-    work[2] = if header[34] == 3 {
+-        if pool.len() > 18 { 19u64 } else { 18u64 }
+-    } else {
+-        header[35] as u64
+-    };
++    work[2] = if header[34] == 3 { point_slots(pool.len()) } else { header[35] as u64 };
+     let mut w = 0usize;
+     while w < mask.len()
+         invariant w <= mask.len()
+@@ -2078,4 +2074,8 @@
+         }
+     }
+     true
++}
++
++fn point_slots(cap: usize) -> u64 {
++    if cap >= 21 { 21u64 } else if cap > 18 { 19u64 } else { 18u64 }
+ }
+--- a/online/checks/src/main.mkt
++++ b/online/checks/src/main.mkt
+@@ -376,7 +376,14 @@
+     if !boundaries() {
+         return 6;
+     }
+-    if !points(18) || !points(19) || !points(25) || !points(37) || !points(38) || !points(40) {
++    if !points(18)
++        || !points(19)
++        || !points(20)
++        || !points(21)
++        || !points(25)
++        || !points(37)
++        || !points(38)
++        || !points(40) {
+         return 8;
+     }
+     if !nearby_points() {
+@@ -413,7 +420,7 @@
+         return 18;
+     }
+     print_str(
+-        "Passed 131072 grid, 16512 mixed-domain, 128 drift, 392 clipped, 24576 boundary, 4608 point-transition, 272 clustered equality, 512 clustered, 1024 link-page, 36 first-key, 128 scattered point, 432 compact range, 16 long-chain, 288 grouped, 96 zero-slot and 328 fingerprint queries, plus shape and size checks.",
++        "Passed 131072 grid, 16512 mixed-domain, 128 drift, 392 clipped, 24576 boundary, 6144 point-transition, 272 clustered equality, 512 clustered, 1024 link-page, 36 first-key, 128 scattered point, 432 compact range, 16 long-chain, 288 grouped, 96 zero-slot and 328 fingerprint queries, plus shape and size checks.",
+     );
+     println();
+     0
+@@ -1015,7 +1022,7 @@
+ fn points(cap: usize) -> bool
+     requires cap >= 18 && cap <= 40
+ {
+-    let slots = if cap > 18 { 19u64 } else { 18u64 };
++    let slots = if cap >= 21 { 21u64 } else if cap > 18 { 19u64 } else { 18u64 };
+     // Force a bucket collision with 67. The full value must decide the hit.
+     let mut other = 67u32;
+     let mut pos = 1u32;
+@@ -1024,7 +1031,7 @@
+         decreases 32768 - pos
+     {
+         let x = pos;
+-        if x != 67 && (x *% 2654435761u32) >> 20 == (67u32 *% 2654435761u32) >> 20 {
++        if x != 67 && (x *% 2654435761u32) >> 19 == (67u32 *% 2654435761u32) >> 19 {
+             other = x;
+         }
+         pos = pos + 1;

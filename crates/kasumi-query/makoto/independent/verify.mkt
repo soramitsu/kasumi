@@ -1,0 +1,204 @@
+// Native audit for depend.mkt. Check complete per-key histograms by
+// factoring each key into one tile rank and one bin within that tile.
+fn depend_check_keys(s: usize, n: usize) -> bool
+    requires s >= 12 && s < 20 && n >= 3 && n <= 4
+{
+    let base = 61000000 + (s as u32) * 100000;
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        let mut ranks = [false; 3125];
+        let mut tile = 0usize;
+        while tile < 3125
+            invariant tile <= 3125
+            decreases 3125 - tile
+        {
+            let first = depend_record(32 * tile, s);
+            let rank = ((first[d] -% base) % 3125) as usize;
+            if rank >= 3125 || ranks[rank] {
+                return false;
+            }
+            ranks[rank] = true;
+            let mut left = [false; 32];
+            let mut right = [false; 32];
+            let mut i = 0usize;
+            while i < 32
+                invariant i <= 32
+                decreases 32 - i
+            {
+                let x = depend_record(32 * tile + i, s);
+                let y = depend_record(32 * tile + i, s + 1);
+                let a = x[d] -% base;
+                let b = y[d] -% base -% 100000;
+                if a >= 100000
+                    || b >= 100000
+                    || a % 3125 != rank as u32
+                    || b % 3125 != rank as u32 {
+                    return false;
+                }
+                let l = (a / 3125) as usize;
+                let r = (b / 3125) as usize;
+                if l >= 32 || r >= 32 || left[l] || right[r] {
+                    return false;
+                }
+                if (d == 0 && l + r != 31) || (d > 0 && a != b) {
+                    return false;
+                }
+                left[l] = true;
+                right[r] = true;
+                i = i + 1;
+            }
+            tile = tile + 1;
+        }
+        d = d + 1;
+    }
+    true
+}
+
+// Scan all rows directly. Check every range size, driver membership,
+// the first rejection stage and the intended change in selectivity.
+fn depend_replay(s: usize, n: usize, q: usize) -> [u64; 2]
+    requires s >= 12 && s < 20 && n >= 3 && n <= 4 && q < 16
+{
+    let a = depend_query(q, s);
+    let b = depend_query(q, s + 1);
+    let fail = [100001u64; 2];
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        if a[2 * d] > a[2 * d + 1]
+            || a[2 * d] +% 100000 != b[2 * d]
+            || a[2 * d + 1] +% 100000 != b[2 * d + 1] {
+            return fail;
+        }
+        d = d + 1;
+    }
+    let mut left = [0u64; 4];
+    let mut right = [0u64; 4];
+    let mut hits = [0u64; 2];
+    let mut i = 0usize;
+    while i < 100000
+        invariant i <= 100000
+        decreases 100000 - i
+    {
+        let x = depend_record(i, s);
+        let y = depend_record(i, s + 1);
+        let mut ok_x = true;
+        let mut ok_y = true;
+        let mut j = 0usize;
+        while j < n
+            invariant j <= n
+            decreases n - j
+        {
+            let px = x[j] >= a[2 * j] && x[j] <= a[2 * j + 1];
+            let py = y[j] >= b[2 * j] && y[j] <= b[2 * j + 1];
+            if px {
+                left[j] = left[j] +% 1;
+            }
+            if py {
+                right[j] = right[j] +% 1;
+            }
+            if j > 0 && px != py {
+                return fail;
+            }
+            ok_x = ok_x && px;
+            ok_y = ok_y && py;
+            if j + 1 == n && px && (!ok_x || (!ok_y && y[0] >= b[0] && y[0] <= b[1])) {
+                return fail;
+            }
+            j = j + 1;
+        }
+        if ok_x {
+            hits[0] = hits[0] +% 1;
+        }
+        if ok_y {
+            hits[1] = hits[1] +% 1;
+        }
+        i = i + 1;
+    }
+    let rows = left[n - 1];
+    if left != right || hits[0] != rows {
+        return fail;
+    }
+    if q == 0 || q == 2 || q == 15 {
+        let expected = if q == 0 { 1u64 } else if q == 2 { 0u64 } else { 100000u64 };
+        if rows != expected || hits[1] != rows {
+            return fail;
+        }
+    } else {
+        if hits[1] >= rows {
+            return fail;
+        }
+        let mut f = 0usize;
+        while f < n
+            invariant f <= n
+            decreases n - f
+        {
+            let width = (a[2 * f + 1] as u64) -% (a[2 * f] as u64) +% 1;
+            if width != left[f] || (f + 1 < n && width <= rows) {
+                return fail;
+            }
+            f = f + 1;
+        }
+    }
+    hits
+}
+
+fn main() -> u8
+    uses io
+{
+    print_str("scenario,q,hits");
+    println();
+    let mut s = 12usize;
+    while s < 20
+        invariant s >= 12 && s <= 21
+        decreases 21 - s
+    {
+        let n = depend_dimensions(s);
+        if n < 3 || n > 4 || depend_dimensions(s + 1) != n {
+            return 1;
+        }
+        if !depend_check_keys(s, n) {
+            return 2;
+        }
+        let mut rows = [[0u64; 2]; 16];
+        let mut q = 0usize;
+        while q < 16
+            invariant q <= 16
+            decreases 16 - q
+        {
+            let pair = depend_replay(s, n, q);
+            if pair[0] > 100000 {
+                return 3;
+            }
+            rows[q] = pair;
+            q = q + 1;
+        }
+        let mut p = 0usize;
+        while p < 2
+            invariant p <= 2
+            decreases 2 - p
+        {
+            let mut j = 0usize;
+            while j < 16
+                invariant j <= 16
+                decreases 16 - j
+            {
+                print_uint((s + p) as u64);
+                print_str(",");
+                print_uint(j as u64);
+                print_str(",");
+                print_uint(rows[j][p]);
+                println();
+                j = j + 1;
+            }
+            p = p + 1;
+        }
+        s = s + 2;
+    }
+    0
+}

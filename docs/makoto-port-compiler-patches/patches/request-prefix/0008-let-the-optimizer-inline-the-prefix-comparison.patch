@@ -1,0 +1,351 @@
+diff --git a/crates/kamotsu/tests/word_prefix.rs b/crates/kamotsu/tests/word_prefix.rs
+new file mode 100644
+index 0000000..019226e
+--- /dev/null
++++ b/crates/kamotsu/tests/word_prefix.rs
+@@ -0,0 +1,226 @@
++//! The guarded prefix entry gives the interpreter's answer on every slice.
++//!
++//! The interpreter runs the checked program and is the reference for the C export and all
++//! inline Rust. A missing slice, or one shorter than the word, stands for the zero word.
++//! Forcing the comparison out of line, as the emitter once did, must not change an answer.
++mod common;
++use makoto_cgen::{Mode, emit_library_bundle, target::Target};
++use makoto_core::{FnId, IntTy, Program};
++use makoto_front::{LanguageProfile, Options, check_linked_package_as};
++use makoto_interp::{Interpreter, Outcome, Value};
++use std::{fmt::Write as _, fs, path::Path, process::Command};
++
++/// Keys with and without a high bit, one that reads the same from both ends, and the limits.
++const KEYS: [(IntTy, u64); 9] = [
++    (IntTy::U16, 0x2f76),
++    (IntTy::U16, 1),
++    (IntTy::U16, 0xffff),
++    (IntTy::U32, 0x2f76_616c),
++    (IntTy::U32, 0x8000_0000),
++    (IntTy::U32, 0x2f76_762f),
++    (IntTy::U64, 0x2f76_616c_7565_732f),
++    (IntTy::U64, 0x8000_0000_0000_0005),
++    (IntTy::U64, u64::MAX),
++];
++const FLAGS: [u8; 4] = [0, 1, 2, 255];
++
++/// The zero word first, then the key, its neighbors in every bit, and unrelated words.
++fn words(ty: IntTy, key: u64) -> Vec<u64> {
++    let max = ty.max() as u64;
++    let shift = 64 - ty.bits();
++    let mut words = vec![0, key, 1, max, max - 1, key.swap_bytes() >> shift];
++    words.extend((0..ty.bits()).map(|bit| key ^ 1 << bit));
++    let mut state = 0x9e37_79b9_7f4a_7c15u64;
++    words.extend((0..200).map(|_| {
++        state ^= state << 13;
++        state ^= state >> 7;
++        state ^= state << 17;
++        state >> shift
++    }));
++    words
++}
++
++fn run(mut compiler: Command, exe: &Path) {
++    let build = compiler.arg("-o").arg(exe).output().unwrap();
++    assert!(
++        build.status.success(),
++        "{}",
++        String::from_utf8_lossy(&build.stderr)
++    );
++    let out = Command::new(exe).output().unwrap();
++    assert!(
++        out.status.success(),
++        "{}",
++        String::from_utf8_lossy(&out.stderr)
++    );
++}
++
++#[test]
++fn guarded_prefixes_have_the_interpreters_answer_for_every_length() {
++    let mut source = String::from("fn main() {}\n");
++    for (i, (ty, key)) in KEYS.into_iter().enumerate() {
++        writeln!(
++            source,
++            "pub fn key{i}(flag: u8, x: {}) -> u8 {{ if flag == 0 || x == {key} {{ 1 }} else {{ 0 }} }}",
++            ty.name()
++        )
++        .unwrap();
++    }
++    let p: Program = check_linked_package_as(
++        LanguageProfile::V0_2,
++        &[("src/main.mkt", source.as_bytes())],
++        &Options {
++            package: "word-prefix".into(),
++            granted: None,
++        },
++        &[],
++    )
++    .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}"))
++    .program;
++    let library =
++        emit_library_bundle(&p, Mode::Release, &["main".into()].into(), Target::Portable).unwrap();
++    let interpreter = Interpreter::new(&p).unwrap();
++    let mut c = format!("{}\n#include <stdio.h>\n", library.source);
++    let mut rust = String::new();
++    let (mut c_main, mut rust_main) = (String::new(), String::new());
++    for (i, (ty, key)) in KEYS.into_iter().enumerate() {
++        let name = format!("key{i}");
++        let id = FnId(p.fns.iter().position(|f| f.name.name == name).unwrap() as u32);
++        let words = words(ty, key);
++        let inputs: Vec<_> = words
++            .iter()
++            .flat_map(|&word| {
++                FLAGS.map(|flag| {
++                    let flag = Value::Int(flag.into(), IntTy::U8);
++                    (vec![flag, Value::Int(word.into(), ty)], Vec::new())
++                })
++            })
++            .collect();
++        let runs = interpreter.run_function_batch(id, &inputs).unwrap();
++        let tags: Vec<_> = runs
++            .into_iter()
++            .map(|run| match run.outcome {
++                Outcome::Returned(Value::Int(tag, _)) => tag,
++                other => panic!("{other:?}"),
++            })
++            .collect();
++        assert!(tags.contains(&0) && tags[4..8] == [1; 4], "{name}");
++
++        let rows: Vec<_> = words.iter().zip(tags.chunks(FLAGS.len())).collect();
++        let bits = ty.bits();
++        writeln!(c, "static const uint64_t {name}[][5] = {{").unwrap();
++        for (word, tags) in &rows {
++            let tags: Vec<_> = tags.iter().map(i128::to_string).collect();
++            writeln!(c, "{{{word}ull, {}}},", tags.join(", ")).unwrap();
++        }
++        writeln!(c, "}};").unwrap();
++        writeln!(
++            c_main,
++            "for (size_t i = 0; i < sizeof {name} / sizeof *{name}; i++)
++                for (size_t f = 0; f < 4; f++)
++                    if (mk_fn{}(flags[f], (uint{bits}_t){name}[i][0]) != {name}[i][f + 1]) {{
++                        fprintf(stderr, \"{name} case %zu\\n\", i);
++                        return 1;
++                    }}",
++            id.0
++        )
++        .unwrap();
++
++        let end = format!("_4main_{name}");
++        let (symbol, code) = library
++            .rust_inline
++            .iter()
++            .find(|(k, _)| k.ends_with(&end))
++            .expect(&name);
++        let outlined = code.replacen(
++            "#[inline]\n    fn matches",
++            "#[inline(never)]\n    fn matches",
++            1,
++        );
++        assert_ne!(&outlined, code, "{code}");
++        let ty = ty.name();
++        writeln!(
++            rust,
++            "mod {name} {{\n{code}\n}}\nmod outlined_{name} {{\n{outlined}\n}}
++            static {}: &[({ty}, [u8; 4])] = &{rows:?};",
++            name.to_uppercase()
++        )
++        .unwrap();
++        writeln!(
++            rust_main,
++            "{{
++                use {name}::{{{symbol} as byte, prefix_{symbol} as prefix}};
++                use outlined_{name}::prefix_{symbol} as outlined;
++                const WIDTH: usize = size_of::<{ty}>();
++                let rows = {table};
++                assert_eq!(rows[0].0, 0);
++                let mut slices: Vec<(Option<&[u8]>, [u8; 4])> = vec![(None, rows[0].1)];
++                // An odd start in the buffer, and other bytes on both sides of the word.
++                let buffers: Vec<_> = rows.iter().map(|(word, _)| {{
++                    let mut buffer = vec![!word.to_be_bytes()[0]];
++                    buffer.extend(word.to_be_bytes());
++                    buffer.extend((0..9).map(|i| (*word as u8).wrapping_add(i)));
++                    buffer
++                }}).collect();
++                for (buffer, (word, tags)) in buffers.iter().zip(rows) {{
++                    for (flag, tag) in FLAGS.into_iter().zip(tags) {{
++                        assert_eq!(byte(flag, *word), *tag, \"{name} {{flag}} {{word}}\");
++                    }}
++                    for n in 0..buffer.len() {{
++                        let tags = if n < WIDTH {{ rows[0].1 }} else {{ *tags }};
++                        slices.push((Some(&buffer[1..][..n]), tags));
++                    }}
++                }}
++                for &(slice, tags) in &slices {{
++                    for flag in [false, true] {{
++                        let mut calls = 0;
++                        let result = prefix(flag, || {{ calls += 1; slice }});
++                        let case = (\"{name}\", flag, slice);
++                        assert_eq!(calls, i32::from(flag), \"{{case:?}}\");
++                        assert_eq!(u8::from(result), tags[usize::from(flag)], \"{{case:?}}\");
++                        assert_eq!(result, outlined(flag, || slice), \"{{case:?}}\");
++                    }}
++                }}
++                // The same answers when one loop tests all slices.
++                for flag in [false, true] {{
++                    let hits = slices.iter().filter(|(s, _)| prefix(flag, || *s)).count();
++                    let tags: usize = slices.iter().map(|(_, t)| usize::from(t[usize::from(flag)])).sum();
++                    assert_eq!(hits, tags);
++                }}
++            }}",
++            table = name.to_uppercase()
++        )
++        .unwrap();
++    }
++
++    let dir = common::Dir::new("word-prefix");
++    let exe = dir.path().join("case");
++    let unit = dir.path().join("case.c");
++    fs::write(
++        &unit,
++        format!(
++            "{c}int main(void) {{\nstatic const uint8_t flags[] = {{0, 1, 2, 255}};\n{c_main}return 0;\n}}\n"
++        ),
++    )
++    .unwrap();
++    for flags in [["-O2", "-fwrapv"], ["-O1", "-fsanitize=address,undefined"]] {
++        let mut cc = Command::new("cc");
++        cc.args(["-std=c11", "-fno-strict-aliasing"])
++            .args(flags)
++            .arg(&unit);
++        run(cc, &exe);
++    }
++    let unit = dir.path().join("case.rs");
++    fs::write(
++        &unit,
++        format!("{rust}const FLAGS: [u8; 4] = {FLAGS:?};\nfn main() {{\n{rust_main}}}\n"),
++    )
++    .unwrap();
++    for level in ["-Copt-level=0", "-Copt-level=3", "-Copt-level=s"] {
++        let mut rustc = Command::new("rustc");
++        rustc
++            .args(["--edition=2024", "-Awarnings", level])
++            .arg(&unit);
++        run(rustc, &exe);
++    }
++}
+diff --git a/crates/makoto-cgen/src/emission_tests/predicate.rs b/crates/makoto-cgen/src/emission_tests/predicate.rs
+index cf9a8f5..6e2d0b0 100644
+--- a/crates/makoto-cgen/src/emission_tests/predicate.rs
++++ b/crates/makoto-cgen/src/emission_tests/predicate.rs
+@@ -406,6 +406,80 @@ fn guarded_prefix_is_lazy_and_matches_big_endian_words() {
+     run("guarded-prefix", &format!("fn main() {{ {checks} }}"));
+ }
+ 
++#[test]
++fn guarded_prefix_only_hints_at_inlining_its_comparison() {
++    for (ty, width, key) in [
++        ("u16", 2, "12150"),
++        ("u32", 4, "287454020"),
++        ("u64", 8, "3420028085488415535"),
++    ] {
++        let (name, code) = emit(&format!(
++            "pub fn query(flag: u8, x: {ty}) -> u8 {{ if flag == 0 || x == {key} {{ 1 }} else {{ 0 }} }}"
++        ));
++        // A call per test costs a loop more than the comparison does.
++        let entry = format!(
++            "#[inline(always)]
++#[allow(dead_code)]
++pub fn prefix_{name}<'a>(v0: bool, v1: impl FnOnce() -> Option<&'a [u8]>) -> bool {{
++    #[inline]
++    fn matches(b: &[u8]) -> bool {{
++        b.first_chunk::<{width}>().is_some_and(|h| *h == {key}{ty}.to_be_bytes())
++    }}
++    !v0 || v1().is_some_and(matches)
++}}
++"
++        );
++        assert_eq!(code.matches(&entry).count(), 1, "{code}");
++        assert_eq!(code.matches("fn matches(").count(), 1, "{code}");
++        assert!(!code.contains("#[inline(never)]"), "{code}");
++    }
++}
++
++#[test]
++fn guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word() {
++    let source = "pub fn t(f: u8, x: u64) -> u8 { if f == 0 || x == 8 { 1 } else { 0 } }";
++    let absent = |source: &str| {
++        let (_, code) = emit(source);
++        assert!(!code.contains("pub fn prefix_"), "{source}");
++        assert!(!code.contains("fn matches("), "{source}");
++    };
++    assert!(emit(source).1.contains("pub fn prefix_"));
++    for (from, to) in [
++        ("f: u8", "f: u16"),
++        ("f: u8", "f: i8"),
++        ("x: u64", "x: u8"),
++        ("x: u64", "x: i64"),
++        ("x: u64", "x: i32"),
++        ("f: u8, x: u64", "x: u64, f: u8"),
++        ("x: u64)", "x: u64, y: u64)"),
++        ("-> u8", "-> u16"),
++        ("f == 0", "f != 0"),
++        ("f == 0", "f == 1"),
++        ("f == 0", "f <= 0"),
++        ("||", "&&"),
++        ("x == 8", "x == 0"),
++        ("x == 8", "x != 8"),
++        ("x == 8", "x >= 8"),
++        ("x == 8", "x +% 1 == 8"),
++        ("x == 8", "x == 8 || x == 9"),
++        ("f == 0 || x == 8", "x == 8 || f == 0"),
++        ("f == 0 || x == 8", "x == 8"),
++        ("f == 0 || x == 8", "(if f == 0 { false } else { x == 8 })"),
++        ("{ 1 }", "{ 0 }"),
++        ("{ 1 }", "{ 2 }"),
++        ("{ 0 }", "{ f }"),
++    ] {
++        let changed = source.replacen(from, to, 1);
++        assert_ne!(changed, source);
++        absent(&changed);
++    }
++    // The other guarded forms take words, not bytes to compare.
++    absent("pub fn t(x: u64, y: u64, f: u8) -> u8 { if f == 1 && x <= y / 2 { 1 } else { 0 } }");
++    absent(
++        "pub fn t(x: u64, f: u8, y: u64) -> u8 { if x >= 1 && x <= 8 && f == 0 && y != 0 { 1 } else { 0 } }",
++    );
++}
++
+ #[test]
+ fn guarded_range_preserves_word_bounds_flag_and_nonzero_test() {
+     let mut checks = String::new();
+diff --git a/crates/makoto-cgen/src/guarded_predicate.rs b/crates/makoto-cgen/src/guarded_predicate.rs
+index be0c2ae..8e788d5 100644
+--- a/crates/makoto-cgen/src/guarded_predicate.rs
++++ b/crates/makoto-cgen/src/guarded_predicate.rs
+@@ -122,10 +122,10 @@ impl Guarded {
+                 let width = word.bits() / 8;
+                 let ty = word.name();
+                 code.begin(&format!("pub fn prefix_{name}<'a>(v0: bool, v1: impl FnOnce() -> Option<&'a [u8]>) -> bool"));
+-                // Keep the bypass and absence checks small. Materialize
+-                // the key only inside the fixed-width comparison, shared
+-                // across all callers of this entry.
+-                code.line("#[inline(never)]");
++                // Share one copy of the comparison across the callers that
++                // leave it out of line. A loop testing many slices needs it
++                // inline to keep the key in a register, so only hint.
++                code.line("#[inline]");
+                 code.begin("fn matches(b: &[u8]) -> bool");
+                 code.line(format!(
+                     "b.first_chunk::<{width}>().is_some_and(|h| *h == {key}{ty}.to_be_bytes())"
+diff --git a/kotowari/05-toolchain.md b/kotowari/05-toolchain.md
+index bf43ffa..1e5310b 100644
+--- a/kotowari/05-toolchain.md
++++ b/kotowari/05-toolchain.md
+@@ -1150,7 +1150,9 @@ unsigned 16-, 32- or 64-bit words.
+   slice. A false flag returns true without invoking the callback.
+   Otherwise it calls once and compares the first word's bytes with
+   the big-endian representation of `K`. Missing or short slices stand
+-  for a zero word. The comparison ignores trailing bytes.
++  for a zero word. The comparison ignores trailing bytes. It is a
++  private helper with an inlining hint, so the Rust optimizer decides
++  for each caller whether to copy or call it.
+ - For `flag == 1 && x <= y / K` with a positive literal,
+   `predicate_<symbol>` takes two words of the same width followed by a
+   Boolean flag. It evaluates the quotient only on the true path.

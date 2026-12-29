@@ -1,0 +1,84 @@
+// Test every address against the inverse permutation. Compare all rows
+// and all query bounds after removing the 100,000-tick domain shift.
+fn unshuffle(i: u32, family: u32) -> u32
+    ensures result < 100000
+{
+    let seed = 33000000 + (family % 4) * 100000;
+    let mut a = i % 100;
+    let mut b = (i / 100) % 1000;
+    a = (a + 10000 - other_draw(seed + 30000 + b)) % 100;
+    b = (b + 10000 - other_draw(seed + 20000 + a)) % 1000;
+    a = (a + 10000 - other_draw(seed + 10000 + b)) % 100;
+    b = (b + 10000 - other_draw(seed + a)) % 1000;
+    100 * b + a
+}
+
+fn main() -> u8
+    uses io
+{
+    let mut s = 12usize;
+    while s < 20
+        invariant s <= 21
+        decreases 21 - s
+    {
+        let n = hold_dimensions(s);
+        if n < 3 || n > 4 || n != hold_dimensions(s + 1) {
+            return 1;
+        }
+        let mut q = 0usize;
+        while q < 16
+            invariant q <= 16
+            decreases 16 - q
+        {
+            let x = hold_query(q, s);
+            let y = hold_query(q, s + 1);
+            let mut d = 0usize;
+            while d < 2 * n
+                invariant d <= 2 * n
+                decreases 2 * n - d
+            {
+                if (x[d] as u64) + 100000 != (y[d] as u64) {
+                    return 2;
+                }
+                d = d + 1;
+            }
+            q = q + 1;
+        }
+        let family = ((s / 2) % 4) as u32;
+        let mut i = 0usize;
+        while i < 100000
+            invariant i <= 100000
+            decreases 100000 - i
+        {
+            let k = hold_shuffle(i as u32, family);
+            if unshuffle(k, family) != (i as u32) {
+                return 3;
+            }
+            let x = hold_record(k as usize, s);
+            let y = hold_record(i, s + 1);
+            let mut d = 0usize;
+            while d < n
+                invariant d <= n
+                decreases n - d
+            {
+                if (x[d] as u64) + 100000 != (y[d] as u64) {
+                    return 4;
+                }
+                d = d + 1;
+            }
+            i = i + 1;
+        }
+        print_uint(s as u64);
+        print_str(",");
+        print_uint((s + 1) as u64);
+        print_str(",");
+        print_uint(n as u64);
+        print_str(",");
+        print_uint(i as u64);
+        print_str(",");
+        print_uint(q as u64);
+        println();
+        s = s + 2;
+    }
+    0
+}

@@ -7,8 +7,8 @@ from rust_source import ROOT, Cursor, body, read, write_or_check
 
 
 def generate():
-    position(read('crates/kasumi-client/build.rs'), 'tonic_prost_build::configure().compile_with_config('
-             'config, &["proto/kasumi.proto"], &["proto"], )?;')
+    position(read('crates/kasumi-client/build.rs'), 'tonic_prost_build::configure().build_transport(false)'
+             '.compile_with_config(config, &["proto/kasumi.proto"], &["proto"])?;')
     proto = read('crates/kasumi-client/proto/kasumi.proto')
     records = sorted(proto_signatures())
     lock = tomllib.loads((ROOT / 'Cargo.lock').read_text())['package']

@@ -1,0 +1,46 @@
+pub fn ranks(limited: u8, head: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> limited == 0 || head == 3420028085488415535;
+example ranks(0, 0) == 1;
+example ranks(0, 18446744073709551615) == 1;
+example ranks(1, 3420028085488415535) == 1;
+example ranks(1, 3420028085488415534) != 1;
+example ranks(1, 0) == 0;
+
+pub fn complete(n: u64, universe: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> n == 0 || n == universe;
+example complete(0, 0) == 1;
+example complete(0, 9) == 1;
+example complete(9, 9) == 1;
+example complete(8, 9) != 1;
+example complete(10, 9) == 0;
+
+pub fn within(cost: u64, budget: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> cost <= budget;
+example within(0, 0) == 1;
+example within(99, 100) == 1;
+example within(101, 100) != 1;
+example within(8256, 8256) == 1;
+example within(8256, 8255) == 0;
+example within(18446744073709551615, 18446744073709551614) == 0;
+example within(18446744073709551615, 18446744073709551615) == 1;
+
+pub fn selective(n: u64, universe: u64, ranked: u8) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> ranked == 1 && 2 * n <= universe;
+example selective(10, 20, 1) == 1;
+example selective(10, 19, 1) != 1;
+example selective(1, 20, 0) == 0;
+example selective(9223372036854775807, 18446744073709551615, 1) == 1;
+example selective(9223372036854775808, 18446744073709551615, 1) == 0;
+
+pub fn small_page(ids: u64) -> u8
+    ensures ids <= 1024 ==> result == 1
+    ensures ids > 1024 ==> result == 0;
+example small_page(0) == 1;
+example small_page(1023) == 1;
+example small_page(1024) == 1;
+example small_page(1025) != 1;
+example small_page(18446744073709551615) == 0;

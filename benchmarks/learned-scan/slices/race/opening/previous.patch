@@ -1,0 +1,108 @@
+--- online/src/online.mkt
++++ online/src/online.mkt
+@@ -96,7 +96,6 @@
+ 
+ // Compare 96 pairs of nearby rows. Keep the per-field minimum and maximum
+ // and take the median of three interleaved sets of extrema per field.
+-#[inline(always)]
+ fn sample(rows: &[[u32; 4]], tail: &[[u32; 4]], n: usize, state: &mut [[u32; 40]]) -> bool
+     requires rows.len() <= 50000 && tail.len() <= 50000 && rows.len() + tail.len() >= 1
+     requires n >= 1 && n <= 4 && state.len() == 4
+@@ -1316,12 +1315,7 @@
+     if !learn {
+         return 0u64;
+     }
+-    // The single-field case can specialize away the inner field loop.
+-    let local = if n == 1 {
+-        sample(&rows, &tail, 1, &mut state)
+-    } else {
+-        sample(&rows, &tail, n, &mut state)
+-    };
++    let local = sample(&rows, &tail, n, &mut state);
+     let mut header = state[0];
+     header[34] = if local { 1u32 } else { 2u32 };
+     state[0] = header;
+@@ -1434,20 +1428,6 @@
+         return ok;
+     }
+     work[1] = sampled;
+-    if pool.len() == 0 && n == 1 && q[0] == q[1] {
+-        let mut i = 0usize;
+-        while i < mask.len()
+-            invariant i <= mask.len()
+-            decreases mask.len() - i
+-        {
+-            mask[i] = 0;
+-            i = i + 1;
+-        }
+-        let a = scan_points(&rows, 0, q[0], &mut mask);
+-        let b = scan_points(&tail, rows.len(), q[0], &mut mask);
+-        work[0] = a +% b;
+-        return true;
+-    }
+     if n == 1
+         && pool.len() >= 18
+         && q[0] == q[1]
+@@ -1483,62 +1463,8 @@
+     }
+     let ok = packed_select(&rows, &tail, n, q, &mut state, &mut pool, &mut mask, active, &mut work);
+     ok
+-}
+-
+-// With no directory, test a full block as a single OR reduction. The
+-// common miss has no per-row branch or write to the bitmap.
+-#[inline(always)]
+-fn any_point(data: &[[u32; 4]], key: u32) -> bool
+-    requires data.len() == 256
+-{
+-    let mut found = 0u32;
+-    let mut i = 0usize;
+-    while i < 256
+-        invariant i <= 256
+-        decreases 256 - i
+-    {
+-        let v = data[i];
+-        found = found | (if v[0] == key { u32::MAX } else { 0u32 });
+-        i = i + 1;
+-    }
+-    found != 0
+ }
+ 
+-// Inspect all positions in a positive block, including duplicates. A
+-// partial block gets just the scalar pass. Count both visits on a hit.
+-fn scan_points(data: &[[u32; 4]], base: usize, key: u32, mask: &mut [u64]) -> u64
+-    requires data.len() <= 50000 && base <= 50000 && mask.len() <= 1563
+-{
+-    let mut reads = data.len() as u64;
+-    let mut start = 0usize;
+-    while start < data.len()
+-        invariant start <= data.len()
+-        decreases data.len() - start
+-    {
+-        let full = start + 256 <= data.len();
+-        let end = if full { start + 256 } else { data.len() };
+-        if !full || any_point(&data[start..start + 256], key) {
+-            if full {
+-                reads = reads +% 256;
+-            }
+-            let mut i = start;
+-            while i < end
+-                invariant i <= end
+-                decreases end - i
+-            {
+-                let v = data[i];
+-                let id = base + i;
+-                if v[0] == key && id / 64 < mask.len() {
+-                    mask[id / 64] = mask[id / 64] | (1u64 << ((id % 64) as u32));
+-                }
+-                i = i + 1;
+-            }
+-        }
+-        start = end;
+-    }
+-    reads
+-}
+-
+ // One dispersed column can use sixteen planes for 15-bit offsets.
+ // Plane i holds offsets at row positions i, i+16, i+32 and i+48
+ // in each group of 64. Saturated endpoint keys remain conservative.

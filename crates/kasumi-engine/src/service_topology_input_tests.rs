@@ -12,7 +12,7 @@ async fn topology_input_credit_survives_actual_child_after_caller_cancellation()
     let plane = ControlPlane::new(fixture.db.clone()).unwrap();
     plane.initialize(fixture.context.clone()).await.unwrap();
     fixture.db.proposals.check().unwrap();
-    let monitor = fixture.db.worker_test_hooks.monitor_iteration.lock().await;
+    let monitor = fixture.db.quiescent_monitor_for_test().await;
     let quiescent = fixture.audit.quiescent_jobs_for_test().await;
     // Take both charge classes in one ledger sample. Native-cache residency
     // can change while the cancelled caller's proposal is still queued.

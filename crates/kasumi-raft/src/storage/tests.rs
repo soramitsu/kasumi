@@ -15,6 +15,8 @@ mod durable_reopen_tests;
 mod group_ownership_tests;
 #[path = "joint_publication_tests.rs"]
 mod joint_publication_tests;
+#[path = "streaming_tests.rs"]
+mod streaming_tests;
 #[path = "worker_failure_tests.rs"]
 mod worker_failure_tests;
 

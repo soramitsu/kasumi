@@ -5,6 +5,19 @@ use kasumi_types::{Error, ErrorCode, Result, ScalarType};
 use serde_json::Value;
 use std::str::FromStr;
 
+#[cfg(all(test, feature = "makoto-decimal"))]
+mod bench;
+#[cfg(feature = "makoto-decimal")]
+mod makoto;
+#[cfg(feature = "makoto-decimal")]
+use makoto::limits;
+#[cfg(feature = "makoto-decimal")]
+pub(crate) use makoto::short_parts;
+#[cfg(not(feature = "makoto-decimal"))]
+use rust_limits as limits;
+#[cfg(not(feature = "makoto-decimal"))]
+pub(crate) use rust_short_parts as short_parts;
+
 /// A query owns its temporary string. Persistent compound tuples can instead
 /// share the immutable scalar already held by the field posting root.
 #[derive(Clone)]
@@ -105,7 +118,8 @@ fn short_decimal(text: &str) -> Option<BigDecimal> {
 /// from, without allocating: zero is `(0, 0)`, and otherwise the coefficient
 /// has no trailing zero, is below 10^18 in magnitude, and the scale is
 /// between -17 and 17.
-pub(crate) fn short_parts(text: &str) -> Option<(i64, i64)> {
+#[cfg(any(test, not(feature = "makoto-decimal")))]
+pub(crate) fn rust_short_parts(text: &str) -> Option<(i64, i64)> {
     let (negative, unsigned) = match text.as_bytes() {
         [b'-', rest @ ..] => (true, rest),
         bytes => (false, bytes),
@@ -146,22 +160,49 @@ pub(crate) fn short_parts(text: &str) -> Option<(i64, i64)> {
     Some((coefficient, scale))
 }
 
-fn parse_decimal(text: &str) -> Result<BigDecimal> {
+// Match the Makoto status codes in rejection order. A zero only means the
+// input fits the limits. BigDecimal still checks the coefficient grammar.
+#[cfg(any(not(feature = "makoto-decimal"), test))]
+fn rust_limits(text: &str) -> u32 {
     if text.len() > 256 {
-        return Err(invalid("number exceeds 256-byte limit"));
+        return 1;
     }
     let (coefficient, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
     if coefficient.bytes().filter(u8::is_ascii_digit).count() > 100 {
-        return Err(invalid("number exceeds 100 significant/input digits"));
+        return 2;
     }
-    let exponent: i32 = exponent
-        .parse()
-        .map_err(|_| invalid("invalid numeric exponent"))?;
+    let Ok(exponent) = exponent.parse::<i32>() else {
+        return 3;
+    };
     if !(-1000..=1000).contains(&exponent) {
-        return Err(invalid("numeric exponent must be between -1000 and 1000"));
+        return 4;
+    }
+    0
+}
+
+fn parse_decimal(text: &str) -> Result<BigDecimal> {
+    parse_with_limits(text, limits)
+}
+
+fn parse_with_limits(text: &str, check: impl FnOnce(&str) -> u32) -> Result<BigDecimal> {
+    match check(text) {
+        0 => {}
+        1 => return Err(invalid("number exceeds 256-byte limit")),
+        2 => return Err(invalid("number exceeds 100 significant/input digits")),
+        3 => return Err(invalid("invalid numeric exponent")),
+        4 => return Err(invalid("numeric exponent must be between -1000 and 1000")),
+        _ => return Err(invalid("invalid exact decimal")),
     }
     let number = BigDecimal::from_str(text).map_err(|_| invalid("invalid exact decimal"))?;
     Ok(number.normalized())
+}
+
+#[cfg(all(test, feature = "makoto-decimal"))]
+fn rust_decimal(text: &str) -> Result<BigDecimal> {
+    match rust_short_parts(text) {
+        Some((coefficient, scale)) => Ok(BigDecimal::new(BigInt::from(coefficient), scale)),
+        None => parse_with_limits(text, rust_limits),
+    }
 }
 
 pub(crate) fn scalar(value: Option<&Value>, kind: Option<ScalarType>) -> Result<Scalar> {
@@ -321,6 +362,95 @@ mod tests {
             .map_err(|error| (error.code, error.message))
     }
 
+    #[test]
+    fn preflight_preserves_rejection_order_and_diagnostics() {
+        let syntax = "invalid numeric exponent";
+        let range = "numeric exponent must be between -1000 and 1000";
+        for (text, status, message) in [
+            (
+                format!("{}e+", "9".repeat(255)),
+                1,
+                "number exceeds 256-byte limit",
+            ),
+            (
+                format!("{}e+", "9".repeat(101)),
+                2,
+                "number exceeds 100 significant/input digits",
+            ),
+            ("1e+".into(), 3, syntax),
+            ("1e+2147483648".into(), 3, syntax),
+            ("1E-2147483649".into(), 3, syntax),
+            ("1E-2147483648".into(), 4, range),
+            ("1e2147483647".into(), 4, range),
+            ("1e1001x".into(), 3, syntax),
+            ("1E١".into(), 3, syntax),
+            ("1e+1E2".into(), 3, syntax),
+            ("xe1001".into(), 4, range),
+            ("x".into(), 0, "invalid exact decimal"),
+        ] {
+            assert_eq!(limits(&text), status, "{text:?}");
+            assert_eq!(
+                outcome(decimal(&text)),
+                Err((ErrorCode::InvalidArgument, message.into())),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "makoto-decimal")]
+    #[test]
+    fn preflight_matches_rust_at_digit_byte_and_exponent_boundaries() {
+        let check = |text: &str| {
+            assert_eq!(limits(text), rust_limits(text), "{text:?}");
+            assert_eq!(
+                outcome(parse_decimal(text)),
+                outcome(parse_with_limits(text, rust_limits)),
+                "{text:?}"
+            );
+            assert_eq!(
+                outcome(decimal(text)),
+                outcome(rust_decimal(text)),
+                "{text:?}"
+            );
+        };
+        for count in 0..=257 {
+            let zeros = "0".repeat(count);
+            check(&format!("-1.{zeros}e+1"));
+            check(&format!("1e-{zeros}1000"));
+            check(&format!("{}e+", "é".repeat(count)));
+        }
+        for marker in ['e', 'E'] {
+            for sign in ["", "-", "+", "--", "+-", "−"] {
+                for padding in ["", "000000000000"] {
+                    for exponent in [
+                        "",
+                        "0",
+                        "999",
+                        "1000",
+                        "1001",
+                        "2147483647",
+                        "2147483648",
+                        "2147483649",
+                        "4294967296",
+                        "1_0",
+                        "9e2",
+                        "9\0",
+                        "９",
+                        " 0",
+                        "0 ",
+                    ] {
+                        check(&format!("-123.400{marker}{sign}{padding}{exponent}"));
+                    }
+                }
+            }
+        }
+        // Exhaust both signs through the entire accepted range and both
+        // adjacent rejections, with an explicit plus on nonnegative inputs.
+        for exponent in -1001..=1001 {
+            check(&format!("1.2500E{exponent:+}"));
+        }
+    }
+
     /// Deterministic digit strings: every length up to 19 digits, with and
     /// without a sign, leading zeros, trailing zeros and a decimal point.
     fn generated() -> Vec<String> {
@@ -394,6 +524,8 @@ mod tests {
         inputs.extend(generated());
         let mut short = 0;
         for text in &inputs {
+            #[cfg(feature = "makoto-decimal")]
+            assert_eq!(short_parts(text), rust_short_parts(text), "{text}");
             let general = outcome(parse_decimal(text));
             match short_decimal(text) {
                 Some(number) => {
@@ -439,6 +571,8 @@ mod tests {
             "-0.000000000000000001",
             "1e1001",
         ] {
+            #[cfg(feature = "makoto-decimal")]
+            assert_eq!(short_parts(text), rust_short_parts(text), "{text}");
             assert!(short_decimal(text).is_none(), "{text}");
             assert_eq!(
                 outcome(decimal(text)),
@@ -450,6 +584,23 @@ mod tests {
             parts(decimal("1e3").unwrap()),
             parts(decimal("1000").unwrap())
         );
+        for text in [
+            "1e-1000".to_owned(),
+            "1e1000".to_owned(),
+            "1e-1001".to_owned(),
+            "1e+".to_owned(),
+            "9".repeat(100),
+            "9".repeat(101),
+            "1".repeat(256),
+            "1".repeat(257),
+        ] {
+            assert!(short_parts(&text).is_none(), "{text}");
+            assert_eq!(
+                outcome(decimal(&text)),
+                outcome(parse_decimal(&text)),
+                "{text}"
+            );
+        }
         assert_eq!(
             decimal(&"9".repeat(101)).unwrap_err().code,
             ErrorCode::InvalidArgument

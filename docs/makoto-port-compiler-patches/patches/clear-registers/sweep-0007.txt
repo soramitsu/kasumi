@@ -1,0 +1,2 @@
+programs 765 marked 1490 refused 0: inline definitions that reach the marked function: kept 0, left out 767; others changed 0
+timeout 100 bin/drv-fixed clear corpus/cgen  4.69s user 0.18s system 8% cpu 1:00.25 total

@@ -1,0 +1,29 @@
+--- a/crates/makoto-cgen/src/emission_tests/predicate.rs
++++ b/crates/makoto-cgen/src/emission_tests/predicate.rs
+@@ -450,6 +450,8 @@
+         ("x: u64", "x: u8"),
+         ("x: u64", "x: i64"),
+         ("x: u64", "x: i32"),
++        ("x: u64", "x: &mut u64"),
++        ("f: u8", "f: &mut u8"),
+         ("f: u8, x: u64", "x: u64, f: u8"),
+         ("x: u64)", "x: u64, y: u64)"),
+         ("-> u8", "-> u16"),
+@@ -472,7 +474,17 @@
+         let changed = source.replacen(from, to, 1);
+         assert_ne!(changed, source);
+         absent(&changed);
++    }
++    // The same locals as the recognized form, with another value in one arm.
++    for test in [
++        "if f == 0 { false } else { let t = x == 8; t }",
++        "if f == 0 { true } else { let t = x == 8; true }",
++        "if f == 0 { true } else { let t = x == 8; f == 1 }",
++    ] {
++        absent(&source.replace("f == 0 || x == 8", &format!("({test})")));
+     }
++    // The result must follow the whole test, not the flag alone.
++    absent("pub fn t(f: u8, x: u64) -> u8 { let a = f == 0; a || x == 8; if a { 1 } else { 0 } }");
+     // The other guarded forms take words, not bytes to compare.
+     absent("pub fn t(x: u64, y: u64, f: u8) -> u8 { if f == 1 && x <= y / 2 { 1 } else { 0 } }");
+     absent(

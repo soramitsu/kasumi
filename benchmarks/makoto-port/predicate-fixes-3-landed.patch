@@ -1,0 +1,492 @@
+diff --git a/crates/kasumi-query/makoto/topk/README.md b/crates/kasumi-query/makoto/topk/README.md
+index 7722751..97e1470 100644
+--- a/crates/kasumi-query/makoto/topk/README.md
++++ b/crates/kasumi-query/makoto/topk/README.md
+@@ -62,6 +62,8 @@ Use the [Makoto toolchain](../README.md#reproduce) from the Kasumi root.
+ XDG_CACHE_HOME="$PWD/target/kamotsu-cache" KAMOTSU_EVIDENCE_CACHE=off \
+     python3 -B crates/kasumi-query/makoto/regenerate.py --topk
+ cargo test --release --locked --offline -p kasumi-query --features makoto-topk --lib topk
++cargo test --release --locked --offline -p kasumi-query --features makoto-topk \
++    --test topk_cancellation
+ ```
+ 
+ Regeneration checks 767 obligations under `makoto-linear/4` and 20 examples and
+@@ -72,3 +74,6 @@ The [page tests](../../src/group_counts/topk/tests.rs) and the [order
+ tests](../../src/topk/tests.rs) run both implementations with a token that cancels at
+ the first check, the second and so on, and with a ledger that refuses each
+ reservation in turn. Results, errors and the ledger must be the same every time.
++They also reach the limits of a packed word and bound what a scan and a sort still do
++after a cancellation. A [third test](../../tests/topk_cancellation.rs) cancels queries in the
++library as other crates build it, where a run of checks is one read of the flag.
+diff --git a/crates/kasumi-query/src/group_counts/topk/tests.rs b/crates/kasumi-query/src/group_counts/topk/tests.rs
+index fd2731d..ea07073 100644
+--- a/crates/kasumi-query/src/group_counts/topk/tests.rs
++++ b/crates/kasumi-query/src/group_counts/topk/tests.rs
+@@ -324,3 +324,136 @@ fn complete_queries_agree_at_every_check() {
+     }
+     println!("{queries} queries with {checks} checks");
+ }
++
++/// The limits of a packed word: counts below 2^28, 2^20 places and 2^16 slots.
++#[test]
++fn pages_whose_words_could_overflow_stay_with_the_reference() {
++    let one = Posting::from_set(&["id".to_string()].into_iter().collect());
++    let entries =
++        |n: usize| (0..n).map(|i| (Scalar::String(format!("{i:07}").into()), one.clone()));
++    let mut large = field(&[1], 0);
++    large.entries = entries(1 << 20).collect();
++    let descending = |limit| order(&["-/values/n"], limit);
++    let limits = Limits {
++        max_query_groups: usize::MAX,
++        ..Limits::default()
++    };
++    let ported = |field: &FieldIndex, limit, matched| {
++        let plan = PostingCounts {
++            field,
++            whole: true,
++            filtered: Filtered::Ordered,
++            forced: None,
++        };
++        plan.packable(&descending(limit), matched, &limits)
++            .is_some()
++    };
++    const MOST: usize = (1 << 28) - 1;
++    assert!(ported(&large, 1 << 16, MOST));
++    assert!(!ported(&large, (1 << 16) + 1, MOST));
++    assert!(!ported(&large, 1 << 16, MOST + 1));
++    // Every posting has a match of its own, so fewer matches are corrupt.
++    assert!(ported(&large, 9, 1 << 20));
++    assert!(!ported(&large, 9, (1 << 20) - 1));
++    large.max_posting_len = MOST;
++    assert!(ported(&large, 9, MOST));
++    large.max_posting_len = MOST + 1;
++    assert!(!ported(&large, 9, MOST));
++    large.max_posting_len = 1;
++    large.entries.extend(entries((1 << 20) + 1).skip(1 << 20));
++    assert!(!ported(&large, 9, MOST));
++}
++
++/// The kernel accepts every word that the host can pack, and no other.
++#[test]
++fn offers_reach_the_limits_of_a_word() {
++    for (count, place, fits) in [
++        ((1 << 28) - 1, (1 << 20) - 1, true),
++        ((1 << 28) - 1, 0, true),
++        (1, (1 << 20) - 1, true),
++        (1 << 28, 0, false),
++        (1, 1 << 20, false),
++    ] {
++        for descending in [false, true] {
++            let mut scan = Scan {
++                limit: 1,
++                descending: descending.into(),
++                left: u64::MAX,
++                ..Scan::default()
++            };
++            let mut heap = [MaybeUninit::uninit()];
++            let mut notes = [MaybeUninit::uninit()];
++            let offers = [count << 32 | place];
++            let (code, _) = offer(&mut heap, &offers, &mut notes, &mut scan);
++            // A page of the smallest counts is final once it holds only ones.
++            let expected = match fits {
++                true => u8::from(count == 1 && !descending),
++                // The offer is invalid, not the state, which would give 4.
++                false => 5,
++            };
++            assert_eq!(code, expected, "{count} {place} {descending}");
++            if fits {
++                // SAFETY: The kernel counts the word that it wrote.
++                assert_eq!(scan.len, 1);
++                let word = unsafe { heap[0].assume_init() };
++                assert_eq!(documents(word, descending), count as usize);
++                assert_eq!(word >> 16 & 0xf_ffff, place);
++            }
++        }
++    }
++}
++
++/// A token that does not count its checks is read as in the library. The scan
++/// may go on for at most 128 entries after a cancellation.
++#[test]
++fn a_cancelled_scan_ends_within_a_batch() {
++    let falling: Vec<_> = (1..=1_000).rev().collect();
++    let count = Aggregation::count();
++    for (counts, sort) in [
++        (&vec![2; 1_000], "-/values/n"),
++        (&vec![2; 1_000], "/values/n"),
++        (&falling, "-/values/n"),
++        (&falling, "/values/n"),
++    ] {
++        let field = field(counts, 0);
++        let order = order(&[sort], 5);
++        let matched = counts.iter().sum();
++        let limits = Limits::default();
++        let rank = CountRank::from_order(&order, counts.len(), counts.len(), &limits).unwrap();
++        for at in [0, 1, 31, 32, 33, 150, 400] {
++            let token = crate::QueryCancellation::default();
++            let mut memory = crate::QueryMemory::empty(crate::topk::tests::Ledger {
++                limit: u64::MAX,
++                calls: Vec::new(),
++            });
++            let mut admission = GroupAdmission {
++                keep: None,
++                check_returned: true,
++                returned: 0,
++            };
++            let mut groups = BTreeMap::new();
++            let mut fill = Fill {
++                count: |_, posting: &Posting| Ok(posting.len()),
++                matched,
++                groups: &mut groups,
++                admission: &mut admission,
++                descending: false,
++                aggregates: &[&count],
++                limits: &limits,
++                cancellation: &token,
++                memory: &mut memory,
++            };
++            let mut taken = 0;
++            let entries = field.entries.iter().inspect(|_| {
++                if taken == at {
++                    token.cancel();
++                }
++                taken += 1;
++            });
++            let result = fill.select(entries, counts.len(), rank, rank.descending, 0);
++            assert!(result.is_err(), "{sort} at {at}");
++            assert!(groups.is_empty());
++            assert!(taken - at <= 128, "{sort} at {at}: {taken}");
++        }
++    }
++}
+diff --git a/crates/kasumi-query/src/structured/predicate/tests.rs b/crates/kasumi-query/src/structured/predicate/tests.rs
+index e09ef7e..fdd2e56 100644
+--- a/crates/kasumi-query/src/structured/predicate/tests.rs
++++ b/crates/kasumi-query/src/structured/predicate/tests.rs
+@@ -478,6 +478,10 @@ fn few_documents_build_no_program() {
+             assert!(rust.code.is_none(), "{json}");
+         }
+     }
++    // Nothing is counted for the fewest documents, and nothing is built that
++    // could not gain.
++    assert!(built(12, || panic!("counted"), || panic!("built")).is_none());
++    assert!(built(usize::MAX, || (false, 0), || panic!("built")).is_none());
+ }
+ 
+ /// Single tests over a narrow range and filters over whole collections use
+diff --git a/crates/kasumi-query/src/topk/tests.rs b/crates/kasumi-query/src/topk/tests.rs
+index 53ddcaa..482c21b 100644
+--- a/crates/kasumi-query/src/topk/tests.rs
++++ b/crates/kasumi-query/src/topk/tests.rs
+@@ -447,3 +447,27 @@ fn counts_that_do_not_fit_stay_with_the_reference() {
+         });
+     }
+ }
++
++/// A sort makes at most 1,024 steps and one sift between two checks.
++#[test]
++fn a_sort_checks_after_a_bounded_number_of_steps() {
++    let mut random = Random(5609);
++    let n = 1 << 16;
++    let mut words: Vec<_> = (0..n).map(|_| random.next()).collect();
++    let mut state = Drain {
++        build: n / 2,
++        end: n,
++        rest: 1,
++    };
++    let mut calls = 0;
++    loop {
++        let steps = drain(&mut words.as_mut_slice().into(), &mut state, BUDGET);
++        if steps == 0 {
++            break;
++        }
++        assert!(steps <= 1_024 + 2 * 16, "{steps}");
++        calls += 1;
++    }
++    assert!(calls > 500);
++    assert!(words.is_sorted());
++}
+diff --git b/crates/kasumi-query/tests/topk_cancellation.rs b/crates/kasumi-query/tests/topk_cancellation.rs
+new file mode 100644
+index 0000000..cfefeaf
+--- /dev/null
++++ b/crates/kasumi-query/tests/topk_cancellation.rs
+@@ -0,0 +1,170 @@
++//! Cancel queries for the best groups through the library as other crates build
++//! it, without `cfg(test)`. The unit tests count checks with a token that only
++//! exists there. The reservations here are those of the Rust code and hold
++//! with and without `makoto-topk`.
++use kasumi_query::{
++    CollectionRecords, DocumentSource, Header, QueryCancellation, QueryIndexes, QueryMemory,
++    QueryWorkspace, ReadFailure, ReadResult, Record, RecordKind, SourceIdentity,
++};
++use kasumi_types::*;
++use serde_json::json;
++use std::cell::RefCell;
++use std::convert::Infallible;
++use std::rc::Rc;
++
++struct Documents {
++    definition: CollectionDefinition,
++    documents: Vec<Document>,
++    indexes: Option<QueryIndexes>,
++}
++
++/// A builder takes its records by value.
++struct Borrowed<'a>(&'a Documents);
++impl CollectionRecords for Borrowed<'_> {
++    type Failure = Infallible;
++    fn identity(&self) -> SourceIdentity<'_> {
++        SourceIdentity::new(self.0, "fixture", "incarnation", &self.0.definition.name)
++    }
++    fn definition(&self) -> &CollectionDefinition {
++        &self.0.definition
++    }
++    fn visit_records(
++        &self,
++        mut lend: impl for<'a> FnMut(&'a str, Record<'a>) -> Result<()>,
++    ) -> ReadResult<(), Self::Failure> {
++        for document in &self.0.documents {
++            lend(&document.id, Record::Live(document))?;
++        }
++        Ok(())
++    }
++}
++impl DocumentSource for Borrowed<'_> {
++    fn indexes(&self) -> &QueryIndexes {
++        self.0.indexes.as_ref().unwrap()
++    }
++    fn with_record<T>(
++        &self,
++        _id: &str,
++        _version: Option<u64>,
++        _cancellation: &QueryCancellation,
++        _lend: impl for<'a> FnOnce(Option<Record<'a>>) -> Result<T>,
++    ) -> ReadResult<T, Self::Failure> {
++        panic!("the counts of an index need no document")
++    }
++    fn header_after<T>(
++        &self,
++        after: Option<&str>,
++        _cancellation: &QueryCancellation,
++        lend: impl for<'a> FnOnce(Option<Header<'a>>) -> Result<T>,
++    ) -> ReadResult<T, Self::Failure> {
++        let mut ids = self.0.documents.iter();
++        let next = ids.find(|each| after.is_none_or(|after| each.id.as_str() > after));
++        Ok(lend(next.map(|document| Header {
++            id: &document.id,
++            version: document.version,
++            kind: RecordKind::Live,
++        }))?)
++    }
++}
++
++/// Records every request for more memory, and cancels the query at one of them.
++struct Ledger {
++    calls: Rc<RefCell<Vec<u64>>>,
++    token: QueryCancellation,
++    at: Option<usize>,
++}
++impl QueryWorkspace for Ledger {
++    fn ensure_peak(&mut self, bytes: u64) -> Result<()> {
++        let mut calls = self.calls.borrow_mut();
++        if self.at == Some(calls.len()) {
++            self.token.cancel();
++        }
++        calls.push(bytes);
++        Ok(())
++    }
++}
++
++/// A collection whose field `/a` has groups of the given sizes.
++fn documents(counts: impl Iterator<Item = usize>) -> Documents {
++    let keys = counts
++        .enumerate()
++        .flat_map(|(key, count)| std::iter::repeat_n(key, count));
++    let documents = keys.enumerate().map(|(i, key)| Document {
++        id: format!("{i:05}"),
++        version: 1,
++        body: json!({"a": format!("key-{key:04}")}),
++    });
++    let mut documents = Documents {
++        definition: CollectionDefinition {
++            name: "docs".into(),
++            retention_class: CollectionRetentionClass::Operational,
++            write_mode: CollectionWriteMode::Mutable,
++            schema: json!({"type": "object"}),
++            strict_read_audit: false,
++            indexes: serde_json::from_value(
++                json!([{"name": "a", "fields": [{"path": "/a", "kind": "string"}]}]),
++            )
++            .unwrap(),
++        },
++        documents: documents.collect(),
++        indexes: None,
++    };
++    documents.indexes = QueryIndexes::build([&documents].map(Borrowed)).ok();
++    documents
++}
++
++fn run(
++    from: &Documents,
++    sort: &str,
++    limit: usize,
++    at: Option<usize>,
++) -> (std::result::Result<(), String>, Vec<u64>) {
++    let request: QueryRequest = serde_json::from_value(json!({
++        "collection": "docs", "group_by": ["/a"], "aggregate": {"n": {"count": "*"}},
++        "sort": [sort], "limit": limit,
++    }))
++    .unwrap();
++    let (calls, token) = (Rc::default(), QueryCancellation::default());
++    let mut memory = QueryMemory::empty(Ledger {
++        calls: Rc::clone(&calls),
++        token: token.clone(),
++        at,
++    });
++    let source = Borrowed(from);
++    let result = source
++        .indexes()
++        .execute_with_cancellation(&source, &request, &Limits::default(), &token, &mut memory)
++        .map(drop)
++        .map_err(ReadFailure::into_query_error)
++        .map_err(|error| error.message);
++    let calls = calls.borrow().clone();
++    (result, calls)
++}
++
++/// The page of the greatest counts doubles its room while it scans the groups.
++/// Each time the scan has to notice the flag before it asks for more.
++#[test]
++fn a_cancelled_page_reserves_nothing_more() {
++    let from = documents((0..300).map(|i| 1 + i % 7));
++    for (sort, limit, requests, late) in [
++        ("-/values/n", 100, 69, &[0, 67][..]),
++        ("/values/n", 100, 73, &[0, 2, 71]),
++        ("-/values/n", 300, 304, &[0, 302]),
++    ] {
++        let (result, calls) = run(&from, sort, limit, None);
++        result.unwrap();
++        assert_eq!(calls.len(), requests, "{sort} {limit}");
++        let mut later = Vec::new();
++        for at in 0..requests {
++            let (result, seen) = run(&from, sort, limit, Some(at));
++            assert_eq!(result.unwrap_err(), "query work cancelled", "{at}");
++            assert_eq!(seen, calls[..seen.len()], "{at}");
++            assert!(seen.len() <= at + 2, "{sort} {limit}: {at}");
++            if seen.len() > at + 1 {
++                later.push(at);
++            }
++        }
++        // As the Rust code does it: outside the scan it may ask once more.
++        assert_eq!(later, late, "{sort} {limit}");
++    }
++}
+diff --git a/docs/makoto-port.md b/docs/makoto-port.md
+index f3079b3..0a023d5 100644
+--- a/docs/makoto-port.md
++++ b/docs/makoto-port.md
+@@ -951,6 +951,15 @@ the same inputs and failures.
+     `src/paired_bench.rs`, one in the byte limit of `GroupAdmission`), against
+     the 2 of 58 reported below.
+ 
++    Since then the crate's tests catch those 9 defects. Four new unit tests reach
++    the limits of a packed word and bound the entries and the steps after a
++    cancellation, and a [library
++    test](../crates/kasumi-query/tests/topk_cancellation.rs) cancels a query at each
++    reservation without `cfg(test)`. The library tests pass with the
++    feature alone (235), without any (218) and with all eight (483), and so do the
++    crate's 9 integration tests each time. The gaps of the source check named
++    above are open.
++
+     The package release discharges 767 obligations with 20 examples, and
+     `regenerate.py --topk` rejects 34 changes. The tests compare results,
+     errors and every reservation with the Rust code, with the query cancelled
+diff --git a/verification/lean/README.md b/verification/lean/README.md
+index a43cc13..beeb096 100644
+--- a/verification/lean/README.md
++++ b/verification/lean/README.md
+@@ -1098,12 +1098,12 @@ is never cleared, `last_check` reduces a run of checks to its last one.
+ The [source check](scripts/group_topk.py) compares the text of 25 Rust items and of
+ the whole contract file with the reviewed text beside the Lean name that models
+ it. It holds digests of the 39 Rust functions through which counts and results
+-pass, of three of their types, both new modules and their tests, every function of the
++pass, of three of their types, both new modules and all their tests, every function of the
+ Makoto package, the generated C, the parts of the regeneration script for this
+ package and 39 Lean statements with all definitions beside them. The rest comes from the
+ [shared part](#makoto-packages). Only the rules for Lean text are its own, because these modules
+ have several namespaces. No manifest may turn the feature on. The self-test
+-changes 55 tokens and makes 162 other edits in 22 groups, one at a time. Each must be
++changes 55 tokens and makes 166 other edits in 22 groups, one at a time. Each must be
+ rejected.
+ 
+ The texts were compared with the models by reading. The proof
+diff --git a/verification/lean/scripts/group_topk.py b/verification/lean/scripts/group_topk.py
+index f49c71d..06806bc 100644
+--- a/verification/lean/scripts/group_topk.py
++++ b/verification/lean/scripts/group_topk.py
+@@ -32,6 +32,7 @@ ORDER = SRC + "topk.rs"
+ PAGE_TESTS = SRC + "group_counts/topk/tests.rs"
+ ORDER_TESTS = SRC + "topk/tests.rs"
+ BENCHMARKS = SRC + "group_counts/topk/bench.rs"
++LIBRARY_TESTS = QUERY + "tests/topk_cancellation.rs"
+ CARGO = QUERY + "Cargo.toml"
+ BUILD = QUERY + "build.rs"
+ PACKAGE = QUERY + "makoto/topk/"
+@@ -754,9 +755,10 @@ TYPES = {
+ FILES = {
+     PAGE: "7359865520e7c249",
+     ORDER: "464bbb52d1ba4875",
+-    PAGE_TESTS: "0a3ee8f7ea3f9737",
+-    ORDER_TESTS: "fe304d4751caa745",
++    PAGE_TESTS: "71c1a5b1f7359075",
++    ORDER_TESTS: "e3a844d8ce5b49ff",
+     BENCHMARKS: "8aef1895908f02bf",
++    LIBRARY_TESTS: "27619df8d9400ca3",
+ }
+ TEST_NAMES = {
+     PAGE_TESTS: (
+@@ -767,6 +769,9 @@ TEST_NAMES = {
+         "an_ascending_page_subtracts_what_cannot_enter_it",
+         "empty_postings_count_as_checks_only",
+         "complete_queries_agree_at_every_check",
++        "pages_whose_words_could_overflow_stay_with_the_reference",
++        "offers_reach_the_limits_of_a_word",
++        "a_cancelled_scan_ends_within_a_batch",
+     ),
+     ORDER_TESTS: (
+         "a_sort_resumes_after_every_budget",
+@@ -775,7 +780,9 @@ TEST_NAMES = {
+         "invalid_states_have_no_effect",
+         "ranked_groups_agree_at_every_check",
+         "counts_that_do_not_fit_stay_with_the_reference",
++        "a_sort_checks_after_a_bounded_number_of_steps",
+     ),
++    LIBRARY_TESTS: ("a_cancelled_page_reserves_nothing_more",),
+ }
+ 
+ # The contract, item by item, with the Lean declaration that states the same
+@@ -1429,6 +1436,10 @@ EDITS = {
+         ((ORDER_TESTS, "#[test]\nfn a_sort_resumes", "#[cfg(any())]\n#[test]\nfn a_sort_resumes"),),
+         ((PAGE_TESTS, "#[test]\nfn whole_pages", "#[allow(dead_code)]\nfn whole_pages"),),
+         ((PAGE_TESTS, "    assert!(ported > cases / 2);\n", ""),),
++        ((PAGE_TESTS, "assert!(taken - at <= 128", "assert!(taken - at <= 1280"),),
++        ((ORDER_TESTS, "assert!(steps <= 1_024 + 2 * 16", "assert!(steps <= 1_024 << 16"),),
++        ((LIBRARY_TESTS, "#[test]\nfn a_cancelled_page", "#[test]\n#[ignore]\nfn a_cancelled_page"),),
++        ((LIBRARY_TESTS, "            assert!(seen.len() <= at + 2, \"{sort} {limit}: {at}\");\n", ""),),
+         ((PAGE, "#[cfg(test)]\nmod tests;", ""),),
+         ((ORDER, "    if crate::cancellation::checks_left(token).is_some() {", "    if false {"),),
+         ((HARNESS, "            let _guard = Restore(RUST.replace(rust.then_some(self)));\n",
+diff --git a/verification/lean/scripts/predicate_program.py b/verification/lean/scripts/predicate_program.py
+index 64eac9b..79ba716 100644
+--- a/verification/lean/scripts/predicate_program.py
++++ b/verification/lean/scripts/predicate_program.py
+@@ -73,7 +73,7 @@ TRANSCRIBED = {
+ # Files of the crate that serve only this package, compared in full.
+ FILES = {
+     BINDING: "e1c752d131bef819",
+-    TESTS: "8dd793ed6ac36d51",
++    TESTS: "4b2255db0ffd384e",
+     BENCHMARKS: "618cb398a962a659",
+     LIBRARY_TESTS: "3724b895eeb317e7",
+ }

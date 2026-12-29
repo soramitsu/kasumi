@@ -35,6 +35,10 @@ private theorem mask (w : Word) :
   rw [shift]
   cases w.msb <;> decide
 
+/-- The compiler can schedule the two independent keys in either order. -/
+theorem compiled_equivalence (left right : Word) :
+    Source.makotoBefore left right = Source.before left right := by rfl
+
 theorem compiled_before (left right : Word) :
     Source.before left right = decide ((key right).toInt < (key left).toInt) := by
   dsimp only [Source.before]

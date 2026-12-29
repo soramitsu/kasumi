@@ -1,0 +1,240 @@
+pub fn width(x: u64) -> u64
+    ensures result <= 64;
+
+example width(0) != 65;
+example width(0) == 0;
+example width(1) == 1;
+example width(1000) == 10;
+example width(18446744073709551615) == 64;
+
+fn plus(a: u64, b: u64) -> u64
+    ensures a + b <= 18446744073709551615 ==> result == a + b
+    ensures a + b > 18446744073709551615 ==> result == u64::MAX;
+
+fn times(a: u64, b: u64) -> u64;
+
+pub fn intersection(p: u64, n: u64, cost: &mut u64) -> u32
+    ensures result <= 2
+    ensures cost <= p + n
+    ensures result == 2 && p + n <= 18446744073709551615 ==> cost == p + n;
+
+example intersection(10, 10, 42 => 21) != 2;
+example intersection(1, 1000, 42 => 10) == 0;
+example intersection(1000, 1, 42 => 10) == 1;
+example intersection(64, 64, 42 => 128) == 2;
+example intersection(0, 0, 42 => 0) == 0;
+
+pub fn documents(n: u64, universe: u64) -> u64
+    ensures n == 0 ==> result == 0;
+example documents(2, 1000) == 84;
+example documents(0, 1000) != 1;
+example documents(18446744073709551615, 0) == 18446744073709551615;
+
+pub fn hash_steps(values: u64, n: u64, universe: u64) -> u64
+    ensures result >= values;
+example hash_steps(3, 10, 20) != 2;
+example hash_steps(3, 10, 20) == 123;
+
+pub fn packed(values: u64, n: u64, universe: u64) -> u32
+    ensures result <= 1
+    ensures result == 1 ==> 3 <= values <= 256 && n >= 1024;
+example packed(2, 1024, 8192) != 1;
+example packed(3, 1024, 8192) == 1;
+example packed(3, 1024, 8193) == 0;
+example packed(257, 1024, 8192) == 0;
+
+pub fn ordered(values: u64, n: u64, universe: u64) -> u64
+    ensures result >= values;
+example ordered(3, 1024, 8192) != 2;
+example ordered(3, 1024, 8192) == 11267;
+
+pub fn route(n: u64, universe: u64, whole: u8, ranked: u8, packable: u8) -> u8
+    ensures result <= 4
+    ensures result == 1 <==> whole == 1
+    ensures result == 0 <==> whole != 1 && n == 0
+    ensures result == 2 <==> whole != 1 && n > 0 && ranked == 1 && packable == 1
+    ensures result == 3
+        <==> whole != 1 && n > 0 && ranked == 1 && packable != 1 && 2 * n <= universe;
+example route(0, 0, 1, 1, 0) == 1;
+example route(0, 10, 0, 1, 1) == 0;
+example route(1024, 8192, 0, 1, 1) == 2;
+example route(4, 9, 0, 1, 0) == 3;
+example route(5, 9, 0, 1, 0) == 4;
+example route(4, 9, 0, 0, 1) != 2;
+
+pub fn alternative(values: u64, classify: u64, hash: u64, budget: u64, upper: u64) -> u8
+    ensures result <= 3
+    ensures result == 0 ==> hash > budget
+    ensures result == 1 ==> hash <= budget
+    ensures result == 2
+        <==> classify > 0 && classify >= values && classify <= budget && classify < upper
+    ensures result == 3
+        <==> classify > 0
+            && classify >= values
+            && (classify > budget || classify >= upper)
+            && classify + values <= 2 * budget
+            && classify + values + 2 <= 2 * upper;
+example alternative(3, 0, 7, 6, 99) == 0;
+example alternative(3, 0, 7, 7, 99) == 1;
+example alternative(3, 10, 7, 10, 11) == 2;
+example alternative(3, 10, 7, 10, 10) == 3;
+example alternative(3, 10, 7, 6, 10) != 3;
+
+pub fn lower(values: u64, n: u64, universe: u64) -> u64
+    ensures result >= values;
+example lower(0, 0, 0) == 0;
+example lower(3, 8, 24) != 2;
+example lower(16, 160, 4096) == 176;
+example lower(18446744073709551615, 3, 4) == 18446744073709551615;
+
+pub fn decision(lower: u64, upper: u64, cutoff: u64) -> u8
+    ensures result <= 2
+    ensures result == 0 <==> lower > cutoff
+    ensures result == 1 <==> lower <= cutoff && upper <= cutoff
+    ensures result == 2 <==> lower <= cutoff && upper > cutoff;
+example decision(8, 19, 7) == 0;
+example decision(8, 19, 8) == 2;
+example decision(8, 19, 19) == 1;
+example decision(8, 19, 18) != 1;
+
+pub fn classification(values: u64, n: u64, universe: u64) -> u64
+    ensures result == 0 <==> values == 0 || values > 8 || n > universe || values > universe
+    ensures result > 0 ==> result >= values;
+example classification(0, 0, 0) == 0;
+example classification(9, 1, 100) != 9;
+example classification(4, 160, 4096) == 4484;
+example classification(3, 2, 10) == 15;
+example classification(1, 18446744073709551615, 18446744073709551615) == 18446744073709551615;
+
+pub fn allowance(values: u64, cost: u64, cutoff: u64) -> u8
+    ensures result <= 2
+    ensures result == 1 <==> cost > 0 && cost >= values && cost <= cutoff
+    ensures result == 2 <==> cost > cutoff && cost >= values && cost + values <= 2 * cutoff;
+example allowance(3, 0, 3) == 0;
+example allowance(3, 10, 10) == 1;
+example allowance(3, 10, 7) == 2;
+example allowance(3, 10, 6) != 2;
+
+pub fn endpoint(width: u64, other: u64) -> u8
+    ensures result <= 2
+    ensures result == 0 <==> width != other
+    ensures result == 1 <==> width == other && width <= 16
+    ensures result == 2 <==> width == other && width > 16;
+example endpoint(15, 16) == 0;
+example endpoint(16, 16) == 1;
+example endpoint(17, 17) == 2;
+example endpoint(17, 16) != 2;
+
+pub fn lookup(first: u64, lo: u64, hi: u64, total: u64) -> u8
+    ensures result <= 3
+    ensures result == 1 <==> 4 <= first <= 7 && first == lo && first == hi
+    ensures result == 2 <==> first >= 8 && total >= 64
+    ensures result == 3 <==> first >= 8 && total < 64;
+example lookup(3, 3, 3, 80) == 0;
+example lookup(4, 4, 4, 80) == 1;
+example lookup(7, 7, 8, 80) != 1;
+example lookup(8, 8, 8, 64) == 2;
+example lookup(24, 32, 24, 63) == 3;
+
+pub fn short_key(length: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> 8 <= length <= 16;
+example short_key(7) != 1;
+example short_key(8) == 1;
+example short_key(16) == 1;
+example short_key(17) == 0;
+
+pub fn bins(distinct: u64, remaining: u64, strings: u8, ranked: u8) -> u8
+    ensures result <= 1
+    ensures result == 1
+        <==> strings == 1
+            && distinct <= 64
+            && remaining >= 8
+            && ((ranked == 1 && distinct <= 2 * remaining)
+                || (ranked != 1 && distinct <= remaining));
+example bins(8, 7, 1, 1) == 0;
+example bins(8, 8, 1, 0) == 1;
+example bins(17, 8, 1, 1) != 1;
+example bins(17, 9, 1, 1) == 1;
+example bins(17, 9, 1, 0) == 0;
+example bins(64, 32, 1, 1) == 1;
+example bins(65, 99, 1, 1) == 0;
+example bins(64, 64, 0, 0) == 0;
+
+pub fn record(ordinal: u64, count: u64, ranked: u8) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> (ranked == 1 && ordinal < 64) || count > 1;
+example record(63, 1, 1) == 1;
+example record(63, 1, 0) == 0;
+example record(64, 1, 1) != 1;
+example record(65, 2, 1) == 1;
+
+pub fn pending(ordinal: u64, count: u64, ranked: u8) -> u64
+    ensures count == 0 ==> result == 0
+    ensures ranked == 1 && ordinal < 64 ==> result == count
+    ensures count > 0 && (ranked != 1 || ordinal >= 64) ==> result + 1 == count;
+example pending(0, 0, 0) == 0;
+example pending(63, 4, 1) == 4;
+example pending(63, 4, 0) == 3;
+example pending(64, 1, 1) != 1;
+example pending(65, 4, 1) == 3;
+
+pub fn count_key(count: u64, descending: u8) -> u64
+    ensures descending == 1 ==> result + count == u64::MAX
+    ensures descending != 1 ==> result == count;
+example count_key(0, 1) == 18446744073709551615;
+example count_key(18446744073709551615, 1) == 0;
+example count_key(42, 0) == 42;
+example count_key(42, 1) != 42;
+
+pub fn priority(count: u64, ordinal: u8, descending: u8, reverse: u8, tie: &mut u8) -> u64
+    ensures descending == 1 ==> result + count == u64::MAX
+    ensures descending != 1 ==> result == count
+    ensures reverse == 1 ==> tie + ordinal == u8::MAX
+    ensures reverse != 1 ==> tie == ordinal;
+example priority(1, 0, 1, 1, 0 => 255) == 18446744073709551614;
+example priority(1, 63, 1, 0, 0 => 63) != 1;
+example priority(1, 63, 0, 1, 0 => 192) == 1;
+example priority(1, 63, 0, 0, 0 => 63) == 1;
+
+pub fn frontier(remaining: u64, posting: u64, cutoff: u64, descending: u8) -> u8
+    ensures result <= 2
+    ensures result == 2
+        <==> (descending == 1 && remaining <= cutoff) || (descending != 1 && cutoff == 1)
+    ensures result == 1 <==> descending == 1 && remaining > cutoff && posting <= cutoff;
+example frontier(7, 5, 7, 1) == 2;
+example frontier(8, 7, 7, 1) == 1;
+example frontier(8, 8, 7, 1) == 0;
+example frontier(8, 7, 7, 0) != 1;
+example frontier(8, 7, 1, 0) == 2;
+
+pub fn rankable(bound: u64, budget: u64, possible: u64, limit: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> bound <= budget && limit < possible;
+example rankable(8, 8, 4, 3) == 1;
+example rankable(8, 7, 4, 3) == 0;
+example rankable(8, 8, 4, 4) != 1;
+
+pub fn prefix(
+    values: u64,
+    limit: u64,
+    low: u64,
+    high: u64,
+    descending: u8,
+    probe: &mut u64,
+    best: &mut u64,
+) -> u8
+    ensures result <= 2
+    ensures result == 1 <==> low == high
+    ensures result == 2 <==> low != high && limit <= 64 && 32 * limit <= values
+    ensures result != 2 ==> probe == 0 && best == 0
+    ensures result == 2 ==> limit <= probe <= 64 && 32 * probe <= values
+    ensures result == 2 && probe < 64 ==> values < 32 * (probe + 1)
+    ensures result == 2 && descending == 1 ==> best == high
+    ensures result == 2 && descending != 1 ==> best == low;
+example prefix(7, 3, 5, 5, 1, 9 => 0, 8 => 0) == 1;
+example prefix(95, 3, 1, 5, 0, 9 => 0, 8 => 0) == 0;
+example prefix(96, 3, 1, 5, 0, 9 => 3, 8 => 1) == 2;
+example prefix(127, 3, 1, 5, 1, 9 => 3, 8 => 5) == 2;
+example prefix(4096, 64, 1, 5, 1, 9 => 64, 8 => 5) == 2;
+example prefix(4096, 65, 1, 5, 1, 9 => 0, 8 => 0) != 2;

@@ -1,0 +1,3 @@
+scope,groups,trials,wins,losses,ties,total_wins,total_losses,total_ties,median_wins,median_losses,median_ties,median_total_wins,median_total_losses,median_total_ties,paired_median_wins,paired_median_losses,paired_median_ties
+all,25,300,207,78,15,274,25,1,22,3,0,24,1,0,22,3,0
+two_phase,14,168,121,43,4,151,16,1,13,1,0,13,1,0,13,1,0

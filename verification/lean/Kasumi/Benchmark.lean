@@ -18,7 +18,7 @@ theorem shared_dimensions (d o : Nat) (ts : List Nat) :
 theorem compare_dispatch (word handler : String) :
     compareHandler word = some handler ↔
       (word = "load" ∧ handler = "load") ∨ (word = "probe" ∧ handler = "probe") ∨
-      (word ∈ ["point-read", "point-write", "mixed", "batch-read", "batch-write", "range-scan"] ∧
+      (word ∈ ["point-read", "point-write", "mixed", "batch-read", "batch-write", "range-scan", "sequence"] ∧
         handler = "measured") := by
   unfold compareHandler
   split <;> simp_all [eq_comm]

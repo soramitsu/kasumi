@@ -1,0 +1,272 @@
+// The audit is never called in the timed path. Recompute all four
+// policies, check all 8 complete bitmaps, and compare census work with
+// real counters before accepting any row. The trace includes a second
+// analysis of the driver whether or not the planner would inspect it.
+fn audit(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    s: usize,
+    j: usize,
+    trace: bool,
+) -> bool
+    uses io
+    requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 4 && b.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && models.len() == 4 && n >= 1 && n <= 4
+{
+    let cuts = bounds(&a, &b, n, q);
+    let info = quick(&models, &fixed, &tree, n, q, cuts);
+    let fees = charges();
+    let base = challenge(&a, &b, &fixed, n, q, cuts, info, fees[n - 1], false);
+    let work = pick_plan(&a, &b, &models, &fixed, &tree, n, q, 3);
+    if work >= 8 || base[0] >= 8 || (base[0] != info[0] && base[0] != 3) {
+        return false;
+    }
+    let raw = after_bounds(&a, &b, &models, &fixed, &tree, n, q, 3, cuts);
+    let scores = work_scores(raw);
+    if work != info[0] as usize
+        || work != routing::pick(scores)
+        || scores[work] != info[5] as u64
+        || raw[2][1] != info[7]
+        || raw[3][1] != info[3]
+        || raw[4][1] != info[2] {
+        return false;
+    }
+    let mut sample = [0u32; 8];
+    let mut exact = [0u32; 8];
+    let mut independent = work;
+    let mut reads = work;
+    let mut priced = work;
+    let mut census = work;
+    let mut bitmap_ps = 0u64;
+    let mut sample_ps = 0u64;
+    let mut census_ps = 0u64;
+    let mut pairs = 0u32;
+    let mut drive = [0u32; 8];
+    let mut picked = [0u32; 8];
+    let mut prior = [0u32; 8];
+    let mut driver_ps = 0u64;
+    let mut exact_driver_ps = 0u64;
+    if n >= 2 {
+        let w = rates();
+        let bitmap = bitmap_inputs(&a, &b, n, cuts, info[3]);
+        if bitmap[0] == 0 || bitmap[1] +% bitmap[2] != info[3] {
+            return false;
+        }
+        bitmap_ps = predict_ps(bitmap, w[0]);
+        drive = residuals(&rows, &tail, &a, &b, &tree, n, q, cuts, info, 4, true);
+        picked = residuals(&rows, &tail, &a, &b, &tree, n, q, cuts, info, 4, false);
+        prior = marginal(picked, n, cuts, info[6] as usize);
+        if drive[0] == 0 || picked[0] == 0 || drive[1] != raw[4][2] {
+            return false;
+        }
+        driver_ps = predict_ps(picked, w[1]);
+        exact_driver_ps = predict_ps(drive, w[1]);
+        if inspect_rows(n, info) {
+            if work == 4 {
+                sample = picked;
+                exact = drive;
+            } else if work == 5 {
+                sample = residuals(&rows, &tail, &a, &b, &fixed, n, q, cuts, info, work, false);
+                exact = residuals(&rows, &tail, &a, &b, &fixed, n, q, cuts, info, work, true);
+            } else {
+                sample = residuals(&rows, &tail, &a, &b, &tree, n, q, cuts, info, work, false);
+                exact = residuals(&rows, &tail, &a, &b, &tree, n, q, cuts, info, work, true);
+            }
+            let arm = raw[work];
+            let expected = if work == 4 { arm[2] } else { arm[1] };
+            if sample[0] == 0
+                || exact[0] == 0
+                || sample[1] != expected
+                || exact[1] != expected
+                || exact[3] +% exact[6] != drive[3]
+                || (work != 4 && arm[2] != exact[6]) {
+                return false;
+            }
+            if expected <= 32 && sample != exact {
+                return false;
+            }
+            let d = if work == 4 { info[6] as usize } else { 4usize };
+            let m = marginal(sample, n, cuts, d);
+            let k = role(work);
+            let ctrl = predict_ps(m, w[k]);
+            let count = predict_ps(sample, w[k + 3]);
+            sample_ps = predict_ps(sample, w[k]);
+            census_ps = predict_ps(exact, w[k]);
+            priced = override_plan(work, sample_ps, bitmap_ps);
+            independent = override_plan(work, ctrl, bitmap_ps);
+            reads = override_plan(work, count, bitmap_ps);
+            census = override_plan(work, census_ps, bitmap_ps);
+            pairs = if expected > 32 { 16u32 } else { expected / 2 };
+        }
+    }
+    let expected = [work, base[0] as usize, priced, work];
+    let valid = verify_arms(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, raw, expected);
+    if !valid {
+        return false;
+    }
+    let costs = [bitmap_ps, sample_ps, census_ps, driver_ps, exact_driver_ps];
+    let ctrl = [independent, reads, census];
+    report_row(
+        s,
+        j,
+        trace,
+        n,
+        info,
+        expected,
+        ctrl,
+        pairs,
+        sample,
+        exact,
+        drive,
+        picked,
+        prior,
+        costs,
+    );
+    true
+}
+
+fn verify_arms(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    raw: [[u32; 8]; 8],
+    expected: [usize; 4],
+) -> bool
+    requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 4 && b.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && models.len() == 4 && n >= 1 && n <= 4
+{
+    let mut k = 0usize;
+    while k < 4
+        invariant k <= 4
+        decreases 4 - k
+    {
+        if select_plan(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, k) != expected[k] {
+            return false;
+        }
+        k = k + 1;
+    }
+    let mut mask = [0u64; 1563];
+    let mut full = [0u64; 1563];
+    let mut arm = 0usize;
+    while arm < 8
+        invariant arm <= 8
+        decreases 8 - arm
+    {
+        let mut stats = [0u64; 5];
+        let ok = execute(
+            &rows,
+            &tail,
+            &a,
+            &b,
+            &models,
+            &fixed,
+            &tree,
+            n,
+            q,
+            arm,
+            &mut mask,
+            &mut stats,
+        );
+        if !ok {
+            return false;
+        }
+        if arm == 0 {
+            full = mask;
+        }
+        if mask != full {
+            return false;
+        }
+        let primary = if arm == 3 || arm == 4 { stats[1] } else { stats[0] };
+        let secondary = if arm == 3 || arm == 4 { stats[0] } else { stats[1] };
+        if primary != raw[arm][1] as u64 || secondary != raw[arm][2] as u64 {
+            return false;
+        }
+        arm = arm + 1;
+    }
+    true
+}
+
+fn report_row(
+    s: usize,
+    j: usize,
+    trace: bool,
+    n: usize,
+    info: [u32; 8],
+    expected: [usize; 4],
+    ctrl: [usize; 3],
+    pairs: u32,
+    sample: [u32; 8],
+    exact: [u32; 8],
+    drive: [u32; 8],
+    picked: [u32; 8],
+    prior: [u32; 8],
+    costs: [u64; 5],
+)
+    uses io
+{
+    let work = expected[0];
+    let priced = expected[2];
+    let independent = ctrl[0];
+    let reads = ctrl[1];
+    let census = ctrl[2];
+    let bitmap_ps = costs[0];
+    let sample_ps = costs[1];
+    let census_ps = costs[2];
+    let driver_ps = costs[3];
+    let exact_driver_ps = costs[4];
+    print_uint(s as u64);
+    column(j as u64);
+    if trace {
+        column(n as u64);
+        column(work as u64);
+        column(info[3] as u64);
+        column(bitmap_ps);
+        column(sample_ps);
+        column(census_ps);
+        column(sample[1] as u64);
+        column((sample[1] +% sample[2]) as u64);
+        column((exact[1] +% exact[2]) as u64);
+        column(sample[4] as u64);
+        column(exact[4] as u64);
+        column(sample[3] as u64);
+        column(exact[3] as u64);
+        column(drive[3] as u64);
+        column(drive[1] as u64);
+        column((drive[1] +% drive[2]) as u64);
+        column((picked[1] +% picked[2]) as u64);
+        column((prior[1] +% prior[2]) as u64);
+        column(drive[4] as u64);
+        column(picked[4] as u64);
+        column(driver_ps);
+        column(exact_driver_ps);
+        column(drive[5] as u64);
+    } else {
+        column(priced as u64);
+        column(expected[1] as u64);
+        column(independent as u64);
+        column(work as u64);
+        column(reads as u64);
+        column(info[0] as u64);
+        column(census as u64);
+        column(pairs as u64);
+        column(info[6] as u64);
+        column((sample[1] +% sample[2]) as u64);
+        column(sample[4] as u64);
+        column(sample[3] as u64);
+        column(sample[1] as u64);
+    }
+    println();
+}

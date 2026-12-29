@@ -1,0 +1,13 @@
+# build process | start, load averages | end, load averages | elapsed, user and system seconds | cases | result | 1-minute load during it: lowest, median, highest | this round's builds beside it: lowest, median, highest, names
+a-ship 2 | 2026-12-25 04:45:56 361.06 360.02 343.23 | 2026-12-25 05:06:40 263.63 289.23 314.77 | 1243.517 118.690 2.134 | 4204 | test result: ok. 150 passed; 0 failed; 0 ignored; 0 measured | 261.89 333.82 361.06 | 1 2 2 m61check2-offon,m61check2-other
+a-ship 1 | 2026-12-25 04:45:56 361.06 360.02 343.23 | 2026-12-25 05:07:08 267.48 287.71 313.33 | 1271.812 118.924 2.224 | 4204 | test result: ok. 150 passed; 0 failed; 0 ignored; 0 measured | 261.89 333.63 361.06 | 1 2 2 m61check2-offon,m61check2-other
+a-ship 3 | 2026-12-25 05:06:40 263.63 289.23 314.77 | 2026-12-25 05:25:28 215.38 225.56 253.98 | 1127.609 119.754 3.409 | 4204 | test result: ok. 150 passed; 0 failed; 0 ignored; 0 measured | 192.64 245.38 279.62 | 2 2 2 m61check2-offon,m61check2-other
+a-ship 4 | 2026-12-25 05:07:08 267.48 287.71 313.33 | 2026-12-25 05:26:06 225.29 226.56 253.02 | 1137.883 119.838 3.231 | 4204 | test result: ok. 150 passed; 0 failed; 0 ignored; 0 measured | 190.52 244.62 279.85 | 2 2 2 m61check2-offon,m61check2-other
+a-ship 5 | 2026-12-25 05:25:28 215.38 225.56 253.98 | 2026-12-25 05:47:39 265.24 280.09 277.32 | 1331.239 117.860 1.817 | 4204 | test result: ok. 150 passed; 0 failed; 0 ignored; 0 measured | 215.38 282.69 317.49 | 2 2 2 live-check-first,m61check2-offon,m61check2-other,pagesdb-plain1g
+a-ship 6 | 2026-12-25 05:26:07 225.29 226.56 253.02 | 2026-12-25 05:48:07 263.04 278.27 276.77 | 1320.019 117.305 1.750 | 4204 | test result: ok. 150 passed; 0 failed; 0 ignored; 0 measured | 225.29 282.46 317.97 | 2 2 2 live-check-first,m61check2-est,m61check2-offon,m61check2-other,pagesdb-plain1g
+a-ship 7 | 2026-12-25 05:47:39 265.24 280.09 277.32 | 2026-12-25 06:13:30 323.82 333.73 319.88 | 1550.733 119.364 1.897 | 4204 | test result: ok. 150 passed; 0 failed; 0 ignored; 0 measured | 247.92 319.67 369.68 | 2 2 2 live-check-first,pagesdb-plain1g
+# frozen tree 94be3a9c1812fc8cb6753ff9bfe6f73ab73cc16199e11de64238746045da9d73 (find crates Cargo.toml Cargo.lock rust-toolchain.toml | sort | shasum | shasum)
+# executable a-est sha256 d624609c0465a0e241f13197e80c44eeeb09ae3d52e0ed555507b53f339ca20e
+# executable a-ship sha256 490fb0f9e3567cfeda90d4d0dc4bd495da5ab31a2bcfdff6daeff211c62dc1a4
+# features makoto-seek,learned-scan,makoto-decimal,makoto-exact,makoto-rank,makoto-counts; two processes at a time, no load gate
+# command: EXECUTABLE bench_makoto --ignored --nocapture --test-threads=1, in crates/kasumi-query of the frozen tree

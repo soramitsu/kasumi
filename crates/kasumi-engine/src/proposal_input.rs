@@ -282,26 +282,10 @@ fn count(n: usize) -> Result<u64> {
     u64::try_from(n).map_err(|_| overflow())
 }
 fn backing(n: usize) -> Result<u64> {
-    if n == 0 {
-        return Ok(0);
-    }
-    if n > isize::MAX as usize {
-        return Err(overflow());
-    }
-    n.checked_next_power_of_two()
-        .and_then(|n| n.checked_add(64))
-        .and_then(|n| u64::try_from(n).ok())
-        .ok_or_else(overflow)
+    heap_quote::allocation(count(n)?).ok_or_else(overflow)
 }
 pub(super) fn tree<K, V>(entries: usize) -> Result<u64> {
-    // Pinned Rust B=6: one whole internal node per input entry bounds sparse
-    // nodes. Requalify this policy with Rust/Serde/serde_json/allocator updates.
-    let n = size_of::<K>()
-        .checked_add(size_of::<V>())
-        .and_then(|n| n.checked_mul(11))
-        .and_then(|n| n.checked_add(16 * size_of::<usize>()))
-        .ok_or_else(overflow)?;
-    mul(count(entries)?, backing(n)?)
+    heap_quote::btree::<K, V>(entries).ok_or_else(overflow)
 }
 fn vector<T>(entries: usize) -> Result<u64> {
     if entries == 0 {

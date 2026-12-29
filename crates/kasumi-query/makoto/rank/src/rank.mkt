@@ -1,0 +1,34 @@
+// Descending IEEE total order. The sign bit puts negative encodings last.
+// Reverse only the low half, so +0 precedes -0 and NaN payloads retain
+// their order even when no floating-point comparison would distinguish them.
+pub fn score(left: u32, right: u32) -> u8 {
+    let a = if left < 2147483648 { 2147483647 - left } else { left };
+    let b = if right < 2147483648 { 2147483647 - right } else { right };
+    if a < b { 0 } else if a == b { 1 } else { 2 }
+}
+
+#[inline(always)]
+pub fn id(a: &[u8], b: &[u8]) -> u8 {
+    let mut i: usize = 0;
+    while i < a.len() && i < b.len()
+        invariant i <= a.len() && i <= b.len()
+        invariant forall |j in 0..i| a[j] == b[j]
+        invariant order(a, b, 0, a.len()) == order(a, b, i as int, a.len())
+        decreases a.len() - i
+    {
+        if a[i] < b[i] {
+            return 0;
+        }
+        if a[i] > b[i] {
+            return 2;
+        }
+        i += 1;
+    }
+    if i < a.len() {
+        return 2;
+    }
+    if i < b.len() {
+        return 0;
+    }
+    1
+}

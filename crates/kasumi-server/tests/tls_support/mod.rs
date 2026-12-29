@@ -65,7 +65,7 @@ impl Authority {
             KeyUsagePurpose::CrlSign,
             KeyUsagePurpose::DigitalSignature,
         ];
-        let key = KeyPair::generate()?;
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
         let cert = params.self_signed(&key)?;
         Ok(Self {
             pem: cert.pem(),
@@ -79,7 +79,7 @@ impl Authority {
             ExtendedKeyUsagePurpose::ClientAuth,
         ];
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        let key = KeyPair::generate()?;
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
         let cert = params.signed_by(&key, &self.issuer)?;
         Ok(Identity {
             cert: cert.pem(),
@@ -92,22 +92,16 @@ impl Identity {
     pub fn tls(&self) -> Result<TlsIdentity> {
         TlsIdentity::from_pem(self.cert.as_bytes(), self.key.as_bytes())
     }
-    pub fn reqwest(&self) -> Result<reqwest::Identity> {
-        Ok(reqwest::Identity::from_pem(
-            format!("{}{}", self.cert, self.key).as_bytes(),
-        )?)
-    }
 }
 
 pub fn client(ca: &Authority, identity: Option<&Identity>) -> Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder()
+    let identity = identity.map(Identity::tls).transpose()?;
+    let mut tls = kasumi_transport::mcp_client_config(ca.pem.as_bytes(), identity.as_ref())?;
+    tls.alpn_protocols.insert(0, b"h2".to_vec());
+    Ok(reqwest::Client::builder()
         .https_only(true)
         .no_proxy()
         .timeout(std::time::Duration::from_secs(3))
-        .min_tls_version(reqwest::tls::Version::TLS_1_3)
-        .add_root_certificate(reqwest::Certificate::from_pem(ca.pem.as_bytes())?);
-    if let Some(identity) = identity {
-        builder = builder.identity(identity.reqwest()?);
-    }
-    Ok(builder.build()?)
+        .use_preconfigured_tls(tls)
+        .build()?)
 }

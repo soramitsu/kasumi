@@ -1,0 +1,14 @@
+// The upper bound can include matches in postings that were skipped.
+pub fn empty(left: u64) -> u8 {
+    if left == 0 { 1 } else { 0 }
+}
+
+// Only intersections that were actually counted consume the bound.
+pub fn consume(left: u64, count: u64, next: &mut u64) -> u8 {
+    if count > left {
+        next = left;
+        return 0;
+    }
+    next = left - count;
+    1
+}

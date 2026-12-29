@@ -1,0 +1,433 @@
+--- online/src/online.mkt
++++ online/src/online.mkt
+@@ -1105,67 +1105,10 @@
+     }
+ }
+ 
+-// Every ID added by this page exceeds base. If the target head did not
+-// advance into the page, none of its rows can match. Otherwise walk only
+-// the new section while its keys and predecessor words are still hot.
+-#[inline(always)]
+-fn collect_page(
+-    data: &[[u32; 4]],
+-    base: usize,
+-    origin: usize,
+-    key: u32,
+-    head: u16,
+-    links: &[u64],
+-    mask: &mut [u64],
+-) -> u64
+-    requires data.len() <= 6252 && base <= 50000 && origin <= 50000
+-{
+-    if links.len() != 1563 || mask.len() > 1563 {
+-        return u64::MAX;
+-    }
+-    let mut next = head as usize;
+-    let mut reads = 0u64;
+-    while next > base
+-        invariant next <= 65535
+-        decreases next
+-    {
+-        let i = next - 1 - base;
+-        if i >= data.len() {
+-            return u64::MAX;
+-        }
+-        let id = origin + base + i;
+-        let v = data[i];
+-        if v[0] == key {
+-            if id / 64 >= mask.len() {
+-                return u64::MAX;
+-            }
+-            mask[id / 64] = mask[id / 64] | (1u64 << ((id % 64) as u32));
+-        }
+-        let prior = ((links[i / 4] >> ((16 * (i % 4)) as u32)) & 65535) as% usize;
+-        if prior >= next {
+-            return u64::MAX;
+-        }
+-        next = prior;
+-        reads = reads +% 1;
+-    }
+-    reads
+-}
+-
+-fn link_bank(
+-    data: &[[u32; 4]],
+-    slot: usize,
+-    direct: bool,
+-    pool: &mut [[u64; 1563]],
+-    origin: usize,
+-    key: u32,
+-    mask: &mut [u64],
+-) -> u64
++fn link_bank(data: &[[u32; 4]], slot: usize, direct: bool, pool: &mut [[u64; 1563]])
+     requires pool.len() >= 18 && data.len() <= 50000 && slot <= 9
+-    requires origin <= 50000 && mask.len() <= 1563
+ {
+     let count = data.len();
+-    let target = bucket(key, direct);
+-    let mut reads = 0u64;
+     let mut heads = [0u16; 4096];
+     let mut p = 0usize;
+     while p < 8 && 6252 * p < count
+@@ -1179,19 +1122,6 @@
+         } else {
+             link_page(&data[base..base + n], base, &mut pool[slot + p], &mut heads, false);
+         }
+-        let n_read = collect_page(
+-            &data[base..base + n],
+-            base,
+-            origin,
+-            key,
+-            heads[target],
+-            &pool[slot + p],
+-            &mut mask,
+-        );
+-        if n_read == u64::MAX {
+-            return u64::MAX;
+-        }
+-        reads = reads +% n_read;
+         p = p + 1;
+     }
+     let mut j = 0usize;
+@@ -1211,37 +1141,14 @@
+         );
+         j = j + 1;
+     }
+-    reads
+ }
+ 
+-fn build_links(
+-    rows: &[[u32; 4]],
+-    tail: &[[u32; 4]],
+-    direct: bool,
+-    pool: &mut [[u64; 1563]],
+-    key: u32,
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool
++fn build_links(rows: &[[u32; 4]], tail: &[[u32; 4]], direct: bool, pool: &mut [[u64; 1563]])
+     requires pool.len() >= 18 && rows.len() <= 50000 && tail.len() <= 50000
+-    requires mask.len() <= 1563 && work.len() == 4
+ {
+-    let mut i = 0usize;
+-    while i < mask.len()
+-        invariant i <= mask.len()
+-        decreases mask.len() - i
+-    {
+-        mask[i] = 0;
+-        i = i + 1;
+-    }
+-    let a = link_bank(&rows, 0, direct, &mut pool, 0, key, &mut mask);
+-    let b = link_bank(&tail, 9, direct, &mut pool, rows.len(), key, &mut mask);
+-    if a == u64::MAX || b == u64::MAX {
+-        return false;
+-    }
++    link_bank(&rows, 0, direct, &mut pool);
++    link_bank(&tail, 9, direct, &mut pool);
+     put(&mut pool, 8, 1562, rows.len() as u64);
+-    work[0] = a +% b;
+-    true
+ }
+ 
+ fn bucket(v: u32, direct: bool) -> usize
+@@ -1359,18 +1266,7 @@
+     let first = info[34] == 2;
+     work[2] = if pool.len() > 18 { 19u64 } else { 18u64 };
+     if first {
+-        let valid = build_links(
+-            &rows,
+-            &tail,
+-            info[7] == 1,
+-            &mut pool,
+-            target,
+-            &mut mask,
+-            &mut work,
+-        );
+-        if !valid {
+-            return false;
+-        }
++        build_links(&rows, &tail, info[7] == 1, &mut pool);
+         work[1] = work[1] +% ((rows.len() + tail.len()) as u64);
+         info[6] = target;
+         info[34] = 3;
+@@ -1386,10 +1282,8 @@
+         }
+         return true;
+     }
+-    if !first {
+-        return probe(&rows, &tail, target, info[7] == 1, &pool, &mut mask, &mut work);
+-    }
+-    if pool.len() > 18 {
++    let ok = probe(&rows, &tail, target, info[7] == 1, &pool, &mut mask, &mut work);
++    if ok && first && pool.len() > 18 {
+         let mut i = 0usize;
+         while i < 1563 && i < mask.len()
+             invariant i <= 1563
+@@ -1399,7 +1293,7 @@
+             i = i + 1;
+         }
+     }
+-    true
++    ok
+ }
+ 
+ // State per field stores sample extrema, the end of its allocated group,
+@@ -1434,53 +1328,7 @@
+     192u64
+ }
+ 
+-// When a wide equality stream cannot fit both banks of links, save
+-// compact fingerprints if all rows fit. Do not change a range layout
+-// after it has been built. The first restriction is the only sampled one.
+ fn packed_select(
+-    rows: &[[u32; 4]],
+-    tail: &[[u32; 4]],
+-    n: usize,
+-    q: [u32; 8],
+-    state: &mut [[u32; 40]],
+-    pool: &mut [[u64; 1563]],
+-    mask: &mut [u64],
+-    active: usize,
+-    work: &mut [u64],
+-) -> bool
+-    requires rows.len() <= 50000 && tail.len() <= 50000 && n <= 4
+-    requires state.len() == 4 && mask.len() <= 1563 && work.len() == 4 && pool.len() <= 128
+-{
+-    let mut info = state[0];
+-    if info[34] == 4 {
+-        if q[0] == q[1] {
+-            return fingerprint_points(
+-                &rows,
+-                &tail,
+-                q[0],
+-                &mut state,
+-                &mut pool,
+-                &mut mask,
+-                &mut work,
+-            );
+-        }
+-        work[3] = info[35] as u64;
+-        info[35] = 0;
+-        info[34] = 2;
+-        state[0] = info;
+-    } else if n == 1
+-        && q[0] == q[1]
+-        && work[1] != 0
+-        && info[1] -% info[0] >= 32767
+-        && pool.len() >= 8
+-        && pool.len() < 18
+-        && (rows.len() + tail.len() + 6251) / 6252 <= pool.len() {
+-        return fingerprint_points(&rows, &tail, q[0], &mut state, &mut pool, &mut mask, &mut work);
+-    }
+-    packed_range(&rows, &tail, n, q, &mut state, &mut pool, &mut mask, active, &mut work)
+-}
+-
+-fn packed_range(
+     rows: &[[u32; 4]],
+     tail: &[[u32; 4]],
+     n: usize,
+@@ -1689,204 +1537,8 @@
+         start = end;
+     }
+     reads
+-}
+-
+-// Save four interleaved 16-bit fingerprints per word during the same
+-// equality reduction as a scan. A negative flag excludes the whole block.
+-// Later requests only need the fingerprints to prove a negative.
+-#[inline(always)]
+-fn record_points(data: &[[u32; 4]], key: u32, page: &mut [u64]) -> bool {
+-    if data.len() != 256 || page.len() != 64 {
+-        return true;
+-    }
+-    let mut found = 0u32;
+-    let mut i = 0usize;
+-    while i < 64
+-        invariant i <= 64
+-        decreases 64 - i
+-    {
+-        let a = data[i][0];
+-        let b = data[i + 64][0];
+-        let c = data[i + 128][0];
+-        let d = data[i + 192][0];
+-        page[i] = ((a & 65535) as u64)
+-            | (((b & 65535) as u64) << 16)
+-            | (((c & 65535) as u64) << 32)
+-            | (((d & 65535) as u64) << 48);
+-        found = found | (if a == key { u32::MAX } else { 0u32 });
+-        found = found | (if b == key { u32::MAX } else { 0u32 });
+-        found = found | (if c == key { u32::MAX } else { 0u32 });
+-        found = found | (if d == key { u32::MAX } else { 0u32 });
+-        i = i + 1;
+-    }
+-    found != 0
+ }
+ 
+-// A split or short block needs only the same set of fingerprints.
+-// Their order does not matter because a positive block is checked in full.
+-fn record_fragment(
+-    rows: &[[u32; 4]],
+-    tail: &[[u32; 4]],
+-    start: usize,
+-    end: usize,
+-    key: u32,
+-    page: &mut [u64],
+-) -> bool
+-    requires rows.len() <= 50000 && tail.len() <= 50000 && start <= end
+-    requires end <= rows.len() + tail.len()
+-{
+-    let mut found = false;
+-    let mut i = start;
+-    while i < end
+-        invariant i >= start && i <= end
+-        decreases end - i
+-    {
+-        let v = row(&rows, &tail, i);
+-        if v[0] == key {
+-            found = true;
+-        }
+-        let k = (i - start) / 4;
+-        if k >= page.len() {
+-            return true;
+-        }
+-        let part = (i - start) % 4;
+-        let before = if part == 0 { 0u64 } else { page[k] };
+-        page[k] = before | (((v[0] & 65535) as u64) <<% ((part * 16) as u32));
+-        i = i + 1;
+-    }
+-    found
+-}
+-
+-// XOR with the repeated fingerprint, then detect a zero halfword.
+-// A borrow from a lower zero can set more flags, which is harmless here.
+-#[inline(always)]
+-fn possible_point(page: &[u64], key: u32) -> bool {
+-    let unit = 0x0001000100010001u64;
+-    let pattern = unit *% ((key & 65535) as u64);
+-    let mut found = 0u64;
+-    let mut i = 0usize;
+-    while i < page.len()
+-        invariant i <= page.len()
+-        decreases page.len() - i
+-    {
+-        let x = page[i] ^ pattern;
+-        found = found | ((x -% unit) & (x ^ u64::MAX));
+-        i = i + 1;
+-    }
+-    (found & 0x8000800080008000u64) != 0
+-}
+-
+-#[inline(always)]
+-fn scan_block(
+-    rows: &[[u32; 4]],
+-    tail: &[[u32; 4]],
+-    key: u32,
+-    first: bool,
+-    start: usize,
+-    end: usize,
+-    page: &mut [u64],
+-    offset: usize,
+-    last: usize,
+-) -> u8 {
+-    if rows.len() > 50000
+-        || tail.len() > 50000
+-        || start >= end
+-        || end > rows.len() + tail.len()
+-        || last > page.len()
+-        || offset > last
+-        || last - offset != (end - start + 3) / 4 {
+-        return 2;
+-    }
+-    let hit = if !first {
+-        possible_point(&page[offset..last], key)
+-    } else if end == start + 256 && end <= rows.len() {
+-        record_points(&rows[start..end], key, &mut page[offset..last])
+-    } else if end == start + 256 && start >= rows.len() {
+-        record_points(&tail[start - rows.len()..end - rows.len()], key, &mut page[offset..last])
+-    } else {
+-        record_fragment(&rows, &tail, start, end, key, &mut page[offset..last])
+-    };
+-
+-    if hit { 1u8 } else { 0u8 }
+-}
+-
+-fn fingerprint_points(
+-    rows: &[[u32; 4]],
+-    tail: &[[u32; 4]],
+-    key: u32,
+-    state: &mut [[u32; 40]],
+-    pool: &mut [[u64; 1563]],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool
+-    requires rows.len() <= 50000 && tail.len() <= 50000 && state.len() == 4
+-    requires mask.len() <= 1563 && work.len() == 4
+-{
+-    let size = rows.len() + tail.len();
+-    let slots = (size + 6251) / 6252;
+-    if slots > pool.len() {
+-        return false;
+-    }
+-    let mut info = state[0];
+-    let first = info[34] == 2;
+-    let mut w = 0usize;
+-    while w < mask.len()
+-        invariant w <= mask.len()
+-        decreases mask.len() - w
+-    {
+-        mask[w] = 0;
+-        w = w + 1;
+-    }
+-    let mut reads = 0u64;
+-    let mut start = 0usize;
+-    while start < size
+-        invariant start <= size
+-        decreases size - start
+-    {
+-        let p = start / 6252;
+-        let offset = (start % 6252) / 4;
+-        let stop = (p + 1) * 6252;
+-        let limit = if stop < size { stop } else { size };
+-        let end = if start + 256 < limit { start + 256 } else { limit };
+-        if p >= pool.len() || end <= start || end > size {
+-            return false;
+-        }
+-        let last = offset + (end - start + 3) / 4;
+-        if last > 1563 {
+-            return false;
+-        }
+-        let flag = scan_block(&rows, &tail, key, first, start, end, &mut pool[p], offset, last);
+-        if flag == 2 {
+-            return false;
+-        }
+-        let hit = flag == 1;
+-        if hit {
+-            let mut j = start;
+-            while j < end
+-                invariant j <= end
+-                decreases end - j
+-            {
+-                let v = row(&rows, &tail, j);
+-                if v[0] == key && j / 64 < mask.len() {
+-                    mask[j / 64] = mask[j / 64] | (1u64 << ((j % 64) as u32));
+-                }
+-                j = j + 1;
+-            }
+-            reads = reads +% ((end - start) as u64);
+-        }
+-        start = end;
+-    }
+-    if first {
+-        work[1] = work[1] +% (size as u64);
+-        info[34] = 4;
+-        info[35] = slots as u32;
+-        state[0] = info;
+-    }
+-    work[0] = reads;
+-    work[2] = slots as u64;
+-    true
+-}
+-
+ // One dispersed column can use sixteen planes for 15-bit offsets.
+ // Plane i holds offsets at row positions i, i+16, i+32 and i+48
+ // in each group of 64. Saturated endpoint keys remain conservative.

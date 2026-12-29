@@ -88,7 +88,9 @@ REFERENCE = "aarch64-unknown-linux-gnu"
 MIN_CORPUS = 3 << 30
 OPERATIONS = ("snapshot", "compaction", "restart", "filesystem-backup", "s3-backup",
               "retained-read-pressure", "filesystem-restore", "s3-restore")
-HA_OPERATIONS = OPERATIONS[:6] + ("follower-replacement",) + OPERATIONS[6:]
+# The first recovery publishes the generation from which HA takes its S3 checkpoint.
+HA_OPERATIONS = OPERATIONS[:4] + ("retained-read-pressure", "follower-replacement",
+                                  "filesystem-restore", "s3-backup", "s3-restore")
 TIMING = {"measured_seconds": 86400, "startup_seconds": 3600, "drain_seconds": 3600}
 DRIVER_TIMEOUT = 86400
 COMMAND_TIMEOUT = 3600
@@ -549,6 +551,52 @@ def allocated_bytes(root):
     return total
 
 
+def anonymous_scratch(pid, root):
+    """Allocated blocks on the owned Linux process's unlinked scratch files.
+
+    ScratchDisk unlinks each file before writing. Walk the process descriptor
+    directory by handle, never opening a payload. A concurrent close can retire
+    a descriptor between observations. Permission failures must fail the run.
+    """
+    directory = Path(root).resolve(strict=True)
+    device = directory.stat().st_dev
+    sizes = {}
+    try:
+        descriptors = os.open(f"/proc/{pid}/fd", os.O_RDONLY | os.O_DIRECTORY)
+    except (FileNotFoundError, ProcessLookupError):
+        # A vanished process is excluded by the caller's final identity check.
+        if Path("/proc/self/fd").is_dir():
+            return sizes
+        raise
+    try:
+        for name in os.listdir(descriptors):
+            try:
+                target = os.readlink(name, dir_fd=descriptors)
+                if not target.endswith(" (deleted)") or Path(target).parent != directory:
+                    continue
+                info = os.stat(name, dir_fd=descriptors)
+                if (info.st_dev != device or info.st_nlink or not stat.S_ISREG(info.st_mode)
+                        or os.readlink(name, dir_fd=descriptors) != target):
+                    continue
+                sizes[info.st_dev, info.st_ino] = info.st_blocks * 512
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+    finally:
+        os.close(descriptors)
+    return sizes
+
+
+def check_boundary_sample(row, active):
+    """At each operation boundary the procedure has its measured servers up.
+
+    During the operation a restart or recovery can legitimately leave no server
+    running. Keep those disk observations without counting them as RSS evidence.
+    """
+    observed = {process["name"]: process["node"] for process in row["processes"] if process["rss_bytes"] > 0}
+    require(active and observed == active and len(row["processes"]) == len(active),
+            "operation boundary lacks live RSS for the active measured servers")
+
+
 class Sampler:
     """Raw samples on the controller clock; projections are recomputed later."""
 
@@ -569,28 +617,37 @@ class Sampler:
         with self.lock:
             self.tracked.pop(name, None)
 
-    def sample(self):
+    def sample(self, *, boundary=False):
         with self.lock:
+            # A service can exit during the filesystem walk. Timestamp its
+            # observation before reading RSS, while the tracked roster is fixed.
+            elapsed = self.clock()
+            require(elapsed > self.last, "resource sample clock did not advance")
+            self.last = elapsed
             processes = []
+            unlinked = {node: {} for node in self.nodes}
             for name, (node, pid, birth) in sorted(self.tracked.items()):
                 if gate_process.leader_identity(pid) != {"group": pid, "birth": birth}:
                     continue
                 rss = resident_bytes(pid)
-                if rss is None or gate_process.leader_identity(pid) != {"group": pid, "birth": birth}:
+                if rss is None:
                     continue
+                hidden = anonymous_scratch(pid, self.nodes[node]["scratch"]) if sys.platform.startswith("linux") else {}
+                if gate_process.leader_identity(pid) != {"group": pid, "birth": birth}:
+                    continue
+                unlinked[node].update(hidden)
                 processes.append({"name": name, "node": node, "pid": pid, "birth": birth, "rss_bytes": rss})
             disk = {}
             for node, roots in sorted(self.nodes.items()):
                 disk[node] = {"persistent_bytes": sum(allocated_bytes(p) for p in roots["persistent"]),
-                              "scratch_bytes": allocated_bytes(roots["scratch"])}
-            elapsed = self.clock()
-            require(elapsed > self.last, "resource sample clock did not advance")
-            self.last = elapsed
+                              "scratch_bytes": allocated_bytes(roots["scratch"]) + sum(unlinked[node].values())}
             row = {"elapsed_seconds": elapsed, "processes": processes, "disk": disk}
             with self.path.open("ab") as stream:
                 stream.write(canonical(row) + b"\n")
                 stream.flush()
                 os.fsync(stream.fileno())
+            if boundary:
+                check_boundary_sample(row, {name: node for name, (node, _, _) in self.tracked.items()})
             return elapsed
 
     def start(self):
@@ -644,7 +701,8 @@ def project(rows, started, finished, nodes):
             "rss_bytes": max([p["rss_bytes"] for p in row["processes"] if p["node"] in nodes] or [0]),
             "allocated_disk_bytes": max(u["persistent_bytes"] + u["scratch_bytes"] for u in row["disk"].values()),
             "maintenance_workspace_bytes": max(u["scratch_bytes"] for u in row["disk"].values())})
-    require(len(result) >= 2, "operation has fewer than two actual resource samples")
+    require(len({row["elapsed_seconds"] for row in result if row["rss_bytes"] > 0}) >= 2,
+            "operation has fewer than two live RSS samples")
     return result
 
 
@@ -862,7 +920,7 @@ class Live:
         return results, count
 
     def mark(self, operation, edge):
-        elapsed = self.sampler.sample()
+        elapsed = self.sampler.sample(boundary=True)
         self.record(("operations", operation, edge), elapsed)
         return elapsed
 
@@ -903,6 +961,7 @@ class Replay:
         self.stops = iter(self.details.get("stops", []))
         self.nodes = {}
         self.services = {}
+        self.boundaries = {}
         self.members = iter(self.report["topology"])
 
     def save(self):
@@ -1034,6 +1093,7 @@ class Replay:
     def mark(self, operation, edge):
         value = self.details["operations"][operation][edge]
         require(type(value) is float and math.isfinite(value), "operation boundary is missing")
+        self.boundaries[value] = {key: self.nodes[key] for key in self.services.values() if key in self.nodes}
         return value
 
     def sleep(self, _):
@@ -1042,6 +1102,10 @@ class Replay:
     def finish(self, operations, nodes):
         rows = raw_samples(owned.check_ref(self.custody, self.details["samples"]))
         require(self.details["samples"]["path"] == "resources/samples.jsonl", "raw samples substituted")
+        by_time = {row["elapsed_seconds"]: row for row in rows}
+        for elapsed, active in self.boundaries.items():
+            require(elapsed in by_time, "operation boundary has no matching resource sample")
+            check_boundary_sample(by_time[elapsed], active)
         previous = -1.0
         for operation in operations:
             entry = self.details["operations"][operation]

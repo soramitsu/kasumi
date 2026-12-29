@@ -3311,7 +3311,7 @@ async fn ordinary_primary_round_trip(
     // The earlier generation reads its own rows from its pinned root, after
     // the later edit deleted the pages it uses; the current one reads its own.
     let latest = engine.generation()?;
-    let versions = |generation: &crate::Generation| -> Result<_> {
+    let versions = |generation: &crate::Generation, seek_rows: Option<usize>| -> Result<_> {
         let selection = generation
             .application_selection
             .get()
@@ -3320,6 +3320,28 @@ async fn ordinary_primary_round_trip(
             .shared_document_read()?
             .context("selected reader")?;
         let shared = Some(read.selected());
+        if let Some(rows) = seek_rows {
+            read.selected().prepare_seek(rows);
+            // Reopen the same index through two short-lived tree readers.
+            // The selected read alone owns any retained pages.
+            let cache = read
+                .selected()
+                .directory_pages(store.plaintext_memory_owner());
+            let before = cache.stats();
+            assert_eq!((before.charged, before.leased, before.hits), (0, 0, 0));
+            for _ in 0..2 {
+                let found = selection.with_structured_records(
+                    shared,
+                    &generation.state,
+                    || generation.indexes.structured_layout_sha256(),
+                    |tree| tree.contains_key(b""),
+                )?;
+                assert_eq!(found, Some(false));
+            }
+            let stats = cache.stats();
+            assert!(stats.misses > 0, "{stats:?}");
+            assert_eq!(stats.hits > 0, grant_cache, "{stats:?}");
+        }
         let mut versions = Vec::new();
         for id in ["a", "b", "c"] {
             let point = selection
@@ -3357,12 +3379,18 @@ async fn ordinary_primary_round_trip(
             .collect()
     };
     for generation in [&pinned, &latest] {
-        let (actual, stats) = versions(generation)?;
-        assert_eq!(actual, resident(generation));
-        if grant_cache {
-            assert!(stats.hits > 0 && stats.charged > 0, "{stats:?}");
-        } else {
-            assert!(stats.refusals > 0 && stats.charged == 0, "{stats:?}");
+        for (rows, pages) in [(None, 8), (Some(1), 8), (Some(129), 33), (Some(1000), 128)] {
+            let (actual, stats) = versions(generation, rows)?;
+            assert_eq!(
+                stats.budget,
+                pages * kasumi_store::ordered_pages::MAX_PAGE_BYTES as u64
+            );
+            assert_eq!(actual, resident(generation));
+            if grant_cache {
+                assert!(stats.hits > 0 && stats.charged > 0, "{stats:?}");
+            } else {
+                assert!(stats.refusals > 0 && stats.charged == 0, "{stats:?}");
+            }
         }
     }
     assert!(resident(&pinned)[1].is_some());
@@ -3459,7 +3487,7 @@ async fn ordinary_primary_round_trip(
     // An old physical root claims the same revision from a different log
     // history. The serving reader and next ordinary writer must reject it.
     // The monitor recovers at the new committed position while idle.
-    let (old_versions, _) = versions(&generation)?;
+    let (old_versions, _) = versions(&generation, None)?;
     engine.select_wrong_primary_history_for_test()?;
     db.mutate(
         context,
@@ -3493,7 +3521,7 @@ async fn ordinary_primary_round_trip(
                 .is_some()
             {
                 ensure!(
-                    versions(&now)?.0 == resident(&now),
+                    versions(&now, None)?.0 == resident(&now),
                     "idle primary rows differ"
                 );
                 break Ok::<_, anyhow::Error>(());
@@ -3508,7 +3536,7 @@ async fn ordinary_primary_round_trip(
             .with_primary_records(None, &incomplete.state, |_, _| Ok(()))?
             .is_none()
     );
-    assert_eq!(versions(&generation)?.0, old_versions);
+    assert_eq!(versions(&generation, None)?.0, old_versions);
     drop(incomplete);
     drop(generation);
     db.shutdown().await?;

@@ -3,18 +3,12 @@
 use super::*;
 use crate::index_source::SourceResult;
 use kasumi_query::ReadFailure;
+use kasumi_types::is_sha256_hex as valid_digest;
 
 pub(crate) fn identity(principal: &str, transaction_id: &str) -> Result<String> {
     validate_name(principal)?;
     validate_name(transaction_id)?;
     Ok(staged_digest(&(principal, transaction_id))?.0)
-}
-
-fn valid_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub(super) fn validate_manifest(manifest: &StagedManifest, limits: &Limits) -> Result<()> {

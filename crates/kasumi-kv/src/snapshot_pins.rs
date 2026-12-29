@@ -833,6 +833,14 @@ impl SnapshotRoots {
         &self.roots
     }
 
+    /// The oldest captured root of a generation in `born..superseded`, by
+    /// binary search: captures are ordered by generation first.
+    pub(crate) fn oldest_between(&self, born: u64, superseded: u64) -> Option<DirectoryRoot> {
+        let index = self.roots.partition_point(|root| root.generation < born);
+        let root = *self.roots.get(index)?;
+        (root.generation < superseded).then_some(root)
+    }
+
     /// Membership by binary search over the sorted, deduplicated capture.
     pub(crate) fn contains(&self, root: &DirectoryRoot) -> bool {
         self.roots
@@ -1141,18 +1149,7 @@ mod tests {
             self.expired.store(true, Ordering::Release);
         }
 
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
+        crate::cache_test::cache_memory_methods!(crate::cache_test);
     }
     impl crate::cache_test::Provider for Admission {
         fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
@@ -1414,6 +1411,24 @@ mod tests {
         );
         drop(held);
         assert!(pins.capture().unwrap().roots().is_empty());
+    }
+
+    #[test]
+    fn the_oldest_captured_root_of_a_lifetime_is_the_linear_one() {
+        let (_admission, pins) = setup(6);
+        assert_eq!(pins.capture().unwrap().oldest_between(0, u64::MAX), None);
+        let captured = [9, 2, 5, 2, 11, 6].map(root);
+        let _held = captured.map(|root| pins.acquire(root).unwrap());
+        let capture = pins.capture().unwrap();
+        for born in 0..14 {
+            for superseded in 0..14 {
+                let expected = captured
+                    .into_iter()
+                    .filter(|root| (born..superseded).contains(&root.generation))
+                    .min_by_key(|root| root.generation);
+                assert_eq!(capture.oldest_between(born, superseded), expected);
+            }
+        }
     }
 
     #[test]

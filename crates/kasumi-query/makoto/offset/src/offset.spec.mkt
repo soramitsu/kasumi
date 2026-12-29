@@ -1,0 +1,43 @@
+pub fn reserve(width: u64) -> u64
+    ensures width < 8 ==> result == u64::MAX
+    ensures width >= 8 ==> result + 8 == width;
+example reserve(0) == 18446744073709551615;
+example reserve(7) != 0;
+example reserve(8) == 0;
+example reserve(17) == 9;
+example reserve(18446744073709551615) == 18446744073709551607;
+
+pub fn required(shared: u64) -> u64
+    ensures shared <= 8 ==> result == shared
+    ensures shared > 8 ==> result == 8;
+example required(0) == 0;
+example required(7) == 7;
+example required(8) == 8;
+example required(9) != 9;
+
+pub fn bound(shared: u64, width: u64) -> u64
+    ensures shared <= width ==> result == shared
+    ensures shared > width ==> result == width;
+example bound(8, 0) == 0;
+example bound(9, 8) != 9;
+example bound(7, 7) == 7;
+example bound(1, 18446744073709551615) == 1;
+
+pub fn enough(shared: u64, required: u64) -> u8
+    ensures shared >= required ==> result == 1
+    ensures shared < required ==> result == 0;
+example enough(0, 0) == 1;
+example enough(7, 8) != 1;
+example enough(8, 8) == 1;
+example enough(9, 8) == 1;
+
+pub fn common(a: &[u8], b: &[u8]) -> usize
+    ensures result <= a.len() && result <= b.len()
+    ensures forall |j in 0..result| a[j] == b[j]
+    ensures result < a.len() && result < b.len() ==> a[result] != b[result];
+example common([], []) == 0;
+example common([1], []) == 0;
+example common([1], [2]) != 1;
+example common([0, 255, 1], [0, 255, 2]) == 2;
+example common([0, 255], [0, 255, 3]) == 2;
+example common([255, 0], [255, 0]) == 2;

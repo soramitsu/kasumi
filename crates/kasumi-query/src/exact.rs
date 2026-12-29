@@ -18,6 +18,19 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
+#[cfg(all(test, feature = "makoto-exact"))]
+mod bench;
+#[cfg(feature = "makoto-exact")]
+mod makoto;
+#[cfg(all(test, feature = "makoto-exact"))]
+mod parity;
+#[cfg(all(test, feature = "makoto-exact"))]
+mod query_bench;
+#[cfg(feature = "makoto-exact")]
+use makoto::Makoto as Selected;
+#[cfg(not(feature = "makoto-exact"))]
+type Selected = Rust;
+
 /// An exact decimal, `coefficient × 10^-scale` while that fits.
 #[derive(Clone, Debug)]
 pub(crate) enum Exact {
@@ -34,7 +47,19 @@ impl Default for Exact {
     }
 }
 
+// Exponents are nonnegative differences from a common scale. A failed
+// alignment must fall back even if cancellation would make the sum fit.
+trait Arithmetic {
+    fn add(a: i128, a_exp: i64, b: i128, b_exp: i64) -> Option<i128>;
+    fn compare(a: i128, a_exp: i64, b: i128, b_exp: i64) -> Option<Ordering>;
+    fn average(coefficient: i128, from: i64, count: u64, scale: i64) -> Option<(i128, i64)>;
+}
+
+#[cfg(any(test, not(feature = "makoto-exact")))]
+struct Rust;
+
 /// 10^0 through 10^38, every power of ten an `i128` holds.
+#[cfg(any(test, not(feature = "makoto-exact")))]
 const POWERS: [i128; 39] = {
     let mut powers = [1i128; 39];
     let mut exponent = 1;
@@ -45,10 +70,35 @@ const POWERS: [i128; 39] = {
     powers
 };
 
-/// `coefficient × 10^exponent` for a nonnegative exponent, if it fits.
-fn scaled(coefficient: i128, exponent: i64) -> Option<i128> {
-    let power = POWERS.get(usize::try_from(exponent).ok()?)?;
-    coefficient.checked_mul(*power)
+#[cfg(any(test, not(feature = "makoto-exact")))]
+impl Rust {
+    /// `coefficient × 10^exponent` for a nonnegative exponent, if it fits.
+    fn scaled(coefficient: i128, exponent: i64) -> Option<i128> {
+        let power = POWERS.get(usize::try_from(exponent).ok()?)?;
+        coefficient.checked_mul(*power)
+    }
+}
+
+#[cfg(any(test, not(feature = "makoto-exact")))]
+impl Arithmetic for Rust {
+    fn add(a: i128, a_exp: i64, b: i128, b_exp: i64) -> Option<i128> {
+        Self::scaled(a, a_exp)
+            .zip(Self::scaled(b, b_exp))
+            .and_then(|(left, right)| left.checked_add(right))
+    }
+
+    fn compare(a: i128, a_exp: i64, b: i128, b_exp: i64) -> Option<Ordering> {
+        if a_exp == 0 && b_exp == 0 {
+            return Some(a.cmp(&b));
+        }
+        Self::scaled(a, a_exp)
+            .zip(Self::scaled(b, b_exp))
+            .map(|(left, right)| left.cmp(&right))
+    }
+
+    fn average(coefficient: i128, from: i64, count: u64, scale: i64) -> Option<(i128, i64)> {
+        small_average(coefficient, from, count, scale)
+    }
 }
 
 impl Exact {
@@ -86,6 +136,14 @@ impl Exact {
 
     /// Add `other` exactly.
     pub(crate) fn add(&mut self, other: &Self) {
+        #[cfg(all(test, feature = "makoto-exact"))]
+        if crate::paired_bench::Arithmetic.use_rust() {
+            return self.add_with::<Rust>(other);
+        }
+        self.add_with::<Selected>(other)
+    }
+
+    fn add_with<A: Arithmetic>(&mut self, other: &Self) {
         if let (
             Self::Small { coefficient, scale },
             Self::Small {
@@ -95,9 +153,7 @@ impl Exact {
         ) = (&*self, other)
         {
             let target = (*scale).max(*addend_scale);
-            let sum = scaled(*coefficient, target - scale)
-                .zip(scaled(*addend, target - addend_scale))
-                .and_then(|(left, right)| left.checked_add(right));
+            let sum = A::add(*coefficient, target - scale, *addend, target - addend_scale);
             if let Some(coefficient) = sum {
                 *self = Self::Small {
                     coefficient,
@@ -122,6 +178,14 @@ impl Exact {
     /// there were no inputs. Integer long division in `i128` while it fits,
     /// stopping early once the quotient is exact; `exact_average` otherwise.
     pub(crate) fn average(&self, count: u64, scale: i64) -> Option<BigDecimal> {
+        #[cfg(all(test, feature = "makoto-exact"))]
+        if crate::paired_bench::Arithmetic.use_rust() {
+            return self.average_with::<Rust>(count, scale);
+        }
+        self.average_with::<Selected>(count, scale)
+    }
+
+    fn average_with<A: Arithmetic>(&self, count: u64, scale: i64) -> Option<BigDecimal> {
         if count == 0 {
             return None;
         }
@@ -129,9 +193,9 @@ impl Exact {
             coefficient,
             scale: from,
         } = *self
-            && let Some(average) = small_average(coefficient, from, count, scale)
+            && let Some((quotient, places)) = A::average(coefficient, from, count, scale)
         {
-            return Some(average);
+            return Some(BigDecimal::new(BigInt::from(quotient), places));
         }
         Some(crate::exact_average(&self.decimal(), count, scale))
     }
@@ -168,13 +232,14 @@ impl Exact {
 /// unless an intermediate value leaves `i128`. Rust's integer division
 /// truncates toward zero and the remainder takes the dividend's sign, as
 /// `BigInt` division does in `exact_average`, so ties round identically.
-fn small_average(coefficient: i128, from: i64, count: u64, scale: i64) -> Option<BigDecimal> {
+#[cfg(any(test, not(feature = "makoto-exact")))]
+fn small_average(coefficient: i128, from: i64, count: u64, scale: i64) -> Option<(i128, i64)> {
     let count = i128::from(count);
     let shift = scale.checked_sub(from)?;
     let (quotient, remainder, divisor) = if shift <= 0 {
         // Fewer places than the sum has: the divisor absorbs the difference.
         // At most 17 places, so count × 10^17 < 2^64 × 10^17 fits.
-        let divisor = scaled(count, shift.checked_neg()?)?;
+        let divisor = Rust::scaled(count, shift.checked_neg()?)?;
         (coefficient / divisor, coefficient % divisor, divisor)
     } else {
         // One more place per step. |remainder| < count, so ten times it fits,
@@ -184,7 +249,7 @@ fn small_average(coefficient: i128, from: i64, count: u64, scale: i64) -> Option
         let mut places = 0;
         while places < shift {
             if remainder == 0 {
-                return Some(BigDecimal::new(BigInt::from(quotient), from + places));
+                return Some((quotient, from + places));
             }
             let widened = remainder * 10;
             quotient = quotient.checked_mul(10)?.checked_add(widened / count)?;
@@ -201,11 +266,14 @@ fn small_average(coefficient: i128, from: i64, count: u64, scale: i64) -> Option
     } else {
         quotient
     };
-    Some(BigDecimal::new(BigInt::from(quotient), scale))
+    Some((quotient, scale))
 }
 
-impl Ord for Exact {
-    fn cmp(&self, other: &Self) -> Ordering {
+impl Exact {
+    // Keep the small-coefficient comparison in the caller so a minimum or
+    // maximum can use just the ordering bit it needs with either backend.
+    #[inline(always)]
+    fn compare_with<A: Arithmetic>(&self, other: &Self) -> Ordering {
         if let (
             Self::Small { coefficient, scale },
             Self::Small {
@@ -214,18 +282,23 @@ impl Ord for Exact {
             },
         ) = (self, other)
         {
-            if scale == right_scale {
-                return coefficient.cmp(right);
-            }
             let target = (*scale).max(*right_scale);
-            if let (Some(left), Some(right)) = (
-                scaled(*coefficient, target - scale),
-                scaled(*right, target - right_scale),
-            ) {
-                return left.cmp(&right);
+            if let Some(order) =
+                A::compare(*coefficient, target - scale, *right, target - right_scale)
+            {
+                return order;
             }
         }
         self.decimal().cmp(&other.decimal())
+    }
+}
+impl Ord for Exact {
+    fn cmp(&self, other: &Self) -> Ordering {
+        #[cfg(all(test, feature = "makoto-exact"))]
+        if crate::paired_bench::Arithmetic.use_rust() {
+            return self.compare_with::<Rust>(other);
+        }
+        self.compare_with::<Selected>(other)
     }
 }
 impl PartialOrd for Exact {
@@ -247,15 +320,15 @@ mod tests {
     use std::str::FromStr;
 
     /// Deterministic xorshift values.
-    struct Random(u64);
+    pub(super) struct Random(pub(super) u64);
     impl Random {
-        fn next(&mut self) -> u64 {
+        pub(super) fn next(&mut self) -> u64 {
             self.0 ^= self.0 << 13;
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;
             self.0
         }
-        fn below(&mut self, bound: u64) -> u64 {
+        pub(super) fn below(&mut self, bound: u64) -> u64 {
             self.next() % bound
         }
     }

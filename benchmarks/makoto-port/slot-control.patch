@@ -1,0 +1,108 @@
+--- a/crates/kasumi-query/makoto/tally/inline.rs
++++ b/crates/kasumi-query/makoto/tally/inline.rs
+@@ -1,25 +1,5 @@
+ // Generated from Makoto Core with --release --library-json --inline-rust.
+ const _: () = assert!(usize::BITS == 64);
+-#[allow(dead_code)]
+-pub mod slot_makoto_6kasumi_5tally_advance {
+-    #[derive(Clone, Copy)]
+-    #[repr(transparent)]
+-    pub struct Slot(u64);
+-    impl Slot {
+-        #[inline(always)]
+-        pub fn new(index: u64) -> Option<Self> {
+-            (index < 8u64).then_some(Self(index))
+-        }
+-        #[inline(always)]
+-        pub fn index(self) -> u64 {
+-            self.0
+-        }
+-        #[inline(always)]
+-        pub fn advance(self) -> u64 {
+-            self.0 + 1
+-        }
+-    }
+-}
+ #[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+--- a/crates/kasumi-query/src/group_counts/tally.rs
++++ b/crates/kasumi-query/src/group_counts/tally.rs
+@@ -1,14 +1,10 @@
+ //! Account for one new posting after the caller fills its fixed-array slot.
+ #[cfg(feature = "makoto-counts")]
+-#[allow(dead_code)] // The total advance entry accompanies the checked slot.
+ mod inline {
+     const _: () = assert!(super::super::intake::MAX_POSTINGS == 8);
+     include!("../../makoto/tally/inline.rs");
+ }
+ 
+-#[cfg(feature = "makoto-counts")]
+-use inline::slot_makoto_6kasumi_5tally_advance::Slot;
+-
+ #[cfg(all(test, feature = "makoto-counts"))]
+ mod kernels;
+ 
+@@ -26,21 +22,14 @@
+ }
+ 
+ #[inline]
+-#[cfg(feature = "makoto-counts")]
+-fn prepared(slot: Slot, matched: usize, length: usize) -> (usize, usize) {
+-    (
+-        slot.advance() as usize,
+-        inline::makoto_6kasumi_5tally_accumulate(matched as u64, length as u64) as usize,
+-    )
+-}
+-
+-#[inline]
+ fn step<const RUST: bool>(distinct: usize, matched: usize, length: usize) -> (usize, usize) {
+     debug_assert!(distinct < super::intake::MAX_POSTINGS);
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        let slot = Slot::new(distinct as u64).expect("posting slot was just filled");
+-        return prepared(slot, matched, length);
++        return (
++            inline::makoto_6kasumi_5tally_advance(distinct as u64) as usize,
++            inline::makoto_6kasumi_5tally_accumulate(matched as u64, length as u64) as usize,
++        );
+     }
+     (distinct + 1, matched.saturating_add(length))
+ }
+--- a/crates/kasumi-query/src/group_counts/tally/kernels.rs
++++ b/crates/kasumi-query/src/group_counts/tally/kernels.rs
+@@ -1,5 +1,5 @@
+ //! The raw exports are total. The classifier fills a valid slot before stepping.
+-use super::{Slot, inline, prepared, step};
++use super::{inline, step};
+ use crate::paired_bench::compare;
+ use inline::{
+     makoto_6kasumi_5tally_accumulate as accumulate, makoto_6kasumi_5tally_advance as advance,
+@@ -18,8 +18,6 @@
+         let expected = if n < 8 { n + 1 } else { n };
+         assert_eq!(advance(n), expected);
+         assert_eq!(makoto_6kasumi_5tally_advance(n), expected);
+-        assert_eq!(Slot::new(n).map(Slot::index), (n < 8).then_some(n));
+-        assert_eq!(Slot::new(n).map(Slot::advance), (n < 8).then_some(expected));
+     }
+     for matched in words() {
+         for length in words() {
+@@ -133,18 +131,5 @@
+             |&(d, m, n)| step::<false>(d, m, n),
+             |&(d, m, n)| step::<true>(d, m, n),
+         );
+-        // Measure the same update when the caller already holds a valid slot.
+-        // The raw-input benchmark above includes the constructor in the loop.
+-        let slots: Vec<_> = cases
+-            .into_iter()
+-            .map(|(d, m, n)| (Slot::new(d as u64).unwrap(), m, n))
+-            .collect();
+-        compare(
+-            &format!("tally_prepared_{name}"),
+-            &slots,
+-            32,
+-            |&(slot, m, n)| prepared(slot, m, n),
+-            |&(slot, m, n)| step::<true>(slot.index() as usize, m, n),
+-        );
+     }
+ }

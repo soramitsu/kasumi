@@ -1,0 +1,34 @@
+//! A copy between two slices, and the same loop from an earlier part of the
+//! slice that it writes.
+
+pub fn apart(from: &[u8], to: &mut [u8], q: usize, p: usize, n: usize) -> bool {
+    if q + n > from.len() || p + n > to.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        invariant i <= n && to.len() == old(to).len()
+        invariant forall |k in p as int..p as int + i as int| to[k] == from[k - p as int + q as int]
+        decreases n - i
+    {
+        to[p + i] = from[q + i];
+        i += 1;
+    }
+    true
+}
+
+pub fn within(s: &mut [u8], q: usize, p: usize, n: usize) -> bool {
+    if q + n > p || p + n > s.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < n
+        invariant i <= n && s.len() == old(s).len()
+        invariant forall |k in p as int..p as int + i as int| s[k] == s[k - p as int + q as int]
+        decreases n - i
+    {
+        s[p + i] = s[q + i];
+        i += 1;
+    }
+    true
+}

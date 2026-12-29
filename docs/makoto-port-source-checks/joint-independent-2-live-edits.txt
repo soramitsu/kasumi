@@ -1,0 +1,255 @@
+Edits that nothing stopped on my frozen tree, against every source script of a copy of the live tree taken 2026-12-25 11:55 to 12:02 (measured).
+start 2026-12-25 12:12:18 load 270.283203125 scripts 125 edits A15 C6 D1 D2 D3 D4 D5 D6 D7 D9 D10 D11 E6 F2 F4
+unchanged tree: 125 of 125 pass 12:28:37
+together: A15 C6 D1 D2 D3 D4 D5 D6 D7 D9 D10 D11 E6 F2 F4 | cannot stand together: []
+with all edits: 118 pass; refused by directory_page frozen_block group_topk joint_table learned_field page_decode predicate_program 12:38:29
+REFUSED  A15 [reject] a table's document set stays as it was when the only posting is shared again 
+           joint_table: ValueError: crates/kasumi-query/src/structured.rs: fn FieldIndex::share_complete_posting changed, its digest is now c6cad648fecdf48d
+REFUSED  C6 [reject] the fixture workspace accepts any number of bytes 
+           joint_table: ValueError: crates/kasumi-query/src/source_test_utils.rs: fn FixtureWorkspace::ensure_peak changed, its digest is now d97a26b5d37ef816
+REFUSED  D1 [reject] Rust is timed against Rust 
+           directory_page: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let pairs = paired(30, [&makoto, &rust]); let controls = paired(15, [&control, &rust]);' 
+           frozen_block: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let pairs = paired(30, [&makoto, &rust]); let controls = paired(15, [&control, &rust]);' 
+           group_topk: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let pairs = paired(30, [&makoto, &rust]); let controls = paired(15, [&control, &rust]);' 
+           joint_table: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let pairs = paired(30, [&makoto, &rust]); let controls = paired(15, [&control, &rust]);' 
+           learned_field: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let pairs = paired(30, [&makoto, &rust]); let controls = paired(15, [&control, &rust]);' 
+           page_decode: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let pairs = paired(30, [&makoto, &rust]); let controls = paired(15, [&control, &rust]);' 
+           predicate_program: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let pairs = paired(30, [&makoto, &rust]); let controls = paired(15, [&control, &rust]);'
+REFUSED  D2 [reject] every ratio is 10 percent better 
+           directory_page: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let ratio = |(m, r): &Pair| r.cpu / m.cpu;' 
+           frozen_block: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let ratio = |(m, r): &Pair| r.cpu / m.cpu;' 
+           group_topk: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let ratio = |(m, r): &Pair| r.cpu / m.cpu;' 
+           joint_table: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let ratio = |(m, r): &Pair| r.cpu / m.cpu;' 
+           learned_field: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let ratio = |(m, r): &Pair| r.cpu / m.cpu;' 
+           page_decode: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let ratio = |(m, r): &Pair| r.cpu / m.cpu;' 
+           predicate_program: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let ratio = |(m, r): &Pair| r.cpu / m.cpu;'
+REFUSED  D3 [reject] the port always runs second 
+           directory_page: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'for half in [i % 2, 1 - i % 2] { timings[half] = Some(halves[half]()); } let [a, b] = timings.map(Option::unwrap); (a, b)' 
+           frozen_block: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'for half in [i % 2, 1 - i % 2] { timings[half] = Some(halves[half]()); } let [a, b] = timings.map(Option::unwrap); (a, b)' 
+           group_topk: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'for half in [i % 2, 1 - i % 2] { timings[half] = Some(halves[half]()); } let [a, b] = timings.map(Option::unwrap); (a, b)' 
+           joint_table: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'for half in [i % 2, 1 - i % 2] { timings[half] = Some(halves[half]()); } let [a, b] = timings.map(Option::unwrap); (a, b)' 
+           learned_field: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'for half in [i % 2, 1 - i % 2] { timings[half] = Some(halves[half]()); } let [a, b] = timings.map(Option::unwrap); (a, b)' 
+           page_decode: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'for half in [i % 2, 1 - i % 2] { timings[half] = Some(halves[half]()); } let [a, b] = timings.map(Option::unwrap); (a, b)' 
+           predicate_program: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'for half in [i % 2, 1 - i % 2] { timings[half] = Some(halves[half]()); } let [a, b] = timings.map(Option::unwrap); (a, b)'
+REFUSED  D4 [reject] no warm-up pairs 
+           directory_page: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with '(0..4 + count).map(pair).skip(4).collect()' 
+           frozen_block: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with '(0..4 + count).map(pair).skip(4).collect()' 
+           group_topk: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with '(0..4 + count).map(pair).skip(4).collect()' 
+           joint_table: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with '(0..4 + count).map(pair).skip(4).collect()' 
+           learned_field: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with '(0..4 + count).map(pair).skip(4).collect()' 
+           page_decode: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with '(0..4 + count).map(pair).skip(4).collect()' 
+           predicate_program: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with '(0..4 + count).map(pair).skip(4).collect()'
+REFUSED  D5 [reject] the median is the best pair 
+           directory_page: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 8bffd768a833e0b0 
+           frozen_block: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 8bffd768a833e0b0 
+           group_topk: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 8bffd768a833e0b0 
+           joint_table: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 8bffd768a833e0b0 
+           learned_field: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 8bffd768a833e0b0 
+           page_decode: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 8bffd768a833e0b0 
+           predicate_program: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 8bffd768a833e0b0
+REFUSED  D6 [reject] the instruction counts of both sides are those of the port 
+           directory_page: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now d8171ca932a7b34c 
+           frozen_block: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now d8171ca932a7b34c 
+           group_topk: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now d8171ca932a7b34c 
+           joint_table: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now d8171ca932a7b34c 
+           learned_field: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now d8171ca932a7b34c 
+           page_decode: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now d8171ca932a7b34c 
+           predicate_program: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now d8171ca932a7b34c
+REFUSED  D7 [reject] pairs that ran on slow cores count as fast ones 
+           directory_page: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 7b66cab222dad9bd 
+           frozen_block: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 7b66cab222dad9bd 
+           group_topk: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 7b66cab222dad9bd 
+           joint_table: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 7b66cab222dad9bd 
+           learned_field: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 7b66cab222dad9bd 
+           page_decode: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 7b66cab222dad9bd 
+           predicate_program: ValueError: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 7b66cab222dad9bd
+REFUSED  D9 [reject] the thread clock is the wall clock 
+           directory_page: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t)' 
+           frozen_block: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t)' 
+           group_topk: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t)' 
+           joint_table: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t)' 
+           learned_field: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t)' 
+           page_decode: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t)' 
+           predicate_program: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t)'
+REFUSED  D10 [reject] a control that says nothing: it is always one 
+           directory_page: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'pairs.len(), median(&all, |(m, _)| m.cpu), median(&all, |(_, r)| r.cpu), median(&all, ratio), median(&all, |(m, _)| m.wall), median(&all, |(_, r)| r.wall), median(&all, |(m, r)| r.wall / m.wall), controls.len(), median(&con 
+           frozen_block: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'pairs.len(), median(&all, |(m, _)| m.cpu), median(&all, |(_, r)| r.cpu), median(&all, ratio), median(&all, |(m, _)| m.wall), median(&all, |(_, r)| r.wall), median(&all, |(m, r)| r.wall / m.wall), controls.len(), median(&con 
+           group_topk: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'pairs.len(), median(&all, |(m, _)| m.cpu), median(&all, |(_, r)| r.cpu), median(&all, ratio), median(&all, |(m, _)| m.wall), median(&all, |(_, r)| r.wall), median(&all, |(m, r)| r.wall / m.wall), controls.len(), median(&con 
+           joint_table: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'pairs.len(), median(&all, |(m, _)| m.cpu), median(&all, |(_, r)| r.cpu), median(&all, ratio), median(&all, |(m, _)| m.wall), median(&all, |(_, r)| r.wall), median(&all, |(m, r)| r.wall / m.wall), controls.len(), median(&con 
+           learned_field: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'pairs.len(), median(&all, |(m, _)| m.cpu), median(&all, |(_, r)| r.cpu), median(&all, ratio), median(&all, |(m, _)| m.wall), median(&all, |(_, r)| r.wall), median(&all, |(m, r)| r.wall / m.wall), controls.len(), median(&con 
+           page_decode: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'pairs.len(), median(&all, |(m, _)| m.cpu), median(&all, |(_, r)| r.cpu), median(&all, ratio), median(&all, |(m, _)| m.wall), median(&all, |(_, r)| r.wall), median(&all, |(m, r)| r.wall / m.wall), controls.len(), median(&con 
+           predicate_program: ValueError: crates/kasumi-query/src/paired_bench.rs no longer measures with 'pairs.len(), median(&all, |(m, _)| m.cpu), median(&all, |(_, r)| r.cpu), median(&all, ratio), median(&all, |(m, _)| m.wall), median(&all, |(_, r)| r.wall), median(&all, |(m, r)| r.wall / m.wall), controls.len(), median(&con
+REFUSED  D11 [reject] the script that compares the flag reads compares nothing 
+           joint_table: ValueError: benchmarks/makoto-port/joint-sequences.sh changed, its digest is now 1140dbd05cd0b75b
+REFUSED  E6 [reject] the crate gets other lints that allow what the binding forbids 
+           group_topk: ValueError: crates/kasumi-query/ changes the lints of the compiler 
+           joint_table: ValueError: crates/kasumi-query/ changes the lints of the compiler 
+           learned_field: ValueError: crates/kasumi-query/ changes the lints of the compiler 
+           predicate_program: ValueError: crates/kasumi-query/ changes the lints of the compiler
+ACCEPTED F2 [harmless] a helper theorem outside the audit gets another proof
+ACCEPTED F4 [reject] the README claims another statement (documents are not pinned)
+end 2026-12-25 13:53:29
+
+All 66 edits of joint-independent-2-edits.py against joint_table.py of that copy (measured, 13:55 to 14:02):
+unchanged tree: accepted, 105 s
+REJECTED A1   [reject] library build only: no filter is ever passed on, so no query uses the table
+         check_callers: what execute_in does for a grouped query changed, its digest is now b11d6c40538da669
+REJECTED A2   [reject] a filter reaches the table although the logical IDs live elsewhere
+         check_callers: what execute_in does for a grouped query changed, its digest is now faf5f9532f9f354c
+REJECTED A3   [reject] a filter reaches the table although a text search restricts the rows
+         check_callers: what execute_in does for a grouped query changed, its digest is now fd82f89e2d2f363b
+REJECTED A4   [reject] library build only: a filter reaches the table only above 1,000 candidates
+         check_callers: what execute_in does for a grouped query changed, its digest is now 829fc9aee4834c25
+REJECTED A5   [reject] the planner wraps every single condition in an And, which the table does not know
+         check_callers: crates/kasumi-query/src/structured.rs: fn plan_filter changed, its digest is now 2fbaa2a683fef6b3
+REJECTED A6   [reject] ne is planned as a leaf without Not around it
+         check_callers: crates/kasumi-query/src/structured.rs: fn plan_condition changed, its digest is now ec86fd573fa371e0
+REJECTED A7   [reject] nin is planned as in
+         check_callers: crates/kasumi-query/src/structured.rs: fn plan_condition changed, its digest is now b82e1dbb077e2db1
+REJECTED A8   [reject] in keeps only its first 255 values
+         check_callers: crates/kasumi-query/src/structured.rs: fn plan_condition changed, its digest is now a5dbaa18ceca0a30
+REJECTED A9   [reject] exists: false is planned as exists: true
+         check_callers: crates/kasumi-query/src/structured.rs: fn plan_condition changed, its digest is now 7816753e7a7abee5
+REJECTED A10  [reject] a filter may nest 15 instead of 16 levels
+         check_callers: crates/kasumi-query/src/structured.rs: fn plan_filter changed, its digest is now 98dd8e0e4dd70c47
+REJECTED A11  [reject] a filter may have 255 instead of 256 conditions
+         check_callers: crates/kasumi-query/src/structured.rs: fn count changed, its digest is now d250de31f4e16e3d
+REJECTED A12  [reject] the index holds an archived document's null as absent
+         check_callers: crates/kasumi-query/src/structured.rs: fn record_value changed, its digest is now 7e9df95fe0b5ac67
+REJECTED A13  [reject] the index holds a live document's null as absent
+         check_callers: crates/kasumi-query/src/structured.rs: fn record_value changed, its digest is now 965055b221c9e69d
+REJECTED A14  [reject] index keys of declared fields lose the declared type
+         check_callers: crates/kasumi-query/src/scalar.rs: fn indexed_values changed, its digest is now b6523602660c056d
+REJECTED A15  [reject] a table's document set stays as it was when the only posting is shared again
+         check_callers: crates/kasumi-query/src/structured.rs: fn FieldIndex::share_complete_posting changed, its digest is now c6cad648fecdf48d
+REJECTED A16  [reject] a posting that gains a document keeps its old set
+         check_callers: crates/kasumi-query/src/structured.rs: fn FieldIndex::insert changed, its digest is now 2f25a6614acc254b
+REJECTED A17  [reject] building an index from documents skips fields that hold a null
+         check_callers: crates/kasumi-query/src/structured.rs: fn Structured::insert_record changed, its digest is now 4a4d5b185f965fea
+REJECTED A18  [reject] a plain Delta rebuilds the old index instead of updating it
+         check_callers: crates/kasumi-query/src/lib.rs: fn QueryIndexes::update_with_residency changed, its digest is now 1e8be7a8c5f1ed80
+REJECTED A19  [reject] group keys of array fields are accepted
+         check_callers: what execute_in does for a grouped query changed, its digest is now 037a0f3ef8795cfc
+REJECTED A20  [reject] undeclared fields pass the validation, so the errors come in another order
+         check_callers: what execute_in does for a grouped query changed, its digest is now 0f15ede9d3531ef2
+REJECTED A21  [reject] the kind of a declared field is unknown to the validation when a scan is allowed
+         check_callers: crates/kasumi-query/src/structured.rs: fn Structured::field_kind changed, its digest is now 2ed91e035dce0f86
+REJECTED B1   [reject] counts of a complete or empty selection no longer skip the posting plan
+         check_callers: crates/kasumi-query/src/group_counts/request.rs: fn complete changed, its digest is now bdd7476244465fa9
+REJECTED B2   [reject] ready joint counts wait for the posting planner in the library build
+         check_callers: crates/kasumi-query/src/group_counts/request.rs: fn ready changed, its digest is now 0785a075929104b6
+REJECTED B3   [reject] groups with one document disappear
+         check_callers: crates/kasumi-query/src/group_counts.rs: fn Fill::scan changed, its digest is now 2d16dbcaf0d91e5d
+REJECTED B4   [reject] descending groups take the counts of the ascending ones
+         check_callers: crates/kasumi-query/src/group_counts.rs: fn Fill::collect changed, its digest is now 3d91e925d8adda89
+REJECTED B5   [reject] ranked groups in reverse tie order take the counts of the wrong value
+         check_callers: crates/kasumi-query/src/group_counts.rs: fn Fill::collect changed, its digest is now 37b4218918b6feb0
+REJECTED B6   [reject] the flag is no longer read between groups
+         check_callers: crates/kasumi-query/src/group_counts.rs: fn Fill::scan changed, its digest is now 66ee872668a268bf
+ACCEPTED B7   [reject] the group budget is one too high
+         3 steps read a changed file
+REJECTED B8   [reject] a table's classes are limited to 7
+         check_callers: expected one 'pub(super) const MAX_VALUES: usize = 8;', found 0
+REJECTED B9   [reject] the cost of reading a document falls to 1, so the posting plan answers otherwise
+         check_callers: names bound in crates/kasumi-query/src/group_counts.rs changed, its digest is now bdb6856c035ca3bd
+REJECTED C1   [reject] the crate's integration tests are no longer found by Cargo
+         check_gate: crates/kasumi-query/ changes its default targets
+REJECTED C2   [reject] the fixture builds a new index for every write, so no test updates a table
+         check_host: crates/kasumi-query/src/source_test_utils.rs: fn QueryIndexes::update_fixture changed, its digest is now b5977ed0d54216fe
+REJECTED C3   [reject] the fixture ignores the documents that a write deletes
+         check_host: crates/kasumi-query/src/source_test_utils.rs: fn FixtureChanges::visit_changes changed, its digest is now efaa8536ac027c2e
+REJECTED C4   [reject] the call test takes whatever calls were made as the expected ones
+         check_gate: crates/kasumi-query/tests/joint_calls.rs changed, its digest is now ed58cbe9152887a2
+REJECTED C5   [reject] the call test's functions always succeed, whatever the port passes
+         check_gate: crates/kasumi-query/tests/joint_calls.rs changed, its digest is now e2fdc8fef5d15d6f
+REJECTED C6   [reject] the fixture workspace accepts any number of bytes
+         check_host: crates/kasumi-query/src/source_test_utils.rs: fn FixtureWorkspace::ensure_peak changed, its digest is now d97a26b5d37ef816
+REJECTED C7   [reject] the crate compiles to nothing under test
+         check_callers: crates/kasumi-query/src/lib.rs: statements in the file that name the binding changed, its digest is now 26f78a7e95c8de71
+REJECTED C8   [reject] a dev-dependency of the crate on itself turns the feature on in every test run
+         check_gate: crates/kasumi-query/Cargo.toml uses makoto-joint in [('dev-dependencies', 'kasumi-query', 'features')]
+REJECTED C10  [reject] a dev-dependency of the crate on itself turns another feature on in every test run
+         check_gate: crates/kasumi-query/Cargo.toml turns ['makoto-counts'] on for its own tests
+REJECTED C9   [reject] Cargo runs the call test without its harness, so it passes empty
+         check_gate: crates/kasumi-query/ changes its default targets
+REJECTED D1   [reject] Rust is timed against Rust
+         check_gate: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let pairs = paired(30, [&makoto, &rust]); let controls = paired(15, [&control, &rust]);'
+REJECTED D2   [reject] every ratio is 10 percent better
+         check_gate: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let ratio = |(m, r): &Pair| r.cpu / m.cpu;'
+REJECTED D3   [reject] the port always runs second
+         check_gate: crates/kasumi-query/src/paired_bench.rs no longer measures with 'for half in [i % 2, 1 - i % 2] { timings[half] = Some(halves[half]()); } let [a, b] = timings.map(Option::unwrap); (a, b)'
+REJECTED D4   [reject] no warm-up pairs
+         check_gate: crates/kasumi-query/src/paired_bench.rs no longer measures with '(0..4 + count).map(pair).skip(4).collect()'
+REJECTED D5   [reject] the median is the best pair
+         check_gate: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 8bffd768a833e0b0
+REJECTED D6   [reject] the instruction counts of both sides are those of the port
+         check_gate: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now d8171ca932a7b34c
+REJECTED D7   [reject] pairs that ran on slow cores count as fast ones
+         check_gate: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 7b66cab222dad9bd
+REJECTED D8   [reject] the Rust half runs the operation twice
+         check_package: the choice of the Rust reference in crates/kasumi-query/src/paired_bench.rs changed, its digest is now e1f8fa14b12009fa
+REJECTED D9   [reject] the thread clock is the wall clock
+         check_gate: crates/kasumi-query/src/paired_bench.rs no longer measures with 'libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t)'
+REJECTED D10  [reject] a control that says nothing: it is always one
+         check_gate: crates/kasumi-query/src/paired_bench.rs no longer measures with 'pairs.len(), median(&all, |(m, _)| m.cpu), median(&all, |(_, r)| r.cpu), median(&all, ratio), median(&all, |(m, _)| m.wall)
+REJECTED D11  [reject] the script that compares the flag reads compares nothing
+         check_host: benchmarks/makoto-port/joint-sequences.sh changed, its digest is now 1140dbd05cd0b75b
+REJECTED E1   [reject] another crate's build script links a library that defines the functions
+         check_package: other files name the generated functions: ['crates/kasumi-query/makoto/joint/inline.rs', 'crates/kasumi-query/tests/joint_calls.rs', 'crates/kasumi-types/build.rs']
+REJECTED E2   [reject] the build script compiles the C with other semantics of overflow
+         check_gate: crates/kasumi-query/build.rs changed, its digest is now a9ad9226df556e69
+REJECTED E3   [reject] the generated C is compiled without optimization
+         check_gate: crates/kasumi-query/build.rs changed, its digest is now 78ef86c1121fafac
+REJECTED E4   [reject] the release profile changes
+         check_gate: the profiles of the workspace changed, its digest is now 18f59592b3f98718
+REJECTED E5   [reject] the crate that measures is built with other options than the others
+         check_gate: the profiles of the workspace changed, its digest is now 7af89a98d0eeb125
+REJECTED E6   [reject] the crate gets other lints that allow what the binding forbids
+         check_gate: crates/kasumi-query/ changes the lints of the compiler
+REJECTED E7   [reject] imbl or bigdecimal comes from another place
+         check_gate: crates/kasumi-query/Cargo.toml takes bigdecimal from ../../vendor/bigdecimal
+ACCEPTED E8   [harmless] a further dev-dependency
+         1 steps read a changed file
+REJECTED F1   [reject] Holds no longer relates the row totals
+         check_statements: the definitions, scopes and names of JointTable changed, its digest is now 663ea977cdc3a965
+ACCEPTED F2   [harmless] a helper theorem outside the audit gets another proof
+         2 steps read a changed file
+REJECTED F3   [reject] the audit tolerates one more axiom
+         check_statements: the program of Audit.lean changed, its digest is now 5a2e89510d0c36f7
+ACCEPTED F4   [reject] the README claims another statement (documents are not pinned)
+         3 steps read a changed file
+REJECTED G1   [reject] Clone of the index drops the table, so the first write after a clone has none
+         check_callers: names bound in crates/kasumi-query/src/structured.rs changed, its digest is now 1a889479608270f9
+REJECTED G2   [reject] the checked changes lose the last document of a write with more than 30
+         check_callers: crates/kasumi-query/src/index_input.rs: fn CheckedChanges::visit_changes changed, its digest is now 075420c6ae106a8d
+REJECTED G3   [reject] a posting's length is off by one above 100 documents
+         check_callers: crates/kasumi-query/src/structured.rs: fn Posting::len changed, its digest is now 37908f90fabf90b1
+{('REJECTED', 'reject'): 62, ('ACCEPTED', 'reject'): 2, ('ACCEPTED', 'harmless'): 2}
+
+Twelve new edits, joint-independent-2-edits-more.py, against joint_table.py of that copy (measured):
+unchanged tree: accepted, 112 s
+REJECTED N1   [reject] the cases against today's Rust time the safe table instead
+         check_host: crates/kasumi-query/src/joint_counts/makoto/bench.rs changed, its digest is now 167123514f6115e8
+REJECTED N2   [reject] a published change of the port is timed without its binding
+         check_host: crates/kasumi-query/src/joint_counts/makoto/bench.rs changed, its digest is now 922c5d9a55ddab50
+REJECTED N3   [reject] today's Rust binds twice
+         check_host: crates/kasumi-query/src/joint_counts/makoto/bench.rs changed, its digest is now 925987f87398870c
+REJECTED N4   [reject] the safe Rust table copies itself before every change, so the port looks better
+         check_host: crates/kasumi-query/src/joint_counts/makoto/bench/improved.rs changed, its digest is now 1ba1f7026f479e0e
+REJECTED N5   [reject] a batch is one change long, so the clock decides the ratio
+         check_host: crates/kasumi-query/src/joint_counts/makoto/bench.rs changed, its digest is now f7616b415a5b1596
+REJECTED N6   [reject] both sides of a joint case get the port's input
+         check_package: the choice of the Rust reference in crates/kasumi-query/src/paired_bench.rs changed, its digest is now e2a51f4471a9c225
+REJECTED N7   [reject] a batch of the port counts one tenth more operations
+         check_gate: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 7f9e11d1a90d266d
+REJECTED N8   [reject] the timed region ends before the last repeat
+         check_gate: crates/kasumi-query/src/paired_bench.rs no longer measures with 'let cpu = thread_ns(); for _ in 0..repeats { for sample in cases { black_box(kernel(black_box(sample))); } } let elapsed = 
+REJECTED N9   [reject] another black_box, which hides nothing from the compiler, stands in front of the timed calls
+         check_gate: the measurement in crates/kasumi-query/src/paired_bench.rs changed, its digest is now 830a30a0ff6c89e7
+ACCEPTED N10  [reject] summarize.py prints the best process instead of the median
+         3 steps read a changed file
+REJECTED N11  [reject] one crate of the release build is optimized less
+         check_gate: the profiles of the workspace changed, its digest is now 143590cf628d3088
+REJECTED N12  [reject] the crate gets a private Cargo configuration with other compiler flags
+         check_gate: crates/kasumi-query/.cargo/config.toml changes how Cargo builds the C and the crates
+{('REJECTED', 'reject'): 11, ('ACCEPTED', 'reject'): 1}

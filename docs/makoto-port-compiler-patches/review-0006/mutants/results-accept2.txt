@@ -1,0 +1,5 @@
+m42-effect-comparator | accept (extended near misses) 0: 
+m44-required-comparator | accept (extended near misses) 1: FAIL near miss requires_rank_exact ;FAIL near miss requires_rank_true ;FAIL only the entry is new near_requires_rank_exact release ;FAIL same inline near_requires_rank_exact release ;FAIL only the entry is new near_requires_rank_true release ;FAIL same inline near_requires_rank_true release ;
+m45-partial-comparator | accept (extended near misses) 0: 
+m48-guard-on-any-words | accept (extended near misses) 1: FAIL near miss tails_guard ;FAIL only the entry is new near_tails_guard release ;FAIL same inline near_tails_guard release ;
+done

@@ -1,0 +1,23 @@
+[package]
+name = "ovprice"
+version = "0.1.0"
+edition = "2027"
+strict_dependencies = true
+
+[toolchain]
+makoto = "0.2.0"
+proof_profile = "makoto-linear/4"
+
+[dependencies]
+savings = { path = ".." }
+executor = { path = "../../executor" }
+gate = { path = "../../gate" }
+intersection = { path = "../../intersection" }
+partition = { path = "../../partition" }
+selector = { path = "../../selector" }
+scatter = { path = "../../scatter" }
+
+[capabilities]
+io = true
+time = true
+env = true

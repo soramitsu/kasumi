@@ -1,0 +1,115 @@
+--- a/crates/kasumi-query/src/group_counts/classify/residual.rs
++++ b/crates/kasumi-query/src/group_counts/classify/residual.rs
+@@ -47,7 +47,8 @@
+         // Unknown or empty universes never require reading posting lengths.
+         let size = resident.filter(|&size| size != 0)?;
+         let values = lengths.len();
+-        let total = lengths.try_fold(0, histogram::checked_add)?;
++        // A failed sum cannot equal a positive resident size.
++        let total = lengths.try_fold(0, histogram::checked_add).unwrap_or(0);
+         return inline::reduced_makoto_6kasumi_8residual_limit(
+             size as u64,
+             total as u64,
+--- a/crates/kasumi-query/src/group_counts/histogram.rs
++++ b/crates/kasumi-query/src/group_counts/histogram.rs
+@@ -31,8 +31,9 @@
+ #[inline]
+ #[cfg(feature = "makoto-counts")]
+ pub(super) fn checked_add(total: usize, count: usize) -> Option<usize> {
+-    inline::checked_makoto_6kasumi_9histogram_merge(total as u64, count as u64)
+-        .map(|sum| sum as usize)
++    let (sum, overflow) =
++        inline::overflowing_makoto_6kasumi_9histogram_merge(total as u64, count as u64);
++    (!overflow).then_some(sum as usize)
+ }
+ 
+ #[inline]
+--- a/crates/kasumi-query/makoto/offset/inline.rs
++++ b/crates/kasumi-query/makoto/offset/inline.rs
+@@ -86,34 +86,6 @@
+ pub fn makoto_6kasumi_6offset_common(v0: &[u8], v1: &[u8]) -> usize {
+     let n = v0.len().min(v1.len());
+     let (a, b) = (&v0[..n], &v1[..n]);
+-    if n > 16 {
+-        if a[0] != b[0] { return 0; }
+-        if a == b { return n; }
+-        #[inline(never)]
+-        fn mismatch(a: &[u8], b: &[u8]) -> usize {
+-            let (a, x) = a.as_chunks::<8>();
+-            let (b, y) = b.as_chunks::<8>();
+-            for (i, (&l, &r)) in a.iter().zip(b).enumerate() {
+-                let diff = u64::from_le_bytes(l) ^ u64::from_le_bytes(r);
+-                if diff != 0 { return i * 8 + diff.trailing_zeros() as usize / 8; }
+-            }
+-            a.len() * 8 + x.iter().zip(y).take_while(|(l, r)| l == r).count()
+-        }
+-        return mismatch(a, b);
+-    }
+-    if n >= 8 {
+-        let diff = u64::from_le_bytes(*a.first_chunk().unwrap()) ^ u64::from_le_bytes(*b.first_chunk().unwrap());
+-        if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+-        let diff = u64::from_le_bytes(*a.last_chunk().unwrap()) ^ u64::from_le_bytes(*b.last_chunk().unwrap());
+-        if diff == 0 { return n; }
+-        return n - 8 + diff.trailing_zeros() as usize / 8;
+-    }
+-    if n >= 4 {
+-        let diff = u32::from_le_bytes(*a.first_chunk().unwrap()) ^ u32::from_le_bytes(*b.first_chunk().unwrap());
+-        if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+-        let diff = u32::from_le_bytes(*a.last_chunk().unwrap()) ^ u32::from_le_bytes(*b.last_chunk().unwrap());
+-        if diff == 0 { return n; }
+-        return n - 4 + diff.trailing_zeros() as usize / 8;
+-    }
+-    a.iter().zip(b).take_while(|(l, r)| l == r).count()
++    if a == b { return n; }
++    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+ }
+--- a/crates/kasumi-query/makoto/histogram/inline.rs
++++ b/crates/kasumi-query/makoto/histogram/inline.rs
+@@ -1,10 +1,5 @@
+ // Generated from Makoto Core with --release --library-json --inline-rust.
+ const _: () = assert!(usize::BITS == 64);
+-#[inline(always)]
+-#[allow(dead_code)]
+-pub fn checked_makoto_6kasumi_9histogram_merge(v0: u64, v1: u64) -> Option<u64> {
+-    v0.checked_add(v1)
+-}
+ #[inline(always)]
+ #[allow(dead_code)]
+ pub fn overflowing_makoto_6kasumi_9histogram_merge(v0: u64, v1: u64) -> (u64, bool) {
+@@ -19,11 +14,6 @@
+ 
+ // Generated from Makoto Core with --release --library-json --inline-rust.
+ const _: () = assert!(usize::BITS == 64);
+-#[inline(always)]
+-#[allow(dead_code)]
+-pub fn checked_makoto_6kasumi_9histogram_increment(v0: u64) -> Option<u64> {
+-    v0.checked_add(1u64)
+-}
+ #[inline(always)]
+ #[allow(dead_code)]
+ pub fn overflowing_makoto_6kasumi_9histogram_increment(v0: u64) -> (u64, bool) {
+--- a/crates/kasumi-query/makoto/tally/inline.rs
++++ b/crates/kasumi-query/makoto/tally/inline.rs
+@@ -38,11 +38,6 @@
+ const _: () = assert!(usize::BITS == 64);
+ #[inline(always)]
+ #[allow(dead_code)]
+-pub fn checked_makoto_6kasumi_5tally_accumulate(v0: u64, v1: u64) -> Option<u64> {
+-    v0.checked_add(v1)
+-}
+-#[inline(always)]
+-#[allow(dead_code)]
+ pub fn overflowing_makoto_6kasumi_5tally_accumulate(v0: u64, v1: u64) -> (u64, bool) {
+     v0.overflowing_add(v1)
+ }
+--- a/crates/kasumi-query/makoto/regenerate.py
++++ b/crates/kasumi-query/makoto/regenerate.py
+@@ -538,8 +538,6 @@
+         if module == "histogram" or (module, name) == ("tally", "accumulate"):
+             if f"pub fn overflowing_{symbol}({args}) -> (u64, bool)" not in source:
+                 raise SystemExit(f"Missing unsigned sum and carry for {symbol}.")
+-            if f"pub fn checked_{symbol}({args}) -> Option<u64>" not in source:
+-                raise SystemExit(f"Missing checked sum for {symbol}.")
+         if (module, name) == ("request", "ranks"):
+             prefix = f"pub fn prefix_{symbol}<'a>(v0: bool, v1: impl FnOnce() -> Option<&'a [u8]>)"
+             if f"{prefix} -> bool" not in source:

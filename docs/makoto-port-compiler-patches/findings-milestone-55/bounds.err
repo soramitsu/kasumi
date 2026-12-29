@@ -1,0 +1,4 @@
+     Makotoc  front end checked repro 0.1.0 (3 source files; Core sha256:77df22eed4a817f4a26306ddb9acd4cbc692e489df8bf132d2e7c633d646a616)
+     Kamotsu  native witnesses for repro: 23 searches, 54 replays, 31 cache hits, 0 rejected candidates
+     Makotoc  proof replay accepted all 54 obligations (makoto-linear/4)
+     Makotoc  C implementation and public C11 header generated from the proved library

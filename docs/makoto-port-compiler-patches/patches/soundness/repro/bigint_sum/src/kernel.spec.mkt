@@ -1,0 +1,6 @@
+/// The first difference from start on, before the position where start + k reaches n.
+pub fn agree(a: &[u8], b: &[u8], start: usize, k: usize, n: usize) -> usize
+    ensures n <= k ==> result == start;
+
+example agree([1, 2, 3], [1, 2, 3], 0, 1, 3) == 2;
+example agree([1, 2, 3], [1, 2, 3], 1, 5, 3) != 3;

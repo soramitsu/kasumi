@@ -1,0 +1,330 @@
+// Enumerate the 16 points in a box. Exercise every combination of inclusive
+// query endpoints in 0..3, including inverted and touching intervals.
+fn decisions() -> bool {
+    let leaf = [0u32, 16, 1, 2, 0, 3, 3, 3, 1, 2];
+    let mut code = 0u32;
+    while code < 65536
+        invariant code <= 65536
+        decreases 65536 - code
+    {
+        let mut q = [0u32; 8];
+        let mut bits = code;
+        let mut j = 0usize;
+        while j < 8
+            invariant j <= 8
+            decreases 8 - j
+        {
+            q[j] = bits % 4;
+            bits = bits / 4;
+            j = j + 1;
+        }
+        let mut n = 1usize;
+        while n <= 4
+            invariant 1 <= n && n <= 5
+            decreases 5 - n
+        {
+            let mut count = 0u32;
+            let mut i = 0u32;
+            while i < 16
+                invariant i <= 16
+                decreases 16 - i
+            {
+                let x = [1 + i % 2, (i / 2) % 4, 3, 1 + i / 8];
+                let mut ok = true;
+                let mut d = 0usize;
+                while d < n
+                    invariant d <= n
+                    decreases n - d
+                {
+                    if x[d] < q[2 * d] || x[d] > q[2 * d + 1] {
+                        ok = false;
+                    }
+                    d = d + 1;
+                }
+                if ok {
+                    count = count +% 1;
+                }
+                i = i + 1;
+            }
+            let expected = if count == 0 { 0u8 } else { if count == 16 { 2u8 } else { 1u8 } };
+            if regions::decide(leaf, q, n) != expected {
+                return false;
+            }
+            n = n + 1;
+        }
+        code = code + 1;
+    }
+    let top = 4294967295u32;
+    let all = [0u32, top, 0, top, 0, top, 0, top];
+    let edge = [0u32, 2, 0, top, 0, 0, top, top, 0, top];
+    let touch = [0u32, top, 0, 0, top, top, top, top];
+    let bad = [0u32, 2, 1, 0, 0, 0, 0, 0, 0, 0];
+    regions::decide(edge, all, 4) == 2
+        && regions::decide(edge, touch, 4) == 1
+        && regions::decide(bad, all, 4) == 1
+}
+
+// Recompute one leaf by direct comparison, independent of the fitter.
+fn bounds(rows: &[[u32; 4]], a: usize, b: usize) -> [u32; 10]
+    requires a < b && b <= rows.len() && rows.len() <= 8
+{
+    let mut box = [0u32; 10];
+    box[0] = a as u32;
+    box[1] = b as u32;
+    let mut d = 0usize;
+    while d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let mut lo = rows[a][d];
+        let mut hi = lo;
+        let mut i = a + 1;
+        while i < b
+            invariant i <= b
+            decreases b - i
+        {
+            let x = rows[i][d];
+            if x < lo {
+                lo = x;
+            }
+            if x > hi {
+                hi = x;
+            }
+            i = i + 1;
+        }
+        box[2 + 2 * d] = lo;
+        box[3 + 2 * d] = hi;
+        d = d + 1;
+    }
+    box
+}
+
+// With at most eight rows and four axes, the normalized cost is <= 2^37.
+fn cost(full: [u32; 10], part: [u32; 10], n: usize) -> u64
+    requires n <= 4
+{
+    let mut sum = 0u64;
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        let k = 2 + 2 * d;
+        let range = (full[k + 1] -% full[k]) as u64;
+        let span = (part[k + 1] -% part[k]) as u64;
+        if range > 0 {
+            sum = sum +% span *% (4294967296u64 / range);
+        }
+        d = d + 1;
+    }
+    sum *% ((part[1] -% part[0]) as u64)
+}
+
+fn check_fit(rows: &[[u32; 4]], bank: usize, n: usize, k: usize, adaptive: bool) -> bool
+    requires rows.len() == 8 && bank <= 8 && n >= 1 && n <= 4 && k >= 1 && k <= 8
+{
+    let mut out = [[0u32; 10]; 8];
+    let got = regions::fit(&rows[0..bank], &rows[bank..8], n, adaptive, &mut out[0..k]);
+    if got != k {
+        return false;
+    }
+    let mut cursor = 0usize;
+    let mut j = 0usize;
+    while j < k
+        invariant j <= k
+        decreases k - j
+    {
+        let leaf = out[j];
+        let a = leaf[0] as usize;
+        let b = leaf[1] as usize;
+        if a != cursor || a >= b || b > 8 {
+            return false;
+        }
+        if leaf != bounds(&rows, a, b) {
+            return false;
+        }
+        if !adaptive && (a != 8 * j / k || b != 8 * (j + 1) / k) {
+            return false;
+        }
+        cursor = b;
+        j = j + 1;
+    }
+    if cursor != 8 {
+        return false;
+    }
+    if adaptive && k == 2 {
+        let full = bounds(&rows, 0, 8);
+        let actual = cost(full, out[0], n) +% cost(full, out[1], n);
+        let mut cut = 1usize;
+        while cut < 8
+            invariant cut >= 1 && cut <= 8
+            decreases 8 - cut
+        {
+            let candidate = cost(full, bounds(&rows, 0, cut), n)
+                +% cost(full, bounds(&rows, cut, 8), n);
+            if actual > candidate {
+                return false;
+            }
+            cut = cut + 1;
+        }
+    }
+    true
+}
+
+fn small() -> bool {
+    let mut v = 0usize;
+    while v < 256
+        invariant v <= 256
+        decreases 256 - v
+    {
+        let mut rows = [[0u32; 4]; 8];
+        let mut bits = v;
+        let mut i = 0usize;
+        while i < 8
+            invariant i <= 8
+            decreases 8 - i
+        {
+            let bit = (bits % 2) as u32;
+            rows[i] = [bit, ((v + 5 * i) % 11) as u32, 6, (i % 2) as u32 * 4294967295u32];
+            bits = bits / 2;
+            i = i + 1;
+        }
+        let mut n = 1usize;
+        while n <= 4
+            invariant 1 <= n && n <= 5
+            decreases 5 - n
+        {
+            if !check_fit(&rows, v % 9, n, 2, true) {
+                return false;
+            }
+            n = n + 1;
+        }
+        v = v + 1;
+    }
+    let plain = [[7u32; 4]; 8];
+    let varied = [
+        [0u32, 1, 2, 3],
+        [4, 5, 6, 7],
+        [8, 9, 10, 11],
+        [8, 9, 10, 11],
+        [1, 0, 1, 9],
+        [7, 8, 3, 4],
+        [7, 8, 3, 4],
+        [1, 2, 3, 4],
+    ];
+    let mut split = 0usize;
+    while split <= 8
+        invariant split <= 9
+        decreases 9 - split
+    {
+        let mut k = 1usize;
+        while k <= 8
+            invariant 1 <= k && k <= 9
+            decreases 9 - k
+        {
+            if !check_fit(&plain, split, 1, k, true)
+                || !check_fit(&varied, split, 4, k, true)
+                || !check_fit(&varied, split, 4, k, false) {
+                return false;
+            }
+            k = k + 1;
+        }
+        split = split + 1;
+    }
+    true
+}
+
+// In a three-tile input, a single change of value has a unique zero-cost
+// cut. Move it across both cache boundaries and the row-bank boundary.
+fn changes() -> bool {
+    let mut rows = [[0u32; 4]; 129];
+    let mut out = [[0u32; 10]; 2];
+    let mut cut = 1usize;
+    while cut < 129
+        invariant cut >= 1 && cut <= 129
+        decreases 129 - cut
+    {
+        rows[cut - 1] = [1u32; 4];
+        let n = regions::fit(&rows[0..64], &rows[64..129], 4, true, &mut out);
+        let m = cut as u32;
+        if n != 2
+            || out[0] != [0u32, m, 1, 1, 1, 1, 1, 1, 1, 1]
+            || out[1] != [m, 129, 0, 0, 0, 0, 0, 0, 0, 0] {
+            return false;
+        }
+        cut = cut + 1;
+    }
+    true
+}
+
+fn limits() -> bool {
+    let data = [[9u32; 4]; 50001];
+    let mut out = [[0u32; 10]; 129];
+    let no_rows = regions::fit(&data[0..0], &data[0..0], 1, true, &mut out[0..1]);
+    let no_slots = regions::fit(&data[0..2], &data[0..0], 1, true, &mut out[0..0]);
+    let excess = regions::fit(&data[0..1], &data[0..1], 1, false, &mut out[0..3]);
+    let too_many = regions::fit(&data[0..50000], &data[0..0], 1, true, &mut out);
+    let left = regions::fit(&data, &data[0..0], 1, false, &mut out[0..1]);
+    let right = regions::fit(&data[0..0], &data, 1, true, &mut out[0..1]);
+    let none = regions::fit(&data[0..1], &data[0..1], 0, false, &mut out[0..1]);
+    let five = regions::fit(&data[0..1], &data[0..1], 5, true, &mut out[0..1]);
+    if no_rows != 0
+        || no_slots != 0
+        || excess != 0
+        || too_many != 0
+        || left != 0
+        || right != 0
+        || none != 0
+        || five != 0 {
+        return false;
+    }
+    let one = regions::fit(&data[0..0], &data[0..1], 4, true, &mut out[0..1]);
+    if one != 1 || out[0] != [0u32, 1, 9, 9, 9, 9, 9, 9, 9, 9] {
+        return false;
+    }
+    let head = regions::fit(&data[0..1], &data[0..0], 1, false, &mut out[0..1]);
+    if head != 1 || out[0] != [0u32, 1, 9, 9, 9, 9, 9, 9, 9, 9] {
+        return false;
+    }
+    let large = regions::fit(&data[0..50000], &data[0..50000], 4, true, &mut out[0..128]);
+    if large != 128 {
+        return false;
+    }
+    let mut j = 0usize;
+    let mut prev = 0u32;
+    while j < 128
+        invariant j <= 128
+        decreases 128 - j
+    {
+        let item = out[j];
+        let stop = item[1];
+        if prev >= stop || out[j] != [prev, stop, 9, 9, 9, 9, 9, 9, 9, 9] {
+            return false;
+        }
+        prev = stop;
+        j = j + 1;
+    }
+    prev == 100000
+}
+
+fn main() -> u8
+    uses io
+{
+    if !decisions() {
+        return 1;
+    }
+    if !small() {
+        return 2;
+    }
+    if !limits() {
+        return 3;
+    }
+    if !changes() {
+        return 4;
+    }
+    print_str(
+        "Passed 262144 box decisions, 1024 first-cut comparisons, 128 step changes and size limits.",
+    );
+    println();
+    0
+}

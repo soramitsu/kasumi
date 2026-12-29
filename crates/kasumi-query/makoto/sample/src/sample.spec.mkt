@@ -1,0 +1,31 @@
+pub fn start(matched: u64) -> u8
+    ensures matched <= 8 ==> result == 0
+    ensures matched > 8 ==> result == 1;
+example start(0) == 0;
+example start(7) == 0;
+example start(8) != 1;
+example start(9) == 1;
+example start(18446744073709551615) == 1;
+
+pub fn record(len: u64, run: u64) -> u64
+    ensures run > 1 ==> result == 0
+    ensures len >= 8 ==> result == 0
+    ensures len < 8 && run <= 1 ==> result == len + 1
+    ensures result <= 8;
+example record(0, 1) == 1;
+example record(0, 2) == 0;
+example record(6, 1) == 7;
+example record(7, 1) == 8;
+example record(7, 2) != 8;
+example record(7, 18446744073709551615) == 0;
+example record(8, 1) == 0;
+example record(18446744073709551615, 1) == 0;
+
+pub fn full(len: u64) -> u8
+    ensures len == 8 ==> result == 1
+    ensures len != 8 ==> result == 0;
+example full(0) == 0;
+example full(7) != 1;
+example full(8) == 1;
+example full(9) == 0;
+example full(18446744073709551615) == 0;

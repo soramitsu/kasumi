@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from domain_run import require
 import gate_process
 import process_ha_topology as topology
+import probe_tls
 import repeatable_assembly as owned
 
 
@@ -111,7 +112,7 @@ def request(root, method, path):
         url.scheme == "https" and url.hostname == "localhost" and url.port,
         "MCP endpoint is not the new loopback installation",
     )
-    context = ssl.create_default_context(cafile=p["server_ca"])
+    context = probe_tls.client(p["server_ca"])
     con = http.client.HTTPSConnection(
         url.hostname, url.port, context=context, timeout=15
     )
@@ -319,7 +320,7 @@ def external_discovery(root, port):
             pass
 
     with HTTPServer(("127.0.0.1", port), Issuer) as server:
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls = probe_tls.configure(ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER))
         tls.load_cert_chain(
             config["mcp"]["tls"]["certificate"], config["mcp"]["tls"]["private_key"]
         )
@@ -330,7 +331,7 @@ def external_discovery(root, port):
             client = http.client.HTTPSConnection(
                 "localhost",
                 port,
-                context=ssl.create_default_context(cafile=profile["server_ca"]),
+                context=probe_tls.client(profile["server_ca"]),
                 timeout=15,
             )
             try:

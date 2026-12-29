@@ -1,0 +1,27 @@
+/// How many words two pages have in common places.
+pub fn same(left: &[u64], right: &[u64]) -> u64 {
+    let mut i = 0usize;
+    let mut count: u64 = 0;
+    while i < left.len() && i < right.len()
+        invariant i <= left.len() && i <= right.len() && count <= i
+        decreases left.len() - i
+    {
+        count = count + (if left[i] == right[i] { 1 } else { 0 });
+        i = i + 1;
+    }
+    count
+}
+
+/// The same over bytes.
+pub fn same_bytes(left: &[u8], right: &[u8]) -> u64 {
+    let mut i = 0usize;
+    let mut count: u64 = 0;
+    while i < left.len() && i < right.len()
+        invariant i <= left.len() && i <= right.len() && count <= i
+        decreases left.len() - i
+    {
+        count = count + (if left[i] == right[i] { 1 } else { 0 });
+        i = i + 1;
+    }
+    count
+}

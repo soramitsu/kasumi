@@ -25,15 +25,7 @@ impl StorageAdmission for CheckedAdmission {
     fn reserve_workspace(&self, bytes: u64) -> Result<Box<dyn ResidentLease>, AdmissionError> {
         self.inner.reserve_workspace(bytes)
     }
-    fn quote_cache_memory(&self, bytes: u64) -> Result<crate::CacheMemoryQuote, AdmissionError> {
-        crate::cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: Arc<Self>,
-        bytes: u64,
-    ) -> Result<crate::CacheMemoryLease, AdmissionError> {
-        crate::cache_test::reserve(self, bytes)
-    }
+    crate::cache_test::cache_memory_methods!(crate::cache_test);
     fn reserve_growth(&self, current: u64, requested: u64) -> Result<(), AdmissionError> {
         self.inner.reserve_growth(current, requested)
     }

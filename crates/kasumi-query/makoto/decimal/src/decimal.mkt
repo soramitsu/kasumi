@@ -1,0 +1,126 @@
+pub fn short_parts(text: &[u8], coefficient: &mut i64, scale: &mut i64) -> u32 {
+    if text.len() == 0 || text.len() > 20 {
+        return 0;
+    }
+    let negative = text[0] == 45;
+    let start: usize = if negative { 1 } else { 0 };
+    let mut i = start;
+    let mut n: u64 = 0;
+    let mut digits: u32 = 0;
+    // A point before the first digit is invalid, so zero means no point.
+    let mut point: u32 = 0;
+    while i < text.len()
+        invariant start <= i <= text.len()
+        invariant point == 0 ==> i == start + digits
+        invariant point > 0 ==> i == start + digits + 1
+        invariant forall |k in start..i|
+            (point > 0 && k == start + point && text[k] == 46) || (48 <= text[k] && text[k] <= 57)
+        invariant point <= digits <= i
+        decreases text.len() - i
+    {
+        let b = text[i];
+        if b >= 48 && b <= 57 {
+            // With at most 18 digits the coefficient is exact. The only
+            // inputs that could wrap are discarded before using the value.
+            n = n *% 10 +% ((b - 48) as u64);
+            digits += 1;
+        } else if b == 46 && point == 0 && digits > 0 {
+            point = digits;
+        } else {
+            return 0;
+        }
+        i += 1;
+    }
+    // Both zero means no digits. Equal nonzero positions mean a final dot.
+    if point == digits || digits > 18 || n >= 1000000000000000000 {
+        return 0;
+    }
+    if n == 0 {
+        coefficient = 0;
+        scale = 0;
+        return 1;
+    }
+    let mut exponent: i64 = if point == 0 { 0 } else { (digits - point) as i64 };
+    while n % 10 == 0
+        invariant 0 < n < 1000000000000000000
+        invariant -17 <= exponent <= 17
+        decreases n
+    {
+        // A nonzero number below 10^18 has at most 17 trailing zeros.
+        if exponent == -17 {
+            return 0;
+        }
+        n = n / 10;
+        exponent -= 1;
+    }
+    let value = n as i64;
+    coefficient = if negative { -value } else { value };
+    scale = exponent;
+    1
+}
+
+fn exponent(text: &[u8], start: usize) -> u32 {
+    if start >= text.len() {
+        return 3;
+    }
+    let sign = text[start];
+    let mut i = start;
+    if sign == 43 || sign == 45 {
+        i += 1;
+    }
+    if i == text.len() {
+        return 3;
+    }
+    // Rust accepts one extra unit of magnitude for i32::MIN.
+    let limit: u64 = if sign == 45 { 2147483648 } else { 2147483647 };
+    let mut magnitude: u64 = 0;
+    while i < text.len()
+        invariant i <= text.len()
+        invariant magnitude <= limit
+        invariant start <= i
+        invariant forall |k in start..i|
+            (k == start && (text[k] == 43 || text[k] == 45)) || (48 <= text[k] && text[k] <= 57)
+        decreases text.len() - i
+    {
+        let b = text[i];
+        if b < 48 || b > 57 {
+            return 3;
+        }
+        magnitude = magnitude * 10 + ((b - 48) as u64);
+        if magnitude > limit {
+            return 3;
+        }
+        i += 1;
+    }
+    // A malformed suffix takes precedence over this policy limit.
+    if magnitude > 1000 {
+        return 4;
+    }
+    0
+}
+
+pub fn limits(text: &[u8]) -> u32 {
+    if text.len() > 256 {
+        return 1;
+    }
+    let mut i: usize = 0;
+    let mut digits: usize = 0;
+    while i < text.len()
+        invariant digits <= i <= text.len()
+        invariant digits <= 100
+        decreases text.len() - i
+    {
+        let b = text[i];
+        if b == 101 || b == 69 {
+            return exponent(&text, i + 1);
+        }
+        if b >= 48 && b <= 57 {
+            if digits == 100 {
+                return 2;
+            }
+            digits += 1;
+        }
+        i += 1;
+    }
+    0
+}

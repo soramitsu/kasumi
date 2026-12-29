@@ -1,0 +1,203 @@
+// Offline diagnostic. Count every transition after independently scoring
+// the original sample. Change only these counts under the frozen fit.
+fn complete(a: &[u64], b: &[u64], lo: usize, end: usize) -> [u32; 4]
+    requires a.len() == 50000 && b.len() == 50000 && lo <= 100000 && end <= 100000
+{
+    let mut events = [0u32; 4];
+    let mut i = lo;
+    while i + 1 < end
+        invariant i <= 100000
+        decreases 100000 - i
+    {
+        let x = posting_get(&a, &b, i) as% u32;
+        let y = posting_get(&a, &b, i + 1) as% u32;
+        let e = locality::event(x, y);
+        let mut k = 0usize;
+        while k < 4
+            invariant k <= 4
+            decreases 4 - k
+        {
+            events[k] = events[k] +% e[k];
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    events
+}
+
+fn add_count(totals: &mut [u64], j: usize, amount: u32) {
+    if j < totals.len() {
+        totals[j] = totals[j] +% (amount as u64);
+    }
+}
+
+fn check_ranges(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    n: usize,
+    q: [u32; 8],
+    sampled: [[u32; 8]; 8],
+    blank: usize,
+    totals: &mut [u64],
+) -> bool
+    requires a.len() == 4 && b.len() == 4 && n >= 1 && n <= 4 && totals.len() == 16
+{
+    let mut exact = sampled;
+    let mut least = 100001u32;
+    let mut pattern = [0u32; 4];
+    let mut sum = 0u32;
+    let mut repeats = 0u32;
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        let lo = posting_bound(&a[d], &b[d], q[2 * d], false);
+        let hi = posting_bound(&a[d], &b[d], q[2 * d + 1], true);
+        if hi < lo {
+            return false;
+        }
+        let count = (hi - lo) as u32;
+        let actual = complete(&a[d], &b[d], lo, hi);
+        let approx = sample_ids(&a[d], &b[d], lo, hi);
+        if count <= 17 {
+            if actual != approx {
+                return false;
+            }
+            totals[1] = totals[1] +% 1;
+        }
+        if count < least {
+            least = count;
+            pattern = actual;
+        }
+        sum = sum +% count;
+        repeats = repeats +% actual[0];
+        totals[0] = totals[0] +% 1;
+        if count > 1 {
+            totals[2] = totals[2] +% ((count - 1) as u64);
+            totals[3] = totals[3] +% (if count <= 17 { (count - 1) as u64 } else { 16u64 });
+        }
+        let mut k = 0usize;
+        while k < 4
+            invariant k <= 4
+            decreases 4 - k
+        {
+            if approx[k] > count || actual[k] > count {
+                return false;
+            }
+            let diff = if actual[k] > approx[k] {
+                actual[k] - approx[k]
+            } else {
+                approx[k] - actual[k]
+            };
+            add_count(&mut totals, 4 + k, diff);
+            add_count(&mut totals, 8 + k, actual[k]);
+            k = k + 1;
+        }
+        d = d + 1;
+    }
+    if repeats > sum || least > 100000 {
+        return false;
+    }
+    exact[3][1] = sum - repeats;
+    exact[3][2] = repeats;
+    exact[4] = locality::driver(least, n > 1, pattern, sampled[4][7]);
+    let decision = routing::pick(price(sampled, 0));
+    let whole = routing::pick(price(exact, 0));
+    if decision == whole {
+        totals[12] = totals[12] +% 1;
+    }
+    if decision != blank {
+        totals[13] = totals[13] +% 1;
+    }
+    totals[14] = totals[14] +% 1;
+    true
+}
+fn scenario(s: usize, totals: &mut [u64]) -> bool
+    uses io, time
+    requires s >= 12 && s < 20 && totals.len() == 16
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let n = dimensions(s);
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, s, n);
+    let base = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let trained = regions::fit(&rows, &tail, n, true, &mut tree);
+    if base != 128 || trained != 128 {
+        return false;
+    }
+    if !validate(&rows, &tail, &fixed) || !validate(&rows, &tail, &tree) {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 16
+        invariant j <= 16
+        decreases 16 - j
+    {
+        let q = other_query(j, s);
+        let sampled = features(&a, &b, &models, &fixed, &tree, n, q, 0);
+        let blank = select_plan(&a, &b, &models, &fixed, &tree, n, q, 1);
+        let valid = check_ranges(&a, &b, n, q, sampled, blank, &mut totals);
+        if !valid {
+            return false;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+fn show(s: usize, totals: [u64; 16])
+    uses io
+{
+    print_uint(s as u64);
+    let mut k = 0usize;
+    while k < 15
+        invariant k <= 15
+        decreases 15 - k
+    {
+        column(totals[k]);
+        k = k + 1;
+    }
+    println();
+}
+
+fn main() -> u8
+    uses io, time
+{
+    print_str(
+        "scenario,ranges,short,edges,samples,word_error,line_error,page_error,bank_error,word_repeat,line_change,page_change,bank_change,agree_with_complete,differ_from_blind,queries",
+    );
+    println();
+    let mut pooled = [0u64; 16];
+    let mut s = 12usize;
+    while s < 20
+        invariant s >= 12 && s <= 20
+        decreases 20 - s
+    {
+        let mut totals = [0u64; 16];
+        let ok = scenario(s, &mut totals);
+        if !ok {
+            return 1;
+        }
+        show(s, totals);
+        let mut k = 0usize;
+        while k < 15
+            invariant k <= 15
+            decreases 15 - k
+        {
+            pooled[k] = pooled[k] +% totals[k];
+            k = k + 1;
+        }
+        s = s + 1;
+    }
+    show(99, pooled);
+    0
+}

@@ -1,0 +1,40 @@
+//! Sixteen loads and then sixteen stores, which clang turns into one vector move.
+
+pub fn whole(from: &[u8], to: &mut [u8]) -> bool {
+    if from.len() < 16 || to.len() < 16 {
+        return false;
+    }
+    let x0 = from[0];
+    let x1 = from[1];
+    let x2 = from[2];
+    let x3 = from[3];
+    let x4 = from[4];
+    let x5 = from[5];
+    let x6 = from[6];
+    let x7 = from[7];
+    let x8 = from[8];
+    let x9 = from[9];
+    let x10 = from[10];
+    let x11 = from[11];
+    let x12 = from[12];
+    let x13 = from[13];
+    let x14 = from[14];
+    let x15 = from[15];
+    to[0] = x0;
+    to[1] = x1;
+    to[2] = x2;
+    to[3] = x3;
+    to[4] = x4;
+    to[5] = x5;
+    to[6] = x6;
+    to[7] = x7;
+    to[8] = x8;
+    to[9] = x9;
+    to[10] = x10;
+    to[11] = x11;
+    to[12] = x12;
+    to[13] = x13;
+    to[14] = x14;
+    to[15] = x15;
+    true
+}

@@ -1,0 +1,25 @@
+
+running 1 test
+test group_counts::classify::word_queries::review_word_workloads_agree ... ROUTE short8 standing Short selections=1
+ROUTE short8 one Short selections=1
+ROUTE short8 many Short selections=250
+ROUTE overlap9 standing Inspect selections=1
+ROUTE overlap9 one Inspect selections=1
+ROUTE overlap9 many Inspect selections=250
+ROUTE overlap15 standing Inspect selections=1
+ROUTE overlap15 one Inspect selections=1
+ROUTE overlap15 many Inspect selections=250
+ROUTE pair16 standing Inspect selections=1
+ROUTE pair16 one Inspect selections=1
+ROUTE pair16 many Inspect selections=250
+ROUTE mixed15 standing Inspect selections=1
+ROUTE mixed15 one Inspect selections=1
+ROUTE mixed15 many Inspect selections=250
+ROUTE fixed7 standing FixedTiny selections=1
+ROUTE fixed7 one FixedTiny selections=1
+ROUTE fixed7 many FixedTiny selections=250
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 607 filtered out; finished in 8.86s
+
+exit 0

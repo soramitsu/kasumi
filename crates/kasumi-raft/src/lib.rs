@@ -218,6 +218,7 @@ type CheckpointWrites =
 pub struct CapturedSnapshot {
     pub retirement: Option<RetiredSnapshotState>,
     writer: Box<SnapshotWriter>,
+    stream_local: bool,
     checkpoint_writes: Box<CheckpointWrites>,
 }
 impl CapturedSnapshot {
@@ -231,8 +232,15 @@ impl CapturedSnapshot {
         Self {
             retirement,
             writer: Box::new(writer),
+            stream_local: false,
             checkpoint_writes: Box::new(|_| Ok(Vec::new())),
         }
+    }
+    /// Opt in only for immutable, replayable standalone generations. The
+    /// producer may run twice, and its length and both digests must match.
+    pub fn with_streaming_local_capture(mut self) -> Self {
+        self.stream_local = true;
+        self
     }
     pub fn with_checkpoint_writes(
         mut self,
@@ -280,11 +288,7 @@ impl SnapshotRestoreContext {
     pub fn checkpoint_sha256(&self) -> Result<String> {
         use sha2::Digest;
         ensure!(
-            self.backend_sha256.len() == 64
-                && self
-                    .backend_sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            kasumi_types::is_sha256_hex(&self.backend_sha256),
             "invalid backend snapshot digest"
         );
         Ok(hex::encode(sha2::Sha256::digest(serde_json::to_vec(&(

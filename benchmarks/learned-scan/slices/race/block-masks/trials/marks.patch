@@ -1,0 +1,276 @@
+--- a/column/src/keycolumn.mkt
++++ b/column/src/keycolumn.mkt
+@@ -759,3 +759,186 @@
+     work[1] = size as u64;
+     true
+ }
++
++#[inline(always)]
++fn layout_block(data: &[u32], table: &mut [u8])
++    requires data.len() <= 256 && table.len() == 2048
++{
++    if data.len() > 256 || table.len() != 2048 {
++        return;
++    }
++    let mut i = 0usize;
++    if data.len() != 256 {
++        while i < data.len()
++            invariant i <= data.len()
++            decreases data.len() - i
++        {
++            let a = (data[i] & 2047) as usize;
++            table[a] = 1;
++            i = i + 1;
++        }
++        return;
++    }
++    while i <= 240
++        invariant i <= 256
++        decreases 256 - i
++    {
++        let a0 = (data[i + 0] & 2047) as usize;
++        let a1 = (data[i + 1] & 2047) as usize;
++        let a2 = (data[i + 2] & 2047) as usize;
++        let a3 = (data[i + 3] & 2047) as usize;
++        let a4 = (data[i + 4] & 2047) as usize;
++        let a5 = (data[i + 5] & 2047) as usize;
++        let a6 = (data[i + 6] & 2047) as usize;
++        let a7 = (data[i + 7] & 2047) as usize;
++        let a8 = (data[i + 8] & 2047) as usize;
++        let a9 = (data[i + 9] & 2047) as usize;
++        let a10 = (data[i + 10] & 2047) as usize;
++        let a11 = (data[i + 11] & 2047) as usize;
++        let a12 = (data[i + 12] & 2047) as usize;
++        let a13 = (data[i + 13] & 2047) as usize;
++        let a14 = (data[i + 14] & 2047) as usize;
++        let a15 = (data[i + 15] & 2047) as usize;
++        table[a0] = 1;
++        table[a1] = 1;
++        table[a2] = 1;
++        table[a3] = 1;
++        table[a4] = 1;
++        table[a5] = 1;
++        table[a6] = 1;
++        table[a7] = 1;
++        table[a8] = 1;
++        table[a9] = 1;
++        table[a10] = 1;
++        table[a11] = 1;
++        table[a12] = 1;
++        table[a13] = 1;
++        table[a14] = 1;
++        table[a15] = 1;
++        i = i + 16;
++    }
++}
++
++#[inline(always)]
++fn includes(data: &[u32], key: u32) -> bool
++    requires data.len() == 256
++{
++    let mut best = u32::MAX;
++    let mut i = 0usize;
++    while i < 256
++        invariant i <= 256
++        decreases 256 - i
++    {
++        let d = data[i] ^ key;
++        best = if d < best { d } else { best };
++        i = i + 1;
++    }
++    best == 0
++}
++
++#[inline(always)]
++fn test_mark(table: &[u8], key: u32) -> bool {
++    let p = (key & 2047) as usize;
++    p >= table.len() || table[p] != 0
++}
++fn marked(
++    data: &[u32],
++    base: usize,
++    key: u32,
++    table: &mut [[u8; 2048]],
++    mask: &mut [u64],
++    first: bool,
++) -> u64
++    requires data.len() <= 50000 && base <= 50000 && table.len() == 196
++{
++    let mut reads = 0u64;
++    let mut p = 0usize;
++    while p < 196 && p * 256 < data.len()
++        invariant p <= 196
++        decreases 196 - p
++    {
++        let begin = p * 256;
++        let limit = if begin + 256 <= data.len() { begin + 256 } else { data.len() };
++        if first {
++            let mut c = 0usize;
++            while c < 2048
++                invariant c <= 2048
++                decreases 2048 - c
++            {
++                table[p][c] = 0;
++                c = c + 1;
++            }
++            layout_block(&data[begin..limit], &mut table[p]);
++        }
++        if test_mark(&table[p], key) {
++            reads = reads +% ((limit - begin) as u64);
++            if limit - begin != 256 || includes(&data[begin..limit], key) {
++                if limit - begin == 256 {
++                    reads = reads +% 256;
++                }
++                let mut i = begin;
++                while i < limit
++                    invariant i <= limit
++                    decreases limit - i
++                {
++                    if data[i] == key {
++                        set_bit(base + i, &mut mask);
++                    }
++                    i = i + 1;
++                }
++            }
++        }
++        p = p + 1;
++    }
++    reads
++}
++pub fn matrix(
++    left: &[u32],
++    right: &[u32],
++    key: u32,
++    shape: &mut [u32],
++    first: &mut [[u8; 2048]],
++    second: &mut [[u8; 2048]],
++    mask: &mut [u64],
++    work: &mut [u64],
++) -> bool {
++    if left.len() > 50000
++        || right.len() > 50000
++        || shape.len() != 2
++        || (first.len() != 0 && first.len() != 196)
++        || first.len() != second.len()
++        || work.len() != 2 {
++        return false;
++    }
++    let size = left.len() + right.len();
++    if size == 0 || mask.len() != (size + 63) / 64 {
++        return false;
++    }
++    reset(&mut mask, &mut work);
++    if first.len() == 0 {
++        let a = scan(&left, key, 0, &mut mask);
++        let b = scan(&right, key, left.len(), &mut mask);
++        work[0] = a +% b;
++        return true;
++    }
++    if first.len() != 196 || second.len() != 196 {
++        return false;
++    }
++
++    let fresh = shape[0] == 0 && shape[1] == 0;
++    if !fresh && (shape[0] as usize != left.len() + 262144 || shape[1] as usize != right.len()) {
++        return false;
++    }
++    let a = marked(&left, 0, key, &mut first, &mut mask, fresh);
++    let b = marked(&right, left.len(), key, &mut second, &mut mask, fresh);
++    if a == u64::MAX || b == u64::MAX {
++        return false;
++    }
++    work[0] = a +% b;
++    if fresh {
++        work[1] = size as u64;
++        shape[0] = 262144u32 + left.len() as u32;
++        shape[1] = right.len() as u32;
++    }
++    true
++}
+--- a/column/src/keycolumn.spec.mkt
++++ b/column/src/keycolumn.spec.mkt
+@@ -142,3 +142,40 @@
+     [0, 0] => [1, 0],
+ ) == true;
+ example fused([1], [], 1, [0, 0] => [0, 0], [] => [], [] => [], [] => [], [0, 0] => [0, 0]) != true;
++
++pub fn matrix(
++    left: &[u32],
++    right: &[u32],
++    key: u32,
++    shape: &mut [u32],
++    first: &mut [[u8; 2048]],
++    second: &mut [[u8; 2048]],
++    mask: &mut [u64],
++    work: &mut [u64],
++) -> bool
++    ensures result ==> left.len() <= 50000 && right.len() <= 50000
++    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
++    ensures result ==> shape.len() == 2 && work.len() == 2
++    ensures result ==> first.len() == second.len();
++
++example matrix([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
++example matrix(
++    [9],
++    [],
++    9,
++    [0, 0] => [0, 0],
++    [] => [],
++    [] => [],
++    [0] => [1],
++    [0, 0] => [1, 0],
++) == true;
++example matrix(
++    [1],
++    [],
++    1,
++    [0, 0] => [0, 0],
++    [] => [],
++    [] => [],
++    [] => [],
++    [0, 0] => [0, 0],
++) != true;
+--- a/race/column/src/main.mkt
++++ b/race/column/src/main.mkt
+@@ -1627,8 +1627,8 @@
+     ys: &mut [u32],
+     first: &mut [u16],
+     second: &mut [u16],
+-    packed_a: &mut [u64],
+-    packed_b: &mut [u64],
++    packed_a: &mut [[u8; 2048]],
++    packed_b: &mut [[u8; 2048]],
+     queries: &[[u32; 8]],
+     layout: usize,
+     copy: bool,
+@@ -1665,7 +1665,7 @@
+             }
+         }
+         let ok = if layout >= 10 {
+-            let found = keycolumn::fused(
++            let found = keycolumn::matrix(
+                 &xs,
+                 &ys,
+                 key,
+@@ -1689,7 +1689,7 @@
+             );
+             found
+         } else if packed_a.len() != 0 {
+-            let found = keycolumn::packed(
++            let found = keycolumn::matrix(
+                 &xs,
+                 &ys,
+                 key,
+@@ -1764,9 +1764,9 @@
+     let mut first = [u16::MAX; 58192];
+     let mut second = [u16::MAX; 58192];
+     let copy = mode % 2 == 1;
+-    let mut packed_a = [u64::MAX; 14548];
+-    let mut packed_b = [u64::MAX; 14548];
+-    let dense = if mode == 6 || mode == 7 || mode >= 10 { 14548usize } else { 0usize };
++    let mut packed_a = [[u8::MAX; 2048]; 196];
++    let mut packed_b = [[u8::MAX; 2048]; 196];
++    let dense = if mode == 6 || mode == 7 || mode >= 10 { 196usize } else { 0usize };
+     let limit = if mode == 8 || mode == 9 {
+         58192usize
+     } else if mode >= 6 || mode < 2 {

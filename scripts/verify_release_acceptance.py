@@ -320,6 +320,9 @@ SOURCE_DELIVERABLES = {
     "notice": "NOTICE",
     "contribution": "CONTRIBUTING.md",
     "security": "SECURITY.md",
+    "installation": "docs/standalone.md",
+    "maintenance": "docs/operations.md",
+    "recovery": "docs/administration.md",
     "systemd-data": "release/systemd/kasumid.service",
     "systemd-authority": "release/systemd/kasumi-authority.service",
 }
@@ -740,7 +743,7 @@ def check_capacity(root, details, kind):
         require(limits["maintenance_workspace_bytes"] <= size // 4, "maintenance workspace is not bounded below corpus size")
         retention = uint(operation["read_retention_budget_bytes"], "read retention budget", 1)
         require(retention <= size // 4, "retained-read budget must be substantially smaller than corpus")
-        count = 0
+        live_samples = 0
         previous = -1
         for sample in rows(root, operation["resources"]):
             exact(sample, {"elapsed_seconds", *limits}, "resource sample")
@@ -749,8 +752,9 @@ def check_capacity(root, details, kind):
             previous = observed
             for key, ceiling in limits.items():
                 require(uint(sample[key], key) <= ceiling, "measured resource exceeds admitted limit")
-            count += 1
-        require(count >= 2, "resource peaks require multiple actual samples")
+            if sample["rss_bytes"] > 0:
+                live_samples += 1
+        require(live_samples >= 2, "resource peaks require multiple live RSS samples")
 
 
 def check_soak(root, details, elapsed):
@@ -1121,9 +1125,13 @@ def check_independent_compiler_transcript(root, build, process):
 def verify_artifacts(root, manifest, source_files, candidates, binaries):
     artifacts = unique(manifest["artifacts"], "id", "deliverables")
     require(set(artifacts) == required_artifacts(), "release deliverables roster differs")
+    paths = set()
     for artifact in artifacts.values():
         exact(artifact, {"id", "file"}, "deliverable")
-        require(reference(root, artifact["file"]).stat().st_size > 0, "empty deliverable")
+        path = reference(root, artifact["file"])
+        require(path.stat().st_size > 0, "empty deliverable")
+        require(path not in paths, "two deliverables selected the same file")
+        paths.add(path)
     check_source_deliverables(source_files, artifacts)
     for target in PLATFORMS:
         contents = archive_inventory(reference(root, artifacts["package:" + target]["file"]))

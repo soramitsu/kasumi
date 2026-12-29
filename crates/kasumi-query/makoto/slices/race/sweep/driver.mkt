@@ -1,0 +1,143 @@
+// Isolate the consumer with materialized answers. Arm zero never competes
+// with a selector. All other arms produce their masks inside the timer.
+fn digest_only(masks: &[[u64; 1563]], expected: u64, passes: usize, blocked: bool) -> u64
+    uses time
+{
+    let begin = os_steady_ms();
+    let mut pass = 0usize;
+    while pass < passes
+        invariant pass <= passes
+        decreases passes - pass
+    {
+        let mut stamp = 0u64;
+        let mut k = 0usize;
+        while k < masks.len()
+            invariant k <= masks.len()
+            decreases masks.len() - k
+        {
+            stamp = if blocked {
+                blocked_digest(&masks[k], stamp)
+            } else {
+                consume(&masks[k], stamp, false)
+            };
+            k = k + 1;
+        }
+        if stamp != expected {
+            return u64::MAX;
+        }
+        pass = pass + 1;
+    }
+    let end = os_steady_ms();
+    if begin < 0 || end < begin {
+        return u64::MAX;
+    }
+    (end - begin) as u64
+}
+
+// Each timed selector pass starts with all-zero directory state. Both
+// evaluation orders yield the original rolling digest, checked on each pass.
+//
+// sweep <scenario: 0|17> <queries: 1|2|32> <arm: 0|3|4|8> <log2 passes: 0..18> [blocked: 0|1] [slots: 0..40]
+fn main() -> u8
+    uses io, time, env
+{
+    let s = race_arg(1, 99);
+    let n = race_arg(2, 99);
+    let arm = race_arg(3, 99);
+    let power = race_arg(4, 99);
+    let mode = race_arg(5, 0);
+    let slots = race_arg(6, 40);
+    if (s != 0 && s != 17)
+        || (n != 1 && n != 2 && n != 32)
+        || (arm != 0 && arm != 3 && arm != 4 && arm != 8)
+        || mode > 1
+        || slots > 40
+        || power > 18 {
+        return 1;
+    }
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut pool = [[0u64; 1563]; 40];
+    let mut i = 0usize;
+    while i < 100000
+        invariant i <= 100000
+        decreases 100000 - i
+    {
+        let v = record(i, if s == 17 { 12usize } else { 0usize });
+        if i < 50000 {
+            rows[i] = v;
+        } else {
+            tail[i - 50000] = v;
+        }
+        i = i + 1;
+    }
+    let built = build_postings(&rows, &tail, &mut a, &mut b, 1);
+    if !built {
+        return 2;
+    }
+    let mut qs = [[0u32; 8]; 32];
+    let mut k = 0usize;
+    while k < n
+        invariant k <= n
+        decreases n - k
+    {
+        qs[k] = race_request(&rows, &tail, s, k);
+        k = k + 1;
+    }
+    let mut expected = [[0u64; 5]; 6];
+    let ok = checkpoints(&rows, &tail, &a, &b, &qs[0..n], s, &mut pool[0..slots], &mut expected);
+    if !ok {
+        return 3;
+    }
+    let e = if n == 1 { expected[0] } else if n == 2 { expected[1] } else { expected[2] };
+    let passes = 1usize <<% (power as u32);
+    let mut ms = 0u64;
+    if arm == 0 {
+        let mut masks = [[0u64; 1563]; 32];
+        let mut state = [[0u32; 40]; 4];
+        let mut totals = [0u64; 3];
+        let mut j = 0usize;
+        while j < n
+            invariant j <= n
+            decreases n - j
+        {
+            let ready = issue(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                qs[j],
+                3,
+                &mut state,
+                &mut pool[0..slots],
+                &mut masks[j],
+                &mut totals,
+            );
+            if !ready {
+                return 5;
+            }
+            j = j + 1;
+        }
+        ms = digest_only(&masks[0..n], e[3], passes, mode == 1);
+    } else {
+        ms = sample(&rows, &tail, &a, &b, &qs[0..n], arm, false, &mut pool[0..slots], e, passes, mode == 1);
+    }
+    let count = (passes as u64) *% (n as u64);
+    if ms > 10000000 || count == 0 || count > 8388608 {
+        return 4;
+    }
+    print_uint(s as u64);
+    column(n as u64);
+    column(arm as u64);
+    column(passes as u64);
+    column(ms);
+    column((ms * 1000000 + count / 2) / count);
+    column(if arm == 8 { e[0] } else { 0u64 });
+    column(if arm == 8 { e[1] } else { 0u64 });
+    column(if arm == 8 || arm == 0 { 0u64 } else { e[2] });
+    column(e[3]);
+    println();
+    0
+}

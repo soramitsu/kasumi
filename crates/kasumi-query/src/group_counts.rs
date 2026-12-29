@@ -36,12 +36,99 @@ use kasumi_types::{
 };
 use std::collections::{BTreeMap, BinaryHeap, HashSet};
 
+#[cfg(feature = "makoto-counts")]
+mod makoto;
+#[cfg(all(not(feature = "makoto-counts"), test))]
+use self::rust_bits as bits;
+#[cfg(feature = "makoto-counts")]
+use costs::{
+    allowance, alternative, bin_pending, bin_record, bins, classification, count_key, decision,
+    endpoint, frontier, hash_steps, lookup, ordered_lower, ordered_upper, packed_size, prefix,
+    priority, rankable, route, short_key,
+};
+#[cfg(feature = "makoto-counts")]
+pub(crate) use costs::{document_cost, intersect};
+#[cfg(all(feature = "makoto-counts", not(test)))]
+use makoto as costs;
+#[cfg(all(feature = "makoto-counts", test))]
+use makoto::bits;
+#[cfg(all(feature = "makoto-counts", test))]
+use makoto::query_bench as costs;
+
+#[cfg(not(feature = "makoto-counts"))]
+use self::{
+    rust_allowance as allowance, rust_alternative as alternative, rust_bin_pending as bin_pending,
+    rust_bin_record as bin_record, rust_bins as bins, rust_classification as classification,
+    rust_count_key as count_key, rust_decision as decision, rust_endpoint as endpoint,
+    rust_frontier as frontier, rust_hash_steps as hash_steps, rust_lookup as lookup,
+    rust_ordered_lower as ordered_lower, rust_ordered_upper as ordered_upper,
+    rust_packed_size as packed_size, rust_prefix as prefix, rust_priority as priority,
+    rust_rankable as rankable, rust_route as route, rust_short_key as short_key,
+};
+#[cfg(not(feature = "makoto-counts"))]
+pub(crate) use self::{rust_document_cost as document_cost, rust_intersect as intersect};
+
+mod admission;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod admission_pages;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod admission_queries;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod bounds_pages;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod bounds_queries;
 mod classify;
+mod cutoff;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod cutoff_queries;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod cutoff_runs;
+mod direction;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod direction_pages;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod direction_queries;
+use classify::Allowance;
+#[cfg(feature = "makoto-counts")]
+use classify::{Endpoint, Lookup};
+#[cfg(any(test, not(feature = "makoto-counts")))]
+use classify::{rust_allowance, rust_classification, rust_endpoint, rust_lookup, rust_short_key};
 pub(super) const MAX_CLASSIFIED_VALUES: usize = classify::MAX_VALUES;
+mod histogram;
+mod intake;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod intake_plans;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod intake_queries;
+mod lowest;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod lowest_pages;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod lowest_queries;
 mod packed;
 use packed::PackedSet;
+mod remaining;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod remaining_pages;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod remaining_queries;
+mod request;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod request_plans;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod request_queries;
 mod runs;
+mod tally;
+#[cfg(feature = "makoto-topk")]
+mod topk;
+mod winner;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod winner_queries;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod winner_runs;
 pub(super) use runs::{OrderedRunIds, collect_runs};
+#[cfg(any(test, not(feature = "makoto-counts")))]
+use runs::{rust_bin_pending, rust_bin_record, rust_bins, rust_priority};
 
 /// Steps a document read costs beyond finding it among `U` documents:
 /// lending and checking the record, extracting and copying the group key,
@@ -50,6 +137,7 @@ pub(super) use runs::{OrderedRunIds, collect_runs};
 /// posting step, 20 to 140 steps beyond the lookup (release build, 50,000
 /// documents, 2026-11-28). The low end keeps postings to the queries where
 /// they clearly win; stored documents only cost more.
+#[cfg(any(test, not(feature = "makoto-counts")))]
 const DOCUMENT_STEPS: usize = 32;
 
 /// How one posting is intersected with the candidates.
@@ -65,10 +153,11 @@ pub(crate) enum Intersect {
 
 /// The cheapest intersection of a posting of `p` IDs with `n` candidates and
 /// its cost in ID comparisons. Ties prefer the order listed.
-pub(crate) fn intersect(p: usize, n: usize) -> (Intersect, usize) {
+#[cfg(any(test, not(feature = "makoto-counts")))]
+pub(crate) fn rust_intersect(p: usize, n: usize) -> (Intersect, usize) {
     let options = [
-        (Intersect::Posting, p.saturating_mul(bits(n))),
-        (Intersect::Candidates, n.saturating_mul(bits(p))),
+        (Intersect::Posting, p.saturating_mul(rust_bits(n))),
+        (Intersect::Candidates, n.saturating_mul(rust_bits(p))),
         (Intersect::Merge, p.saturating_add(n)),
     ];
     let mut best = options[0];
@@ -106,13 +195,15 @@ pub(crate) fn visit_intersection(
 }
 
 /// Comparisons to find one ID among `n`: `ceil(log2(n + 1))`.
-fn bits(n: usize) -> usize {
+#[cfg(any(test, not(feature = "makoto-counts")))]
+fn rust_bits(n: usize) -> usize {
     (usize::BITS - n.leading_zeros()) as usize
 }
 
 /// What reading every one of `n` candidates among `universe` documents costs.
-pub(crate) fn document_cost(n: usize, universe: usize) -> usize {
-    n.saturating_mul(bits(universe).saturating_add(DOCUMENT_STEPS))
+#[cfg(any(test, not(feature = "makoto-counts")))]
+pub(crate) fn rust_document_cost(n: usize, universe: usize) -> usize {
+    n.saturating_mul(rust_bits(universe).saturating_add(DOCUMENT_STEPS))
 }
 
 /// The postings that answer a grouped count, and how to intersect them.
@@ -209,29 +300,109 @@ pub(super) fn count_field<'a>(
 }
 
 fn ranks_counts(request: &QueryRequest) -> bool {
-    request.limit.is_none()
-        || request
-            .sort
-            .first()
-            .is_some_and(|key| key.field.starts_with("/values/"))
+    request::ranks(request)
 }
 
-fn hash_steps(values: usize, n: usize, universe: usize) -> usize {
+#[cfg(any(test, not(feature = "makoto-counts")))]
+fn rust_hash_steps(values: usize, n: usize, universe: usize) -> usize {
     values.saturating_add(n.saturating_add(universe).saturating_mul(4))
 }
 
-fn packed_size(values: usize, n: usize, universe: usize) -> bool {
+#[cfg(any(test, not(feature = "makoto-counts")))]
+fn rust_packed_size(values: usize, n: usize, universe: usize) -> bool {
     n >= 1024 && n >= universe.div_ceil(8) && (3..=256).contains(&values)
 }
 
-fn ordered_upper(values: usize, n: usize, universe: usize) -> usize {
+#[cfg(any(test, not(feature = "makoto-counts")))]
+fn rust_ordered_upper(values: usize, n: usize, universe: usize) -> usize {
     // The postings hold `universe` IDs in all, so probing every one of them
     // or merging every posting bounds the cost from above.
     values.saturating_add(
         universe
-            .saturating_mul(bits(n))
+            .saturating_mul(rust_bits(n))
             .min(universe.saturating_add(values.saturating_mul(n))),
     )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Documents,
+    Whole,
+    Packed,
+    Selective,
+    Compare,
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+fn rust_route(n: usize, universe: usize, whole: bool, ranked: bool, packable: bool) -> Route {
+    if whole {
+        Route::Whole
+    } else if n == 0 {
+        Route::Documents
+    } else if ranked && packable {
+        Route::Packed
+    } else if ranked && n <= universe / 2 {
+        Route::Selective
+    } else {
+        Route::Compare
+    }
+}
+
+/// Selective plans either classify directly or compare ordered work against
+/// a hash set or a document walk. Key shape matters only for discounted probes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Alternative {
+    Documents,
+    Hash,
+    Classify,
+    CheckShape,
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+fn rust_alternative(
+    values: usize,
+    classify: usize,
+    hash: usize,
+    budget: usize,
+    upper: usize,
+) -> Alternative {
+    if classify > 0 && classify >= values {
+        let cutoff = budget.min(upper.saturating_sub(1));
+        if classify <= cutoff {
+            return Alternative::Classify;
+        }
+        if values + (classify - values).div_ceil(2) <= cutoff {
+            return Alternative::CheckShape;
+        }
+    }
+    if hash <= budget {
+        Alternative::Hash
+    } else {
+        Alternative::Documents
+    }
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+fn rust_ordered_lower(values: usize, n: usize, universe: usize) -> usize {
+    values.saturating_add(values.saturating_mul(rust_bits(n)).max(n.min(universe)))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Fallback,
+    Ordered,
+    Inspect,
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+fn rust_decision(lower: usize, upper: usize, cutoff: usize) -> Decision {
+    if lower > cutoff {
+        Decision::Fallback
+    } else if upper <= cutoff {
+        Decision::Ordered
+    } else {
+        Decision::Inspect
+    }
 }
 
 fn classify_within(
@@ -241,10 +412,34 @@ fn classify_within(
     cutoff: usize,
     packed: impl FnOnce() -> bool,
 ) -> bool {
-    classify::cost(values, n, universe).is_some_and(|cost| {
-        // The dictionary setup retains its full cost when probes fit in words.
-        cost <= cutoff || (values + (cost - values).div_ceil(2) <= cutoff && packed())
-    })
+    match allowance(
+        values,
+        classify::cost(values, n, universe).unwrap_or(0),
+        cutoff,
+    ) {
+        Allowance::Reject => false,
+        Allowance::Accept => true,
+        Allowance::CheckShape => packed(),
+    }
+}
+
+// As in classify_within, inspect the key endpoints only if the probe
+// discount would admit classification. Retry without the classifier on a miss.
+fn selective_plan(
+    values: usize,
+    classify: Option<usize>,
+    hash: usize,
+    budget: usize,
+    upper: usize,
+    packed: impl FnOnce() -> bool,
+) -> Alternative {
+    // Every eligible classifier includes at least one dictionary entry.
+    let choose = |cost| alternative(values, cost, hash, budget, upper);
+    match choose(classify.unwrap_or(0)) {
+        Alternative::CheckShape if packed() => Alternative::Classify,
+        Alternative::CheckShape => choose(0),
+        other => other,
+    }
 }
 
 fn ordered_within<W: QueryWorkspace>(
@@ -261,25 +456,25 @@ fn ordered_within<W: QueryWorkspace>(
     // the bounds straddle the decision, inspect posting lengths up to the
     // cutoff. Skew can make ordered intersections much cheaper than the upper
     // bound for equally sized postings suggests.
-    let lower = values.saturating_add(values.saturating_mul(bits(n)).max(n.min(universe)));
-    if lower > cutoff {
-        return Ok(false);
-    }
-    if upper <= cutoff {
-        return Ok(true);
+    match decision(ordered_lower(values, n, universe), upper, cutoff) {
+        Decision::Fallback => return Ok(false),
+        Decision::Ordered => return Ok(true),
+        Decision::Inspect => {}
     }
     let iterator = workspace::imbl_iterator_bytes()?;
     memory.reserve(iterator)?;
     let mut cost = values;
     for posting in field.entries.values() {
         cancellation.check()?;
-        cost = cost.saturating_add(intersect(posting.len(), n).1);
-        if cost > cutoff {
+        let (total, stop) = cutoff::step(cost, intersect(posting.len(), n).1, cutoff);
+        cost = total;
+        if stop {
             break;
         }
     }
     memory.release(iterator)?;
-    Ok(cost <= cutoff)
+    // An exact cost or a prefix already over budget decides without more reads.
+    Ok(decision(cost, cost, cutoff) == Decision::Ordered)
 }
 
 /// This page is sparse enough to rule out packed candidate membership.
@@ -430,40 +625,43 @@ pub(crate) fn plan<'a, W: QueryWorkspace>(
         }
         None => {}
     }
-    if whole {
-        // Each posting counts by its length, and the collection has at
-        // least one document per value: never more than a document read each.
-        return Ok(Some(counts));
-    }
     let n = candidates.len();
-    if n == 0 {
-        // No document is read either way.
-        return Ok(None);
-    }
     let universe = structured.ids.len();
-    let budget = document_cost(n, universe);
     let values = field.entries.len();
-    // A broad scan visits at most eight posting IDs per candidate overall.
-    // Require 1,024 candidates and three groups to amortize construction.
-    // Large dictionaries can often skip most groups when ranking a limit.
-    if resident_candidates
-        && packed_size(values, n, universe)
-        && ranks_counts(request)
-        && let Some(set) = PackedSet::build(candidates, &structured.ids, cancellation, memory)?
-    {
-        return Ok(Some(PostingCounts {
-            filtered: Filtered::Packed(set),
-            ..counts
-        }));
-    }
+    let ranked = ranks_counts(request);
+    let start = |packable| route(n, universe, whole, ranked, packable);
+    let selective = match start(resident_candidates && packed_size(values, n, universe)) {
+        Route::Documents => return Ok(None),
+        Route::Whole => return Ok(Some(counts)),
+        Route::Packed => {
+            if let Some(set) = PackedSet::build(candidates, &structured.ids, cancellation, memory)?
+            {
+                return Ok(Some(PostingCounts {
+                    filtered: Filtered::Packed(set),
+                    ..counts
+                }));
+            }
+            // Reconsider without the optional set after a shape or capacity miss.
+            start(false) == Route::Selective
+        }
+        Route::Selective => true,
+        Route::Compare => false,
+    };
+    let budget = document_cost(n, universe);
     let upper = ordered_upper(values, n, universe);
     // A limit in dictionary order may finish in its first postings, before
     // constructing a membership table or classifying all IDs could pay off.
-    if ranks_counts(request) && n <= universe / 2 {
-        let cutoff = budget.min(upper.saturating_sub(1));
-        if classify_within(values, n, universe, cutoff, || {
-            classify::likely_packed_ids(candidates, &structured.ids)
-        }) {
+    if selective {
+        let hash_cost = hash_steps(values, n, universe);
+        let other = selective_plan(
+            values,
+            classify::cost(values, n, universe),
+            hash_cost,
+            budget,
+            upper,
+            || classify::likely_packed_ids(candidates, &structured.ids),
+        );
+        if other == Alternative::Classify {
             let bins = memory.scope(|memory| {
                 memory.reserve(workspace::imbl_iterator_bytes()?)?;
                 classify::counts(
@@ -482,8 +680,7 @@ pub(crate) fn plan<'a, W: QueryWorkspace>(
         }
         // A scalar dictionary contains U IDs altogether. Charge four comparison
         // steps per hash insertion or probe, including touching the ID bytes.
-        let hash_cost = hash_steps(values, n, universe);
-        if hash_cost <= budget {
+        if other == Alternative::Hash {
             if ordered_within(field, n, universe, upper, hash_cost, cancellation, memory)? {
                 return Ok(Some(counts));
             }
@@ -576,22 +773,12 @@ pub(super) fn selected_counts<'a, W: QueryWorkspace>(
 // Use joint counts only where the posting planner can answer from the indexes.
 // The upper bounds avoid allocating a candidate set to establish eligibility.
 fn posting_only_counts(request: &QueryRequest, counts: &KnownCounts<'_>, universe: usize) -> bool {
-    let n = counts.matched;
-    let values = counts.field.entries.len();
-    if n == 0 || n == universe {
-        return true;
-    }
-    let budget = document_cost(n, universe);
-    let upper = ordered_upper(values, n, universe);
-    if upper <= budget {
-        return true;
-    }
-    // Packed and hashed membership depend on ID shape or workspace admission.
-    // Let the actual planner choose the source of group values in those cases.
-    ranks_counts(request)
-        && n <= universe / 2
-        && classify::cost(values, n, universe)
-            .is_some_and(|cost| cost <= budget.min(upper.saturating_sub(1)))
+    request::posting(
+        request,
+        counts.matched,
+        counts.field.entries.len(),
+        universe,
+    )
 }
 
 fn classify_in<'a, W: QueryWorkspace>(
@@ -603,8 +790,7 @@ fn classify_in<'a, W: QueryWorkspace>(
     cancellation: &QueryCancellation,
     memory: &mut QueryMemory<W>,
 ) -> Result<Option<KnownCounts<'a>>> {
-    const MAX_POSTINGS: usize = 8;
-    if !(2..=MAX_POSTINGS).contains(&operands.len()) || !ranks_counts(request) {
+    if !intake::operands(operands.len()) || !ranks_counts(request) {
         return Ok(None);
     }
     let Some(field) = count_field(structured, request) else {
@@ -614,17 +800,11 @@ fn classify_in<'a, W: QueryWorkspace>(
         return Ok(None);
     };
     let values = field.entries.len();
-    if !(1..=classify::MAX_VALUES).contains(&values)
-        || matches!(
-            filter.kind,
-            ScalarType::StringArray | ScalarType::NumberArray
-        )
-        || structured.ids.is_empty()
-    {
+    if !intake::dictionary(values, filter.kind, structured.ids.len()) {
         return Ok(None);
     }
 
-    let mut postings: [Option<&Posting>; MAX_POSTINGS] = [None; MAX_POSTINGS];
+    let mut postings: [Option<&Posting>; intake::MAX_POSTINGS] = [None; intake::MAX_POSTINGS];
     let mut distinct = 0;
     let mut matched = 0usize;
     for operand in operands {
@@ -637,19 +817,21 @@ fn classify_in<'a, W: QueryWorkspace>(
                 .any(|&prev| std::ptr::eq(prev, posting))
         {
             postings[distinct] = Some(posting);
-            distinct += 1;
-            matched = matched.saturating_add(posting.len());
+            (distinct, matched) = tally::record(distinct, matched, posting.len());
         }
     }
-    if distinct < 2 || matched > structured.ids.len() / 2 {
+    let universe = structured.ids.len();
+    if !cutoff::eligible(distinct, matched, universe) {
         return Ok(None);
     }
     crate::structured::check_size(matched, cap)?;
     let selected = &postings[..distinct];
-    let universe = structured.ids.len();
-    let cutoff = document_cost(matched, universe)
-        .min(ordered_upper(values, matched, universe).saturating_sub(1))
-        .saturating_sub((distinct - 1) * values);
+    let cutoff = cutoff::budget(
+        document_cost(matched, universe),
+        ordered_upper(values, matched, universe),
+        distinct,
+        values,
+    );
     if !classify_within(values, matched, universe, cutoff, || {
         selected.iter().flatten().all(|posting| match posting {
             Posting::Many(ids) => classify::likely_packed_ids(ids, &structured.ids),
@@ -674,13 +856,11 @@ fn classify_in<'a, W: QueryWorkspace>(
                 Posting::Many(ids) => {
                     let partial =
                         classify::counts(field, ids, Some(universe), cancellation, memory)?;
-                    for (bin, count) in bins.iter_mut().zip(partial) {
-                        *bin += count;
-                    }
+                    histogram::merge(&mut bins, partial);
                 }
                 Posting::One(id) => {
                     if let Some(i) = field.entries.values().position(|group| group.contains(id)) {
-                        bins[i] += 1;
+                        histogram::singleton(&mut bins[i]);
                     }
                 }
             }
@@ -864,9 +1044,21 @@ impl PostingCounts<'_> {
             memory,
         };
         let values = self.field.entries.len();
+        #[cfg(feature = "makoto-topk")]
+        if let Some(rank) = self.packable(order, candidates.len(), limits) {
+            let prefix = rank.whole_prefix(self.field, candidates.len(), cancellation)?;
+            let counted = prefix.is_some() || rank.descending;
+            let total = prefix.unwrap_or(values);
+            let entries = self.field.entries.iter();
+            if rank.reverse_ties {
+                fill.select(entries.rev(), total, rank, counted, iterator_bytes)?;
+            } else {
+                fill.select(entries, total, rank, counted, iterator_bytes)?;
+            }
+            return Ok(groups);
+        }
         if self.whole
-            && values <= limits.max_query_groups
-            && let Some(rank) = CountRank::from_order(order, values)
+            && let Some(rank) = CountRank::from_order(order, values, values, limits)
         {
             if let Some(prefix) = rank.whole_prefix(self.field, candidates.len(), cancellation)? {
                 let entries = self.field.entries.iter().enumerate();
@@ -969,6 +1161,65 @@ impl PostingCounts<'_> {
     }
 }
 
+/// Pruning is safe only if even the unpruned result fits the group budget.
+/// The remaining dictionary can have fewer entries than that global bound.
+#[cfg(any(test, not(feature = "makoto-counts")))]
+#[inline]
+fn rust_rankable(bound: usize, budget: usize, possible: usize, limit: usize) -> bool {
+    bound <= budget && limit < possible
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+#[inline]
+fn rust_count_key(count: usize, descending: bool) -> usize {
+    if descending { !count } else { count }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Frontier {
+    Count,
+    Skip,
+    Stop,
+}
+
+// Later ties lose. Every unseen count is at most the number of unmatched
+// candidates and at most the length of its own posting. Zero never ranks.
+#[cfg(any(test, not(feature = "makoto-counts")))]
+#[inline]
+fn rust_frontier(remaining: usize, posting: usize, cutoff: usize, descending: bool) -> Frontier {
+    if (descending && remaining <= cutoff) || (!descending && cutoff == 1) {
+        Frontier::Stop
+    } else if descending && posting <= cutoff {
+        Frontier::Skip
+    } else {
+        Frontier::Count
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Prefix {
+    Scan,
+    Uniform,
+    Inspect { probe: usize, best: usize },
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+#[inline]
+fn rust_prefix(values: usize, limit: usize, low: usize, high: usize, descending: bool) -> Prefix {
+    if low == high {
+        return Prefix::Uniform;
+    }
+    let probe = (values / 32).min(64);
+    if probe < limit {
+        Prefix::Scan
+    } else {
+        Prefix::Inspect {
+            probe,
+            best: if descending { high } else { low },
+        }
+    }
+}
+
 /// Ranking for document-count aliases of one group field. Value sorts after
 /// the first count compare equal, so the first group sort determines ties.
 #[derive(Clone, Copy)]
@@ -999,45 +1250,84 @@ impl CountRank {
         cancellation: &QueryCancellation,
     ) -> Result<Option<usize>> {
         let bounds = field.whole_count_bounds(matched);
-        if bounds.start() == bounds.end() {
-            return Ok(Some(self.limit));
-        }
-
+        #[cfg(all(test, feature = "makoto-counts"))]
+        bounds_queries::observe(*bounds.start(), *bounds.end());
         // Only the first K postings are needed for uniform counts. With
         // unequal counts, look for K extrema near the front in tie order.
         // Bound the extra dictionary work if the probe misses a late winner.
-        let probe = (field.entries.len() / 32).min(64);
-        if probe < self.limit {
-            return Ok(None);
-        }
-        let best = if self.descending {
-            *bounds.end()
-        } else {
-            *bounds.start()
+        let (probe, best) = match prefix(
+            field.entries.len(),
+            self.limit,
+            *bounds.start(),
+            *bounds.end(),
+            self.descending,
+        ) {
+            Prefix::Uniform => return Ok(Some(self.limit)),
+            Prefix::Scan => return Ok(None),
+            Prefix::Inspect { probe, best } => (probe, best),
         };
-        let mut winners = 0;
+        // An active counter carries the invariant that the page is not full.
+        #[cfg(feature = "makoto-counts")]
+        {
+            #[cfg(test)]
+            if crate::paired_bench::Counts.use_rust() {
+                return self.rust_winners(field, probe, best, cancellation);
+            }
+            let Some(active) = winner::Counter::new(0, self.limit as u64) else {
+                return Ok(None);
+            };
+            self.whole_winners(field, probe, cancellation, active, |state, length| {
+                state.step(length as u64, best as u64).1
+            })
+        }
+        #[cfg(not(feature = "makoto-counts"))]
+        self.rust_winners(field, probe, best, cancellation)
+    }
+
+    #[cfg(any(test, not(feature = "makoto-counts")))]
+    #[inline]
+    fn rust_winners(
+        self,
+        field: &FieldIndex,
+        probe: usize,
+        best: usize,
+        cancellation: &QueryCancellation,
+    ) -> Result<Option<usize>> {
+        self.whole_winners(field, probe, cancellation, 0, |winners, length| {
+            let (next, stop) = winner::rust_step(winners, length, best, self.limit);
+            (!stop).then_some(next)
+        })
+    }
+
+    #[inline]
+    fn whole_winners<S>(
+        self,
+        field: &FieldIndex,
+        probe: usize,
+        cancellation: &QueryCancellation,
+        mut state: S,
+        step: impl Fn(S, usize) -> Option<S>,
+    ) -> Result<Option<usize>> {
         for (offset, (_, posting)) in self.tie_order(field.entries.iter()).take(probe).enumerate() {
             cancellation.check()?;
-            if posting.len() == best {
-                winners += 1;
-                if winners == self.limit {
-                    return Ok(Some(offset + 1));
-                }
-            }
+            let Some(next) = step(state, posting.len()) else {
+                return Ok(Some(offset + 1));
+            };
+            state = next;
         }
         Ok(None)
     }
 
-    fn from_order(order: &GroupOrder, possible: usize) -> Option<Self> {
-        let limit = order.limit.filter(|&limit| limit < possible)?;
-        let &(GroupSort::Value(_), descending) = order.keys.first()? else {
-            return None;
-        };
-        let reverse_ties = order
-            .keys
-            .iter()
-            .find_map(|(key, descending)| matches!(key, GroupSort::Group(_)).then_some(*descending))
-            .unwrap_or(false);
+    fn from_order(
+        order: &GroupOrder,
+        possible: usize,
+        bound: usize,
+        limits: &Limits,
+    ) -> Option<Self> {
+        let limit = order
+            .limit
+            .filter(|&limit| rankable(bound, limits.max_query_groups, possible, limit))?;
+        let (descending, reverse_ties) = direction::resolve(&order.keys)?;
         Some(Self {
             limit,
             descending,
@@ -1070,9 +1360,7 @@ impl<C: Fn(usize, &Posting) -> Result<usize>, W: QueryWorkspace> Fill<'_, C, W> 
         // Disjoint postings yield at most one group per value and per candidate.
         // Only prune once this proves that every matching group fits the budget.
         let possible = values.min(self.matched);
-        if possible <= self.limits.max_query_groups
-            && let Some(rank) = CountRank::from_order(order, possible)
-        {
+        if let Some(rank) = CountRank::from_order(order, possible, possible, self.limits) {
             if rank.reverse_ties {
                 return self.top_counts(
                     (0..values).rev().zip(entries.rev()),
@@ -1123,6 +1411,20 @@ impl<C: Fn(usize, &Posting) -> Result<usize>, W: QueryWorkspace> Fill<'_, C, W> 
         limit: usize,
         iterator_bytes: u64,
     ) -> Result<()> {
+        #[cfg(all(test, feature = "makoto-counts"))]
+        if crate::paired_bench::Counts.use_rust() {
+            return self.whole_lowest_with::<true>(entries, limit, iterator_bytes);
+        }
+        self.whole_lowest_with::<false>(entries, limit, iterator_bytes)
+    }
+
+    #[inline]
+    fn whole_lowest_with<'e, const RUST: bool>(
+        &mut self,
+        entries: impl Iterator<Item = (&'e Scalar, &'e Posting)>,
+        limit: usize,
+        iterator_bytes: u64,
+    ) -> Result<()> {
         type Entry<'a> = (usize, usize, &'a Scalar);
         let bytes = crate::allocation::vec_bytes::<Entry>(limit)?;
         self.memory.reserve(bytes)?;
@@ -1136,12 +1438,12 @@ impl<C: Fn(usize, &Posting) -> Result<usize>, W: QueryWorkspace> Fill<'_, C, W> 
         // rejected without touching the heap or enumerating candidate IDs.
         let mut cutoff = winners.peek().expect("nonempty rank").0;
         for (tie, (key, posting)) in entries {
-            if cutoff == 1 {
+            if lowest::stop::<RUST>(cutoff) {
                 break;
             }
             self.cancellation.check()?;
             let count = posting.len();
-            if count < cutoff {
+            if lowest::replace::<RUST>(count, cutoff) {
                 *winners.peek_mut().expect("nonempty rank") = (count, tie, key);
                 cutoff = winners.peek().expect("nonempty rank").0;
             }
@@ -1163,41 +1465,66 @@ impl<C: Fn(usize, &Posting) -> Result<usize>, W: QueryWorkspace> Fill<'_, C, W> 
         descending: bool,
         iterator_bytes: u64,
     ) -> Result<()> {
+        #[cfg(all(test, feature = "makoto-counts"))]
+        if crate::paired_bench::Counts.use_rust() {
+            return self.top_counts_with::<true>(entries, limit, descending, iterator_bytes);
+        }
+        self.top_counts_with::<false>(entries, limit, descending, iterator_bytes)
+    }
+
+    #[inline]
+    fn top_counts_with<'e, const RUST: bool>(
+        &mut self,
+        entries: impl Iterator<Item = (usize, (&'e Scalar, &'e Posting))>,
+        limit: usize,
+        descending: bool,
+        iterator_bytes: u64,
+    ) -> Result<()> {
+        use admission::Action;
         // Smaller ranks win. Complement reverses count order and is its own
         // inverse. The unique scan ordinal breaks ties without comparing keys.
-        let rank = |count: usize| if descending { !count } else { count };
+        let rank = |count| count_key(count, descending);
         type Entry<'a> = (usize, usize, &'a Scalar);
         let mut winners: BinaryHeap<Entry> = BinaryHeap::new();
         let (mut slots, mut bytes) = (0usize, 0);
+        // Scalar postings are disjoint. A skipped posting can still contain
+        // matches, so only subtract intersections that we actually counted.
         let mut remaining = self.matched;
         for (tie, (ordinal, (value, posting))) in entries.enumerate() {
             self.cancellation.check()?;
-            if remaining == 0 {
+            if remaining::empty::<RUST>(remaining) {
                 break;
             }
             if winners.len() == limit {
                 let cutoff = rank(winners.peek().expect("positive group limit").0);
-                // Disjointness bounds every unseen count by the number of
-                // candidates still unaccounted for. Nonempty groups count >= 1.
-                if (descending && remaining <= cutoff) || (!descending && cutoff == 1) {
-                    break;
-                }
-                // |posting ∩ candidates| <= |posting| even before intersection.
-                if descending && posting.len() <= cutoff {
-                    continue;
+                let action = frontier(remaining, posting.len(), cutoff, descending);
+                #[cfg(all(test, feature = "makoto-counts"))]
+                makoto::heap_pages::inspect_frontier(action);
+                match action {
+                    Frontier::Stop => break,
+                    Frontier::Skip => continue,
+                    Frontier::Count => {}
                 }
             }
             let count = (self.count)(ordinal, posting)?;
-            remaining -= count;
-            if count == 0 {
+            remaining = remaining::consume::<RUST>(remaining, count).ok_or_else(|| {
+                kasumi_types::Error::new(
+                    ErrorCode::Corruption,
+                    "posting count exceeds remaining matches",
+                )
+            })?;
+            let action = admission::admit::<RUST>(count, winners.len(), limit);
+            if action == Action::Ignore {
                 continue;
             }
             let entry = (rank(count), tie, value);
-            if winners.len() < limit {
+            if action == Action::Insert {
                 // A selective filter may match far fewer groups than the
                 // limit. Grow only for actual winners and admit reallocations.
                 if winners.len() == slots {
-                    let next = slots.saturating_mul(2).max(1).min(limit);
+                    let next = admission::grow::<RUST>(slots, limit);
+                    #[cfg(all(test, feature = "makoto-counts"))]
+                    admission_queries::observe_growth(next);
                     let next_bytes = crate::allocation::vec_bytes::<Entry>(next)?;
                     self.memory.reserve(next_bytes)?;
                     winners.reserve_exact(next - slots);
@@ -1206,7 +1533,7 @@ impl<C: Fn(usize, &Posting) -> Result<usize>, W: QueryWorkspace> Fill<'_, C, W> 
                 }
                 winners.push(entry);
             } else if let Some(mut worst) = winners.peek_mut()
-                && entry.0 < worst.0
+                && lowest::replace::<RUST>(entry.0, worst.0)
             {
                 *worst = entry;
             }

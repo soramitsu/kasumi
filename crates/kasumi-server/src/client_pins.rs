@@ -131,10 +131,7 @@ impl ClientPins {
 
 fn parse_pin(value: &str) -> Result<CertificatePin> {
     ensure!(
-        value.len() == 64
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        kasumi_types::is_sha256_hex(value),
         "client certificate pin must be 64 lowercase hex digits"
     );
     let mut pin = [0; 32];

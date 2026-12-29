@@ -1,0 +1,115 @@
+--- a/column/src/keycolumn.mkt
++++ b/column/src/keycolumn.mkt
+@@ -81,23 +81,78 @@
+ }
+ 
+ #[inline(always)]
+-fn possible(tags: &[u16], key: u16) -> bool
+-    requires tags.len() == 256
++fn locate(tags: &[u16], key: u16) -> usize
++    requires tags.len() == 128
+ {
+-    if tags.len() != 256 {
+-        return true;
++    if tags.len() != 128 {
++        return 0;
+     }
+-    let mut best = u16::MAX;
++    let mut sum = 0u16;
+     let mut i = 0usize;
+-    while i < 256
+-        invariant i <= 256
+-        decreases 256 - i
++    while i < 128
++        invariant i <= 128
++        decreases 128 - i
+     {
+-        let x = tags[i] ^ key;
+-        best = if x < best { x } else { best };
++        let label = (i + 128) as% u16;
++        let code = if tags[i] == key { label } else { 0u16 };
++        sum = sum +% code;
+         i = i + 1;
+     }
+-    best == 0
++    sum as usize
++}
++
++fn positions(data: &[u32], base: usize, key: u32, tags: &[u16], mask: &mut [u64]) -> u64
++    requires data.len() <= 50000 && base <= 50000 && tags.len() >= 50000
++{
++    if tags.len() < 50000 || data.len() > 50000 {
++        return 0;
++    }
++    let tag = key as% u16;
++    let mut reads = 0u64;
++    let mut i = 0usize;
++    while i + 128 <= data.len() && i <= 49872
++        invariant i <= data.len()
++        decreases data.len() - i
++    {
++        let m = locate(&tags[i..i + 128], tag);
++        if m != 0 {
++            if m < 256 {
++                let id = i + m % 128;
++                reads = reads +% 1;
++                if data[id] == key {
++                    set_bit(base + id, &mut mask);
++                }
++            } else {
++                let mut j = i;
++                while j < i + 128
++                    invariant j <= i + 128
++                    decreases i + 128 - j
++                {
++                    if tags[j] == tag {
++                        reads = reads +% 1;
++                        if data[j] == key {
++                            set_bit(base + j, &mut mask);
++                        }
++                    }
++                    j = j + 1;
++                }
++            }
++        }
++        i = i + 128;
++    }
++    while i < data.len()
++        invariant i <= data.len()
++        decreases data.len() - i
++    {
++        if tags[i] == tag {
++            reads = reads +% 1;
++            if data[i] == key {
++                set_bit(base + i, &mut mask);
++            }
++        }
++        i = i + 1;
++    }
++    reads
+ }
+ 
+ // A fresh positive block needs exact positions. On later calls only a
+@@ -112,6 +167,9 @@
+ ) -> u64
+     requires data.len() <= 50000 && base <= 50000 && tags.len() >= 50000
+ {
++    if !first {
++        return positions(&data, base, key, &tags, &mut mask);
++    }
+     let mut reads = 0u64;
+     let tag = key as% u16;
+     let mut i = 0usize;
+@@ -119,11 +177,7 @@
+         invariant i <= data.len()
+         decreases data.len() - i
+     {
+-        let hit = if first {
+-            remember(&data[i..i + 256], &mut tags[i..i + 256], key)
+-        } else {
+-            possible(&tags[i..i + 256], tag)
+-        };
++        let hit = remember(&data[i..i + 256], &mut tags[i..i + 256], key);
+         if hit {
+             let mut j = i;
+             while j < i + 256

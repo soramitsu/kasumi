@@ -1,0 +1,34 @@
+start Wed Dec 23 21:37:07 JST 2026 21:37  up 6 days, 11:29, 5 users, load averages: 225.43 233.89 223.97
+5 controls, exit 0: words kasumi-query/words/inline.rs same as vendored 8f1414a8d17d9b38;words kasumi-query/words/words.c same as vendored a7fa05ef7d5a6560;words passed 30 s;
+1 controls, exit 0: model kasumi-query/model.c same as vendored e6daf3a1ccbe9761;model kasumi-query/model.rs same as vendored 5b654b5bcd23d793;model passed 30 s;
+74 controls, exit 0: posting kasumi-query/posting/inline.rs same as vendored e978d71237ae65ec;posting kasumi-query/posting/posting.c same as vendored ee9321809a6c426e;posting passed 113 s;
+2 controls, exit 0: tuple kasumi-query/tuples/inline.rs same as vendored da515394595d3a38;tuple kasumi-query/tuples/tuple.c same as vendored 1c617d1240c56c92;tuple passed 76 s;
+1 controls, exit 0: exact kasumi-query/exact/exact.c same as vendored cf32d3811e44e0ed;exact kasumi-query/exact/inline.rs same as vendored 5e9bafbcf215d906;exact passed 31 s;
+2 controls, exit 0: decimal kasumi-query/decimal/decimal.c same as vendored e21c09e17197872a;decimal kasumi-query/decimal/inline.rs same as vendored ba33c6f0efe740a0;decimal passed 64 s;
+4 controls, exit 0: rank kasumi-query/rank/inline.rs same as vendored 269be0ca8fddc192;rank kasumi-query/rank/rank.c same as vendored ff0498cdb73d9c82;rank passed 50 s;
+18 controls, exit 0: primary kasumi-query/primary/inline.rs same as vendored 52f1b7211d6bc57a;primary kasumi-query/primary/primary.c same as vendored 5f33c32dd5666bb3;primary passed 223 s;
+19 controls, exit 0: pages kasumi-store/pages/page.c same as vendored 954d0b35dc6b5cd2;pages passed 247 s;
+8 controls, exit 0: cursor kasumi-query/cursor/cursor.c same as vendored aa8ea6a197d04822;cursor kasumi-query/cursor/inline.rs same as vendored 72178cb2609bfd47;cursor passed 31 s;
+16 controls, exit 0: cost kasumi-query/cost/cost.c same as vendored 29fa483db3f7db19;cost kasumi-query/cost/inline.rs same as vendored e4622ce77b3a387d;cost passed 76 s;
+9 controls, exit 0: packed kasumi-query/packed/inline.rs same as vendored f17d2ae7a9afca94;packed kasumi-query/packed/packed.c same as vendored 1b74f849974e427a;packed passed 58 s;
+6 controls, exit 0: winner kasumi-query/winner/inline.rs same as vendored bc3c8777fb2938d8;winner kasumi-query/winner/winner.c same as vendored 3e84a00dda22c898;winner passed 28 s;
+10 controls, exit 0: cutoff kasumi-query/cutoff/cutoff.c same as vendored 7efe44ac3d103465;cutoff kasumi-query/cutoff/inline.rs same as vendored 291c170e1a48a8e2;cutoff passed 53 s;
+5 controls, exit 0: lowest kasumi-query/lowest/inline.rs same as vendored e8fd3c56a5a9e9b3;lowest kasumi-query/lowest/lowest.c same as vendored 5424ddb8e2638911;lowest passed 26 s;
+5 controls, exit 0: bounds kasumi-query/bounds/bounds.c same as vendored 858c3fac7bcbb041;bounds kasumi-query/bounds/inline.rs same as vendored 0c282d168dfe6a24;bounds passed 53 s;
+6 controls, exit 0: admission kasumi-query/admission/admission.c same as vendored d7a7f64e151f6039;admission kasumi-query/admission/inline.rs same as vendored 71e1803ef01dd9a2;admission passed 32 s;
+6 controls, exit 0: remaining kasumi-query/remaining/inline.rs same as vendored 2123409f8f5b7498;remaining kasumi-query/remaining/remaining.c same as vendored b9233565451b650b;remaining passed 29 s;
+6 controls, exit 0: direction kasumi-query/direction/direction.c same as vendored 759cfa9e1a50c48f;direction kasumi-query/direction/inline.rs same as vendored 08b13053f560ad4b;direction passed 29 s;
+10 controls, exit 0: request kasumi-query/request/inline.rs same as vendored a2f8fb247b29fa68;request kasumi-query/request/request.c same as vendored a664690463a0cc28;request passed 32 s;
+6 controls, exit 0: intake kasumi-query/intake/inline.rs same as vendored 325daa0e0b63058d;intake kasumi-query/intake/intake.c same as vendored a2987efdd6014d3d;intake passed 41 s;
+6 controls, exit 0: tally kasumi-query/tally/inline.rs same as vendored 8ba0cf0b459dcff7;tally kasumi-query/tally/tally.c same as vendored c9cc56a01da3e79d;tally passed 29 s;
+5 controls, exit 0: histogram kasumi-query/histogram/histogram.c same as vendored a8737477e7531a35;histogram kasumi-query/histogram/inline.rs same as vendored e014feb185f426d7;histogram passed 26 s;
+6 controls, exit 0: residual kasumi-query/residual/inline.rs same as vendored 001217d3dad679dc;residual kasumi-query/residual/residual.c same as vendored 41958d5fb3e20b74;residual passed 30 s;
+5 controls, exit 0: tiny kasumi-query/tiny/inline.rs same as vendored 73c10ef829c92259;tiny kasumi-query/tiny/tiny.c same as vendored 0c19f17b0aa99ad4;tiny passed 51 s;
+5 controls, exit 0: eligibility kasumi-query/eligibility/eligibility.c same as vendored 73e9b14cb4b8a3f2;eligibility kasumi-query/eligibility/inline.rs same as vendored 35c04fa9362168e4;eligibility passed 51 s;
+7 controls, exit 0: offset kasumi-query/offset/inline.rs same as vendored 7e735a5dd7c68ad4;offset kasumi-query/offset/offset.c same as vendored 577e7d41eb96ca8c;offset passed 61 s;
+9 controls, exit 0: schedule kasumi-query/schedule/inline.rs same as vendored 4bd0344650e6fa4e;schedule kasumi-query/schedule/schedule.c same as vendored 96fbf2c7d16a87e2;schedule passed 47 s;
+8 controls, exit 0: sample kasumi-query/sample/inline.rs same as vendored 7793b02e44113e5e;sample kasumi-query/sample/sample.c same as vendored e0f7b021ef2846c1;sample passed 35 s;
+7 controls, exit 0: ordinal kasumi-query/ordinal/inline.rs same as vendored c6a29989497cbc9e;ordinal kasumi-query/ordinal/ordinal.c same as vendored 0d6641baf93862e2;ordinal passed 37 s;
+34 controls, exit 0: sparse kasumi-query/sparse/inline.rs same as vendored 729ea4e6e467a632;sparse kasumi-query/sparse/sparse.c same as vendored 53f8cb401fad05b9;sparse passed 75 s;
+38 controls, exit 0: field kasumi-query/field/field.c same as vendored 42db79c4d923af11;field kasumi-query/field/inline.rs same as vendored 783fd2968eff13eb;field passed 1354 s;
+finished Wed Dec 23 21:59:43 JST 2026 21:59  up 6 days, 11:51, 5 users, load averages: 286.74 307.99 297.76

@@ -1,0 +1,175 @@
+--- online/src/online.mkt
++++ online/src/online.mkt
+@@ -1105,10 +1105,67 @@
+     }
+ }
+ 
+-fn link_bank(data: &[[u32; 4]], slot: usize, direct: bool, pool: &mut [[u64; 1563]])
++// Every ID added by this page exceeds base. If the target head did not
++// advance into the page, none of its rows can match. Otherwise walk only
++// the new section while its keys and predecessor words are still hot.
++#[inline(always)]
++fn collect_page(
++    data: &[[u32; 4]],
++    base: usize,
++    origin: usize,
++    key: u32,
++    head: u16,
++    links: &[u64],
++    mask: &mut [u64],
++) -> u64
++    requires data.len() <= 6252 && base <= 50000 && origin <= 50000
++{
++    if links.len() != 1563 || mask.len() > 1563 {
++        return u64::MAX;
++    }
++    let mut next = head as usize;
++    let mut reads = 0u64;
++    while next > base
++        invariant next <= 65535
++        decreases next
++    {
++        let i = next - 1 - base;
++        if i >= data.len() {
++            return u64::MAX;
++        }
++        let id = origin + base + i;
++        let v = data[i];
++        if v[0] == key {
++            if id / 64 >= mask.len() {
++                return u64::MAX;
++            }
++            mask[id / 64] = mask[id / 64] | (1u64 << ((id % 64) as u32));
++        }
++        let prior = ((links[i / 4] >> ((16 * (i % 4)) as u32)) & 65535) as% usize;
++        if prior >= next {
++            return u64::MAX;
++        }
++        next = prior;
++        reads = reads +% 1;
++    }
++    reads
++}
++
++fn link_bank(
++    data: &[[u32; 4]],
++    slot: usize,
++    direct: bool,
++    pool: &mut [[u64; 1563]],
++    origin: usize,
++    key: u32,
++    mask: &mut [u64],
++) -> u64
+     requires pool.len() >= 18 && data.len() <= 50000 && slot <= 9
++    requires origin <= 50000 && mask.len() <= 1563
+ {
+     let count = data.len();
++    let target = bucket(key, direct);
++    let mut reads = 0u64;
+     let mut heads = [0u16; 4096];
+     let mut p = 0usize;
+     while p < 8 && 6252 * p < count
+@@ -1121,7 +1178,20 @@
+             link_page(&data[base..base + n], base, &mut pool[slot + p], &mut heads, true);
+         } else {
+             link_page(&data[base..base + n], base, &mut pool[slot + p], &mut heads, false);
++        }
++        let n_read = collect_page(
++            &data[base..base + n],
++            base,
++            origin,
++            key,
++            heads[target],
++            &pool[slot + p],
++            &mut mask,
++        );
++        if n_read == u64::MAX {
++            return u64::MAX;
+         }
++        reads = reads +% n_read;
+         p = p + 1;
+     }
+     let mut j = 0usize;
+@@ -1141,14 +1211,37 @@
+         );
+         j = j + 1;
+     }
++    reads
+ }
+ 
+-fn build_links(rows: &[[u32; 4]], tail: &[[u32; 4]], direct: bool, pool: &mut [[u64; 1563]])
++fn build_links(
++    rows: &[[u32; 4]],
++    tail: &[[u32; 4]],
++    direct: bool,
++    pool: &mut [[u64; 1563]],
++    key: u32,
++    mask: &mut [u64],
++    work: &mut [u64],
++) -> bool
+     requires pool.len() >= 18 && rows.len() <= 50000 && tail.len() <= 50000
++    requires mask.len() <= 1563 && work.len() == 4
+ {
+-    link_bank(&rows, 0, direct, &mut pool);
+-    link_bank(&tail, 9, direct, &mut pool);
++    let mut i = 0usize;
++    while i < mask.len()
++        invariant i <= mask.len()
++        decreases mask.len() - i
++    {
++        mask[i] = 0;
++        i = i + 1;
++    }
++    let a = link_bank(&rows, 0, direct, &mut pool, 0, key, &mut mask);
++    let b = link_bank(&tail, 9, direct, &mut pool, rows.len(), key, &mut mask);
++    if a == u64::MAX || b == u64::MAX {
++        return false;
++    }
+     put(&mut pool, 8, 1562, rows.len() as u64);
++    work[0] = a +% b;
++    true
+ }
+ 
+ fn bucket(v: u32, direct: bool) -> usize
+@@ -1266,7 +1359,18 @@
+     let first = info[34] == 2;
+     work[2] = if pool.len() > 18 { 19u64 } else { 18u64 };
+     if first {
+-        build_links(&rows, &tail, info[7] == 1, &mut pool);
++        let valid = build_links(
++            &rows,
++            &tail,
++            info[7] == 1,
++            &mut pool,
++            target,
++            &mut mask,
++            &mut work,
++        );
++        if !valid {
++            return false;
++        }
+         work[1] = work[1] +% ((rows.len() + tail.len()) as u64);
+         info[6] = target;
+         info[34] = 3;
+@@ -1282,8 +1386,10 @@
+         }
+         return true;
+     }
+-    let ok = probe(&rows, &tail, target, info[7] == 1, &pool, &mut mask, &mut work);
+-    if ok && first && pool.len() > 18 {
++    if !first {
++        return probe(&rows, &tail, target, info[7] == 1, &pool, &mut mask, &mut work);
++    }
++    if pool.len() > 18 {
+         let mut i = 0usize;
+         while i < 1563 && i < mask.len()
+             invariant i <= 1563
+@@ -1293,7 +1399,7 @@
+             i = i + 1;
+         }
+     }
+-    ok
++    true
+ }
+ 
+ // State per field stores sample extrema, the end of its allocated group,

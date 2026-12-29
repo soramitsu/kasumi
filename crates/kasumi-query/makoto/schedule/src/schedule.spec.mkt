@@ -1,0 +1,35 @@
+pub fn probe(opportunity: u64) -> u8
+    ensures opportunity == 0 ==> result == 0
+    ensures opportunity > 0 && (opportunity & (opportunity -% 1)) == 0 ==> result == 1
+    ensures opportunity > 0 && (opportunity & (opportunity -% 1)) != 0 ==> result == 0;
+example probe(0) == 0;
+example probe(1) == 1;
+example probe(2) == 1;
+example probe(3) == 0;
+example probe(4) == 1;
+example probe(7) != 1;
+example probe(8) == 1;
+example probe(9223372036854775808) == 1;
+example probe(18446744073709551615) == 0;
+
+pub fn seed(tail: u64) -> u64
+    ensures tail == 18446744073709551615 ==> result == 0
+    ensures tail < 18446744073709551615 ==> result == tail + 1;
+example seed(0) == 1;
+example seed(1) == 2;
+example seed(18446744073709551614) == 18446744073709551615;
+example seed(8) != 8;
+example seed(18446744073709551615) == 0;
+
+pub fn advance(opportunity: u64, run: u64) -> u64
+    ensures run != 1 ==> result == 1
+    ensures run == 1 && opportunity < 18446744073709551615 ==> result == opportunity + 1
+    ensures run == 1 && opportunity == 18446744073709551615 ==> result == opportunity;
+example advance(0, 1) == 1;
+example advance(1, 1) == 2;
+example advance(2, 1) == 3;
+example advance(3, 1) == 4;
+example advance(4, 2) != 5;
+example advance(8, 18446744073709551615) == 1;
+example advance(18446744073709551615, 1) == 18446744073709551615;
+example advance(18446744073709551615, 2) == 1;

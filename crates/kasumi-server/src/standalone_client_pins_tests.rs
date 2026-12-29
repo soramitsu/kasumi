@@ -11,10 +11,7 @@ fn cli(arguments: &[&str]) -> Vec<String> {
 
 /// A client certificate the installation CA issues outside the installer.
 fn issue(root: &Path, name: &str) -> Result<TlsFiles> {
-    let ca_key_pem = private_files::read(&root.join("operator/ca-key.pem"), 1 << 20)?;
-    let ca_pem = private_files::read(&root.join("tls/ca.pem"), 1 << 20)?;
-    let ca_key = rcgen::KeyPair::from_pem(std::str::from_utf8(&ca_key_pem)?)?;
-    let issuer = rcgen::Issuer::from_ca_cert_pem(std::str::from_utf8(&ca_pem)?, &ca_key)?;
+    let issuer = certificate_rotation::Issuer::load(root)?.issuer()?;
     let (certificate, key) = leaf(name, &issuer, true)?;
     let files = identity_files(&root.join("profiles"), name);
     private_files::create(&files.certificate, certificate.as_bytes())?;
@@ -117,7 +114,7 @@ fn a_served_installation_admits_only_enrolled_client_certificates() -> Result<()
             assert!(!admitted(&stranger, &control).await);
             assert!(admitted(&control, &control).await);
             // A certificate another authority issued cannot be enrolled.
-            let foreign = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+            let foreign = crate::tls::fixture_identity()?;
             let foreign_path = directory.join("profiles/foreign.pem");
             private_files::create(&foreign_path, foreign.cert.pem().as_bytes())?;
             assert!(

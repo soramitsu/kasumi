@@ -18,6 +18,11 @@ struct ServingFixture {
 }
 impl ServingFixture {
     async fn new() -> Self {
+        Self::with_admission(Default::default()).await
+    }
+
+    /// Give every node this admission policy instead of the default one.
+    async fn with_admission(admission: crate::admission::AdmissionConfig) -> Self {
         let keys =
             ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
                 .unwrap();
@@ -75,7 +80,7 @@ impl ServingFixture {
                 let root = directory.path().join(format!("node-{id}"));
                 kasumi_store::private_files::create_directory(&root).unwrap();
                 let (persistent, scratch) = crate::test_utils::fixture_disk_configs(&root).unwrap();
-                crate::test_utils::FixtureStorage::open(&persistent, &scratch, Default::default())
+                crate::test_utils::FixtureStorage::open(&persistent, &scratch, admission.clone())
                     .unwrap()
             })
             .collect();
@@ -719,7 +724,8 @@ async fn serving_expiry_suppresses_long_backup_verification_and_post_publication
     let result = expire_paused_backup(
         db.verify_backup_checkpoint(fixture.context.clone(), &paused, proof.backup_id()),
         &paused,
-        &fixture.clock,
+        &fixture,
+        &db,
         1000,
     )
     .await;
@@ -752,7 +758,8 @@ async fn serving_expiry_suppresses_long_backup_verification_and_post_publication
         let result = expire_paused_backup(
             db.backup_checkpoint(fixture.context.clone(), &paused, session_id),
             &paused,
-            &fixture.clock,
+            &fixture,
+            &db,
             2000,
         )
         .await;
@@ -861,7 +868,8 @@ async fn serving_expiry_suppresses_long_backup_verification_and_post_publication
 async fn expire_paused_backup<T: std::fmt::Debug, E: std::fmt::Debug>(
     operation: impl std::future::Future<Output = std::result::Result<T, E>>,
     paused: &CredentialPausedDestination,
-    clock: &CredentialClock,
+    fixture: &ServingFixture,
+    leader: &Database,
     expires_at: u64,
 ) -> std::result::Result<(bool, std::result::Result<T, E>), String> {
     let mut operation = Box::pin(operation);
@@ -870,7 +878,13 @@ async fn expire_paused_backup<T: std::fmt::Debug, E: std::fmt::Debug>(
         _ = paused.entered.notified() => {},
         _ = tokio::time::sleep(Duration::from_secs(10)) => return Err("operation never reached paused dependency read".into()),
     }
-    clock.0.store(expires_at, Ordering::SeqCst);
+    // The paused read can start while a follower is still applying a
+    // backup audit entry. Expire the shared lease only after all three
+    // nodes have applied the publisher's log through this pause.
+    fixture
+        .settle_acknowledged(leader, "backup before serving expiry")
+        .await;
+    fixture.clock.0.store(expires_at, Ordering::SeqCst);
     paused.release.notify_one();
     tokio::time::timeout(Duration::from_secs(10), operation)
         .await

@@ -2,9 +2,9 @@
 """Drive distributed recovery through crashes and cancellations, then replay it.
 
 With two of the three source data voters SIGKILLed (an absent source quorum),
-the runner starts two Control recoveries of the same tenant onto three
-separately installed target processes. The first is stopped after
-materialization and must delete exactly its own target storage. The second
+the runner starts Control recoveries of the same tenant onto three
+separately installed target processes. Each cleanup trial is stopped after
+materialization and must delete exactly its own target storage. The last
 must finish: each product step is one owned ``kasumid control-recovery
 resume``. At every observable point the runner first cancels a step with the
 product's own request deadline, then SIGKILLs the daemon doing that work
@@ -30,6 +30,7 @@ import json
 import os
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
 
 if __name__ == "__main__":
     _scripts = Path(__file__).resolve(strict=True).parent
@@ -88,9 +89,15 @@ def deletion_stage(record):
 # ---- Inputs ----
 
 def check_plan(plan):
-    owned.exact(plan, {"schema", "collection", "control_profile", "control_members",
-                       "source_members", "data_profile", "stopped_request", "request",
-                       "targets"}, "recovery plan")
+    fields = {"schema", "collection", "control_profile", "control_members",
+              "source_members", "data_profile", "stopped_request", "request", "targets"}
+    if "additional_stopped_requests" in plan:
+        fields.add("additional_stopped_requests")
+        additional = plan["additional_stopped_requests"]
+        require(isinstance(additional, list) and additional, "expected additional stopped request files")
+        for path in additional:
+            absolute(path, "additional stopped request")
+    owned.exact(plan, fields, "recovery plan")
     require(plan["schema"] == PLAN_SCHEMA, "unsupported recovery plan")
     require(isinstance(plan["collection"], str) and plan["collection"]
             and "/" not in plan["collection"], "recovery probe collection is invalid")
@@ -156,9 +163,96 @@ def target_member(target, config, nodes, request, leaf):
                         and not Path(other).is_relative_to(root),
                         "recovery target storage overlaps an HA process")
     return {"id": target["id"], "config": target["config"], "node_id": node_id,
+            "endpoint": own[0]["endpoint"], "failure_domain": own[0]["failure_domain"],
             "leaf_sha256": leaf, "roots": sorted(roots), "scratch": scratch,
             "generation_root": generation_root,
             "control_observer": bool(config["target_recovery"].get("phase_observation_bearer_file"))}
+
+
+def replication_origin(endpoint):
+    """Control stores the serialized HTTPS origin, without a trailing slash."""
+    require(isinstance(endpoint, str) and not any(ch.isspace() for ch in endpoint),
+            "invalid target replication origin")
+    url = urlsplit(endpoint)
+    require(url.scheme == "https" and url.hostname and url.username is None and url.password is None
+            and url.path in ("", "/") and "?" not in endpoint and "#" not in endpoint,
+            "invalid target replication origin")
+    host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname.encode("idna").decode()
+    return "https://" + host + ("" if url.port in (None, 443) else f":{url.port}")
+
+
+def check_route_approvals(request, targets, controls):
+    """Check installed catalogs before disrupting the source quorum.
+
+    Control still checks the current committed topology during recovery.
+    The target's Control client and replication listener can have distinct leaves.
+    """
+    materialization = request.get("materialization") or {}
+    voters = materialization.get("voters")
+    roster = {str(t["node_id"]) for t in targets}
+    require(len(targets) == len(roster) == 3 and len(controls) == 3
+            and len({t["leaf_sha256"] for t in targets}) == 3
+            and len({t["failure_domain"] for t in targets}) == 3
+            and materialization.get("target_incarnation") == request["target_incarnation"]
+            and isinstance(voters, dict) and set(voters) == set(request["target_nodes"]) == roster,
+            "recovery placement differs from the three installed targets")
+    for target in targets:
+        key = str(target["node_id"])
+        identity, placement = request["target_nodes"][key], voters[key]
+        domain, origin = target["failure_domain"], replication_origin(target["endpoint"])
+        require(isinstance(identity, dict) and type(identity.get("node_id")) is int
+                and identity["node_id"] == target["node_id"]
+                and isinstance(identity.get("certificate_sha256"), str)
+                and re.fullmatch("[a-f0-9]{64}", identity["certificate_sha256"])
+                and isinstance(placement, dict) and placement.get("failure_domain") == domain
+                and replication_origin(placement.get("endpoint")) == origin,
+                "recovery identity or placement differs from installed target " + key)
+        for catalog in controls:
+            approved = catalog.get(key)
+            require(isinstance(approved, dict) and approved.get("endpoint") == origin
+                    and approved.get("failure_domain") == domain
+                    and isinstance(approved.get("certificate_pins"), list)
+                    and identity["certificate_sha256"] in approved["certificate_pins"]
+                    and target["leaf_sha256"] in approved["certificate_pins"],
+                    "target " + key + " is absent from the approved Control topology or differs")
+
+
+def dispatch_candidates(request, control):
+    """The catalog does not establish the principal, verifier or attestation."""
+    purpose, digest = request.get("source_purpose_sha256"), request.get("dispatch_configuration_sha256")
+    require(all(isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value)
+                for value in (purpose, digest))
+            and request["materialization"].get("source_purpose_sha256") == purpose,
+            "invalid recovery dispatch digest or source purpose")
+    recovery = (control.get("lifecycle") or {}).get("recovery") or {}
+    matches = []
+    for name, route in sorted(recovery.get("routes", {}).items()):
+        targets = route["targets"]
+        if (route["tenant"] == request["tenant"]
+                and route["source_incarnation"] == request["source_incarnation"]
+                and route["source_purpose_sha256"] == purpose
+                and {key: item["node"] for key, item in targets.items()} == request["target_nodes"]
+                and {key: item["replication"] for key, item in targets.items()}
+                == request["materialization"]["voters"]):
+            matches.append(name)
+    require(matches, "Control has no installed dispatch route for this source and target identity")
+    return matches
+
+
+def check_dispatch_digests(d, ctx):
+    """Use the installed binary's canonical digest, with receipts on replay."""
+    observed = {}
+    for member, config, names, expected in ctx.dispatch:
+        for name in names:
+            key = member, name
+            if key not in observed:
+                raw = d.call(f"dispatch-{len(observed):04d}", ctx.kasumid(
+                    "control-recovery", "configuration-digest", config, name))
+                digest = raw.decode("ascii").strip()
+                require(re.fullmatch("[a-f0-9]{64}", digest), "invalid installed route digest")
+                observed[key] = digest
+        require(sum(observed[member, name] == expected for name in names) == 1,
+                "recovery dispatch configuration differs on " + member)
 
 
 def retained_inputs(files, plan_path, admitted):
@@ -169,6 +263,9 @@ def retained_inputs(files, plan_path, admitted):
                                          "stopped recovery"),
                 "finished": check_request(read("recovery-request", plan["request"]),
                                           "finished recovery")}
+    for index, path in enumerate(plan.get("additional_stopped_requests", []), 1):
+        requests[f"stopped-{index}"] = check_request(read(f"stopped-request-{index}", path),
+                                                    "additional stopped recovery")
     configs = {node["id"]: read("node-" + node["id"], node["config"]) for node in nodes}
     targets = []
     for target in plan["targets"]:
@@ -176,6 +273,10 @@ def retained_inputs(files, plan_path, admitted):
         targets.append(target_member(target, config, nodes, requests["finished"],
                                      leaf("target-certificate-" + target["id"],
                                           config["replication"]["listener"]["tls"]["certificate"])))
+    controls = [configs[node["id"]]["control"]["remote_data"]["nodes"]
+                for node in nodes if node["role"] == "control"]
+    for request in requests.values():
+        check_route_approvals(request, targets, controls)
     for declared, target in zip(plan["targets"], targets, strict=True):
         if "observer_profile" in declared:
             path = declared["observer_profile"]
@@ -198,6 +299,29 @@ def retained_inputs(files, plan_path, admitted):
             "profiles": profiles}
 
 
+def stopped_trials(plan, requests):
+    """One fresh, independently authorized generation per cleanup trial."""
+    finished = requests["finished"]
+    source = finished["source_incarnation"]
+    operations = {finished["operation_id"]}
+    incarnations = {source, finished["target_incarnation"]}
+    require(len(incarnations) == 2, "finished target reuses the source incarnation")
+    trials = []
+    paths = [plan["stopped_request"], *plan.get("additional_stopped_requests", [])]
+    for index, path in enumerate(paths):
+        label = f"stopped-{index}" if index else "stopped"
+        request = requests[label]
+        require(request["tenant"] == finished["tenant"] and request["source_incarnation"] == source
+                and request["target_nodes"] == finished["target_nodes"]
+                and request["operation_id"] not in operations
+                and request["target_incarnation"] not in incarnations,
+                "recoveries are not distinct attempts for the same tenant and targets")
+        operations.add(request["operation_id"])
+        incarnations.add(request["target_incarnation"])
+        trials.append((label, path, request))
+    return trials
+
+
 class Context:
     def __init__(self, inputs, admitted, paths, attempt_id, parameters):
         self.plan, self.paths, self.attempt_id = inputs["plan"], paths, attempt_id
@@ -212,14 +336,14 @@ class Context:
         self.targets = inputs["targets"]
         for target in self.targets:
             self.by_node[target["node_id"]] = {**target, "executable": admitted["binaries"]["kasumid"]}
-        self.stopped, self.finished = inputs["requests"]["stopped"], inputs["requests"]["finished"]
+        self.finished = inputs["requests"]["finished"]
         tenant, source = self.finished["tenant"], self.finished["source_incarnation"]
-        require(self.stopped["tenant"] == tenant and self.stopped["source_incarnation"] == source
-                and self.stopped["target_nodes"] == self.finished["target_nodes"]
-                and self.stopped["operation_id"] != self.finished["operation_id"]
-                and len({self.stopped["target_incarnation"], self.finished["target_incarnation"],
-                         source}) == 3,
-                "the two recoveries are not distinct attempts for the same tenant and targets")
+        self.dispatch = [(member["id"], member["config"],
+                          dispatch_candidates(request, inputs["configs"][member["id"]]["control"]),
+                          request["dispatch_configuration_sha256"])
+                         for member in self.nodes if member["role"] == "control"
+                         for request in inputs["requests"].values()]
+        self.trials = stopped_trials(self.plan, inputs["requests"])
         profiles = inputs["profiles"]
         require(profiles["data"].get("tenant") == tenant
                 and profiles["data"].get("resource") == {"kind": "database", "incarnation": source},
@@ -522,6 +646,8 @@ def issuer_stop_fault(d, ctx, operation, phase_id, step, facts):
             return
         def mark(kind, process):
             cell = label + "-" + kind
+            if facts["cells"].get(cell, {}).get("landed"):
+                return
             facts["cells"][cell] = {"landed": True, "victim": owner, "phase": phase,
                                     "attempt_id": witness["attempt_id"], "issuer": witness["observed"]}
             d.mark(cell, process, -9)
@@ -574,7 +700,10 @@ def target_deletion_fault(d, ctx, operation, phase_id, step, facts):
     # earlier TargetCommand could have left an unrelated producer in flight.
     if phase.get("effect_attempts") != {}:
         return
-    if target["node_id"] == min(t["node_id"] for t in ctx.targets):
+    # Each fresh cleanup dispatch supports at most one interruption. Alternate
+    # the split so four stopped generations offer six opportunities of each kind.
+    first = target["node_id"] == min(t["node_id"] for t in ctx.targets)
+    if first == (ctx.trial_index % 2 == 0):
         # Abort this exact caller while its previously unmarked command is
         # running at the target. Terminal, skipped and raced stages do not count.
         client = prefix + "-resume"
@@ -589,7 +718,7 @@ def target_deletion_fault(d, ctx, operation, phase_id, step, facts):
                 if observed["progress"] == "deleted":
                     return
                 label = PENDING_DELETION.get(observed["progress"])
-                if label is None:
+                if label is None or facts["cells"].get(label + "-cancellation", {}).get("landed"):
                     continue
                 receipt = d.crash(client, raw)
                 ended = True
@@ -608,7 +737,8 @@ def target_deletion_fault(d, ctx, operation, phase_id, step, facts):
         # finishes. No resume is issued after restart before the cold read.
         result = d.faulted(prefix + "-crash", ctx.resume(operation, ctx.timeout),
                            target["id"], phase_bytes,
-                           ctx.parameters["fault_delays"][(step % len(ctx.parameters["fault_delays"]))])
+                           ctx.parameters["fault_delays"][(step + ctx.trial_index)
+                                                          % len(ctx.parameters["fault_delays"])])
         ctx.live.discard(target["node_id"])
         spawn(d, ctx, target["node_id"])
         if not driver.interrupted(result):
@@ -631,6 +761,8 @@ def target_deletion_fault(d, ctx, operation, phase_id, step, facts):
     # reference digest alone does not prove the local first stop was identical.
     # The authenticated target checked the full original reference in Control.
     cell = label + "-" + fault
+    if facts["cells"].get(cell, {}).get("landed"):
+        return
     facts["cells"][cell] = {"landed": True, "victim": target["node_id"],
         "operation": operation, "phase_id": phase_id, "attempt_id": after["attempt_id"],
         "progress": after["progress"], "binding_sha256": after["binding_sha256"],
@@ -744,7 +876,56 @@ def surviving(before, after):
                for name, identity in entries.items())
 
 
+def all_isolated(facts):
+    return all(trial.get("unrelated_kept") is True and not trial["remaining"]
+               and trial["survived"] and trial["persisted"]
+               for trial in [facts.get("stopped") or {}, *facts.get("additional_stopped", [])])
+
+
+def stop_generation(d, ctx, facts, planted, label, request_path):
+    before = storage(d, ctx)
+    require(not generation_entries(before, ctx.targets, ctx.stopped),
+            "stopped generation already exists before materialization")
+    stopped = ctx.stopped["operation_id"]
+    reply = d.json("stopped-start", ctx.recovery("start", request_path,
+                                                  d.custody(f"home/recovery-{label}.json"),
+                                                  str(ctx.timeout)))
+    require(reply.get("phase") == "prepare" and reply.get("request") == ctx.stopped,
+            "stopped recovery did not start at preparation")
+    for step in range(ctx.parameters["step_limit"]):
+        value, _ = record(d, ctx, stopped, f"stopped-advance-{step:04d}")
+        if value["phase"] not in ("prepare", "materialize"):
+            break
+        d.attempt(f"stopped-resume-{step:04d}", ctx.resume(stopped, ctx.timeout))
+    else:
+        raise ValueError("stopped recovery never materialized")
+    materialized = storage(d, ctx)
+    own = generation_entries(materialized, ctx.targets, ctx.stopped, materialized=True)
+    d.json("stopped-stop", ctx.recovery("stop", stopped, d.custody(f"home/recovery-{label}-stop.json"),
+                                        str(ctx.timeout)))
+    final, phases = drive(d, ctx, stopped, "stopped", "stopped", facts)
+    hot, cold = {}, {}
+    for target in ctx.targets:
+        member = target["id"]
+        hot[member] = stopped_deletion(d, ctx, final, target, "stopped-journal")
+        if hot[member] is not None:
+            d.stop(member)
+            ctx.live.discard(target["node_id"])
+            spawn(d, ctx, target["node_id"])
+            cold[member] = stopped_deletion(d, ctx, final, target, "stopped-journal-reopened")
+    persisted = len(cold) == len(ctx.targets) and hot == cold
+    after = storage(d, ctx)
+    kept = all(d.inspect(path) == {**identity, "sha256": hashlib.sha256(
+        ("unrelated " + path + "\n").encode()).hexdigest()} for path, identity in planted.items())
+    remaining = sorted(generation_entries(after, ctx.targets, ctx.stopped))
+    return {"operation": stopped, "target_incarnation": ctx.stopped["target_incarnation"],
+            "phases": phases, "created": own, "remaining": remaining, "unrelated_kept": kept,
+            "survived": surviving(before, after), "journals": hot, "reopened_journals": cold,
+            "persisted": persisted}
+
+
 def script(d, ctx):
+    check_dispatch_digests(d, ctx)
     ctx.status_request = d.request("status", {"operation": "status"})
     facts = {"members": {}, "cells": {}, "lost": [], "open": []}
     for node in ctx.nodes:
@@ -774,55 +955,23 @@ def script(d, ctx):
     require(code != 0, "the source accepted a write without its quorum")
     facts["available_source_voters"] = len(ctx.voters) - len(lost)
 
-    # Unrelated files beside every target's storage, then the first recovery,
-    # stopped after materialization, must delete exactly its own storage.
+    # Preserve the same unrelated files throughout every cleanup trial.
     planted = {}
     for target in ctx.targets:
         for root in target["roots"]:
             path = root + "/unrelated-" + ctx.attempt_id
             planted[path] = d.plant(path, ("unrelated " + path + "\n").encode())
-    before = storage(d, ctx)
-    require(not generation_entries(before, ctx.targets, ctx.stopped),
-            "stopped generation already exists before materialization")
-    stopped = ctx.stopped["operation_id"]
-    reply = d.json("stopped-start", ctx.recovery("start", ctx.plan["stopped_request"],
-                                                  d.custody("home/recovery-stopped.json"),
-                                                  str(ctx.timeout)))
-    require(reply.get("phase") == "prepare" and reply.get("request") == ctx.stopped,
-            "the first recovery did not start at preparation")
-    for step in range(ctx.parameters["step_limit"]):
-        value, _ = record(d, ctx, stopped, f"stopped-advance-{step:04d}")
-        if value["phase"] not in ("prepare", "materialize"):
-            break
-        d.attempt(f"stopped-resume-{step:04d}", ctx.resume(stopped, ctx.timeout))
-    else:
-        raise ValueError("the first recovery never materialized")
-    materialized = storage(d, ctx)
-    own = generation_entries(materialized, ctx.targets, ctx.stopped, materialized=True)
-    d.json("stopped-stop", ctx.recovery("stop", stopped, d.custody("home/recovery-stopped-stop.json"),
-                                        str(ctx.timeout)))
-    final, phases = drive(d, ctx, stopped, "stopped", "stopped", facts)
-    hot, cold = {}, {}
-    for target in ctx.targets:
-        member = target["id"]
-        hot[member] = stopped_deletion(d, ctx, final, target, "stopped-journal")
-        if hot[member] is not None:
-            d.stop(member)
-            ctx.live.discard(target["node_id"])
-            spawn(d, ctx, target["node_id"])
-            cold[member] = stopped_deletion(d, ctx, final, target, "stopped-journal-reopened")
-    persisted = len(cold) == len(ctx.targets) and hot == cold
-    after = storage(d, ctx)
-    kept = all(d.inspect(path) == {**identity, "sha256": hashlib.sha256(
-        ("unrelated " + path + "\n").encode()).hexdigest()} for path, identity in planted.items())
-    remaining = sorted(generation_entries(after, ctx.targets, ctx.stopped))
-    facts["stopped"] = {"phases": phases, "created": own, "remaining": remaining,
-                        "unrelated_kept": kept, "survived": surviving(before, after),
-                        "journals": hot, "reopened_journals": cold, "persisted": persisted}
-    if kept and not remaining and facts["stopped"]["survived"] and persisted:
-        d.json("stopped-final", ctx.status(stopped), ["unrelated-file-isolation"])
+    for index, (label, path, request) in enumerate(ctx.trials):
+        ctx.trial_index, ctx.stopped = index, request
+        trial = stop_generation(d, ctx, facts, planted, label, path)
+        if index == 0:
+            facts["stopped"] = trial
+        else:
+            facts.setdefault("additional_stopped", []).append(trial)
+    if all_isolated(facts):
+        d.json("stopped-final", ctx.status(ctx.stopped["operation_id"]), ["unrelated-file-isolation"])
 
-    # The second recovery finishes through every fault.
+    # The last recovery finishes through every fault.
     operation = ctx.finished["operation_id"]
     before = storage(d, ctx)
     require(not generation_entries(before, ctx.targets, ctx.finished),
@@ -831,7 +980,7 @@ def script(d, ctx):
                                                    d.custody("home/recovery-finished.json"),
                                                    str(ctx.timeout)))
     require(reply.get("phase") == "prepare" and reply.get("request") == ctx.finished,
-            "the second recovery did not start at preparation")
+            "completing recovery did not start at preparation")
     final, phases = drive(d, ctx, operation, "finished", "finished", facts, (race, forward))
     facts["finished"] = {"phases": phases, "activation": final.get("activation"),
                          "route_publication": final.get("route_publication")}
@@ -922,9 +1071,7 @@ def open_cells(facts):
               "single-activation-winner": facts.get("activation_winners") == 1,
               "forward-after-activation": facts.get("forward") is not None,
               "physical-bindings": (facts.get("bindings") or {}).get("preserved") is True,
-              "unrelated-file-isolation": (facts.get("stopped") or {}).get("unrelated_kept") is True
-              and not facts["stopped"]["remaining"] and facts["stopped"]["survived"]
-              and facts["stopped"]["persisted"],
+              "unrelated-file-isolation": all_isolated(facts),
               "independent-source-target-authorization": facts.get("authorization") is True}
     result.extend({"cell": name, "reason": "the product witness did not hold"}
                   for name, held in checks.items() if not held)

@@ -1,0 +1,28 @@
+// The two banks form one immutable, dense numeric snapshot. Start a new
+// snapshot with zeroed state. Keep this state and pool together across calls.
+pub fn select(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    n: usize,
+    q: [u32; 8],
+    state: &mut [[u32; 40]],
+    pool: &mut [[u64; 1563]],
+    mask: &mut [u64],
+    work: &mut [u64],
+) -> bool
+    ensures result ==> n >= 1 && n <= 4
+    ensures result ==> rows.len() <= 50000 && tail.len() <= 50000
+    ensures result ==> state.len() == 4 && pool.len() <= 128 && work.len() == 4
+    ensures result ==> mask.len() > 0 && mask.len() <= 1563;
+
+example select(
+    [],
+    [],
+    0,
+    [0, 0, 0, 0, 0, 0, 0, 0],
+    [] => [],
+    [] => [],
+    [] => [],
+    [] => [],
+) == false;
+example select([], [], 5, [0, 0, 0, 0, 0, 0, 0, 0], [] => [], [] => [], [] => [], [] => []) != true;

@@ -1,0 +1,1069 @@
+// Make room at `from` by moving the entries before `to` up by one slot.
+fn up(a: &mut [u32], from: usize, to: usize, x: u32)
+    requires from <= to && to < a.len()
+    ensures forall |k in 0..from| a[k] == old(a)[k]
+    ensures a[from] == x
+    ensures forall |k in from..to| a[k + 1] == old(a)[k]
+    ensures forall |k in to + 1..a.len()| a[k] == old(a)[k]
+{
+    let mut k = to;
+    while k > from
+        invariant from <= k && k <= to
+        invariant forall |j in 0..k + 1| a[j] == old(a)[j]
+        invariant forall |j in k..to| a[j + 1] == old(a)[j]
+        invariant forall |j in to + 1..a.len()| a[j] == old(a)[j]
+        decreases k
+    {
+        k = k - 1;
+        a[k + 1] = a[k];
+    }
+    a[from] = x;
+}
+
+// Close the gap at `from` by moving the entries through `to` down by one
+// slot, then use the free slot at `to`.
+fn down(a: &mut [u32], from: usize, to: usize, x: u32)
+    requires from <= to && to < a.len()
+    ensures forall |k in 0..from| a[k] == old(a)[k]
+    ensures forall |k in from..to| a[k] == old(a)[k + 1]
+    ensures a[to] == x
+    ensures forall |k in to + 1..a.len()| a[k] == old(a)[k]
+{
+    let mut k = from;
+    while k < to
+        invariant from <= k && k <= to
+        invariant forall |j in 0..from| a[j] == old(a)[j]
+        invariant forall |j in from..k| a[j] == old(a)[j + 1]
+        invariant forall |j in k..a.len()| a[j] == old(a)[j]
+        decreases to - k
+    {
+        a[k] = a[k + 1];
+        k = k + 1;
+    }
+    a[to] = x;
+}
+
+fn lower(a: u32, b: u32) -> u32
+    ensures result == if a < b { a } else { b }
+{
+    if a < b { a } else { b }
+}
+
+fn upper(a: u32, b: u32) -> u32
+    ensures result == if a > b { a } else { b }
+{
+    if a > b { a } else { b }
+}
+
+fn cost(lo: u32, hi: u32, next_lo: u32, next_hi: u32) -> u32
+    ensures spans(result as int, lo as int, hi as int, next_lo as int, next_hi as int)
+{
+    let start = lower(lo, next_lo);
+    let end = upper(hi, next_hi);
+    if end > start { end - start } else { 0 }
+}
+
+// Price every pair of neighbors.
+fn costs(lo: &[u32], hi: &[u32], out: &mut [u32], pairs: usize)
+    requires pairs < lo.len() && pairs < hi.len() && pairs <= out.len()
+    ensures forall |k in 0..pairs|
+        spans(out[k] as int, lo[k] as int, hi[k] as int, lo[k + 1] as int, hi[k + 1] as int)
+{
+    let mut k = 0usize;
+    while k < pairs
+        invariant k <= pairs
+        invariant forall |j in 0..k|
+            spans(out[j] as int, lo[j] as int, hi[j] as int, lo[j + 1] as int, hi[j + 1] as int)
+        decreases pairs - k
+    {
+        let a = lo[k];
+        let b = lo[k + 1];
+        let c = hi[k];
+        let d = hi[k + 1];
+        ghost let was = out@;
+        let w = cost(a, c, b, d);
+        out[k] = w;
+        proof {
+            assert forall |j in 0..k + 1|
+                spans(
+                    out[j] as int,
+                    lo[j] as int,
+                    hi[j] as int,
+                    lo[j + 1] as int,
+                    hi[j + 1] as int,
+                ) by {
+                if j < k {
+                    assert out[j] == was[j];
+                } else {
+                    assert out[j] == w;
+                }
+            };
+        }
+        k = k + 1;
+    }
+}
+
+fn least(a: &[u32], n: usize) -> u32
+    requires n <= a.len()
+    ensures result == floor(a@, n as int)
+    ensures forall |k in 0..n| result <= a[k]
+{
+    let mut best = u32::MAX;
+    let mut k = 0usize;
+    while k < n
+        invariant k <= n
+        invariant best == floor(a@, k as int)
+        invariant forall |j in 0..k| best <= a[j]
+        decreases n - k
+    {
+        let v = a[k];
+        if v < best {
+            best = v;
+        }
+        k = k + 1;
+    }
+    best
+}
+
+fn first(a: &[u32], n: usize, x: u32) -> usize
+    requires n <= a.len()
+    ensures result <= n
+    ensures result < n ==> a[result] == x
+    ensures forall |k in 0..result| a[k] != x
+{
+    let mut k = 0usize;
+    while k < n
+        invariant k <= n
+        invariant forall |j in 0..k| a[j] != x
+        decreases n - k
+    {
+        if a[k] == x {
+            return k;
+        }
+        k = k + 1;
+    }
+    n
+}
+
+// The first of the smallest entries.
+fn lowest(a: &[u32], n: usize) -> usize
+    requires 0 < n && n <= a.len()
+    ensures result < n
+    ensures forall |k in 0..n| a[result] <= a[k]
+    ensures forall |k in 0..result| a[result] < a[k]
+{
+    let best = least(&a, n);
+    let at = first(&a, n, best);
+    proof {
+        if at == n {
+            attained(a@, n as int, best as int);
+        }
+        assert forall |k in 0..at| a[at] < a[k] by {
+            assert best <= a[k];
+            assert a[k] != best;
+        };
+    }
+    at
+}
+
+// Choose the neighbors to merge once a leaf has been inserted at `at`. The
+// pairs on both sides of the new leaf replace the pair that it separates.
+fn choose(lo: &[u32; 64], hi: &[u32; 64], at: usize, id: u32) -> [u32; 2]
+    requires at <= 64
+    ensures result[0] < 64
+    ensures priced(lo@, hi@, at as int, id as int, result[0] as int, result[1] as int)
+    ensures ahead(lo@, hi@, at as int, result[0] as int, result[1] as int)
+    ensures behind(lo@, hi@, at as int, result[0] as int, result[1] as int)
+    ensures beside(lo@, hi@, at as int, id as int, result[0] as int, result[1] as int)
+{
+    let mut prices = [0u32; 64];
+    costs(&lo, &hi, &mut prices, 63);
+    ghost let full = prices@;
+    let mut before = u32::MAX;
+    let mut after = u32::MAX;
+    if at > 0 {
+        before = cost(lo[at - 1], hi[at - 1], id, id);
+        prices[at - 1] = u32::MAX;
+    }
+    if at < 64 {
+        after = cost(id, id, lo[at], hi[at]);
+    }
+    let cut = lowest(&prices, 63);
+    let best = prices[cut];
+    let edge = lower(before, after);
+    proof {
+        assert forall |k in 0..63|
+            k + 1 < at
+                ==> spans(
+                    prices[k] as int,
+                    lo[k] as int,
+                    hi[k] as int,
+                    lo[k + 1] as int,
+                    hi[k + 1] as int,
+                ) by {
+            if k + 1 < at {
+                assert prices[k] == full[k];
+            }
+        };
+        assert forall |k in 0..63|
+            k >= at
+                ==> spans(
+                    prices[k] as int,
+                    lo[k] as int,
+                    hi[k] as int,
+                    lo[k + 1] as int,
+                    hi[k + 1] as int,
+                ) by {
+            if k >= at {
+                assert prices[k] == full[k];
+            }
+        };
+        assert at > 0 ==> prices[at - 1] == u32::MAX;
+    }
+    if edge < best || (edge == best && at <= cut + 1) {
+        let step = if at > 0 && before <= after { at as u32 - 1 } else { at as u32 };
+        proof {
+            prices_ahead(prices@, lo@, hi@, at as int, step as int, edge as int);
+            prices_behind(prices@, lo@, hi@, at as int, step as int, edge as int);
+            prices_beside(
+                lo@,
+                hi@,
+                at as int,
+                id as int,
+                step as int,
+                edge as int,
+                before as int,
+                after as int,
+            );
+        }
+        return [step, edge];
+    }
+    if cut < at {
+        proof {
+            prices_ahead(prices@, lo@, hi@, at as int, cut as int, best as int);
+            prices_behind(prices@, lo@, hi@, at as int, cut as int, best as int);
+            prices_beside(
+                lo@,
+                hi@,
+                at as int,
+                id as int,
+                cut as int,
+                best as int,
+                before as int,
+                after as int,
+            );
+        }
+        return [cut as u32, best];
+    }
+    proof {
+        prices_ahead(prices@, lo@, hi@, at as int, cut + 1, best as int);
+        prices_behind(prices@, lo@, hi@, at as int, cut + 1, best as int);
+        prices_beside(
+            lo@,
+            hi@,
+            at as int,
+            id as int,
+            cut + 1,
+            best as int,
+            before as int,
+            after as int,
+        );
+    }
+    return [cut as u32 + 1, best];
+}
+
+fn pick(a: &[u32; 64], at: usize, x: u32, k: usize) -> u32
+    requires at <= 64 && k <= 64
+    ensures entry(a@, at as int, x as int, k as int, result as int)
+{
+    if k < at { a[k] } else if k == at { x } else { a[k - 1] }
+}
+
+fn smallest(a: &[u32; 64], at: usize, id: u32, cut: usize) -> u32
+    requires at <= 64 && cut < 64
+    ensures smaller(a@, at as int, id as int, cut as int, result as int)
+{
+    lower(pick(&a, at, id, cut), pick(&a, at, id, cut + 1))
+}
+
+fn largest(a: &[u32; 64], at: usize, id: u32, cut: usize) -> u32
+    requires at <= 64 && cut < 64
+    ensures larger(a@, at as int, id as int, cut as int, result as int)
+{
+    upper(pick(&a, at, id, cut), pick(&a, at, id, cut + 1))
+}
+
+// Insert an entry and replace `cut` and its successor with `joint`.
+fn join(a: &mut [u32; 64], at: usize, x: u32, cut: usize, joint: u32)
+    requires at <= 64 && cut < 64
+    ensures merged(old(a)@, a@, at as int, x as int, cut as int)
+    ensures a[cut] == joint
+{
+    if cut + 1 < at {
+        down(&mut a, cut + 1, at - 1, x);
+    } else if cut > at {
+        up(&mut a, at, cut, x);
+    }
+    a[cut] = joint;
+}
+
+// Insert a leaf into a full field and merge the cheapest neighbors.
+fn merge(f: &mut Field, at: usize, x: u32, id: u32) -> [u32; 2]
+    requires at <= 64
+    ensures result[0] < 64
+    ensures priced(
+        old(f).id_lo@,
+        old(f).id_hi@,
+        at as int,
+        id as int,
+        result[0] as int,
+        result[1] as int,
+    )
+    ensures ahead(old(f).id_lo@, old(f).id_hi@, at as int, result[0] as int, result[1] as int)
+    ensures behind(old(f).id_lo@, old(f).id_hi@, at as int, result[0] as int, result[1] as int)
+    ensures beside(
+        old(f).id_lo@,
+        old(f).id_hi@,
+        at as int,
+        id as int,
+        result[0] as int,
+        result[1] as int,
+    )
+    ensures merged(old(f).value_lo@, f.value_lo@, at as int, x as int, result[0] as int)
+    ensures merged(old(f).value_hi@, f.value_hi@, at as int, x as int, result[0] as int)
+    ensures merged(old(f).id_lo@, f.id_lo@, at as int, id as int, result[0] as int)
+    ensures merged(old(f).id_hi@, f.id_hi@, at as int, id as int, result[0] as int)
+    ensures entry(
+        old(f).value_lo@,
+        at as int,
+        x as int,
+        result[0] as int,
+        f.value_lo[result[0]] as int,
+    )
+    ensures entry(
+        old(f).value_hi@,
+        at as int,
+        x as int,
+        result[0] + 1,
+        f.value_hi[result[0]] as int,
+    )
+    ensures smaller(
+        old(f).id_lo@,
+        at as int,
+        id as int,
+        result[0] as int,
+        f.id_lo[result[0]] as int,
+    )
+    ensures larger(old(f).id_hi@, at as int, id as int, result[0] as int, f.id_hi[result[0]] as int)
+    ensures f.leaves == old(f).leaves && f.exceptions == old(f).exceptions
+    ensures same(f.points@, old(f).points@) && same(f.owners@, old(f).owners@)
+{
+    let choice = choose(&f.id_lo, &f.id_hi, at, id);
+    let cut = choice[0] as usize;
+    let start = pick(&f.value_lo, at, x, cut);
+    let end = pick(&f.value_hi, at, x, cut + 1);
+    let lo = smallest(&f.id_lo, at, id, cut);
+    let hi = largest(&f.id_hi, at, id, cut);
+    join(&mut f.value_lo, at, x, cut, start);
+    join(&mut f.value_hi, at, x, cut, end);
+    join(&mut f.id_lo, at, id, cut, lo);
+    join(&mut f.id_hi, at, id, cut, hi);
+    choice
+}
+
+// Count the entries below `x`. The proof stays outside the loop, whose body
+// the compiler then turns into a grouped count.
+fn below(a: &[u32], n: usize, x: u32) -> usize
+    requires n <= a.len()
+    ensures result <= n
+    ensures rising(a@, n as int) ==> splits(a@, n as int, x as int, result as int)
+{
+    let mut at = 0usize;
+    let mut k = 0usize;
+    while k < n
+        invariant k <= n && at <= k
+        invariant at == under(a@, k as int, x as int)
+        decreases n - k
+    {
+        if a[k] < x {
+            at = at + 1;
+        }
+        k = k + 1;
+    }
+    proof {
+        if rising(a@, n as int) {
+            under_splits(a@, n as int, x as int);
+        }
+    }
+    at
+}
+
+fn few(hi: &[u32; 64], n: usize, x: u32) -> usize
+    requires n < 3
+    ensures result <= 2
+    ensures rising(hi@, 64) && vacant(hi@, n as int, 4294967295)
+        ==> result <= n && splits(hi@, n as int, x as int, result as int)
+{
+    let one = if hi[0] < x { 1usize } else { 0 };
+    proof {
+        if rising(hi@, 64) {
+            assert hi[1 - 1] <= hi[1];
+        }
+        if vacant(hi@, n as int, 4294967295) {
+            if n < 1 {
+                assert hi[0] == 4294967295;
+            }
+            if n < 2 {
+                assert hi[1] == 4294967295;
+            }
+        }
+    }
+    if hi[1] < x { 2 } else { one }
+}
+
+// Count the leaves that end below the value. Unused ones hold the largest
+// value, so a fixed number can be read and the count needs no clamp.
+fn locate(hi: &[u32; 64], n: usize, x: u32) -> usize
+    requires n <= 64
+    ensures result <= 64
+    ensures rising(hi@, 64) && vacant(hi@, n as int, 4294967295)
+        ==> result <= n && splits(hi@, n as int, x as int, result as int)
+{
+    if n < 3 {
+        return few(&hi, n, x);
+    }
+    if n <= 8 {
+        let at = below(&hi, 8, x);
+        proof {
+            if rising(hi@, 64) && vacant(hi@, n as int, 4294967295) {
+                assert rising(hi@, 8);
+                split_live(hi@, 8, n as int, x as int, at as int);
+            }
+        }
+        return at;
+    }
+    let at = below(&hi, 64, x);
+    proof {
+        if rising(hi@, 64) && vacant(hi@, n as int, 4294967295) {
+            split_live(hi@, 64, n as int, x as int, at as int);
+        }
+    }
+    at
+}
+
+fn outlier(id: u32, lo: u32, hi: u32) -> bool
+    ensures result <==> distant(id as int, lo as int, hi as int)
+{
+    if lo > hi {
+        return false;
+    }
+    let gap = if id < lo { lo - id } else if id > hi { id - hi } else { 0 };
+    gap > 4096 && (gap as u64) > 4 * ((hi - lo) as u64)
+}
+
+fn open(a: &mut [u32; 64], n: usize, at: usize, x: u32)
+    requires at <= n && n < 64
+    ensures opened(old(a)@, a@, n as int, at as int, x as int)
+{
+    up(&mut a, at, n, x);
+}
+
+// This stays a separate export so that fitting a pair that a leaf already
+// holds does not pay for the frame that a merge needs.
+pub fn insert(f: &mut Field, at: usize, x: u32, id: u32) -> [u32; 3] {
+    let n = f.leaves as usize;
+    if n > 64 || at > n {
+        return [0, 67, 0];
+    }
+    if n == 64 {
+        let step = merge(&mut f, at, x, id);
+        proof {
+            if valid(old(f))
+                && splits(old(f).value_hi@, 64, x as int, at as int)
+                && !hit(old(f), x as int, at as int) {
+                merged_valid(old(f), f, at as int, x as int, id as int, step[0] as int);
+                merged_keeps(old(f), f, at as int, x as int, id as int, step[0] as int);
+            }
+        }
+        return [at as u32, step[0], step[1]];
+    }
+    open(&mut f.value_lo, n, at, x);
+    open(&mut f.value_hi, n, at, x);
+    open(&mut f.id_lo, n, at, id);
+    open(&mut f.id_hi, n, at, id);
+    f.leaves = f.leaves + 1;
+    proof {
+        if valid(old(f))
+            && splits(old(f).value_hi@, n as int, x as int, at as int)
+            && !hit(old(f), x as int, at as int) {
+            opened_valid(old(f), f, at as int, x as int, id as int);
+            opened_keeps(old(f), f, at as int, x as int, id as int);
+        }
+    }
+    [at as u32, 64, 0]
+}
+
+fn shrink(a: &mut [u32; 64], at: usize, x: u32)
+    requires at < 64
+    ensures forall |k in 0..64| k != at ==> a[k] == old(a)[k]
+    ensures a[at] <= x && a[at] <= old(a)[at] && (a[at] == x || a[at] == old(a)[at])
+{
+    if x >= a[at] {
+        return;
+    }
+    a[at] = x;
+}
+
+fn extend(a: &mut [u32; 64], at: usize, x: u32)
+    requires at < 64
+    ensures forall |k in 0..64| k != at ==> a[k] == old(a)[k]
+    ensures a[at] >= x && a[at] >= old(a)[at] && (a[at] == x || a[at] == old(a)[at])
+{
+    if x <= a[at] {
+        return;
+    }
+    a[at] = x;
+}
+
+// Widen the IDs of the leaf that holds the value. A bound is stored only
+// when it changes, so that the next row need not wait for this one.
+fn widen(f: &mut Field, at: usize, id: u32)
+    requires sized(f) && at < f.leaves
+    ensures widened(old(f), f, at as int, id as int)
+    ensures same_exceptions(old(f), f) && sized(f)
+    ensures valid(old(f)) ==> valid(f)
+{
+    shrink(&mut f.id_lo, at, id);
+    extend(&mut f.id_hi, at, id);
+    proof {
+        if valid(old(f)) {
+            widened_valid(old(f), f, at as int, id as int);
+        }
+    }
+}
+
+fn record(f: &mut Field, x: u32, id: u32)
+    requires sized(f) && f.exceptions < 16
+    ensures recorded(old(f), f, x as int, id as int)
+    ensures same_leaves(old(f), f) && sized(f)
+    ensures valid(old(f)) ==> valid(f)
+{
+    let m = f.exceptions as usize;
+    f.points[m] = x;
+    f.owners[m] = id;
+    f.exceptions = f.exceptions + 1;
+}
+
+pub fn fit(f: &mut Field, x: u32, id: u32) -> [u32; 3] {
+    if f.leaves > 64 || f.exceptions > 16 {
+        return [0, 67, 0];
+    }
+    let n = f.leaves as usize;
+    proof {
+        if valid(f) {
+            valid_rising(f);
+        }
+    }
+    let at = locate(&f.value_hi, n, x);
+    proof {
+        assert valid(f) ==> at <= n && splits(f.value_hi@, n as int, x as int, at as int);
+    }
+    if at < n && f.value_lo[at] <= x {
+        if f.exceptions < 16 && outlier(id, f.id_lo[at], f.id_hi[at]) {
+            record(&mut f, x, id);
+            proof {
+                recorded_keeps(old(f), f, x as int, id as int);
+            }
+            return [at as u32, 66, 0];
+        }
+        widen(&mut f, at, id);
+        proof {
+            if valid(old(f)) {
+                widened_keeps(old(f), f, at as int, x as int, id as int);
+            }
+        }
+        return [at as u32, 65, 0];
+    }
+    insert(&mut f, if at > n { n } else { at }, x, id)
+}
+
+// Count the entries at or below `x`.
+fn reached(a: &[u32], n: usize, x: u32) -> usize
+    requires n <= a.len()
+    ensures result <= n
+    ensures rising(a@, n as int)
+        ==> (forall |k in 0..result| a[k] <= x) && (forall |k in result..n| a[k] > x)
+{
+    let mut at = 0usize;
+    let mut k = 0usize;
+    while k < n
+        invariant k <= n && at <= k
+        invariant at == under(a@, k as int, x + 1)
+        decreases n - k
+    {
+        if a[k] <= x {
+            at = at + 1;
+        }
+        k = k + 1;
+    }
+    proof {
+        if rising(a@, n as int) {
+            under_splits(a@, n as int, x + 1);
+        }
+    }
+    at
+}
+
+// Enclose the ID bounds from `from` to `to` in one pass.
+fn hull(lo: &[u32], hi: &[u32], from: usize, to: usize) -> [u32; 2]
+    requires from <= to && to <= lo.len() && to <= hi.len()
+    ensures result[0] == dip(lo@, from as int, to as int)
+    ensures result[1] == peak(hi@, from as int, to as int)
+{
+    let mut start = u32::MAX;
+    let mut end = 0u32;
+    let mut k = from;
+    while k < to
+        invariant from <= k && k <= to
+        invariant start == dip(lo@, from as int, k as int)
+        invariant end == peak(hi@, from as int, k as int)
+        decreases to - k
+    {
+        let a = lo[k];
+        let b = hi[k];
+        if a < start {
+            start = a;
+        }
+        if b > end {
+            end = b;
+        }
+        k = k + 1;
+    }
+    [start, end]
+}
+
+fn masked(start: u32, end: u32, lo: u32, hi: u32, yes: u32, no: u32) -> u32
+    requires lo <= hi
+    ensures result == if meets(start as int, end as int, lo as int, hi as int) { yes } else { no }
+{
+    let above = if lo <= end { yes } else { no };
+    if start <= hi { above } else { no }
+}
+
+// Enclose the IDs of the leaves from `at` that start in the range.
+fn sweep(f: &Field, at: usize, lo: u32, hi: u32) -> [u32; 2]
+    requires f.leaves <= 64 && lo <= hi && at < f.leaves && f.value_lo[at] <= hi
+    ensures valid(f) && splits(f.value_hi@, f.leaves as int, lo as int, at as int)
+        ==> result[0] == low(f, f.leaves as int, lo as int, hi as int)
+    ensures valid(f) && splits(f.value_hi@, f.leaves as int, lo as int, at as int)
+        ==> result[1] == high(f, f.leaves as int, lo as int, hi as int)
+{
+    let n = f.leaves as usize;
+    let stop = past(&f.value_lo, n, hi);
+    if stop <= at {
+        proof {
+            if valid(f) {
+                valid_rising(f);
+                assert f.value_lo[at] > hi;
+            }
+        }
+        return [u32::MAX, 0];
+    }
+    let found = hull(&f.id_lo, &f.id_hi, at, stop);
+    proof {
+        if valid(f) && splits(f.value_hi@, n as int, lo as int, at as int) {
+            valid_rising(f);
+            run_bounds(f, at as int, stop as int, lo as int, hi as int);
+        }
+    }
+    found
+}
+
+fn past(a: &[u32; 64], n: usize, x: u32) -> usize
+    requires n <= 64
+    ensures result <= n
+    ensures rising(a@, 64)
+        ==> (forall |k in 0..result| a[k] <= x) && (forall |k in result..n| a[k] > x)
+{
+    if n <= 8 {
+        let at = reached(&a, 8, x);
+        proof {
+            if rising(a@, 64) {
+                assert rising(a@, 8);
+            }
+        }
+        return if at > n { n } else { at };
+    }
+    let at = reached(&a, 64, x);
+    if at > n { n } else { at }
+}
+
+// Read both of the first two leaves. An unused one is neutral.
+fn pair(f: &Field, lo: u32, hi: u32) -> [u32; 2]
+    requires f.leaves <= 64 && f.leaves < 3 && lo <= hi
+    ensures valid(f) ==> result[0] == low(f, f.leaves as int, lo as int, hi as int)
+    ensures valid(f) ==> result[1] == high(f, f.leaves as int, lo as int, hi as int)
+{
+    if lo > f.value_hi[1] || f.value_lo[0] > hi {
+        proof {
+            if valid(f) {
+                past_two(f, lo as int, hi as int);
+                padded(f, lo as int, hi as int);
+            }
+        }
+        return [u32::MAX, 0];
+    }
+    let a = masked(f.value_lo[0], f.value_hi[0], lo, hi, f.id_lo[0], u32::MAX);
+    let b = masked(f.value_lo[1], f.value_hi[1], lo, hi, f.id_lo[1], u32::MAX);
+    let c = masked(f.value_lo[0], f.value_hi[0], lo, hi, f.id_hi[0], 0);
+    let d = masked(f.value_lo[1], f.value_hi[1], lo, hi, f.id_hi[1], 0);
+    let start = lower(a, b);
+    let end = upper(c, d);
+    proof {
+        first_two_low(f, lo as int, hi as int, a as int, b as int, start as int);
+        first_two_high(f, lo as int, hi as int, c as int, d as int, end as int);
+        if valid(f) {
+            padded(f, lo as int, hi as int);
+        }
+    }
+    [start, end]
+}
+
+// The IDs of the leaves that meet a range. Neutral bounds make an empty
+// interval when no leaf does.
+fn enclose(f: &Field, lo: u32, hi: u32) -> [u32; 2]
+    requires f.leaves <= 64 && lo <= hi
+    ensures valid(f) ==> result[0] == low(f, f.leaves as int, lo as int, hi as int)
+    ensures valid(f) ==> result[1] == high(f, f.leaves as int, lo as int, hi as int)
+{
+    let n = f.leaves as usize;
+    if n < 3 {
+        return pair(&f, lo, hi);
+    }
+    proof {
+        if valid(f) {
+            valid_rising(f);
+        }
+    }
+    let at = locate(&f.value_hi, n, lo);
+    // An unused leaf starts at the largest value. Testing the start first
+    // sends nearly every miss through the same branch.
+    let start = f.value_lo[if at < 63 { at } else { 63 }];
+    if start > hi || at >= n {
+        proof {
+            if valid(f) {
+                if at < n {
+                    beyond(f, at as int, hi as int);
+                }
+                run_bounds(f, at as int, at as int, lo as int, hi as int);
+            }
+        }
+        return [u32::MAX, 0];
+    }
+    let next = if at < 63 { at + 1 } else { at };
+    if at == next || f.value_lo[next] > hi {
+        let start = f.id_lo[at];
+        let end = f.id_hi[at];
+        proof {
+            if valid(f) {
+                if at + 1 < n {
+                    beyond(f, at + 1, hi as int);
+                }
+                run_bounds(f, at as int, at + 1, lo as int, hi as int);
+                assert dip(f.id_lo@, at as int, at as int) == 4294967295;
+                assert dip(f.id_lo@, at as int, at + 1) == start;
+                assert peak(f.id_hi@, at as int, at as int) == 0;
+                assert peak(f.id_hi@, at as int, at + 1) == end;
+            }
+        }
+        return [start, end];
+    }
+    sweep(&f, at, lo, hi)
+}
+
+pub fn predict(f: &Field, lo: u32, hi: u32) -> [u32; 2] {
+    if f.leaves > 64 {
+        return [u32::MAX, 0];
+    }
+    if lo > hi {
+        proof {
+            nowhere(f, f.leaves as int, lo as int, hi as int);
+        }
+        return [u32::MAX, 0];
+    }
+    // Constant fields have one leaf. Its bounds are returned from here so
+    // that they go through no other pair.
+    if f.leaves == 1 {
+        proof {
+            first_one(f, lo as int, hi as int);
+        }
+        if f.value_lo[0] <= hi && lo <= f.value_hi[0] {
+            proof {
+                if valid(f) {
+                    answers(f, lo as int, hi as int, f.id_lo[0] as int, f.id_hi[0] as int);
+                }
+            }
+            return [f.id_lo[0], f.id_hi[0]];
+        }
+        proof {
+            if valid(f) {
+                answers(f, lo as int, hi as int, 4294967295, 0);
+            }
+        }
+        return [u32::MAX, 0];
+    }
+    let found = enclose(&f, lo, hi);
+    proof {
+        if valid(f) {
+            answers(f, lo as int, hi as int, found[0] as int, found[1] as int);
+        }
+    }
+    found
+}
+
+// Count the IDs at or below another one.
+fn seek(ids: &[u32; 16], n: usize, id: u32) -> usize
+    requires n <= 16
+    ensures result <= n
+    ensures result > 0 ==> ids[result - 1] <= id
+    ensures result < n ==> id < ids[result]
+{
+    let mut j = n;
+    while j > 0 && ids[j - 1] > id
+        invariant j <= n
+        invariant j < n ==> id < ids[j]
+        decreases j
+    {
+        j = j - 1;
+    }
+    j
+}
+
+// Move the entries from `at` up by one slot and use the free one.
+fn put(a: &mut [u32; 16], n: usize, at: usize, x: u32)
+    requires at <= n && n < 16
+    ensures a[at] == x
+    ensures forall |k in 0..at| a[k] == old(a)[k]
+    ensures forall |k in at..n| a[k + 1] == old(a)[k]
+{
+    let mut j = n;
+    while j > at
+        invariant at <= j && j <= n
+        invariant forall |k in 0..j| a[k] == old(a)[k]
+        invariant forall |k in j..n| a[k + 1] == old(a)[k]
+        decreases j
+    {
+        a[j] = a[j - 1];
+        j = j - 1;
+    }
+    a[at] = x;
+}
+
+// Add an ID outside the main interval, once. The first count is of all IDs
+// and the second of those in front of the interval.
+fn add(ids: &mut [u32; 16], n: usize, front: usize, first: u32, last: u32, id: u32) -> [usize; 2]
+    requires n < 16 && front <= n && distinct(ids@, n as int)
+    requires id < first || id > last
+    requires first <= last ==> parted(ids@, n as int, front as int, first as int, last as int)
+    ensures n <= result[0] && result[0] <= n + 1 && result[1] <= result[0]
+    ensures distinct(ids@, result[0] as int)
+    ensures first <= last
+        ==> parted(ids@, result[0] as int, result[1] as int, first as int, last as int)
+    ensures has(ids@, result[0] as int, id as int)
+    ensures forall |x: int| has(old(ids)@, n as int, x) ==> has(ids@, result[0] as int, x)
+    ensures forall |x: int|
+        has(ids@, result[0] as int, x) ==> x == id || has(old(ids)@, n as int, x)
+{
+    let at = seek(&ids, n, id);
+    if at > 0 && ids[at - 1] == id {
+        proof {
+            has_at(ids@, n as int, at - 1, id as int);
+        }
+        return [n, front];
+    }
+    put(&mut ids, n, at, id);
+    let next = if id < first { front + 1 } else { front };
+    proof {
+        let a = old(ids)@;
+        let b = ids@;
+        let m = n as int;
+        let i = at as int;
+        has_at(b, m + 1, i, id as int);
+        distinct_kept(a, b, m, i, id as int);
+        if first <= last {
+            parted_kept(
+                a,
+                b,
+                m,
+                i,
+                id as int,
+                front as int,
+                next as int,
+                first as int,
+                last as int,
+            );
+        }
+        assert forall |x: int| has(a, m, x) ==> has(b, m + 1, x) by {
+            if has(a, m, x) {
+                has_kept(a, b, m, i, m, x);
+            }
+        };
+        assert forall |x: int| has(b, m + 1, x) ==> x == id || has(a, m, x) by {
+            if has(b, m + 1, x) {
+                has_only(a, b, m, i, id as int, m + 1, x);
+            }
+        };
+    }
+    [n + 1, next]
+}
+
+pub fn windows(
+    f: &Field,
+    lo: u32,
+    hi: u32,
+    first: u32,
+    last: u32,
+    ids: &mut [u32; 16],
+) -> [u32; 2] {
+    let m = f.exceptions as usize;
+    if m > 16 {
+        return [17, 0];
+    }
+    let mut n = 0usize;
+    let mut front = 0usize;
+    let mut k = 0usize;
+    while k < m
+        invariant k <= m && n <= k && front <= n
+        invariant distinct(ids@, n as int)
+        invariant first <= last ==> parted(ids@, n as int, front as int, first as int, last as int)
+        invariant forall |x: int|
+            matched(f.points@, f.owners@, k as int, lo as int, hi as int, x)
+                ==> (first <= x && x <= last) || has(ids@, n as int, x)
+        invariant forall |x: int|
+            has(ids@, n as int, x)
+                ==> matched(f.points@, f.owners@, k as int, lo as int, hi as int, x)
+        invariant forall |x: int| has(ids@, n as int, x) ==> x < first || last < x
+        decreases m - k
+    {
+        let x = f.points[k];
+        let id = f.owners[k];
+        ghost let a = ids@;
+        ghost let c = n as int;
+        if lo <= x && x <= hi && (id < first || id > last) {
+            let step = add(&mut ids, n, front, first, last, id);
+            n = step[0];
+            front = step[1];
+            proof {
+                assert forall |x: int|
+                    matched(f.points@, f.owners@, k + 1, lo as int, hi as int, x)
+                        ==> (first <= x && x <= last) || has(ids@, n as int, x) by {
+                    taken(f.points@, f.owners@, k as int, lo as int, hi as int, x);
+                    if matched(f.points@, f.owners@, k as int, lo as int, hi as int, x) {
+                        assert (first <= x && x <= last) || has(a, c, x);
+                    }
+                };
+                assert forall |x: int|
+                    has(ids@, n as int, x)
+                        ==> matched(f.points@, f.owners@, k + 1, lo as int, hi as int, x) by {
+                    taken(f.points@, f.owners@, k as int, lo as int, hi as int, x);
+                    if has(ids@, n as int, x) && x != id {
+                        assert has(a, c, x);
+                        assert matched(f.points@, f.owners@, k as int, lo as int, hi as int, x);
+                    }
+                };
+                assert forall |x: int| has(ids@, n as int, x) ==> x < first || last < x by {
+                    if has(ids@, n as int, x) && x != id {
+                        assert has(a, c, x);
+                        assert x < first || last < x;
+                    }
+                };
+            }
+        } else {
+            proof {
+                assert forall |x: int|
+                    matched(f.points@, f.owners@, k + 1, lo as int, hi as int, x)
+                        ==> (first <= x && x <= last) || has(ids@, n as int, x) by {
+                    passed(
+                        f.points@,
+                        f.owners@,
+                        k as int,
+                        lo as int,
+                        hi as int,
+                        first as int,
+                        last as int,
+                        x,
+                    );
+                };
+                assert forall |x: int|
+                    has(ids@, n as int, x)
+                        ==> matched(f.points@, f.owners@, k + 1, lo as int, hi as int, x) by {
+                    passed(
+                        f.points@,
+                        f.owners@,
+                        k as int,
+                        lo as int,
+                        hi as int,
+                        first as int,
+                        last as int,
+                        x,
+                    );
+                    if has(ids@, n as int, x) {
+                        assert matched(f.points@, f.owners@, k as int, lo as int, hi as int, x);
+                    }
+                };
+            }
+        }
+        k = k + 1;
+    }
+    proof {
+        assert forall |x: int, id: int|
+            lo <= x && x <= hi && listed(f.points@, f.owners@, m as int, x, id)
+                ==> (first <= id && id <= last) || has(ids@, n as int, id) by {
+            if lo <= x && x <= hi && listed(f.points@, f.owners@, m as int, x, id) {
+                matched_listed(f.points@, f.owners@, m as int, lo as int, hi as int, x, id);
+            }
+        };
+    }
+    [n as u32, front as u32]
+}
+
+pub fn domain(
+    lower_kind: u32,
+    start: u32,
+    upper_kind: u32,
+    end: u32,
+    lo: &mut u32,
+    hi: &mut u32,
+) -> u8 {
+    if lower_kind > 2 || upper_kind > 2 {
+        return 0;
+    }
+    if lower_kind == 2 && start == u32::MAX {
+        return 0;
+    }
+    if upper_kind == 2 && end == 0 {
+        return 0;
+    }
+    let first = if lower_kind == 0 { 0 } else if lower_kind == 1 { start } else { start + 1 };
+    let last = if upper_kind == 0 { u32::MAX } else if upper_kind == 1 { end } else { end - 1 };
+    lo = first;
+    hi = last;
+    1
+}
+
+pub fn allowance(rows: u64, cap: u64, first: u32, last: u32) -> u32 {
+    if rows < 256 || rows > cap {
+        return 0;
+    }
+    let extent = if first <= last { last - first } else { 0 };
+    extent / 2 + 1
+}
+
+pub fn prefer(first: u32, last: u32, limit: &mut u32) -> u8 {
+    let span = if first <= last { last - first } else { 0 };
+    if span >= limit {
+        return 0;
+    }
+    limit = span;
+    1
+}

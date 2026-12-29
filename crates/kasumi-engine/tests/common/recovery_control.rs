@@ -524,6 +524,7 @@ async fn prepare_completion(
             source_backup_destination: "source-backup".into(),
         };
     }
+    Box::pin(install_recovery_topology(&f, &request)).await;
     let id = request.operation_id;
     let db = f.leader().await;
     assert!(
@@ -2032,12 +2033,11 @@ async fn read_topology(f: &Fixture) -> kasumi_engine::control::VersionedTopology
     .await
     .expect("original topology read did not acquire its durable release fence")
 }
-async fn exercise_route_publication(
-    f: &mut Fixture,
-    db: Arc<Database>,
-    request: &RecoveryStart,
-    elapsed: Option<&kasumi_store::test_utils::ManualClock>,
-) {
+// Enroll the recovery targets before scheduling. The source must remain routed
+// to its own voters until Control atomically publishes the confirmed target.
+const SOURCE_VOTERS: [u64; 3] = [4, 5, 6];
+
+async fn install_recovery_topology(f: &Fixture, request: &RecoveryStart) {
     use kasumi_engine::control::{ControlNode, ControlPlane, DeploymentMode, TenantRoute};
     let initialization_context = f.context("owner");
     tokio::time::timeout(CONTROL_OBSERVATION_WINDOW, async {
@@ -2057,6 +2057,17 @@ async fn exercise_route_publication(
     let installed = read_topology(f).await;
     let plane = ControlPlane::new(f.leader().await).unwrap();
     let mut topology = installed.topology;
+    for node in SOURCE_VOTERS {
+        assert!(!request.target_nodes.contains_key(&node));
+        topology.nodes.insert(
+            node,
+            ControlNode {
+                endpoint: format!("https://source-{node}.example:8443"),
+                failure_domain: format!("zone-{node}"),
+                certificate_pins: BTreeSet::from([format!("{node:064x}")]),
+            },
+        );
+    }
     for (node, identity) in &request.target_nodes {
         topology.nodes.insert(
             *node,
@@ -2075,7 +2086,7 @@ async fn exercise_route_publication(
                 TenantRoute {
                     incarnation: request.source_incarnation.to_string(),
                     mode: DeploymentMode::Replicated,
-                    voters: request.target_nodes.keys().copied().collect(),
+                    voters: SOURCE_VOTERS.into(),
                 },
             )
             .is_none()
@@ -2083,16 +2094,32 @@ async fn exercise_route_publication(
     plane
         .replace_topology(
             f.context("owner"),
-            topology.clone(),
+            topology,
             Precondition::Version(installed.version),
             "recovery-source-topology".into(),
         )
         .await
         .unwrap();
+}
+
+async fn exercise_route_publication(
+    f: &mut Fixture,
+    db: Arc<Database>,
+    request: &RecoveryStart,
+    elapsed: Option<&kasumi_store::test_utils::ManualClock>,
+) {
+    use kasumi_engine::control::{ControlPlane, DeploymentMode, TenantRoute};
+    let installed = read_topology(f).await;
+    let mut topology = installed.topology;
+    let source = &topology.tenants[&request.tenant];
+    assert_eq!(source.incarnation, request.source_incarnation.to_string());
+    assert_eq!(source.voters, BTreeSet::from(SOURCE_VOTERS));
+    let plane = ControlPlane::new(f.leader().await).unwrap();
     let (phase, input) = prepare_next(f, &db, request.operation_id).await;
     let RecoveryDispatch::PublishRoute(original) = input else {
         panic!("exact route compare-and-set must be prepared first")
     };
+    assert_eq!(original.expected_topology_version, installed.version);
     assert_eq!(
         original.expected_source_incarnation,
         request.source_incarnation
@@ -2204,6 +2231,14 @@ async fn exercise_route_publication(
     assert_eq!(
         active.topology.tenants[&request.tenant].incarnation,
         request.target_incarnation.to_string()
+    );
+    assert_eq!(
+        active.topology.tenants[&request.tenant].voters,
+        request
+            .target_nodes
+            .keys()
+            .copied()
+            .collect::<BTreeSet<_>>()
     );
     assert_eq!(
         active.topology.tenants["unrelated"],

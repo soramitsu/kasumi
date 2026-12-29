@@ -1,0 +1,9 @@
+//! What stays known of a row of a table after a write to that row.
+
+/// A row of zeros in an array of its own.
+pub fn alone(row: &mut [u64; 9])
+    ensures row[3] == 0;
+
+/// The same row as an element of a slice.
+pub fn within(table: &mut [[u64; 9]], at: u64)
+    ensures at < table.len() ==> table[at as int][3] == 0;

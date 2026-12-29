@@ -1,0 +1,122 @@
+fn meter(s: usize, times: &mut [[u64; 9]]) -> bool
+    uses io, time
+    requires s < 16 && times.len() == 16
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let n = 1 + s / 4;
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, s + 40, n);
+    let base = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let trained = regions::fit(&rows, &tail, n, true, &mut tree);
+    if base != 128 || trained != 128 {
+        return false;
+    }
+    if !validate(&rows, &tail, &fixed) || !validate(&rows, &tail, &tree) {
+        return false;
+    }
+    let mut j = 0usize;
+    let mut qs = [[0u32; 8]; 16];
+    let mut cs = [[0usize; 8]; 16];
+    let mut info = [[0u32; 8]; 16];
+    while j < 16
+        invariant j <= 16
+        decreases 16 - j
+    {
+        qs[j] = gate_query(s, j);
+        cs[j] = bounds(&a, &b, n, qs[j]);
+        info[j] = quick(&models, &fixed, &tree, n, qs[j], cs[j]);
+        j = j + 1;
+    }
+    let mut stamp = 1u64;
+    let mut trial = 0usize;
+    print_str("        [");
+    while trial < 9
+        invariant trial <= 9
+        decreases 9 - trial
+    {
+        let mut r = 0usize;
+        let begin = os_steady_ms();
+        while r < 1048576
+            invariant r <= 1048576
+            decreases 1048576 - r
+        {
+            let i = (r + trial) % 16;
+            let v = challenge(&a, &b, &fixed, n, qs[i], cs[i], info[i], 0, true);
+            stamp = stamp *% 31 +% (v[0] as u64) +% (v[3] as u64);
+            r = r + 1;
+        }
+        let end = os_steady_ms();
+        if begin < 0 || end <= begin {
+            return false;
+        }
+        let ms = (end - begin) as u64;
+        times[s][trial] = ms;
+        if trial > 0 {
+            print_str(", ");
+        }
+        print_uint(ms);
+        trial = trial + 1;
+    }
+    print_str("], // ");
+    print_uint(stamp);
+    println();
+    true
+}
+fn main() -> u8
+    uses time, io
+{
+    if !compatible() {
+        return 3;
+    }
+    let mut times = [[0u64; 9]; 16];
+    print_str("fn batches() -> [[u64; 9]; 16] {");
+    println();
+    print_str("    [");
+    println();
+    let mut s = 0usize;
+    while s < 16
+        invariant s <= 16
+        decreases 16 - s
+    {
+        let ok = meter(s, &mut times);
+        if !ok {
+            return 1;
+        }
+        s = s + 1;
+    }
+    print_str("    ]");
+    println();
+    print_str("}");
+    println();
+    let price = prices(times);
+    print_str("fn charges() -> [u32; 4] {");
+    println();
+    print_str("    [");
+    let mut i = 0usize;
+    while i < 4
+        invariant i <= 4
+        decreases 4 - i
+    {
+        if price[i] == 0 {
+            return 2;
+        }
+        if i > 0 {
+            print_str(", ");
+        }
+        print_uint(price[i] as u64);
+        i = i + 1;
+    }
+    print_str("]");
+    println();
+    print_str("}");
+    println();
+    0
+}

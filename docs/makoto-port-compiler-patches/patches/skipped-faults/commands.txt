@@ -1,0 +1,22 @@
+# Base: bcaa7ddcf37dcb385549ae2c2e863ea3e32c6ff3070ecb477216578da02a845a with 0001, 0002 and 0002a.
+# SHA-256 of the patch and of the mutant script:
+7859aa778aed88e4b733899605674a593e5acea75ba6752f5fed92c82f539307  0002b-test-the-fault-check-of-a-skipped-prefix.patch
+180bbb360cf42cd62d4443972e366781a8a7bb067c98c4182703de8aca4d917a  mutants.sh
+
+# SHA-256 of each target file before and after the patch (- where it does not exist):
+crates/makoto-cgen/src/emission_tests.rs
+  extra-reads  473b72ed46461eca197a5f5e4703e4a100b988782b009782ece13358e5528edd
+  guards  7b5807c461d22ae339067f48c639aed7a2236780366e92acf0aebdf81cc199fa
+crates/makoto-cgen/src/emission_tests/skipped_faults.rs
+  extra-reads  -
+  guards  fadcb624a5cd2f910c05ebd7911ff38947f02304ed993d2d9cda9791ec839c11
+kotowari/05-toolchain.md
+  extra-reads  0635f668c0a30e18fd2d05697599263928b46f881498b215713f7447f0f78aac
+  guards  11635696dc60f11f5286ad4cfc1035e56353b24616bb09bd6e18d7fb56325037
+
+git apply --check /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/skipped-faults/0002b-test-the-fault-check-of-a-skipped-prefix.patch
+git apply /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/skipped-faults/0002b-test-the-fault-check-of-a-skipped-prefix.patch
+
+# The tests, and each mutant failing them (CHECKOUT is a scratch checkout with the patch):
+cargo test --locked --offline -p makoto-cgen --lib -- skipped_faults
+/private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/skipped-faults/mutants.sh CHECKOUT TARGET_DIR

@@ -1,0 +1,1326 @@
+// Compute the expected words from raw values. This oracle never consults
+// domain bounds, projected keys, plane numbers or implementation counters.
+fn check(
+    data: &[[u32; 4]],
+    bank: usize,
+    n: usize,
+    q: [u32; 8],
+    state: &mut [[u32; 40]],
+    pool: &mut [[u64; 1563]],
+    work: &mut [u64],
+) -> bool
+    requires data.len() >= 1 && data.len() <= 50000 && bank <= data.len()
+    requires n >= 1 && n <= 4 && work.len() == 4 && pool.len() <= 128
+{
+    let words = (data.len() + 63) / 64;
+    let mut actual = [18446744073709551615u64; 782];
+    let ok = online::select(
+        &data[0..bank],
+        &data[bank..data.len()],
+        n,
+        q,
+        &mut state,
+        &mut pool,
+        &mut actual[0..words],
+        &mut work,
+    );
+    let probe = pool.len() == 0 && n == 1 && q[0] == q[1];
+    if !ok
+        || (!probe && work[0] > data.len() as u64)
+        || work[1] > 4 * (data.len() as u64) + 192
+        || work[2] > pool.len() as u64
+        || work[3] > pool.len() as u64 {
+        return false;
+    }
+    let mut expected = [0u64; 782];
+    let mut visits = data.len() as u64;
+    let mut last = 50000usize;
+    let mut i = 0usize;
+    while i < data.len()
+        invariant i <= data.len()
+        decreases data.len() - i
+    {
+        let v = data[i];
+        if q[0] <= v[0]
+            && v[0] <= q[1]
+            && (n < 2 || (q[2] <= v[1] && v[1] <= q[3]))
+            && (n < 3 || (q[4] <= v[2] && v[2] <= q[5]))
+            && (n < 4 || (q[6] <= v[3] && v[3] <= q[7])) {
+            let w = i / 64;
+            expected[w] = expected[w] | (1u64 << ((i % 64) as u32));
+            if probe {
+                let base = if i < bank { 0usize } else { bank };
+                let stop = if i < bank { bank } else { data.len() };
+                let block = base + ((i - base) / 256) * 256;
+                if block != last && block + 256 <= stop {
+                    visits = visits +% 256;
+                    last = block;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    if probe && (work[0] != visits || work[1] != 0 || work[2] != 0 || work[3] != 0) {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < words
+        invariant j <= words
+        decreases words - j
+    {
+        if actual[j] != expected[j] {
+            return false;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+// Every endpoint tuple over 0..3 against the full four-dimensional grid.
+// Replay once below the budget for an axis and again with a full pool.
+fn exhaustive(cap: usize) -> bool
+    requires cap <= 40
+{
+    let mut data = [[0u32; 4]; 256];
+    let mut i = 0usize;
+    while i < 256
+        invariant i <= 256
+        decreases 256 - i
+    {
+        let x = i as u32;
+        data[i] = [x % 4, (x / 4) % 4, (x / 16) % 4, x / 64];
+        i = i + 1;
+    }
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[0u64; 1563]; 40];
+    let mut work = [0u64; 4];
+    let mut code = 0u32;
+    while code < 65536
+        invariant code <= 65536
+        decreases 65536 - code
+    {
+        let mut q = [0u32; 8];
+        let mut bits = code;
+        let mut j = 0usize;
+        while j < 8
+            invariant j <= 8
+            decreases 8 - j
+        {
+            q[j] = bits % 4;
+            bits = bits / 4;
+            j = j + 1;
+        }
+        let ok = check(&data, 63, 4, q, &mut state, &mut pool[0..cap], &mut work);
+        if !ok {
+            return false;
+        }
+        code = code + 1;
+    }
+    true
+}
+
+fn draw(seed: u32) -> u32 {
+    let a = seed ^ (seed <<% 13);
+    let b = a ^ (a >> 17);
+    b ^ (b <<% 5)
+}
+
+// Generate bounds around an actual row, including singleton tests, to
+// exercise positive matches even on sparse full-width coordinates.
+fn around(anchor: [u32; 4], seed: u32, k: usize) -> [u32; 8] {
+    let top = 4294967295u32;
+    let mut q = [0u32, top, 0, top, 0, top, 0, top];
+    let mut d = 0usize;
+    let mut x = seed;
+    while d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let v = anchor[d];
+        x = draw(x);
+        let mode = (k +% d) % 7;
+        if mode == 0 {
+            q[2 * d] = v;
+            q[2 * d + 1] = v;
+        } else if mode != 1 {
+            q[2 * d] = if v < x { v } else { x };
+            q[2 * d + 1] = if v < x { x } else { v };
+        }
+        d = d + 1;
+    }
+    q
+}
+
+// Start a fresh index for each budget. Leave stale pool words in place.
+// Exercise empty banks, partial final words, constant and offset domains.
+fn streams() -> bool {
+    let lengths = [257usize, 256, 1, 63, 64, 65, 127, 128, 129, 255, 191, 192, 193, 1024, 1025, 2];
+    let top = 4294967295u32;
+    let mut pool = [[18446744073709551615u64; 1563]; 128];
+    let mut seed = 125721u32;
+    let mut cap = 0usize;
+    while cap <= 128
+        invariant cap <= 129
+        decreases 129 - cap
+    {
+        seed = draw(seed);
+        let len = if cap < 16 { lengths[cap] } else { 1 + (seed as usize) % 1025 };
+        if len == 0 || len > 1025 {
+            return false;
+        }
+        let n = 4 - cap % 4;
+        let bank = if cap % 5 == 0 { 0usize } else if cap % 5 == 1 { len } else { len / 2 };
+        let mut data = [[0u32; 4]; 1025];
+        let mut i = 0usize;
+        while i < len
+            invariant i <= len
+            decreases len - i
+        {
+            seed = draw(seed);
+            let x = if i == 0 { 0u32 } else if i == 1 { top } else { seed };
+            seed = draw(seed);
+            data[i] = [x, top - seed % 1024, 27, draw(seed)];
+            i = i + 1;
+        }
+        let mut state = [[0u32; 40]; 4];
+        let mut work = [18446744073709551615u64; 4];
+        let mut k = 0usize;
+        while k < 128
+            invariant k <= 128
+            decreases 128 - k
+        {
+            seed = draw(seed);
+            let at = if k < 2 { k % len } else { (seed as usize) % len };
+            let q = if k == 1 || k == 127 {
+                [top, top, 0, top, 0, top, 0, top]
+            } else if k == 126 {
+                [0u32, 0, 0, top, 0, top, 0, top]
+            } else {
+                around(data[at], draw(seed), k)
+            };
+            let ok = check(&data[0..len], bank, n, q, &mut state, &mut pool[0..cap], &mut work);
+            if !ok {
+                return false;
+            }
+            k = k + 1;
+        }
+        cap = cap + 1;
+    }
+    true
+}
+
+// Move the sole restriction between axes, then return to the original.
+// At least one transfer must occur despite the small slot budget.
+fn drift() -> bool {
+    let mut data = [[0u32; 4]; 256];
+    let mut i = 0usize;
+    while i < 256
+        invariant i <= 256
+        decreases 256 - i
+    {
+        let x = i as u32;
+        data[i] = [x, 255 - x, (x * 29) % 256, (x * 17) % 256];
+        i = i + 1;
+    }
+    let top = 4294967295u32;
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[0u64; 1563]; 11];
+    let mut work = [0u64; 4];
+    let mut round = 0usize;
+    let mut evicted = false;
+    while round < 8
+        invariant round <= 8
+        decreases 8 - round
+    {
+        let d = round % 4;
+        let mut k = 0usize;
+        while k < 16
+            invariant k <= 16
+            decreases 16 - k
+        {
+            let mut q = [0u32, top, 0, top, 0, top, 0, top];
+            q[2 * d] = 1 + 2 * (k as u32);
+            q[2 * d + 1] = 190 - 2 * (k as u32);
+            let ok = check(&data, 127, 4, q, &mut state, &mut pool, &mut work);
+            if !ok {
+                return false;
+            }
+            if work[3] > 0 {
+                evicted = true;
+            }
+            k = k + 1;
+        }
+        round = round + 1;
+    }
+    evicted
+}
+
+fn accepted(
+    left: usize,
+    right: usize,
+    n: usize,
+    fields: usize,
+    slots: usize,
+    words: usize,
+    counters: usize,
+) -> bool
+    requires left <= 50001 && right <= 50001 && fields <= 4
+    requires slots <= 129 && words <= 1563 && counters <= 4
+{
+    let data = [[7u32; 4]; 50001];
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[0u64; 1563]; 129];
+    let mut out = [0u64; 1563];
+    let mut work = [0u64; 4];
+    let ok = online::select(
+        &data[0..left],
+        &data[0..right],
+        n,
+        [7u32; 8],
+        &mut state[0..fields],
+        &mut pool[0..slots],
+        &mut out[0..words],
+        &mut work[0..counters],
+    );
+    ok
+}
+
+fn limits() -> bool {
+    if accepted(0, 0, 1, 4, 1, 0, 4)
+        || accepted(50001, 0, 1, 4, 1, 782, 4)
+        || accepted(0, 50001, 1, 4, 1, 782, 4)
+        || accepted(1, 1, 0, 4, 1, 1, 4)
+        || accepted(1, 1, 5, 4, 1, 1, 4)
+        || accepted(1, 1, 1, 3, 1, 1, 4)
+        || accepted(1, 1, 1, 4, 129, 1, 4)
+        || accepted(1, 1, 1, 4, 1, 1, 3)
+        || accepted(1, 1, 1, 4, 1, 0, 4)
+        || accepted(1, 1, 1, 4, 1, 2, 4) {
+        return false;
+    }
+    let data = [[7u32; 4]; 50000];
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[0u64; 1563]; 128];
+    let mut out = [0u64; 1563];
+    let mut work = [0u64; 4];
+    let ok = online::select(&data, &data, 4, [7u32; 8], &mut state, &mut pool, &mut out, &mut work);
+    if !ok {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 1562
+        invariant j <= 1562
+        decreases 1562 - j
+    {
+        if out[j] != 18446744073709551615u64 {
+            return false;
+        }
+        j = j + 1;
+    }
+    if out[1562] != 4294967295u64 {
+        return false;
+    }
+    // All slices are individually valid, but this state is bound to the
+    // original row count, field count and budget.
+    let shorter = online::select(
+        &data,
+        &data[0..49999],
+        4,
+        [7u32; 8],
+        &mut state,
+        &mut pool,
+        &mut out,
+        &mut work,
+    );
+    let fewer = online::select(
+        &data,
+        &data,
+        3,
+        [7u32; 8],
+        &mut state,
+        &mut pool,
+        &mut out,
+        &mut work,
+    );
+    let smaller = online::select(
+        &data,
+        &data,
+        4,
+        [7u32; 8],
+        &mut state,
+        &mut pool[0..127],
+        &mut out,
+        &mut work,
+    );
+    !shorter && !fewer && !smaller
+}
+
+fn main() -> u8
+    uses io
+{
+    if !exhaustive(5) || !exhaustive(40) {
+        return 1;
+    }
+    if !streams() {
+        return 2;
+    }
+    if !drift() {
+        return 3;
+    }
+    if !limits() {
+        return 4;
+    }
+    if !clipped(10000, 11) || !clipped(2147483648, 19) {
+        return 5;
+    }
+    if !boundaries() {
+        return 6;
+    }
+    if !points(18) || !points(19) || !points(25) || !points(37) || !points(38) || !points(40) {
+        return 8;
+    }
+    if !nearby_points() {
+        return 9;
+    }
+    if !clusters() {
+        return 7;
+    }
+    if !link_pages() {
+        return 10;
+    }
+    if !first_points(17) || !first_points(18) || !first_points(19) {
+        return 11;
+    }
+    if !scattered_points() {
+        return 12;
+    }
+    if !compact_ranges(15) || !compact_ranges(16) || !compact_ranges(19) {
+        return 14;
+    }
+    if !long_chains(15) || !long_chains(16) || !long_chains(17) || !long_chains(19) {
+        return 13;
+    }
+    if !group_edges() {
+        return 15;
+    }
+    if !unindexed_points() {
+        return 16;
+    }
+    if !fingerprint_edges() {
+        return 17;
+    }
+    if !fingerprint_capacity() {
+        return 18;
+    }
+    print_str(
+        "Passed 131072 grid, 16512 mixed-domain, 128 drift, 392 clipped, 24576 boundary, 4608 point-transition, 272 clustered equality, 512 clustered, 1024 link-page, 36 first-key, 128 scattered point, 432 compact range, 16 long-chain, 288 grouped, 96 zero-slot and 328 fingerprint queries, plus shape and size checks.",
+    );
+    println();
+    0
+}
+
+// Full positive and negative blocks, partial banks, empty banks, a dense
+// key, duplicate hits across word and block boundaries, and a final bit.
+fn unindexed_points() -> bool {
+    let mut data = [[7u32; 4]; 1025];
+    data[0] = [0u32; 4];
+    data[63] = [91u32; 4];
+    data[64] = [91u32; 4];
+    data[255] = [u32::MAX; 4];
+    data[256] = [u32::MAX; 4];
+    data[511] = [0u32; 4];
+    data[512] = [91u32; 4];
+    data[1024] = [125u32; 4];
+    let mut pool = [[u64::MAX; 1563]; 1];
+    let mut state = [[0u32; 40]; 4];
+    let mut work = [u64::MAX; 4];
+    let splits = [0usize, 1, 63, 64, 65, 255, 256, 257, 512, 513, 1024, 1025];
+    let keys = [7u32, 0, 91, u32::MAX, 125, 1, 91, 7];
+    let mut k = 0usize;
+    while k < 96
+        invariant k <= 96
+        decreases 96 - k
+    {
+        let x = keys[k / 12];
+        let q = [x, x, 0, 0, 0, 0, 0, 0];
+        let ok = check(&data, splits[k % 12], 1, q, &mut state, &mut pool[0..0], &mut work);
+        if !ok {
+            return false;
+        }
+        k = k + 1;
+    }
+    true
+}
+// Two values in each distant tail. Probe below, on and above each edge
+// of the dense core, and each distinct value outside it.
+fn clipped(base: u32, cap: usize) -> bool
+    requires base >= 10000 && base <= 2147483648 && cap <= 19
+{
+    let top = 4294967295u32;
+    let mut data = [[0u32; 4]; 257];
+    let mut i = 0usize;
+    while i < 257
+        invariant i <= 257
+        decreases 257 - i
+    {
+        data[i] = [base + (i as u32) % 64, 0, 0, 0];
+        i = i + 1;
+    }
+    data[0] = [0, 0, 0, 0];
+    data[4] = [99, 0, 0, 0];
+    data[255] = [top - 8, 0, 0, 0];
+    data[256] = [top, 0, 0, 0];
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[0u64; 1563]; 19];
+    let mut work = [0u64; 4];
+    let ends = [
+        0u32,
+        1,
+        98,
+        99,
+        100,
+        base - 1,
+        base,
+        base + 1,
+        base + 63,
+        base + 64,
+        top - 9,
+        top - 8,
+        top - 7,
+        top,
+    ];
+    let mut k = 0usize;
+    while k < 196
+        invariant k <= 196
+        decreases 196 - k
+    {
+        let q = [ends[k / 14], ends[k % 14], 0, 0, 0, 0, 0, 0];
+        let ok = check(&data, 256, 1, q, &mut state, &mut pool[0..cap], &mut work);
+        if !ok {
+            return false;
+        }
+        k = k + 1;
+    }
+    true
+}
+
+// Exercise every seven-bit cut and its neighbors. Scatter complete
+// bins, their two endpoints and adjacent values on both sides of a bank
+// split. Only raw values enter the oracle, even for partial bins.
+fn edges(shift: u32, pool: &mut [[u64; 1563]]) -> bool
+    requires shift <= 26 && pool.len() <= 40
+{
+    let top = 4294967295u32;
+    // Vary the number of fields and include a fully occupied pool.
+    let n = if shift == 24 || (shift == 0 && pool.len() == 8) { 1usize } else { 4usize };
+    let low = (1u32 << shift) -% 1;
+    let mut data = [[0u32; 4]; 1025];
+    let mut i = 0usize;
+    while i < 1025
+        invariant i <= 1025
+        decreases 1025 - i
+    {
+        let suffix = if i < 256 {
+            0u32
+        } else if i < 512 {
+            low
+        } else if i < 768 {
+            low & 1
+        } else {
+            low & (low -% 1)
+        };
+        let x = ((157 * (i as u32)) % 256) <<% shift;
+        let v = x | suffix;
+        data[i] = [v, top - v, draw(v), (i as u32) % 64];
+        i = i + 1;
+    }
+    data[1024] = [0, top, 0, 0];
+    let mut state = [[0u32; 40]; 4];
+    let mut work = [0u64; 4];
+    let mut k = 0usize;
+    while k < 1024
+        invariant k <= 1024
+        decreases 1024 - k
+    {
+        let a = ((k / 4) as u32) <<% shift;
+        let b = a | low;
+        let mut q = [a, b, 0, top, 0, top, 0, top];
+        if k % 4 == 1 {
+            q[1] = a;
+        } else if k % 4 == 2 {
+            q[0] = b;
+        } else if k % 4 == 3 {
+            q[0] = if a == 0 { 0u32 } else { a - 1 };
+            q[1] = if b == top { top } else { b + 1 };
+            q[2] = top - b;
+            q[3] = top - a;
+            q[6] = 7;
+            q[7] = 56;
+        }
+        let ok = check(&data, 511, n, q, &mut state, &mut pool, &mut work);
+        if !ok {
+            return false;
+        }
+        k = k + 1;
+    }
+    true
+}
+
+fn boundaries() -> bool {
+    let sizes = [8usize, 15, 16, 24, 32, 40];
+    let mut pool = [[18446744073709551615u64; 1563]; 40];
+    let mut i = 0usize;
+    while i < 6
+        invariant i <= 6
+        decreases 6 - i
+    {
+        let cap = sizes[i];
+        if cap > 40 {
+            return false;
+        }
+        let a = edges(0, &mut pool[0..cap]);
+        let b = edges(24, &mut pool[0..cap]);
+        let c = edges(26, &mut pool[0..cap]);
+        let d = edges(25, &mut pool[0..cap]);
+        if !a || !b || !c || !d {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+// Coherent runs with one short interruption straddling the 512th ID.
+// Every input bank split preserves the same 1025 dense rows. The final
+// block has just one live bit. Repeat every request on the same state.
+fn clusters() -> bool {
+    let splits = [0usize, 1, 63, 64, 65, 255, 256, 257, 480, 511, 512, 513, 560, 768, 1024, 1025];
+    let top = 4294967295u32;
+    let mut data = [[0u32; 4]; 1025];
+    let mut i = 0usize;
+    while i < 1025
+        invariant i <= 1025
+        decreases 1025 - i
+    {
+        data[i] = if i >= 480 && i <= 560 { [top, 5, 12, 0] } else { [1u32, 5, 11, top] };
+        i = i + 1;
+    }
+    let mut pool = [[18446744073709551615u64; 1563]; 2];
+    let mut j = 0usize;
+    while j < 16
+        invariant j <= 16
+        decreases 16 - j
+    {
+        let bank = splits[j];
+        if bank > 1025 {
+            return false;
+        }
+        let n = 1 + j % 4;
+        let mut state = [[0u32; 40]; 4];
+        let mut work = [0u64; 4];
+        let mut k = 0usize;
+        while k < 32
+            invariant k <= 32
+            decreases 32 - k
+        {
+            let mode = k / 2;
+            let mut q = [0u32, top, 0, top, 0, top, 0, top];
+            if mode % 4 == 0 {
+                q[0] = top;
+            }
+            if mode % 4 == 1 {
+                q[1] = 1;
+            }
+            if mode % 4 == 2 {
+                q[0] = top;
+                q[1] = 0;
+            }
+            if mode >= 4 {
+                q[2] = 5;
+                q[3] = 5;
+            }
+            if mode >= 8 {
+                q[4] = 12;
+            }
+            if mode >= 12 {
+                q[7] = 0;
+            }
+            let ok = check(&data, bank, n, q, &mut state, &mut pool, &mut work);
+            if !ok {
+                return false;
+            }
+            k = k + 1;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+// Reuse a dirty workspace for a repeated hit, then a repeated miss.
+// Empty and unrestricted predicates must preserve the directory.
+// Check the capacity boundaries for links and the first-answer cache.
+fn first_points(cap: usize) -> bool
+    requires cap >= 17 && cap <= 19
+{
+    let mut data = [[0u32; 4]; 1025];
+    let mut seed = 7329u32;
+    let mut i = 0usize;
+    while i < 1025
+        invariant i <= 1025
+        decreases 1025 - i
+    {
+        seed = draw(seed);
+        data[i] = [if i % 97 == 0 || i == 1024 { 0u32 } else { seed >> 1 }, 0, 0, 0];
+        i = i + 1;
+    }
+    let mut pool = [[u64::MAX; 1563]; 19];
+    let mut j = 0usize;
+    while j < 2
+        invariant j <= 2
+        decreases 2 - j
+    {
+        let mut state = [[0u32; 40]; 4];
+        let mut work = [0u64; 4];
+        let key = if j == 0 { 0u32 } else { u32::MAX };
+        let mut k = 0usize;
+        while k < 6
+            invariant k <= 6
+            decreases 6 - k
+        {
+            let mut q = [key, key, 0, 0, 0, 0, 0, 0];
+            if k == 1 {
+                q[0] = 1;
+                q[1] = 0;
+            } else if k == 2 {
+                q[0] = 0;
+                q[1] = u32::MAX;
+            } else if k == 4 {
+                q[0] = 0;
+                q[1] = 90000;
+            }
+            let ok = check(&data, k * 205, 1, q, &mut state, &mut pool[0..cap], &mut work);
+            let evict = k == 4;
+            let slots = if cap == 17 { 1u64 } else { cap as u64 };
+            if !ok
+                || work[1] != (if k == 0 { 1217u64 } else if evict { 1025u64 } else { 0u64 })
+                || work[2] != (if k < 4 { slots } else { 8u64 })
+                || work[3] != (if evict { slots } else { 0u64 })
+                || (cap == 19 && k == 3 && work[0] != 0) {
+                return false;
+            }
+            k = k + 1;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+// Force identical low bits in one stream. In the other, deliberately
+// collide two full-width keys in the low 12 bits. Each lookup after
+// the first must use existing links even as the bank split moves.
+fn scattered_points() -> bool {
+    let mut data = [[0u32; 4]; 12505];
+    let mut pool = [[u64::MAX; 1563]; 19];
+    let mut j = 0usize;
+    while j < 2
+        invariant j <= 2
+        decreases 2 - j
+    {
+        let mut seed = 17931u32;
+        let mut i = 0usize;
+        while i < 12505
+            invariant i <= 12505
+            decreases 12505 - i
+        {
+            seed = draw(seed);
+            let v = if j == 0 { seed <<% 12 } else { seed };
+            data[i] = [
+                if i == 0 || i == 12504 { 0u32 } else if i == 6252 { 4096u32 } else { v },
+                0,
+                0,
+                0,
+            ];
+            i = i + 1;
+        }
+        let mut state = [[0u32; 40]; 4];
+        let mut work = [0u64; 4];
+        let mut k = 0usize;
+        while k < 64
+            invariant k <= 64
+            decreases 64 - k
+        {
+            let x = if k == 1 { 4096u32 } else if k % 7 == 0 { 0u32 } else { data[k * 183][0] };
+            let q = [x, x, 0, 0, 0, 0, 0, 0];
+            let split = if k == 0 { 6251usize } else { 191 * k };
+            let ok = check(&data, split, 1, q, &mut state, &mut pool, &mut work);
+            if !ok
+                || work[2] != 19
+                || work[3] != 0
+                || work[1] != (if k == 0 { 12697u64 } else { 0u64 })
+                || work[0] > 64
+                || (k > 0 && k % 7 == 0 && work[0] != 0) {
+                return false;
+            }
+            k = k + 1;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+// A misleading sample gives every observed value a different bucket.
+// All unsampled rows have the same key, including the last ID of each
+// full bank. An absent key in the same bucket must reject every row.
+fn long_chains(cap: usize) -> bool
+    requires cap >= 15 && cap <= 19 && cap != 18
+{
+    let mut left = [[0u32; 4]; 50000];
+    let mut right = [[0u32; 4]; 50000];
+    let mut i = 0usize;
+    while i < 192
+        invariant i <= 192
+        decreases 192 - i
+    {
+        let pair = i / 2;
+        let at = (pair * 100000 / 96 + (i % 2) * (64 + pair)) % 100000;
+        let high = if i % 2 == 0 { 0u32 } else { 0xf0000000u32 };
+        let v = [high | ((i + 1) as u32), 0, 0, 0];
+        if at < 50000 {
+            left[at] = v;
+        } else {
+            right[at - 50000] = v;
+        }
+        i = i + 1;
+    }
+    let keys = [0u32, 4096, 1, 0];
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[u64::MAX; 1563]; 19];
+    let mut work = [0u64; 4];
+    let mut k = 0usize;
+    while k < 4
+        invariant k <= 4
+        decreases 4 - k
+    {
+        let x = keys[k];
+        let q = [x, x, 0, 0, 0, 0, 0, 0];
+        let mut out = [u64::MAX; 1563];
+        let ok = online::select(
+            &left,
+            &right,
+            1,
+            q,
+            &mut state,
+            &mut pool[0..cap],
+            &mut out,
+            &mut work,
+        );
+        let slots = if cap == 19 { 19u64 } else if cap == 15 { 8u64 } else { 16u64 };
+        let links = if k < 2 { 99808u64 } else if k == 2 { 1u64 } else { 0u64 };
+        let prints = if k == 1 { 0u64 } else if k == 2 { 256u64 } else { 100000u64 };
+        if !ok
+            || work[2] != slots
+            || work[3] != 0
+            || work[1] != (if k == 0 { 100192u64 } else { 0u64 })
+            || (cap == 19 && work[0] != links)
+            || (cap == 15 && work[0] > 100000)
+            || ((cap == 16 || cap == 17) && work[0] != prints) {
+            return false;
+        }
+        let mut id = 0usize;
+        while id < 100032
+            invariant id <= 100032
+            decreases 100032 - id
+        {
+            let actual = (out[id / 64] >> ((id % 64) as u32)) & 1;
+            let want = if id < 50000 {
+                left[id][0] == x
+            } else if id < 100000 {
+                right[id - 50000][0] == x
+            } else {
+                false
+            };
+            if (actual != 0) != want {
+                return false;
+            }
+            id = id + 1;
+        }
+        k = k + 1;
+    }
+    true
+}
+
+// Test both sides of every reachable capacity limit. The two banks
+// share data, so the final key also occurs once in the first bank.
+// Flipping just its top bit gives a miss with the same fingerprint.
+fn fingerprint_capacity() -> bool {
+    let mut data = [[0u32; 4]; 50000];
+    let mut pool = [[u64::MAX; 1563]; 15];
+    let mut seed = 33791u32;
+    let mut i = 0usize;
+    while i < 50000
+        invariant i <= 50000
+        decreases 50000 - i
+    {
+        seed = draw(seed);
+        data[i] = [(seed & 0xffff0000u32) | (i as u32), 0, 0, 0];
+        i = i + 1;
+    }
+    let mut j = 0usize;
+    while j < 24
+        invariant j <= 24
+        decreases 24 - j
+    {
+        let cap = 8 + j / 3;
+        let size = cap * 6252 + j % 3 - 1;
+        if size <= 50000 || size > 100000 || cap > 15 {
+            return false;
+        }
+        let tail = size - 50000;
+        let words = (size + 63) / 64;
+        let fits = j % 3 != 2;
+        let mut state = [[0u32; 40]; 4];
+        let mut work = [0u64; 4];
+        let mut k = 0usize;
+        while k < 3
+            invariant k <= 3
+            decreases 3 - k
+        {
+            let x = data[tail - 1][0] ^ (if k == 1 { 0x80000000u32 } else { 0u32 });
+            let mut actual = [u64::MAX; 1563];
+            let ok = online::select(
+                &data,
+                &data[0..tail],
+                1,
+                [x, x, 0, 0, 0, 0, 0, 0],
+                &mut state,
+                &mut pool[0..cap],
+                &mut actual[0..words],
+                &mut work,
+            );
+            if !ok
+                || (state[0][34] == 4) != fits
+                || work[1] != (if k == 0 { (size as u64) + 192 } else { 0u64 })
+                || work[2] != (if fits { cap as u64 } else { 8u64 })
+                || work[3] != 0 {
+                return false;
+            }
+            let mut w = 0usize;
+            while w < words
+                invariant w <= words
+                decreases words - w
+            {
+                let mut expected = 0u64;
+                if k != 1 && w == (tail - 1) / 64 {
+                    expected = 1u64 << (((tail - 1) % 64) as u32);
+                }
+                if k != 1 && w == (size - 1) / 64 {
+                    expected = 1u64 << (((size - 1) % 64) as u32);
+                }
+                if actual[w] != expected {
+                    return false;
+                }
+                w = w + 1;
+            }
+            k = k + 1;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+// Exercise a seam in a full block, the 108-row tail of a page, and a
+// page with only one row. Reuse dirty slots across different first keys.
+fn fingerprint_edges() -> bool {
+    let mut data = [[0u32; 4]; 12505];
+    let mut seed = 31973u32;
+    let mut i = 0usize;
+    while i < 12505
+        invariant i <= 12505
+        decreases 12505 - i
+    {
+        seed = draw(seed);
+        data[i] = [seed, 0, 0, 0];
+        i = i + 1;
+    }
+    data[0] = [0u32; 4];
+    data[255] = [65536u32; 4];
+    data[256] = [0u32; 4];
+    data[6143] = [u32::MAX; 4];
+    data[6144] = [65535u32; 4];
+    data[6251] = [0u32; 4];
+    data[6252] = [65536u32; 4];
+    data[12504] = [u32::MAX; 4];
+    let splits = [
+        0usize,
+        1,
+        63,
+        127,
+        255,
+        256,
+        257,
+        6143,
+        6144,
+        6145,
+        6251,
+        6252,
+        6253,
+        12503,
+        12504,
+        12505,
+    ];
+    let keys = [0u32, 65536, 131072, 65535, u32::MAX, 4294901760, 1, 77];
+    let mut pool = [[u64::MAX; 1563]; 8];
+    let mut j = 0usize;
+    while j < 16
+        invariant j <= 16
+        decreases 16 - j
+    {
+        let mut state = [[0u32; 40]; 4];
+        let mut work = [u64::MAX; 4];
+        let mut k = 0usize;
+        while k < 16
+            invariant k <= 16
+            decreases 16 - k
+        {
+            let x = if k == 9 { data[6253 + j][0] } else { keys[(j + k) % 8] };
+            let mut q = [x, x, 0, 0, 0, 0, 0, 0];
+            if k == 10 {
+                q[0] = 1;
+                q[1] = 0;
+            } else if k == 11 {
+                q[0] = 0;
+                q[1] = u32::MAX;
+            } else if k == 14 {
+                q[0] = 42;
+                q[1] = 100000;
+            }
+            let seam = splits[(j + k) % 16];
+            let ok = check(&data, seam, 1, q, &mut state, &mut pool, &mut work);
+            if !ok
+                || work[1] != (if k == 0 { 12697u64 } else if k == 14 { 12505u64 } else { 0u64 })
+                || work[2] != (if k < 14 { 3u64 } else { 8u64 })
+                || work[3] != (if k == 14 { 3u64 } else { 0u64 })
+                || (k < 14 && state[0][34] != 4) {
+                return false;
+            }
+            k = k + 1;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+// Reuse point chains for duplicate hits, misses, and unrestricted reads.
+// A subsequent nontrivial range must evict the chains before packing.
+fn points(cap: usize) -> bool
+    requires cap >= 18 && cap <= 40
+{
+    let slots = if cap > 18 { 19u64 } else { 18u64 };
+    // Force a bucket collision with 67. The full value must decide the hit.
+    let mut other = 67u32;
+    let mut pos = 1u32;
+    while pos < 32768
+        invariant pos <= 32768
+        decreases 32768 - pos
+    {
+        let x = pos;
+        if x != 67 && (x *% 2654435761u32) >> 20 == (67u32 *% 2654435761u32) >> 20 {
+            other = x;
+        }
+        pos = pos + 1;
+    }
+    if other == 67 {
+        return false;
+    }
+    let mut data = [[0u32; 4]; 1025];
+    let mut seed = 7329u32;
+    let mut i = 0usize;
+    while i < 1025
+        invariant i <= 1025
+        decreases 1025 - i
+    {
+        seed = draw(seed);
+        data[i] = [if i % 7 == 0 { 67u32 } else if i % 13 == 0 { other } else { seed }, 0, 0, 0];
+        i = i + 1;
+    }
+    let mut pool = [[18446744073709551615u64; 1563]; 40];
+    let mut j = 0usize;
+    while j < 12
+        invariant j <= 12
+        decreases 12 - j
+    {
+        let size = 1025 - j % 3;
+        let bank = if j % 4 == 0 { 0usize } else if j % 4 == 1 { size } else { 512 + j };
+        let mut state = [[0u32; 40]; 4];
+        let mut work = [0u64; 4];
+        let mut k = 0usize;
+        while k < 64
+            invariant k <= 64
+            decreases 64 - k
+        {
+            let v = data[(k * 227) % size];
+            let x = if k % 5 == 1 { 4294967295u32 } else { v[0] };
+            let mut q = [x, x, 0, 0, 0, 0, 0, 0];
+            if k == 4 {
+                q[0] = 0;
+                q[1] = 4294967295;
+            }
+            if k == 5 {
+                q[0] = 1;
+                q[1] = 0;
+            }
+            if k == 48 {
+                q[0] = 80;
+                q[1] = 30000000;
+            }
+            let split = if k % 2 == 0 { bank } else { size - bank };
+            let ok = check(&data[0..size], split, 1, q, &mut state, &mut pool[0..cap], &mut work);
+            if !ok
+                || (k == 0 && work[1] != (size as u64) + 192)
+                || (k < 48 && (work[2] != slots || work[3] != 0))
+                || (k >= 48 && work[2] != 8)
+                || (k == 48 && (work[3] != slots || work[1] != size as u64))
+                || (k > 0 && k != 48 && work[1] != 0) {
+                return false;
+            }
+            k = k + 1;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+// Rebuild over a stale pool with each storage seam on or just before a
+// link-page boundary. Alternate the split after construction. Duplicate
+// runs cross pages and exercise ordered inserts into the same bucket.
+fn link_pages() -> bool {
+    let mut data = [[0u32; 4]; 50000];
+    let mut seed = 237713u32;
+    let mut i = 0usize;
+    while i < 50000
+        invariant i <= 50000
+        decreases 50000 - i
+    {
+        seed = draw(seed);
+        let p = i % 3126;
+        let x = if p < 8 || p >= 3124 {
+            0u32
+        } else if p == 8 || i == 49999 {
+            u32::MAX
+        } else {
+            seed
+        };
+        data[i] = [x, 0, 0, 0];
+        i = i + 1;
+    }
+    let mut pool = [[u64::MAX; 1563]; 18];
+    let mut j = 0usize;
+    while j < 32
+        invariant j <= 32
+        decreases 32 - j
+    {
+        let seam = if j == 0 {
+            0usize
+        } else if j == 1 {
+            50000usize
+        } else {
+            3126 * (j / 2) -% (j % 2)
+        };
+        if seam > 50000 {
+            return false;
+        }
+        let mut state = [[0u32; 40]; 4];
+        let mut work = [0u64; 4];
+        let mut k = 0usize;
+        while k < 32
+            invariant k <= 32
+            decreases 32 - k
+        {
+            let split = if k % 2 == 0 { seam } else { 50000 - seam };
+            let at = 3126 * (k / 2) + 9 + (k % 2) * 3090;
+            let x = if k == 0 { 0u32 } else if k == 1 { u32::MAX } else { data[at][0] };
+            let q = [x, x, 0, 0, 0, 0, 0, 0];
+            let ok = check(&data, split, 1, q, &mut state, &mut pool, &mut work);
+            if !ok || work[2] != 18 || work[1] != (if k == 0 { 50192u64 } else { 0u64 }) {
+                return false;
+            }
+            k = k + 1;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+// Keep a stale pool and stale output. Revisit points after interleaved
+// ranges, fill and wrap the ring, and repeat a point whose two endpoints
+// are too far apart to cache. The row split straddles a bitmap word.
+fn nearby_points() -> bool {
+    let mut data = [[0u32; 4]; 16387];
+    let mut i = 0usize;
+    while i < 16387
+        invariant i <= 16387
+        decreases 16387 - i
+    {
+        let x = if i == 1 || i == 16385 {
+            9u32
+        } else if i == 16386 {
+            u32::MAX
+        } else {
+            (i / 500) as u32
+        };
+        data[i] = [x, 0, 0, 0];
+        i = i + 1;
+    }
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[u64::MAX; 1563]; 2];
+    let mut work = [0u64; 4];
+    let mut k = 0usize;
+    while k < 272
+        invariant k <= 272
+        decreases 272 - k
+    {
+        let x = ((k / 4 + 1) % 34) as u32;
+        let value = if x == 33 { u32::MAX } else { x };
+        let q = if k % 4 == 1 {
+            [x, x + 2, 0, 0, 0, 0, 0, 0]
+        } else if k % 8 == 2 {
+            [0u32, u32::MAX, 0, 0, 0, 0, 0, 0]
+        } else if k % 8 == 6 {
+            [1u32, 0, 0, 0, 0, 0, 0, 0]
+        } else {
+            [value, value, 4, 0, 0, 0, 0, 0]
+        };
+        let mut mask = [u64::MAX; 257];
+        let ok = online::select(
+            &data[0..8193],
+            &data[8193..16387],
+            1,
+            q,
+            &mut state,
+            &mut pool,
+            &mut mask,
+            &mut work,
+        );
+        if !ok || work[2] != 2 || work[3] != 0 || (k > 0 && work[1] != 0) {
+            return false;
+        }
+        if k % 4 == 3 && (x < 9 || x > 17) && work[0] != 0 {
+            return false;
+        }
+        let mut id = 0usize;
+        while id < 16448
+            invariant id <= 16448
+            decreases 16448 - id
+        {
+            let want = id < 16387 && q[0] <= data[id][0] && data[id][0] <= q[1];
+            let got = (mask[id / 64] & (1u64 << ((id % 64) as u32))) != 0;
+            if want != got {
+                return false;
+            }
+            id = id + 1;
+        }
+        k = k + 1;
+    }
+    true
+}
+
+// Three complete groups and a one-row tail. Place the only high value
+// in the partial group, and move the storage seam across group edges.
+fn group_edges() -> bool {
+    let mut data = [[0u32; 4]; 12289];
+    let mut i = 0usize;
+    while i < 12289
+        invariant i <= 12289
+        decreases 12289 - i
+    {
+        let x = i as u32;
+        data[i] = [x, 12288 - x, 0, 0];
+        i = i + 1;
+    }
+    data[12288] = [u32::MAX, 4096, 0, 0];
+    let ends = [0u32, 1, 4095, 4096, 4097, 8191, 8192, 8193, 12287, 12288, u32::MAX - 1, u32::MAX];
+    let mut pool = [[u64::MAX; 1563]; 2];
+    let mut n = 1usize;
+    while n <= 2
+        invariant n >= 1 && n <= 3
+        decreases 3 - n
+    {
+        let mut state = [[0u32; 40]; 4];
+        let mut work = [0u64; 4];
+        let mut k = 0usize;
+        while k < 144
+            invariant k <= 144
+            decreases 144 - k
+        {
+            let mut q = [ends[k / 12], ends[k % 12], 0, u32::MAX, 0, 0, 0, 0];
+            if k % 2 == 1 {
+                q[2] = 4096;
+                q[3] = 8192;
+            }
+            let seam = 4095 + 4096 * (k % 2) + k % 3;
+            let ok = check(&data, seam, n, q, &mut state, &mut pool, &mut work);
+            if !ok || state[0][34] != 1 || work[1] != (if k == 0 { 12481u64 } else { 0u64 }) {
+                return false;
+            }
+            k = k + 1;
+        }
+        n = n + 1;
+    }
+    true
+}
+
+// A dispersed, moderate-width column with outliers at each end.
+// Vary the bank split and cross both saturated buckets after a point.
+fn compact_ranges(cap: usize) -> bool
+    requires cap >= 15 && cap <= 19
+{
+    let mut data = [[0u32; 4]; 1025];
+    let mut seed = 75413u32;
+    let mut i = 0usize;
+    while i < 1025
+        invariant i <= 1025
+        decreases 1025 - i
+    {
+        seed = draw(seed);
+        data[i] = [100000 + seed % 12000, 0, 0, 0];
+        i = i + 1;
+    }
+    data[0] = [0, 0, 0, 0];
+    data[99] = [105672, 0, 0, 0];
+    data[511] = [17, 0, 0, 0];
+    data[512] = [u32::MAX - 9, 0, 0, 0];
+    data[1024] = [u32::MAX, 0, 0, 0];
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[u64::MAX; 1563]; 19];
+    let mut work = [0u64; 4];
+    let ends = [
+        105672u32,
+        0,
+        1,
+        16,
+        17,
+        18,
+        100000,
+        111999,
+        112000,
+        u32::MAX - 10,
+        u32::MAX - 9,
+        u32::MAX,
+    ];
+    let mut k = 0usize;
+    while k < 144
+        invariant k <= 144
+        decreases 144 - k
+    {
+        let q = [ends[k / 12], ends[k % 12], 0, 0, 0, 0, 0, 0];
+        let ok = check(&data, 511 + k, 1, q, &mut state, &mut pool[0..cap], &mut work);
+        if !ok
+            || work[1] != (if k == 0 { 1217u64 } else { 0u64 })
+            || work[2] != (if cap >= 16 { 16u64 } else { 8u64 })
+            || work[3] != 0 {
+            return false;
+        }
+        k = k + 1;
+    }
+    true
+}

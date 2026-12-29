@@ -4,6 +4,9 @@ use crate::test_utils::{FaultBackend, LocalKeyProvider, ManualClock, TestDiskMem
 use std::collections::BTreeSet;
 use std::ops::Bound;
 
+#[cfg(feature = "makoto-pages")]
+mod makoto_bench;
+
 const SPACE: &str = "kasumi.app.pages";
 
 /// Seeded xorshift; a failing seed reproduces exactly.

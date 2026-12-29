@@ -8,7 +8,7 @@ from rust_source import body, read, reviewed_body, tokens, write_or_check
 FENCES = {
     ('kasumi-types/src/query', 'fn deserialize<', "impl<'de> Deserialize<'de> for Sort"): 'ae435214ded9de2a0f1b4ce10fdf4ba353e7f43102d0473f91734bf0fc3114e7',
     ('kasumi-query/src/lib', 'fn execute_in<', None): '40c75cd652df540a4549e8688da05ce98c7d7481290530cc31af210573d6a5fc',
-    ('kasumi-query/src/lib', 'fn order<', None): '194234b233f25fd180f50a0d6510215743e607eb23b4226ad143c739dae65e56',
+    ('kasumi-query/src/lib', 'fn order<', None): '7e53be8abafe1f9c721f0fd6278bdafe85302a11f43d64da826c8dc512527b89',
     ('kasumi-query/src/scalar', 'pub(crate) fn scalar(', None): 'd1e5980e37da0b7401f3a4bbfdef6bb00efe8ffbeb7daf7657b83e70b53622e3',
     ('kasumi-query/src/scalar', 'pub(crate) enum Scalar', None): '3aae37d71223c10b1f6796980b61a464a69ac8771bf161b2521dfcef9d9e00d0',
     ('kasumi-query/src/cancellation', 'pub(crate) fn sort<', None): 'aa1440e934e8f9d4e769044c97f2e5946b59ffc05bf1fad7147a5ebe420c6621',
@@ -35,7 +35,9 @@ def generate():
     sequence(sort,"for (position, id) in candidates.iter().enumerate()", "for (sort, kind) in request.sort.iter().zip(sort_kinds)", "scalar::query_scalar(",
              "allocation::pointer(&document.body, &sort.field)", "keys.push(key)", "ordered.push(OrderedRow", "cancellation::sort(",
              "left.keys.iter().zip(&right.keys).zip(&request.sort)", "let ordering = a.cmp(b)", "if order.direction == Direction::Desc",
-             "ordering.reverse()", "if !ordering.is_eq()", "return ordering", "if request.sort.is_empty() { let rank", "left.id.cmp(right.id)")
+             "ordering.reverse()", "if !ordering.is_eq()", "return ordering",
+             "if request.sort.is_empty() { return rank::query_compare(left.score, left.id, right.score, right.id); }",
+             "left.id.cmp(right.id)")
     sequence(checked(q+"scalar","pub(crate) fn scalar("), "return Ok(Scalar::Missing)", "return Ok(Scalar::Null)", "ScalarType::Decimal",
              "Ok(Scalar::Number(decimal(text)?))", "Ok(Scalar::String(", "Ok(Scalar::Number(decimal(n.as_str())?))", "Ok(Scalar::Boolean(*b))")
     variants = checked(q+"scalar","pub(crate) enum Scalar")

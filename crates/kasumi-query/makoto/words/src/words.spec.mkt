@@ -1,0 +1,30 @@
+pub fn join(first: u32, last: u32) -> u64
+    ensures result == (((first as u64) << 32) | (last as u64));
+example join(0, 0) == 0;
+example join(1, 0) == 4294967296;
+example join(0, 4294967295) == 4294967295;
+example join(4294967295, 4294967295) == 18446744073709551615;
+example join(1, 2) != 8589934593;
+
+pub fn word(left: u64, right: u64) -> u8
+    ensures result <= 2
+    ensures result == 0 <==> left < right
+    ensures result == 1 <==> left == right
+    ensures result == 2 <==> left > right;
+example word(0, 0) == 1;
+example word(0, 18446744073709551615) == 0;
+example word(9223372036854775808, 9223372036854775807) == 2;
+example word(18446744073709551615, 18446744073709551615) == 1;
+example word(1, 0) != 0;
+
+pub fn pair(left: u64, tail: u64, right: u64, end: u64) -> u8
+    ensures result <= 2
+    ensures result == 0 <==> left < right || (left == right && tail < end)
+    ensures result == 1 <==> left == right && tail == end
+    ensures result == 2 <==> left > right || (left == right && tail > end);
+example pair(0, 18446744073709551615, 1, 0) == 0;
+example pair(1, 0, 0, 18446744073709551615) == 2;
+example pair(1, 2, 1, 2) == 1;
+example pair(1, 0, 1, 1) == 0;
+example pair(1, 9223372036854775808, 1, 9223372036854775807) == 2;
+example pair(0, 0, 0, 1) != 1;

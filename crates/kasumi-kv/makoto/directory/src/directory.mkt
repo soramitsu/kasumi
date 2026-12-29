@@ -1,0 +1,1541 @@
+//! Directory pages of the key-value store: validation, entry search and rank
+//! selection. `directory.spec.mkt` states the results.
+//!
+//! A page is a 64-byte header and its entries in key order. An entry is a key
+//! and the 32 bytes of a value or the 56 bytes of a child. Positions are 32-bit
+//! so that widened sums cannot wrap. Some guards repeat what a contract gives.
+//! They let the C compiler drop the bounds fallback of the reads after them.
+
+// Little-endian loads. Each one first repeats its precondition, so that the C
+// compiler drops the bounds fallback of every byte and merges the bytes.
+#[inline(always)]
+fn half(page: &[u8], at: usize) -> u64
+    requires page.len() <= 16384 && at as int + 2 <= page.len()
+    ensures result == half_at(page@, at as int)
+    ensures result <= 65535
+{
+    if at + 2 > page.len() {
+        return 0;
+    }
+    let low = page[at] as u64;
+    let high = page[at + 1] as u64;
+    assert low == byte(page@, at as int);
+    assert high == byte(page@, at as int + 1);
+    low | (high << 8)
+}
+
+#[inline(always)]
+fn quad(page: &[u8], at: usize) -> u64
+    requires page.len() <= 16384 && at as int + 4 <= page.len()
+    ensures result == quad_at(page@, at as int)
+    ensures result <= 4294967295
+{
+    if at + 4 > page.len() {
+        return 0;
+    }
+    half(&page, at) | (half(&page, at + 2) << 16)
+}
+
+#[inline(always)]
+fn word(page: &[u8], at: usize) -> u64
+    requires page.len() <= 16384 && at as int + 8 <= page.len()
+    ensures result == word_at(page@, at as int)
+{
+    if at + 8 > page.len() {
+        return 0;
+    }
+    quad(&page, at) | (quad(&page, at + 4) << 32)
+}
+
+// The lengths of the table and the row of the key at `at`, 16 bits each.
+#[inline(always)]
+fn lengths(page: &[u8], at: u32) -> u32
+    requires page.len() <= 16384 && at as int + 4 <= page.len()
+    ensures result % 65536 == half_at(page@, at as int)
+    ensures result / 65536 == half_at(page@, at as int + 2)
+{
+    quad(&page, at as usize) as u32
+}
+
+#[inline(always)]
+fn continues(byte: u8) -> bool
+    ensures result == (128 <= byte && byte <= 191)
+{
+    128 <= byte && byte <= 191
+}
+
+// The width of the UTF-8 scalar at `i`, or zero.
+#[inline(always)]
+fn character(page: &[u8], i: usize, end: usize) -> usize
+    requires page.len() <= 16384 && i < end && end <= page.len()
+    ensures result == scalar(page@, i as int, end as int)
+    ensures i as int + result as int <= end as int
+{
+    let first = page[i];
+    assert first == peek(page@, i as int, end as int);
+    if first < 128 {
+        return 1;
+    }
+    if first < 194 || first > 244 || i + 2 > end || !continues(page[i + 1]) {
+        return 0;
+    }
+    if first < 224 {
+        return 2;
+    }
+    let second = page[i + 1];
+    if i + 3 > end || !continues(page[i + 2]) {
+        return 0;
+    }
+    if first < 240 {
+        if first == 224 && second < 160 || first == 237 && second >= 160 {
+            return 0;
+        }
+        return 3;
+    }
+    if i + 4 > end || !continues(page[i + 3]) {
+        return 0;
+    }
+    if first == 240 && second < 144 || first == 244 && second >= 144 {
+        return 0;
+    }
+    4
+}
+
+// Whether the bytes from `at` to `end` are UTF-8.
+fn text(page: &[u8], at: usize, end: usize) -> bool
+    requires page.len() <= 16384 && at <= end && end <= page.len()
+    ensures result == utf8(page@, at as int, end as int)
+{
+    let mut i = at;
+    while i < end
+        invariant at <= i && i <= end
+        invariant utf8(page@, at as int, end as int) == utf8(page@, i as int, end as int)
+        decreases end - i
+    {
+        let step = character(&page, i, end);
+        if step == 0 {
+            proof {
+                utf8_stop(page@, i as int, end as int);
+            }
+            return false;
+        }
+        proof {
+            utf8_next(page@, i as int, end as int);
+        }
+        i += step;
+    }
+    true
+}
+
+// Whether `n` bytes at `a` equal those at `b`.
+#[inline(always)]
+fn equal(left: &[u8], a: u32, right: &[u8], b: u32, n: u32) -> bool
+    requires left.len() <= 16384 && right.len() <= 16384
+    requires a as int + n as int <= left.len()
+    requires b as int + n as int <= right.len()
+    ensures result == same(left@, a as int, right@, b as int, n as int)
+{
+    let p = a as usize;
+    let q = b as usize;
+    let m = n as usize;
+    let mut i: usize = 0;
+    while i < m
+        invariant i <= m
+        invariant order(left@, a as int, right@, b as int, n as int, 1)
+            == order(
+                left@,
+                a as int + i as int,
+                right@,
+                b as int + i as int,
+                n as int - i as int,
+                1,
+            )
+        decreases m - i
+    {
+        let x = left[p + i];
+        let y = right[q + i];
+        assert x == byte(left@, a as int + i as int);
+        assert y == byte(right@, b as int + i as int);
+        if x != y {
+            return false;
+        }
+        proof {
+            order_next(
+                left@,
+                a as int + i as int,
+                right@,
+                b as int + i as int,
+                n as int - i as int,
+                1,
+            );
+        }
+        i += 1;
+    }
+    true
+}
+
+// How the `an` bytes at `a` sort against the `bn` bytes at `b`.
+#[inline(always)]
+fn sort(left: &[u8], a: u32, an: u32, right: &[u8], b: u32, bn: u32) -> u32
+    requires left.len() <= 16384 && right.len() <= 16384
+    requires a as int + an as int <= left.len()
+    requires b as int + bn as int <= right.len()
+    ensures result == rank(left@, a as int, an as int, right@, b as int, bn as int)
+    ensures result <= 2
+{
+    let tie: u32 = if an < bn { 0 } else if an == bn { 1 } else { 2 };
+    let n: u32 = if an < bn { an } else { bn };
+    let p = a as usize;
+    let q = b as usize;
+    let m = n as usize;
+    let mut i: usize = 0;
+    while i < m
+        invariant i <= m
+        invariant order(left@, a as int, right@, b as int, n as int, tie as int)
+            == order(
+                left@,
+                a as int + i as int,
+                right@,
+                b as int + i as int,
+                n as int - i as int,
+                tie as int,
+            )
+        decreases m - i
+    {
+        let x = left[p + i];
+        let y = right[q + i];
+        assert x == byte(left@, a as int + i as int);
+        assert y == byte(right@, b as int + i as int);
+        if x != y {
+            return if x < y { 0 } else { 2 };
+        }
+        proof {
+            order_next(
+                left@,
+                a as int + i as int,
+                right@,
+                b as int + i as int,
+                n as int - i as int,
+                tie as int,
+            );
+        }
+        i += 1;
+    }
+    tie
+}
+
+// How the key at `x`, with a table of `n` and a row of `m` bytes, sorts against
+// a table and a row. `shared` says that the tables are known to be equal.
+#[inline(always)]
+fn compare(
+    page: &[u8],
+    x: u32,
+    n: u32,
+    m: u32,
+    names: &[u8],
+    y: u32,
+    yn: u32,
+    rows: &[u8],
+    z: u32,
+    zn: u32,
+    kind: u32,
+    shared: bool,
+) -> u32
+    requires page.len() <= 16384 && names.len() <= 16384 && rows.len() <= 16384
+    requires x as int + 5 + n as int + m as int <= page.len()
+    requires y as int + yn as int <= names.len()
+    requires z as int + zn as int <= rows.len()
+    requires n == half_at(page@, x as int)
+    requires m == half_at(page@, x as int + 2)
+    requires shared ==> n == yn && same(page@, x as int + 5, names@, y as int, yn as int)
+    ensures result
+        == key_rank(
+            page@,
+            x as int,
+            names@,
+            y as int,
+            yn as int,
+            rows@,
+            z as int,
+            zn as int,
+            kind as int,
+        )
+    ensures result <= 2
+{
+    let named = if shared { 1 } else { sort(&page, x + 5, n, &names, y, yn) };
+    assert named == rank(page@, x as int + 5, n as int, names@, y as int, yn as int);
+    if named != 1 {
+        return named;
+    }
+    let held = page[x as usize + 4] as u32;
+    assert held == byte(page@, x as int + 4);
+    if held < kind {
+        return 0;
+    }
+    if held > kind {
+        return 2;
+    }
+    sort(&page, x + 5 + n, m, &rows, z, zn)
+}
+
+// Checks the header fields that the format fixes.
+#[inline(always)]
+fn starts(page: &[u8], group: &[u8]) -> bool
+    requires 64 <= page.len() && page.len() <= 16384 && group.len() == 16
+    ensures result == headed(page@, group@)
+{
+    if word(&page, 0) != 5417066523289403723 || word(&page, 8) != 3616443484875605078 {
+        return false;
+    }
+    if quad(&page, 16) != 2 || quad(&page, 60) != 0 {
+        return false;
+    }
+    let reserved = page[45];
+    assert reserved == byte(page@, 45);
+    reserved == 0 && equal(&page, 20, &group, 0, 16)
+}
+
+// Whether every byte from `from` onwards is zero. The cursor moves before the
+// test so that the compiler can skip 64 zero bytes at a time.
+#[inline(always)]
+fn empty(page: &[u8], from: usize) -> bool
+    requires page.len() <= 16384 && from <= page.len()
+    ensures result == clear(page@, from as int)
+{
+    let mut i = from;
+    while i < page.len()
+        invariant from <= i && i <= page.len()
+        invariant forall |j in from as int..i as int| page[j] == 0
+        decreases page.len() - i
+    {
+        let x = page[i];
+        i += 1;
+        if x != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+// The first failure in the value at `v` of a leaf entry.
+#[inline(always)]
+fn value(page: &[u8], v: usize, kind: u32, generation: u64) -> u32
+    requires page.len() <= 16384 && v as int + 32 <= page.len()
+    ensures result == value_status(page@, v as int, kind as int, generation as int)
+{
+    if v + 32 > page.len() {
+        return 0;
+    }
+    let version = word(&page, v);
+    let segment = word(&page, v + 8);
+    let offset = word(&page, v + 16);
+    if kind == 0 {
+        if segment != 0 || offset != 0 || word(&page, v + 24) != 0 {
+            return 9;
+        }
+    } else {
+        let length = quad(&page, v + 24);
+        if segment == 0 || length > 41943040 || offset < 116 || offset > 67108864 - length {
+            return 10;
+        }
+    }
+    if version == 0 || version > generation {
+        return 11;
+    }
+    0
+}
+
+// The first failure in the child at `v` of a branch entry.
+#[inline(always)]
+fn child(page: &[u8], v: usize, total: u64) -> u32
+    requires page.len() <= 16384 && v as int + 56 <= page.len()
+    ensures result == child_status(page@, v as int, total as int)
+{
+    if v + 56 > page.len() {
+        return 0;
+    }
+    let arena = word(&page, v);
+    if arena == 0 || arena == u64::MAX || word(&page, v + 8) == u64::MAX {
+        return 12;
+    }
+    let held = word(&page, v + 48);
+    if held == 0 {
+        return 13;
+    }
+    if held > u64::MAX - total {
+        return 14;
+    }
+    0
+}
+
+// The first failure in the key at `pos`. A table name that equals the one of the
+// entry before it is UTF-8 because that one is.
+#[inline(always)]
+fn key(page: &[u8], used: u32, pos: u32, n: u32, m: u32, kind: u32, shared: bool) -> u32
+    requires page.len() <= 16384 && used as int <= page.len() && pos as int + 5 <= used as int
+    requires n == half_at(page@, pos as int) && n <= 65535
+    requires m == half_at(page@, pos as int + 2) && m <= 65535
+    requires kind == byte(page@, pos as int + 4)
+    requires shared ==> utf8(page@, pos as int + 5, pos as int + 5 + n as int)
+    ensures result == key_status(page@, used as int, pos as int)
+{
+    if pos + 5 + n + m > used {
+        return 5;
+    }
+    if n < 1 || n > 1024 || m > 4096 {
+        return 5;
+    }
+    if kind > 1 {
+        return 5;
+    }
+    if kind == 0 && m != 0 {
+        return 5;
+    }
+    if !shared && !text(&page, pos as usize + 5, pos as usize + 5 + n as usize) {
+        return 6;
+    }
+    0
+}
+
+// Whether the key at `prior` sorts strictly before the key at `pos` with a table
+// of `n` and a row of `m` bytes.
+#[inline(always)]
+fn follows(
+    page: &[u8],
+    prior: u32,
+    pn: u32,
+    pm: u32,
+    pos: u32,
+    n: u32,
+    m: u32,
+    kind: u32,
+    shared: bool,
+) -> bool
+    requires page.len() <= 16384
+    requires prior as int + 5 + pn as int + pm as int <= page.len()
+    requires pos as int + 5 + n as int + m as int <= page.len()
+    requires pn == half_at(page@, prior as int)
+    requires pm == half_at(page@, prior as int + 2)
+    requires n == half_at(page@, pos as int)
+    requires m == half_at(page@, pos as int + 2)
+    requires kind == byte(page@, pos as int + 4)
+    requires shared ==> pn == n && same(page@, prior as int + 5, page@, pos as int + 5, n as int)
+    ensures result == rises(page@, prior as int, pos as int)
+{
+    compare(&page, prior, pn, pm, &page, pos + 5, n, &page, pos + 5 + n, m, kind, shared) == 0
+}
+
+// The first failure after the key at `pos`, which ends at `end`.
+#[inline(always)]
+fn body(
+    page: &[u8],
+    used: u32,
+    leaf: bool,
+    generation: u64,
+    pos: u32,
+    end: u32,
+    kind: u32,
+    total: u64,
+    prior: u32,
+    risen: bool,
+) -> u32
+    requires page.len() <= 16384 && used as int <= page.len() && end <= used
+    requires end == key_end(page@, pos as int)
+    requires kind == byte(page@, pos as int + 4)
+    requires risen == (prior == 0 || rises(page@, prior as int, pos as int))
+    ensures result
+        == body_status(
+            page@,
+            used as int,
+            leaf,
+            generation as int,
+            pos as int,
+            prior as int,
+            total as int,
+        )
+{
+    let wide: u32 = if leaf { 32 } else { 56 };
+    assert end as int + wide as int == next_at(page@, leaf, pos as int);
+    if end + wide > used {
+        proof {
+            body_short(
+                page@,
+                used as int,
+                leaf,
+                generation as int,
+                pos as int,
+                prior as int,
+                total as int,
+            );
+        }
+        return 7;
+    }
+    if !risen {
+        proof {
+            body_unsorted(
+                page@,
+                used as int,
+                leaf,
+                generation as int,
+                pos as int,
+                prior as int,
+                total as int,
+            );
+        }
+        return 8;
+    }
+    if leaf {
+        proof {
+            body_leaf(
+                page@,
+                used as int,
+                leaf,
+                generation as int,
+                pos as int,
+                prior as int,
+                total as int,
+            );
+        }
+        return value(&page, end as usize, kind, generation);
+    }
+    proof {
+        body_branch(
+            page@,
+            used as int,
+            leaf,
+            generation as int,
+            pos as int,
+            prior as int,
+            total as int,
+        );
+    }
+    child(&page, end as usize, total)
+}
+
+// Checks `count` entries and their totals.
+fn entries(page: &[u8], used: u32, leaf: bool, generation: u64, count: u64, held: u64) -> u64
+    requires page.len() <= 16384 && 64 <= used && used as int <= page.len()
+    requires 1 <= count && count <= 65535
+    ensures walk(page@, used as int, leaf, generation as int, held as int, 64, count as int, 0, 0)
+        != 0
+        ==> result
+            == walk(
+                page@,
+                used as int,
+                leaf,
+                generation as int,
+                held as int,
+                64,
+                count as int,
+                0,
+                0,
+            )
+    ensures walk(page@, used as int, leaf, generation as int, held as int, 64, count as int, 0, 0)
+        == 0
+        ==> result == samples(page@, leaf, count as int) && result >= 64
+{
+    let first = count / 4;
+    let second = count / 2;
+    let third = 3 * count / 4;
+    let mut a: u32 = 0;
+    let mut b: u32 = 0;
+    let mut c: u32 = 0;
+    let mut pos: u32 = 64;
+    let mut prior: u32 = 0;
+    let mut pn: u32 = 0;
+    let mut pm: u32 = 0;
+    let mut index: u64 = 0;
+    let mut total: u64 = 0;
+    while index < count
+        invariant index <= count
+        invariant 64 <= pos && pos <= used
+        invariant leaf ==> total == index
+        invariant prior as int + 5 + pn as int + pm as int <= page.len()
+        invariant pn <= 65535 && pm <= 65535
+        invariant index == 0 ==> prior == 0
+        invariant prior != 0 ==> pn == half_at(page@, prior as int)
+        invariant prior != 0 ==> pm == half_at(page@, prior as int + 2)
+        invariant prior != 0 ==> utf8(page@, prior as int + 5, prior as int + 5 + pn as int)
+        invariant walk(
+            page@,
+            used as int,
+            leaf,
+            generation as int,
+            held as int,
+            64,
+            count as int,
+            0,
+            0,
+        )
+            == walk(
+                page@,
+                used as int,
+                leaf,
+                generation as int,
+                held as int,
+                pos as int,
+                count as int - index as int,
+                prior as int,
+                total as int,
+            )
+        invariant pos == entry_at(page@, leaf, index as int)
+        invariant index > 0 ==> prior == entry_at(page@, leaf, index as int - 1)
+        invariant index > 0 ==> prior >= 64
+        invariant index > first ==> a == entry_at(page@, leaf, first as int)
+        invariant index > second ==> b == entry_at(page@, leaf, second as int)
+        invariant index > third ==> c == entry_at(page@, leaf, third as int)
+        invariant a <= 16384 && b <= 16384 && c <= 16384
+        decreases count - index
+    {
+        if pos as usize + 5 > page.len() || pos + 5 > used {
+            assert key_status(page@, used as int, pos as int) == 4;
+            proof {
+                walk_key(
+                    page@,
+                    used as int,
+                    leaf,
+                    generation as int,
+                    held as int,
+                    pos as int,
+                    count as int - index as int,
+                    prior as int,
+                    total as int,
+                );
+            }
+            return 4;
+        }
+        let both = lengths(&page, pos);
+        let n = both % 65536;
+        let m = both / 65536;
+        let kind = page[pos as usize + 4] as u32;
+        assert kind == byte(page@, pos as int + 4);
+        let end = pos + 5 + n + m;
+        let shared = prior != 0
+            && pn == n
+            && end <= used
+            && equal(&page, prior + 5, &page, pos + 5, n);
+        if shared {
+            proof {
+                utf8_same(page@, prior as int + 5, pos as int + 5, n as int);
+            }
+        }
+        let failed = key(&page, used, pos, n, m, kind, shared);
+        if failed != 0 {
+            proof {
+                walk_key(
+                    page@,
+                    used as int,
+                    leaf,
+                    generation as int,
+                    held as int,
+                    pos as int,
+                    count as int - index as int,
+                    prior as int,
+                    total as int,
+                );
+            }
+            return failed as u64;
+        }
+        proof {
+            key_holds(page@, used as int, pos as int);
+        }
+        assert end == key_end(page@, pos as int);
+        assert end <= used;
+        let risen = prior == 0 || follows(&page, prior, pn, pm, pos, n, m, kind, shared);
+        let flawed = body(&page, used, leaf, generation, pos, end, kind, total, prior, risen);
+        if flawed != 0 {
+            proof {
+                walk_body(
+                    page@,
+                    used as int,
+                    leaf,
+                    generation as int,
+                    held as int,
+                    pos as int,
+                    count as int - index as int,
+                    prior as int,
+                    total as int,
+                );
+            }
+            return flawed as u64;
+        }
+        proof {
+            body_holds(
+                page@,
+                used as int,
+                leaf,
+                generation as int,
+                pos as int,
+                prior as int,
+                total as int,
+            );
+            walk_next(
+                page@,
+                used as int,
+                leaf,
+                generation as int,
+                held as int,
+                pos as int,
+                count as int - index as int,
+                prior as int,
+                total as int,
+            );
+            entry_next(page@, leaf, index as int + 1);
+        }
+        if index == first {
+            a = pos;
+        }
+        if index == second {
+            b = pos;
+        }
+        if index == third {
+            c = pos;
+        }
+        prior = pos;
+        pn = n;
+        pm = m;
+        if leaf {
+            proof {
+                next_leaf(page@, leaf, pos as int);
+            }
+            assert counted(page@, leaf, pos as int) == 1;
+            total += 1;
+            pos = end + 32;
+        } else {
+            proof {
+                next_branch(page@, leaf, pos as int);
+            }
+            let more = word(&page, end as usize + 48);
+            assert more == counted(page@, leaf, pos as int);
+            total += more;
+            pos = end + 56;
+        }
+        index += 1;
+    }
+    proof {
+        walk_end(
+            page@,
+            used as int,
+            leaf,
+            generation as int,
+            held as int,
+            pos as int,
+            prior as int,
+            total as int,
+        );
+    }
+    if pos != used || total != held {
+        return 15;
+    }
+    prior as u64 + 65536 * (a as u64) + 4294967296 * (b as u64) + 281474976710656 * (c as u64)
+}
+
+// Checks a page of any length. `validate` fixes the length.
+#[inline(always)]
+fn inspect(page: &[u8], group: &[u8], ceiling: u64) -> u64
+    requires 64 <= page.len() && page.len() <= 16384 && group.len() == 16
+    ensures page_status(page@, group@, ceiling as int) != 0
+        ==> result == page_status(page@, group@, ceiling as int)
+    ensures page_status(page@, group@, ceiling as int) == 0
+        ==> result == samples(page@, byte(page@, 44) == 0, half_at(page@, 46)) && result >= 64
+{
+    if !starts(&page, &group) {
+        return 2;
+    }
+    let generation = word(&page, 36);
+    let level = page[44];
+    let count = half(&page, 46);
+    let used = quad(&page, 48);
+    assert level == byte(page@, 44);
+    if !limits(&page, generation, level, count, used, ceiling) {
+        return 3;
+    }
+    entries(&page, used as u32, level == 0, generation, count, word(&page, 52))
+}
+
+// Checks the header fields with a range and the bytes after the used part.
+#[inline(always)]
+fn limits(page: &[u8], generation: u64, level: u8, count: u64, used: u64, ceiling: u64) -> bool
+    requires 64 <= page.len() && page.len() <= 16384
+    requires generation == word_at(page@, 36)
+    requires level == byte(page@, 44)
+    requires count == half_at(page@, 46)
+    requires used == quad_at(page@, 48)
+    ensures result == bounded(page@, ceiling as int)
+{
+    if generation == 0 || generation > ceiling || level >= 48 || count == 0 {
+        return false;
+    }
+    if used < 64 || used > page.len() as u64 {
+        return false;
+    }
+    empty(&page, used as usize)
+}
+
+// How the entry at `at` with a table of `n` and a row of `m` bytes sorts against
+// the key sought. Most entries have the table sought, so equality goes first.
+#[inline(always)]
+fn meet(page: &[u8], at: u32, n: u32, m: u32, table: &[u8], row: &[u8], kind: u32) -> u32
+    requires page.len() <= 16384 && table.len() <= 16384 && row.len() <= 16384
+    requires at as int + 5 + n as int + m as int <= page.len()
+    requires n == half_at(page@, at as int)
+    requires m == half_at(page@, at as int + 2)
+    ensures result == sought(page@, at as int, table@, row@, kind as int)
+    ensures result <= 2
+{
+    let yn = table.len() as u32;
+    let zn = row.len() as u32;
+    let shared = n == yn && equal(&page, at + 5, &table, 0, yn);
+    compare(&page, at, n, m, &table, 0, yn, &row, 0, zn, kind, shared)
+}
+
+// Reads entries `from` to `stop` in order. `first` is the place of the entry
+// before them if it sorts below the limit. See `scan`.
+#[inline(always)]
+fn find(
+    page: &[u8],
+    used: u32,
+    leaf: bool,
+    start: u32,
+    from: u32,
+    stop: u32,
+    table: &[u8],
+    row: &[u8],
+    kind: u32,
+    limit: u32,
+    first: u64,
+) -> u64
+    requires page.len() <= 16384 && table.len() <= 16384 && row.len() <= 16384
+    requires used as int <= page.len() && start <= 65535
+    requires from <= 65535 && stop <= 65535
+    ensures result
+        == scan(
+            page@,
+            used as int,
+            leaf,
+            start as int,
+            from as int,
+            stop as int,
+            table@,
+            row@,
+            kind as int,
+            limit as int,
+            first as int,
+        )
+{
+    let wide: u32 = if leaf { 32 } else { 56 };
+    assert wide == width(leaf);
+    let mut at = start;
+    let mut index = from;
+    let mut best = first;
+    while index < stop
+        invariant at <= 65535
+        invariant from <= index && index <= 65535
+        invariant scan(
+            page@,
+            used as int,
+            leaf,
+            start as int,
+            from as int,
+            stop as int,
+            table@,
+            row@,
+            kind as int,
+            limit as int,
+            first as int,
+        )
+            == scan(
+                page@,
+                used as int,
+                leaf,
+                at as int,
+                index as int,
+                stop as int,
+                table@,
+                row@,
+                kind as int,
+                limit as int,
+                best as int,
+            )
+        decreases stop - index
+    {
+        if at + 5 > used {
+            proof {
+                scan_damaged(
+                    page@,
+                    used as int,
+                    leaf,
+                    at as int,
+                    index as int,
+                    stop as int,
+                    table@,
+                    row@,
+                    kind as int,
+                    limit as int,
+                    best as int,
+                );
+            }
+            return 1;
+        }
+        let both = lengths(&page, at);
+        let n = both % 65536;
+        let m = both / 65536;
+        let end = at + 5 + n + m + wide;
+        assert end == next_at(page@, leaf, at as int);
+        if end > used {
+            proof {
+                scan_damaged(
+                    page@,
+                    used as int,
+                    leaf,
+                    at as int,
+                    index as int,
+                    stop as int,
+                    table@,
+                    row@,
+                    kind as int,
+                    limit as int,
+                    best as int,
+                );
+            }
+            return 1;
+        }
+        let met = meet(&page, at, n, m, &table, &row, kind);
+        let here = at as u64 + 65536 * (index as u64);
+        assert here == place(at as int, index as int);
+        if met >= limit {
+            proof {
+                scan_past(
+                    page@,
+                    used as int,
+                    leaf,
+                    at as int,
+                    index as int,
+                    stop as int,
+                    table@,
+                    row@,
+                    kind as int,
+                    limit as int,
+                    best as int,
+                );
+            }
+            return best;
+        }
+        if met == 1 {
+            proof {
+                scan_found(
+                    page@,
+                    used as int,
+                    leaf,
+                    at as int,
+                    index as int,
+                    stop as int,
+                    table@,
+                    row@,
+                    kind as int,
+                    limit as int,
+                    best as int,
+                );
+            }
+            return here + 4294967296;
+        }
+        proof {
+            scan_next(
+                page@,
+                used as int,
+                leaf,
+                at as int,
+                index as int,
+                stop as int,
+                table@,
+                row@,
+                kind as int,
+                limit as int,
+                best as int,
+            );
+        }
+        best = here;
+        at = end;
+        index += 1;
+    }
+    best
+}
+
+// How the entry at `at` sorts against the key sought. 3 means that it leaves the
+// used part.
+#[inline(always)]
+fn look(page: &[u8], used: u32, leaf: bool, at: u32, table: &[u8], row: &[u8], kind: u32) -> u32
+    requires page.len() <= 16384 && table.len() <= 16384 && row.len() <= 16384
+    requires used as int <= page.len() && at <= 65535
+    ensures !fits(page@, used as int, leaf, at as int) ==> result == 3
+    ensures fits(page@, used as int, leaf, at as int)
+        ==> result == sought(page@, at as int, table@, row@, kind as int) && result <= 2
+{
+    if at + 5 > used {
+        return 3;
+    }
+    let wide: u32 = if leaf { 32 } else { 56 };
+    assert wide == width(leaf);
+    let both = lengths(&page, at);
+    let n = both % 65536;
+    let m = both / 65536;
+    if at + 5 + n + m + wide > used {
+        return 3;
+    }
+    meet(&page, at, n, m, &table, &row, kind)
+}
+
+// Offset `k` of the four in `sampled`.
+#[inline(always)]
+fn offset(sampled: u64, k: u32) -> u32
+    requires k <= 3
+    ensures result == sample(sampled as int, k as int)
+    ensures result <= 65535
+{
+    if k == 0 {
+        (sampled % 65536) as u32
+    } else if k == 1 {
+        (sampled / 65536 % 65536) as u32
+    } else if k == 2 {
+        (sampled / 4294967296 % 65536) as u32
+    } else {
+        (sampled / 281474976710656 % 65536) as u32
+    }
+}
+
+// Reads entries `from` to `stop`. When `known`, the first of them fits, sorts
+// below the limit and has this `rank`, so its key is not compared again.
+#[inline(always)]
+fn resume(
+    page: &[u8],
+    used: u32,
+    leaf: bool,
+    start: u32,
+    from: u32,
+    stop: u32,
+    known: bool,
+    rank: u32,
+    table: &[u8],
+    row: &[u8],
+    kind: u32,
+    limit: u32,
+) -> u64
+    requires page.len() <= 16384 && table.len() <= 16384 && row.len() <= 16384
+    requires used as int <= page.len() && start <= 65535
+    requires from <= 65535 && stop <= 65535
+    requires known ==> fits(page@, used as int, leaf, start as int)
+    requires known ==> rank == sought(page@, start as int, table@, row@, kind as int)
+    requires known ==> rank < limit
+    ensures result
+        == scan(
+            page@,
+            used as int,
+            leaf,
+            start as int,
+            from as int,
+            stop as int,
+            table@,
+            row@,
+            kind as int,
+            limit as int,
+            0,
+        )
+{
+    let mut at = start;
+    let mut index = from;
+    let mut best: u64 = 0;
+    if known && from < stop {
+        let here = start as u64 + 65536 * (from as u64);
+        assert here == place(start as int, from as int);
+        if rank == 1 {
+            proof {
+                scan_found(
+                    page@,
+                    used as int,
+                    leaf,
+                    start as int,
+                    from as int,
+                    stop as int,
+                    table@,
+                    row@,
+                    kind as int,
+                    limit as int,
+                    0,
+                );
+            }
+            return here + 4294967296;
+        }
+        proof {
+            scan_next(
+                page@,
+                used as int,
+                leaf,
+                start as int,
+                from as int,
+                stop as int,
+                table@,
+                row@,
+                kind as int,
+                limit as int,
+                0,
+            );
+        }
+        at = after(&page, used, leaf, start);
+        index = from + 1;
+        best = here;
+    }
+    find(&page, used, leaf, at, index, stop, &table, &row, kind, limit, best)
+}
+
+// Searches one half of the page. `known` says that entry `low` fits, sorts below
+// the limit and has this `rank`. See `narrow`.
+#[inline(always)]
+fn part(
+    page: &[u8],
+    used: u32,
+    leaf: bool,
+    low: u32,
+    low_at: u32,
+    split: u32,
+    split_at: u32,
+    high: u32,
+    known: bool,
+    rank: u32,
+    table: &[u8],
+    row: &[u8],
+    kind: u32,
+    limit: u32,
+) -> u64
+    requires page.len() <= 16384 && table.len() <= 16384 && row.len() <= 16384
+    requires used as int <= page.len() && low_at <= 65535 && split_at <= 65535
+    requires low <= 65535 && split <= 65535 && high <= 65535
+    requires limit <= 2
+    requires known ==> fits(page@, used as int, leaf, low_at as int)
+    requires known ==> rank == sought(page@, low_at as int, table@, row@, kind as int)
+    requires known ==> rank < limit
+    ensures result
+        == narrow(
+            page@,
+            used as int,
+            leaf,
+            low as int,
+            low_at as int,
+            split as int,
+            split_at as int,
+            high as int,
+            table@,
+            row@,
+            kind as int,
+            limit as int,
+        )
+{
+    let met = look(&page, used, leaf, split_at, &table, &row, kind);
+    if met == 3 {
+        return 1;
+    }
+    let after = met < limit;
+    let start = if after { split_at } else { low_at };
+    let from = if after { split } else { low };
+    let stop = if after { high } else { split };
+    let below = after || known;
+    let held = if after { met } else { rank };
+    resume(&page, used, leaf, start, from, stop, below, held, &table, &row, kind, limit)
+}
+
+// Searches the page. See `seek`.
+#[inline(always)]
+fn search(
+    page: &[u8],
+    sampled: u64,
+    table: &[u8],
+    row: &[u8],
+    kind: u32,
+    limit: u32,
+    used: u32,
+    leaf: bool,
+    count: u32,
+) -> u64
+    requires page.len() <= 16384 && table.len() <= 16384 && row.len() <= 16384
+    requires used as int <= page.len() && count <= 65535 && limit <= 2
+    ensures result
+        == seek(
+            page@,
+            sampled as int,
+            table@,
+            row@,
+            kind as int,
+            limit as int,
+            used as int,
+            leaf,
+            count as int,
+        )
+{
+    if kind == 0 || count < 16 {
+        return find(&page, used, leaf, 64, 0, count, &table, &row, kind, limit, 0);
+    }
+    let middle = offset(sampled, 2);
+    let met = look(&page, used, leaf, middle, &table, &row, kind);
+    if met == 3 {
+        return 1;
+    }
+    let after = met < limit;
+    let low = if after { count / 2 } else { 0 };
+    let low_at = if after { middle } else { 64 };
+    let split = if after { 3 * count / 4 } else { count / 4 };
+    let split_at = offset(sampled, if after { 3 } else { 1 });
+    let high = if after { count } else { count / 2 };
+    part(
+        &page,
+        used,
+        leaf,
+        low,
+        low_at,
+        split,
+        split_at,
+        high,
+        after,
+        met,
+        &table,
+        &row,
+        kind,
+        limit,
+    )
+}
+
+// Where the entry after the one at `at` starts, or 0 when that one leaves the
+// used part.
+#[inline(always)]
+fn after(page: &[u8], used: u32, leaf: bool, at: u32) -> u32
+    requires page.len() <= 16384 && used as int <= page.len() && at <= 65535
+    ensures !fits(page@, used as int, leaf, at as int) ==> result == 0
+    ensures fits(page@, used as int, leaf, at as int)
+        ==> result == next_at(page@, leaf, at as int) && at as int + 37 <= result && result <= used
+{
+    if at + 5 > used {
+        return 0;
+    }
+    let wide: u32 = if leaf { 32 } else { 56 };
+    assert wide == width(leaf);
+    let both = lengths(&page, at);
+    let end = at + 5 + both % 65536 + both / 65536 + wide;
+    assert end == next_at(page@, leaf, at as int);
+    if end > used {
+        return 0;
+    }
+    end
+}
+
+// The count of the child at `at`, for which `after` gave `end`. The C compiler
+// reads it with one load only if its place is not `end - 8`.
+#[inline(always)]
+fn below_child(page: &[u8], at: u32, end: u32) -> u64
+    requires page.len() <= 16384 && end as int <= page.len() && at <= 65535
+    requires end == next_at(page@, false, at as int) && end >= at as int + 37
+    ensures result == counted(page@, false, at as int)
+{
+    let both = lengths(&page, at);
+    let place = at + 53 + both % 65536 + both / 65536;
+    assert place + 8 == end;
+    word(&page, place as usize)
+}
+
+// Skips `left` entries from `start`. See `hop`.
+#[inline(always)]
+fn skip(page: &[u8], used: u32, leaf: bool, start: u32, left: u32) -> u64
+    requires page.len() <= 16384 && used as int <= page.len() && start <= 65535
+    ensures result == hop(page@, used as int, leaf, start as int, left as int)
+{
+    let mut at = start;
+    let mut rest = left;
+    while rest > 0
+        invariant at <= 65535
+        invariant hop(page@, used as int, leaf, start as int, left as int)
+            == hop(page@, used as int, leaf, at as int, rest as int)
+        decreases rest
+    {
+        let end = after(&page, used, leaf, at);
+        if end == 0 {
+            proof {
+                hop_damaged(page@, used as int, leaf, at as int, rest as int);
+            }
+            return 1;
+        }
+        proof {
+            hop_next(page@, used as int, leaf, at as int, rest as int);
+        }
+        at = end;
+        rest -= 1;
+    }
+    at as u64
+}
+
+// Finds entry `index`. See `nth_at`.
+#[inline(always)]
+fn position(page: &[u8], sampled: u64, index: u64, used: u32, leaf: bool, count: u64) -> u64
+    requires page.len() <= 16384 && used as int <= page.len() && count <= 65535
+    ensures result == nth_at(page@, sampled as int, index as int, used as int, leaf, count as int)
+{
+    if index >= count {
+        return 0;
+    }
+    if index == 0 {
+        return 64;
+    }
+    if index == count - 1 {
+        return offset(sampled, 0) as u64;
+    }
+    let mut k: u32 = 0;
+    let mut from: u64 = 0;
+    if index >= 3 * count / 4 {
+        k = 3;
+        from = 3 * count / 4;
+    } else if index >= count / 2 {
+        k = 2;
+        from = count / 2;
+    } else if index >= count / 4 {
+        k = 1;
+        from = count / 4;
+    }
+    let start = if k == 0 { 64 } else { offset(sampled, k) };
+    skip(&page, used, leaf, start, (index - from) as u32)
+}
+
+// Whether `key` holds exactly one encoded key.
+#[inline(always)]
+fn complete(key: &[u8]) -> bool
+    requires key.len() <= 16384
+    ensures result == whole(key@)
+{
+    if key.len() < 5 {
+        return false;
+    }
+    5 + half(&key, 0) + half(&key, 2) == key.len() as u64
+}
+
+// Whether the key at `at` sorts strictly before the encoded key.
+#[inline(always)]
+fn under(page: &[u8], at: u32, n: u32, m: u32, key: &[u8]) -> bool
+    requires page.len() <= 16384 && key.len() <= 16384
+    requires at as int + 5 + n as int + m as int <= page.len()
+    requires n == half_at(page@, at as int)
+    requires m == half_at(page@, at as int + 2)
+    requires whole(key@)
+    ensures result == below(page@, at as int, key@)
+{
+    let yn = half(&key, 0) as u32;
+    let zn = half(&key, 2) as u32;
+    let kind = key[4] as u32;
+    assert kind == byte(key@, 4);
+    assert 5 + yn as int + zn as int == key.len();
+    let shared = n == yn && equal(&page, at + 5, &key, 5, yn);
+    compare(&page, at, n, m, &key, 5, yn, &key, 5 + yn, zn, kind, shared) == 0
+}
+
+// Whether the page starts with the encoded key `lower`.
+#[inline(always)]
+fn opens(page: &[u8], lower: &[u8]) -> bool
+    requires page.len() <= 16384 && lower.len() <= 16384
+    ensures result == equals(page@, 64, lower@)
+{
+    if 64 + lower.len() > page.len() {
+        return false;
+    }
+    equal(&page, 64, &lower, 0, lower.len() as u32)
+}
+
+// Compares the last key with the bound above it: 0, 1 or 17 as in
+// `range_status`.
+#[inline(always)]
+fn closes(page: &[u8], last: u32, upper: &[u8], used: u32, leaf: bool) -> u64
+    requires page.len() <= 16384 && upper.len() <= 16384
+    requires used as int <= page.len() && last <= 65535
+    ensures !whole(upper@) || !fits(page@, used as int, leaf, last as int) ==> result == 1
+    ensures whole(upper@) && fits(page@, used as int, leaf, last as int)
+        ==> result == if below(page@, last as int, upper@) { 0 } else { 17 }
+{
+    if !complete(&upper) {
+        return 1;
+    }
+    if after(&page, used, leaf, last) == 0 {
+        return 1;
+    }
+    let both = lengths(&page, last);
+    let n = both % 65536;
+    let m = both / 65536;
+    proof {
+        fits_key(page@, used as int, leaf, last as int);
+    }
+    if under(&page, last, n, m, &upper) { 0 } else { 17 }
+}
+
+// Compares the first and the last key with the bounds. See `range_status`.
+#[inline(always)]
+fn range(page: &[u8], last: u32, lower: &[u8], upper: &[u8], used: u32, leaf: bool) -> u64
+    requires page.len() <= 16384 && lower.len() <= 16384 && upper.len() <= 16384
+    requires used as int <= page.len() && last <= 65535
+    ensures result == range_status(page@, last as int, lower@, upper@, used as int, leaf)
+{
+    if lower.len() != 0 {
+        if !complete(&lower) {
+            return 1;
+        }
+        if !opens(&page, &lower) {
+            return 16;
+        }
+    }
+    if upper.len() == 0 {
+        return 0;
+    }
+    closes(&page, last, &upper, used, leaf)
+}
+
+pub fn validate(page: &[u8], group: &[u8; 16], ceiling: u64) -> u64 {
+    if page.len() < 64 || page.len() > 16384 {
+        return 1;
+    }
+    inspect(&page, &group, ceiling)
+}
+
+pub fn floor(
+    page: &[u8],
+    sampled: u64,
+    table: &[u8],
+    row: &[u8],
+    kind: u8,
+    exclusive: bool,
+) -> u64 {
+    if page.len() < 64 || page.len() > 16384 || table.len() > 16384 || row.len() > 16384 {
+        return 1;
+    }
+    let used = quad(&page, 48);
+    if used > page.len() as u64 {
+        return 1;
+    }
+    let level = page[44];
+    assert level == byte(page@, 44);
+    let limit: u32 = if exclusive { 1 } else { 2 };
+    let count = half(&page, 46) as u32;
+    search(&page, sampled, &table, &row, kind as u32, limit, used as u32, level == 0, count)
+}
+
+pub fn nth(page: &[u8], sampled: u64, index: u64) -> u64 {
+    if page.len() < 64 || page.len() > 16384 {
+        return 1;
+    }
+    let used = quad(&page, 48);
+    if used > page.len() as u64 {
+        return 1;
+    }
+    let level = page[44];
+    assert level == byte(page@, 44);
+    position(&page, sampled, index, used as u32, level == 0, half(&page, 46))
+}
+
+pub fn pick(page: &[u8], ordinal: &mut u64) -> u64 {
+    if page.len() < 64 || page.len() > 16384 {
+        return 1;
+    }
+    let used = quad(&page, 48) as u32;
+    if used as usize > page.len() {
+        return 1;
+    }
+    let count = half(&page, 46) as u32;
+    let given = ordinal;
+    let mut rest = given;
+    let mut at: u32 = 64;
+    let mut index: u32 = 0;
+    while index < count
+        invariant at <= 65535 && index <= count
+        invariant choose(page@, used as int, 64, 0, count as int, given as int)
+            == choose(page@, used as int, at as int, index as int, count as int, rest as int)
+        invariant inner(page@, used as int, 64, 0, count as int, given as int)
+            == inner(page@, used as int, at as int, index as int, count as int, rest as int)
+        decreases count - index
+    {
+        let end = after(&page, used, false, at);
+        if end == 0 {
+            proof {
+                choose_damaged(
+                    page@,
+                    used as int,
+                    at as int,
+                    index as int,
+                    count as int,
+                    rest as int,
+                );
+            }
+            ordinal = rest;
+            return 1;
+        }
+        let held = below_child(&page, at, end);
+        if rest < held {
+            proof {
+                choose_here(page@, used as int, at as int, index as int, count as int, rest as int);
+            }
+            ordinal = rest;
+            return at as u64 + 65536 * (index as u64);
+        }
+        proof {
+            choose_next(page@, used as int, at as int, index as int, count as int, rest as int);
+        }
+        rest -= held;
+        at = end;
+        index += 1;
+    }
+    ordinal = rest;
+    0
+}
+
+pub fn preceding(page: &[u8], index: u64) -> u64 {
+    if page.len() < 64 || page.len() > 16384 {
+        return u64::MAX;
+    }
+    let used = quad(&page, 48) as u32;
+    if used as usize > page.len() || index > half(&page, 46) {
+        return u64::MAX;
+    }
+    let mut left = index;
+    let mut at: u32 = 64;
+    let mut total: u64 = 0;
+    while left > 0
+        invariant at <= 65535
+        invariant tally(page@, used as int, 64, index as int, 0)
+            == tally(page@, used as int, at as int, left as int, total as int)
+        decreases left
+    {
+        let end = after(&page, used, false, at);
+        if end == 0 {
+            proof {
+                tally_failed(page@, used as int, at as int, left as int, total as int);
+            }
+            return u64::MAX;
+        }
+        let held = below_child(&page, at, end);
+        if held >= u64::MAX - total {
+            proof {
+                tally_failed(page@, used as int, at as int, left as int, total as int);
+            }
+            return u64::MAX;
+        }
+        proof {
+            tally_next(page@, used as int, at as int, left as int, total as int);
+        }
+        total += held;
+        at = end;
+        left -= 1;
+    }
+    total
+}
+
+pub fn within(page: &[u8], sampled: u64, lower: &[u8], upper: &[u8]) -> u64 {
+    if page.len() < 64 || page.len() > 16384 || lower.len() > 16384 || upper.len() > 16384 {
+        return 1;
+    }
+    let used = quad(&page, 48);
+    if used > page.len() as u64 {
+        return 1;
+    }
+    let level = page[44];
+    assert level == byte(page@, 44);
+    range(&page, offset(sampled, 0), &lower, &upper, used as u32, level == 0)
+}

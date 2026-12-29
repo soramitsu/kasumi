@@ -1,0 +1,44 @@
+ok  an effect in the body: inline yes, skip False, C skip False, same text as base True
+ok  an effect in the condition: inline yes, skip False, C skip False, same text as base True
+ok  an effect after the comparison: inline yes, skip False, C skip False, same text as base True
+ok  an effect on the caller before the comparison: inline yes, skip False, C skip False, same text as base True
+ok  the cursor is a caller value: inline yes, skip False, C skip False, same text as base True
+ok  a data dependent subscript: inline yes, skip False, C skip False, same text as base True
+ok  a data dependent right stream: inline yes, skip False, C skip False, same text as base True
+ok  a stride of two: inline yes, skip False, C skip False, same text as base True
+ok  a stride of zero in one stream: inline yes, skip False, C skip False, same text as base True
+ok  a falling right stream: inline yes, skip False, C skip False, same text as base True
+ok  two falling streams: inline yes, skip False, C skip False, same text as base True
+ok  an exit on a byte: inline yes, skip False, C skip False, same text as base True
+ok  an exit on a third stream: inline yes, skip False, C skip False, same text as base True
+ok  an exit on an unrelated flag: inline yes, skip False, C skip False, same text as base True
+ok  a carried sum: inline yes, skip False, C skip False, same text as base True
+ok  a carried last byte: inline yes, skip False, C skip False, same text as base True
+ok  a carried product: inline yes, skip False, C skip False, same text as base True
+ok  a missing greater exit: inline yes, skip False, C skip False, same text as base True
+ok  an exit on equality: inline yes, skip False, C skip False, same text as base True
+ok  signed bytes: inline yes, skip False, C skip False, same text as base True
+ok  masked bytes: inline yes, skip False, C skip False, same text as base True
+ok  big integer limit: inline none, skip False, C skip False, same text as base True
+ok  big integer difference limit: inline none, skip False, C skip False, same text as base True
+ok  an inclusive limit alone: inline yes, skip False, C skip False, same text as base True
+ok  no limit: inline yes, skip False, C skip False, same text as base True
+ok  a limit that falls: inline yes, skip False, C skip False, same text as base True
+ok  a division in the body: inline yes, skip False, C skip False, same text as base True
+ok  a variable shift in the body: inline yes, skip False, C skip False, same text as base True
+ok  a doubled read: inline yes, skip False, C skip False, same text as base True
+ok  a falling read: inline yes, skip False, C skip False, same text as base True
+ok  a 32-bit cursor: inline yes, skip False, C skip False, same text as base True
+ok  an 8-bit view of the cursor: inline yes, skip False, C skip False, same text as base True
+element i8: inline none, skip False, C skip False
+element i8: inline none, skip False, C skip False
+element u16: inline none, skip False, C skip False
+element u16: inline none, skip False, C skip False
+element u32: inline none, skip False, C skip False
+element u32: inline none, skip False, C skip False
+element u64: inline none, skip False, C skip False
+element u64: inline none, skip False, C skip False
+element bool: inline none, skip False, C skip False
+exit 0
+positive control base skip True
+positive control cand skip True

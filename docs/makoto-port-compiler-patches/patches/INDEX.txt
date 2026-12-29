@@ -1,0 +1,49 @@
+Compiler patches for makoto-cgen, in the order in which they apply. State of 2026-12-23. Live checkout: ae6d4a35, branch std-uint-and-bigint.
+Every directory has a NOTES.txt or commands.txt with commands, results and reproducers.
+
+LANDED UNCOMMITTED IN THE LIVE TREE (applied by the coordinator; their files there still equal the patched ones)
+Base in the live tree: ae6d4a354de29cef5627f6e843c7a30dc7314fe5468a70a5dbfe29970723b8f7, each on top of the one before
+f4605116e4fce968e2af67872492aaac3548b86e5a856994d84bd710c6812473  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/soundness/0001-release-big-integers-in-grouped-comparisons.patch
+42aaa56eb109480361964a7398aca9e484dd0c34748dc7aa638a1149ed3ca47a  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/soundness/0002-follow-only-64-bit-values-in-the-prefix-skip.patch
+d653e4acb94ce66104bdcacef738a6e0562cd7e1eea9add1f38872cd72c9cf87  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/extra-reads/0002a-test-the-guards-beside-a-skipped-prefix.patch
+7859aa778aed88e4b733899605674a593e5acea75ba6752f5fed92c82f539307  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/skipped-faults/0002b-test-the-fault-check-of-a-skipped-prefix.patch
+
+ACCEPTED AND HELD. Base: ae6d4a35 and the four above
+93b7a70d6d5df09145b427bd014813ba28640efc647633b35aadbc00b2b221b1  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/range-order/0004-order-two-byte-ranges-with-memcmp.patch
+
+HELD, NOT REVIEWED. Base: the above and 0004. Edits two existing tests and the range checks of position loops (range-order/NOTES.txt)
+9f250c427421ed9b67c3cc9e57eb385cf24476e84e28f04e5cffaf54f15df5f3  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/range-order/0005-compare-sixteen-bytes-inline.patch
+
+SHELVED. Neither may be applied
+Base bcaa7ddc with soundness/0001 and 0002. DEFECTIVE, see early-mismatch-v2/NOTES.txt:
+72b02d5d1ab9928f18cf7ec0d80c35141fdfcc4bd60122a29e4226b36de5a825  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/early-mismatch/0003-run-one-iteration-before-the-prefix-skip.patch
+Second version, never landed. Base 125e5c01 with the four landed patches:
+0761206f3ab5bf427bcbcf229505a9cddf368290df168349aba54f1dcb4f8aed  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/early-mismatch-v2/0003-v2-run-one-iteration-before-the-prefix-skip.patch
+
+OLDER, KEPT FOR REFERENCE ONLY
+leak-fix is an earlier version of soundness/0001:
+4a5b52e4dcf50a9d486179993fc88e027e48175f2f5afddd211639a6a1e74dea  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/leak-fix/0001-release-big-integers-in-grouped-comparisons.patch
+The first series. The files it added are in the history since commit bcaa7ddc, and the patches above changed them later.
+Original, then rebased on f6fd65d3:
+51b57856cc40002b4a79ea7e0e6adbd7d3f513a544e6a1b13826879c941852ee  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/0001-Skip-the-common-prefix-of-two-byte-streams-in-releas.patch
+143cdab812c0f5ecf346442ef785a43229d4ccae88bf90c7f97a85c853f5a6b8  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/0002-Decide-release-loop-rewrites-per-loop-in-0.2-program.patch
+816316dd37a816bc521d05ddbf7f2c7c45fd546fd878e1bbb29af7bd859c8028  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/0003-Check-data-dependent-subscripts-once-at-the-loop-ent.patch
+fc61e10d74943eb215ae2bb2fb086b747fe3cb9b0b64742f9210ad22ff121386  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/0004-Refuse-exported-slices-whose-elements-own-heap-stora.patch
+1b56e7330b3c55a7dd21770acc8b2be70b315de6c0ab31f92fdd0e43ca4c7765  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/rebased-f6fd65d3/0001-Skip-the-common-prefix-of-two-byte-streams-in-releas.patch
+f67217a9edb5a9eed82a35870464b20773ee5dfc948127ea2fec5b30767527f2  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/rebased-f6fd65d3/0002-Decide-release-loop-rewrites-per-loop-in-0.2-program.patch
+6313743f8b040af4b2bf00d4b65f76ad3fc0f95fa52b519a5248edaffbc372f3  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/rebased-f6fd65d3/0003-Check-data-dependent-subscripts-once-at-the-loop-ent.patch
+45a52ba4e5fa45c5ebed8f6a7b2d7e9a119f46b06b7751c02e3fb360991e4575  /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/rebased-f6fd65d3/0004-Refuse-exported-slices-whose-elements-own-heap-stora.patch
+
+RELATED
+/private/tmp/claude-501/s/487294313792/scratchpad/cgen/adoption/RESULTS.txt          regeneration of the Kasumi packages with all six patches
+/private/tmp/claude-501/s/487294313792/scratchpad/compiler-v2         release build with all six patches, see its SOURCE.txt
+
+KAMOTSU TEST FILES (the 57 that no other run covered)
+Tree snap/extra: bcaa7ddc with 0001, 0002 and 0002a. So these runs say nothing about 0002b, 0004 or 0005.
+38 of 57 ran before the work stopped. 37 passed. editable_registry failed 2 of 21 because its expected path went through a
+symbolic link of my setup. On the real path it passes: 20 passed, 0 failed, 1 ignored.
+19 did not run to the end: services_acceptance (interrupted) services_digests services_env services_gate services_soundness
+services_std services_tcp services_wording shared_witnesses soundness source_bundles source_libraries source_updates
+spec_casts superoptimize test_coverage toolchain_inventory transfer uint_arithmetic
+Logs: /private/tmp/claude-501/s/487294313792/scratchpad/cgen/logs/rest-extra (summary, FILE.log, editable_registry-real-path.log)
+To run them: CARGO_TARGET_DIR=/private/tmp/claude-501/s/487294313792/scratchpad/cgen/target-extra cargo test --locked --offline -p kamotsu --test FILE in /private/tmp/claude-501/s/487294313792/scratchpad/cgen/snap/extra

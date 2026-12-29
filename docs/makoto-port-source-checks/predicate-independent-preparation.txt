@@ -1,0 +1,30 @@
+11:35  up 7 days,  1:27, 5 users, load averages: 211.27 164.46 109.15
+PREPARE one_eq program 0.2 us, Scan::prepare 0.1 us, plan 0.1 us
+PREPARE eq_x_255 program 23.4 us, Scan::prepare 7.9 us, plan 4.6 us
+PREPARE in_256_x_255_ints program 5785.9 us, Scan::prepare 2299.9 us, plan 4.7 us
+PREPARE in_256_x_255_16_places program 12309.2 us, Scan::prepare 15137.6 us, plan 4.7 us
+PREPARE in_256_x_255_17_digits program 12037.3 us, Scan::prepare 2981.9 us, plan 4.7 us
+PREPARE in_256_x_255_exponents program 7313.7 us, Scan::prepare 15118.0 us, plan 4.7 us
+PREPARE in_256_x_255_last_long program 6612.6 us, Scan::prepare 2348.7 us, plan 9.9 us
+PREPARE in_256_x_255_texts program 37.9 us, Scan::prepare 2512.7 us, plan 4.7 us
+PREPARE in_256_x_255_booleans_and_null program 4.7 us, Scan::prepare 1192.3 us, plan 4.7 us
+11:35  up 7 days,  1:27, 5 users, load averages: 204.44 163.83 109.25
+PREPARE one_eq program 0.2 us, Scan::prepare 0.1 us, plan 0.1 us
+PREPARE eq_x_255 program 23.0 us, Scan::prepare 8.0 us, plan 4.6 us
+PREPARE in_256_x_255_ints program 6322.5 us, Scan::prepare 2298.0 us, plan 10.0 us
+PREPARE in_256_x_255_16_places program 11263.0 us, Scan::prepare 12566.7 us, plan 4.7 us
+PREPARE in_256_x_255_17_digits program 12594.3 us, Scan::prepare 3016.5 us, plan 10.2 us
+PREPARE in_256_x_255_exponents program 8357.0 us, Scan::prepare 16408.1 us, plan 4.7 us
+PREPARE in_256_x_255_last_long program 6646.5 us, Scan::prepare 3314.4 us, plan 4.7 us
+PREPARE in_256_x_255_texts program 38.4 us, Scan::prepare 3111.3 us, plan 4.7 us
+PREPARE in_256_x_255_booleans_and_null program 4.6 us, Scan::prepare 1209.8 us, plan 4.8 us
+11:36  up 7 days,  1:27, 5 users, load averages: 198.64 163.30 109.39
+PREPARE one_eq program 0.2 us, Scan::prepare 0.1 us, plan 0.1 us
+PREPARE eq_x_255 program 24.3 us, Scan::prepare 8.1 us, plan 4.6 us
+PREPARE in_256_x_255_ints program 5885.8 us, Scan::prepare 2345.8 us, plan 4.7 us
+PREPARE in_256_x_255_16_places program 14414.9 us, Scan::prepare 15421.3 us, plan 4.7 us
+PREPARE in_256_x_255_17_digits program 12689.8 us, Scan::prepare 2995.7 us, plan 4.7 us
+PREPARE in_256_x_255_exponents program 7360.2 us, Scan::prepare 15741.8 us, plan 10.2 us
+PREPARE in_256_x_255_last_long program 7445.5 us, Scan::prepare 2345.4 us, plan 4.7 us
+PREPARE in_256_x_255_texts program 37.9 us, Scan::prepare 2505.3 us, plan 10.8 us
+PREPARE in_256_x_255_booleans_and_null program 4.7 us, Scan::prepare 1199.1 us, plan 10.3 us

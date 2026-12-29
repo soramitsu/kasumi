@@ -1,6 +1,7 @@
 //! Immutable terminal transaction rows. A logical view selects a prefix; durable
 //! rows beyond that prefix are never evidence that their command was applied.
 //! Point lookups open short transactions; ordered scans own one exact read root.
+use crate::mutation_receipt::{Ordinal, digest, id_key, ordinal_key};
 use crate::namespace_installation::PreparedRows;
 #[path = "staged_terminal_scan.rs"]
 mod scan;
@@ -199,24 +200,6 @@ impl Row {
         self.framed_bytes()?;
         Ok(())
     }
-}
-fn digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-fn id_key(key: &str) -> Vec<u8> {
-    [b"id/".as_slice(), key.as_bytes()].concat()
-}
-fn ordinal_key(ordinal: u64) -> Vec<u8> {
-    [b"ordinal/".as_slice(), &ordinal.to_be_bytes()].concat()
-}
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct Ordinal {
-    key: String,
-    sha256: String,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -556,27 +539,7 @@ pub(crate) fn advance(head: &mut StagedTerminalHead, row: &Row) -> Result<()> {
     Ok(())
 }
 
-/// Prepared namespace activation. Rows reach a fresh namespace in bounded
-/// batches before the coordinator publishes its catalog binding with the
-/// checkpoint/applied cursor. An abandoned stage remains durably reclaimable.
-pub(crate) struct Installation {
-    rows: Option<PreparedRows>,
-    writes: Vec<WriteOp>,
-    pub(crate) view: View,
-    // Last: selection-write buffers retire before the stage's descriptor credit.
-    staging: Option<kasumi_store::NamespaceStage>,
-}
-impl Installation {
-    pub(crate) fn stage(&self) -> Result<()> {
-        if let Some(rows) = &self.rows {
-            rows.stage(self.staging.as_ref().context("namespace stage absent")?)?;
-        }
-        Ok(())
-    }
-    pub(crate) fn writes(&self) -> &[WriteOp] {
-        &self.writes
-    }
-}
+pub(crate) type Installation = crate::namespace_installation::Installation<View>;
 impl View {
     pub(crate) fn checkpoint_exists(store: &TenantStore, checkpoint_sha256: &str) -> Result<bool> {
         ensure!(

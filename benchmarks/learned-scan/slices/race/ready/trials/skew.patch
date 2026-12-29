@@ -1,0 +1,15 @@
+--- a/race/column/src/main.mkt
++++ b/race/column/src/main.mkt
+@@ -1825,8 +1825,10 @@
+         invariant i <= 50000
+         decreases 50000 - i
+     {
+-        let x = record(i, 12);
+-        let y = record(i + 50000, 12);
++        let mut x = record(i, 12);
++        let mut y = record(i + 50000, 12);
++        x[0] = x[0] <<% 16;
++        y[0] = y[0] & 65535;
+         rows[i] = x;
+         tail[i] = y;
+         if !copy {

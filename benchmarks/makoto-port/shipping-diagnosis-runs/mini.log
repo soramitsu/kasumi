@@ -1,0 +1,7 @@
+   Compiling micro v0.0.0 (/private/tmp/claude-501/s/929253801893/scratchpad/shipdiag/mini)
+warning: linker stderr: ld64.lld: /tmp/lto.tmp has version 27.2.0, which is newer than target minimum of 11.0.0
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `micro` (bin "micro") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 8.63s

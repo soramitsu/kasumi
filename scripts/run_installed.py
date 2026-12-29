@@ -24,6 +24,9 @@ if __name__ == "__main__":
     ):
         raise SystemExit("installed lifecycle needs source-only Python imports")
     sys.path.insert(0, str(scripts))
+    if sys.argv[1:2] == ["helper"]:
+        import probe_tls
+        probe_tls.initialize()
 
 import domain_run
 from domain_run import require

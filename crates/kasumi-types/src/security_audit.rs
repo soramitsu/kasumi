@@ -4,7 +4,7 @@
 //! snapshot; transports must never restart them against another snapshot.
 use crate::{
     AuditArchiveLink, AuditArchiveReference, AuditRetentionBudget, AuditRetentionState, Result,
-    invalid, is_sha256, require, validate_name, validate_sha256,
+    invalid, is_sha256_hex, require, validate_name, validate_sha256,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -219,7 +219,7 @@ pub struct TransportAuditMetadata {
 impl TransportAuditMetadata {
     pub fn validate(&self) -> Result<()> {
         require(
-            self.certificate_pin.as_deref().is_none_or(is_sha256),
+            self.certificate_pin.as_deref().is_none_or(is_sha256_hex),
             "invalid transport audit certificate pin",
         )
     }
@@ -435,7 +435,7 @@ pub(crate) fn snapshot_valid(
     position.hot_bytes <= budget.hot_bytes
         && position.archive_bytes <= budget.archive_bytes
         && (position.next_sequence > position.pruned_before) == hot_tail.is_some()
-        && hot_tail.is_none_or(is_sha256)
+        && hot_tail.is_none_or(is_sha256_hex)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -499,9 +499,9 @@ pub(crate) fn record_anchors_valid(
                 && head.next_sequence >= snapshot_segments
         })
         && (through_sequence > archived) == snapshot_tail_sha256.is_some()
-        && snapshot_tail_sha256.is_none_or(is_sha256)
+        && snapshot_tail_sha256.is_none_or(is_sha256_hex)
         && (next_sequence == 0) == previous_record_sha256.is_none()
-        && previous_record_sha256.is_none_or(is_sha256)
+        && previous_record_sha256.is_none_or(is_sha256_hex)
         && (next_sequence < through_sequence
             || snapshot_tail_sha256.is_none()
             || previous_record_sha256 == snapshot_tail_sha256)

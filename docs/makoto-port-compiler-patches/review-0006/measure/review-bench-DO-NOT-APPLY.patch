@@ -1,0 +1,250 @@
+--- a/crates/kasumi-query/src/group_counts/classify.rs
++++ b/crates/kasumi-query/src/group_counts/classify.rs
+@@ -800,8 +800,13 @@
+     #[inline]
+     fn compare(&self, key: &Arc<str>) -> std::cmp::Ordering {
+         let bytes = key.as_bytes();
+-        if !eligibility::exact::<RUST_SHORT>(bytes.len(), self.text.len()) {
++        // REVIEW ONLY. <true, true> is Rust, <false, true> the shipped Makoto binding, <false, false> the patched one.
++        if !eligibility::exact::<RUST>(bytes.len(), self.text.len()) {
+             return self.text.cmp(key);
++        }
++        #[cfg(feature = "makoto-counts")]
++        if !RUST && RUST_SHORT {
++            return words::window_shipped(self.first, self.last, bytes);
+         }
+         words::window::<RUST>(self.first, self.last, bytes)
+     }
+--- a/crates/kasumi-query/src/group_counts/classify/words.rs
++++ b/crates/kasumi-query/src/group_counts/classify/words.rs
+@@ -55,15 +55,27 @@
+ }
+ 
+ // The caller has checked equal widths in 8..=16. At exactly eight
+-// bytes the first and last words are the same on each side.
++// bytes the first and last words are the same on each side. A search
++// reads the last word of an ID only if its first word ties. The first
++// read has checked the width, so the later one cannot fail.
+ #[inline]
+ pub(super) fn window<const RUST: bool>(left: u64, tail: u64, bytes: &[u8]) -> Ordering {
+     let right = u64::from_be_bytes(*bytes.first_chunk().unwrap());
+     let end = || u64::from_be_bytes(*bytes.last_chunk().unwrap());
+     #[cfg(feature = "makoto-counts")]
+     if !RUST {
+-        let tails = (bytes.len() != 8).then(|| (tail, end()));
+-        return inline::ordering_makoto_6kasumi_5words_pair(left, right, tails);
++        let tails = (bytes.len() != 8).then_some(|| (tail, end()));
++        return inline::lazy_ordering_makoto_6kasumi_5words_pair(left, right, tails);
+     }
+     pair::<true>(left, tail, right, end)
+ }
++
++/// REVIEW ONLY: the binding that ships today (both last words read before the comparison).
++#[cfg(feature = "makoto-counts")]
++#[inline]
++pub(super) fn window_shipped(left: u64, tail: u64, bytes: &[u8]) -> Ordering {
++    let right = u64::from_be_bytes(*bytes.first_chunk().unwrap());
++    let end = || u64::from_be_bytes(*bytes.last_chunk().unwrap());
++    let tails = (bytes.len() != 8).then(|| (tail, end()));
++    inline::ordering_makoto_6kasumi_5words_pair(left, right, tails)
++}
+--- a/crates/kasumi-query/src/group_counts/classify/word_queries.rs
++++ b/crates/kasumi-query/src/group_counts/classify/word_queries.rs
+@@ -1,12 +1,12 @@
+ //! Measure the classifier in complete resident queries. Keep the same
+ //! selected documents and groups while varying the ID comparison path.
+ use super::super::{
+-    FORCE, Filtered, Force, Lookup, classify, lookup, makoto::query_bench::fixture_by_id, plan,
++    FORCE, Filtered, Force, Lookup, classify, lookup, makoto::query_bench::{fixture_by_id, fixture_selections}, plan,
+ };
+ use super::{FixedTiny, PrefixId, ShortId, TinyId};
+ use crate::{
+     QueryCancellation, QueryIndexes,
+-    paired_bench::{Counts, compare},
++    paired_bench::{Component, CountShort, Counts, compare, compare_inputs},
+     scalar::Scalar,
+     source_test_utils::{FixtureQueries, query_memory},
+     structured::{IdSet, Posting},
+@@ -263,3 +263,92 @@
+ fn bench_makoto_word_queries() {
+     run(true);
+ }
++
++/// REVIEW ONLY. Complete word queries with three bindings in one executable. `sel` names the workload:
++/// `standing` is the fixture of `word_query_*` (one selection, 4 times a batch), `one` is one random selection
++/// 250 times a batch, `many` is 250 different random selections once each a batch.
++fn review(timed: bool) {
++    let limits = Limits::default();
++    let only = std::env::var("REVIEW_SHAPE").unwrap_or_default();
++    let mode = std::env::var("REVIEW_MODE").unwrap_or_default();
++    let request = |path: &str, value: &str| {
++        QueryRequest::new("orders")
++            .filter(Filter::new().eq(path, value))
++            .group_by(["/region"])
++            .aggregate("rows", Aggregation::count())
++            .sort_desc("/values/rows")
++    };
++    const RUST: (Component, bool) = (Counts, true);
++    const SHIPPED: (Component, bool) = (CountShort, true);
++    const PATCHED: (Component, bool) = (Counts, false);
++    for (name, shape) in [
++        ("short8", Shape::Short8),
++        ("overlap9", Shape::Overlap9),
++        ("overlap15", Shape::Overlap15),
++        ("pair16", Shape::Pair16),
++        ("mixed15", Shape::Mixed15),
++        ("fixed7", Shape::Fixed7),
++    ] {
++        if !only.is_empty() && !only.split(',').any(|x| x == name) { continue; }
++        let size = if matches!(shape, Shape::Short8) { 62 } else { 158 };
++        let standing = fixture_by_id(Some((4, size)), |i| shape.id(i));
++        let random = fixture_selections(10, size, |i| shape.id(i));
++        let selections: Vec<_> = (0..250).map(|k| {
++            // Neighboring requests use different fields.
++            request(&format!("/segment{}", k % 10), &format!("part{:02}", k / 10))
++        }).collect();
++        for (sel, rows, requests, repeats) in [
++            ("standing", &standing, vec![request("/segment", "selected")], 4),
++            ("one", &random, vec![selections[17].clone()], 250),
++            ("many", &random, selections, 1),
++        ] {
++            if !mode.is_empty() && !mode.split(',').any(|x| x == sel) { continue; }
++            let indexes = QueryIndexes::build_fixture(rows).unwrap();
++            let tree = &indexes.collections["orders"].structured;
++            assert!(tree.joint.is_none());
++            let execute = |q: &QueryRequest| indexes.execute_fixture(rows, q, &limits).unwrap();
++            for (k, q) in requests.iter().enumerate() {
++                // The planner must classify by value with the intended comparison, for every implementation.
++                let (path, value) = if sel == "standing" { ("/segment".to_owned(), "selected".to_owned()) } else {
++                    let k = if sel == "one" { 17 } else { k };
++                    (format!("/segment{}", k % 10), format!("part{:02}", k / 10))
++                };
++                let Posting::Many(ids) = &tree.fields[path.as_str()].entries[&Scalar::String(value.as_str().into())] else { panic!() };
++                assert_eq!(ids.len(), size);
++                let previous = FORCE.replace(Some(Force::Documents));
++                let oracle = execute(q);
++                FORCE.set(previous);
++                for (c, on) in [RUST, SHIPPED, PATCHED] {
++                    c.with_rust(on, || {
++                        let mut memory = query_memory();
++                        let counts = plan(tree, q, ids, true, &QueryCancellation::default(), &mut memory).unwrap().expect("plan");
++                        assert!(matches!(&counts.filtered, Filtered::ByValue(_)), "{name} {sel} {k}");
++                        counts.release(&mut memory).unwrap();
++                        assert_eq!(execute(q), oracle, "{name} {sel} {k}");
++                    });
++                }
++                if k == 0 {
++                    let (lo, hi) = (ids.get_min().unwrap(), ids.get_max().unwrap());
++                    println!("ROUTE {name} {sel} {:?} selections={}", lookup(ids.iter().next().unwrap().len(), lo.len(), hi.len(), size), requests.len());
++                }
++            }
++            if timed {
++                // The printed ratio is the second implementation's time over the first's.
++                for (label, pair) in [("shipped_over", [SHIPPED, RUST]), ("patched_over", [PATCHED, RUST]), ("patched_vs_shipped", [PATCHED, SHIPPED])] {
++                    compare_inputs(&format!("{sel}_{name}_{label}"), &requests, repeats, pair, |&(c, on), q| c.with_rust(on, || execute(q)));
++                }
++            }
++        }
++    }
++}
++
++#[test]
++fn review_word_workloads_agree() {
++    review(false);
++}
++
++#[test]
++#[ignore = "review measurement"]
++fn bench_review_word_workloads() {
++    review(true);
++}
+--- a/crates/kasumi-query/src/group_counts/makoto/query_bench.rs
++++ b/crates/kasumi-query/src/group_counts/makoto/query_bench.rs
+@@ -175,6 +175,69 @@
+     )])
+ }
+ 
++/// REVIEW ONLY: `fields` indexed fields. Each divides the documents at random into 25 selections of `size` and a rest.
++pub(in crate::group_counts) fn fixture_selections(
++    fields: usize,
++    size: usize,
++    make_id: impl Fn(usize) -> String,
++) -> BTreeMap<String, CollectionState> {
++    let n = GROUPS * PER_GROUP;
++    let mut indexes = vec![json!({"name":"region","fields":[{"path":"/region","kind":"string"}]})];
++    let mut bodies: Vec<_> = (0..n)
++        .map(|i| match i % 4 {
++            0 => json!({}),
++            1 => json!({"region":null}),
++            g => json!({"region":format!("g{g:02}")}),
++        })
++        .collect();
++    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
++    let mut next = |bound: usize| {
++        state ^= state << 13;
++        state ^= state >> 7;
++        state ^= state << 17;
++        (state >> 20) as usize % bound
++    };
++    for f in 0..fields {
++        let name = format!("segment{f}");
++        indexes.push(json!({"name":name,"fields":[{"path":format!("/{name}"),"kind":"string"}]}));
++        let mut order: Vec<usize> = (0..n).collect();
++        for i in (1..n).rev() {
++            order.swap(i, next(i + 1));
++        }
++        for (place, &i) in order.iter().enumerate() {
++            let part = place / size;
++            let value = if part < 25 { format!("part{part:02}") } else { format!("other-{:03}", place % 128) };
++            bodies[i][&name] = json!(value);
++        }
++    }
++    let definition = CollectionDefinition {
++        name: "orders".into(),
++        retention_class: CollectionRetentionClass::Operational,
++        write_mode: CollectionWriteMode::Mutable,
++        schema: json!({"type":"object"}),
++        strict_read_audit: false,
++        indexes: serde_json::from_value(json!(indexes)).unwrap(),
++    };
++    let documents = bodies
++        .into_iter()
++        .enumerate()
++        .map(|(i, body)| {
++            let id = make_id(i);
++            (id.clone(), pending(Document { id, version: 1, body }))
++        })
++        .collect();
++    BTreeMap::from([(
++        "orders".into(),
++        CollectionState {
++            definition: definition.into(),
++            documents,
++            data_epoch: 1,
++            archived_documents: Default::default(),
++            archived_document_bytes: 0,
++        },
++    )])
++}
++
+ fn run(timed: bool) {
+     let rows = fixture(None, Shape::Short);
+     let indexes = QueryIndexes::build_fixture(&rows).unwrap();
+--- a/crates/kasumi-query/makoto/words/inline.rs
++++ b/crates/kasumi-query/makoto/words/inline.rs
+@@ -40,6 +40,15 @@
+     left.cmp(&right)
+ }
+ #[inline(always)]
++#[allow(dead_code)]
++pub fn lazy_ordering_makoto_6kasumi_5words_pair(v0: u64, v2: u64, tails: Option<impl FnOnce() -> (u64, u64)>) -> ::core::cmp::Ordering {
++    let order = v0.cmp(&v2);
++    let Some(tails) = tails else { return order; };
++    if order.is_ne() { return order; }
++    let (v1, v3) = tails();
++    v1.cmp(&v3)
++}
++#[inline(always)]
+ #[allow(unused_mut, unused_variables, unused_assignments)]
+ #[allow(clippy::needless_return, clippy::too_many_arguments)]
+ pub fn makoto_6kasumi_5words_pair(v0: u64, v1: u64, v2: u64, v3: u64) -> u8 {

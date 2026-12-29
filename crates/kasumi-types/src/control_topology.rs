@@ -138,7 +138,7 @@ fn validate_parts<'a>(
         }
         validate_name(&node.failure_domain)?;
         for pin in &node.certificate_pins {
-            if !is_sha256(pin) || !pins.insert(pin) {
+            if !is_sha256_hex(pin) || !pins.insert(pin) {
                 return Err(invalid("certificate pin must identify exactly one node"));
             }
         }

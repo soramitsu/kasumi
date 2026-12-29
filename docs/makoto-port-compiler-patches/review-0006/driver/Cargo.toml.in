@@ -1,0 +1,17 @@
+[package]
+name = "drv"
+version = "0.0.0"
+edition = "2021"
+[workspace]
+[dependencies]
+makoto-cgen = { path = "@TREE@/crates/makoto-cgen" }
+makoto-core = { path = "@TREE@/crates/makoto-core" }
+makoto-front = { path = "@TREE@/crates/makoto-front" }
+makoto-interp = { path = "@TREE@/crates/makoto-interp" }
+makoto-validate = { path = "@TREE@/crates/makoto-validate" }
+serde_json = { version = "1", features = ["unbounded_depth"] }
+serde = "1"
+num-bigint = "0.4"
+[profile.release]
+debug = false
+opt-level = 1

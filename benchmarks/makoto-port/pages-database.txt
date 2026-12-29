@@ -1,0 +1,215 @@
+# run 1 rust load { 124.54 136.51 134.80 }
+      212.48 real        19.77 user        17.83 sys
+        235651693506  instructions retired
+        108926779253  cycles elapsed
+load_seconds 64.893 recovery_seconds 45.261
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 6519
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 7989
+durable_single_document_write operations 50 failed 0 p50_us 1101331
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 6519
+balanced_50_read_50_write operations 50 failed 0 p50_us 156174
+structured_indexed_equality operations 50 failed 0 p50_us 18000
+# run 1 makoto load { 142.23 135.16 134.22 }
+      228.34 real        19.44 user        17.61 sys
+        236204587132  instructions retired
+        108600375450  cycles elapsed
+load_seconds 67.696 recovery_seconds 33.763
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 15338
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 30052
+durable_single_document_write operations 50 failed 0 p50_us 1297740
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 7971
+balanced_50_read_50_write operations 50 failed 0 p50_us 17103
+structured_indexed_equality operations 50 failed 0 p50_us 9804
+# run 2 makoto load { 128.51 135.85 135.17 }
+      207.13 real        19.60 user        16.65 sys
+        235864548982  instructions retired
+        105050724408  cycles elapsed
+load_seconds 75.032 recovery_seconds 30.573
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 9296
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 8712
+durable_single_document_write operations 50 failed 0 p50_us 979171
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 7789
+balanced_50_read_50_write operations 50 failed 0 p50_us 8683
+structured_indexed_equality operations 50 failed 0 p50_us 7946
+# run 2 rust load { 145.68 138.80 136.65 }
+      165.33 real        18.98 user        15.42 sys
+        234148270306  instructions retired
+        100498222332  cycles elapsed
+load_seconds 50.779 recovery_seconds 20.614
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 5544
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 4940
+durable_single_document_write operations 50 failed 0 p50_us 1021529
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 7739
+balanced_50_read_50_write operations 50 failed 0 p50_us 39102
+structured_indexed_equality operations 50 failed 0 p50_us 9949
+# run 3 rust load { 141.82 145.18 140.10 }
+      188.22 real        19.32 user        15.79 sys
+        235343299869  instructions retired
+        102110728029  cycles elapsed
+load_seconds 41.501 recovery_seconds 37.282
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 7478
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 7223
+durable_single_document_write operations 50 failed 0 p50_us 1056575
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 12093
+balanced_50_read_50_write operations 50 failed 0 p50_us 29366
+structured_indexed_equality operations 50 failed 0 p50_us 15657
+# run 3 makoto load { 189.90 161.98 147.78 }
+      224.33 real        20.10 user        17.87 sys
+        238502297252  instructions retired
+        109889935634  cycles elapsed
+load_seconds 73.015 recovery_seconds 36.705
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 9694
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 9800
+durable_single_document_write operations 50 failed 0 p50_us 1307722
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 9277
+balanced_50_read_50_write operations 50 failed 0 p50_us 16012
+structured_indexed_equality operations 50 failed 0 p50_us 10247
+# end load { 136.92 152.38 147.28 }
+# run 4 makoto load { 143.23 147.65 146.15 }
+Error: benchmark completed with recorded workload failures
+      212.01 real        13.65 user        14.05 sys
+        165670963627  instructions retired
+         80861117579  cycles elapsed
+load_seconds 80.758 recovery_seconds 38.884
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 12148
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 13590
+durable_single_document_write operations 8 failed 1 p50_us 1334446
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 12592
+balanced_50_read_50_write operations 50 failed 0 p50_us 30834
+structured_indexed_equality operations 50 failed 0 p50_us 19234
+# run 4 rust load { 157.81 151.10 147.76 }
+      255.41 real        19.92 user        19.19 sys
+        236833332263  instructions retired
+        114336403321  cycles elapsed
+load_seconds 75.111 recovery_seconds 38.751
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 7599
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 9847
+durable_single_document_write operations 50 failed 0 p50_us 1617685
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 7035
+balanced_50_read_50_write operations 50 failed 0 p50_us 21472
+structured_indexed_equality operations 50 failed 0 p50_us 10867
+# run 5 rust load { 152.87 150.77 148.25 }
+      235.33 real        19.67 user        19.51 sys
+        237108036112  instructions retired
+        114469605329  cycles elapsed
+load_seconds 84.924 recovery_seconds 26.824
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 9471
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 10452
+durable_single_document_write operations 50 failed 0 p50_us 1320449
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 9677
+balanced_50_read_50_write operations 50 failed 0 p50_us 29016
+structured_indexed_equality operations 50 failed 0 p50_us 9668
+# run 5 makoto load { 125.99 147.35 148.15 }
+      246.28 real        19.65 user        18.31 sys
+        238526159336  instructions retired
+        111125011278  cycles elapsed
+load_seconds 82.537 recovery_seconds 44.806
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 12543
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 11929
+durable_single_document_write operations 50 failed 0 p50_us 1349519
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 7066
+balanced_50_read_50_write operations 50 failed 0 p50_us 22126
+structured_indexed_equality operations 50 failed 0 p50_us 9520
+# run 6 makoto load { 157.10 151.70 149.68 }
+      318.94 real        19.74 user        17.88 sys
+        236982628459  instructions retired
+        109047240943  cycles elapsed
+load_seconds 73.114 recovery_seconds 64.587
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 8075
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 11352
+durable_single_document_write operations 50 failed 0 p50_us 2051103
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 9742
+balanced_50_read_50_write operations 50 failed 0 p50_us 17986
+structured_indexed_equality operations 50 failed 0 p50_us 14044
+# run 6 rust load { 211.51 183.25 164.74 }
+      378.12 real        19.57 user        17.29 sys
+        236364853077  instructions retired
+        107831784351  cycles elapsed
+load_seconds 107.337 recovery_seconds 64.324
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 11804
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 16813
+durable_single_document_write operations 50 failed 0 p50_us 2131897
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 10525
+balanced_50_read_50_write operations 50 failed 0 p50_us 48715
+structured_indexed_equality operations 50 failed 0 p50_us 34468
+# run 7 rust load { 239.93 214.96 186.23 }
+      363.99 real        19.53 user        17.06 sys
+        237030647028  instructions retired
+        106578430517  cycles elapsed
+load_seconds 93.087 recovery_seconds 66.967
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 9398
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 6325
+durable_single_document_write operations 50 failed 0 p50_us 2297166
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 6720
+balanced_50_read_50_write operations 50 failed 0 p50_us 36337
+structured_indexed_equality operations 50 failed 0 p50_us 12264
+# run 7 makoto load { 226.13 228.12 203.57 }
+      355.64 real        19.15 user        15.42 sys
+        236839510460  instructions retired
+        101702159539  cycles elapsed
+load_seconds 79.958 recovery_seconds 62.973
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 7838
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 6827
+durable_single_document_write operations 50 failed 0 p50_us 2401692
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 12686
+balanced_50_read_50_write operations 50 failed 0 p50_us 64264
+structured_indexed_equality operations 50 failed 0 p50_us 14038
+# end load { 251.26 249.60 222.72 }
+# run 8 makoto load { 263.11 252.95 225.92 }
+Kasumi application write failed: stage=local_write access=Some("snapshot_buffer_failed") class=ErrorClass { io: None, database: None, raft: "none", source_label: None, owned_message_sha256: None, json: None }
+Kasumi retained apply observation: stage=sink state=error class=ErrorClass { io: None, database: None, raft: "none", source_label: None, owned_message_sha256: None, json: None }
+Error: UnknownOutcome: write deadline exceeded; resolve or retry with the same idempotency key
+       84.40 real         2.58 user         2.76 sys
+         32088948452  instructions retired
+         15360282984  cycles elapsed
+Traceback (most recent call last):
+  File "<stdin>", line 2, in <module>
+IndexError: list index out of range
+# run 8 rust load { 265.12 256.89 230.06 }
+      362.34 real        19.39 user        15.38 sys
+        238200898206  instructions retired
+        102273249115  cycles elapsed
+load_seconds 105.090 recovery_seconds 51.867
+embedded_authorized_owned_point_get operations 50 failed 0 p50_us 14006
+embedded_authorized_shared_point_get operations 50 failed 0 p50_us 9742
+durable_single_document_write operations 50 failed 0 p50_us 2275149
+read_heavy_90_read_10_write operations 50 failed 0 p50_us 14364
+balanced_50_read_50_write operations 50 failed 0 p50_us 32151
+structured_indexed_equality operations 50 failed 0 p50_us 21204
+# end load { 247.14 258.41 240.94 }
+# both executables at the same time
+# round 1 load { 247.14 258.41 240.94 }
+round 1 makoto exit 0 
+round 1 rust exit 0 
+# round 2 load { 241.99 249.90 244.00 }
+round 2 makoto exit 0 
+round 2 rust exit 0 
+# round 3 load { 211.52 225.45 235.44 }
+round 3 rust exit 0 
+round 3 makoto exit 0 
+# round 4 load { 240.91 229.25 232.79 }
+round 4 makoto exit 1    1 write deadline exceeded 
+round 4 rust exit 1    1 write deadline exceeded 
+# round 5 load { 237.88 230.46 233.08 }
+round 5 makoto exit 0 
+round 5 rust exit 0 
+# end load { 249.34 234.31 232.42 }
+# scratch build that compares both decoders on every page
+# diag 1 load { 259.17 237.61 240.03 }
+exit 1
+   1 DIAG error drain Complete; Local storage worker[0]: when Write Store: std::io::error::Error: Raft apply failed; original failure retained: when Write Store: std::io::error::Error: Raft apply fail
+   1 DIAG error registered write StorageOwnerId { index: 3, generation: 1787 } failed at terminal: Commit(CommitError(Io(Custom { kind: Other, error: OwnerFailed }))) debug registered write StorageOwn
+DIAG pages 1024
+# diag 2 load { 230.10 235.07 238.85 }
+exit 1
+   1 DIAG error drain Complete; Local storage worker[0]: when Write Store: std::io::error::Error: Raft apply failed; original failure retained: when Write Store: std::io::error::Error: Raft apply fail
+   1 DIAG error registered write StorageOwnerId { index: 3, generation: 1773 } failed at terminal: Commit(CommitError(Io(Custom { kind: Other, error: OwnerFailed }))) debug registered write StorageOwn
+DIAG pages 512
+DIAGDONE
+# diag 3 using makoto load { 253.35 235.92 237.76 } 10:55:22
+exit 0 11:00:15
+page lines 0 last DIAG pages 35000
+# diag 4 using rust load { 289.56 270.42 253.25 } 11:00:15
+exit 0 11:05:56
+page lines 0 last DIAG pages 35000
+DIAGDONE

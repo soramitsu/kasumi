@@ -1,0 +1,14 @@
+[package]
+name = "drv"
+version = "0.0.0"
+edition = "2021"
+[workspace]
+[dependencies]
+makoto-front = { path = "../src-ear/crates/makoto-front" }
+makoto-core = { path = "../src-ear/crates/makoto-core" }
+makoto-cgen = { path = "../src-ear/crates/makoto-cgen" }
+makoto-interp = { path = "../src-ear/crates/makoto-interp" }
+[profile.dev]
+opt-level = 1
+debug = false
+incremental = false
