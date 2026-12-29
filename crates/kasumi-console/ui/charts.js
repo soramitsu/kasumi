@@ -1,6 +1,7 @@
 // One-series line charts and meters.
 
 import { h, s } from "./dom.js";
+import { level, percent } from "./review.js";
 
 const W = 640, H = 190, LEFT = 8, RIGHT = 72, TOP = 16, BOTTOM = 26;
 const clock = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -10,7 +11,7 @@ export function line(title, points, { format, ceiling, ceilingLabel = "limit" })
   const known = points.filter(([, value]) => Number.isFinite(value));
   const figure = h("figure", { class: "chart" }, h("figcaption", {}, title));
   if (known.length < 2) {
-    figure.append(h("p", { class: "empty" }, "The line starts at the second reading."));
+    figure.append(h("p", { class: "chart__first" }, known.length ? h("b", {}, format(known[0][1])) : "Not reported"), h("p", { class: "note" }, "A chart appears here after the next update."));
     return figure;
   }
   const values = known.map(([, value]) => value);
@@ -51,19 +52,17 @@ export function line(title, points, { format, ceiling, ceilingLabel = "limit" })
     tip.style.setProperty("--y", `${(y(value) / H) * 100}%`);
   });
   plot.addEventListener("pointerleave", () => { tip.hidden = true; svg.classList.remove("is-read"); });
-  figure.append(plot, h("details", { class: "chart__table" }, h("summary", {}, "Values"),
+  figure.append(plot, h("details", { class: "chart__table", "data-keep": title }, h("summary", {}, "Values"),
     h("table", {}, known.slice(-20).reverse().map(([ms, value]) => h("tr", {}, h("th", { scope: "row" }, clock(ms)), h("td", { class: "number" }, format(value)))))));
   return figure;
 }
 
 /** A used/limit bar. Turns to a warning at 80% and critical at 95%, in words too. */
 export function meter(label, used, limit, format) {
-  const share = limit > 0 && Number.isFinite(used) ? Math.min(1, Math.max(0, used / limit)) : NaN;
-  const state = share >= 0.95 ? "critical" : share >= 0.8 ? "warning" : "normal";
-  const percent = Number.isFinite(share) ? `${(share * 100).toLocaleString("en", { maximumFractionDigits: share < 0.1 ? 1 : 0 })}%` : "unknown";
+  const { share, state } = level(used, limit), figure = percent(share);
   return h("div", { class: `meter meter--${state}` },
-    h("div", { class: "meter__head" }, h("span", {}, label), h("b", {}, state === "normal" ? percent : `${percent}, ${state === "critical" ? "almost full" : "filling up"}`)),
-    h("div", { class: "meter__track", role: "meter", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": Number.isFinite(share) ? String(Math.round(share * 100)) : undefined, "aria-valuetext": percent },
+    h("div", { class: "meter__head" }, h("span", {}, label), h("b", {}, state === "normal" ? figure : `${figure}, ${state === "critical" ? "almost full" : "filling up"}`)),
+    h("div", { class: "meter__track", role: "meter", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": Number.isFinite(share) ? String(Math.round(share * 100)) : undefined, "aria-valuetext": figure },
       h("span", { class: "meter__fill", style: { "--share": Number.isFinite(share) ? share : 0 } })),
     h("small", {}, `${format(used)} of ${format(limit)}`));
 }

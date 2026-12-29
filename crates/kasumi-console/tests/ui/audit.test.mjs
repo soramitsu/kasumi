@@ -11,7 +11,7 @@ const { audit } = await import("../../ui/views.js");
 // Keep the controls and count the rows built by the real table renderer.
 function page() {
   const buttons = [], bodies = [];
-  let filter, connected = true, failures = 0;
+  let filter, only, connected = true, failures = 0, dialogs = 0;
   function createElement(tag) {
     const node = {
       value: "", children: [], style: { setProperty() {} }, classList: { add() {}, remove() {} },
@@ -21,18 +21,23 @@ function page() {
       append(...items) { this.children.push(...items); },
       prepend(...items) { this.children.unshift(...items); failures++; },
       replaceChildren(...items) { this.children = items; },
+      showModal() { dialogs++; },
     };
     if (tag === "button") buttons.push(node);
-    if (tag === "input") filter = node;
+    // The switch is made before the search field.
+    if (tag === "input") { only = filter; filter = node; }
     if (tag === "tbody") bodies.push(node);
     return node;
   }
-  globalThis.document = { createElement, createElementNS: (_, tag) => createElement(tag) };
+  globalThis.document = { createElement, createElementNS: (_, tag) => createElement(tag), body: createElement("body") };
   return {
     button: (label) => buttons.find((b) => b.children.includes(label)),
     search(value) { filter.value = value; filter.input(); },
+    only(checked) { only.change({ target: { checked } }); },
+    row: () => bodies.at(-1).children[0],
     leave() { connected = false; },
     failures: () => failures,
+    dialogs: () => dialogs,
     tables: () => bodies.length,
     sequences: () => bodies.at(-1).children.map((row) => row.children[0].children[0]),
   };
@@ -77,6 +82,30 @@ test("a bulk audit read renders one table and searches only as far back as neede
   assert.equal(printed, 10500);
   ui.search("");
   assert.deepEqual(ui.sequences(), latest);
+
+  // The key that opens a record must not go on to press the dialog's own button.
+  const row = ui.row();
+  let used = 0;
+  const press = (key) => row.keydown({ key, target: row, currentTarget: row, preventDefault() { used++; } });
+  press("Tab");
+  assert.deepEqual([used, ui.dialogs()], [0, 0]);
+  press("Enter");
+  assert.deepEqual([used, ui.dialogs()], [1, 1]);
+});
+
+test("only refused and failed records can be shown", { skip: !supported }, async (t) => {
+  const ui = page(), outcomes = ["ok", "Denied", "authorized_release", "failed", "committed", "unknown"];
+  t.mock.method(globalThis, "fetch", async (_, { body }) => {
+    if (JSON.parse(body).operation === "tenant_audit_capacity") return Response.json({ result: { capacity: {} } });
+    const records = outcomes.map((outcome, sequence) => ({ sequence, event: { timestamp_ms: 0, principal: "Alice", action: "read", outcome } }));
+    return Response.json({ result: { records, next_sequence: 6, through_sequence: 6 } });
+  });
+  await audit.load({ tenant: () => ({}) });
+  assert.equal(ui.sequences().length, 6);
+  ui.only(true);
+  assert.deepEqual(ui.sequences(), ["5", "3", "1"]);
+  ui.only(false);
+  assert.equal(ui.sequences().length, 6);
 });
 
 test("a failed page leaves earlier records visible and navigation stops the batch", { skip: !supported }, async (t) => {

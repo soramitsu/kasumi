@@ -285,8 +285,11 @@ assets! {
     "/api.js" => "text/javascript; charset=utf-8", "api.js";
     "/charts.js" => "text/javascript; charset=utf-8", "charts.js";
     "/dom.js" => "text/javascript; charset=utf-8", "dom.js";
+    "/drafts.js" => "text/javascript; charset=utf-8", "drafts.js";
+    "/filter.js" => "text/javascript; charset=utf-8", "filter.js";
     "/json.js" => "text/javascript; charset=utf-8", "json.js";
     "/leaders.js" => "text/javascript; charset=utf-8", "leaders.js";
+    "/review.js" => "text/javascript; charset=utf-8", "review.js";
     "/views.js" => "text/javascript; charset=utf-8", "views.js";
 }
 

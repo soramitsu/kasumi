@@ -60,6 +60,7 @@ export async function write(target, operation, input = null) {
   const entry = { at: Date.now(), operation, identity: target.identity, node: target.node, outcome: "running" };
   activity.unshift(entry);
   running++;
+  dispatchEvent(new Event("activity"));
   try {
     const result = await call(target, operation, input, true);
     entry.outcome = "applied";
