@@ -324,7 +324,7 @@ async fn serve_tls_source(
     let connections = Arc::new(Semaphore::new(limits.max_connections));
     // Bumped when a connection is refused for want of a slot, so idle
     // connections close at once and a retry finds room.
-    let (pressure, pressure_signal) = watch::channel(0u64);
+    let pressure = watch::Sender::new(0u64);
     let handshaking = Arc::new(std::sync::Mutex::new(HashMap::new()));
     let tasks = inventory.connections.clone();
     let connection_shutdown = inventory.stop.subscribe();
@@ -362,7 +362,10 @@ async fn serve_tls_source(
                     pressure.send_modify(|refused| *refused = refused.wrapping_add(1));
                     continue;
                 };
-                let pressure = pressure_signal.clone();
+                // Start observing refusals when this socket takes its slot.
+                // A refusal during the handshake or audit must still wake
+                // the first idle poll. Earlier refusals belong to older slots.
+                let pressure = pressure.subscribe();
                 let mut generation_change = config.subscribe();
                 let (generation, current) = config.snapshot_generation()?;
                 let acceptor = TlsAcceptor::from(current);
@@ -481,7 +484,6 @@ async fn idle(
     mut pressure: watch::Receiver<u64>,
     timeout: Duration,
 ) {
-    pressure.borrow_and_update();
     loop {
         if *active.borrow_and_update() != 0 {
             if active.changed().await.is_err() {
@@ -935,6 +937,23 @@ mod lifecycle_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn silent_connections_release_their_slots_when_idle_or_needed() {
         use tokio::io::AsyncReadExt;
+        use tokio::sync::oneshot;
+
+        struct FirstHandshake {
+            audit: RecordingAudit,
+            resume: Mutex<Option<oneshot::Receiver<()>>>,
+        }
+        #[async_trait]
+        impl TlsHandshakeAudit for FirstHandshake {
+            async fn record(&self, event: &TlsHandshakeEvent) -> Result<()> {
+                self.audit.record(event).await?;
+                let resume = self.resume.lock().unwrap().take();
+                if let Some(resume) = resume {
+                    resume.await?;
+                }
+                Ok(())
+            }
+        }
 
         let rcgen::CertifiedKey { cert, signing_key } = crate::tls::fixture_identity().unwrap();
         let identity = TlsIdentity::from_pem(
@@ -950,13 +969,17 @@ mod lifecycle_tests {
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
-            let (events, _records) = tokio::sync::mpsc::unbounded_channel();
+            let (events, mut records) = tokio::sync::mpsc::unbounded_channel();
+            let (resume, paused) = oneshot::channel();
             let (stop, shutdown) = watch::channel(false);
             let server = tokio::spawn(serve_tls_source(
                 listener,
                 server_config(&identity, ClientAuthentication::OAuth).unwrap(),
                 Router::new().route("/request", post(|| async { "served" })),
-                Arc::new(RecordingAudit(events)),
+                Arc::new(FirstHandshake {
+                    audit: RecordingAudit(events),
+                    resume: Mutex::new(refused.then_some(paused)),
+                }),
                 shutdown,
                 |socket| socket.set_nodelay(true),
                 Arc::new(ListenerInventory::new(ListenerLimits {
@@ -972,7 +995,15 @@ mod lifecycle_tests {
                 .unwrap();
             let url = format!("https://localhost:{}/request", address.port());
             if refused {
+                // The slot is held, but the idle monitor has not yet been
+                // polled. Force the refusal to occur in precisely this gap.
+                let first = tokio::time::timeout(Duration::from_secs(5), records.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(first.outcome, TlsHandshakeOutcome::Accepted);
                 assert!(client.post(&url).send().await.is_err());
+                resume.send(()).expect("handshake audit still waiting");
             }
             let closed = tokio::time::timeout(Duration::from_secs(10), silent.read(&mut [0; 1]))
                 .await
