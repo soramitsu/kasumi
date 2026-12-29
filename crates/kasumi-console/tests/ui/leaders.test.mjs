@@ -1,7 +1,7 @@
 // node --test crates/kasumi-console/tests/ui/
 import assert from "node:assert/strict";
 import test from "node:test";
-import { backupLeaders, elsewhere, sessionActions } from "../../ui/leaders.js";
+import { PLACES, backupLeaders, commandLeader, elsewhere, sessionActions } from "../../ui/leaders.js";
 
 const status = (node_id, leader, control_leader, more) => ({ mode: "replicated", node_id, leader, control_leader, raft_voters: [1, 2, 3], ...more });
 
@@ -36,4 +36,19 @@ test("a session whose state is not known can be sent again", () => {
   assert.deepEqual(sessionActions({ outcome: null }), ["finish", "abort"]);
   assert.deepEqual(sessionActions({ outcome: { outcome: "complete" } }), ["verify"]);
   assert.deepEqual(sessionActions({ outcome: { outcome: "aborted" } }), ["cleanup"]);
+});
+
+test("a cluster command is sent to the leader it needs", () => {
+  const split = status(3, 2, 1);
+  assert.equal(commandLeader("add_learner", split), 2);
+  assert.equal(commandLeader("change_membership", split), 2);
+  // Published with the tenant's identity, but written by Control's leader.
+  assert.equal(commandLeader("publish_membership", split), 1);
+  assert.equal(commandLeader("activate_tenant", split), 1);
+  assert.equal(commandLeader("publish_membership", status(3, 2, null)), null);
+});
+
+test("a command that belongs on several nodes, or on a fixed one, names no leader", () => {
+  for (const name of ["prepare_tenant", "initialize_tenant"]) assert.equal(commandLeader(name, status(3, 2, 1)), null);
+  for (const [name, place] of Object.entries(PLACES)) assert.ok(place.to, name);
 });

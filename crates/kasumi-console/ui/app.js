@@ -72,6 +72,9 @@ async function render(moving = true) {
   const refresh = h("button", { type: "button", class: "icon-button", "aria-label": "Reload", title: "Reload", onclick: () => session.reload() }, icon("refresh"));
   const head = h("header", { class: "page__head" }, h("div", {}, h("h1", { tabindex: "-1" }, name === "collections" && argument && argument !== "new" ? argument : view.title), h("p", {}, view.lede)), refresh);
   const swap = () => {
+    // A transition can call this late, after a newer page, or the same page for
+    // another node, is already in place.
+    if (mine !== turn) return;
     main.replaceChildren(head, body);
     nav.querySelectorAll("a").forEach((a) => a.toggleAttribute("aria-current", a.dataset.page === name));
     const current = nav.querySelector("[aria-current]");
