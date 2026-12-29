@@ -401,6 +401,7 @@ async fn install_legacy_identities(
                     || Ok(before),
                     pin,
                     || Ok(()),
+                    None,
                 )?;
             }
             profile.native_certificate_pin = hex::encode(native);

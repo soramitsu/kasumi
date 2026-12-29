@@ -30,11 +30,16 @@ impl LocalCredentials {
         old_pin: impl FnOnce() -> Result<[u8; 32]>,
         replacement: [u8; 32],
         after_commit: impl FnOnce() -> Result<()>,
+        watch_locks: Option<&BTreeMap<PathBuf, private_files::ExclusiveLock>>,
     ) -> Result<()> {
         let _guard = self
             .mutation
             .lock()
             .map_err(|_| anyhow::anyhow!("credential writer poisoned"))?;
+        let watch = profile.bearer_file.with_extension("watch.lock");
+        if let Some(locks) = watch_locks {
+            ensure!(locks.contains_key(&watch), "missing upgrade watch lock");
+        }
         let mut status = self.status(profile.family_id)?;
         let spec = &status.specification;
         ensure!(
@@ -66,9 +71,11 @@ impl LocalCredentials {
         if profile.bearer_file != path.with_extension("token") {
             crate::local_recovery::check_rotation_profile(&self.store, path, profile)?;
         }
-        let _watch = private_files::ExclusiveLock::acquire(
-            &profile.bearer_file.with_extension("watch.lock"),
-        )?;
+        let _watch = if watch_locks.is_none() {
+            Some(private_files::ExclusiveLock::acquire(&watch)?)
+        } else {
+            None
+        };
         let identity = private_files::file_identity(&profile.bearer_file)?;
         let bearer = private_files::read(&profile.bearer_file, 32 << 10)?;
         ensure!(

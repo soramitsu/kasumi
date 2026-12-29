@@ -267,6 +267,12 @@ handshake signatures for Kasumi. The separate external-service fixture
 may present a classical certificate. The probe leaves the host configuration
 and child environments unchanged.
 
+For generated standalone ECDSA installations, follow the
+[stopped TLS upgrade](standalone.md#upgrading-a-generated-standalone-tls-root).
+The command replaces the local root and generated identities under exclusive
+ownership. It does not distribute trust to other hosts. Replicated deployments
+and external issuers require their own coordinated PKI migration.
+
 Restrict the peer listener to approved cluster peers, and native/admin
 listeners to clients with the configured mTLS trust. MCP uses the separate
 TLS 1.3 endpoint with verified OAuth. Tokens must match the configured issuer,

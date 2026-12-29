@@ -871,17 +871,35 @@ pub async fn rotate_certificates(configuration: &Path) -> Result<serde_json::Val
     rotate_certificates_with_storage(configuration, storage).await
 }
 
+/// Replace the legacy standalone ECDSA trust root and the generated identities
+/// while the installation is stopped. A repeat resumes or reports completion.
+pub async fn upgrade_tls(configuration: &Path) -> Result<serde_json::Value> {
+    let config = RuntimeConfig::load(configuration)?;
+    let storage = crate::runtime_memory::RuntimeStorage::installed(&config.admission)?;
+    certificates_with_storage(configuration, storage, certificate_rotation::Mode::Upgrade).await
+}
+
 pub(crate) async fn rotate_certificates_with_storage(
     configuration: &Path,
     storage: crate::runtime_memory::RuntimeStorage,
 ) -> Result<serde_json::Value> {
+    certificates_with_storage(configuration, storage, certificate_rotation::Mode::Rotate).await
+}
+
+async fn certificates_with_storage(
+    configuration: &Path,
+    storage: crate::runtime_memory::RuntimeStorage,
+    mode: certificate_rotation::Mode,
+) -> Result<serde_json::Value> {
     let configuration = configuration.to_owned();
-    operator::run(async move { rotate_certificates_owned(&configuration, storage).await }).await
+    operator::run(async move { rotate_certificates_owned(&configuration, storage, mode).await })
+        .await
 }
 
 async fn rotate_certificates_owned(
     configuration: &Path,
     storage: crate::runtime_memory::RuntimeStorage,
+    mode: certificate_rotation::Mode,
 ) -> Result<serde_json::Value> {
     let config = RuntimeConfig::load(configuration)?;
     let mut owner = OperatorState::open(&config, storage).await?;
@@ -900,7 +918,7 @@ async fn rotate_certificates_owned(
                 kasumi_engine::SecurityOutcome::Started,
             ))
             .await?;
-        let result = certificate_rotation::rotate(configuration, &owner, &operation).await;
+        let result = certificate_rotation::rotate(configuration, &owner, &operation, mode).await;
         let recorded = audit
             .record(operator_event(
                 &operation,
