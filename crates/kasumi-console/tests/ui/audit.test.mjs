@@ -93,19 +93,19 @@ test("a bulk audit read renders one table and searches only as far back as neede
   assert.deepEqual([used, ui.dialogs()], [1, 1]);
 });
 
-test("only refused and failed records can be shown", { skip: !supported }, async (t) => {
-  const ui = page(), outcomes = ["ok", "Denied", "authorized_release", "failed", "committed", "unknown"];
+test("only records of work that did not go as it should can be shown", { skip: !supported }, async (t) => {
+  const ui = page(), outcomes = ["authorized_release", "rejected", "committed", "denied", "started", "failed", "completed", "unknown", "succeeded", "something_new"];
   t.mock.method(globalThis, "fetch", async (_, { body }) => {
     if (JSON.parse(body).operation === "tenant_audit_capacity") return Response.json({ result: { capacity: {} } });
     const records = outcomes.map((outcome, sequence) => ({ sequence, event: { timestamp_ms: 0, principal: "Alice", action: "read", outcome } }));
-    return Response.json({ result: { records, next_sequence: 6, through_sequence: 6 } });
+    return Response.json({ result: { records, next_sequence: 10, through_sequence: 10 } });
   });
   await audit.load({ tenant: () => ({}) });
-  assert.equal(ui.sequences().length, 6);
+  assert.equal(ui.sequences().length, 10);
   ui.only(true);
-  assert.deepEqual(ui.sequences(), ["5", "3", "1"]);
+  assert.deepEqual(ui.sequences(), ["9", "7", "5", "3", "1"]);
   ui.only(false);
-  assert.equal(ui.sequences().length, 6);
+  assert.equal(ui.sequences().length, 10);
 });
 
 test("a failed page leaves earlier records visible and navigation stops the batch", { skip: !supported }, async (t) => {

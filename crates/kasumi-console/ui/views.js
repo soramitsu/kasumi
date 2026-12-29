@@ -8,7 +8,7 @@ import { draft, keep } from "./drafts.js";
 import { OPERATORS, bare, fieldsOf, fromRows, many, pointer, toRows } from "./filter.js";
 import { canonical, copy, number, parse, print, text } from "./json.js";
 import { COMMANDS, backupLeaders, commandLeader, elsewhere, sessionActions } from "./leaders.js";
-import { concerns, level, limitChanges, parseSize, percent, policyChanges, policyProblem, sizeText } from "./review.js";
+import { concerns, FIXED, level, limitChanges, limitProblems, losesAdmin, MOST, parseSize, percent, policyChanges, policyProblem, sizeText } from "./review.js";
 
 const mono = (attributes) => h("input", { type: "text", class: "mono", autocomplete: "off", spellcheck: "false", ...attributes });
 const panel = (title, ...content) => h("section", { class: "panel" }, title && h("h2", {}, title), ...content);
@@ -47,6 +47,7 @@ export function explain(session, error, { known, again } = {}) {
     CONSOLE_TOKEN: "",
     CONTROL_QUORUM: leader ? "Only the node that leads Control can confirm a Control administrator. That another node refuses does not mean that it is in trouble."
       : "Control could not confirm this identity with most of its nodes. Check that enough of them are running. During an election this passes by itself.",
+    SEALED: /suspended/.test(error.message) && ["Resume it on the ", h("a", { href: "#/operations" }, "Operations page"), " when it should work again."],
     UNREACHABLE: "Check that the instance is running and that this identity's certificate and token are current.",
   }[error.code];
   return h("div", { class: `failure${error.outcome === "unknown" ? " failure--unknown" : ""}`, role: "alert" }, d.icon("bad"),
@@ -201,7 +202,7 @@ export const overview = {
         meter("Service audit, archived", number(retention.archive_bytes), number(retention.archive_budget_bytes), bytes))),
       panel("Database groups", table("Database groups", [["Tenant"], ["State"], ["Documents", "number"], ["Data", "number"], ["Of its limit", "number"], ["Live audit", "number"], ["Compaction"]],
         groups.map((g) => [code(g.tenant),
-          g.store_available === false ? badge("bad", "Store closed") : g.quorum === true ? badge("good", "Healthy") : g.quorum === false ? badge("bad", "No quorum") : badge("off", "Not checked"),
+          g.store_available === false ? badge("bad", "Store closed") : g.quorum === true ? badge("good", "Healthy") : g.quorum === false ? badge("bad", "Quorum not confirmed") : badge("off", "Not checked"),
           count(number(g.capacity?.documents)), bytes(number(g.capacity?.logical_bytes)), this.share(number(g.capacity?.logical_bytes), number(g.capacity?.logical_budget_bytes)), bytes(number(g.retention?.hot_bytes)),
           plain((g.storage ?? health.storage)?.compaction_phase)]))),
       h("div", { class: "pair" },
@@ -475,7 +476,7 @@ export const access = {
     const names = h("datalist", { id: "collection-names" }, Object.keys(known).map((name) => h("option", { value: name })));
     const bar = saver(async () => {
       next.grants.forEach((grant) => { grant.principal = grant.principal.trim(); });
-      const done = await change(session, { title: "Change access", wide: true, body: [this.gains(settings.policy, next), exactly(settings.policy, next), note("This replaces the whole policy and takes effect at once.")],
+      const done = await change(session, { title: "Change access", wide: true, body: [this.gains(settings.policy, next), losesAdmin(me, settings.policy, next) && h("p", { class: "problem" }, "You will no longer administer this tenant with this identity, so you cannot undo this yourself."), exactly(settings.policy, next), note("This replaces the whole policy and takes effect at once.")],
         operation: "set_policy", input: { database: session.database(), expected: settings.policy, policy: next }, label: "Change access" });
       if (done !== undefined) { keep(`${session.key()}/access`, undefined); session.reload(); }
     }, () => { keep(`${session.key()}/access`, undefined); session.reload(); });
@@ -533,6 +534,8 @@ export const access = {
 
 const NAMES = { cursor_ttl_ms: "Cursor lifetime, in milliseconds", hot_bytes: "Live log", archive_bytes: "Archive",
   max_logical_bytes: "Document data", max_document_bytes: "One document", max_batch_bytes: "One batch", max_schema_bytes: "Schemas", max_result_bytes: "One result page", max_page_size: "Rows in a page", max_documents: "Number of documents", max_collections: "Number of collections",
+  max_operations: "Operations in one transaction", max_read_assertions: "Read assertions in one transaction", max_transaction_bytes: "One transaction", max_active_transactions: "Open transactions", max_reserved_staging_bytes: "Reserved for open transactions", max_permanent_staged_bytes: "Kept transaction records",
+  max_snapshot_leases: "Open snapshot leases", max_snapshot_lease_bytes: "Data held by snapshot leases", max_batch_operations: "Operations in one batch", max_feed_bytes: "Change feed", max_feed_events: "Events in the change feed", max_archive_segments: "Archived segments",
   max_cursors: "Open cursors", max_cursor_bytes: "Data held by cursors", max_snapshot_bytes: "One snapshot", max_mutation_receipt_bytes: "Mutation receipts", max_query_candidates: "Documents a query may read", max_query_groups: "Groups in one query" };
 const words = (name) => { const label = name.replace(/^max_/, "").replace(/_bytes$/, "").replaceAll("_", " "); return NAMES[name] ?? label[0].toUpperCase() + label.slice(1); };
 const PARTS = { history: "Change history", atomic: "Transactions and snapshots", audit_retention: "Audit log" };
@@ -545,38 +548,54 @@ export const limits = {
   title: "Limits", identity: "tenant",
   lede: "The most this tenant may store, send in one request and keep open.",
   async load(session) {
-    const settings = await session.settings(), key = `${session.key()}/limits`, { value: next, stale, store } = edited(key, settings.limits), wrong = new Set();
+    const settings = await session.settings(), key = `${session.key()}/limits`, { value: next, stale, store } = edited(key, settings.limits);
     const bar = saver(async () => {
       const done = await change(session, { title: "Change limits", wide: true, body: [this.list(limitChanges(settings.limits, next)), exactly(settings.limits, next)], label: "Change limits",
         operation: "set_limits", input: { database: session.database(), expected: settings.limits, limits: next } });
       if (done !== undefined) { keep(key, undefined); session.reload(); }
     }, () => { keep(key, undefined); session.reload(); });
-    const input = (owner, original, name) => {
-      const sized = name.endsWith("bytes"), format = (value) => sized ? sizeText(text(value)) : text(value);
-      const node = mono({ value: format(owner[name]), inputmode: sized ? "text" : "numeric", required: true, oninput: () => {
+    const inputs = [];
+    const input = (owner, original, path) => {
+      const name = path.at(-1), key = path.join("."), sized = name.endsWith("bytes"), format = (value) => sized ? sizeText(text(value)) : text(value);
+      let readable = true;
+      const node = mono({ value: format(owner[name]), inputmode: sized ? "text" : "numeric", required: true, disabled: FIXED.has(key), oninput: () => {
         const digits = sized ? parseSize(node.value) : /^\s*\d+\s*$/.test(node.value) ? String(BigInt(node.value.trim())) : undefined;
-        if (digits === undefined) { wrong.add(node); node.setAttribute("aria-invalid", "true"); }
-        else { wrong.delete(node); node.removeAttribute("aria-invalid"); owner[name] = parse(digits); }
-        say(); total();
+        readable = digits !== undefined;
+        if (readable) owner[name] = parse(digits);
+        total();
       } });
-      const row = field(words(name), node, " "), hint = row.querySelector("small");
-      const say = () => {
-        const bad = wrong.has(node), changed = text(owner[name]) !== text(original[name]), size = number(owner[name]);
+      const row = field(words(name), node, " "), hint = row.querySelector("small"), most = MOST[key];
+      const say = ({ most: over, least, of } = {}) => {
+        const bad = !readable || over !== undefined || least !== undefined, value = text(owner[name]), changed = value !== text(original[name]), size = number(owner[name]);
+        if (bad) node.setAttribute("aria-invalid", "true"); else node.removeAttribute("aria-invalid");
         row.classList.toggle("is-changed", changed && !bad);
         hint.classList.toggle("problem", bad);
-        hint.textContent = bad ? (sized ? "Enter a size such as 64 MiB, or a whole number of bytes." : "Enter a whole number.")
-          : [sized ? `${count(size)} bytes` : name.endsWith("_ms") ? `${count(size / 1000)} seconds` : size >= 1e4 ? count(size) : "", changed ? `was ${format(original[name])}` : ""].filter(Boolean).join(", ");
+        const bound = (digits) => sized ? sizeText(digits) : count(Number(digits));
+        hint.textContent = !readable ? (sized ? "Enter a size such as 64 MiB, or a whole number of bytes." : "Enter a whole number.")
+          : over !== undefined ? `Kasumi allows at most ${bound(over)}.`
+          : of ? `Must be at least ${bound(least)}, the limit “${words(of.split(".").at(-1))}”.`
+          : least !== undefined ? `Must be at least ${bound(least)}.`
+          : FIXED.has(key) ? `${count(size)} bytes. Only Control maintenance changes this.`
+          : [sized ? `${count(size)} bytes` : name.endsWith("_ms") ? `${count(size / 1000)} seconds` : size >= 1e4 ? count(size) : "", changed ? `was ${format(original[name])}` : "",
+            most !== undefined && (value === String(most) ? "the most allowed" : `at most ${bound(String(most))}`)].filter(Boolean).join(", ").replace(/^./, (first) => first.toUpperCase());
+        return bad;
       };
-      say();
+      inputs.push({ key, name, say, readable: () => readable });
       return row;
     };
-    const total = () => { store(); bar.say(limitChanges(settings.limits, next).length, wrong.size ? `${wrong.size === 1 ? "One limit is" : `${wrong.size} limits are`} not valid yet` : undefined); };
+    const total = () => {
+      store();
+      const problems = limitProblems(next, settings.limits), bad = inputs.filter(({ key, say }) => say(problems.get(key))), changed = limitChanges(settings.limits, next).length;
+      // Nothing is wrong with a page that nobody has touched.
+      const touched = changed > 0 || inputs.some(({ readable }) => !readable());
+      bar.say(changed, touched && bad.length ? bad.length === 1 ? `“${words(bad[0].name)}” is not valid yet` : `${bad.length} limits are not valid yet` : undefined);
+    };
     const nested = (key) => next[key] !== null && typeof next[key] === "object" && !next[key].rawJSON;
-    const group = (title, owner, original, keys) => keys.length > 0 && panel(title, h("div", { class: "fields" }, keys.map((key) => input(owner, original, key))));
+    const group = (title, owner, original, keys, within = []) => keys.length > 0 && panel(title, h("div", { class: "fields" }, keys.map((key) => input(owner, original, [...within, key]))));
     const all = Object.keys(next), named = new Set(SECTIONS.flatMap(([, keys]) => keys));
     const content = [stale && outdated("the limits", this.list(limitChanges(stale.was, stale.value))),
       ...SECTIONS.map(([title, keys]) => group(title, next, settings.limits, keys.filter((key) => key in next))),
-      ...all.filter(nested).map((key) => group(PARTS[key] ?? words(key), next[key], settings.limits[key], Object.keys(next[key]))),
+      ...all.filter(nested).map((key) => group(PARTS[key] ?? words(key), next[key], settings.limits[key], Object.keys(next[key]), [key])),
       group("Backups and tenant lifecycle", next, settings.limits, all.filter((key) => !named.has(key) && !nested(key))), bar.node];
     total();
     return content;
@@ -691,7 +710,10 @@ export const backups = {
 
 // ───────── Audit ─────────
 
-const troubled = (outcome) => /den(ied|y)|forbid|refus|fail|error|unknown/i.test(text(outcome));
+// The outcomes of work that went as it should. One this list does not know
+// counts as trouble: a log must not hide what the page cannot read.
+const FINE = new Set(["authorized_release", "committed", "started", "completed", "succeeded"]);
+const troubled = (outcome) => !FINE.has(text(outcome));
 const outcomeOf = (outcome) => troubled(outcome) ? badge("bad", text(outcome)) : text(outcome);
 // An event kind with details arrives as {kind: details}; the record shows them.
 const kindOf = (kind) => (typeof kind === "string" ? kind : Object.keys(kind)[0]).replaceAll("_", " ");
@@ -715,7 +737,7 @@ export const audit = {
     const capacity = stream.unwrap(await readLed(target, stream.capacity));
     const records = [], searchable = [], status = note(), out = h("div");
     let problems = false;
-    const only = d.toggle("Only refused or failed", false, (on) => { problems = on; draw(); });
+    const only = d.toggle("Only refused, failed or unknown", false, (on) => { problems = on; draw(); });
     const search = h("input", { type: "search", class: "search", placeholder: "Filter loaded records", "aria-label": "Filter loaded records", oninput: () => draw() });
     let cursor = null, page;
     const next = async () => {

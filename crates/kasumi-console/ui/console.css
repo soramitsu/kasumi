@@ -94,7 +94,7 @@ h3 { font-size: 1rem; }
 .button--danger:hover { background: var(--bad); color: var(--on-red); }
 .button--quiet { border-color: transparent; background: none; color: var(--red-deep); }
 .button--quiet:hover { border-color: transparent; background: var(--tint); }
-.button--link { min-height: 0; padding: 0; border: 0; background: none; color: var(--red-deep); font-family: var(--mono); font-size: .86rem; text-align: left; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+.button--link { justify-content: flex-start; min-height: 0; padding: 0; border: 0; background: none; color: var(--red-deep); font-family: var(--mono); font-size: .86rem; text-align: left; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .button:disabled { opacity: .45; cursor: default; transform: none; box-shadow: none; }
 .is-busy { position: relative; pointer-events: none; }
 .is-busy::after { content: ""; position: absolute; inset: auto 16px 4px; height: 2px; border-radius: 9px; background: linear-gradient(90deg, transparent, currentColor, transparent) 0 / 50% 100% no-repeat; animation: busy 1s ease-in-out infinite alternate; }
@@ -298,6 +298,9 @@ body:has(.saver:not([hidden])) #toasts { bottom: 92px; }
   .side { view-transition-name: side; }
   .bar { view-transition-name: bar; }
   ::view-transition-group(nav-mark), ::view-transition-group(tab-mark) { animation-duration: .4s; animation-timing-function: var(--ease); z-index: 1; }
+  /* The mark slides above the picture of the page list. Without blending it would hide the name it moves to. */
+  ::view-transition-group(nav-mark) { mix-blend-mode: multiply; }
+  @media (prefers-color-scheme: dark) { ::view-transition-group(nav-mark) { mix-blend-mode: lighten; } }
   ::view-transition-group(page) { animation: none; }
   ::view-transition-old(page) { animation: page-out .18s ease-in both; }
   ::view-transition-new(page) { animation: page-in .45s var(--ease) .06s both; }
@@ -323,8 +326,11 @@ body:has(.saver:not([hidden])) #toasts { bottom: 92px; }
   .condition > :is(input, div) { grid-column: 1; }
   .condition .icon-button { grid-row: 1; grid-column: 2; }
 }
-/* A grant becomes a card, because its actions would be out of sight. */
+/* A grant becomes a card, because its actions would be out of sight. Notices go to the top, clear of the bar with unsaved edits. */
 @media (max-width: 640px) {
+  .saver > span { flex-basis: 100%; }
+  .saver > .button--primary { flex: 1; }
+  #toasts, body:has(.saver:not([hidden])) #toasts { top: 12px; bottom: auto; left: 20px; max-width: none; }
   .grants, .grants tbody { display: block; }
   .grants thead { display: none; }
   .grants tr { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 12px 6px; border-bottom: 1px solid var(--line); }

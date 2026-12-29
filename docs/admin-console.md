@@ -67,9 +67,10 @@ credential, deleting backup files and cluster commands also ask you to type a
 name. A change of access is shown as who gains and who loses what, and a change of
 limits as the old and the new values; the exact JSON is one click away.
 
-**Overview** starts with what needs attention: a database group without quorum or
-with a closed store, refused work, an audit log that cannot write, and memory,
-disk, audit space or a tenant's data at 80% or more of its limit.
+**Overview** starts with what needs attention: a database group whose last check
+did not confirm a quorum or whose store is closed, refused work, an audit log that
+cannot write, and memory, disk, audit space or a tenant's data at 80% or more of
+its limit. A check waits one second, so a busy node can miss one.
 
 **Data** builds a filter from conditions that must all hold. A value takes the
 type of its field: text for `string` and `decimal` fields, a number for `number`
@@ -80,7 +81,13 @@ express. A column heading in the results sorts by that field. Each collection
 keeps its own search.
 
 **Limits** accepts sizes such as `64 MiB` or `1.5 GiB` as well as a number of
-bytes. It refuses `MB`, and a size that is not a whole number of bytes.
+bytes. It refuses `MB`, and a size that is not a whole number of bytes. Kasumi
+has a ceiling for some limits, and several start at theirs. The page shows it, and
+it does not send a value that Kasumi would refuse.
+
+**Access** does not send a policy that leaves a grant without a permission or the
+tenant without an administrator for all collections. It warns you before you take
+that permission from the identity you are using.
 
 **Audit** reads the log from its oldest record, because that is how Kasumi serves
 it. The page says how far it has read.

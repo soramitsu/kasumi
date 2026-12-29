@@ -21,7 +21,8 @@ export function concerns(health) {
   if (admission.pressured === true) found.push(["bad", "This node is refusing work because memory is short."]);
   for (const group of health.groups ?? []) {
     if (group.store_available === false) found.push(["bad", `The store of ${group.tenant} is closed.`]);
-    else if (group.quorum === false) found.push(["bad", `${group.tenant} has no quorum. Check that enough of its nodes are running.`]);
+    // The newest probe had a second to answer, so a busy node can miss one too.
+    else if (group.quorum === false) found.push(["bad", `${group.tenant} did not confirm a quorum at its last check. If this stays, check that enough of its nodes are running and not overloaded.`]);
     full(group.capacity?.logical_bytes, group.capacity?.logical_budget_bytes, (share) => `${group.tenant} has used ${share} of its data limit.`);
   }
   full(memory.used_bytes, memory.high_water_bytes, (share) => `Memory is ${share} full.`);
@@ -47,8 +48,16 @@ export function policyChanges(before, after) {
     .filter(({ gains, loses }) => gains.length || loses.length);
 }
 
-/** What stops a policy from being sent, or undefined. */
-export const policyProblem = ({ grants }) => grants.some(({ principal }) => !principal.trim()) ? "A grant has no principal yet." : undefined;
+const administers = ({ collection, actions }) => collection === null && actions.includes("admin");
+/** What stops a policy from being sent, or undefined. Kasumi refuses each of these. */
+export function policyProblem({ grants }) {
+  if (grants.some(({ principal }) => !principal.trim())) return "A grant has no principal yet.";
+  const idle = grants.find(({ actions }) => !actions.length);
+  if (idle) return `The grant for ${idle.principal} allows nothing. Tick a permission or remove it.`;
+  return grants.some(administers) ? undefined : "Somebody must have Administer for all collections.";
+}
+/** Whether this change takes the whole tenant's administration from `principal`. */
+export const losesAdmin = (principal, before, after) => [before, after].map(({ grants }) => grants.some((grant) => grant.principal === principal && administers(grant))).join() === "true,false";
 
 /** Every limit that differs: [path, before, after]. */
 export function limitChanges(before, after, path = []) {
@@ -57,6 +66,36 @@ export function limitChanges(before, after, path = []) {
     if (b !== null && typeof b === "object" && !isRaw(b)) return limitChanges(a ?? {}, b, here);
     return text(a) === text(b) ? [] : [[here, a, b]];
   });
+}
+
+const KiB = 1024n, MiB = 1024n * KiB, PiB = 1024n ** 5n;
+// What Kasumi accepts in any tenant: `validate_limits` in kasumi-engine. Every
+// limit is at least 1. A test compares this list with that function.
+export const MOST = {
+  "history.max_feed_events": 1_000_000n, "history.max_feed_bytes": 512n * MiB, "history.max_archive_segments": 65_536n,
+  "atomic.max_operations": 100_000n, "atomic.max_read_assertions": 100_000n, "atomic.max_transaction_bytes": 64n * MiB, "atomic.max_active_transactions": 64n, "atomic.max_reserved_staging_bytes": 512n * MiB, "atomic.max_snapshot_leases": 128n,
+  max_document_bytes: MiB, max_batch_operations: 256n, max_batch_bytes: 8n * MiB, max_page_size: 1000n, cursor_ttl_ms: 60_000n, max_result_bytes: 8n * MiB,
+};
+export const LEAST = { "audit_retention.hot_bytes": 128n * KiB, "audit_retention.archive_bytes": 8n * MiB, max_snapshot_bytes: 4096n };
+/** Limits that must be at least as large as another one. */
+export const COVERS = { max_batch_bytes: "max_document_bytes", "atomic.max_transaction_bytes": "max_batch_bytes", "atomic.max_reserved_staging_bytes": "atomic.max_transaction_bytes" };
+// `validate_limit_budgets`: a larger value may stay, but nobody can set one.
+const BUDGETS = { max_snapshot_bytes: PiB, max_mutation_receipt_bytes: PiB, max_lifecycle_intent_bytes: PiB, max_backup_binding_bytes: PiB };
+/** Limits that a tenant administrator may see but not change. */
+export const FIXED = new Set(["max_target_resolution_bytes"]);
+
+/** The limits that Kasumi would refuse, by path: { most } or { least, of }, where `of` is the limit that sets the bound. */
+export function limitProblems(limits, current) {
+  const at = (from, path) => { const value = path.split(".").reduce((owner, key) => owner?.[key], from); return value === undefined ? undefined : BigInt(text(value)); };
+  const paths = Object.keys(limits).flatMap((key) => limits[key] !== null && typeof limits[key] === "object" && !isRaw(limits[key]) ? Object.keys(limits[key]).map((name) => `${key}.${name}`) : [key]);
+  const found = new Map();
+  for (const path of paths.filter((path) => !FIXED.has(path))) {
+    const value = at(limits, path), most = MOST[path] ?? (value === at(current, path) ? undefined : BUDGETS[path]), least = LEAST[path] ?? 1n, of = COVERS[path], other = of && at(limits, of);
+    if (most !== undefined && value > most) found.set(path, { most: String(most) });
+    else if (value < least) found.set(path, { least: String(least) });
+    else if (other !== undefined && value < other) found.set(path, { least: String(other), of });
+  }
+  return found;
 }
 
 const UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
