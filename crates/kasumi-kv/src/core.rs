@@ -672,8 +672,8 @@ impl Shared {
     }
 }
 /// Reads take only the state lock. Every other operation first takes the
-/// commit gate: a commit holds it from preparation through its root
-/// publication, which runs without the state lock, to its completion. Every
+/// commit gate: a commit holds it across the private batch and root
+/// publication, both of which run without the state lock. Every
 /// root installer and cache mutator (maintenance, compaction, warm-up,
 /// configuration, close) therefore waits for an in-flight publication, while
 /// readers proceed on the selected root and pin it through the ordinary
@@ -781,12 +781,36 @@ impl AdmittedValue {
 /// pages and output coexist; capacity remains charged across short/absent reads.
 /// The output never escapes independently of this exclusive workspace borrow.
 pub struct PreparedPointRead {
-    pub(crate) directory: crate::directory::DirectoryReadWorkspace,
+    pub(crate) directory: crate::directory::PreparedDirectory,
     pub(crate) output: AdmittedValue,
     owner: NativeOwnedArc<Shared>,
     _charge: NativeResidentLease,
 }
 impl PreparedPointRead {
+    fn check_bound(max_value_bytes: usize) -> Result<(), CoreError> {
+        if max_value_bytes > MAX_VALUE_BYTES {
+            return Err(CoreError::new(crate::CoreErrorCause::InvalidInput(
+                "prepared point bound exceeds native value limit",
+            )));
+        }
+        Ok(())
+    }
+
+    fn allocate(owner: &NativeOwnedArc<Shared>, max_value_bytes: usize) -> Result<Self, CoreError> {
+        let charge = owner
+            .admission
+            .reserve_workspace(Self::shell_request_bytes())
+            .map(NativeResidentLease::new)?;
+        let directory = crate::directory::PreparedDirectory::new(&owner.admission)?;
+        let output = AdmittedValue::allocate(&owner.admission, max_value_bytes)?;
+        Ok(Self {
+            directory,
+            output,
+            owner: owner.clone(),
+            _charge: charge,
+        })
+    }
+
     /// Request for the fixed workspace shell; directory and output are separate.
     pub const fn shell_request_bytes() -> u64 {
         (std::mem::size_of::<Self>() + 192) as u64
@@ -845,6 +869,23 @@ impl DescendingCursor<'_> {
 }
 
 impl ReadSnapshot {
+    pub(crate) fn prepare_point_read(
+        &self,
+        max_value_bytes: usize,
+    ) -> Result<PreparedPointRead, CoreError> {
+        PreparedPointRead::check_bound(max_value_bytes)?;
+        // Borrowing this live pin prevents close from draining the backend.
+        // Allocation and zeroing only need the provider. Actual directory
+        // lookups still lock state and validate the workspace and pin.
+        self.shared.note_foreground();
+        self.shared.run_admission(|| {
+            self.shared.check_admission_open()?;
+            let workspace = PreparedPointRead::allocate(&self.shared, max_value_bytes)?;
+            self.shared.check_admission_open()?;
+            Ok(workspace)
+        })
+    }
+
     pub fn generation(&self) -> u64 {
         self.pin.root().generation
     }
@@ -1362,8 +1403,7 @@ impl Core {
         }
         panic!("bounded maintenance cycle did not finish");
     }
-    /// Test fixture: hold the state lock as a maintenance step or a staging
-    /// commit does, until the guard drops.
+    /// Hold the state lock as a maintenance step or commit preflight does.
     #[cfg(test)]
     pub(crate) fn hold_state_for_test(&self) -> impl Drop + '_ {
         self.shared.lock_state().unwrap()
@@ -1415,27 +1455,13 @@ impl Core {
         &self,
         max_value_bytes: usize,
     ) -> Result<PreparedPointRead, CoreError> {
-        if max_value_bytes > MAX_VALUE_BYTES {
-            return Err(CoreError::new(crate::CoreErrorCause::InvalidInput(
-                "prepared point bound exceeds native value limit",
-            )));
-        }
+        PreparedPointRead::check_bound(max_value_bytes)?;
+        // Direct callers need not hold a pin. Serialize with backend close.
         self.shared.read(|state| {
             self.shared.check_open(state)?;
-            let charge = self
-                .shared
-                .admission
-                .reserve_workspace(PreparedPointRead::shell_request_bytes())
-                .map(NativeResidentLease::new)?;
-            let directory = crate::directory::DirectoryReadWorkspace::new(&self.shared.admission)?;
-            let output = AdmittedValue::allocate(&self.shared.admission, max_value_bytes)?;
+            let workspace = PreparedPointRead::allocate(&self.shared, max_value_bytes)?;
             self.shared.check_open(state)?;
-            Ok(PreparedPointRead {
-                directory,
-                output,
-                owner: self.shared.clone(),
-                _charge: charge,
-            })
+            Ok(workspace)
         })
     }
 
@@ -1545,23 +1571,20 @@ impl Core {
                 .next_admitted(&snapshot.pin, table, prefix, after, max_value_bytes)
         })
     }
-    /// Commit under the gate in three steps. The state lock is held to stage
-    /// everything except the root, released while the root publication
-    /// writes and flushes both root slots, and taken again to adopt and
-    /// select that root and publish the caches. Readers meanwhile use the
-    /// previous root. Every failure after staging is an unknown commit and
-    /// fences.
+    /// The gate serializes root installers. Readers can use the previous
+    /// root during both private log/directory I/O and root publication.
+    /// Only admission, planning, cursor return and adoption need state.
     pub fn commit(&self, operations: &[Operation]) -> Result<(), CoreError> {
         self.shared.note_foreground();
         let _gate = self.gate()?;
-        let prepared = self.shared.run(CoreError::unknown_commit, |state| {
+        let planned = self.shared.run(CoreError::unknown_commit, |state| {
             self.shared.check_open(state)?;
             if operations.is_empty() {
                 return Ok(None);
             }
-            state.disk()?.prepare_commit(operations).map(Some)
+            state.disk()?.plan_commit(operations).map(Some)
         })?;
-        let Some(prepared) = prepared else {
+        let Some(planned) = planned else {
             return Ok(());
         };
         let unknown = |error: CoreError| {
@@ -1571,8 +1594,24 @@ impl Core {
                 error.into_unknown_commit()
             }
         };
-        // A reader that failed meanwhile fenced the owner: publish nothing.
-        if let Err(error) = self.shared.check_owner() {
+        let staged = planned.stage();
+        // Return the append cursor on every outcome, including an exact
+        // capacity rollback. Close cannot pass our gate. Failure to regain
+        // the state after ordering a log marker is an unknown commit.
+        let prepared = {
+            let mut state = self.shared.lock_state().map_err(unknown)?;
+            let result = state
+                .disk()
+                .map_err(unknown)
+                .and_then(|disk| disk.restore_writer(staged));
+            if result.as_ref().is_err_and(CoreError::fences_owner) {
+                self.shared.fence();
+            }
+            result?
+        };
+        // A failed reader or a panicking admission check must fence before
+        // publication. The ordered commit marker makes the outcome unknown.
+        if let Err(error) = self.check_owner() {
             return Err(unknown(error));
         }
         if let Err(error) = prepared.publish_root() {
@@ -1598,8 +1637,8 @@ impl Core {
         if self.shared.snapshots.load(Ordering::Acquire) != 0 {
             return BackendCloseOutcome::not_entered(io::ErrorKind::WouldBlock.into());
         }
-        // An in-flight commit holds the gate across its unlocked root
-        // publication; it must complete before the backend can close.
+        // An in-flight commit holds the gate across private writes and
+        // root publication. It must complete before the backend can close.
         let _gate = match self.gate.try_lock() {
             Ok(gate) => gate,
             Err(TryLockError::WouldBlock) => {

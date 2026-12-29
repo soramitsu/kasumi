@@ -198,7 +198,9 @@ pub(crate) mod peer_bytes {
         if serializer.is_human_readable() {
             serializer.serialize_str(&BASE64.encode(bytes))
         } else {
-            bytes.serialize(serializer)
+            // Postcard writes the identical length varint and u8 sequence
+            // in one slice, including for the borrowed application replay.
+            serializer.serialize_bytes(bytes)
         }
     }
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(

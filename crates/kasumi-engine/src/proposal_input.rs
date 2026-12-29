@@ -235,21 +235,35 @@ pub(super) const MAX_COMMAND_NESTING: usize = 127;
 /// Refuse an encoded command that replicas could not decode. Admission bounds
 /// are looser than that limit, and an undecodable entry would commit and then
 /// stop apply, and so the tenant, on every replica.
-pub(super) fn check_command_nesting(bytes: &[u8]) -> Result<()> {
-    let (mut depth, mut string, mut escaped) = (0usize, false, false);
-    for &byte in bytes {
-        if string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                string = false;
-            }
-            continue;
-        }
+pub(super) fn check_command_nesting(mut bytes: &[u8]) -> Result<()> {
+    let mut depth = 0usize;
+    while let Some((&byte, rest)) = bytes.split_first() {
+        bytes = rest;
         match byte {
-            b'"' => string = true,
+            b'"' => {
+                // This is already serialized JSON. Handle escapes and short
+                // strings directly, switching to a bulk search after a run
+                // of ordinary bytes. Only quotes and backslashes matter.
+                let mut run = 0;
+                while let Some((&byte, rest)) = bytes.split_first() {
+                    bytes = rest;
+                    match byte {
+                        b'"' => break,
+                        b'\\' => {
+                            bytes = bytes.get(1..).unwrap_or_default();
+                            run = 0;
+                        }
+                        _ => {
+                            run += 1;
+                            if run == 16 {
+                                let skip =
+                                    memchr::memchr2(b'"', b'\\', bytes).unwrap_or(bytes.len());
+                                bytes = &bytes[skip..];
+                            }
+                        }
+                    }
+                }
+            }
             b'{' | b'[' => {
                 depth += 1;
                 if depth > MAX_COMMAND_NESTING {

@@ -801,30 +801,31 @@ fn capture_tenant_snapshot(
     })
 }
 
-/// Whether a standalone write of `command`, `proposal_bytes` long, may commit
-/// its journal record in the same transaction as its publication. That record
-/// must not be preceded by anything durable that only replaying it could
-/// reproduce, so this admits only mutations whose apply provably stages no
-/// receipt pair ahead of its publication: at most 16 operations and 64 KiB of
-/// proposal and of patched stored bodies keep every after-image write, the
-/// receipt pair and the cursor inside `PreparedPublication::can_join`'s 32
-/// writes and 1 MiB with room to spare, and the receipt store must take the
-/// pair inline. Anything else appends its record first, as before. The store's
-/// deferred-batch barrier still commits the record ahead of any other write.
+/// Keep the journal and receipt pair in the same publication. The ordinary
+/// path bounds both the proposal and any patched source bodies to 64 KiB.
+/// A single Put has no patch expansion. Even at 96 KiB, document_store::limits
+/// allows at most 28 blobs and one 256 KiB manifest. The blobs together fit
+/// in the original body, leaving ample room for keys and framing within
+/// PreparedPublication::can_join's 32 writes and 1 MiB.
+pub(crate) fn journal_mutation_fits(batch: &MutationBatch, proposal_bytes: usize) -> bool {
+    (batch.operations.len() <= 16 && proposal_bytes <= 64 << 10)
+        || (matches!(batch.operations.as_slice(), [Mutation::Put { .. }])
+            && proposal_bytes <= 96 << 10)
+}
+
+/// The receipt store must take the pair inline. Otherwise append the journal
+/// record first so nothing durable precedes the entry needed to replay it.
 fn joins_journal(
     generation: &Generation,
     command: &Command,
     proposal_bytes: usize,
     patched: u64,
 ) -> anyhow::Result<bool> {
-    const MAX_OPERATIONS: usize = 16;
-    const MAX_BYTES: u64 = 64 << 10;
     let Operation::Mutate(batch) = &command.operation else {
         return Ok(false);
     };
-    Ok(batch.operations.len() <= MAX_OPERATIONS
-        && u64::try_from(proposal_bytes)? <= MAX_BYTES
-        && patched <= MAX_BYTES
+    Ok(journal_mutation_fits(batch, proposal_bytes)
+        && patched <= 64 << 10
         && generation.receipts.joins_publication()?)
 }
 
@@ -1835,7 +1836,8 @@ impl TenantEngine {
     /// or persistent body cache is created to calculate the allowance.
     #[cfg(test)]
     pub(crate) fn admit_document_publication(&self, command: &Command) -> Result<()> {
-        self.admit_command_publication(command, None).map(drop)
+        self.admit_command_publication(command, encoded_len(command)?, false)
+            .map(drop)
     }
     /// [`Self::admit_document_publication`] for a command proposed with
     /// `proposal_bytes` of encoded input. `true` means a standalone writer may
@@ -1845,9 +1847,10 @@ impl TenantEngine {
     pub(crate) fn admit_command_publication(
         &self,
         command: &Command,
-        proposal_bytes: Option<usize>,
+        proposal_bytes: usize,
+        local: bool,
     ) -> Result<bool> {
-        let (joined, quote) = self.quote_command_publication(command, proposal_bytes)?;
+        let (joined, quote) = self.quote_command_publication(command, proposal_bytes, local)?;
         self.admit_publication_bytes(quote)?;
         Ok(joined)
     }
@@ -1855,7 +1858,8 @@ impl TenantEngine {
     pub(crate) fn quote_command_publication(
         &self,
         command: &Command,
-        proposal_bytes: Option<usize>,
+        proposal_bytes: usize,
+        local: bool,
     ) -> Result<(bool, u64)> {
         use anyhow::Context as _;
         if self.application_sources.get().is_none() {
@@ -1890,7 +1894,9 @@ impl TenantEngine {
             ) {
                 return Ok(text_arena);
             }
-            let mut bytes = crate::accounting::encoded_len(command)? as u64;
+            // Both standalone and replicated callers supply the exact
+            // serialized command. Only standalone may join its journal.
+            let mut bytes = proposal_bytes as u64;
             fn document_work<'a>(
                 mut mutations: impl Iterator<Item = &'a Mutation>,
             ) -> anyhow::Result<u64> {
@@ -1956,12 +1962,7 @@ impl TenantEngine {
                     }
                 }
             }
-            joined = match proposal_bytes {
-                Some(proposal_bytes) => {
-                    joins_journal(&generation, command, proposal_bytes, patched)?
-                }
-                None => false,
-            };
+            joined = local && joins_journal(&generation, command, proposal_bytes, patched)?;
             // Ordinary mutations inspect only their bounded target set. Schema,
             // history and lifecycle commands can scan sources, one loan at a time.
             if !matches!(
@@ -2000,11 +2001,12 @@ impl TenantEngine {
                         0
                     })
                 })
-                .and_then(|n| match (joined, proposal_bytes) {
-                    (true, Some(proposal_bytes)) => {
+                .and_then(|n| {
+                    if joined {
                         n.checked_add(journal_record_bytes(proposal_bytes)?)
+                    } else {
+                        Some(n)
                     }
-                    _ => Some(n),
                 })
                 .context("document proposal workspace overflow")
         })();
@@ -4527,13 +4529,14 @@ fn apply_operation(
 fn apply_batch(
     state: &mut TenantState,
     batch: &MutationBatch,
+    batch_bytes: usize,
     revision: u64,
     evaluated_at_ms: u64,
     indexes: &QueryIndexes,
     resolver: Option<&dyn DocumentResolver>,
 ) -> SourceResult<WriteReceipt> {
     if batch.operations.len() > state.limits.max_batch_operations
-        || encoded_len(batch)? > state.limits.max_batch_bytes
+        || batch_bytes > state.limits.max_batch_bytes
     {
         return Err(Error::new(
             ErrorCode::ResourceExhausted,

@@ -29,16 +29,24 @@ pub const BACKGROUND_WORK_DOMAIN_BYTES: u64 =
 #[derive(Clone)]
 pub struct BackgroundWorkBudget {
     max_registered: usize,
-    slots: Arc<Mutex<usize>>,
+    slots: Arc<Slots>,
     // Last: the actual slots control retires before its original budget.
     // Only the node-memory reservation belongs here, never storage or a runtime.
     _charge: SharedBudgetCharge,
 }
+#[derive(Default)]
+struct Slots {
+    used: Mutex<usize>,
+    released: Option<Arc<Notify>>,
+}
 struct Slot(BackgroundWorkBudget);
 impl Drop for Slot {
     fn drop(&mut self) {
-        let mut slots = self.0.slots.lock().unwrap_or_else(|p| p.into_inner());
-        *slots -= 1;
+        let slots = &self.0.slots;
+        *slots.used.lock().unwrap_or_else(|p| p.into_inner()) -= 1;
+        if let Some(released) = &slots.released {
+            released.notify_waiters();
+        }
     }
 }
 impl BackgroundWorkBudget {
@@ -62,18 +70,35 @@ impl BackgroundWorkBudget {
     /// The trusted installer reserves required_bytes across its complete domain
     /// set before opening owners, and shares that exact memory charge here.
     pub fn new(max_registered: usize, charge: SharedBudgetCharge) -> Result<Self> {
+        Self::with_release_signal(max_registered, charge, None)
+    }
+    /// Wake capacity waiters only when the last handle returns its credit.
+    /// Joining a worker alone does not release that credit.
+    pub fn with_release_signal(
+        max_registered: usize,
+        charge: SharedBudgetCharge,
+        released: Option<Arc<Notify>>,
+    ) -> Result<Self> {
         Self::required_bytes(max_registered, 1)?;
         Ok(Self {
             max_registered,
             _charge: charge,
-            slots: Default::default(),
+            slots: Arc::new(Slots {
+                used: Mutex::new(0),
+                released,
+            }),
         })
+    }
+    /// Snapshot of free credits. Callers coordinating several reservations
+    /// must serialize the check with their own registrations.
+    pub fn available(&self) -> usize {
+        self.max_registered - *self.slots.used.lock().unwrap_or_else(|p| p.into_inner())
     }
     pub fn max_registered(&self) -> usize {
         self.max_registered
     }
     fn reserve(&self) -> Result<Slot> {
-        let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+        let mut slots = self.slots.used.lock().unwrap_or_else(|p| p.into_inner());
         ensure!(
             *slots < self.max_registered,
             "background registration capacity exhausted"

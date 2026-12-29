@@ -1227,6 +1227,53 @@ impl DocumentSource for LoanSource {
 }
 
 #[test]
+fn indexed_sort_reads_only_the_page_and_keeps_ties_in_id_order() {
+    let (source, _) = grouped_count_fixture();
+    let limits = Limits::default();
+    let page = |request: &QueryRequest, cancellation: &QueryCancellation| {
+        source.calls.set(0);
+        source.indexes.execute_page(
+            &source,
+            request,
+            &limits,
+            PageBound {
+                rows: 3,
+                bytes: usize::MAX,
+            },
+            cancellation,
+            &mut query_memory(),
+            |remaining, _| {
+                let len = remaining.len();
+                let ids: Vec<_> = remaining.map(|(id, _)| id.to_owned()).collect();
+                assert_eq!(len, ids.len());
+                Ok((ids, 0))
+            },
+        )
+    };
+    let all = QueryRequest::new("docs").sort_asc("/group");
+    let subset = QueryRequest::new("docs")
+        .filter(Filter::new().lt("/bucket", 16))
+        .sort_desc("/group");
+    for (request, candidates) in [(&all, 256), (&subset, 64)] {
+        // Repeating the sort key preserves order while forcing a multi-key
+        // sort on the documents. Both queries include missing, null and ties.
+        let reference = request.clone().sort_asc("/group");
+        let expected = page(&reference, &QueryCancellation::default()).unwrap();
+        assert_eq!(source.calls.get(), candidates + 3);
+        let actual = page(request, &QueryCancellation::default()).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(source.calls.get(), 3);
+    }
+    let token = QueryCancellation::after_checks(50);
+    assert!(matches!(
+        page(&all, &token),
+        Err(ReadFailure::Query(error)) if error.code == ErrorCode::ResourceExhausted
+    ));
+    assert!(token.is_cancelled());
+    assert_eq!(source.calls.get(), 0);
+}
+
+#[test]
 fn lending_scan_sort_select_and_aggregate_read_each_document_once() {
     let source = LoanSource::new();
     let query: QueryRequest = serde_json::from_value(serde_json::json!({

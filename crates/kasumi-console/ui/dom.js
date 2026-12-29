@@ -119,7 +119,11 @@ export function bytes(value) {
 }
 export const count = (value) => Number.isFinite(value) ? value.toLocaleString("en") : "unknown";
 export const plain = (value) => isRaw(value) ? value.rawJSON : value === null || value === undefined ? "—" : String(value);
-export const time = (ms) => new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
+const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
+export function time(ms) {
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? date.toString() : dateTime.format(date);
+}
 export function until(ms) {
   const minutes = Math.round((ms - Date.now()) / 6e4), format = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
   return Math.abs(minutes) < 90 ? format.format(minutes, "minute") : Math.abs(minutes) < 2880 ? format.format(Math.round(minutes / 60), "hour") : format.format(Math.round(minutes / 1440), "day");

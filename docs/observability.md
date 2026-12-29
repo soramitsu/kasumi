@@ -491,8 +491,10 @@ maintenance deferrals since the store opened; `last_deferral` is `capacity` or
 
 The same object reports how the database's background work shared it with
 foreground operations. Every tenant of a node database shares its write gate
-and its state lock: a maintenance step or a commit excludes other writes and,
-while the step runs or the commit stages, every read. Background work therefore
+and state lock. Maintenance steps and commits exclude other writes. Reads
+wait for maintenance steps and for the state updates at the start and end
+of a commit. During private log and directory I/O and root publication,
+readers can pin and read the previous root. Background work therefore
 yields. After each iteration the node worker pauses at least four times as long
 as the iteration kept the database (at most one second) whenever a foreground
 operation began, read, committed or waited meanwhile, so it uses at most about

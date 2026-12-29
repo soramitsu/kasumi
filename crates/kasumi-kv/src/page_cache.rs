@@ -203,10 +203,9 @@ impl<B: DirectoryBackend> CachedDirectoryBackend<B> {
     }
 
     /// A private view that also records the committed pages a foreground
-    /// mutation copies, outside the cache: readers keep loading through the
-    /// cache while that commit's root publication runs without the owner
-    /// lock, and the publication marks the record only afterwards. Reads
-    /// behave as in `private_view`.
+    /// mutation copies, outside the cache. Readers can populate the cache
+    /// throughout private writes and root publication. Publication marks
+    /// the record only afterwards. Reads behave as in `private_view`.
     pub(crate) fn recording_private_view<'a>(
         &'a self,
         record: &'a Mutex<SupersededIdentities>,

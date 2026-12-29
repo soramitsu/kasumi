@@ -380,9 +380,8 @@ struct ProposalWork {
     _reservation: ProposalBudget,
 }
 
-// Concrete Command fields are immutable across these two serialization passes.
-// The first pass allocates no bytes. Exactly counted capacity is then allocated
-// under the prospective original proposal grant, before consensus submission.
+// Count without allocating. The grant covers the exact eventual input plus
+// the existing envelope allowance, before consensus submission.
 fn proposal_input_len(command: &Command) -> anyhow::Result<usize> {
     encoded_len(command)
 }
@@ -403,19 +402,28 @@ fn preflight_command_len(context: &RequestContext, operation: &Operation) -> any
         operation,
     })
 }
+struct CommandQuote {
+    payload_bytes: usize,
+    // Preserve the full count even when the payload allowance was capped.
+    preflight_bytes: Option<usize>,
+}
+
 /// The command payload a proposal's admission quote covers, three times over
 /// with its framing, before the command exists.
 fn command_payload_quote(
     context: &RequestContext,
     operation: &Operation,
     limits: &Limits,
-) -> Result<usize> {
-    let exact = || {
-        preflight_command_len(context, operation)
-            .map_err(|_| Error::new(ErrorCode::InvalidArgument, "command encoding failed"))
+) -> Result<CommandQuote> {
+    let exact = |limit| {
+        let len = preflight_command_len(context, operation)
+            .map_err(|_| Error::new(ErrorCode::InvalidArgument, "command encoding failed"))?;
+        Ok(CommandQuote {
+            payload_bytes: len.min(limit),
+            preflight_bytes: Some(len),
+        })
     };
-    Ok(match operation {
-        Operation::ActivateSchema(_) => MAX_SCHEMA_CHANGESET_BYTES,
+    match operation {
         // Permanent receipt replay is ordered before today's tenant batch
         // admission, so the quote must not follow the tenant's budget: lowering
         // it cannot hide an already committed outcome. The batch is complete
@@ -424,14 +432,21 @@ fn command_payload_quote(
         // new identity still meets the configured limit in apply_batch. The
         // envelope itself (about 33 MiB with its copies) limited how many
         // writes could wait for the proposal gate at once.
-        Operation::Mutate(_) => exact()?.min(8 << 20),
+        Operation::Mutate(_) => exact(8 << 20),
         // A read audit is complete before admission: quote its own encoded
         // command, not the tenant's maximum batch. Every strict read
         // submits one, and the maximum quote (about 40 MiB) limited how
         // many strict reads could be in flight at once.
-        Operation::Audit(_) | Operation::AuditBatch(_) => exact()?.min(limits.max_batch_bytes),
-        _ => limits.max_batch_bytes,
-    })
+        Operation::Audit(_) | Operation::AuditBatch(_) => exact(limits.max_batch_bytes),
+        _ => Ok(CommandQuote {
+            payload_bytes: if matches!(operation, Operation::ActivateSchema(_)) {
+                MAX_SCHEMA_CHANGESET_BYTES
+            } else {
+                limits.max_batch_bytes
+            },
+            preflight_bytes: None,
+        }),
+    }
 }
 fn encoded_len(value: &impl serde::Serialize) -> anyhow::Result<usize> {
     struct Count(usize);
@@ -452,12 +467,26 @@ fn encoded_len(value: &impl serde::Serialize) -> anyhow::Result<usize> {
     Ok(count.0)
 }
 fn encode_proposal_input(command: &Command, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
-    let count = proposal_input_len(command)?;
+    let count = if matches!(command.operation, Operation::Mutate(_)) {
+        // The queued mutation carries the full wire count at u64::MAX.
+        // Restamping, even on a group fallback, changes only this decimal.
+        // Zero and 1..=9 all have one digit.
+        let shrink = u64::MAX.ilog10() - command.timestamp_ms.checked_ilog10().unwrap_or(0);
+        max_bytes
+            .checked_sub(shrink as usize)
+            .ok_or_else(|| anyhow::anyhow!("invalid mutation preflight length"))?
+    } else {
+        // Ordered admission may have added data, e.g. a retirement observation.
+        proposal_input_len(command)?
+    };
     anyhow::ensure!(count <= max_bytes, "command exceeds proposal byte budget");
-    let mut bytes = Vec::with_capacity(count);
-    serde_json::to_writer(&mut bytes, command)?;
+    // A stale count must fail closed, including if the encoder writes more
+    // than predicted. A fixed slice cannot grow outside the original grant.
+    let mut bytes = vec![0; count];
+    let mut remaining = bytes.as_mut_slice();
+    serde_json::to_writer(&mut remaining, command)?;
     anyhow::ensure!(
-        bytes.len() == count && bytes.capacity() == count,
+        remaining.is_empty() && bytes.capacity() == count,
         "concrete command encoding differs from its prospective input quote"
     );
     Ok(bytes)
@@ -650,10 +679,13 @@ impl ProposalWork {
             return Ok(serde_json::to_vec(&Err::<WriteReceipt, _>(error))?);
         }
         phase!("publication_admission");
-        let joined = match self
-            .source_engine
-            .admit_command_publication(command, Some(bytes.len()))
-        {
+        // Replicated writers append through Raft and never join a local
+        // journal record to the application transaction.
+        let joined = match self.source_engine.admit_command_publication(
+            command,
+            bytes.len(),
+            self.group.is_local(),
+        ) {
             Ok(joined) => joined,
             // Nothing was proposed. The committed entry's own source capacity is
             // admitted here, so local pressure can only reject this request.
@@ -1059,8 +1091,7 @@ impl SnapshotWork {
     fn evaluate(&mut self, reads: &DocumentReads) -> Result<SnapshotReadResponse> {
         use crate::accounting::encoded_len;
 
-        // Same wire shape as SnapshotDocument, borrowed until both the output
-        // limit and the separate workspace reservation admit the clone.
+        // Measure a complete SnapshotDocument before admitting its owned copy.
         #[derive(serde::Serialize)]
         struct Point<'a> {
             key: &'a DocumentKey,
@@ -1097,24 +1128,19 @@ impl SnapshotWork {
                 documents: Vec::new(),
                 queries: Vec::new(),
             };
-            // The empty envelope already includes the array and map delimiters.
-            // Count each new value and its punctuation once, without repeatedly
-            // encoding every preceding document or query on this page.
-            let too_large = || {
-                Error::new(
-                    ErrorCode::ResourceExhausted,
-                    "snapshot result exceeds byte limit",
-                )
-            };
-            let mut bytes = encoded_len(&result)?;
-            let mut account = |size: usize, punctuation: usize| -> Result<()> {
-                bytes = bytes
-                    .checked_add(size)
-                    .and_then(|n| n.checked_add(punctuation))
-                    .filter(|&n| n <= state.limits.max_result_bytes)
-                    .ok_or_else(too_large)?;
+            // The empty response already includes the array and map delimiters.
+            // Count each new item and its punctuation once, without walking all
+            // previously returned bodies on every iteration.
+            let too_large = || Error::new(
+                ErrorCode::ResourceExhausted,
+                "snapshot result exceeds byte limit",
+            );
+            let mut remaining = state.limits.max_result_bytes;
+            let mut charge = |bytes: usize| -> Result<()> {
+                remaining = remaining.checked_sub(bytes).ok_or_else(too_large)?;
                 Ok(())
             };
+            charge(encoded_len(&result)?)?;
             for key in &request.documents {
                 cancellation.check()?;
                 let source = reads.source(&key.collection)?;
@@ -1130,10 +1156,8 @@ impl SnapshotWork {
                             }
                             None => None,
                         };
-                        account(
-                            encoded_len(&Point { key, document })?,
-                            usize::from(!result.documents.is_empty()),
-                        )?;
+                        charge(usize::from(!result.documents.is_empty()))?;
+                        charge(encoded_len(&Point { key, document })?)?;
                         memory.reserve(snapshot_point_workspace(key, document)?)?;
                         result.documents.push(SnapshotDocument {
                             key: key.clone(),
@@ -1172,31 +1196,24 @@ impl SnapshotWork {
                     )
                     .map_err(source_read_error)?;
                 response.revision = state.revision;
-                // Repeated queries share a single epoch from this generation.
-                let epoch = state.collections[&query.collection].data_epoch;
-                if result
-                    .collection_epochs
-                    .insert(query.collection.clone(), epoch)
-                    .is_none()
-                {
-                    account(
-                        encoded_len(&query.collection)?,
-                        usize::from(result.collection_epochs.len() > 1),
-                    )?;
-                    account(encoded_len(&epoch)?, 1)?; // colon
+                if !result.collection_epochs.contains_key(&query.collection) {
+                    let epoch = state.collections[&query.collection].data_epoch;
+                    charge(usize::from(!result.collection_epochs.is_empty()) + 1)?; // comma and colon
+                    charge(encoded_len(&query.collection)?)?;
+                    charge(encoded_len(&epoch)?)?;
+                    result.collection_epochs.insert(query.collection.clone(), epoch);
                 }
-                account(
-                    encoded_len(&response)?,
-                    usize::from(!result.queries.is_empty()),
-                )?;
+                charge(usize::from(!result.queries.is_empty()))?;
+                charge(encoded_len(&response)?)?;
                 result.queries.push(response);
             }
-            // Keep an independent check of the actual DTO at the output boundary.
+            // Keep the actual wire type authoritative if its encoding changes.
+            cancellation.check()?;
             let actual = encoded_len(&result)?;
             if actual > state.limits.max_result_bytes {
                 return Err(too_large());
             }
-            debug_assert_eq!(bytes, actual);
+            debug_assert_eq!(actual, state.limits.max_result_bytes - remaining);
             cancellation.check()?;
             let retained = memory.live_bytes() - baseline;
             Ok((result, retained))
@@ -2742,8 +2759,10 @@ impl Database {
         };
         let patch_workspace =
             merge_patch_proposal_workspace(operation, stage_state, &generation.state, &context)?;
-        let max_command_payload =
-            command_payload_quote(&context, operation, &generation.state.limits)?;
+        let CommandQuote {
+            payload_bytes: max_command_payload,
+            preflight_bytes,
+        } = command_payload_quote(&context, operation, &generation.state.limits)?;
         let command_budget = max_command_payload
             .saturating_add(64 << 10)
             .saturating_mul(3)
@@ -2836,9 +2855,11 @@ impl Database {
         // Transfer the actual input and its exact optional grant together;
         // even an unpolled/refused proposal future has one ordered owner.
         let command = input.into_command(context);
-        let encoded_len = proposal_input_len(&command.command)
-            .map_err(|_| Error::new(ErrorCode::InvalidArgument, "command encoding failed"))?;
-        let max_bytes = max_command_payload.saturating_add(64 << 10);
+        let encoded_len = match preflight_bytes {
+            Some(len) => len,
+            None => proposal_input_len(&command.command)
+                .map_err(|_| Error::new(ErrorCode::InvalidArgument, "command encoding failed"))?,
+        };
         if encoded_len > max_bytes {
             return Err(Error::new(
                 ErrorCode::ResourceExhausted,
@@ -2846,6 +2867,14 @@ impl Database {
             ));
         }
         let registration = self.work.begin(QueryCancellation::default())?;
+        // Only the timestamp can change for a mutation. The preflight stamp
+        // is u64::MAX, so the exact length here also bounds the final input.
+        // Other operations can grow during ordered admission (e.g. retirement).
+        let proposal_limit = if matches!(command.command.operation, Operation::Mutate(_)) {
+            encoded_len
+        } else {
+            max_bytes
+        };
         let proposal = self.proposals.start(
             ProposalWork {
                 source_engine: self.engine.clone(),
@@ -2861,7 +2890,7 @@ impl Database {
                 _registration: Arc::new(registration),
             },
             command,
-            max_bytes,
+            proposal_limit,
             entry,
         )?;
         admitted(proposal.admitted());

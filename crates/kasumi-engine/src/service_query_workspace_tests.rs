@@ -95,6 +95,60 @@ fn query_memory_snapshot_work(
 }
 
 #[test]
+fn snapshot_byte_limit_counts_missing_points_and_distinct_collection_epochs() {
+    let node = query_memory_node(2 << 20);
+    let mut generation = query_memory_generation();
+    let selected = Arc::get_mut(&mut generation).unwrap();
+    let mut other = selected.state.collections["docs"].clone();
+    Arc::make_mut(&mut other.definition).name = "other".into();
+    selected.state.collections.insert("other".into(), other);
+    selected.indexes = Arc::new(crate::index_source::build(&selected.state).unwrap());
+
+    let mut request = ReadSnapshotRequest {
+        documents: ["a", "absent"]
+            .map(|id| DocumentKey {
+                collection: "docs".into(),
+                id: id.into(),
+            })
+            .into(),
+        queries: Vec::new(),
+        time_bounds: None,
+    };
+    let mut other_query = query_memory_request();
+    other_query.collection = "other".into();
+    for query in [
+        None,
+        Some(query_memory_request()),
+        Some(query_memory_request()),
+        Some(other_query),
+    ] {
+        request.queries.extend(query);
+        let mut read = |limit| {
+            Arc::get_mut(&mut generation)
+                .unwrap()
+                .state
+                .limits
+                .max_result_bytes = limit;
+            let (mut work, _, _) =
+                query_memory_snapshot_work(&node, generation.clone(), request.clone());
+            work.read()
+        };
+        let expected = read(16 << 10).unwrap();
+        assert!(expected.documents[0].document.is_some());
+        assert!(expected.documents[1].document.is_none());
+        let exact = serde_json::to_vec(&expected).unwrap().len();
+        assert_eq!(read(exact).unwrap(), expected);
+        assert_eq!(
+            read(exact - 1).unwrap_err(),
+            Error::new(
+                ErrorCode::ResourceExhausted,
+                "snapshot result exceeds byte limit"
+            )
+        );
+    }
+}
+
+#[test]
 fn query_memory_reuses_prepaid_slot_and_preserves_growth_on_denial_and_cancellation() {
     let node = query_memory_node(4096);
     let baseline = node.snapshot();

@@ -311,6 +311,34 @@ fn assert_patch_sources_unchanged(engine: &CodecFixture, before: &Arc<Generation
 }
 
 #[test]
+fn mutation_digest_counts_the_exact_batch_before_enforcing_the_limit_on_fresh_identities() {
+    let engine = engine(fixture_memory(), 2 << 20);
+    let make = |key| document_batch(key, "doc", json!({"value": "Ω\n\\\"".repeat(256)}));
+    let accepted = make("a");
+    let rejected = make("b");
+    let bytes = serde_json::to_vec(&accepted).unwrap().len();
+    assert_eq!(
+        staged_digest(&accepted).unwrap(),
+        (accepted.digest().unwrap(), bytes)
+    );
+    assert_eq!(encoded_len(&rejected).unwrap(), bytes);
+    let mut limits = engine.generation().unwrap().state.limits.clone();
+    limits.max_batch_bytes = bytes;
+    limits.max_document_bytes = bytes - 1;
+    apply(&engine, 2, Operation::SetLimits(limits.clone())).unwrap();
+    let receipt = apply(&engine, 3, Operation::Mutate(accepted.clone())).unwrap();
+    limits.max_batch_bytes -= 1;
+    apply(&engine, 4, Operation::SetLimits(limits)).unwrap();
+    assert_eq!(
+        apply(&engine, 5, Operation::Mutate(accepted)).unwrap(),
+        receipt
+    );
+    let error = apply(&engine, 6, Operation::Mutate(rejected)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::ResourceExhausted);
+    assert_eq!(error.message, "mutation batch exceeds limits");
+}
+
+#[test]
 fn merge_patch_expansion_rejects_atomically_and_accepts_the_exact_source_byte_boundary() {
     let (engine, source_bytes) = patch_expansion_fixture();
     let mut limits = engine.generation().unwrap().state.limits.clone();
@@ -1405,8 +1433,24 @@ fn terminal_reservation_covers_error_codes_escaped_versions_and_counter_widths()
         command_sha256: "ab".repeat(32),
         origin: crate::staged_terminal::AppliedOrigin::Fixture,
     };
-    let permit =
-        Permit::prepare(&state, &input, &batch, &applied, batch.digest().unwrap()).unwrap();
+    let prepare = |key| {
+        Permit::prepare(
+            &state,
+            &input,
+            &batch,
+            &applied,
+            key,
+            batch.digest().unwrap(),
+        )
+    };
+    let wrong_key = staged_digest(&("another-owner", "wide")).unwrap().0;
+    assert_eq!(
+        prepare(wrong_key).err().unwrap().code,
+        ErrorCode::Corruption
+    );
+    let permit = prepare(staged_digest(&("owner", "wide")).unwrap().0).unwrap();
+    assert_eq!(permit.template.collections, [collection]);
+    assert_eq!(permit.template.outcome, Err(maximum_error()));
     assert_eq!(permit.maximum_head.count, 100);
     assert!(permit.maximum_head.encoded_bytes >= 100_000);
     let codes = [

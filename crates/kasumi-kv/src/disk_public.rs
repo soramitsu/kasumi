@@ -63,6 +63,23 @@ impl DiskState {
             }))
     }
 
+    fn point_row(
+        &mut self,
+        root: DirectoryRoot,
+        table: &str,
+        key: &[u8],
+    ) -> Result<Option<DirectoryValue>, CoreError> {
+        if !self.recent_table.enabled {
+            return DirectoryReader::new(&self.pages, self.owner.admission.clone())
+                .get_row(root, table, key);
+        }
+        if !self.table_at(root, table, None)? {
+            return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
+        }
+        DirectoryReader::new(&self.pages, self.owner.admission.clone())
+            .get(root, DirectoryKey::row(table, key))
+    }
+
     pub(crate) fn get_admitted(
         &mut self,
         pin: &SnapshotPin,
@@ -72,11 +89,7 @@ impl DiskState {
     ) -> Result<Option<AdmittedValue>, CoreError> {
         self.run(|state| {
             let root = state.check_snapshot(pin)?;
-            if !state.table_at(root, table, None)? {
-                return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
-            }
-            let reader = DirectoryReader::new(&state.pages, state.owner.admission.clone());
-            match reader.get(root, DirectoryKey::row(table, key))? {
+            match state.point_row(root, table, key)? {
                 None => Ok(None),
                 Some(DirectoryValue::Row { value, .. }) => state
                     .value_admitted(value, table, key, max_value_bytes)
@@ -94,7 +107,7 @@ impl DiskState {
         &mut self,
         root: DirectoryRoot,
         table: &str,
-        workspace: Option<&mut crate::directory::DirectoryReadWorkspace>,
+        workspace: Option<&mut crate::directory::PreparedDirectory>,
     ) -> Result<bool, CoreError> {
         let proof = &mut self.recent_table;
         if proof.root == Some(root) && table.as_bytes() == &proof.name[..proof.len] {
@@ -103,7 +116,7 @@ impl DiskState {
         let reader = DirectoryReader::new(&self.pages, self.owner.admission.clone());
         let marker = DirectoryKey::table(table);
         let exists = match workspace {
-            Some(ws) => reader.get_with_workspace(root, marker, ws)?,
+            Some(ws) => ws.get(&reader, root, marker)?,
             None => reader.get(root, marker)?,
         }
         .is_some();
@@ -128,11 +141,10 @@ impl DiskState {
             return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
         }
         let reader = DirectoryReader::new(&self.pages, self.owner.admission.clone());
-        match reader.get_with_workspace(
-            root,
-            DirectoryKey::row(table, key),
-            &mut workspace.directory,
-        )? {
+        match workspace
+            .directory
+            .get(&reader, root, DirectoryKey::row(table, key))?
+        {
             None => Ok(None),
             Some(DirectoryValue::Row { value, .. }) => Ok(Some(value)),
             Some(DirectoryValue::Table { .. }) => Err(CoreError::new(
@@ -186,11 +198,7 @@ impl DiskState {
     ) -> Result<bool, CoreError> {
         self.run(|state| {
             let root = state.check_snapshot(pin)?;
-            if !state.table_at(root, table, None)? {
-                return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
-            }
-            let reader = DirectoryReader::new(&state.pages, state.owner.admission.clone());
-            match reader.get(root, DirectoryKey::row(table, key))? {
+            match state.point_row(root, table, key)? {
                 None => Ok(false),
                 Some(DirectoryValue::Row { .. }) => Ok(true),
                 Some(DirectoryValue::Table { .. }) => Err(CoreError::new(

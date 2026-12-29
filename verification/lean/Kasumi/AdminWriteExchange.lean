@@ -303,8 +303,9 @@ theorem oversized_file (w : Call) (s : State) (m : Method)
     (fileLimit : b.length ≤ maxRequest) (over : 8454139 < b.length) :
     exchange w s m true placement auth hs lengths b = .dispatched (some (s,.exchangeError .request)) := by
   rw [dispatch w s m true placement auth hs lengths b bearer declared]
-  have large : maxRequest < (RequestWire.encode .bytes b).length :=
-    Nat.lt_of_not_ge fun within => Nat.not_le_of_gt over ((json_request_fits b fileLimit).1 within)
+  have large : maxRequest < (RequestWire.encode .bytes b).length := by
+    exact Nat.lt_of_not_le fun within =>
+      Nat.not_le_of_gt over ((json_request_fits b fileLimit).mp within)
   simp [serve,too_large _ large,AdminExchange.client]
 
 /-- Selected rejection classes for all four methods. They describe state and

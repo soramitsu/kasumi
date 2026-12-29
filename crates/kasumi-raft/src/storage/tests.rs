@@ -20,6 +20,39 @@ mod streaming_tests;
 #[path = "worker_failure_tests.rs"]
 mod worker_failure_tests;
 
+#[test]
+fn prefixed_journal_encoding_preserves_postcard_sequences_at_length_boundaries() -> Result<()> {
+    for len in [0, 1, 127, 128, 16_383, 16_384, 65_536] {
+        let data: Vec<_> = (0..len).map(|n| n as u8).collect();
+        for command in [
+            crate::RaftCommand::application(data.clone()),
+            crate::RaftCommand::Custody(data.clone()),
+            crate::RaftCommand::Retirement {
+                application: data.clone(),
+                seed: vec![0, 255],
+            },
+        ] {
+            let entry = Entry::<TypeConfig> {
+                log_id: LogId::new(openraft::CommittedLeaderId::new(u64::MAX, 7), u64::MAX),
+                payload: EntryPayload::Normal(command),
+                initialization: None,
+            };
+            let mut previous = LOG_FORMAT.to_vec();
+            previous.extend(postcard::to_allocvec(&entry)?);
+            let encoded = encode_entry(&entry)?;
+            assert_eq!(encoded, previous);
+            assert_eq!(decode_entry(&encoded)?, entry);
+        }
+        // Compare the bulk writer directly with the old u8 sequence writer.
+        let payload = crate::ApplicationPayload::ingress(data.clone());
+        assert_eq!(
+            postcard::to_allocvec(&payload)?,
+            postcard::to_allocvec(&data)?
+        );
+    }
+    Ok(())
+}
+
 struct PreparedFixtureRestore<'a> {
     retirement: Option<crate::RetiredSnapshotState>,
     commit: Box<dyn FnOnce() -> Result<()> + 'a>,

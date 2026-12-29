@@ -1351,26 +1351,26 @@ impl ReadableDatabase for Database {
     }
 }
 
-fn check_table_type<K: TableCodec, V: TableCodec>(
+fn check_existing_type<K: TableCodec, V: TableCodec>(
     core: &Core,
     snapshot: &ReadSnapshot,
     definition: TableDefinition<K, V>,
 ) -> Result<(), TableError> {
     let name = definition.name();
-    if name == TABLE_TYPES || name.is_empty() || name.len() > 128 {
-        return Err(TableError::TypeMismatch(name.to_owned()));
-    }
-    if !snapshot.table_exists(name)? {
-        return Err(TableError::DoesNotExist(name.to_owned()));
-    }
-    if !snapshot.table_exists(TABLE_TYPES)? {
-        return Err(TableError::TypeMismatch(name.to_owned()));
-    }
-    let actual = core
-        .get_admitted(snapshot, TABLE_TYPES, name.as_bytes(), 2)?
-        .map(AdmittedValue::into_parts);
-    if actual.as_ref().map(|(bytes, _lease)| bytes.as_slice()) != Some(definition.tags().as_slice())
-    {
+    // get_admitted checks the marker and the row on this exact pin.
+    let actual = match core.get_admitted(snapshot, TABLE_TYPES, name.as_bytes(), 2) {
+        Ok(value) => value,
+        Err(error)
+            if matches!(
+                error.rejected_cause(),
+                Some(crate::CoreErrorCause::MissingTable)
+            ) =>
+        {
+            None
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if actual.as_ref().map(AdmittedValue::as_bytes) != Some(definition.tags().as_slice()) {
         return Err(TableError::TypeMismatch(name.to_owned()));
     }
     Ok(())
@@ -1639,11 +1639,18 @@ impl ReadTransaction {
         &self,
         definition: TableDefinition<K, V>,
     ) -> Result<ReadOnlyTable<K, V>, TableError> {
-        check_table_type(&self.inner.core, &self.snapshot, definition)?;
+        let name = definition.name();
+        if name == TABLE_TYPES || name.is_empty() || name.len() > 128 {
+            return Err(TableError::TypeMismatch(name.to_owned()));
+        }
+        if !self.snapshot.table_exists(name)? {
+            return Err(TableError::DoesNotExist(name.to_owned()));
+        }
+        check_existing_type(&self.inner.core, &self.snapshot, definition)?;
         Ok(ReadOnlyTable {
             inner: self.inner.clone(),
             snapshot: self.snapshot.clone(),
-            name: SharedTableName::new(&self.inner.core, definition.name())?,
+            name: SharedTableName::new(&self.inner.core, name)?,
             _codec: PhantomData,
         })
     }
@@ -1654,7 +1661,7 @@ impl ReadTransaction {
         &self,
         max_value_bytes: usize,
     ) -> Result<crate::PreparedPointRead, CoreError> {
-        self.inner.core.prepare_point_read(max_value_bytes)
+        self.snapshot.prepare_point_read(max_value_bytes)
     }
 
     pub fn point_length_prepared(
@@ -1802,6 +1809,10 @@ struct Discarded {
 }
 
 struct Pending {
+    // The writer owns one immutable snapshot. Existing table types cannot be
+    // staged or removed. Keep one successful check inline in PendingBacking's
+    // charge, independent of the page cache and of any returned table handle.
+    checked: Option<(&'static str, [u8; 2])>,
     created: BTreeMap<SharedTableName, [u8; 2]>,
     writes: StagedRows,
     credit: StagingCredit,
@@ -1864,6 +1875,7 @@ impl Drop for SharedPending {
 impl Pending {
     fn new(writer: WriterLease) -> Self {
         Self {
+            checked: None,
             created: BTreeMap::new(),
             writes: BTreeMap::new(),
             credit: StagingCredit::default(),
@@ -2039,13 +2051,19 @@ impl WriteTransaction {
                 .as_ref()
                 .ok_or(CoreError::new(crate::CoreErrorCause::Closed))?;
             self.inner.core.check_read_owner()?;
-            let create = if let Some(tags) = pending.created.get(name) {
+            let checked = pending.checked.filter(|(table, _)| *table == name);
+            let create = if let Some(tags) = pending
+                .created
+                .get(name)
+                .or_else(|| checked.as_ref().map(|(_, tags)| tags))
+            {
                 if *tags != definition.tags() {
                     return Err(TableError::TypeMismatch(name.to_string()));
                 }
                 None
             } else if snapshot.table_exists(name)? {
-                check_table_type(&self.inner.core, snapshot, definition)?;
+                check_existing_type(&self.inner.core, snapshot, definition)?;
+                pending.checked = Some((name, definition.tags()));
                 None
             } else {
                 // Its creation and type row; the batch's first creation also
@@ -3009,6 +3027,78 @@ mod tests {
 
     fn database(backend: InMemoryGroup) -> Database {
         builder().create_with_backend(backend).unwrap()
+    }
+
+    #[test]
+    fn opening_an_existing_table_checks_each_marker_once_and_reads_the_tags() {
+        let db = database(InMemoryGroup::new());
+        let write = db.begin_write().unwrap();
+        write.open_table(BYTES).unwrap();
+        write.commit().unwrap();
+        let write = db.begin_write().unwrap();
+        let before = db.cache_stats().unwrap().uncached_loads;
+        write.open_table(BYTES).unwrap();
+        // One table marker, the shared type marker/row leaf, and its value.
+        assert_eq!(db.cache_stats().unwrap().uncached_loads - before, 3);
+        assert!(matches!(
+            write.open_table(INTEGERS),
+            Err(TableError::TypeMismatch(_))
+        ));
+    }
+
+    #[test]
+    fn table_without_a_type_catalog_still_fails_as_a_type_mismatch() {
+        let db = database(InMemoryGroup::new());
+        db.inner
+            .core
+            .commit(&[Operation::create_table(BYTES.name())])
+            .unwrap();
+        assert!(matches!(
+            db.begin_read().unwrap().open_table(BYTES),
+            Err(TableError::TypeMismatch(_))
+        ));
+        assert!(matches!(
+            db.begin_write().unwrap().open_table(BYTES),
+            Err(TableError::TypeMismatch(_))
+        ));
+    }
+
+    #[test]
+    fn writer_reuses_only_a_validated_type_from_its_own_snapshot() {
+        let admission = Arc::new(FailableAdmission::default());
+        let db = Database::builder(admission.clone(), GROUP, CacheConfig::default())
+            .create_with_backend(InMemoryGroup::new())
+            .unwrap();
+        let create = db.begin_write().unwrap();
+        create.open_table(BYTES).unwrap();
+        create.commit().unwrap();
+
+        let write = db.begin_write().unwrap();
+        let before = db.cache_stats().unwrap().loads;
+        write.open_table(BYTES).unwrap();
+        let checked = db.cache_stats().unwrap().loads;
+        assert!(checked > before);
+        assert!(matches!(
+            write.open_table(INTEGERS),
+            Err(TableError::TypeMismatch(_))
+        ));
+        write
+            .open_table(BYTES)
+            .unwrap()
+            .put(b"key", b"value")
+            .unwrap();
+        assert_eq!(db.cache_stats().unwrap().loads, checked);
+        write.commit().unwrap();
+
+        let next = db.begin_write().unwrap();
+        let before = db.cache_stats().unwrap().loads;
+        next.open_table(BYTES).unwrap();
+        assert!(db.cache_stats().unwrap().loads > before);
+        admission.failed.store(true, Ordering::Release);
+        assert!(matches!(
+            next.open_table(BYTES),
+            Err(TableError::Storage(_))
+        ));
     }
 
     #[test]

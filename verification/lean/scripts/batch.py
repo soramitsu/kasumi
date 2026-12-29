@@ -16,7 +16,7 @@ def generate():
     """)
     batch = exactly(body(engine, "fn apply_batch("), """
         if batch.operations.len() > state.limits.max_batch_operations
-            || encoded_len(batch)? > state.limits.max_batch_bytes {
+            || batch_bytes > state.limits.max_batch_bytes {
           return Err(Error::new(ErrorCode::ResourceExhausted, MESSAGE,).into());
         }
         validate_read_assertions(state, &batch.read_set.iter().collect::<Vec<_>>(),

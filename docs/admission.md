@@ -270,10 +270,12 @@ The standalone writer's own storage work runs outside any committed apply and
 spends no escrow: the journal append (or, for a write that joins its journal
 entry to its publication, preparing that entry) before an entry commits, and
 the periodic snapshot (every 5000 entries) that builds beside later appends.
-Admission may refuse either, and a refusal does not close the tenant. A joined
-write, an ordinary mutation of at most 16 operations and 64 KiB, commits its
-journal entry inside its apply, in its publication's transaction; its escrow
-also covers the entry's native leases, so native traffic or RSS pressure after
+Admission may refuse either, and a refusal does not close the tenant. An ordinary
+mutation of at most 16 operations and 64 KiB can commit its journal entry and
+publication together. A single `Put` can use up to 96 KiB because its output has
+one body manifest and no patch expansion. A group still holds at most 16 entries,
+32 operations and 1 MiB of encoded proposals. The publication escrow also covers
+the journal entry's native leases, so native traffic or RSS pressure after
 the proposal cannot refuse it, but a disk allowance or census refusal of that
 transaction can, and it ends the same way as a refused append: the completion
 releases the queued source preparation and candidate, and nothing is applied

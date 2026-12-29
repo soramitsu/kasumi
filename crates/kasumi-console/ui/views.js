@@ -533,7 +533,8 @@ export const audit = {
     const stream = auditStreams[name] ?? auditStreams.tenant, target = stream.identity === "control" ? session.control() : session.tenant();
     const tabs = h("nav", { class: "tabs", "aria-label": "Audit log" }, Object.entries(auditStreams).map(([key, { label }]) => h("a", { href: `#/audit/${key}`, "aria-current": auditStreams[key] === stream ? "page" : null }, label)));
     const capacity = stream.unwrap(await readLed(target, stream.capacity));
-    const records = [], out = h("div"), search = h("input", { type: "search", placeholder: "Filter loaded records", "aria-label": "Filter loaded records", oninput: () => draw() });
+    const records = [], searchable = [], status = note(), out = h("div");
+    const search = h("input", { type: "search", placeholder: "Filter loaded records", "aria-label": "Filter loaded records", oninput: () => draw() });
     let cursor = null, page;
     const next = async () => {
       page = await readLed(target, stream.pages, { cursor, limit: 500 });
@@ -541,16 +542,37 @@ export const audit = {
       cursor = number(page.next_sequence) < number(page.through_sequence) ? Object.fromEntries(stream.keep.map((key) => [key, page[key]])) : null;
     };
     const draw = () => {
-      const wanted = search.value.toLowerCase(), found = wanted ? records.filter((r) => print(r, 0).toLowerCase().includes(wanted)) : records;
-      const shown = found.slice(-500).reverse();
-      out.replaceChildren(note(`${count(records.length)} records loaded${cursor ? `, up to ${count(number(page.next_sequence))} of ${count(number(page.through_sequence))}` : ", the whole log"}. ${found.length > 500 ? "The newest 500 are shown." : "Newest first."}`),
-        table("Audit records", [["#", "number"], ...stream.columns], shown.map((r) => [plain(r.sequence), ...stream.cells(r)]), { open: (i) => d.dialog(`Record ${plain(shown[i].sequence)}`, () => json(shown[i])) }));
+      const wanted = search.value.toLowerCase(), shown = [];
+      // Records are append-only. Cache search text on demand and stop as soon
+      // as we know there are more matches than will fit in the table.
+      let truncated = false;
+      for (let i = records.length - 1; i >= 0; i--) {
+        if (wanted && !(searchable[i] ??= print(records[i], 0).toLowerCase()).includes(wanted)) continue;
+        if (shown.length === 500) { truncated = true; break; }
+        shown.push(records[i]);
+      }
+      status.textContent = `${count(records.length)} records loaded${cursor ? `, up to ${count(number(page.next_sequence))} of ${count(number(page.through_sequence))}` : ", the whole log"}. ${truncated ? "The newest 500 are shown." : "Newest first."}`;
+      out.replaceChildren(table("Audit records", [["#", "number"], ...stream.columns], shown.map((r) => [plain(r.sequence), ...stream.cells(r)]), { open: (i) => d.dialog(`Record ${plain(shown[i].sequence)}`, () => json(shown[i])) }));
     };
-    const load = (label, pages) => button(label, async (event) => {
-      event.target.classList.add("is-busy");
-      try { for (let i = 0; i < pages && cursor; i++) { await next(); draw(); } }
-      catch (error) { out.prepend(explain(session, error)); }
-      finally { event.target.classList.remove("is-busy"); more.hidden = !cursor; }
+    const load = (label, pages) => button(label, async ({ currentTarget }) => {
+      // Both buttons advance the same cursor. Report progress per page but
+      // rebuild the table only when the batch finishes or a read fails.
+      for (const control of more.children) control.disabled = true;
+      currentTarget.classList.add("is-busy");
+      let failure;
+      try {
+        for (let i = 0; i < pages && cursor; i++) {
+          await next();
+          if (!out.isConnected) return;
+          status.textContent = `Loading… ${count(records.length)} records loaded.`;
+        }
+      } catch (error) { failure = error; }
+      finally {
+        for (const control of more.children) control.disabled = false;
+        currentTarget.classList.remove("is-busy"); more.hidden = !cursor;
+      }
+      draw();
+      if (failure) out.prepend(explain(session, failure));
     });
     const more = h("div", { class: "actions" }, load("Load more", 1), load("Load up to 10,000", 20));
     await next(); draw(); more.hidden = !cursor;
@@ -561,7 +583,7 @@ export const audit = {
           const url = URL.createObjectURL(new Blob(records.map((r) => `${print(r, 0)}\n`), { type: "application/x-ndjson" }));
           h("a", { href: url, download: `kasumi-${name}-audit.ndjson` }).click();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
-        })), out, more, note("Kasumi serves the log oldest first, so the newest records arrive last. Reading it adds a record too."))];
+        })), status, out, more, note("Kasumi serves the log oldest first, so the newest records arrive last. Reading it adds a record too."))];
   },
 };
 

@@ -1296,15 +1296,18 @@ fn batch_reuses_one_real_typed_table_instead_of_repeating_cold_catalog_reads() {
     let table = EncryptedTable::new(&disk, 8 << 20, CacheConfig { byte_limit: 0 }).unwrap();
     let loads = || table.owner.database().cache_stats().unwrap().uncached_loads;
 
-    // Both executions use this exact committed empty root, real native type
-    // validation and duplicate lookup, with caching disabled. Aborting the
-    // first transaction leaves the same authoritative input for the second.
+    // Every writer sees the same committed empty root. Abort each transaction
+    // to keep real type validation and duplicate lookups on that input.
+    let before_batch = loads();
     let mut batch = table.begin_batch().unwrap();
     let before = loads();
+    let batch_open = before - before_batch;
     for index in 0..EncryptedTableBatch::MAX_ENTRIES {
         batch.insert(&index.to_be_bytes(), b"value").unwrap();
     }
+    assert!(batch.table.is_some());
     let reused = loads() - before;
+    assert_eq!(reused, EncryptedTableBatch::MAX_ENTRIES as u64);
     drop(batch);
 
     let transaction = table.owner.database().begin_write().unwrap();
@@ -1315,9 +1318,16 @@ fn batch_reuses_one_real_typed_table_instead_of_repeating_cold_catalog_reads() {
         one_open > 0,
         "the control must perform real cold type/catalog reads"
     );
+    assert_eq!(batch_open, one_open);
     let before = loads();
     for index in 0..EncryptedTableBatch::MAX_ENTRIES {
+        let before_reopen = loads();
         let mut reopened = transaction.open_table(TABLE).unwrap();
+        assert_eq!(
+            loads(),
+            before_reopen,
+            "this writer already checked the type"
+        );
         assert!(
             reopened
                 .insert(index.to_be_bytes().as_slice(), b"value")
@@ -1325,13 +1335,29 @@ fn batch_reuses_one_real_typed_table_instead_of_repeating_cold_catalog_reads() {
                 .is_none()
         );
     }
-    let reopened = loads() - before;
+    assert_eq!(loads() - before, reused);
+    drop(transaction);
+
+    // A fresh writer has no type proof, even for the same committed root.
+    // Measure just the opens and inserts, excluding transaction setup.
+    let mut reopened = 0;
+    for index in 0..EncryptedTableBatch::MAX_ENTRIES {
+        let transaction = table.owner.database().begin_write().unwrap();
+        let before = loads();
+        let mut cold = transaction.open_table(TABLE).unwrap();
+        assert_eq!(loads() - before, one_open);
+        assert!(
+            cold.insert(index.to_be_bytes().as_slice(), b"value")
+                .unwrap()
+                .is_none()
+        );
+        reopened += loads() - before;
+    }
     assert_eq!(
         reopened - reused,
         EncryptedTableBatch::MAX_ENTRIES as u64 * one_open,
-        "every extra open repeats the same authenticated catalog work"
+        "every cold open repeats the same authenticated catalog work"
     );
-    drop(transaction);
     // Including the retained batch's one constructor open still eliminates
     // MAX_ENTRIES - 1 metadata opens over a complete batch.
     assert!(reused + one_open < reopened);

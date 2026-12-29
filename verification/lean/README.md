@@ -1003,7 +1003,9 @@ enable the feature or replace the `cc` crate.
 
 The check covers the macro that forwards page validation to each backend,
 the three implementations that use it and the cache view that lends pages.
-The self-test changes 33 tokens and tries 96 edits in 14 groups plus 77 shared
+It follows point lookups and predecessor scans through their shared descent
+and checks where the point cursor and batch editor reuse validated pages.
+The self-test changes 39 tokens and tries 100 edits in 14 groups plus 77 shared
 edits. The check must reject each change in isolation.
 
 The texts were compared with the Lean models by reading. Nothing proves that

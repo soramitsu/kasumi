@@ -562,21 +562,11 @@ async fn point_memory_native_worker_keeps_source_and_charge_after_cancellation()
     let (entered, entry) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::channel();
     let original_generation = fixture.db.engine().generation().unwrap();
-    // read_native receives the complete descriptor selected by the point lookup.
-    let crate::application_records::PrimaryPoint::Live(slot) =
-        crate::application_records::PrimaryPoint::resident(
-            &original_generation.state.collections["docs"],
-            "point",
-            original_generation.state.revision,
-            original_generation.document_resolver(),
-        )
-        .unwrap()
-    else {
-        panic!("expected the committed point document");
-    };
+    // Exercise the actual primary lookup and the fallback resolver in the
+    // same worker, including the lifetime of its temporary lookup charge.
     let mut selected = original_generation.lease_view();
     drop(original_generation);
-    assert!(matches!(slot.as_ref(), DocumentSlot::Stored(_)));
+    assert!(selected.application_selection.get().is_some());
     let original = selected.document_sources.take().unwrap();
     assert!(
         selected
@@ -619,7 +609,8 @@ async fn point_memory_native_worker_keeps_source_and_charge_after_cancellation()
     let waiter = tokio::spawn(async move {
         let _cancel_on_drop = CancelOnDrop(cancellation.clone());
         read.read_native(
-            slot,
+            "docs",
+            "point",
             tokio::time::Instant::now() + kasumi_store::NATIVE_READ_TIMEOUT,
             permit,
             &cancellation,

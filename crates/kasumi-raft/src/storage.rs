@@ -416,9 +416,16 @@ impl LogStore {
 }
 
 pub(crate) fn encode_entry(entry: &Entry<TypeConfig>) -> Result<Vec<u8>> {
-    let mut bytes = LOG_FORMAT.to_vec();
-    bytes.extend(postcard::to_allocvec(entry)?);
-    Ok(bytes)
+    // Leave space for the log ID, tags, length and trailing initialization
+    // field so an ordinary command needs only the final journal allocation.
+    // This is a capacity hint, never a wire limit or an admission quote.
+    let payload = match &entry.payload {
+        EntryPayload::Normal(command) => command.bytes().len(),
+        _ => 0,
+    };
+    let mut bytes = Vec::with_capacity(LOG_FORMAT.len() + 64 + payload);
+    bytes.extend_from_slice(LOG_FORMAT);
+    Ok(postcard::to_extend(entry, bytes)?)
 }
 
 // Generated consensus metadata and admitted stored records have distinct

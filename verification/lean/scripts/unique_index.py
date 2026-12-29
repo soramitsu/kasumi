@@ -27,7 +27,7 @@ def generate():
     at(read(engine + 'application_structured.rs'),
        '#[path = "application_unique.rs"] pub(crate) mod unique;')
     fenced(read(engine + 'mutation_apply.rs'), 'fn prepare_mutation_ordered',
-           '4ddf9c7a53a778c9cbe9b328a9ff8d342c0e9946165e425356b096a5a8401385',
+           '1f16fdc5cbaabe90eb4f965313263eebd05238a7edc92817d268c2bc2fe24cbe',
            'let changed = batch_changes(batch);',
            'let receipt = apply_batch(',
            'crate::application_structured::unique::validate_ordinary(previous, &next, &changed, '

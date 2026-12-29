@@ -35,11 +35,11 @@ def ordered_prefix(engine):
         if let Err(error) = authorization {
           return self.prepare_mutation_observation(previous, command, revision, Err(error)).map_err(Into::into);
         }
-        let (digest, lookup) = kasumi_store::ScratchOperationFailure::ordinary(|| {
+        let (key, digest, batch_bytes, lookup) = kasumi_store::ScratchOperationFailure::ordinary(|| {
           let key = staged_digest(&(&command.context.principal, &batch.idempotency_key))?.0;
-          let digest = batch.digest()?; let lookup = previous.receipts.lookup(&key)?;
+          let (digest, batch_bytes) = staged_digest(batch)?; let lookup = previous.receipts.lookup(&key)?;
           if let Lookup::Found(row) = &lookup { row.validate(state)?; }
-          Ok((digest, lookup))
+          Ok((key, digest, batch_bytes, lookup))
         })?;
     """)
     found = p.take("""

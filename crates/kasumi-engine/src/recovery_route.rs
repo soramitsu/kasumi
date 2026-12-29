@@ -195,19 +195,20 @@ pub(crate) fn apply(
     );
     topology.validate()?;
     let revision = state.revision;
+    let batch = MutationBatch {
+        idempotency_key: format!("recovery-route-{}", operation.request.operation_id),
+        read_set: vec![],
+        operations: vec![Mutation::Put {
+            collection: COLLECTION.into(),
+            id: DOCUMENT.into(),
+            body: serde_json::to_value(topology).map_err(|_| conflict("route encoding failed"))?,
+            expected: Precondition::Version(input.expected_topology_version),
+        }],
+    };
     apply_batch(
         state,
-        &MutationBatch {
-            idempotency_key: format!("recovery-route-{}", operation.request.operation_id),
-            read_set: vec![],
-            operations: vec![Mutation::Put {
-                collection: COLLECTION.into(),
-                id: DOCUMENT.into(),
-                body: serde_json::to_value(topology)
-                    .map_err(|_| conflict("route encoding failed"))?,
-                expected: Precondition::Version(input.expected_topology_version),
-            }],
-        },
+        &batch,
+        encoded_len(&batch)?,
         revision,
         now,
         &QueryIndexes::default(),

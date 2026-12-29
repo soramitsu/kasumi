@@ -285,7 +285,33 @@ async fn document_reads_start_no_load_after_their_native_deadline() {
             "document read deadline exceeded"
         )
     );
-    // The refused load opened no reader.
+    // A point worker can be dispatched just as its waiter times out. Even
+    // without a cancellation signal, it must not start the primary lookup or
+    // leave the timeout behind as a failed child.
+    let node = fixture.db.admission();
+    let mut point =
+        point_read::PointRead::new(node.reserve(4096, Some(cancellation.clone())).unwrap());
+    point.generation = Some(generation.clone());
+    let permit = fixture
+        .db
+        .query_slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
+    let expired = point
+        .read_native(
+            "docs",
+            "late",
+            tokio::time::Instant::now(),
+            permit,
+            &cancellation,
+            point_read::PointRead::owned,
+        )
+        .await;
+    assert!(matches!(expired, Err(error) if error.code == ErrorCode::ResourceExhausted));
+    node.drain_blocking_children().await.unwrap();
+    // Neither refused load opened a reader.
     assert_eq!(roots.reader_cells_for_test(), (opened, open));
     let deadline = std::time::Instant::now() + kasumi_store::NATIVE_READ_TIMEOUT;
     with_document_reads(&generation, deadline, load).unwrap();

@@ -849,9 +849,9 @@ impl QueryIndexes {
     /// `bound`. `retain` then receives the rows after that page in result
     /// order, typically to keep them for a cursor, and returns what it kept
     /// with the bytes it admitted in `memory` for that. Only the first page's
-    /// documents are copied. Ordering reads sort keys; it also copies the
-    /// rows on that same read when every candidate fits in the page, so that
-    /// the page need not load them again.
+    /// documents are copied. A single scalar index can supply the order
+    /// directly. When ordering reads document keys instead, it also copies
+    /// rows on that same read if every candidate fits in the page.
     #[allow(clippy::too_many_arguments)]
     pub fn execute_page<S: DocumentSource + ?Sized, W: QueryWorkspace, T>(
         &self,
@@ -1135,6 +1135,7 @@ impl QueryIndexes {
             let (ordered, ordered_bytes, copies) = order(
                 source,
                 request,
+                structured,
                 &candidates,
                 scores.as_ref(),
                 &sort_kinds,
@@ -1253,8 +1254,52 @@ fn required<W: QueryWorkspace, T>(
     }
 }
 
-/// Result order for sorted and ranked queries. Reads each candidate's sort
-/// keys; bodies are copied later for the rows a page actually returns, unless
+/// A validated scalar field partitions the collection, including missing
+/// and null. Only reverse the values: ties always keep ascending ID order.
+/// The caller admits the result vector and both tree cursors.
+fn posting_order<'a>(
+    field: &'a structured::FieldIndex,
+    direction: Direction,
+    candidates: &IdSet,
+    whole: bool,
+    cancellation: &QueryCancellation,
+) -> Result<Vec<OrderedRow<'a>>> {
+    let mut ordered = Vec::with_capacity(candidates.len());
+    let mut entries = field.entries.iter();
+    while let Some((_, posting)) = if direction == Direction::Desc {
+        entries.next_back()
+    } else {
+        entries.next()
+    } {
+        for id in posting {
+            cancellation.check()?;
+            if whole || candidates.contains(id) {
+                if ordered.len() == candidates.len() {
+                    return Err(Error::new(
+                        ErrorCode::Corruption,
+                        "excess ordered posting IDs",
+                    ));
+                }
+                ordered.push(OrderedRow {
+                    id,
+                    score: None,
+                    keys: Box::default(),
+                    position: 0, // No row copies to locate.
+                });
+            }
+        }
+    }
+    if ordered.len() != candidates.len() {
+        return Err(Error::new(
+            ErrorCode::Corruption,
+            "missing ordered posting IDs",
+        ));
+    }
+    Ok(ordered)
+}
+
+/// Result order for sorted and ranked queries. When no index supplies the
+/// order, read each candidate's sort keys. Bodies are copied later unless
 /// `copy` (the page's selection and byte bound) lets every row be copied on
 /// the same loan. Returns the ordered rows, their admitted bytes, which stay
 /// live, and the copies if they were all kept.
@@ -1262,6 +1307,7 @@ fn required<W: QueryWorkspace, T>(
 fn order<'a, S: DocumentSource + ?Sized, W: QueryWorkspace>(
     source: &S,
     request: &QueryRequest,
+    structured: &'a Structured,
     candidates: &'a IdSet,
     scores: Option<&BTreeMap<String, f32>>,
     sort_kinds: &[Option<ScalarType>],
@@ -1271,6 +1317,34 @@ fn order<'a, S: DocumentSource + ?Sized, W: QueryWorkspace>(
 ) -> ReadResult<(Vec<OrderedRow<'a>>, u64, Option<RowCopies<'a>>), S::Failure> {
     let ordered_bytes = allocation::vec_bytes::<OrderedRow<'_>>(candidates.len())?;
     memory.reserve(ordered_bytes)?;
+    // As for broad grouped counts, bound the scan to eight posting IDs per
+    // candidate. More selective queries sort just their own document keys.
+    if let [sort] = request.sort.as_slice()
+        && scores.is_none()
+        && !candidates.is_empty()
+        && candidates.len() <= structured.ids.len()
+        && structured.ids.len() <= candidates.len().saturating_mul(8)
+        && let Some(field) = structured.fields.get(&sort.field)
+    {
+        // The caller admitted one tree cursor. Reserve a second for the
+        // nested posting or fall back to the one-cursor document plan.
+        let extra = workspace::imbl_iterator_bytes()?;
+        match memory.reserve(extra) {
+            Ok(()) => {
+                let ordered = posting_order(
+                    field,
+                    sort.direction,
+                    candidates,
+                    candidates.ptr_eq(&structured.ids),
+                    cancellation,
+                )?;
+                memory.release(extra)?;
+                return Ok((ordered, ordered_bytes, None));
+            }
+            Err(error) if error.code == ErrorCode::ResourceExhausted => cancellation.check()?,
+            Err(error) => return Err(error.into()),
+        }
+    }
     let mut ordered = Vec::with_capacity(candidates.len());
     // The copies' vector is as optional as the copies.
     let mut copies = match copy {
@@ -1394,7 +1468,7 @@ struct OrderedRow<'a> {
 const _: () = assert!(std::mem::size_of::<OrderedRow<'static>>() == 48);
 
 /// The rows after a page, in result order: each item is a document ID and its
-/// search score. Borrowed from the query's candidates, so nothing is copied
+/// search score. Borrowed from the candidates or index, so nothing is copied
 /// until the caller decides what to keep.
 pub struct RemainingRows<'a> {
     rows: Remaining<'a>,

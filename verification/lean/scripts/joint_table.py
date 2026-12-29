@@ -357,7 +357,7 @@ SCOPES = {
     GROUPS: "fbb985804ce4947f",
     SCALAR: "f445ae902322e782",
     TOKEN: "fd4a3f36fde1a196",
-    CRATE: "77c3ddf845193dc7",
+    CRATE: "51b7d4537dda30a5",
 }
 
 PACKAGED = Package(

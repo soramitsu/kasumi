@@ -21,6 +21,10 @@ def generate():
             'fn recover_credential_rpc(': '31cf5bab56b91d22bee87ff793fd7b8913d376ac6e9b8b56f83d3b60951d471e',
             'async fn recover_credential(': 'c022224baae006ab4cb50389153dacdf3089d9267bbdd25ced6328ef6fdb8f5a',
         },
+        'crates/kasumi-types/src/history.rs': {
+            'fn is_sha256_hex(': 'a5b15117a1f925e0815d0d73e193ead342cca63b677d5266d914d45dd240af8e',
+            'fn is_lower_hex(': '0178e0c4e01641e162b718fc703745a15d4fff4e377efc9895d967ca0ad405f0',
+        },
         'crates/kasumi-types/src/credentials.rs': {
             'fn validate(': '38afceae52e5464675c3e54af7e65a5bd53d911024501b2ad922b2470860134b',
         },

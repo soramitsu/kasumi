@@ -55,6 +55,10 @@ pub(crate) use update::{
 pub(crate) use walk::DirectoryWalkProgress;
 pub(crate) use walk::DirectoryWalker;
 
+#[path = "directory_point.rs"]
+mod point;
+pub(crate) use point::PreparedDirectory;
+
 #[path = "directory_reverse.rs"]
 mod reverse;
 pub(crate) use reverse::ReverseLeafCursor;
@@ -1815,52 +1819,12 @@ impl<'a> DirectoryReader<'a> {
         &self,
         root: DirectoryRoot,
         key: DirectoryKey<'_>,
-        mut reference: DirectoryPageRef,
+        reference: DirectoryPageRef,
         buffer: &mut [u8],
     ) -> Result<Option<DirectoryValue>, CoreError> {
-        let mut bounds = Bounds::root(root);
-        loop {
-            let (page, info) = self.view(buffer, root, reference, &bounds)?;
-            #[cfg(feature = "makoto-directory")]
-            if let Some(floor) = makoto::floor(&page, &info, key, false) {
-                match floor {
-                    Some(found) if info.level != 0 => {
-                        reference = bounds.child_at(&page, info, found.index, found.at)?;
-                        continue;
-                    }
-                    Some(found) if found.equal => {
-                        // The entry has this key, so its value follows it.
-                        let value = &page[found.at + key.encoded_len()..][..LEAF_VALUE_BYTES];
-                        return DirectoryValue::decode(key, value, info.generation).map(Some);
-                    }
-                    _ => return Ok(None),
-                }
-            }
-            let mut selected = None;
-            let (indices, mut at) = info.floor_window(&page, key, false)?;
-            for index in indices {
-                let (entry, end) = page_entry(&page, at, info.used)?;
-                match entry.key.cmp(&key) {
-                    Ordering::Greater => break,
-                    Ordering::Equal if info.level == 0 => {
-                        return Ok(Some(DirectoryValue::decode(
-                            entry.key,
-                            entry.value,
-                            info.generation,
-                        )?));
-                    }
-                    _ => selected = Some((index, at)),
-                }
-                at = end;
-            }
-            if info.level == 0 {
-                return Ok(None);
-            }
-            let Some((index, at)) = selected else {
-                return Ok(None);
-            };
-            reference = bounds.child_at(&page, info, index, at)?;
-        }
+        self.with_floor_leaf(root, key, false, reference, buffer, |page, info| {
+            point::lookup_leaf(&page, info, key)
+        })
     }
 
     fn record(&self, entry: Entry<'_>, generation: u64) -> Result<DirectoryRecord, CoreError> {
@@ -1955,9 +1919,23 @@ impl<'a> DirectoryReader<'a> {
             .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))?;
         root.validate()?;
         upper.validate()?;
-        let Some(mut reference) = root.page else {
+        let Some(reference) = root.page else {
             return Ok(None);
         };
+        self.with_floor_leaf(root, upper, exclusive, reference, buffer, visit)
+    }
+
+    /// Shared descent for point lookups and predecessor scans. The caller has
+    /// checked the key, root and owner before selecting the root reference.
+    fn with_floor_leaf<T>(
+        &self,
+        root: DirectoryRoot,
+        upper: DirectoryKey<'_>,
+        exclusive: bool,
+        mut reference: DirectoryPageRef,
+        buffer: &mut [u8],
+        visit: impl FnOnce(PageBytes<'_>, PageInfo) -> Result<Option<T>, CoreError>,
+    ) -> Result<Option<T>, CoreError> {
         let mut bounds = Bounds::root(root);
         loop {
             let (page, info) = self.view(buffer, root, reference, &bounds)?;
