@@ -546,7 +546,7 @@ pub struct TenantEngine {
     revision_base: u64,
     restoration_identity: String,
     bootstrap_sha256: std::sync::OnceLock<String>,
-    pub(crate) original_recovery: std::sync::OnceLock<String>,
+    pub(crate) original_recovery: std::sync::OnceLock<crate::bootstrap::RecoveryImage>,
     application_sources: std::sync::OnceLock<crate::application_sources::SourceRootsRef>,
     access: std::sync::OnceLock<kasumi_store::StorageAccess>,
     pub(crate) snapshot_store: std::sync::OnceLock<Arc<kasumi_store::TenantStore>>,
@@ -979,7 +979,7 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
     ) -> anyhow::Result<()> {
         if let Some(expected) = self.original_recovery.get() {
             anyhow::ensure!(
-                image.is_some_and(|image| image.sha256() == expected),
+                image.is_some_and(|image| image.sha256() == expected.digest.as_str()),
                 "recovery snapshot differs from admitted image"
             );
         }
@@ -1021,18 +1021,24 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
                     };
                     Ok((store, context.checkpoint_sha256()?, bootstrap))
                 })?;
-            snapshot_bundle::read_reopening(
-                self,
-                &ValidationBaseline::from_apply(&apply),
-                bytes,
-                &crate::snapshot_codec::ReopenRows {
-                    store,
-                    checkpoint_sha256: &checkpoint_sha256,
-                    // Publication then switches to the selected sources.
-                    documents: selection.is_some(),
-                    bootstrap,
-                },
-            )?
+            let read = || {
+                snapshot_bundle::read_reopening(
+                    self,
+                    &ValidationBaseline::from_apply(&apply),
+                    bytes,
+                    &crate::snapshot_codec::ReopenRows {
+                        store,
+                        checkpoint_sha256: &checkpoint_sha256,
+                        // Publication then switches to the selected sources.
+                        documents: selection.is_some(),
+                        bootstrap,
+                    },
+                )
+            };
+            match self.original_recovery.get() {
+                Some(image) => image.read(&context.backend_sha256, read)?,
+                None => read()?,
+            }
         } else {
             snapshot_bundle::read(
                 self,
@@ -2585,9 +2591,18 @@ impl TenantEngine {
         expected_tenant: &str,
         bytes: &kasumi_store::SnapshotImage,
     ) -> std::result::Result<Self, SnapshotFailure> {
-        let decoded =
-            crate::snapshot_codec::read_bootstrap(bytes).map_err(SnapshotFailure::from)?;
-        let engine = Self::from_bootstrap_state(expected_tenant, decoded, &|| Ok(()))?;
+        Self::from_bootstrap_checked(expected_tenant, bytes, &|| Ok(()))
+    }
+
+    pub(crate) fn from_bootstrap_checked(
+        expected_tenant: &str,
+        bytes: &kasumi_store::SnapshotImage,
+        check: &(dyn Fn() -> anyhow::Result<()> + Send + Sync),
+    ) -> std::result::Result<Self, SnapshotFailure> {
+        let decoded = crate::snapshot_codec::read_bootstrap(bytes, check)?;
+        check()?;
+        let engine = Self::from_bootstrap_state(expected_tenant, decoded, check)?;
+        check()?;
         engine
             .bootstrap_sha256
             .set(bytes.sha256().into())

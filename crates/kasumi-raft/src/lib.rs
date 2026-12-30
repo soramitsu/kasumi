@@ -154,7 +154,10 @@ use std::{
 };
 #[cfg(any(test, feature = "test-utils"))]
 pub use storage::received_application_snapshot_for_test;
-pub use storage::{LogStore, StateMachine, recovery_snapshot_backend, recovery_snapshot_bytes};
+pub use storage::{
+    LogStore, StateMachine, recovery_snapshot_backend, recovery_snapshot_backend_while,
+    recovery_snapshot_bytes,
+};
 pub use timing::server_config;
 pub use write_errors::{
     LocalAppendCapacityDenied, PostCommitAccessLost, is_application_write_capacity_denied,

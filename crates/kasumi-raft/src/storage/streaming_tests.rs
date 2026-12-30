@@ -180,6 +180,24 @@ async fn streaming_snapshot_publishes_and_reopens_beyond_the_entire_scratch_volu
         assert_eq!(calls.get(), stop);
         assert_eq!(scratch.snapshot().live_files, 0);
     }
+    // The public recovery admission path must forward the same check
+    // through manifest, envelope and pinned backend authentication.
+    for stop in [2, 4, 6] {
+        let calls = std::cell::Cell::new(0);
+        let stopped = recovery_snapshot_backend_while(&reopened, &|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == stop {
+                return Err(PrivateCaptureStopped.into());
+            }
+            Ok(())
+        });
+        let Err(error) = stopped else {
+            panic!("recovery admission ignored cancellation")
+        };
+        assert!(stopped_private_capture(&error));
+        assert_eq!(calls.get(), stop);
+        assert_eq!(scratch.snapshot().live_files, 0);
+    }
     let restored = Arc::new(BytesBackend::default());
     StateMachine::open(
         reopened.clone(),

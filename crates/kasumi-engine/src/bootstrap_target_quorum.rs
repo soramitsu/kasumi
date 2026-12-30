@@ -298,6 +298,26 @@ impl Drop for TargetReplica {
         });
     }
 }
+/// A detached opener can outlive the request even while its phase lease
+/// remains valid. Check the original operation at the one-use write boundary.
+pub(super) fn persist_prepared_start(
+    stores: &TenantStorageSet,
+    admission: &Arc<crate::admission::NodeAdmission>,
+    encoded: Vec<u8>,
+    check: &dyn Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    check()?;
+    // Reject steady source pressure before consuming the intent. Each
+    // real source still acquires its own grant when the group is opened.
+    drop(admission.reserve_document_source(OriginalRecoveryWorkspace::SOURCE_BYTES)?);
+    check()?;
+    stores.custody().store().write_batch(&[WriteOp::put(
+        "target.lifecycle",
+        b"initialize",
+        encoded,
+    )])
+}
+
 /// Opens only a previously published exact target image. No bootstrap or
 /// application key is synthesized on missing state, and no membership starts
 /// until the caller has registered the returned peer and invokes initialize.
@@ -359,10 +379,7 @@ pub async fn open_target_replica(
         owned.check()?;
         read_current_manifest(stores.application())?
             .ok_or_else(|| anyhow::anyhow!("published target bootstrap missing"))?;
-        let workspace = Arc::new(config.admission.reserve(
-            recovery_workspace_bytes(&stores)?,
-            Some(owned.token.clone()),
-        )?);
+        let admission = config.admission.clone();
         let material = stores.clone();
         let authority = owned.invocation().clone();
         let verification = owned.clone();
@@ -390,170 +407,204 @@ pub async fn open_target_replica(
             ),
             TargetReplicaStartup::Established => None,
         };
-        let (engine, bootstrap, bytes) = owned
-            .run(owned.deadline.blocking(
-                workspace,
-                Some(owned.work.clone()),
-                move || -> std::result::Result<_, crate::SnapshotFailure> {
+        let (engine, bootstrap, image, workspace) = owned
+            .run(owned.deadline.blocking_with(
+                config.admission.memory().clone(),
+                owned.work.clone(),
+                |work| work.check(),
+                move |_| -> std::result::Result<_, crate::SnapshotFailure> {
                     authority.check_target(material.application(), phase)?;
-                    let bytes = load(material.application())?
-                        .ok_or_else(|| anyhow::anyhow!("target image missing"))?;
-                    validate_bootstrap_control(&material, &bytes)?;
-                    let engine = Arc::new(TenantEngine::from_bootstrap(
-                        material.application().tenant(),
-                        &bytes,
-                    )?);
-                    let generation = engine.generation()?;
-                    let origin = generation
-                        .state
-                        .target_lifecycle
-                        .get(&generation.state.incarnation)
-                        .ok_or_else(|| anyhow::anyhow!("target image lacks native origin"))?
-                        .origin
-                        .clone();
-                    origin.accepts_phase(&intent, phase)?;
-                    match &requested_input {
-                        TargetReplicaInput::InitialMembershipStatus(input) => {
-                            input.validate(&origin, &intent)?;
+                    let check = || verification.check();
+                    let workspace = OriginalRecoveryWorkspace::reserve_checked(
+                        &material,
+                        &admission,
+                        Some(verification.token.clone()),
+                        &check,
+                    )?;
+                    let image = target_serving::load_target(&material, &workspace, &check)?;
+                    // Every refusal below first retires the unpublished engine,
+                    // which can still borrow the image, and then settles it.
+                    let prepared = (|| -> std::result::Result<_, crate::SnapshotFailure> {
+                        let engine = Arc::new(workspace.decode_bootstrap(
+                            material.application(),
+                            &image,
+                            &check,
+                        )?);
+                        workspace.install(&engine, material.application())?;
+                        let generation = engine.generation()?;
+                        let origin = generation
+                            .state
+                            .target_lifecycle
+                            .get(&generation.state.incarnation)
+                            .ok_or_else(|| anyhow::anyhow!("target image lacks native origin"))?
+                            .origin
+                            .clone();
+                        origin.accepts_phase(&intent, phase)?;
+                        match &requested_input {
+                            TargetReplicaInput::InitialMembershipStatus(input) => {
+                                input.validate(&origin, &intent)?;
+                            }
+                            TargetReplicaInput::Inspection(inspection) => {
+                                inspection.validate(&origin, &intent)?;
+                            }
+                            TargetReplicaInput::CompletionAttemptStatus(input) => {
+                                input.validate(&origin, &intent)?;
+                            }
+                            TargetReplicaInput::CompletionTerminalStatus(input) => {
+                                input.validate(&origin, &intent)?;
+                            }
+                            TargetReplicaInput::Completion(completion) => {
+                                completion.validate(&origin, &intent)?;
+                            }
+                            TargetReplicaInput::CompletionResolution(resolution) => {
+                                resolution.validate(&origin, &intent)?;
+                            }
+                            TargetReplicaInput::ResolutionBudget { input, .. } => {
+                                input.validate(&origin, &intent)?;
+                            }
+                            TargetReplicaInput::Quorum(_) => {
+                                crate::SnapshotFailure::ordinary(|| {
+                                    anyhow::ensure!(
+                                        matches!(
+                                            phase,
+                                            LifecyclePhase::Initialize | LifecyclePhase::Activate
+                                        ),
+                                        "target startup requires its exact typed phase input"
+                                    );
+                                    Ok(())
+                                })?
+                            }
                         }
-                        TargetReplicaInput::Inspection(inspection) => {
-                            inspection.validate(&origin, &intent)?;
-                        }
-                        TargetReplicaInput::CompletionAttemptStatus(input) => {
-                            input.validate(&origin, &intent)?;
-                        }
-                        TargetReplicaInput::CompletionTerminalStatus(input) => {
-                            input.validate(&origin, &intent)?;
-                        }
-                        TargetReplicaInput::Completion(completion) => {
-                            completion.validate(&origin, &intent)?;
-                        }
-                        TargetReplicaInput::CompletionResolution(resolution) => {
-                            resolution.validate(&origin, &intent)?;
-                        }
-                        TargetReplicaInput::ResolutionBudget { input, .. } => {
-                            input.validate(&origin, &intent)?;
-                        }
-                        TargetReplicaInput::Quorum(_) => crate::SnapshotFailure::ordinary(|| {
+                        crate::SnapshotFailure::ordinary(|| {
                             anyhow::ensure!(
-                                matches!(
-                                    phase,
-                                    LifecyclePhase::Initialize | LifecyclePhase::Activate
-                                ),
-                                "target startup requires its exact typed phase input"
+                                origin.digest()? == input_copy.origin_sha256
+                                    && (matches!(
+                                        phase,
+                                        LifecyclePhase::Activate
+                                            | LifecyclePhase::InspectInitialMembership
+                                            | LifecyclePhase::InspectTarget
+                                            | LifecyclePhase::InspectCompletionAttempt
+                                            | LifecyclePhase::InspectCompletionResolution
+                                            | LifecyclePhase::Complete
+                                            | LifecyclePhase::ResolveComplete
+                                            | LifecyclePhase::MaintainTarget
+                                    ) || input_copy.digest()?
+                                        == intent.request.phase_input_sha256),
+                                "target group phase input differs"
                             );
                             Ok(())
-                        })?,
-                    }
-                    crate::SnapshotFailure::ordinary(|| {
-                        anyhow::ensure!(
-                            origin.digest()? == input_copy.origin_sha256
-                                && (matches!(
-                                    phase,
-                                    LifecyclePhase::Activate
-                                        | LifecyclePhase::InspectInitialMembership
-                                        | LifecyclePhase::InspectTarget
-                                        | LifecyclePhase::InspectCompletionAttempt
-                                        | LifecyclePhase::InspectCompletionResolution
-                                        | LifecyclePhase::Complete
-                                        | LifecyclePhase::ResolveComplete
-                                        | LifecyclePhase::MaintainTarget
-                                ) || input_copy.digest()? == intent.request.phase_input_sha256),
-                            "target group phase input differs"
-                        );
-                        Ok(())
-                    })?;
-                    let expected = kasumi_serving::verify_target_materializations(
-                        &origin,
-                        &input_copy.materialized,
-                    )?;
-                    crate::SnapshotFailure::ordinary(|| {
-                        anyhow::ensure!(
-                            expected == bytes.sha256(),
-                            "target physical bootstrap differs from signed materializations"
-                        );
-                        Ok(())
-                    })?;
-                    let bootstrap = decode_current_target_deployment(&material)?;
-                    crate::SnapshotFailure::ordinary(|| {
-                        anyhow::ensure!(
-                            bootstrap.incarnation == generation.state.incarnation,
-                            "target deployment is not exact replicated generation"
-                        );
-                        Ok(())
-                    })?;
-                    let prior = material.custody().store().get_bounded(
-                        "target.lifecycle",
-                        b"initialize",
-                        256 << 10,
-                    )?;
-                    if phase == LifecyclePhase::Initialize {
-                        let proposed = prepared_start.as_ref().ok_or_else(|| {
-                            anyhow::anyhow!("accepted Start custody intent absent")
                         })?;
-                        let crate::target_initial_intent::PreparedBinding::Write(encoded) =
-                            crate::target_initial_intent::decide_prepared_binding(
-                                prior.as_deref(),
-                                proposed,
-                                &installed_root,
-                            )?
-                        else {
-                            return Err(anyhow::anyhow!(
-                                "accepted Start custody intent already consumed"
-                            )
-                            .into());
-                        };
-                        authority.check_target(material.application(), phase)?;
-                        material.custody().store().write_batch(&[WriteOp::put(
+                        let expected = kasumi_serving::verify_target_materializations(
+                            &origin,
+                            &input_copy.materialized,
+                        )?;
+                        crate::SnapshotFailure::ordinary(|| {
+                            anyhow::ensure!(
+                                expected == image.sha256(),
+                                "target physical bootstrap differs from signed materializations"
+                            );
+                            Ok(())
+                        })?;
+                        let bootstrap = decode_current_target_deployment(&material)?;
+                        crate::SnapshotFailure::ordinary(|| {
+                            anyhow::ensure!(
+                                bootstrap.incarnation == generation.state.incarnation,
+                                "target deployment is not exact replicated generation"
+                            );
+                            Ok(())
+                        })?;
+                        drop(generation);
+                        engine.install_storage_access(material.application())?;
+                        engine.verify_target_dependencies(&admission, check)?;
+                        let prior = material.custody().store().get_bounded(
                             "target.lifecycle",
                             b"initialize",
-                            encoded,
-                        )])?;
-                    } else {
-                        crate::target_initial_intent::InitialTargetIntent::require_origin(
-                            &prior.ok_or_else(|| {
-                                anyhow::anyhow!("target initialization intent missing")
-                            })?,
-                            &origin,
-                            &input_copy,
-                            &installed_root,
+                            256 << 10,
                         )?;
+                        if phase == LifecyclePhase::Initialize {
+                            let proposed = prepared_start.as_ref().ok_or_else(|| {
+                                anyhow::anyhow!("accepted Start custody intent absent")
+                            })?;
+                            let crate::target_initial_intent::PreparedBinding::Write(encoded) =
+                                crate::target_initial_intent::decide_prepared_binding(
+                                    prior.as_deref(),
+                                    proposed,
+                                    &installed_root,
+                                )?
+                            else {
+                                return Err(anyhow::anyhow!(
+                                    "accepted Start custody intent already consumed"
+                                )
+                                .into());
+                            };
+                            authority.check_target(material.application(), phase)?;
+                            persist_prepared_start(&material, &admission, encoded, &check)?;
+                        } else {
+                            crate::target_initial_intent::InitialTargetIntent::require_origin(
+                                &prior.ok_or_else(|| {
+                                    anyhow::anyhow!("target initialization intent missing")
+                                })?,
+                                &origin,
+                                &input_copy,
+                                &installed_root,
+                            )?;
+                        }
+                        authority.check_target(material.application(), phase)?;
+                        Ok((engine, bootstrap))
+                    })();
+                    match prepared {
+                        Ok((engine, bootstrap)) => Ok((engine, bootstrap, image, workspace)),
+                        Err(failure) => Err(target_serving::close_refused(image, failure)),
                     }
-                    drop(generation);
-                    engine.install_storage_access(material.application())?;
-                    engine.verify_bootstrap_dependencies_checked(|| verification.check())?;
-                    authority.check_target(material.application(), phase)?;
-                    Ok((engine, bootstrap, bytes))
                 },
             ))
-            .await?;
-        owned.check()?;
+            .await?
+            .0;
         // Do not cancel this future: if its caller disappears, ownership stays
         // here until open returns and the target owner closes any started group.
-        let registration = owned.register_group()?;
-        engine.install_audit_maintenance(&config.admission)?;
+        let prepared = (|| -> std::result::Result<_, crate::SnapshotFailure> {
+            owned.check()?;
+            let registration = owned.register_group()?;
+            engine.install_audit_maintenance(&config.admission)?;
+            let initial_start = match startup {
+                TargetReplicaStartup::Initial {
+                    membership,
+                    journal,
+                } => {
+                    membership.require_start_operation(&owned, &input, config.node_id)?;
+                    let expected = membership.persist_target_raft_prebind(&journal, &stores)?;
+                    owned.check()?;
+                    Some(expected)
+                }
+                TargetReplicaStartup::Established => None,
+            };
+            Ok((registration, initial_start))
+        })();
+        let (registration, initial_start) = match prepared {
+            Ok(prepared) => prepared,
+            Err(failure) => return Err(failed_local_start(engine, Cow::Owned(image), failure)),
+        };
         let raft_config = kasumi_raft::RaftGroupConfig {
             raft: config.raft,
             limits: kasumi_raft::RaftLimits::default(),
         };
-        let (database, initial_start) = match startup {
-            TargetReplicaStartup::Initial {
-                membership,
-                journal,
-            } => {
-                membership.require_start_operation(&owned, &input, config.node_id)?;
-                let expected = membership.persist_target_raft_prebind(&journal, &stores)?;
-                owned.check()?;
-                let database = construction
-                    .start_target_prebound(engine, &bytes, transport, raft_config, expected.clone())
-                    .await?;
-                (database, Some(expected))
-            }
-            TargetReplicaStartup::Established => {
-                let database = construction
-                    .start_replicated(
+        let database = match &initial_start {
+            Some(expected) => {
+                construction
+                    .start_target_prebound(
                         engine,
-                        &bytes,
+                        Cow::Owned(image),
+                        transport,
+                        raft_config,
+                        expected.clone(),
+                    )
+                    .await?
+            }
+            None => {
+                construction
+                    .start_replicated_with_image(
+                        engine,
+                        Cow::Owned(image),
                         config.node_id,
                         format!(
                             "{}/{}",
@@ -563,10 +614,11 @@ pub async fn open_target_replica(
                         transport,
                         raft_config,
                     )
-                    .await?;
-                (database, None)
+                    .await?
             }
         };
+        // Raft open restores the selected snapshot under this same admission.
+        drop(workspace);
         let owner = TargetReplica {
             database,
             bootstrap,

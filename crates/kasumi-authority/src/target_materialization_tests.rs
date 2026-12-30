@@ -283,8 +283,60 @@ struct MaterialFixture {
     target_files: std::sync::Mutex<BTreeSet<u64>>,
     target_nodes: std::sync::Mutex<BTreeMap<u64, NodeStore>>,
     target_start_timeout_ms: u64,
+    /// Scratch left to each target start when the source holds bulk documents.
+    start_scratch: Option<u64>,
+}
+/// Together these make one image larger than `BULK_START_SCRATCH`.
+const BULK_DOCUMENTS: usize = 32;
+const BULK_SCRATCH: u64 = 96 << 20;
+const BULK_START_SCRATCH: u64 = 22 << 20;
+
+fn bulk_body(index: usize) -> serde_json::Value {
+    let text: String = (0..16)
+        .map(|part| format!("b{index:03x}{part:04x}").repeat(6 << 10))
+        .collect();
+    serde_json::json!({"payload":text})
 }
 impl MaterialFixture {
+    /// Fill the target's scratch disk until less than one image copy is left,
+    /// as a node restoring more data than its scratch limit would see.
+    fn hold_scratch(
+        &self,
+        id: u64,
+        stores: &TenantStorageSet,
+    ) -> Option<kasumi_store::EncryptedSpool> {
+        let left = self.start_scratch?;
+        let disk = &self.physical[&id].scratch;
+        let manifest = stores
+            .application()
+            .get("engine.bootstrap", b"manifest")
+            .unwrap()
+            .unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(manifest.as_bytes()).unwrap();
+        let sample = disk.snapshot();
+        let bytes = sample
+            .max_bytes
+            .checked_sub(sample.charged_bytes)
+            .and_then(|free| free.checked_sub(left))
+            .unwrap();
+        let mut held = kasumi_store::EncryptedSpool::new(disk, bytes).unwrap();
+        held.reserve(bytes).unwrap();
+        let image = manifest["bytes"].as_u64().unwrap();
+        assert!(!kasumi_store::EncryptedSpool::fits_budget(disk, image).unwrap());
+        Some(held)
+    }
+    fn assert_bulk_documents(&self, database: &kasumi_engine::Database) {
+        if self.start_scratch.is_none() {
+            return;
+        }
+        let generation = database.engine().generation().unwrap();
+        for index in [0, BULK_DOCUMENTS - 1] {
+            let id = format!("bulk-{index:02}");
+            let document =
+                kasumi_engine::test_utils::fixture_document(&generation, "history", &id).unwrap();
+            assert_eq!(document.body, bulk_body(index));
+        }
+    }
     fn reserve_dispatch(
         &self,
         journal: &Arc<kasumi_engine::TargetJournal>,
@@ -330,6 +382,9 @@ impl MaterialFixture {
         Self::with_replay_observation(false).await
     }
     async fn with_replay_observation(observe: bool) -> Self {
+        Self::with_source(observe, false).await
+    }
+    async fn with_source(observe: bool, bulk: bool) -> Self {
         let source_physical = PhysicalFixture::new().unwrap();
         let node = source_physical
             .create_new(source_physical.path("source.kv"), Uuid::new_v4())
@@ -400,6 +455,26 @@ impl MaterialFixture {
             )
             .await
             .unwrap();
+        let bulk_documents = if bulk { BULK_DOCUMENTS } else { 0 };
+        for index in 0..bulk_documents {
+            let id = format!("bulk-{index:02}");
+            source_db
+                .mutate(
+                    context.clone(),
+                    MutationBatch {
+                        idempotency_key: id.clone(),
+                        read_set: vec![],
+                        operations: vec![Mutation::Put {
+                            collection: "history".into(),
+                            id,
+                            expected: Precondition::Absent,
+                            body: bulk_body(index),
+                        }],
+                    },
+                )
+                .await
+                .unwrap();
+        }
         let destination = Arc::new(
             FilesystemBackupDestination::new(
                 source_physical.path("backups"),
@@ -548,8 +623,16 @@ impl MaterialFixture {
             target_files: Default::default(),
             target_nodes: Default::default(),
             target_start_timeout_ms: 60_000,
+            start_scratch: bulk.then_some(BULK_START_SCRATCH),
             physical: (1..=3)
-                .map(|id| (id, PhysicalFixture::new().unwrap()))
+                .map(|id| {
+                    let physical = if bulk {
+                        PhysicalFixture::with_scratch_limit(BULK_SCRATCH)
+                    } else {
+                        PhysicalFixture::new()
+                    };
+                    (id, physical.unwrap())
+                })
                 .collect(),
             _source_physical: source_physical,
         }
@@ -1313,6 +1396,7 @@ impl MaterialFixture {
             let (scope, stores, audit) = self.phase(id, phase).await;
             let operation = scope.begin_operation(self.target_start_timeout_ms).unwrap();
             let (startup, initial_start) = self.initial_start(id, phase, &input).await;
+            let held = self.hold_scratch(id, &stores);
             let owner = open_target_replica(
                 &operation,
                 stores.clone(),
@@ -1328,6 +1412,8 @@ impl MaterialFixture {
             )
             .await
             .unwrap();
+            self.assert_bulk_documents(owner.database());
+            drop(held);
             if let Some(start) = &initial_start {
                 let verified = ControlTrust::install(self.control.root.clone())
                     .unwrap()
@@ -2090,16 +2176,25 @@ mod serving_tests;
 
 #[tokio::test]
 async fn exact_actual_completion_is_required_for_issuer_and_target_activation() {
-    Box::pin(exercise_target_activation(false)).await;
+    let f = MaterialFixture::with_replay_observation(true).await;
+    Box::pin(exercise_target_activation(f, false)).await;
+}
+
+/// Every replicated start of a restored target, first membership, completion,
+/// activation and ordinary serving, reads an image its scratch disk cannot copy.
+#[tokio::test]
+async fn restored_target_starts_when_its_image_does_not_fit_in_scratch() {
+    let f = MaterialFixture::with_source(true, true).await;
+    Box::pin(exercise_target_activation(f, false)).await;
 }
 
 #[tokio::test]
 async fn activated_target_keeps_operational_suspension_and_membership_across_restart() {
-    Box::pin(exercise_target_activation(true)).await;
+    let f = MaterialFixture::with_replay_observation(true).await;
+    Box::pin(exercise_target_activation(f, true)).await;
 }
 
-async fn exercise_target_activation(maintenance: bool) {
-    let mut f = MaterialFixture::with_replay_observation(true).await;
+async fn exercise_target_activation(mut f: MaterialFixture, maintenance: bool) {
     // This positive integration case opens three encrypted replicas sequentially
     // before activation and restart proof. Bound the original setup operations
     // for that work with the API maximum, so a loaded host's re-elections stay

@@ -175,14 +175,64 @@ impl DatabaseConstruction {
         transport: Arc<dyn RaftTransport>,
         config: RaftGroupConfig,
     ) -> std::result::Result<Arc<Database>, crate::SnapshotFailure> {
-        let buffers = self.admission().snapshot_buffer_owner()?;
-        let (sources, binding) = crate::application_sources::SourceRoots::new(
-            self.stores.clone(),
-            self.admission().clone(),
-            config.limits.clone(),
-        )?;
-        sources.bind_lifecycle(&buffers, binding)?;
-        engine.install_application_sources(sources, image)?;
+        self.start_replicated_with_image(
+            engine,
+            std::borrow::Cow::Borrowed(image),
+            node_id,
+            name,
+            transport,
+            config,
+        )
+        .await
+    }
+
+    /// Bind the application sources to the exact bootstrap image, then settle
+    /// an owned one. As in `start_local_with_image`, its last plaintext and
+    /// native pin must retire before Raft acquires ownership, and a refusal
+    /// retires the unpublished engine before the pin it may still borrow.
+    fn install_replicated_sources(
+        &self,
+        engine: Arc<TenantEngine>,
+        image: std::borrow::Cow<'_, kasumi_store::SnapshotImage>,
+        limits: kasumi_raft::RaftLimits,
+    ) -> std::result::Result<
+        (Arc<TenantEngine>, Arc<kasumi_raft::SnapshotBufferOwner>),
+        crate::SnapshotFailure,
+    > {
+        let prepared = (|| -> std::result::Result<_, crate::SnapshotFailure> {
+            let buffers = self.admission().snapshot_buffer_owner()?;
+            let (sources, binding) = crate::application_sources::SourceRoots::new(
+                self.stores.clone(),
+                self.admission().clone(),
+                limits,
+            )?;
+            sources.bind_lifecycle(&buffers, binding)?;
+            engine.install_application_sources(sources, &image)?;
+            Ok(buffers)
+        })();
+        let buffers = match prepared {
+            Ok(buffers) => buffers,
+            Err(failure) => {
+                return Err(crate::bootstrap::failed_local_start(engine, image, failure));
+            }
+        };
+        if let std::borrow::Cow::Owned(image) = image {
+            image.close()?;
+        }
+        Ok((engine, buffers))
+    }
+
+    pub(crate) async fn start_replicated_with_image(
+        self,
+        engine: Arc<TenantEngine>,
+        image: std::borrow::Cow<'_, kasumi_store::SnapshotImage>,
+        node_id: u64,
+        name: String,
+        transport: Arc<dyn RaftTransport>,
+        config: RaftGroupConfig,
+    ) -> std::result::Result<Arc<Database>, crate::SnapshotFailure> {
+        let (engine, buffers) =
+            self.install_replicated_sources(engine, image, config.limits.clone())?;
         let group = RaftGroup::open(
             node_id,
             name,
@@ -199,19 +249,13 @@ impl DatabaseConstruction {
     pub(crate) async fn start_target_prebound(
         self,
         engine: Arc<TenantEngine>,
-        image: &kasumi_store::SnapshotImage,
+        image: std::borrow::Cow<'_, kasumi_store::SnapshotImage>,
         transport: Arc<dyn RaftTransport>,
         config: RaftGroupConfig,
         expected: kasumi_raft::TargetFirstMembershipPrebind,
     ) -> std::result::Result<Arc<Database>, crate::SnapshotFailure> {
-        let buffers = self.admission().snapshot_buffer_owner()?;
-        let (sources, binding) = crate::application_sources::SourceRoots::new(
-            self.stores.clone(),
-            self.admission().clone(),
-            config.limits.clone(),
-        )?;
-        sources.bind_lifecycle(&buffers, binding)?;
-        engine.install_application_sources(sources, image)?;
+        let (engine, buffers) =
+            self.install_replicated_sources(engine, image, config.limits.clone())?;
         let group = RaftGroup::open_target_prebound(
             expected.node.node_id,
             expected.group.clone(),

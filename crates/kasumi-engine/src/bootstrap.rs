@@ -432,14 +432,18 @@ async fn open_replicated_inner<'a>(
         snapshot_sha256: bytes.sha256().to_owned(),
     });
     drop(existing_view);
-    let engine = Arc::new(TenantEngine::from_bootstrap(store.tenant(), &bytes)?);
-    if let ReplicaRuntime::Existing(ExistingIncarnation {
+    let engine = if let ReplicaRuntime::Existing(ExistingIncarnation {
         recovery: Some(workspace),
         ..
     }) = runtime
     {
+        let engine =
+            Arc::new(workspace.decode_bootstrap(&store, &bytes, &|| store.check_access())?);
         workspace.install(&engine, &store)?;
-    }
+        engine
+    } else {
+        Arc::new(TenantEngine::from_bootstrap(store.tenant(), &bytes)?)
+    };
     let generation = engine.generation()?;
     crate::SnapshotFailure::ordinary(|| {
         anyhow::ensure!(
@@ -610,15 +614,28 @@ fn copy_bootstrap(
 /// boundary. If a detached copy cannot fit, hold one native read view instead.
 /// The manifest and all of its chunks must belong to that same selected root.
 fn load_local(store: &Arc<TenantStore>) -> anyhow::Result<Option<SnapshotImage>> {
+    load_checked(store, &|| store.check_access())
+}
+
+/// `load_local` under the caller's own stop. It runs before every chunk, so a
+/// cancelled start does not first read the rest of a large image.
+fn load_checked(
+    store: &Arc<TenantStore>,
+    check: &dyn Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<Option<SnapshotImage>> {
     let Some(manifest) = read_current_manifest(store)? else {
         return Ok(None);
     };
     // Leave space for the live and retained-body tables as well as
     // the detached input. Each table is still separately admitted.
     if EncryptedSpool::fits_copies(store.scratch_disk(), manifest.bytes, 3)? {
-        return copy_bootstrap(store, &manifest).map(Some);
+        return load_chunks(&manifest, store.scratch_disk(), |key| {
+            check()?;
+            store.get_bounded(NS, key, CHUNK)
+        })
+        .map(Some);
     }
-    pin_local(store, &manifest, &|| store.check_access()).map(Some)
+    pin_local(store, &manifest, check).map(Some)
 }
 
 /// A stale root must not keep a second complete image on scratch while
@@ -728,13 +745,17 @@ fn visit_chunks(
 fn inspect_bootstrap(
     store: &Arc<TenantStore>,
     manifest: &ApplicationBootstrapManifest,
+    check: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<crate::snapshot_codec::StreamSummary> {
     let view = bootstrap_view(store, manifest)?;
     let mut inspector = crate::snapshot_codec::StreamInspector::new();
     let mut hash = Sha256::new();
     let observed = visit_chunks(
         manifest,
-        |key| view.get(NS, key, CHUNK),
+        |key| {
+            check()?;
+            view.get(NS, key, CHUNK)
+        },
         |bytes| {
             hash.update(bytes);
             inspector.push(bytes)
@@ -1254,13 +1275,13 @@ fn decode_local(
     expected_incarnation: Option<ExistingIncarnation<'_>>,
 ) -> std::result::Result<Arc<TenantEngine>, crate::SnapshotFailure> {
     validate_bootstrap_control(stores, bytes)?;
-    if let Some(workspace) = expected_incarnation.and_then(|expected| expected.recovery) {
-        workspace.check_bootstrap(stores.application(), bytes)?;
-    }
-    let engine = Arc::new(TenantEngine::from_bootstrap(
-        stores.application().tenant(),
-        bytes,
-    )?);
+    let engine = Arc::new(
+        match expected_incarnation.and_then(|expected| expected.recovery) {
+            Some(workspace) => workspace
+                .decode_bootstrap(stores.application(), bytes, &|| stores.check_access())?,
+            None => TenantEngine::from_bootstrap(stores.application().tenant(), bytes)?,
+        },
+    );
     if let Some(expected) = expected_incarnation {
         if let Some(workspace) = expected.recovery {
             workspace.install(&engine, stores.application())?;
@@ -1591,14 +1612,100 @@ fn reject_retired_serving_open(stores: &TenantStorageSet) -> anyhow::Result<()> 
 /// image is metered before any logical record is materialized.
 pub struct OriginalRecoveryWorkspace {
     store: std::sync::Weak<TenantStore>,
-    _reservation: crate::admission::Reservation,
+    reservation: Arc<crate::admission::Reservation>,
+    _audit_pool: Arc<crate::audit_maintenance::NodeAuditMaintenance>,
+    decode: Option<BootstrapDecode>,
+    raft_decode: Option<Arc<RaftDecode>>,
     metered_bootstrap: Option<String>,
     metered_image: Option<String>,
 }
+/// A document partition of the existing recovery grant. The independent
+/// Raft workspace and all retained bootstrap metadata stay charged after
+/// synchronous bootstrap decoding returns.
+struct BootstrapDecode {
+    node: Arc<crate::admission::NodeAdmission>,
+    other: u64,
+    documents: u64,
+    retained: u64,
+}
+
+/// The engine keeps the admitted identity but cannot keep a recovery grant
+/// alive after the caller drops its workspace. A blocking reopen that already
+/// entered owns the exact grant through its last synchronous document loan.
+pub(crate) struct RecoveryImage {
+    pub(crate) digest: String,
+    decode: Option<(std::sync::Weak<RaftDecode>, u64)>,
+}
+struct RaftDecode {
+    node: Arc<crate::admission::NodeAdmission>,
+    reservation: Arc<crate::admission::Reservation>,
+    other: u64,
+    documents: u64,
+    started: std::sync::atomic::AtomicBool,
+}
+impl RecoveryImage {
+    pub(crate) fn read<T>(
+        &self,
+        digest: &str,
+        read: impl FnOnce() -> std::result::Result<T, kasumi_store::ScratchOperationFailure>,
+    ) -> std::result::Result<T, kasumi_store::ScratchOperationFailure> {
+        if self.digest != digest {
+            return Err(anyhow::anyhow!("recovery snapshot differs from admitted image").into());
+        }
+        let Some((decode, documents)) = &self.decode else {
+            return read();
+        };
+        let (quote, scope) = kasumi_store::ScratchOperationFailure::ordinary(|| {
+            let quote = decode
+                .upgrade()
+                .ok_or_else(|| anyhow::anyhow!("recovery workspace retired"))?;
+            anyhow::ensure!(
+                !quote
+                    .started
+                    .swap(true, std::sync::atomic::Ordering::AcqRel),
+                "recovery snapshot decode already started"
+            );
+            let scope = crate::admission::DocumentReadBudget::bind_shared(
+                &quote.node,
+                quote.reservation.clone(),
+                quote.other,
+                *documents,
+            )?
+            .enter()?;
+            Ok((quote, scope))
+        })?;
+        let decoded = read()?;
+        drop(scope);
+        // All synchronous document loans must have retired. The remaining
+        // generation, record and native replay allowances stay reserved.
+        kasumi_store::ScratchOperationFailure::ordinary(|| {
+            Ok(quote
+                .reservation
+                .handoff_workspace(&quote.node, quote.other)?)
+        })?;
+        Ok(decoded)
+    }
+}
+
 impl OriginalRecoveryWorkspace {
+    /// Reserve an ordinary reopen. Opening installs the node's shared audit
+    /// maintenance while this charge is held, and no other open tenant may be
+    /// holding that pool. Install it first, so that a full estimate cannot take
+    /// its room, and keep it until the opened engine has adopted it.
     pub fn reserve(
         stores: &TenantStorageSet,
         admission: &Arc<crate::admission::NodeAdmission>,
+    ) -> std::result::Result<Self, crate::SnapshotFailure> {
+        Self::reserve_checked(stores, admission, None, &|| stores.check_access())
+    }
+
+    /// A target start charges its original operation and stops with it. Its
+    /// scan reads the whole published image, so call this on a blocking child.
+    fn reserve_checked(
+        stores: &TenantStorageSet,
+        admission: &Arc<crate::admission::NodeAdmission>,
+        cancellation: Option<kasumi_query::QueryCancellation>,
+        check: &dyn Fn() -> anyhow::Result<()>,
     ) -> std::result::Result<Self, crate::SnapshotFailure> {
         admission
             .memory()
@@ -1617,18 +1724,12 @@ impl OriginalRecoveryWorkspace {
         let full = snapshot_workspace
             .checked_add(bootstrap_bytes)
             .ok_or_else(|| anyhow::anyhow!("snapshot workspace overflow"))?;
-        // A restored standalone bootstrap can contain the entire corpus even
-        // when the new incarnation has not published its first Raft snapshot.
+        // A restored bootstrap, standalone or replicated, can contain the entire
+        // corpus even when the new incarnation has not published its first Raft
+        // snapshot. An ordinary genesis stays below the scan allowance.
         // Retain the bootstrap chunk allowance on both passes. Independently
         // fund the Raft image, since both generations can coexist during replay.
-        let bootstrap_scan = if matches!(
-            stores.application().storage_access().purpose(),
-            kasumi_store::StoragePurpose::Standalone { .. }
-        ) {
-            bootstrap_bytes.min(Self::SCAN_BYTES + CHUNK as u64)
-        } else {
-            bootstrap_bytes
-        };
+        let bootstrap_scan = bootstrap_bytes.min(Self::SCAN_BYTES + CHUNK as u64);
         let snapshot_scan = snapshot_workspace.min(Self::SCAN_BYTES);
         let scan = bootstrap_scan
             .checked_add(snapshot_scan)
@@ -1652,19 +1753,37 @@ impl OriginalRecoveryWorkspace {
                 snapshot_bytes,
             );
         };
+        // Protect maintenance before selecting the recovery path. A target
+        // start must fund it before consuming its one-use Start intent.
+        let audit_pool = crate::audit_maintenance::NodeAuditMaintenance::install(admission)?;
+        let mut decode = None;
+        let mut raft_partition = None;
         let mut metered_bootstrap = None;
         let mut metered_image = None;
-        let reservation = match admission.reserve(full, None) {
+        // The open grants its application sources under this reservation, and
+        // each of those must leave the shared cache-work reserve free. Meter the
+        // images when the full estimate would leave too little for them.
+        let granted = admission
+            .reserve(full, cancellation.clone())
+            .and_then(|reservation| {
+                if scan < full {
+                    drop(admission.reserve_document_source(Self::SOURCE_BYTES)?);
+                }
+                Ok(reservation)
+            });
+        let reservation = match granted {
             Ok(reservation) => reservation,
             Err(error) if error.code == ErrorCode::ResourceExhausted && scan < full => {
                 // Pay both passes before constructing the engine or Raft owners.
                 // A refusal here can be retried after the fresh store has drained.
                 let mut reservation = admission
-                    .reserve(scan, None)
+                    .reserve(scan, cancellation)
                     .inspect_err(|_| memory_refused("scan", scan))?;
+                let mut shape = None;
                 let bootstrap = if bootstrap_scan < bootstrap_bytes {
-                    let layout = inspect_bootstrap(stores.application(), &manifest)?;
+                    let layout = inspect_bootstrap(stores.application(), &manifest, check)?;
                     metered_bootstrap = Some(manifest.digest);
+                    shape = Some(layout);
                     // Use the same bound as verified restore: retained state,
                     // peak typed record, document batches and decode workspace.
                     // Table cache, plaintext and physical scratch still acquire
@@ -1676,21 +1795,62 @@ impl OriginalRecoveryWorkspace {
                 } else {
                     bootstrap_bytes
                 };
+                check()?;
+                let mut raft_documents = 0;
                 let restore = if snapshot_scan < snapshot_workspace {
-                    let image = kasumi_raft::recovery_snapshot_backend(stores)?;
+                    let image = kasumi_raft::recovery_snapshot_backend_while(stores, check)?;
                     metered_image = Some(image.sha256().to_owned());
-                    let layout =
-                        crate::state::snapshot_bundle::inspect_reopening(&mut image.reader());
+                    let layout = crate::snapshot_codec::read_recovery_image(
+                        &image,
+                        check,
+                        crate::state::snapshot_bundle::inspect_reopening,
+                    );
                     // Settle the selected root and its last admitted plaintext
                     // chunk before attempting the materialization reservation.
                     image.close()?;
-                    layout?.materialization_workspace()?
+                    let layout = layout?;
+                    raft_documents = layout.document_workspace()?;
+                    layout.materialization_workspace()?
                 } else {
                     snapshot_workspace
                 };
-                let additional = bootstrap
+                if let Some(layout) = shape {
+                    let documents = layout.document_workspace()?;
+                    if documents > 0 {
+                        let keep = |bytes: u64| {
+                            bytes
+                                .checked_add(CHUNK as u64)
+                                .and_then(|n| n.checked_add(restore))
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!("bootstrap decode workspace overflow")
+                                })
+                        };
+                        decode = Some(BootstrapDecode {
+                            node: admission.clone(),
+                            other: keep(layout.materialization_base_workspace()?)?,
+                            documents,
+                            retained: keep(layout.materialization_resident_workspace()?)?,
+                        });
+                    }
+                }
+                let total = bootstrap
                     .checked_add(restore)
-                    .and_then(|total| total.checked_sub(scan))
+                    .ok_or_else(|| anyhow::anyhow!("recovery workspace overflow"))?;
+                if raft_documents != 0 {
+                    // Bootstrap decoding retires its own transient slice
+                    // before Raft starts. Fence everything else, including
+                    // both resident generations and the full record peak.
+                    let after_bootstrap = decode.as_ref().map_or(total, |quote| quote.retained);
+                    let other = after_bootstrap
+                        .checked_sub(raft_documents)
+                        .and_then(|bytes| {
+                            bytes.checked_sub(crate::admission::DocumentReadBudget::CONTROL_BYTES)
+                        })
+                        .ok_or_else(|| anyhow::anyhow!("invalid recovery document partition"))?;
+                    raft_partition = Some((other, raft_documents));
+                }
+                let additional = total
+                    .checked_sub(scan)
                     .ok_or_else(|| anyhow::anyhow!("invalid recovery workspace"))?;
                 reservation
                     .reserve_additional(additional)
@@ -1708,15 +1868,62 @@ impl OriginalRecoveryWorkspace {
                 return Err(error.into());
             }
         };
+        let reservation = Arc::new(reservation);
+        let raft_decode = raft_partition.map(|(other, documents)| {
+            Arc::new(RaftDecode {
+                node: admission.clone(),
+                reservation: reservation.clone(),
+                other,
+                documents,
+                started: std::sync::atomic::AtomicBool::new(false),
+            })
+        });
         Ok(Self {
             store: Arc::downgrade(stores.application()),
-            _reservation: reservation,
+            reservation,
+            _audit_pool: audit_pool,
+            decode,
+            raft_decode,
             metered_bootstrap,
             metered_image,
         })
     }
 
     const SCAN_BYTES: u64 = 64 << 20;
+    /// Allowance for what opening admits separately under this reservation: the
+    /// source owners, up to 9 MiB of snapshot buffers and one boundary read,
+    /// whose 2 MiB record limit is quoted at 16 MiB.
+    const SOURCE_BYTES: u64 = 32 << 20;
+
+    fn decode_bootstrap(
+        &self,
+        store: &Arc<TenantStore>,
+        image: &SnapshotImage,
+        check: &(dyn Fn() -> anyhow::Result<()> + Send + Sync),
+    ) -> std::result::Result<TenantEngine, crate::SnapshotFailure> {
+        self.check_bootstrap(store, image)?;
+        let Some(quote) = &self.decode else {
+            return TenantEngine::from_bootstrap_checked(store.tenant(), image, check);
+        };
+        // This grant already pays for document decode. Borrow only that
+        // partition, on this thread and through state validation, exactly as
+        // verified restore does. A concurrent or already-spent grant fails.
+        let scope = crate::admission::DocumentReadBudget::bind_shared(
+            &quote.node,
+            self.reservation.clone(),
+            quote.other,
+            quote.documents,
+        )?
+        .enter()?;
+        let engine = TenantEngine::from_bootstrap_checked(store.tenant(), image, check)?;
+        drop(scope);
+        // No encoder or stream reader remains. Keep the authenticated
+        // generation, chunk allowance and full Raft replay estimate. The
+        // ledger rejects this transition if any decode loan still exists.
+        self.reservation
+            .handoff_workspace(&quote.node, quote.retained)?;
+        Ok(engine)
+    }
 
     fn check_bootstrap(
         &self,
@@ -1742,9 +1949,38 @@ impl OriginalRecoveryWorkspace {
             "recovery admission belongs to another store"
         );
         if let Some(digest) = &self.metered_image {
+            let decode = if let Some(quote) = &self.raft_decode {
+                // Validation may borrow a selected bootstrap frame rather
+                // than a native object. Its chunk point can exceed a small
+                // record's decode slice. These two peaks are sequential.
+                let source = engine
+                    .generation()?
+                    .staged_documents
+                    .as_ref()
+                    .map(|documents| documents.bootstrap_workspace())
+                    .transpose()?
+                    .unwrap_or(0);
+                let documents = quote.documents.max(source);
+                if documents > quote.documents {
+                    let total = quote
+                        .other
+                        .checked_add(documents)
+                        .and_then(|n| {
+                            n.checked_add(crate::admission::DocumentReadBudget::CONTROL_BYTES)
+                        })
+                        .ok_or_else(|| anyhow::anyhow!("recovery source workspace overflow"))?;
+                    quote.reservation.handoff_workspace(&quote.node, total)?;
+                }
+                Some((Arc::downgrade(quote), documents))
+            } else {
+                None
+            };
             engine
                 .original_recovery
-                .set(digest.clone())
+                .set(RecoveryImage {
+                    digest: digest.clone(),
+                    decode,
+                })
                 .map_err(|_| anyhow::anyhow!("recovery admission already installed"))?;
         }
         Ok(())
@@ -1777,6 +2013,8 @@ impl<'a> From<(uuid::Uuid, &'a OriginalRecoveryWorkspace)> for ExistingIncarnati
 
 /// Admission estimate from bounded authenticated bootstrap/snapshot manifests.
 /// It does not deserialize resident application state or authorize serving.
+/// Tests compare it with the measured admission that production starts use.
+#[cfg(test)]
 pub(crate) fn recovery_workspace_bytes(stores: &TenantStorageSet) -> anyhow::Result<u64> {
     let manifest = read_current_manifest(stores.application())?
         .ok_or_else(|| anyhow::anyhow!("bootstrap manifest absent"))?;

@@ -214,6 +214,72 @@ impl Installation {
             ],
         )
     }
+
+    /// Publish one unindexed collection holding the whole corpus, as a restore
+    /// does before the new incarnation has any Raft snapshot.
+    #[allow(
+        clippy::result_large_err,
+        reason = "The fixture returns the original native failure custody."
+    )]
+    fn publish_documents(
+        &self,
+        rows: u64,
+    ) -> crate::test_fixture_failure::FixtureResult<(SnapshotImage, serde_json::Value)> {
+        use crate::snapshot_codec::{Encoder, Record};
+
+        let seed = TenantEngine::new(
+            "tenant".into(),
+            self.incarnation.to_string(),
+            policy(),
+            Limits::default(),
+        )?;
+        let mut header = crate::snapshot_codec::metadata(&seed.generation()?.state);
+        header.revision = rows;
+        header.revision_base = rows;
+        header.schema_epoch = 1;
+        header.policy_epoch = 1;
+        header.document_count = rows;
+        let body = serde_json::json!({"proof": "a".repeat(256 << 10)});
+        header.logical_bytes = rows * crate::accounting::encoded_len(&body)? as u64;
+        let collection = CollectionState {
+            definition: Arc::new(CollectionDefinition {
+                name: "proofs".into(),
+                write_mode: CollectionWriteMode::Mutable,
+                retention_class: CollectionRetentionClass::Operational,
+                schema: serde_json::json!({"type":"object"}),
+                indexes: vec![],
+                strict_read_audit: false,
+            }),
+            data_epoch: rows,
+            documents: Default::default(),
+            archived_documents: Default::default(),
+            archived_document_bytes: 0,
+        };
+        let image = SnapshotImage::capture(self.node.scratch_disk(), 64 << 20, |writer| {
+            let mut encoder = Encoder::new(writer)?;
+            encoder.record(Record::Header(Box::new(header)))?;
+            encoder.record(Record::Collection("proofs".into(), collection))?;
+            for ordinal in 1..=rows {
+                encoder.record(Record::Document(
+                    "proofs".into(),
+                    OwnedDocument::Pending(Arc::new(Document {
+                        id: format!("proof-{ordinal:04}"),
+                        version: ordinal,
+                        body: body.clone(),
+                    })),
+                ))?;
+            }
+            encoder.finish()
+        })?;
+        let manifest = manifest_for(&image);
+        self.first_publish(
+            &image,
+            serde_json::to_vec(&manifest)?,
+            &manifest.digest,
+            None,
+        )?;
+        Ok((image, body))
+    }
 }
 
 fn manifest_for(image: &SnapshotImage) -> ApplicationBootstrapManifest {
@@ -546,7 +612,7 @@ async fn local_bootstrap_reopens_with_no_room_for_one_more_spool_block()
     Ok(())
 }
 
-fn ordinary_headroom(admission: &Arc<crate::admission::NodeAdmission>) -> u64 {
+pub(super) fn ordinary_headroom(admission: &Arc<crate::admission::NodeAdmission>) -> u64 {
     let mut low = 0;
     let mut high = admission.snapshot().high_water_bytes;
     while low < high {
@@ -567,69 +633,18 @@ fn ordinary_headroom(admission: &Arc<crate::admission::NodeAdmission>) -> u64 {
 )]
 async fn local_bootstrap_without_raft_snapshot_meters_all_documents_and_binds_the_image()
 -> crate::test_fixture_failure::FixtureResult<()> {
-    use crate::snapshot_codec::{Encoder, Record};
-
     const ROWS: u64 = 160;
     let fixture = Installation::with_node_budget(Some(2 << 30)).await?;
     let store = fixture.stores.application();
-    let disk = store.scratch_disk();
-    let engine = TenantEngine::new(
-        "tenant".into(),
-        fixture.incarnation.to_string(),
-        policy(),
-        Limits::default(),
-    )?;
-    let mut state = engine.generation()?.state.clone();
-    state.revision = ROWS;
-    state.revision_base = ROWS;
-    state.document_count = ROWS;
-    let body = serde_json::json!({"proof": "a".repeat(256 << 10)});
-    state.logical_bytes = ROWS * crate::accounting::encoded_len(&body)? as u64;
-    let collection = CollectionState {
-        definition: Arc::new(CollectionDefinition {
-            name: "proofs".into(),
-            write_mode: CollectionWriteMode::Mutable,
-            retention_class: CollectionRetentionClass::Operational,
-            schema: serde_json::json!({"type":"object"}),
-            indexes: vec![],
-            strict_read_audit: false,
-        }),
-        data_epoch: ROWS,
-        documents: Default::default(),
-        archived_documents: Default::default(),
-        archived_document_bytes: 0,
-    };
-    let image = SnapshotImage::capture(disk, 64 << 20, |writer| {
-        let mut encoder = Encoder::new(writer)?;
-        encoder.record(Record::Header(Box::new(crate::snapshot_codec::metadata(
-            &state,
-        ))))?;
-        encoder.record(Record::Collection("proofs".into(), collection))?;
-        for ordinal in 1..=ROWS {
-            encoder.record(Record::Document(
-                "proofs".into(),
-                OwnedDocument::Pending(Arc::new(Document {
-                    id: format!("proof-{ordinal:04}"),
-                    version: ordinal,
-                    body: body.clone(),
-                })),
-            ))?;
-        }
-        encoder.finish()
-    })?;
+    let (image, _) = fixture.publish_documents(ROWS)?;
     let layout = crate::snapshot_codec::inspect(&mut image.reader())?;
     assert_eq!(layout.kinds[3].records, ROWS);
     let expected = layout.materialization_workspace()? + CHUNK as u64;
-    let manifest = manifest_for(&image);
-    fixture.first_publish(
-        &image,
-        serde_json::to_vec(&manifest)?,
-        &manifest.digest,
-        None,
-    )?;
     assert_eq!(kasumi_raft::recovery_snapshot_bytes(&fixture.stores)?, 0);
     let full = recovery_workspace_bytes(&fixture.stores)?;
     let admission = fixture.audit.admission();
+    // Another open tenant holds the shared pool, so only metering is measured.
+    let _audit_pool = crate::audit_maintenance::NodeAuditMaintenance::install(admission)?;
     let left = 132 << 20;
     assert!(expected < left && left < full);
     let held = admission.reserve_waiting(
@@ -643,7 +658,7 @@ async fn local_bootstrap_without_raft_snapshot_meters_all_documents_and_binds_th
     let workspace = OriginalRecoveryWorkspace::reserve(&fixture.stores, admission)?;
     assert_eq!(workspace.metered_bootstrap.as_deref(), Some(image.sha256()));
     assert!(workspace.metered_image.is_none());
-    let charge = workspace._reservation.observe_fixture_charge();
+    let charge = workspace.reservation.observe_fixture_charge();
     assert_eq!(charge(), Some((expected, false)));
     workspace.check_bootstrap(store, &image)?;
     drop(held);
@@ -651,6 +666,138 @@ async fn local_bootstrap_without_raft_snapshot_meters_all_documents_and_binds_th
     assert!(workspace.check_bootstrap(store, &other).is_err());
     drop((workspace, other, image));
     assert_eq!(charge(), None);
+    fixture.shutdown().await;
+    Ok(())
+}
+
+#[test]
+#[allow(
+    clippy::result_large_err,
+    reason = "The recovery callback preserves its original typed scratch failures."
+)]
+fn metered_raft_reopen_spends_one_document_partition_without_a_second_source_grant() {
+    use crate::admission::{AdmissionConfig, DocumentReadBudget, MemoryCore, NodeAdmission};
+    use kasumi_store::NodeDiskMemoryAdmission;
+
+    let node = NodeAdmission::with_fixed_memory(AdmissionConfig::default(), 2 << 30, 0).unwrap();
+    let other = 64 << 20;
+    let bytes = 1 << 20;
+    let documents = MemoryCore::required_installed_reservation_bytes(bytes).unwrap();
+    let total = other + documents + DocumentReadBudget::CONTROL_BYTES;
+    let quote = Arc::new(RaftDecode {
+        node: node.clone(),
+        reservation: Arc::new(node.reserve(total, None).unwrap()),
+        other,
+        documents,
+        started: std::sync::atomic::AtomicBool::new(false),
+    });
+    let charge = quote.reservation.observe_fixture_charge();
+    let image = RecoveryImage {
+        digest: "ab".repeat(32),
+        decode: Some((Arc::downgrade(&quote), documents)),
+    };
+    // A competitor leaves less than the default 64 MiB cache reserve.
+    let held = node
+        .reserve_waiting(ordinary_headroom(&node) - (32 << 20), None)
+        .unwrap();
+    let loan = || node.memory().clone().reserve_document_decode(bytes);
+    assert!(loan().is_err());
+    assert!(image.read(&"cd".repeat(32), || Ok(())).is_err());
+    assert_eq!(charge(), Some((total, false)));
+    image
+        .read(&image.digest, || {
+            let budget = DocumentReadBudget::current_for(node.memory()).unwrap();
+            assert!(Arc::ptr_eq(&budget.reservation(), &quote.reservation));
+            let _loan = loan().unwrap();
+            assert!(loan().is_err());
+            assert!(quote.reservation.handoff_workspace(&node, other).is_err());
+            Ok(())
+        })
+        .unwrap();
+    assert!(DocumentReadBudget::current_for(node.memory()).is_none());
+    assert!(loan().is_err());
+    assert_eq!(charge(), Some((other, false)));
+    assert!(image.read(&image.digest, || Ok(())).is_err());
+    drop((held, quote));
+    assert_eq!(charge(), None);
+    assert!(image.read(&image.digest, || Ok(())).is_err());
+}
+
+/// A closed tenant reopens on a running node where no other tenant holds the
+/// shared audit pool. The full estimate fits on its own, but would first take
+/// the room of mandatory maintenance and then that of the application sources.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(
+    clippy::result_large_err,
+    reason = "The admission regression retains the original native failure."
+)]
+async fn reopening_the_only_tenant_leaves_room_for_maintenance_and_its_sources()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    use crate::audit_maintenance::NodeAuditMaintenance;
+
+    const ROWS: u64 = 160;
+    let fixture = Installation::with_node_budget(Some(2 << 30)).await?;
+    let (image, body) = fixture.publish_documents(ROWS)?;
+    let digest = image.sha256().to_owned();
+    let metered = crate::snapshot_codec::inspect(&mut image.reader())?
+        .materialization_workspace()?
+        + CHUNK as u64;
+    drop(image);
+    let admission = fixture.audit.admission();
+    let full = recovery_workspace_bytes(&fixture.stores)?;
+    let pool = 2 * NodeAuditMaintenance::WORKSPACE_BYTES;
+    let cache_work = 64 << 20;
+    // Half of the cache-work reserve is left beside the pool and the full
+    // estimate. Either half absorbs short-lived native work during the test.
+    let left = full + pool + cache_work / 2;
+    assert!(metered + cache_work + OriginalRecoveryWorkspace::SOURCE_BYTES < left - pool);
+    let held = admission.reserve_waiting(
+        ordinary_headroom(admission).checked_sub(left).unwrap(),
+        None,
+    )?;
+    let early = admission.reserve(full, None)?;
+    let refused = NodeAuditMaintenance::install(admission)
+        .err()
+        .expect("the full estimate leaves no maintenance room");
+    assert_eq!(refused.code, ErrorCode::ResourceExhausted);
+    drop(early);
+    let installed = NodeAuditMaintenance::install(admission)?;
+    let late = admission.reserve(full, None)?;
+    let refused = admission
+        .reserve_document_source(1)
+        .err()
+        .expect("the full estimate leaves no source room");
+    assert_eq!(refused.code, ErrorCode::ResourceExhausted);
+    drop((late, installed));
+
+    let workspace = OriginalRecoveryWorkspace::reserve(&fixture.stores, admission)?;
+    assert_eq!(
+        workspace.metered_bootstrap.as_deref(),
+        Some(digest.as_str())
+    );
+    let charge = workspace.reservation.observe_fixture_charge();
+    assert_eq!(charge(), Some((metered, false)));
+    let reopened = open_existing_local(
+        fixture.stores.clone(),
+        fixture.audit.clone(),
+        (fixture.incarnation, &workspace),
+    )
+    .await?;
+    drop(workspace);
+    assert_eq!(charge(), None);
+    // The opened engine adopted the same pool before the workspace let it go.
+    assert!(Arc::strong_count(&NodeAuditMaintenance::install(admission)?) > 1);
+    drop(held);
+    let generation = reopened.engine().generation()?;
+    assert_eq!(generation.state.document_count, ROWS);
+    for ordinal in [1, ROWS] {
+        let id = format!("proof-{ordinal:04}");
+        let document = crate::test_utils::fixture_document(&generation, "proofs", &id)?;
+        assert_eq!(document.body, body);
+    }
+    drop(generation);
+    reopened.shutdown().await?;
+    drop(reopened);
     fixture.shutdown().await;
     Ok(())
 }
@@ -2559,6 +2706,12 @@ async fn pressure_reopen(
         workspace.metered_image,
     );
     assert!(workspace.metered_image.is_some());
+    let quote = workspace
+        .raft_decode
+        .as_ref()
+        .expect("metered snapshot documents");
+    let charge = workspace.reservation.observe_fixture_charge();
+    let retained = quote.other;
     let reopened = open_existing_local(
         fixture.stores.clone(),
         fixture.audit.clone(),
@@ -2566,7 +2719,9 @@ async fn pressure_reopen(
     )
     .await?;
     assert_eq!(reopened.engine().generation()?.state.revision, revision);
+    assert_eq!(charge(), Some((retained, false)));
     drop(workspace);
+    assert_eq!(charge(), None, "the opened engine must not own the grant");
     for row in [0, rows / 2, rows - 1] {
         let document = reopened
             .get(&context, "docs", &format!("owner-{row}"))

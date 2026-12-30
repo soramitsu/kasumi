@@ -1046,7 +1046,15 @@ impl StreamSummary {
     /// work. Permanent table length consumes scratch, never this RAM estimate.
     /// See `record_work` for the explicit model; neither term measures hard RSS.
     pub(crate) fn materialization_base_workspace(&self) -> anyhow::Result<u64> {
-        let record = self.maximum_decode_work();
+        self.materialization_resident_workspace()?
+            .checked_add(self.maximum_decode_work())
+            .and_then(|bytes| bytes.checked_add(64 << 20))
+            .ok_or_else(|| anyhow::anyhow!("snapshot materialization workspace overflow"))
+    }
+
+    /// The live generation after the synchronous decoder and record buffers
+    /// retire. Physical index storage has independent lifetime-bound leases.
+    pub(crate) fn materialization_resident_workspace(&self) -> anyhow::Result<u64> {
         // Only the immutable document tree is shared across all three
         // representations. Keep full charges for feed slots, sparse roots,
         // learned models, other types and the largest transient record.
@@ -1056,8 +1064,6 @@ impl StreamSummary {
             .checked_sub(shared)
             .and_then(|bytes| bytes.checked_mul(3))
             .and_then(|bytes| bytes.checked_add(shared))
-            .and_then(|bytes| bytes.checked_add(record))
-            .and_then(|bytes| bytes.checked_add(64 << 20))
             .ok_or_else(|| anyhow::anyhow!("snapshot materialization workspace overflow"))
     }
 
@@ -1418,22 +1424,66 @@ pub(crate) fn read_reopening(
     read_placed(disk, SnapshotInput::Local { reader, reopen }, None)
 }
 
+/// A recovery operation may stop after the image has already been pinned.
+/// Check each bounded portion of every pass. Keep the original refusal out
+/// of the I/O adapter so a typed cancellation reaches the worker unchanged.
+pub(crate) fn read_recovery_image<T, E: From<anyhow::Error>>(
+    image: &kasumi_store::SnapshotImage,
+    check: &dyn Fn() -> anyhow::Result<()>,
+    work: impl FnOnce(&mut dyn Read) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    struct Reader<'a> {
+        inner: kasumi_store::SnapshotReader,
+        check: &'a dyn Fn() -> anyhow::Result<()>,
+        remaining: usize,
+        stop: Option<anyhow::Error>,
+    }
+    impl Read for Reader<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            if self.remaining == 0 {
+                if let Err(error) = (self.check)() {
+                    self.stop = Some(error);
+                    return Err(std::io::Error::other("recovery read stopped"));
+                }
+                self.remaining = 64 << 10;
+            }
+            let take = bytes.len().min(self.remaining);
+            let n = self.inner.read(&mut bytes[..take])?;
+            self.remaining -= n;
+            Ok(n)
+        }
+    }
+    let mut reader = Reader {
+        inner: image.reader(),
+        check,
+        remaining: 0,
+        stop: None,
+    };
+    let result = work(&mut reader);
+    match reader.stop {
+        Some(stop) => Err(stop.into()),
+        None => result,
+    }
+}
+
 pub(crate) fn read_bootstrap(
     image: &kasumi_store::SnapshotImage,
+    check: &dyn Fn() -> anyhow::Result<()>,
 ) -> std::result::Result<Decoded, kasumi_store::ScratchOperationFailure> {
-    if !image.is_stored() {
-        return read(image.disk(), &mut image.reader());
-    }
-    let layout = inspect(&mut image.reader())?;
-    let mut reader = image.reader();
-    read_placed(
-        image.disk(),
-        SnapshotInput::Local {
-            reader: &mut reader,
-            reopen: None,
-        },
-        Some((image, &layout)),
-    )
+    let layout = image
+        .is_stored()
+        .then(|| read_recovery_image(image, check, inspect))
+        .transpose()?;
+    read_recovery_image(image, check, |reader| {
+        read_placed(
+            image.disk(),
+            SnapshotInput::Local {
+                reader,
+                reopen: None,
+            },
+            layout.as_ref().map(|layout| (image, layout)),
+        )
+    })
 }
 
 pub(crate) fn read_verified_target(

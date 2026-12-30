@@ -1394,8 +1394,18 @@ pub fn recovery_snapshot_bytes(domains: &TenantStorageSet) -> Result<u64> {
 pub fn recovery_snapshot_backend(
     domains: &TenantStorageSet,
 ) -> Result<SnapshotImage, ScratchOperationFailure> {
+    recovery_snapshot_backend_while(domains, &|| Ok(()))
+}
+
+/// Authenticate the same selected envelope under the opening operation's
+/// deadline and cancellation. Both native passes can cover the entire image.
+pub fn recovery_snapshot_backend_while(
+    domains: &TenantStorageSet,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<SnapshotImage, ScratchOperationFailure> {
     let limit = RaftLimits::default().max_snapshot_bytes;
-    let snapshot = original_snapshot::load(domains, limit)?.context("recovery snapshot absent")?;
+    let snapshot = original_snapshot::load_while(domains, limit, check)?
+        .context("recovery snapshot absent")?;
     Ok(snapshot.backend)
 }
 
