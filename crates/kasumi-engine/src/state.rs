@@ -994,6 +994,59 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
         Box<dyn kasumi_raft::PreparedStateMachineRestore + 'a>,
         kasumi_store::ScratchOperationFailure,
     > {
+        self.prepare_restore_input(context, RestoreInput::Reader(bytes))
+    }
+
+    fn prepare_restore_image<'a>(
+        &'a self,
+        context: &kasumi_raft::SnapshotRestoreContext,
+        image: &kasumi_store::SnapshotImage,
+    ) -> std::result::Result<
+        Box<dyn kasumi_raft::PreparedStateMachineRestore + 'a>,
+        kasumi_store::ScratchOperationFailure,
+    > {
+        if context.backend_sha256 != image.sha256() {
+            return Err(anyhow::anyhow!("install backend digest differs").into());
+        }
+        let Some(roots) = self.application_sources.get().filter(|_| {
+            context.mode == kasumi_raft::SnapshotRestoreMode::Install && image.is_stored()
+        }) else {
+            return self.prepare_restore(context, &mut image.reader());
+        };
+        let install = kasumi_store::ScratchOperationFailure::ordinary(|| {
+            let (stores, admission) = roots.primary_installation();
+            anyhow::ensure!(
+                self.snapshot_store
+                    .get()
+                    .is_some_and(|store| Arc::ptr_eq(store, stores.application())),
+                "install source and snapshot stores differ"
+            );
+            crate::document_restore::Install::admit(stores.application(), admission, image)
+        })?;
+        let _scope = kasumi_store::ScratchOperationFailure::ordinary(|| {
+            Ok(install.budget()?.map(|budget| budget.enter()).transpose()?)
+        })?;
+        self.prepare_restore_input(context, RestoreInput::Install(image, install))
+    }
+}
+
+enum RestoreInput<'a> {
+    Reader(&'a mut dyn std::io::Read),
+    Install(
+        &'a kasumi_store::SnapshotImage,
+        Box<crate::document_restore::Install>,
+    ),
+}
+
+impl TenantEngine {
+    fn prepare_restore_input<'a>(
+        &'a self,
+        context: &kasumi_raft::SnapshotRestoreContext,
+        input: RestoreInput<'_>,
+    ) -> std::result::Result<
+        Box<dyn kasumi_raft::PreparedStateMachineRestore + 'a>,
+        kasumi_store::ScratchOperationFailure,
+    > {
         let (apply, selection) = kasumi_store::ScratchOperationFailure::ordinary(|| {
             let apply = ApplyOwner::lock(self, || anyhow::anyhow!("tenant apply lock poisoned"))?;
             let selection = self
@@ -1006,48 +1059,64 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
                 .transpose()?;
             Ok((apply, selection))
         })?;
-        let mut generation = if context.mode == kasumi_raft::SnapshotRestoreMode::Reopen {
-            let (store, checkpoint_sha256, bootstrap) =
-                kasumi_store::ScratchOperationFailure::ordinary(|| {
-                    let store = self
-                        .snapshot_store
-                        .get()
-                        .ok_or_else(|| anyhow::anyhow!("snapshot storage not installed"))?;
-                    let bootstrap = match self.application_sources.get() {
-                        Some(roots) => crate::document_restore::BootstrapDocuments::for_reopen(
-                            apply.current(),
-                            roots,
-                        )?,
-                        None => None,
-                    };
-                    Ok((store, context.checkpoint_sha256()?, bootstrap))
-                })?;
-            let read = || {
-                snapshot_bundle::read_reopening(
+        let mut install = None;
+        let mut generation = match input {
+            RestoreInput::Install(image, mut prepared) => {
+                let generation = snapshot_bundle::read_install(
                     self,
                     &ValidationBaseline::from_apply(&apply),
-                    bytes,
-                    &crate::snapshot_codec::ReopenRows {
-                        store,
-                        checkpoint_sha256: &checkpoint_sha256,
-                        // Publication then switches to the selected sources.
-                        documents: selection.is_some(),
-                        bootstrap,
-                    },
-                )
-            };
-            match self.original_recovery.get() {
-                Some(image) => image.read(&context.backend_sha256, read)?,
-                None => read()?,
+                    image,
+                    &prepared.summary,
+                    prepared.frames,
+                )?;
+                prepared.prepare(&generation)?;
+                install = Some(prepared);
+                generation
             }
-        } else {
-            snapshot_bundle::read(
+            RestoreInput::Reader(bytes)
+                if context.mode == kasumi_raft::SnapshotRestoreMode::Reopen =>
+            {
+                let (store, checkpoint_sha256, bootstrap) =
+                    kasumi_store::ScratchOperationFailure::ordinary(|| {
+                        let store = self
+                            .snapshot_store
+                            .get()
+                            .ok_or_else(|| anyhow::anyhow!("snapshot storage not installed"))?;
+                        let bootstrap = match self.application_sources.get() {
+                            Some(roots) => crate::document_restore::BootstrapDocuments::for_reopen(
+                                apply.current(),
+                                roots,
+                            )?,
+                            None => None,
+                        };
+                        Ok((store, context.checkpoint_sha256()?, bootstrap))
+                    })?;
+                let read = || {
+                    snapshot_bundle::read_reopening(
+                        self,
+                        &ValidationBaseline::from_apply(&apply),
+                        bytes,
+                        &crate::snapshot_codec::ReopenRows {
+                            store,
+                            checkpoint_sha256: &checkpoint_sha256,
+                            // Publication then switches to the selected sources.
+                            documents: selection.is_some(),
+                            bootstrap,
+                        },
+                    )
+                };
+                match self.original_recovery.get() {
+                    Some(image) => image.read(&context.backend_sha256, read)?,
+                    None => read()?,
+                }
+            }
+            RestoreInput::Reader(bytes) => snapshot_bundle::read(
                 self,
                 &ValidationBaseline::from_apply(&apply),
                 bytes,
                 None,
                 false,
-            )?
+            )?,
         };
         kasumi_store::ScratchOperationFailure::ordinary(|| {
             let expected_revision = self
@@ -1167,6 +1236,7 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
                 retirement,
                 #[cfg(test)]
                 _retirement_probe: retirement_probe,
+                install,
                 _apply: apply,
             })
                 as Box<dyn kasumi_raft::PreparedStateMachineRestore + 'a>)
@@ -1189,6 +1259,7 @@ struct PreparedTenantRestore<'a> {
     retirement: Option<kasumi_raft::RetiredSnapshotState>,
     #[cfg(test)]
     _retirement_probe: Option<validation_baseline_tests::RestoreRetirementProbe<'a>>,
+    install: Option<Box<crate::document_restore::Install>>,
     _apply: ApplyOwner<'a>,
 }
 impl kasumi_raft::PreparedStateMachineRestore for PreparedTenantRestore<'_> {
@@ -1213,7 +1284,10 @@ impl kasumi_raft::PreparedStateMachineRestore for PreparedTenantRestore<'_> {
             .get()
             .ok_or_else(|| anyhow::anyhow!("snapshot storage not installed"))?;
         store.check_access()?;
-        documents.write_missing(store)
+        match &self.install {
+            Some(install) => install.stage(store, documents),
+            None => documents.write_missing(store),
+        }
     }
     fn application_writes(&self) -> &[kasumi_store::WriteOp] {
         &self.writes
@@ -1240,6 +1314,11 @@ impl kasumi_raft::PreparedStateMachineRestore for PreparedTenantRestore<'_> {
         // The restore replaces what the collector verified against. A failure
         // leaves collection off, as it leaves the restart to redo this.
         engine.object_gc.suspend();
+        if let Some(install) = &self.install {
+            // The provisional index no longer owns an image. Only the exact
+            // set of staged native names may participate in reconciliation.
+            generation.staged_documents = Some(install.staged()?.clone());
+        }
         if let Some(documents) = &generation.staged_documents {
             anyhow::ensure!(
                 selection.is_some() || !documents.reads_published(),
@@ -3680,16 +3759,15 @@ impl TenantEngine {
         self.prepare_snapshot_reader_checked(baseline, disk, reader, expected, None, &|| Ok(()))
     }
 
-    /// `reopen` is this replica's own checkpoint when its group reopens:
-    /// decoding then compares receipt rows with the durable rows in place of
-    /// staging them (`snapshot_codec::read_reopening`).
+    /// Only a reopening replica compares receipt rows with its durable
+    /// checkpoint. A pinned install always stages the incoming receipts.
     fn prepare_snapshot_reader_checked(
         &self,
         baseline: &ValidationBaseline<'_>,
         disk: &Arc<kasumi_store::ScratchDisk>,
         reader: &mut dyn std::io::Read,
         expected: Option<crate::snapshot_codec::StreamSummary>,
-        reopen: Option<&crate::snapshot_codec::ReopenRows<'_>>,
+        rows: Option<crate::snapshot_codec::RestoreRows<'_>>,
         check: &(dyn Fn() -> anyhow::Result<()> + Send + Sync),
     ) -> std::result::Result<Generation, SnapshotFailure> {
         check()?;
@@ -3704,7 +3782,7 @@ impl TenantEngine {
             documents,
             receipts_verified,
             document_indexes,
-        } = crate::snapshot_codec::read_reopening(disk, reader, reopen)
+        } = crate::snapshot_codec::read_with_rows(disk, reader, rows)
             .map_err(SnapshotFailure::from)?;
         if expected.is_some_and(|expected| expected != summary) {
             return Err(Error::new(

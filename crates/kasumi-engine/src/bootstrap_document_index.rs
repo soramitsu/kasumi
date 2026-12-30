@@ -1,11 +1,12 @@
 //! A large bootstrap already has an immutable, authenticated row sequence.
 //! Index content addresses into that sequence instead of staging another
-//! copy of every body and proof blob. Raft replacement still stages objects.
+//! copy of every body and proof blob. A pinned Raft replacement borrows
+//! the same index until it stages objects and releases its source.
 use super::*;
 use crate::{
     application_sources::DocumentReader,
     bootstrap::{CHUNK, NS},
-    snapshot_codec::{self, FRAME_HEADER_BYTES, KindLayout, Record, RecordPosition, StreamSummary},
+    snapshot_codec::{self, FRAME_HEADER_BYTES, KindLayout, Record, RecordPosition},
 };
 use kasumi_store::{ApplicationBootstrapManifest, SnapshotImage};
 use kasumi_types::{DocumentSlot, OwnedDocument};
@@ -35,6 +36,7 @@ pub(super) struct Index {
     // Before installation only: the caller owns the authenticated replay
     // driver or pinned image. No clone may survive the handoff to selection.
     original: Mutex<Option<SnapshotImage>>,
+    install: Option<crate::state::snapshot_bundle::InstallFrames>,
     bound: OnceLock<Binding>,
 }
 
@@ -102,11 +104,19 @@ fn claim(d: &StoredDocument) -> [u8; 32] {
 }
 
 impl Builder {
-    pub(crate) fn index_bootstrap(
-        &mut self,
-        image: &SnapshotImage,
-        summary: &StreamSummary,
-    ) -> Result<()> {
+    pub(super) fn index_frames(&mut self, rows: snapshot_codec::IndexedRows<'_>) -> Result<()> {
+        let snapshot_codec::IndexedRows {
+            image,
+            summary,
+            install,
+        } = rows;
+        let bytes = match install {
+            Some(frames) => {
+                ensure!(image.is_stored(), "install index needs a pinned image");
+                frames.bytes()
+            }
+            None => image.len(),
+        };
         ensure!(
             !self.failed
                 && !self.has_bodies
@@ -116,7 +126,7 @@ impl Builder {
         );
         self.failed = true;
         ensure!(
-            Arc::ptr_eq(&self.tables.disk, image.disk()) && summary.bytes == image.len(),
+            Arc::ptr_eq(&self.tables.disk, image.disk()) && summary.bytes == bytes,
             "bootstrap index owner or extent differs"
         );
         let starts = [summary.kind_offset(3)?, summary.kind_offset(10)?];
@@ -126,7 +136,7 @@ impl Builder {
                 start
                     .checked_add(class.framed_bytes)
                     .and_then(|n| n.checked_add(FOOTER))
-                    .is_some_and(|end| end <= image.len()),
+                    .is_some_and(|end| end <= bytes),
                 "bootstrap class exceeds image"
             );
         }
@@ -135,6 +145,7 @@ impl Builder {
             classes,
             starts,
             original: Mutex::new(Some(image.clone())),
+            install,
             bound: OnceLock::new(),
         });
         self.failed = false;
@@ -276,13 +287,30 @@ impl Index {
 }
 
 impl StagedDocuments {
+    /// Hand the sole engine alias to the staging pass. A failed pass
+    /// cannot retry or bind this index to a selected bootstrap.
+    pub(super) fn take_install_image(
+        &self,
+    ) -> Result<(SnapshotImage, crate::state::snapshot_bundle::InstallFrames)> {
+        let index = self.tables.index.as_ref().context("install index absent")?;
+        let frames = index.install.context("install bundle framing absent")?;
+        ensure!(index.bound.get().is_none(), "install index already bound");
+        let image = index
+            .original
+            .lock()
+            .map_err(|_| anyhow::anyhow!("install index poisoned"))?
+            .take()
+            .context("install image already consumed")?;
+        Ok((image, frames))
+    }
+
     pub(crate) fn bind_bootstrap(&self, image: &SnapshotImage) -> Result<()> {
         let Some(index) = &self.tables.index else {
             return Ok(());
         };
         ensure!(
-            Arc::ptr_eq(&self.tables.disk, image.disk()),
-            "bound bootstrap disk differs"
+            index.install.is_none() && Arc::ptr_eq(&self.tables.disk, image.disk()),
+            "bound bootstrap source differs"
         );
         let mut original = index
             .original
@@ -439,11 +467,15 @@ impl StagedDocuments {
                 .original
                 .lock()
                 .map_err(|_| anyhow::anyhow!("bootstrap index poisoned"))?;
-            let mut reader = original
+            let source = original
                 .as_ref()
-                .context("bound bootstrap requires its selected source")?
-                .reader();
-            reader.seek(SeekFrom::Start(position.start(index.starts)?))?;
+                .context("bound bootstrap requires its selected source")?;
+            let start = position.start(index.starts)?;
+            if let Some(frames) = index.install {
+                return frames.read_at(source, start, bytes, check);
+            }
+            let mut reader = source.reader();
+            reader.seek(SeekFrom::Start(start))?;
             for part in bytes.chunks_mut(64 << 10) {
                 check()?;
                 reader.read_exact(part)?;

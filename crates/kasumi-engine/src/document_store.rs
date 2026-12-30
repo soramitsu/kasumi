@@ -584,6 +584,10 @@ pub(crate) fn compact_changed(
     compacted
 }
 
+/// At most this many paths can be copied while one temporary page root
+/// is pinned in compact_reopened. Also used by install admission.
+pub(crate) const COMPACTION_PAGE_ROWS: usize = 64;
+
 /// Compact a reopened generation whose primary covers this exact revision.
 /// Compare both complete descriptors before sharing a live change record.
 /// A historical record with different content keeps its own body reference.
@@ -647,7 +651,10 @@ pub(crate) fn compact_reopened(state: &mut kasumi_types::TenantState) -> usize {
             let before = collection.documents.clone();
             let lower = after.as_ref().map_or(Unbounded, Excluded);
             let mut last = None;
-            for (id, original) in before.range::<_, String>((lower, Unbounded)).take(64) {
+            for (id, original) in before
+                .range::<_, String>((lower, Unbounded))
+                .take(COMPACTION_PAGE_ROWS)
+            {
                 if let DocumentSlot::Stored(descriptor) = original.as_ref()
                     && let Some(located) = LocatedDocument::of(descriptor)
                     && let Some(slot) = collection.documents.get_mut(id)

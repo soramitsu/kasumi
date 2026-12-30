@@ -1067,6 +1067,22 @@ impl StreamSummary {
             .ok_or_else(|| anyhow::anyhow!("snapshot materialization workspace overflow"))
     }
 
+    /// Preparation and staging use the complete original decode budget.
+    /// Only after the last record, document loan, framing buffer and
+    /// correction batch have retired can paired publication compact the
+    /// resident map. Hold the larger peak throughout the install. Native
+    /// tables, source selections and other readers retain separate grants.
+    pub(crate) fn install_workspace(&self) -> anyhow::Result<u64> {
+        let compact = self
+            .materialization_resident_workspace()?
+            .checked_add(
+                document_admission::install_compaction(self)
+                    .ok_or_else(|| anyhow::anyhow!("install document size overflow"))?,
+            )
+            .ok_or_else(|| anyhow::anyhow!("install workspace overflow"))?;
+        Ok(self.materialization_workspace()?.max(compact))
+    }
+
     pub(crate) fn document_workspace(&self) -> anyhow::Result<u64> {
         crate::document_restore::workspace(
             self.kinds[3]
@@ -1406,6 +1422,33 @@ pub(crate) struct ReopenRows<'a> {
     /// bootstrap. Only this replica's own reopen may borrow it.
     pub(crate) bootstrap: Option<Arc<crate::document_restore::BootstrapDocuments>>,
 }
+/// Original authenticated frames used only for positional document reads.
+/// A transport bundle has an extra framing layer around the logical stream.
+#[derive(Clone, Copy)]
+pub(crate) struct IndexedRows<'a> {
+    pub(crate) image: &'a kasumi_store::SnapshotImage,
+    pub(crate) summary: &'a StreamSummary,
+    pub(crate) install: Option<crate::state::snapshot_bundle::InstallFrames>,
+}
+
+impl<'a> IndexedRows<'a> {
+    pub(crate) fn bootstrap(
+        image: &'a kasumi_store::SnapshotImage,
+        summary: &'a StreamSummary,
+    ) -> Self {
+        Self {
+            image,
+            summary,
+            install: None,
+        }
+    }
+}
+
+pub(crate) enum RestoreRows<'a> {
+    Reopen(&'a ReopenRows<'a>),
+    Install(IndexedRows<'a>),
+}
+
 enum ReceiptSink {
     Staged(crate::mutation_receipt::Builder),
     Durable(crate::mutation_receipt::DurableReopen),
@@ -1415,14 +1458,19 @@ pub(crate) fn read(
     disk: &Arc<kasumi_store::ScratchDisk>,
     reader: &mut dyn Read,
 ) -> std::result::Result<Decoded, kasumi_store::ScratchOperationFailure> {
-    read_reopening(disk, reader, None)
+    read_with_rows(disk, reader, None)
 }
-pub(crate) fn read_reopening(
+pub(crate) fn read_with_rows(
     disk: &Arc<kasumi_store::ScratchDisk>,
     reader: &mut dyn Read,
-    reopen: Option<&ReopenRows<'_>>,
+    rows: Option<RestoreRows<'_>>,
 ) -> std::result::Result<Decoded, kasumi_store::ScratchOperationFailure> {
-    read_placed(disk, SnapshotInput::Local { reader, reopen }, None)
+    let (reopen, indexed) = match rows {
+        Some(RestoreRows::Reopen(rows)) => (Some(rows), None),
+        Some(RestoreRows::Install(rows)) => (None, Some(rows)),
+        None => (None, None),
+    };
+    read_placed(disk, SnapshotInput::Local { reader, reopen }, indexed)
 }
 
 /// A recovery operation may stop after the image has already been pinned.
@@ -1482,7 +1530,9 @@ pub(crate) fn read_bootstrap(
                 reader,
                 reopen: None,
             },
-            layout.as_ref().map(|layout| (image, layout)),
+            layout
+                .as_ref()
+                .map(|layout| IndexedRows::bootstrap(image, layout)),
         )
     })
 }
@@ -1502,7 +1552,7 @@ pub(crate) fn read_verified_target(
             check,
         },
         (records.image().is_replay() || records.image().is_composite())
-            .then_some((records.image(), records.summary())),
+            .then_some(IndexedRows::bootstrap(records.image(), records.summary())),
     )
 }
 
@@ -1522,7 +1572,7 @@ enum SnapshotInput<'a> {
 fn read_placed(
     disk: &Arc<kasumi_store::ScratchDisk>,
     input: SnapshotInput<'_>,
-    indexed: Option<(&kasumi_store::SnapshotImage, &StreamSummary)>,
+    indexed: Option<IndexedRows<'_>>,
 ) -> std::result::Result<Decoded, kasumi_store::ScratchOperationFailure> {
     let (reopen, target) = match &input {
         SnapshotInput::Local { reopen, .. } => (*reopen, None),
@@ -1533,6 +1583,13 @@ fn read_placed(
         } => (None, Some((*tenant, *incarnation))),
     };
     let mut document_indexes = match &input {
+        SnapshotInput::Local { .. }
+            if indexed.is_some_and(|rows| {
+                rows.install.is_some() && rows.summary.kinds[4].records == 0
+            }) =>
+        {
+            Some(kasumi_query::SnapshotIndexBuilder::for_installed_rows())
+        }
         SnapshotInput::VerifiedTarget { records, .. }
             if records.summary().kinds[4].records == 0 =>
         {
@@ -1930,10 +1987,10 @@ fn read_placed(
         }
     };
     kasumi_store::ScratchOperationFailure::ordinary(|| {
-        if let Some((_, expected)) = indexed {
+        if let Some(rows) = indexed {
             anyhow::ensure!(
-                &summary == expected,
-                "indexed bootstrap framing changed during decode"
+                &summary == rows.summary,
+                "indexed snapshot framing changed during decode"
             );
         }
         let mut state = state.ok_or_else(|| anyhow::anyhow!("snapshot metadata absent"))?;

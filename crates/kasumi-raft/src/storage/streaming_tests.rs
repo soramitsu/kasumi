@@ -671,3 +671,153 @@ async fn streaming_staging_error_survives_a_later_producer_admission_refusal() -
     domains.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test]
+#[allow(
+    clippy::result_large_err,
+    reason = "Keep the original native snapshot failures."
+)]
+async fn raft_receive_retries_and_reopens_a_snapshot_beyond_scratch() -> FixtureResult<()> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+    let directory = kasumi_store::test_utils::private_tempdir()?;
+    let scratch = kasumi_store::ScratchDisk::isolated_fixture(
+        directory.path(),
+        1 << 20,
+        kasumi_store::test_utils::TestDiskMemory::new(256 << 20, 4096),
+    );
+    let provider = || Arc::new(LocalKeyProvider::new([241; 32]));
+    let disk = FaultBackend::new();
+    let domains = kasumi_store::test_utils::initialize_custody_fixture(
+        new_fault_store(disk.clone(), scratch.clone()).await?,
+        provider(),
+    )
+    .await?;
+    let payload: Vec<_> = (0..SNAPSHOT_CHUNK_BYTES + 73_231)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let (_directory, reference) = fixture();
+    let meta = envelope(payload.clone(), reference).meta;
+    let wire = deployed_envelope(&meta, &payload);
+    assert!(wire.len() as u64 > 4 * scratch.snapshot().max_bytes);
+    let split = SNAPSHOT_CHUNK_BYTES + 123;
+    let retry = SNAPSHOT_CHUNK_BYTES - 8192;
+
+    // A committed prefix is private. Neither closing a transfer nor a
+    // crash makes it a selected snapshot. Conflicting retry bytes fail.
+    let owner = crate::SnapshotBufferOwner::fixture();
+    let mut machine = StateMachine::open(
+        domains.clone(),
+        Arc::new(BytesBackend::default()),
+        owner.clone(),
+    )
+    .await?;
+    let mut interrupted = machine.begin_receiving_snapshot().await?;
+    assert!(interrupted.seek(SeekFrom::Start(1)).await.is_err());
+    interrupted.write_all(&wire[..split]).await?;
+    interrupted.seek(SeekFrom::Start(retry as u64)).await?;
+    let mut mismatch = wire[retry..split].to_vec();
+    mismatch[0] ^= 1;
+    assert!(interrupted.write_all(&mismatch).await.is_err());
+    assert!(interrupted.shutdown().await.is_err());
+    drop(interrupted);
+    drop(machine);
+    assert!(owner.drain().await.is_err());
+    assert!(load_manifest(domains.application(), b"current", LIMIT)?.is_none());
+    assert!(load_snapshot_coverage(domains.custody().store())?.is_none());
+    domains.shutdown().await?;
+    drop(domains);
+    let disk = disk.crash();
+    let domains = kasumi_store::test_utils::open_existing_custody_fixture(
+        existing_fault_store(disk.clone(), scratch.clone()).await?,
+        provider(),
+    )
+    .await?;
+    let owner = crate::SnapshotBufferOwner::fixture();
+    let backend = Arc::new(BytesBackend::default());
+    let mut machine = StateMachine::open(domains.clone(), backend.clone(), owner.clone()).await?;
+    assert!(machine.get_current_snapshot().await?.is_none());
+    assert!(backend.0.lock().unwrap().is_empty());
+    // A cancelled higher slot must release its prefix without reuse.
+    let lower = machine.begin_receiving_snapshot().await?;
+    let mut abandoned = machine.begin_receiving_snapshot().await?;
+    abandoned.write_all(&wire[..split]).await?;
+    let marker = b"receive/\x01";
+    let private = load_manifest(domains.application(), marker, LIMIT)?
+        .context("expected committed private prefix")?;
+    drop(abandoned);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while load_manifest(domains.application(), marker, LIMIT)
+            .unwrap()
+            .is_some()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert!(
+        domains
+            .application()
+            .get(SNAPSHOT, &chunk_key(&private, 0))?
+            .is_none()
+    );
+    drop(lower);
+
+    let mut transfer = machine.begin_receiving_snapshot().await?;
+    transfer.write_all(&wire[..split]).await?;
+    transfer.seek(SeekFrom::Start(retry as u64)).await?;
+    // The first retried write straddles persisted chunks, an in-memory
+    // tail, and bytes never observed before.
+    transfer.write_all(&wire[retry..]).await?;
+    assert_eq!(transfer.len(), wire.len() as u64);
+    transfer.shutdown().await?;
+    assert!(load_manifest(domains.application(), b"current", LIMIT)?.is_none());
+    assert_eq!(scratch.snapshot().charged_bytes, 0);
+    machine.install_snapshot(&meta, transfer).await?;
+    assert_eq!(*backend.0.lock().unwrap(), payload);
+    assert_eq!(scratch.snapshot().charged_bytes, 0);
+
+    // Reject valid wire bytes offered under the wrong identity after
+    // finish, before adoption. Keep the previous generation intact.
+    let installed = load_manifest(domains.application(), b"current", LIMIT)?.unwrap();
+    let mut wrong = meta.clone();
+    wrong.snapshot_id.push_str("-wrong");
+    let mut rejected = machine.begin_receiving_snapshot().await?;
+    rejected.write_all(&wire).await?;
+    rejected.shutdown().await?;
+    assert!(machine.install_snapshot(&wrong, rejected).await.is_err());
+    assert!(machine.failed());
+    assert!(load_manifest(domains.application(), b"current", LIMIT)?.as_ref() == Some(&installed));
+    for slot in 0..crate::SNAPSHOT_BUFFER_SLOTS {
+        let mut key = *b"receive/\0";
+        key[8] = slot as u8;
+        assert!(load_manifest(domains.application(), &key, LIMIT)?.is_none());
+    }
+    drop(machine);
+    owner.drain().await?;
+    domains.shutdown().await?;
+    drop(domains);
+
+    let domains = kasumi_store::test_utils::open_existing_custody_fixture(
+        existing_fault_store(disk.crash(), scratch.clone()).await?,
+        provider(),
+    )
+    .await?;
+    let owner = crate::SnapshotBufferOwner::fixture();
+    let backend = Arc::new(BytesBackend::default());
+    let mut machine = StateMachine::open(domains.clone(), backend.clone(), owner.clone()).await?;
+    assert_eq!(*backend.0.lock().unwrap(), payload);
+    let mut current = machine
+        .get_current_snapshot()
+        .await?
+        .context("installed snapshot absent")?;
+    assert_eq!(current.meta, meta);
+    let mut actual = Vec::new();
+    current.snapshot.read_to_end(&mut actual).await?;
+    assert_eq!(actual, wire);
+    drop(current);
+    drop(machine);
+    owner.drain().await?;
+    domains.shutdown().await?;
+    assert_eq!(scratch.snapshot().charged_bytes, 0);
+    Ok(())
+}

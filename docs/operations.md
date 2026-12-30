@@ -133,15 +133,30 @@ free space on the persistent and scratch filesystems. Put
 `scratch_disk.directory` on a separate volume. The daemon warns
 (`scratch_shares_persistent_filesystem`) when both use the same filesystem.
 
-Large standalone snapshots can write directly to encrypted staging chunks.
-The engine reads one immutable generation twice, first to measure and hash it
-and then to write it. The previous snapshot remains selected until the length
-and both digests agree and publication commits. Allow persistent space for
-both generations during this interval. On restart, if the full encrypted copy
-would exceed the available scratch budget, the engine can read the verified
-payload from the selected storage root. This trades extra reads for less
-temporary disk use. Keep sizing scratch for snapshot transfers, backup
-verification and restore, which can still require whole images.
+Large standalone and replicated snapshots can write directly to encrypted
+staging chunks. The engine reads one immutable generation twice, first to
+measure and hash it and then to write it. The previous snapshot stays
+selected until the length and both digests agree and publication commits.
+Replicated snapshots embed their archive. A local standalone snapshot can
+reference this node's archive.
+
+On restart and during transfer the engine can read a verified snapshot
+directly from its selected storage root. A slow reader can keep that root
+and its chunks live even after a newer snapshot is published. An incoming
+Raft snapshot uses a private encrypted prefix on persistent storage until
+validation and installation. A retry must match any bytes already received.
+On interrupted installation the receiver reclaims its private chunks on
+close, with recovery on slot reuse or restart. Never remove snapshot chunks
+or cleanup markers by hand.
+
+Allow persistent space for the selected snapshot, concurrent incoming or
+outgoing generations, and any retained roots. The receiver reserves a 4 MiB
+buffer per active stream when the first bytes arrive. Size scratch for
+detached copies, metadata, indexes and restore work. When whole backup
+images do not fit, verification and restore can reread the authenticated
+source. Keep the exact backup, historical keys and provider access available
+through completion. Test with the intended provider and measure the cost of
+these additional reads before setting recovery objectives.
 
 Under systemd the
 [unit template](../deploy/kasumi.service) uses `Type=notify`: `systemctl status

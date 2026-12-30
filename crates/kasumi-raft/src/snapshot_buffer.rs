@@ -1,6 +1,7 @@
 //! Bounded snapshot transfer children. The retained owner, never an awaiting
 //! future or a background reaper, owns every actual blocking-task handle.
 use crate::lifetime::StorageHandle;
+use crate::storage::receive::Receiver;
 use kasumi_store::{EncryptedSpool, ScratchDisk, SnapshotImage, TenantStorageSet};
 use kasumi_types::{
     SharedBudgetCharge,
@@ -12,7 +13,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     pin::Pin,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, RwLock, RwLockReadGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
@@ -59,6 +60,7 @@ pub const LOCAL_SNAPSHOT_BUFFER_CELLS: usize = 4;
 #[derive(Debug)]
 enum Backing {
     Receiving(Box<EncryptedSpool>),
+    Incoming(Box<Receiver>),
     Captured(SnapshotImage),
     Stored(StoredTransfer),
 }
@@ -114,6 +116,8 @@ enum Completion {
     Write(usize),
     Flush,
     AccessDenied(anyhow::Error),
+    // The worker started after the terminal application fence. No I/O ran.
+    Retired,
 }
 #[derive(Debug)]
 enum Kind {
@@ -167,8 +171,29 @@ impl Wake for ChildWake {
         }
     }
 }
+// Read permits cover actual I/O and final byte release, never the queue
+// or the lifetime of a facade. The only writer permanently retires this
+// application. A contended try_read therefore already means refusal.
+#[derive(Debug, Default)]
+struct TransferFence(RwLock<bool>);
+impl TransferFence {
+    fn enter(&self) -> Option<RwLockReadGuard<'_, bool>> {
+        let permit = self.0.try_read().ok()?;
+        (!*permit).then_some(permit)
+    }
+    fn retire(&self) -> anyhow::Result<()> {
+        let mut retired = self
+            .0
+            .write()
+            .map_err(|_| anyhow::anyhow!("snapshot transfer fence poisoned"))?;
+        *retired = true;
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 struct Cell {
+    fence: Arc<TransferFence>,
     backing: Arc<Mutex<Option<Backing>>>,
     length: Arc<AtomicU64>,
     limit: u64,
@@ -297,6 +322,7 @@ impl Drop for ApplicationSourceBinding {
 pub struct SnapshotBufferOwner {
     id: uuid::Uuid,
     cells: Mutex<Box<[Option<Arc<Cell>>]>>,
+    fence: Arc<TransferFence>,
     closed: AtomicBool,
     startup_closing: AtomicBool,
     // Published only after a delivered group's positive final drain removes
@@ -382,6 +408,7 @@ impl SnapshotBufferOwner {
         let owner = Arc::new(Self {
             id: uuid::Uuid::new_v4(),
             cells: Mutex::new((0..cells).map(|_| None).collect()),
+            fence: Arc::default(),
             closed: AtomicBool::new(false),
             startup_closing: AtomicBool::new(false),
             delivered_group_released: AtomicBool::new(false),
@@ -917,6 +944,13 @@ impl SnapshotBufferOwner {
             }
         }
     }
+    /// Called on the installation worker outside the state and control
+    /// locks. Wait only for work already touching storage or releasing
+    /// plaintext. Queued children and their joins stay in their exact cells.
+    pub(crate) fn retire_application_transfers(&self) -> anyhow::Result<()> {
+        self.closed.store(true, Ordering::Release);
+        self.fence.retire()
+    }
     pub(crate) fn check(&self) -> io::Result<()> {
         if self.closed.load(Ordering::Acquire)
             || (self.failed.load(Ordering::Acquire) || self.apply_failure.completion().failed())
@@ -928,7 +962,7 @@ impl SnapshotBufferOwner {
     }
     fn acquire(
         self: &Arc<Self>,
-        backing: impl FnOnce() -> io::Result<Backing>,
+        backing: impl FnOnce(usize) -> io::Result<Backing>,
         length: u64,
         limit: u64,
     ) -> io::Result<SnapshotBuffer> {
@@ -953,9 +987,10 @@ impl SnapshotBufferOwner {
             }
         }
         self.check()?;
-        let slot = cells
+        let (index, slot) = cells
             .iter_mut()
-            .find(|slot| slot.is_none())
+            .enumerate()
+            .find(|(_, slot)| slot.is_none())
             .ok_or_else(|| io::Error::other("snapshot buffer inventory exhausted"))?;
         // Admission precedes file creation. Idle owners have no global custody;
         // the first actual cell installs it before any worker can be spawned.
@@ -966,9 +1001,10 @@ impl SnapshotBufferOwner {
         {
             return Err(io::Error::other("snapshot custody identity collision"));
         }
-        let backing = backing()?;
-        let stored = matches!(backing, Backing::Stored(_));
+        let backing = backing(index)?;
+        let stored = matches!(backing, Backing::Stored(_) | Backing::Incoming(_));
         let cell = Arc::new(Cell {
+            fence: self.fence.clone(),
             backing: Arc::new(Mutex::new(Some(backing))),
             length: Arc::new(AtomicU64::new(length)),
             limit,
@@ -1296,17 +1332,26 @@ impl Cell {
         state.completion.take();
         let backing = self.backing.clone();
         let failed = self.failed.clone();
+        let fence = self.fence.clone();
         state.closing = Some(tokio::task::spawn_blocking(move || {
             let mut guard = FailureGuard {
                 failed,
                 returned: false,
             };
             let source = backing.lock().unwrap_or_else(|p| p.into_inner()).take();
-            let Some(Backing::Stored(source)) = source else {
-                anyhow::bail!("stored snapshot backing absent");
+            let result = match source {
+                Some(Backing::Stored(source)) => {
+                    let result = source.image.close();
+                    drop(source.domains);
+                    result
+                }
+                Some(Backing::Incoming(receiver)) => match fence.enter() {
+                    Some(_permit) => receiver.abandon(),
+                    // Retirement owns every private marker once fenced.
+                    None => Ok(()),
+                },
+                _ => anyhow::bail!("stored snapshot backing absent"),
             };
-            let result = source.image.close();
-            drop(source.domains);
             guard.returned = result.is_ok();
             result
         }));
@@ -1347,7 +1392,7 @@ impl Cell {
         self.spawn(state, Kind::Flush, failed, move || {
             match backing.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
                 Some(Backing::Receiving(spool)) => spool.flush()?,
-                Some(Backing::Captured(_) | Backing::Stored(_)) => {}
+                Some(Backing::Captured(_) | Backing::Stored(_) | Backing::Incoming(_)) => {}
                 None if stored => {}
                 None => return Err(io::Error::other("snapshot storage is closed")),
             }
@@ -1380,6 +1425,11 @@ impl Cell {
     }
 }
 
+pub(crate) enum Installation {
+    Incoming(Box<Receiver>),
+    Detached(SnapshotImage),
+}
+
 /// One exclusively polled transfer facade; dropping it never drops an unjoined
 /// handle. Its fixed owner slot remains charged until actual completion/drain.
 #[derive(Debug)]
@@ -1394,7 +1444,7 @@ impl SnapshotBuffer {
         owner: &Arc<SnapshotBufferOwner>,
     ) -> io::Result<Self> {
         owner.acquire(
-            || {
+            |_| {
                 Ok(Backing::Receiving(Box::new(EncryptedSpool::new(
                     disk, limit,
                 )?)))
@@ -1403,9 +1453,25 @@ impl SnapshotBuffer {
             limit,
         )
     }
+    pub(crate) fn receiving_application(
+        domains: StorageHandle<TenantStorageSet>,
+        limit: u64,
+        owner: &Arc<SnapshotBufferOwner>,
+    ) -> io::Result<Self> {
+        // Wire length is unknown until the last RPC. Allocate only a
+        // cell here. Memory and disk admission run on the write worker.
+        owner.acquire(
+            |index| {
+                let receiver = Receiver::new(domains, index, limit).map_err(io::Error::other)?;
+                Ok(Backing::Incoming(Box::new(receiver)))
+            },
+            0,
+            limit,
+        )
+    }
     pub fn from_image(image: SnapshotImage, owner: &Arc<SnapshotBufferOwner>) -> io::Result<Self> {
         let length = image.len();
-        owner.acquire(|| Ok(Backing::Captured(image)), length, length)
+        owner.acquire(|_| Ok(Backing::Captured(image)), length, length)
     }
     pub(crate) fn from_stored(
         image: SnapshotImage,
@@ -1415,7 +1481,7 @@ impl SnapshotBuffer {
         let length = image.len();
         let mut source = Some(StoredTransfer { image, domains });
         let acquired = owner.acquire(
-            || Ok(Backing::Stored(source.take().expect("fresh transfer"))),
+            |_| Ok(Backing::Stored(source.take().expect("fresh transfer"))),
             length,
             length,
         );
@@ -1432,7 +1498,7 @@ impl SnapshotBuffer {
             return Err(io::Error::other("snapshot exceeds byte limit"));
         }
         owner.acquire(
-            || {
+            |_| {
                 Ok(Backing::Captured(
                     SnapshotImage::from_bytes(disk, &bytes).map_err(io::Error::other)?,
                 ))
@@ -1454,13 +1520,13 @@ impl SnapshotBuffer {
         })
         .await
     }
-    pub fn into_image(self) -> anyhow::Result<SnapshotImage> {
-        self.into_image_on(None)
+    pub(crate) fn transfer_permit(&self) -> io::Result<RwLockReadGuard<'_, bool>> {
+        self.cell
+            .fence
+            .enter()
+            .ok_or_else(|| io::Error::other("snapshot transfers retired"))
     }
-    pub(crate) fn into_image_on(
-        self,
-        destination: Option<&Arc<ScratchDisk>>,
-    ) -> anyhow::Result<SnapshotImage> {
+    fn take_backing(&self) -> anyhow::Result<Backing> {
         let mut state = self.cell.state.lock().unwrap_or_else(|p| p.into_inner());
         anyhow::ensure!(
             state.pending.is_none(),
@@ -1481,8 +1547,52 @@ impl SnapshotBuffer {
             .take()
             .ok_or_else(|| anyhow::anyhow!("snapshot storage is closed"))?;
         state.stored = false;
-        drop(state);
+        Ok(backing)
+    }
+    /// Keep the facade alive until the sealed candidate is adopted. Its
+    /// inventory index is also the durable receive marker's slot.
+    pub(crate) fn take_installation(
+        &mut self,
+        destination: &Arc<ScratchDisk>,
+    ) -> anyhow::Result<Installation> {
+        let _permit = self.transfer_permit()?;
+        match self.take_backing()? {
+            Backing::Incoming(receiver) => Ok(Installation::Incoming(receiver)),
+            other => self
+                .detach(other, Some(destination))
+                .map(Installation::Detached),
+        }
+    }
+    pub fn into_image(self) -> anyhow::Result<SnapshotImage> {
+        let _permit = self.transfer_permit()?;
+        let backing = self.take_backing()?;
+        self.detach(backing, None)
+    }
+    fn detach(
+        &self,
+        backing: Backing,
+        destination: Option<&Arc<ScratchDisk>>,
+    ) -> anyhow::Result<SnapshotImage> {
         match backing {
+            Backing::Incoming(mut receiver) => {
+                let result = (|| -> anyhow::Result<_> {
+                    let disk = receiver.domains().application().scratch_disk().clone();
+                    let mut spool = EncryptedSpool::new(&disk, self.len())?;
+                    spool.reserve(self.len())?;
+                    let mut buffer = vec![0; WORKSPACE];
+                    while spool.len() < self.len() {
+                        self.owner.check()?;
+                        let count = receiver.read_at(spool.len(), &mut buffer)?;
+                        anyhow::ensure!(count > 0, "incoming snapshot ended early");
+                        spool.write_all(&buffer[..count])?;
+                    }
+                    let image = SnapshotImage::freeze(spool)?;
+                    receiver.domains().check_access()?;
+                    self.owner.check()?;
+                    Ok(image)
+                })();
+                self.owner.settle_transfer(result, receiver.abandon())
+            }
             Backing::Receiving(spool) => SnapshotImage::freeze(*spool),
             Backing::Captured(image) => Ok(image),
             Backing::Stored(source) => source.detach(destination, &self.owner),
@@ -1540,9 +1650,16 @@ impl AsyncRead for SnapshotBuffer {
             let position = state.position;
             let stored = state.stored;
             let count = buffer.remaining().min(WORKSPACE);
+            let fence = cell.fence.clone();
             cell.spawn(&mut state, Kind::Read, &self.owner.failed, move || {
+                let Some(_permit) = fence.enter() else {
+                    return Ok(Completion::Retired);
+                };
                 let mut bytes = vec![0; count];
                 let count = match backing.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+                    Some(Backing::Incoming(receiver)) => receiver
+                        .read_at(position, &mut bytes)
+                        .map_err(io::Error::other)?,
                     Some(Backing::Receiving(spool)) => {
                         spool.seek(SeekFrom::Start(position))?;
                         spool.read(&mut bytes)?
@@ -1568,13 +1685,16 @@ impl AsyncRead for SnapshotBuffer {
                 return Poll::Pending;
             }
             state.report.complete().map_err(io::Error::other)?;
+            self.owner.check()?;
             // Recheck even a joined remainder from a cancelled read. The
             // storage key lock may be held through a catalog commit.
             let backing = cell.backing.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(Backing::Stored(source)) = backing.as_ref() else {
-                break;
+            let domains = match backing.as_ref() {
+                Some(Backing::Stored(source)) => &source.domains,
+                Some(Backing::Incoming(receiver)) => receiver.domains(),
+                _ => break,
             };
-            let refusal = match source.domains.try_snapshot_release() {
+            let refusal = match domains.try_snapshot_release() {
                 Some(Ok(())) => break,
                 Some(Err(error)) => {
                     cell.failed.store(true, Ordering::Release);
@@ -1582,7 +1702,7 @@ impl AsyncRead for SnapshotBuffer {
                 }
                 None => None,
             };
-            let domains = source.domains.clone();
+            let domains = domains.clone();
             drop(backing);
             // Move the existing completion into the same tracked slot. A
             // blocking check waits for the key writer or seals a denied
@@ -1598,6 +1718,7 @@ impl AsyncRead for SnapshotBuffer {
         }
         // A sibling can fail or seal the owner while the read is in
         // flight. Join and report this child's outcome before release.
+        let _release = self.transfer_permit()?;
         self.owner.check()?;
         let Some(Completion::Read { bytes, offset }) = state.completion.as_mut() else {
             unreachable!("read child outcome")
@@ -1655,18 +1776,34 @@ impl AsyncWrite for SnapshotBuffer {
             let backing = cell.backing.clone();
             let position = state.position;
             let length = cell.length.clone();
+            let stored = state.stored;
+            let fence = cell.fence.clone();
             cell.spawn(
                 &mut state,
                 Kind::Write { count, digest },
                 &self.owner.failed,
                 move || {
-                    let mut backing = backing.lock().unwrap_or_else(|p| p.into_inner());
-                    let Some(Backing::Receiving(spool)) = backing.as_mut() else {
-                        return Err(io::Error::other("snapshot is not writable"));
+                    let Some(_permit) = fence.enter() else {
+                        return Ok(Completion::Retired);
                     };
-                    spool.seek(SeekFrom::Start(position))?;
-                    let count = spool.write(&bytes)?;
-                    length.store(spool.len(), Ordering::Release);
+                    let mut backing = backing.lock().unwrap_or_else(|p| p.into_inner());
+                    let count = match backing.as_mut() {
+                        Some(Backing::Incoming(receiver)) => {
+                            receiver
+                                .write_at(position, &bytes)
+                                .map_err(io::Error::other)?;
+                            bytes.len()
+                        }
+                        Some(Backing::Receiving(spool)) => {
+                            spool.seek(SeekFrom::Start(position))?;
+                            spool.write(&bytes)?
+                        }
+                        // The abandoned facade was retired before a queued
+                        // write began. There is no remaining installer.
+                        None if stored => return Ok(Completion::Write(0)),
+                        _ => return Err(io::Error::other("snapshot is not writable")),
+                    };
+                    length.fetch_max(position + count as u64, Ordering::Release);
                     Ok(Completion::Write(count))
                 },
             );
@@ -1675,6 +1812,8 @@ impl AsyncWrite for SnapshotBuffer {
             return Poll::Pending;
         }
         state.report.complete().map_err(io::Error::other)?;
+        let _release = self.transfer_permit()?;
+        self.owner.check()?;
         let Some(Completion::Write(count)) = state.completion.take() else {
             unreachable!("write child outcome")
         };

@@ -35,6 +35,16 @@ published manifests, so a deployed store needs no migration and a build
 without the collector opens a store that has it. Body and blob rows keep
 their keys and bytes.
 
+Raft snapshot transfers retain the existing `KASUMIS3` framing, encrypted
+chunk keys and published manifest format. A receiving replica can store
+an unpublished prefix in `raft.snapshot` under `receive/` followed by one
+binary slot byte. This private marker uses the existing manifest encoding.
+The receiving build removes abandoned prefixes during recovery. An older
+build does not select or reclaim these private prefixes. Before a planned
+rollback, drain all transfers and restart with the receiving build after any
+interruption so it can finish cleanup. The marker never serves as evidence
+of an installed snapshot.
+
 Each `kasumi-server` test serves a copy with the current runtime, compares
 every answer with what the writing build recorded, then writes, snapshots,
 runs a compaction cycle, stops, checks the root, envelope and directory bytes

@@ -76,6 +76,25 @@ impl SnapshotBuffer {
         join_read(&self.cell).await;
         Ok(())
     }
+    /// Leave the admitted child paused before acquiring its storage permit.
+    pub(crate) async fn test_cancel_write(&mut self, bytes: &[u8]) -> std::sync::mpsc::Sender<()> {
+        let (control, release) = ChildControl::paused(self, 0);
+        let mut write = Box::pin(self.write(bytes));
+        std::future::poll_fn(|cx| {
+            assert!(write.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(write);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            control.entered.notified(),
+        )
+        .await
+        .expect("snapshot write must enter its blocking worker");
+        release
+    }
+
     /// Cancel the waiter with the blocking read still in flight. The caller
     /// can then either drop the facade or receive a shorter prefix.
     pub(crate) async fn test_cancel_read(&mut self) -> std::sync::mpsc::Sender<()> {

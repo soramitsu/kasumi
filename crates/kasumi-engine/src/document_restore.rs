@@ -26,6 +26,9 @@ use std::sync::Arc;
 
 #[path = "bootstrap_document_index.rs"]
 mod bootstrap_index;
+#[path = "document_install.rs"]
+mod install;
+pub(crate) use install::Install;
 
 const FLOOR: u64 = 64 << 10;
 /// Operations and copied object bytes in one restore correction batch: one
@@ -152,8 +155,8 @@ struct Tables {
     // Empty authenticated snapshots need scope ownership, not two native
     // databases. A builder always installs both tables before accepting rows.
     backing: Option<TableBacking>,
-    // Only a verified standalone bootstrap owns a positional index. It is
-    // permanently disjoint from Raft object staging and repair.
+    // Standalone bootstraps and pinned installs can read verified frames.
+    // Only the former can bind an index to a permanent selection.
     index: Option<bootstrap_index::Index>,
     disk: Arc<ScratchDisk>,
     scope: Scope,
@@ -601,10 +604,7 @@ impl Builder {
         max_table_bytes: u64,
         tenant: &str,
         incarnation: &str,
-        indexed: Option<(
-            &kasumi_store::SnapshotImage,
-            &crate::snapshot_codec::StreamSummary,
-        )>,
+        indexed: Option<crate::snapshot_codec::IndexedRows<'_>>,
     ) -> std::result::Result<Self, kasumi_store::ScratchOperationFailure> {
         let scope = kasumi_store::ScratchOperationFailure::ordinary(|| {
             kasumi_types::validate_name(incarnation)?;
@@ -638,8 +638,8 @@ impl Builder {
             comparing: None,
             failed: false,
         };
-        if let Some((image, summary)) = indexed {
-            builder.index_bootstrap(image, summary)?;
+        if let Some(rows) = indexed {
+            builder.index_frames(rows)?;
         }
         Ok(builder)
     }

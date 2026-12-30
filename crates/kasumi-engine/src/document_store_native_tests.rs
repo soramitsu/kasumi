@@ -986,6 +986,163 @@ fn leader_snapshot(
     Ok((meta, SnapshotImage::freeze(spool)?))
 }
 
+/// Use mismatched physical, outer and inner frame sizes so a logical
+/// position must cross both kinds of gaps and multiple encrypted rows.
+fn pinned_received(store: &Arc<kasumi_store::TenantStore>, bundle: &[u8]) -> Result<SnapshotImage> {
+    const NS: &str = "fixture.received";
+    const FRAME: usize = 31_777;
+    const CHUNK: usize = 19_919;
+    const GAP: usize = 9;
+    let mut encoded = vec![0x9a; 11];
+    for part in bundle.chunks(FRAME) {
+        encoded.extend_from_slice(&[0xa3; GAP]);
+        encoded.extend_from_slice(part);
+    }
+    let operations: Vec<_> = encoded
+        .chunks(CHUNK)
+        .enumerate()
+        .map(|(ordinal, chunk)| WriteOp::put(NS, (ordinal as u64).to_be_bytes(), chunk))
+        .collect();
+    store.write_batch(&operations)?;
+    SnapshotImage::from_stored_frames(
+        store.read_view()?,
+        kasumi_store::StoredSnapshotLayout {
+            namespace: NS,
+            prefix: Vec::new(),
+            encoded_bytes: encoded.len() as u64,
+            chunk_bytes: CHUNK as u64,
+            payload_start: 11 + GAP as u64,
+            payload_bytes: bundle.len() as u64,
+            frame_bytes: FRAME as u64,
+            gap_bytes: GAP as u64,
+        },
+        &|| store.check_access(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(
+    clippy::result_large_err,
+    reason = "The physical fixture retains the original native failure custody."
+)]
+async fn document_store_native_pinned_install_stages_only_after_verification_and_releases_the_image()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    use kasumi_raft::{SnapshotRestoreContext, SnapshotRestoreMode, StateMachineBackend as _};
+    let leader = OrdinaryFixture::new().await?;
+    let follower = OrdinaryFixture::replica(&leader).await?;
+    commit(&leader, Operation::CreateCollection(definition()))?;
+    // A historical version exists only in the feed. Two different live
+    // identities share a manifest and chunks across correction batches.
+    commit(&leader, put("history", "one", hex::encode(proof())))?;
+    let shared = STANDARD.encode(proof());
+    commit(
+        &leader,
+        put_all(
+            "current",
+            [("one".into(), shared.clone()), ("two".into(), shared)],
+        ),
+    )?;
+    let (meta, image) = leader_snapshot(&leader)?;
+    let bundle = image.read_bounded(4 << 20)?;
+    let context = SnapshotRestoreContext {
+        mode: SnapshotRestoreMode::Install,
+        backend_sha256: image.sha256().to_owned(),
+        meta,
+    };
+    let store = follower.fixture.stores.application();
+    let before = follower.engine.generation()?;
+    let pinned = pinned_received(store, &bundle)?;
+    let (summary, frames) = crate::state::snapshot_bundle::InstallFrames::inspect(&pinned)?;
+    let logical = leader
+        .engine
+        .logical_snapshot(image.disk())?
+        .read_bounded(4 << 20)?;
+    assert_eq!(summary.bytes, logical.len() as u64);
+    let mut actual = vec![0; logical.len() - 17];
+    frames.read_at(&pinned, 17, &mut actual, &|| store.check_access())?;
+    assert_eq!(actual, &logical[17..]);
+    assert!(
+        frames
+            .read_at(&pinned, summary.bytes, &mut [0], &|| Ok(()))
+            .is_err()
+    );
+
+    // Simulate rejection by custody between prepare and stage.
+    let rejected = follower.engine.prepare_restore_image(&context, &pinned)?;
+    assert!(published_objects(store)?.is_empty());
+    drop(rejected);
+    pinned.close()?;
+    assert!(Arc::ptr_eq(&before, &follower.engine.generation()?));
+    assert!(published_objects(store)?.is_empty());
+
+    let pinned = pinned_received(store, &bundle)?;
+    let prepared = follower.engine.prepare_restore_image(&context, &pinned)?;
+    assert!(published_objects(store)?.is_empty());
+    // The latest native root no longer contains the original first row.
+    // Staging must read the very same immutable root as validation.
+    store.write_batch(&[WriteOp::delete("fixture.received", 0u64.to_be_bytes())])?;
+    prepared.stage_application()?;
+    pinned.close()?;
+    assert!(!prepared.application_writes().is_empty());
+    assert_eq!(
+        published_objects(store)?,
+        published_objects(leader.fixture.stores.application())?
+    );
+    // Abandon before the paired publication. New objects are unselected
+    // even after a physical restart.
+    drop(prepared);
+    assert!(Arc::ptr_eq(&before, &follower.engine.generation()?));
+    let revision = before.state.revision;
+    drop(before);
+    let follower = follower.reopen().await?;
+    assert_eq!(follower.engine.generation()?.state.revision, revision);
+    follower.close().await?;
+    leader.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(
+    clippy::result_large_err,
+    reason = "The physical fixture retains the original native failure custody."
+)]
+async fn document_store_native_pinned_install_rejects_wrong_digest_and_invalid_terminal()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    use kasumi_raft::{SnapshotRestoreContext, SnapshotRestoreMode, StateMachineBackend as _};
+    let leader = OrdinaryFixture::new().await?;
+    let follower = OrdinaryFixture::replica(&leader).await?;
+    commit(&leader, Operation::CreateCollection(definition()))?;
+    commit(&leader, put("body", "one", hex::encode(proof())))?;
+    let (meta, image) = leader_snapshot(&leader)?;
+    let store = follower.fixture.stores.application();
+    let mut bundle = image.read_bounded(4 << 20)?;
+    let pinned = pinned_received(store, &bundle)?;
+    let mut context = SnapshotRestoreContext {
+        mode: SnapshotRestoreMode::Install,
+        backend_sha256: "ab".repeat(32),
+        meta,
+    };
+    assert!(
+        follower
+            .engine
+            .prepare_restore_image(&context, &pinned)
+            .is_err()
+    );
+    pinned.close()?;
+    *bundle.last_mut().unwrap() ^= 1;
+    let corrupt = pinned_received(store, &bundle)?;
+    context.backend_sha256 = corrupt.sha256().to_owned();
+    assert!(
+        follower
+            .engine
+            .prepare_restore_image(&context, &corrupt)
+            .is_err()
+    );
+    corrupt.close()?;
+    assert!(published_objects(store)?.is_empty());
+    follower.close().await?;
+    leader.close().await
+}
+
 /// Install the leader's snapshot through the follower's actual state machine,
 /// as openraft does once it has arrived.
 #[allow(
@@ -1819,7 +1976,7 @@ async fn indexed_bootstrap_lends_rebound_frames_and_preserves_selection()
         128 << 20,
         TENANT,
         &incarnation(),
-        Some((&source, &summary)),
+        Some(snapshot_codec::IndexedRows::bootstrap(&source, &summary)),
     )?;
     let indexed = disk.snapshot().live_files;
     assert!(before_tables < indexed && indexed < both);

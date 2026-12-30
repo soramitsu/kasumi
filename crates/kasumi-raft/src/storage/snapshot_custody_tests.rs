@@ -1018,3 +1018,145 @@ async fn original_snapshot_recovers_with_one_envelope_of_scratch_and_authenticat
     assert_eq!(scratch.snapshot().live_files, 0);
     Ok(())
 }
+
+#[tokio::test]
+#[allow(
+    clippy::result_large_err,
+    reason = "Preserve typed native failure custody."
+)]
+async fn receiving_custody_settles_even_the_empty_application_pin() -> FixtureResult<()> {
+    let dir = kasumi_store::test_utils::private_tempdir()?;
+    let scratch = kasumi_store::ScratchDisk::fixture(
+        dir.path(),
+        kasumi_store::test_utils::TestDiskMemory::new(256 << 20, 4096),
+    );
+    let persistent_dir = kasumi_store::test_utils::private_tempdir()?;
+    let persistent = fixture_persistent(persistent_dir.path(), &scratch)?;
+    let mut closed = accepted_snapshot(scratch.clone(), persistent.clone()).await?;
+    closed.kind = SnapshotKind::Custody;
+    closed.backend = SnapshotImage::from_bytes(&scratch, &[])?;
+    let wire = closed.encode(1 << 20)?.read_bounded(1 << 20)?;
+    let (domains, _, _, _) =
+        fixture_on_disk(FaultBackend::new(), true, scratch, persistent).await?;
+    let mut receiving =
+        receive::Receiver::new(StorageHandle::new(domains.clone(), None), 0, 1 << 20)?;
+    receiving.write_at(0, &wire)?;
+    let cleanup = receiving.cleanup_token();
+    let (decoded, sealed) = receiving.finish(&domains)?;
+    assert!(decoded.backend.is_empty());
+    // A cloned native pin cannot be explicitly closed while another
+    // reader exists. The detached empty custody backend can.
+    decoded.backend.clone().close()?;
+    assert!(domains.application().scan(SNAPSHOT)?.is_empty());
+    assert!(sealed.stage(&domains, &decoded).is_err());
+    domains.application().seal();
+    cleanup.abandon()?;
+    assert_eq!(decoded.encode(1 << 20)?.read_bounded(1 << 20)?, wire);
+    decoded.backend.close()?;
+    domains.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(
+    clippy::result_large_err,
+    reason = "Preserve typed native failure custody."
+)]
+async fn custody_transition_fences_pending_transfers_and_reclaims_all_private_chunks()
+-> FixtureResult<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = kasumi_store::test_utils::private_tempdir()?;
+    let scratch = kasumi_store::ScratchDisk::fixture(
+        dir.path(),
+        kasumi_store::test_utils::TestDiskMemory::new(256 << 20, 4096),
+    );
+    let persistent_dir = kasumi_store::test_utils::private_tempdir()?;
+    let persistent = fixture_persistent(persistent_dir.path(), &scratch)?;
+    let mut closed = accepted_snapshot(scratch.clone(), persistent.clone()).await?;
+    closed.kind = SnapshotKind::Custody;
+    closed.backend = SnapshotImage::from_bytes(&scratch, &[])?;
+    let wire = closed.encode(1 << 20)?.read_bounded(1 << 20)?;
+
+    let disk = FaultBackend::new();
+    let (domains, app_provider, custody_provider, log) =
+        fixture_on_disk(disk.clone(), true, scratch.clone(), persistent).await?;
+    let owner = SnapshotBufferOwner::fixture();
+    let mut machine = StateMachine::open(
+        domains.clone(),
+        Arc::new(ClosedBackend::default()),
+        owner.clone(),
+    )
+    .await?;
+
+    let mut closing = machine.begin_receiving_snapshot().await?;
+    closing.write_all(&wire).await?;
+    closing.shutdown().await?;
+    let mut sibling = machine.begin_receiving_snapshot().await?;
+    // One full chunk is durable. The paused write would commit a second.
+    let tail = [21; 1024];
+    let prefix = 2 * SNAPSHOT_CHUNK_BYTES - tail.len();
+    sibling.write_all(&vec![19; prefix]).await?;
+    let marker = b"receive/\x01";
+    let private = load_manifest(domains.application(), marker, 1 << 24)?.unwrap();
+    assert_eq!(private.chunks, 1);
+    let write = sibling.test_cancel_write(&tail).await;
+    let mut sender = SnapshotBuffer::from_stored(
+        SnapshotImage::from_bytes(&scratch, b"held application data")?,
+        StorageHandle::new(domains.clone(), None),
+        &owner,
+    )?;
+    let read = sender.test_cancel_read().await;
+
+    // Retirement must finish without either queued worker running.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        machine.install_snapshot(&closed.meta, closing),
+    )
+    .await??;
+    assert!(machine.failed());
+    assert!(machine.begin_receiving_snapshot().await.is_err());
+    assert!(domains.application().scan(SNAPSHOT)?.is_empty());
+    assert_eq!(
+        load_snapshot_coverage(domains.custody().store())?
+            .unwrap()
+            .kind,
+        SnapshotKind::Custody
+    );
+
+    // Re-poll the exact cancelled operations. A denied write must not
+    // re-create the prefix, even briefly while the facade still exists.
+    write.send(())?;
+    assert!(sibling.write(&tail).await.is_err());
+    assert_eq!(sibling.len(), prefix as u64);
+    assert!(domains.application().scan(SNAPSHOT)?.is_empty());
+    read.send(())?;
+    let mut output = [0xa5; 16];
+    assert!(sender.read(&mut output).await.is_err());
+    assert_eq!(output, [0xa5; 16]);
+
+    let crash = disk.crash();
+    app_provider.revoke();
+    assert!(domains.application().refresh_lease().await.is_err());
+    let probes = app_provider.probe_count();
+    drop((sender, sibling, machine, log));
+    owner.drain().await?;
+    drop(domains);
+    let custody = kasumi_store::CustodyStore::open(
+        NodeStore::open_with_backend(
+            crash,
+            kasumi_store::test_utils::storage_admission(),
+            scratch,
+        )
+        .expect("custody-only restart opens the native store"),
+        "tenant".into(),
+        custody_provider,
+    )
+    .await?;
+    let reopened = crate::custody_machine::load_snapshot(&custody, 1 << 20)?
+        .context("missing closed snapshot")?;
+    assert_eq!(reopened.meta, closed.meta);
+    reopened.backend.close()?;
+    assert_eq!(app_provider.probe_count(), probes);
+    custody.store().shutdown().await?;
+    Ok(())
+}

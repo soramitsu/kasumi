@@ -121,6 +121,37 @@ pub(super) fn shared_bytes(summary: &StreamSummary) -> Option<u64> {
     rows.checked_mul(SLOT)?.checked_add(tree)
 }
 
+/// Extra allocations of compact_reopened before the new query roots
+/// replace the old. The existing resident quote holds the original tree,
+/// descriptors, all feed records, controls and model copies. Only the
+/// unindexed case shared that tree instead of charging three whole owners.
+pub(super) fn install_compaction(summary: &StreamSummary) -> Option<u64> {
+    if !shared(summary) {
+        return Some(0);
+    }
+    let rows = summary.kinds[3].records;
+    let collections = summary.kinds[2].records;
+    let tree = tree_bytes(rows, collections, 16)?.max(tree_bytes(rows, collections, 6)?);
+    // get_mut never inserts or splits. It clones the map key and Arc
+    // handle, not the boxed StoredDocument or its id. A replacement is
+    // always a single inline Located variant. Feed aliases clone its Arc.
+    const LOCATED: u64 = size_of::<DocumentSlot>() as u64 + 128 + NAME;
+    let second = rows.checked_mul(LOCATED)?.checked_add(tree)?;
+
+    // In addition to those two maps, the page iterator keeps a temporary
+    // pre-update root. imbl lookup_mut copies at most one node per level.
+    // Nonempty leaves and minimum fanout two give at most 1+ilog2(rows)
+    // levels. Budget every path separately, with 16 full heap keys per
+    // leaf or branch, plus a fixed cursor / last-key allowance.
+    const LEAF: u64 = 16 * (PAIR + NAME) + 4 * WORD;
+    const BRANCH: u64 = 16 * (STRING + NAME) + 17 * WORD + 8 * WORD;
+    let path = u64::from(rows.ilog2() + 1).checked_mul(LEAF.max(BRANCH) + 128)?;
+    let page = u64::try_from(crate::document_store::COMPACTION_PAGE_ROWS).ok()?;
+    second
+        .checked_add(page.checked_mul(path)?)?
+        .checked_add(64 << 10)
+}
+
 pub(super) fn resident_bytes(summary: &StreamSummary) -> Option<u64> {
     let rows = summary.kinds[3].records;
     let collections = summary.kinds[2].records;
@@ -313,7 +344,7 @@ mod tests {
             .reserve_resident(AuditRetentionBudget::MAINTENANCE_BYTES)
             .unwrap();
         let _audit = crate::audit_maintenance::NodeAuditMaintenance::install(&node).unwrap();
-        let _replay = node
+        let replay = node
             .reserve_waiting(crate::backup_verify::REPLAY_BYTES as u64, None)
             .unwrap();
         let work = node
@@ -330,6 +361,42 @@ mod tests {
                 );
             });
         assert!(node.snapshot().reserved_bytes <= limit);
+        drop(work);
+        drop(replay);
+
+        // A separate follower install, with the very same disk, service
+        // and audit costs. Keep an earlier reader alive and charge a new
+        // application source independently of both workflow phases. The
+        // source acquisition also enforces the governor's cache floor.
+        let baseline = node.snapshot().reserved_bytes;
+        let previous = node.reserve_waiting(4 << 20, None).unwrap();
+        let mut receiver = node.reserve(64 << 20, None).unwrap();
+        let peak = layout.install_workspace().unwrap();
+        assert!(peak >= target);
+        assert!(
+            peak >= layout.materialization_resident_workspace().unwrap()
+                + install_compaction(layout).unwrap()
+        );
+        assert!(peak < target + shared_bytes(layout).unwrap());
+        receiver.reserve_additional(peak - (64 << 20)).unwrap();
+        let selected = node
+            .reserve_application_source(32 << 20)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "install {peak} with {metadata} disk bytes and {:?}: {error}",
+                    node.snapshot()
+                );
+            });
+        let users = (4 + 32) << 20;
+        assert_eq!(node.snapshot().reserved_bytes, baseline + users + peak);
+        assert!(node.snapshot().reserved_bytes <= limit);
+        // The receiver cannot spend another live user's charge. Its own
+        // retirement cannot refund either independent generation grant.
+        assert!(node.reserve_waiting(limit - baseline - peak, None).is_err());
+        drop(receiver);
+        assert_eq!(node.snapshot().reserved_bytes, baseline + users);
+        drop((previous, selected));
+        assert_eq!(node.snapshot().reserved_bytes, baseline);
     }
 
     #[test]
@@ -360,6 +427,8 @@ mod tests {
         let mut overflow = layout;
         overflow.kinds[3].records = u64::MAX;
         assert!(overflow.materialization_workspace().is_err());
+        assert!(install_compaction(&overflow).is_none());
+        assert!(overflow.install_workspace().is_err());
         overflow = layout;
         overflow.kinds[2].records = u64::MAX;
         overflow.unindexed_collections = u64::MAX;
