@@ -380,6 +380,14 @@ impl Database {
                 document_source_peak(state.tenant.len(), id, slot).map(|bytes| maximum.max(bytes))
             })
             .map_err(document_load_error)?;
+        let source_bytes = match &generation.staged_documents {
+            Some(documents) if source_bytes > 0 => source_bytes.max(
+                documents
+                    .bootstrap_workspace()
+                    .map_err(document_load_error)?,
+            ),
+            _ => source_bytes,
+        };
         // Staged readers carry wire, manifest and decoded native lease tokens
         // concurrently. The exact provider quote includes each opaque owner.
         let token_bytes = crate::admission::MemoryCore::required_installed_reservation_bytes(0)

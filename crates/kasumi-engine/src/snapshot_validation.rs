@@ -155,32 +155,59 @@ impl ValidatedApplicationSnapshot {
                 .context("restored history catalog size overflow")?;
             Ok(())
         })?;
-        let image = SnapshotImage::capture(
-            self.image().disk(),
-            crate::target_resolution::snapshot_limit(&self.header)?,
-            |writer| {
+        let limit = crate::target_resolution::snapshot_limit(&self.header)?;
+        let rewrite = |mut record: Record| -> anyhow::Result<Record> {
+            match &mut record {
+                Record::Header(header) => {
+                    header.history_archive_bytes = usize::try_from(history_bytes)?
+                }
+                Record::Archive(_, archive) => {
+                    Arc::make_mut(archive).storage_destination = alias.to_owned();
+                    Arc::make_mut(archive).storage_backup_session = Some(backup_id);
+                }
+                _ => {}
+            }
+            Ok(record)
+        };
+        let image = if self.image().is_replay() {
+            // The validated point index already certifies every class.
+            // Keep document offsets independent of changed catalog lengths.
+            let source = VerifiedRecords {
+                image: self.image().clone(),
+                summary: self.index.summary(),
+            };
+            let mut assembly = kasumi_store::SnapshotAssembly::new(self.image().disk(), limit)?;
+            let original = std::cell::RefCell::new(&mut check);
+            let check = || (original.borrow_mut())();
+            let mut encoder = crate::snapshot_codec::Encoder::assembly(&mut assembly, &check)?;
+            for kind in 0..crate::snapshot_codec::RECORD_KINDS {
+                check()?;
+                if matches!(kind, 3 | 10) {
+                    encoder.verified_documents(&source, kind)?;
+                } else {
+                    self.index.visit(kind, |record| {
+                        check()?;
+                        encoder.record(rewrite(record)?)
+                    })?;
+                }
+            }
+            check()?;
+            encoder.finish()?;
+            assembly.finish()?
+        } else {
+            SnapshotImage::capture(self.image().disk(), limit, |writer| {
                 let mut encoder = crate::snapshot_codec::Encoder::new(writer)?;
                 crate::snapshot_codec::visit::<anyhow::Error>(
                     &mut self.image().reader(),
-                    |_, mut record| {
+                    |_, record| {
                         check()?;
-                        match &mut record {
-                            Record::Header(header) => {
-                                header.history_archive_bytes = usize::try_from(history_bytes)?
-                            }
-                            Record::Archive(_, archive) => {
-                                Arc::make_mut(archive).storage_destination = alias.to_owned();
-                                Arc::make_mut(archive).storage_backup_session = Some(backup_id);
-                            }
-                            _ => {}
-                        }
-                        encoder.record(record)
+                        encoder.record(rewrite(record)?)
                     },
                 )?;
                 check()?;
                 encoder.finish()
-            },
-        )?;
+            })?
+        };
         // The old image/index are released before constructing the replacement
         // point index. No logical tenant is materialized for relocation.
         drop(self);
@@ -268,6 +295,14 @@ impl ValidatedApplicationSnapshot {
         let Some(ordinal) = get::<u64>(&self.lineage, &(kind, incarnation))? else {
             return Ok(None);
         };
+        // Audit authorization runs on the async owner. For a replayed
+        // image, read the validated link from encrypted local scratch so
+        // this task never has to wait on its own backup-object reader.
+        if self.image().is_replay() {
+            return Ok(Some(
+                get(&self.lineage, &("link", ordinal))?.context("replay lineage link absent")?,
+            ));
+        }
         match self.index.get(1, &format!("{ordinal:020}"), "")? {
             Some(Record::Lineage(_, link)) => Ok(Some(link)),
             _ => anyhow::bail!("snapshot indexed lineage absent"),
@@ -399,6 +434,9 @@ impl ValidatedApplicationSnapshot {
                 &("lineage-target", &link.target_incarnation),
                 &ordinal,
             )?;
+            if self.image().is_replay() {
+                insert(&self.lineage, &("link", ordinal), &link)?;
+            }
             bytes = bytes
                 .checked_add(encoded_len(&link)? as u64)
                 .and_then(|n| n.checked_add(u64::from(ordinal != 0)))

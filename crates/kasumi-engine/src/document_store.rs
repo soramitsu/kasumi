@@ -82,6 +82,14 @@ impl<'a> DocumentMeasurement<'a> {
         self.limits
     }
 
+    /// Compute the same proof and manifest identities as ordinary placement
+    /// without copying any objects into a staging table.
+    pub(crate) fn indexed_descriptor(&self) -> Result<StoredDocument> {
+        let (manifest, wire) =
+            document_encoding::encode_body(&self.document.body, self.limits, |_| Ok(()))?;
+        self.descriptor(&manifest, document_encoding::EncodedObject::new(&wire))
+    }
+
     pub(crate) fn workspace(&self) -> Result<u64> {
         self.document_work
             .checked_add(
@@ -710,6 +718,10 @@ pub(crate) struct SelectedDocuments {
     located: Option<Arc<LocatedRows>>,
 }
 impl SelectedDocuments {
+    pub(crate) fn belongs_to(&self, store: &Arc<kasumi_store::TenantStore>) -> bool {
+        Arc::ptr_eq(self.roots.primary_installation().0.application(), store)
+    }
+
     pub(crate) fn new(
         roots: SourceRootsRef,
         selected: SelectedApplication,
@@ -756,6 +768,17 @@ impl SelectedDocuments {
         reader.check_access()?;
         let result = read();
         let result = checked_completion(result, reader.check_access());
+        checked_completion(result, reader.close())
+    }
+
+    /// Indexed bootstraps need the exact reader itself to lend authenticated
+    /// immutable chunks. Always retire it, including on an access failure.
+    pub(crate) fn with_bootstrap_reader<T>(
+        &self,
+        read: impl FnOnce(&DocumentReader) -> Result<T>,
+    ) -> Result<T> {
+        let reader = self.selected.open_document_reader(&self.roots)?;
+        let result = reader.check_access().and_then(|()| read(&reader));
         checked_completion(result, reader.close())
     }
 
@@ -1059,6 +1082,16 @@ impl SelectedRead {
             "directory and body selected different native roots"
         );
         self.with_reader(|reader| read(reader))
+    }
+
+    pub(crate) fn with_bootstrap_reader<T>(
+        &self,
+        read: impl FnOnce(&DocumentReader) -> Result<T>,
+    ) -> Result<T> {
+        self.with_reader(|reader| {
+            reader.check_access()?;
+            checked_completion(read(reader), reader.check_access())
+        })
     }
 
     /// `SelectedDocuments::with_source` through the shared view.

@@ -805,7 +805,7 @@ impl Database {
             cancellation: cancellation.clone(),
             registration: registration.clone(),
         };
-        let verified = tokio::select! {
+        let mut verified = tokio::select! {
             result = deadline.run(Box::pin(crate::backup_verify::verify(&reader, backup_id, self.admission(), deadline, capture))) => result.map_err(|error| verification_error(error, deadline))?.map_err(crate::SnapshotFailure::from)?,
             _ = cancelled(&cancellation) => return Err(cancelled_error().into()),
         };
@@ -825,12 +825,14 @@ impl Database {
         // Decoded resident state can be large; its destructor and reservation
         // also belong to the actual blocking worker, not a canceled caller.
         let worker_cancellation = cancellation.clone();
-        let proof = deadline
-            .blocking(
-                verified._reservation.clone(),
-                Some(registration),
-                move || finish(verified, deadline, worker_cancellation),
-            )
+        let mut replay = std::mem::take(&mut verified.replay);
+        let finish_job = deadline.blocking(
+            verified._reservation.clone(),
+            Some(registration),
+            move || finish(verified, deadline, worker_cancellation),
+        );
+        let proof = replay
+            .drive(&reader, deadline, finish_job)
             .await
             .map_err(|error| verification_error(error, deadline))?;
         if observe_keys.is_none() {

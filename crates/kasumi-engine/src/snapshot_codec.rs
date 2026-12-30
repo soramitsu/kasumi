@@ -596,8 +596,28 @@ impl EncodedPosition {
     }
 }
 
+enum Output<'a> {
+    Stream(&'a mut dyn Write),
+    Assembly {
+        writer: &'a mut kasumi_store::SnapshotAssembly,
+        check: &'a dyn Fn() -> anyhow::Result<()>,
+    },
+}
+impl Output<'_> {
+    fn write_all(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
+        match self {
+            Self::Stream(writer) => writer.write_all(bytes)?,
+            Self::Assembly { writer, check } => {
+                check()?;
+                writer.write_all(bytes)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Encoder<'a> {
-    writer: &'a mut dyn Write,
+    writer: Output<'a>,
     digest: Sha256,
     count: u64,
     total: u64,
@@ -605,6 +625,15 @@ pub(crate) struct Encoder<'a> {
 }
 impl<'a> Encoder<'a> {
     pub(crate) fn new(writer: &'a mut dyn Write) -> anyhow::Result<Self> {
+        Self::with_output(Output::Stream(writer))
+    }
+    pub(crate) fn assembly(
+        writer: &'a mut kasumi_store::SnapshotAssembly,
+        check: &'a dyn Fn() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Self> {
+        Self::with_output(Output::Assembly { writer, check })
+    }
+    fn with_output(mut writer: Output<'a>) -> anyhow::Result<Self> {
         writer.write_all(MAGIC)?;
         let mut digest = Sha256::new();
         digest.update(MAGIC);
@@ -654,7 +683,11 @@ impl<'a> Encoder<'a> {
     /// records built this target. Rebinding changes neither live documents
     /// nor feed items. Both the source AEAD and the new stream digest cover
     /// every copied byte, including the record lengths and kind tags.
-    fn verified_documents(&mut self, source: &VerifiedRecords, kind: u8) -> anyhow::Result<()> {
+    pub(crate) fn verified_documents(
+        &mut self,
+        source: &VerifiedRecords,
+        kind: u8,
+    ) -> anyhow::Result<()> {
         use std::io::{Seek, SeekFrom};
 
         anyhow::ensure!(matches!(kind, 3 | 10), "unexpected verified document class");
@@ -675,26 +708,31 @@ impl<'a> Encoder<'a> {
                 }),
             "verified snapshot class is out of order"
         );
-        let offset = source.summary().kinds[..usize::from(kind)]
-            .iter()
-            .try_fold(MAGIC.len() as u64, |offset, row| {
-                offset
-                    .checked_add(row.framed_bytes)
-                    .ok_or_else(|| anyhow::anyhow!("verified snapshot offset overflow"))
-            })?;
-        let mut reader = source.image().reader();
-        reader.seek(SeekFrom::Start(offset))?;
-        let mut remaining = layout.framed_bytes;
-        let mut buffer = zeroize::Zeroizing::new(vec![0u8; 64 << 10]);
-        while remaining > 0 {
-            let take = remaining.min(buffer.len() as u64) as usize;
-            let chunk = &mut buffer[..take];
-            reader.read_exact(chunk)?;
-            // The materialization writer checks the original deadline and
-            // access before each bounded output block.
-            self.writer.write_all(chunk)?;
-            self.digest.update(chunk);
-            remaining -= take as u64;
+        let offset = source.summary().kind_offset(kind)?;
+        match &mut self.writer {
+            Output::Assembly { writer, check } => {
+                writer.append_range(source.image(), offset, layout.framed_bytes, &mut |chunk| {
+                    check()?;
+                    self.digest.update(chunk);
+                    Ok(())
+                })?;
+            }
+            Output::Stream(writer) => {
+                let mut reader = source.image().reader();
+                reader.seek(SeekFrom::Start(offset))?;
+                let mut remaining = layout.framed_bytes;
+                let mut buffer = zeroize::Zeroizing::new(vec![0u8; 64 << 10]);
+                while remaining > 0 {
+                    let take = remaining.min(buffer.len() as u64) as usize;
+                    let chunk = &mut buffer[..take];
+                    reader.read_exact(chunk)?;
+                    // The materialization writer checks the original deadline and
+                    // access before each bounded output block.
+                    writer.write_all(chunk)?;
+                    self.digest.update(chunk);
+                    remaining -= take as u64;
+                }
+            }
         }
         self.count = self
             .count
@@ -707,7 +745,7 @@ impl<'a> Encoder<'a> {
         self.previous = Some(EncodedPosition::EndOfKind(kind));
         Ok(())
     }
-    pub(crate) fn finish(self) -> anyhow::Result<()> {
+    pub(crate) fn finish(mut self) -> anyhow::Result<()> {
         self.writer.write_all(&0u64.to_be_bytes())?;
         self.writer.write_all(&self.count.to_be_bytes())?;
         self.writer.write_all(&self.total.to_be_bytes())?;
@@ -750,7 +788,7 @@ pub(crate) fn write_with_resolver(
         terminals,
         target_resolutions,
         DocumentFrames::Resolve(resolver),
-        writer,
+        Output::Stream(writer),
     )
 }
 
@@ -768,8 +806,33 @@ pub(crate) fn write_verified_genesis(
         &generation.terminals,
         &generation.target_resolutions,
         DocumentFrames::Verified(source),
-        writer,
+        Output::Stream(writer),
     )
+}
+
+/// Encode the same framed genesis, retaining only changed metadata locally.
+/// The two unchanged document classes remain backed by their original authenticated chunks.
+pub(crate) fn assemble_verified_genesis(
+    generation: &crate::Generation,
+    source: &VerifiedRecords,
+    limit: u64,
+    check: &dyn Fn() -> anyhow::Result<()>,
+) -> anyhow::Result<kasumi_store::SnapshotImage> {
+    let mut writer = kasumi_store::SnapshotAssembly::new(source.image().disk(), limit)?;
+    write_records(
+        &generation.state,
+        &generation.receipts,
+        &generation.backup_bindings,
+        &generation.terminals,
+        &generation.target_resolutions,
+        DocumentFrames::Verified(source),
+        Output::Assembly {
+            writer: &mut writer,
+            check,
+        },
+    )?;
+    check()?;
+    writer.finish()
 }
 
 enum DocumentFrames<'a> {
@@ -784,7 +847,7 @@ fn write_records(
     terminals: &crate::staged_terminal::View,
     target_resolutions: &crate::target_resolution::View,
     documents: DocumentFrames<'_>,
-    writer: &mut dyn Write,
+    writer: Output<'_>,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         terminals.head() == &state.staged_terminal_head,
@@ -795,7 +858,7 @@ fn write_records(
     // The ordered scan validates the physical head in its one selected root.
     terminals.check_head_metadata(&state.tenant)?;
     target_resolutions.validate_state(state)?;
-    let mut encoder = Encoder::new(writer)?;
+    let mut encoder = Encoder::with_output(writer)?;
     for kind in 0..21 {
         if kind == 5 {
             for row in receipts.records() {
@@ -846,6 +909,9 @@ pub(crate) fn write_lifecycle_history(
     Ok(())
 }
 
+#[path = "snapshot_document_admission.rs"]
+mod document_admission;
+
 /// Positions address payload bytes in the immutable, authenticated image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RecordPosition {
@@ -864,14 +930,42 @@ pub(crate) struct StreamSummary {
     pub records: u64,
     pub bytes: u64,
     pub kinds: [KindLayout; RECORD_KINDS as usize],
+    // Both passes must independently account for every collection before
+    // installed primary keys can share the live descriptor map.
+    unindexed_collections: u64,
 }
 impl StreamSummary {
+    pub(crate) fn kind_offset(&self, kind: u8) -> anyhow::Result<u64> {
+        anyhow::ensure!(kind < RECORD_KINDS, "invalid snapshot class");
+        self.kinds[..usize::from(kind)]
+            .iter()
+            .try_fold(MAGIC.len() as u64, |offset, row| {
+                offset
+                    .checked_add(row.framed_bytes)
+                    .ok_or_else(|| anyhow::anyhow!("verified snapshot offset overflow"))
+            })
+    }
     fn empty() -> Self {
         Self {
             records: 0,
             bytes: 8,
             kinds: [KindLayout::default(); RECORD_KINDS as usize],
+            unindexed_collections: 0,
         }
+    }
+    fn unindexed_collection(&mut self) -> anyhow::Result<()> {
+        self.unindexed_collections = self
+            .unindexed_collections
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("snapshot collection count overflow"))?;
+        Ok(())
+    }
+    fn add_typed(&mut self, kind: u8, payload: u64, record: &Record) -> anyhow::Result<()> {
+        self.add(kind, payload)?;
+        if matches!(record, Record::Collection(_, rows) if rows.definition.indexes.is_empty()) {
+            self.unindexed_collection()?;
+        }
+        Ok(())
     }
     fn add(&mut self, kind: u8, payload: u64) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -924,7 +1018,7 @@ impl StreamSummary {
                 // Names are bounded at validation; include duplicated map keys,
                 // Arc/descriptor control and conservative tree/vector capacity.
                 let bytes = match number {
-                    3 => kind.records.checked_mul(4096),
+                    3 => document_admission::resident_bytes(self),
                     10 => kind.records.checked_mul(8192),
                     _ => Some(kind.framed_bytes),
                 }
@@ -953,8 +1047,15 @@ impl StreamSummary {
     /// See `record_work` for the explicit model; neither term measures hard RSS.
     pub(crate) fn materialization_base_workspace(&self) -> anyhow::Result<u64> {
         let record = self.maximum_decode_work();
+        // Only the immutable document tree is shared across all three
+        // representations. Keep full charges for feed slots, sparse roots,
+        // learned models, other types and the largest transient record.
+        let shared = document_admission::shared_bytes(self)
+            .ok_or_else(|| anyhow::anyhow!("shared snapshot size overflow"))?;
         self.resident_bytes()?
-            .checked_mul(3)
+            .checked_sub(shared)
+            .and_then(|bytes| bytes.checked_mul(3))
+            .and_then(|bytes| bytes.checked_add(shared))
             .and_then(|bytes| bytes.checked_add(record))
             .and_then(|bytes| bytes.checked_add(64 << 20))
             .ok_or_else(|| anyhow::anyhow!("snapshot materialization workspace overflow"))
@@ -1136,7 +1237,7 @@ fn visit_image<E: From<anyhow::Error>>(
             );
             // Only a matching typed payload can spend its declared class's budget
             // or reach a caller that builds resident state / permanent tables.
-            summary.add(kind[0], size)?;
+            summary.add_typed(kind[0], size, &record)?;
             summary.record_work(kind[0], work)?;
             anyhow::ensure!(
                 previous.as_ref().is_none_or(|p| p < &order),
@@ -1250,7 +1351,7 @@ fn visit_image<E: From<anyhow::Error>>(
 }
 
 /// Compare canonical encoding as it is emitted, without a second record buffer.
-fn decode_record(bytes: &[u8]) -> anyhow::Result<Record> {
+pub(crate) fn decode_record(bytes: &[u8]) -> anyhow::Result<Record> {
     struct Compare<'a>(&'a [u8]);
     impl Write for Compare<'_> {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -1295,6 +1396,9 @@ pub(crate) struct ReopenRows<'a> {
     /// restore that publishes a store-backed document resolver may: its
     /// objects are then never read from this decode after publication.
     pub(crate) documents: bool,
+    /// A bound positional index from the same replica's authenticated
+    /// bootstrap. Only this replica's own reopen may borrow it.
+    pub(crate) bootstrap: Option<Arc<crate::document_restore::BootstrapDocuments>>,
 }
 enum ReceiptSink {
     Staged(crate::mutation_receipt::Builder),
@@ -1311,7 +1415,25 @@ pub(crate) fn read_reopening(
     reader: &mut dyn Read,
     reopen: Option<&ReopenRows<'_>>,
 ) -> std::result::Result<Decoded, kasumi_store::ScratchOperationFailure> {
-    read_placed(disk, SnapshotInput::Local { reader, reopen })
+    read_placed(disk, SnapshotInput::Local { reader, reopen }, None)
+}
+
+pub(crate) fn read_bootstrap(
+    image: &kasumi_store::SnapshotImage,
+) -> std::result::Result<Decoded, kasumi_store::ScratchOperationFailure> {
+    if !image.is_stored() {
+        return read(image.disk(), &mut image.reader());
+    }
+    let layout = inspect(&mut image.reader())?;
+    let mut reader = image.reader();
+    read_placed(
+        image.disk(),
+        SnapshotInput::Local {
+            reader: &mut reader,
+            reopen: None,
+        },
+        Some((image, &layout)),
+    )
 }
 
 pub(crate) fn read_verified_target(
@@ -1328,6 +1450,8 @@ pub(crate) fn read_verified_target(
             incarnation,
             check,
         },
+        (records.image().is_replay() || records.image().is_composite())
+            .then_some((records.image(), records.summary())),
     )
 }
 
@@ -1347,6 +1471,7 @@ enum SnapshotInput<'a> {
 fn read_placed(
     disk: &Arc<kasumi_store::ScratchDisk>,
     input: SnapshotInput<'_>,
+    indexed: Option<(&kasumi_store::SnapshotImage, &StreamSummary)>,
 ) -> std::result::Result<Decoded, kasumi_store::ScratchOperationFailure> {
     let (reopen, target) = match &input {
         SnapshotInput::Local { reopen, .. } => (*reopen, None),
@@ -1374,7 +1499,7 @@ fn read_placed(
     // Bounded progress diagnostics for an authenticated restore decode only.
     const DECODE_PROGRESS_DOCUMENTS: u64 = 4096;
     let mut decoded_documents = 0u64;
-    let accept = |_, record| {
+    let accept = |position, record| {
         if let Record::Header(header) = record {
             kasumi_store::ScratchOperationFailure::ordinary(|| {
                 if let Some((tenant, incarnation)) = target {
@@ -1475,7 +1600,8 @@ fn read_placed(
         }
         // Native acquisition stays outside `ordinary`: a refused or failed
         // constructor must retain its exact typed cleanup owner. Empty
-        // snapshots never acquire the two scratch databases at all.
+        // snapshots never acquire scratch tables at all. Indexed sources
+        // need only the frame-position table.
         if documents.is_none()
             && (matches!(&record, Record::Document(..))
                 || matches!(&record, Record::ChangeItem(_, _, change) if change.document.is_some()))
@@ -1483,19 +1609,25 @@ fn read_placed(
             let state = state
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("snapshot metadata must be first"))?;
-            documents = Some(crate::document_restore::Builder::new(
+            documents = Some(crate::document_restore::Builder::for_snapshot(
                 disk,
                 document_table_limit
                     .ok_or_else(|| anyhow::anyhow!("document staging budget absent"))?,
                 &state.tenant,
                 target.map_or(state.incarnation.as_str(), |(_, incarnation)| incarnation),
+                indexed,
             )?);
             if let Some(rows) = reopen.filter(|rows| rows.documents) {
                 kasumi_store::ScratchOperationFailure::ordinary(|| {
                     documents
                         .as_mut()
                         .ok_or_else(|| anyhow::anyhow!("document builder absent"))?
-                        .compare_published(rows.store, &state.tenant, &state.incarnation)
+                        .compare_published(
+                            rows.store,
+                            &state.tenant,
+                            &state.incarnation,
+                            rows.bootstrap.clone(),
+                        )
                 })?;
             }
         }
@@ -1530,7 +1662,7 @@ fn read_placed(
                     let descriptor = documents
                         .as_mut()
                         .ok_or_else(|| anyhow::anyhow!("document builder absent"))?
-                        .push(&document)?;
+                        .push_at(&document, 3, position)?;
                     if let Some(building) = &mut document_indexes {
                         building.add_document(&k, &document)?;
                     }
@@ -1616,7 +1748,7 @@ fn read_placed(
                             documents
                                 .as_mut()
                                 .ok_or_else(|| anyhow::anyhow!("document builder absent"))?
-                                .push(document)
+                                .push_at(document, 10, position)
                                 .map(|descriptor| {
                                     Arc::new(DocumentSlot::stored_descriptor(descriptor))
                                 })
@@ -1747,6 +1879,12 @@ fn read_placed(
         }
     };
     kasumi_store::ScratchOperationFailure::ordinary(|| {
+        if let Some((_, expected)) = indexed {
+            anyhow::ensure!(
+                &summary == expected,
+                "indexed bootstrap framing changed during decode"
+            );
+        }
         let mut state = state.ok_or_else(|| anyhow::anyhow!("snapshot metadata absent"))?;
         anyhow::ensure!(
             state

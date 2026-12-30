@@ -709,7 +709,7 @@ fn reopening(
         TENANT,
         &incarnation(),
     )?;
-    builder.compare_published(fixture.stores.application(), TENANT, &incarnation())?;
+    builder.compare_published(fixture.stores.application(), TENANT, &incarnation(), None)?;
     builder.limit_resident_names_for_test(resident_names);
     for document in documents {
         builder.push(document)?;
@@ -834,7 +834,7 @@ async fn document_store_native_reopen_compares_published_objects_instead_of_stag
     )?;
     assert!(
         foreign
-            .compare_published(store, "another-tenant", &incarnation())
+            .compare_published(store, "another-tenant", &incarnation(), None)
             .is_err()
     );
     drop(foreign);
@@ -1708,5 +1708,259 @@ async fn unchanged_snapshot_reconciles_without_a_correction_buffer()
     assert!(published_objects(store)?.is_empty());
     drop(admitted);
     drop(empty);
+    fixture.close().await
+}
+
+fn pinned_bootstrap(fixture: &Fixture) -> Result<SnapshotImage> {
+    let store = fixture.stores.application();
+    let pinned = SnapshotImage::from_stored_frames(
+        store.read_view()?,
+        kasumi_store::StoredSnapshotLayout {
+            namespace: crate::bootstrap::NS,
+            prefix: Vec::new(),
+            encoded_bytes: fixture.image.len(),
+            chunk_bytes: crate::bootstrap::CHUNK as u64,
+            payload_start: 0,
+            payload_bytes: fixture.image.len(),
+            frame_bytes: crate::bootstrap::CHUNK as u64,
+            gap_bytes: 0,
+        },
+        &|| store.check_access(),
+    )?;
+    assert_eq!(pinned.sha256(), fixture.image.sha256());
+    Ok(pinned)
+}
+
+/// The document and retained-feed classes are copied verbatim into a target
+/// with a longer header. Real encrypted bootstrap rows span two chunk keys.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(
+    clippy::result_large_err,
+    reason = "The physical fixture retains the original native failure custody."
+)]
+async fn indexed_bootstrap_lends_rebound_frames_and_preserves_selection()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    use crate::{
+        document_restore::{BootstrapDocuments, Builder},
+        snapshot_codec::{self, Encoder, Record, WireChangeRecord},
+    };
+    use kasumi_types::{DocumentSlot, OwnedDocument};
+    let mut inputs: Vec<_> = (0..9)
+        .map(|n| document(&format!("d-{n:02}"), n + 1, reopen_text(n)))
+        .collect();
+    // One repeated body with a distinct identity, plus a feed-only version.
+    let mut alias = inputs[0].clone();
+    alias.id = "z-alias".into();
+    alias.version = 119;
+    inputs.push(alias);
+    inputs.push(document("feed", 73, hex::encode(proof())));
+    let encode = |name: &str| -> Result<Vec<u8>> {
+        let engine = TenantEngine::new(TENANT.into(), name.into(), policy(), Limits::default())?;
+        let generation = engine.generation()?;
+        let mut bytes = vec![];
+        let mut encoder = Encoder::new(&mut bytes)?;
+        for header in snapshot_codec::records(&generation.state, 0, None)? {
+            encoder.record(header?)?;
+        }
+        for input in &inputs[..inputs.len() - 1] {
+            encoder.record(Record::Document(
+                "docs".into(),
+                OwnedDocument::Pending(Arc::new(input.clone())),
+            ))?;
+        }
+        let feed = inputs.last().unwrap();
+        encoder.record(Record::ChangeItem(
+            1,
+            0,
+            WireChangeRecord {
+                collection: "docs".into(),
+                id: feed.id.clone(),
+                document: Some(OwnedDocument::Pending(Arc::new(feed.clone()))),
+            },
+        ))?;
+        encoder.finish()?;
+        Ok(bytes)
+    };
+    let scratch = crate::codec_fixture::ScratchScope::new(
+        kasumi_store::test_utils::TestDiskMemory::new(128 << 20, 128),
+    )?;
+    let image = SnapshotImage::from_bytes(&scratch.disk, &encode(&incarnation())?)?;
+    assert!(image.len() > crate::bootstrap::CHUNK as u64);
+    let fixture = Fixture::with_bootstrap(1, Some(&image)).await?;
+    let disk = fixture.image.disk();
+    let store = fixture.stores.application();
+    let initial_files = disk.snapshot().live_files;
+    let bytes = encode("source")?;
+    let mut replay = kasumi_store::SnapshotReplay::new(disk, bytes.len() as u64, 64 << 10)?;
+    for chunk in bytes.chunks(64 << 10) {
+        replay.push(chunk)?;
+    }
+    let source = replay.finish(
+        move |ordinal| {
+            let start = usize::try_from(ordinal)? * (64 << 10);
+            Ok(zeroize::Zeroizing::new(
+                bytes[start..bytes.len().min(start + (64 << 10))].to_vec(),
+            ))
+        },
+        || Ok(()),
+    )?;
+    let summary = snapshot_codec::inspect(&mut source.reader())?;
+    assert_ne!(
+        summary.kind_offset(3)?,
+        snapshot_codec::inspect(&mut fixture.image.reader())?.kind_offset(3)?
+    );
+    let before_tables = disk.snapshot().live_files;
+    let ordinary = Builder::new(disk, 128 << 20, TENANT, &incarnation())?;
+    let both = disk.snapshot().live_files;
+    drop(ordinary);
+    assert_eq!(disk.snapshot().live_files, before_tables);
+    let mut builder = Builder::for_snapshot(
+        disk,
+        128 << 20,
+        TENANT,
+        &incarnation(),
+        Some((&source, &summary)),
+    )?;
+    let indexed = disk.snapshot().live_files;
+    assert!(before_tables < indexed && indexed < both);
+    assert!(
+        builder
+            .compare_published(store, TENANT, &incarnation(), None)
+            .is_err()
+    );
+    let mut descriptors = Vec::new();
+    snapshot_codec::visit::<anyhow::Error>(&mut source.reader(), |position, record| {
+        match record {
+            Record::Document(_, doc) => descriptors.push(builder.push_at(&doc, 3, position)?),
+            Record::ChangeItem(_, _, change) => descriptors.push(builder.push_at(
+                change.document.as_deref().unwrap(),
+                10,
+                position,
+            )?),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    let staged = builder.finish()?;
+    assert_eq!(descriptors.len(), inputs.len());
+    assert_eq!(descriptors[0].body_object, descriptors[9].body_object);
+    assert!(staged.bootstrap_workspace()? > crate::bootstrap::CHUNK as u64);
+    let quote = |descriptor: &kasumi_types::StoredDocument| {
+        staged.bootstrap_target_workspace(
+            "docs",
+            &descriptor.id,
+            &DocumentSlot::Stored(Box::new(descriptor.clone())),
+            None,
+        )
+    };
+    // A feed-only body can back a new live ID. Its loan must not pay the
+    // unrelated half-MiB frames in the live class.
+    let feed_quote = quote(descriptors.last().unwrap())?;
+    assert!(feed_quote > crate::bootstrap::CHUNK as u64);
+    assert!(feed_quote < staged.bootstrap_workspace()?);
+    assert_eq!(quote(&descriptors[0])?, quote(&descriptors[9])?);
+    let located = kasumi_types::LocatedDocument::of(&descriptors[0]).unwrap();
+    assert!(
+        staged
+            .bootstrap_target_workspace(
+                "docs",
+                &descriptors[0].id,
+                &DocumentSlot::Located(located),
+                None,
+            )
+            .is_err()
+    );
+    assert!(staged.write_missing(store).is_err());
+    assert!(staged.reconcile(store).is_err());
+    assert!(published_objects(store)?.is_empty());
+    let initial = fixture.select()?;
+    assert!(
+        BootstrapDocuments::new(
+            staged.clone(),
+            fixture.roots.clone(),
+            initial.clone(),
+            TENANT,
+            &incarnation()
+        )
+        .is_err()
+    );
+    for (descriptor, original) in descriptors.iter().zip(&inputs) {
+        assert_eq!(descriptor.load(&staged)?.as_ref(), original);
+    }
+    let mut forged = descriptors[0].clone();
+    forged.body_manifest_work += 1;
+    assert!(quote(&forged).is_err());
+    assert!(forged.load(&staged).is_err());
+    assert!(
+        descriptors[0]
+            .load(&staged.checked(&|| anyhow::bail!("cancelled")))
+            .is_err()
+    );
+    let pinned = pinned_bootstrap(&fixture)?;
+    staged.bind_bootstrap(&pinned)?;
+    source.close()?;
+    pinned.close()?;
+    assert!(staged.bind_bootstrap(&fixture.image).is_err());
+    assert!(descriptors[0].load(&staged).is_err());
+    let resolver = BootstrapDocuments::new(
+        staged.clone(),
+        fixture.roots.clone(),
+        initial.clone(),
+        TENANT,
+        &incarnation(),
+    )?;
+    let shared = resolver
+        .shared_read()?
+        .context("indexed bootstrap reader absent")?;
+    for (descriptor, original) in descriptors.iter().zip(&inputs) {
+        assert_eq!(descriptor.load(&resolver)?.as_ref(), original);
+        assert_eq!(descriptor.load(shared.as_ref())?.as_ref(), original);
+    }
+    assert!(forged.load(shared.as_ref()).is_err());
+    shared.finish()?;
+    let newer = document("later", 1, "native".into());
+    let mut prepared = PreparedDocuments::new(&fixture.roots, &initial, TENANT, &incarnation())?;
+    let new = prepared.stage(&newer)?;
+    let (_, selected) = publish(&fixture, None, prepared.writes())?;
+    drop(prepared);
+    let updated = BootstrapDocuments::new(
+        staged.clone(),
+        fixture.roots.clone(),
+        selected,
+        TENANT,
+        &incarnation(),
+    )?;
+    assert_eq!(new.load(&updated)?.as_ref(), &newer);
+    assert_eq!(quote(&new)?, 0);
+    assert!(new.load(&resolver).is_err());
+    assert_eq!(descriptors[7].load(&updated)?.as_ref(), &inputs[7]);
+    // Force both native and borrowed membership sets to spill to the same
+    // encrypted table. Only borrowed addresses named in this particular
+    // snapshot are available to validation, including a feed-only body.
+    let mut reopening = Builder::new(disk, 128 << 20, TENANT, &incarnation())?;
+    reopening.compare_published(store, TENANT, &incarnation(), Some(Arc::new(resolver)))?;
+    reopening.limit_resident_names_for_test(0);
+    for index in [0, 9, 10] {
+        assert_eq!(reopening.push(&inputs[index])?, descriptors[index]);
+    }
+    assert_eq!(reopening.push(&newer)?, new);
+    let reopened = reopening.finish()?;
+    assert_eq!(reopened.object_counts()?, (0, 0));
+    for index in [0, 9, 10] {
+        assert!(reopened.contains(&descriptors[index])?);
+        assert_eq!(descriptors[index].load(&reopened)?.as_ref(), &inputs[index]);
+    }
+    assert_eq!(new.load(&reopened)?.as_ref(), &newer);
+    assert!(!reopened.contains(&descriptors[7])?);
+    assert!(descriptors[7].load(&reopened).is_err());
+    assert!(forged.load(&reopened).is_err());
+    let native = published_objects(store)?;
+    reopened.reconcile(store)?;
+    assert_eq!(published_objects(store)?, native);
+    drop(reopened);
+    drop(updated);
+    drop(initial);
+    drop(staged);
+    assert_eq!(disk.snapshot().live_files, initial_files);
     fixture.close().await
 }

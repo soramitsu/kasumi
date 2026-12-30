@@ -110,24 +110,55 @@ impl DatabaseConstruction {
         self.audit.admission()
     }
 
+    #[cfg(test)]
     pub(crate) async fn start_local(
-        mut self,
+        self,
         engine: Arc<TenantEngine>,
         image: &kasumi_store::SnapshotImage,
         node_id: u64,
         name: String,
     ) -> std::result::Result<Arc<Database>, crate::SnapshotFailure> {
-        let buffers = match self.local_buffers.take() {
-            Some(buffers) => buffers,
-            None => self.admission().local_snapshot_buffer_owner()?,
+        self.start_local_with_image(engine, std::borrow::Cow::Borrowed(image), node_id, name)
+            .await
+    }
+
+    pub(crate) async fn start_local_with_image(
+        mut self,
+        engine: Arc<TenantEngine>,
+        image: std::borrow::Cow<'_, kasumi_store::SnapshotImage>,
+        node_id: u64,
+        name: String,
+    ) -> std::result::Result<Arc<Database>, crate::SnapshotFailure> {
+        let prepared = (|| -> anyhow::Result<_> {
+            let buffers = match self.local_buffers.take() {
+                Some(buffers) => buffers,
+                None => self.admission().local_snapshot_buffer_owner()?,
+            };
+            let (sources, binding) = crate::application_sources::SourceRoots::new(
+                self.stores.clone(),
+                self.admission().clone(),
+                kasumi_raft::RaftLimits::default(),
+            )?;
+            sources.bind_lifecycle(&buffers, binding)?;
+            engine.install_application_sources(sources, &image)?;
+            Ok(buffers)
+        })();
+        let buffers = match prepared {
+            Ok(buffers) => buffers,
+            Err(error) => {
+                return Err(crate::bootstrap::failed_local_start(
+                    engine,
+                    image,
+                    error.into(),
+                ));
+            }
         };
-        let (sources, binding) = crate::application_sources::SourceRoots::new(
-            self.stores.clone(),
-            self.admission().clone(),
-            kasumi_raft::RaftLimits::default(),
-        )?;
-        sources.bind_lifecycle(&buffers, binding)?;
-        engine.install_application_sources(sources, image)?;
+        // The selected boundary owns its own root. Settle standalone startup's
+        // last admitted plaintext and native pin before Raft acquires ownership.
+        // A fresh restore still owns its borrowed, detached preparation image.
+        if let std::borrow::Cow::Owned(image) = image {
+            image.close()?;
+        }
         let group =
             RaftGroup::local(node_id, name, self.stores.clone(), engine.clone(), buffers).await?;
         // No fallible operation or suspension follows the successful transfer

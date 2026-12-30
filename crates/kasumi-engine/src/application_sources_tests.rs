@@ -477,10 +477,22 @@ async fn selected_sources_rebase_moves_bootstrap_selection_to_the_current_root()
     let revision = initial.state.revision;
     drop(initial);
     // Nothing has been applied, so the authenticated bootstrap is the boundary.
+    // The temporary reader must not duplicate the image on scratch.
+    let disk = fixture.stores.application().scratch_disk();
+    let before = disk.snapshot();
+    let readers = disk.memory().storage_census().snapshot().readers;
     let stale = engine
         .stale_application_selection(u64::MAX)?
         .context("bootstrap selection predates a later evacuation")?;
+    assert_eq!(disk.snapshot().live_files, before.live_files);
+    assert_eq!(disk.snapshot().charged_bytes, before.charged_bytes);
+    assert_eq!(
+        disk.memory().storage_census().snapshot().readers,
+        readers + 1
+    );
     assert!(engine.rebase_application_selection(stale)?);
+    assert_eq!(disk.memory().storage_census().snapshot().readers, readers);
+    assert_eq!(disk.snapshot().live_files, before.live_files);
     let current = engine.generation()?;
     let selected = current.application_selection.get().unwrap();
     assert!(!CellRef::ptr_eq(&old, &selected.cell));

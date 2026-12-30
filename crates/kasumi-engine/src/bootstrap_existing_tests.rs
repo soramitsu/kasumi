@@ -21,9 +21,19 @@ impl Installation {
     async fn with_node_budget(
         node_budget: Option<u64>,
     ) -> crate::test_fixture_failure::FixtureResult<Self> {
+        Self::with_budgets(node_budget, None).await
+    }
+
+    async fn with_budgets(
+        node_budget: Option<u64>,
+        scratch_budget: Option<u64>,
+    ) -> crate::test_fixture_failure::FixtureResult<Self> {
         let directory = kasumi_store::test_utils::private_tempdir()?;
-        let (persistent_config, scratch_config) =
+        let (persistent_config, mut scratch_config) =
             crate::test_utils::fixture_disk_configs(directory.path())?;
+        if let Some(bytes) = scratch_budget {
+            scratch_config.max_bytes = bytes;
+        }
         // The positive installation admits its actual fixed owners and all
         // mandatory floors separately from the declared workload allowance.
         let mut config = super::existing_replicated_tests::replica_budget::planned_config(
@@ -335,6 +345,312 @@ async fn bootstrap_load_admits_the_authenticated_extent_before_fetching_chunks()
     assert_eq!(live, pinned);
     view.close()?;
     drop((live, pinned));
+    fixture.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(
+    clippy::result_large_err,
+    reason = "The fixture preserves the original storage failure."
+)]
+async fn local_bootstrap_pins_one_root_and_rechecks_cached_access_under_scratch_pressure()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    use std::io::{Seek, SeekFrom};
+
+    let fixture = Installation::with_budgets(None, Some(1 << 20)).await?;
+    let store = fixture.stores.application();
+    let disk = store.scratch_disk();
+    let first = vec![0x76; CHUNK];
+    let last = [0x21, 0x42];
+    let manifest = ApplicationBootstrapManifest {
+        format: 2,
+        bytes: (CHUNK + last.len()) as u64,
+        chunks: 2,
+        digest: hex::encode(
+            Sha256::new()
+                .chain_update(&first)
+                .chain_update(last)
+                .finalize(),
+        ),
+    };
+    fixture.first_publish(
+        &fixture.image()?,
+        serde_json::to_vec(&manifest)?,
+        &manifest.digest,
+        Some(first),
+    )?;
+    assert!(!EncryptedSpool::fits_budget(disk, manifest.bytes)?);
+    let before = disk.snapshot();
+    let readers = disk.memory().storage_census().snapshot().readers;
+    let missing = load_local(store).unwrap_err();
+    assert!(
+        missing
+            .to_string()
+            .contains("missing pinned snapshot chunk")
+    );
+    assert_eq!(disk.memory().storage_census().snapshot().readers, readers);
+    store.write_batch(&[WriteOp::put(NS, 1u64.to_be_bytes(), last)])?;
+    let image = load_local(store)?.unwrap();
+    assert_eq!(image.sha256(), manifest.digest);
+    assert_eq!(image.len(), manifest.bytes);
+    assert_eq!(disk.snapshot().charged_bytes, before.charged_bytes);
+    assert_eq!(disk.snapshot().live_files, before.live_files);
+
+    // A different authenticated final chunk on a newer root must invalidate a
+    // new load. The already verified reader must still return the old suffix.
+    kasumi_store::test_utils::inject_authenticated_rows_below_facade(
+        &fixture.stores,
+        &[WriteOp::put(NS, 1u64.to_be_bytes(), [0x21, 0x43])],
+        &[],
+    )?;
+    let altered = load_local(store).unwrap_err();
+    assert!(altered.to_string().contains("bootstrap digest mismatch"));
+    let mut reader = image.reader();
+    reader.seek(SeekFrom::End(-3))?;
+    let mut suffix = [0; 3];
+    reader.read_exact(&mut suffix)?;
+    assert_eq!(suffix, [0x76, 0x21, 0x42]);
+    reader.seek(SeekFrom::End(-1))?;
+    store.seal();
+    assert!(reader.read_exact(&mut [0]).is_err());
+    drop(reader);
+    assert!(
+        image
+            .close()
+            .unwrap_err()
+            .is::<kasumi_store::KeyAccessDenied>()
+    );
+    assert_eq!(disk.memory().storage_census().snapshot().readers, readers);
+    fixture.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(
+    clippy::result_large_err,
+    reason = "The fixture preserves the original storage failure."
+)]
+async fn failed_start_retires_unbound_document_index_before_closing_pin()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    use crate::snapshot_codec::{Encoder, Record};
+    let fixture = Installation::new().await?;
+    let store = fixture.stores.application();
+    let disk = store.scratch_disk();
+    let seed = TenantEngine::new(
+        "tenant".into(),
+        fixture.incarnation.to_string(),
+        policy(),
+        Limits::default(),
+    )?;
+    let mut header = crate::snapshot_codec::metadata(&seed.generation()?.state);
+    header.revision = 1;
+    header.revision_base = 1;
+    header.schema_epoch = 1;
+    header.policy_epoch = 1;
+    header.document_count = 1;
+    let body = serde_json::json!({"x":1});
+    header.logical_bytes = crate::accounting::encoded_len(&body)? as u64;
+    let collection = CollectionState {
+        definition: Arc::new(CollectionDefinition {
+            name: "docs".into(),
+            write_mode: CollectionWriteMode::Mutable,
+            retention_class: CollectionRetentionClass::Operational,
+            schema: serde_json::json!({"type":"object"}),
+            indexes: vec![],
+            strict_read_audit: false,
+        }),
+        data_epoch: 1,
+        documents: Default::default(),
+        archived_documents: Default::default(),
+        archived_document_bytes: 0,
+    };
+    let image = SnapshotImage::capture(disk, 1 << 20, |writer| {
+        let mut encoder = Encoder::new(writer)?;
+        encoder.record(Record::Header(Box::new(header)))?;
+        encoder.record(Record::Collection("docs".into(), collection))?;
+        encoder.record(Record::Document(
+            "docs".into(),
+            OwnedDocument::Pending(Arc::new(Document {
+                id: "one".into(),
+                version: 1,
+                body,
+            })),
+        ))?;
+        encoder.finish()
+    })?;
+    let manifest = manifest_for(&image);
+    fixture.first_publish(
+        &image,
+        serde_json::to_vec(&manifest)?,
+        &manifest.digest,
+        None,
+    )?;
+    let readers = disk.memory().storage_census().snapshot().readers;
+    let before = disk.snapshot().live_files;
+    let pin = pin_local(store, &manifest, &|| Ok(()))?;
+    let engine = Arc::new(TenantEngine::from_bootstrap("tenant", &pin)?);
+    // Force the second installation to fail while the staging index still
+    // owns its original read source. No source binding has run yet.
+    engine.install_storage_access(store)?;
+    let construction = DatabaseConstruction::new(fixture.stores.clone(), fixture.audit.clone())?;
+    let failure = start_prepared(
+        construction,
+        engine,
+        Cow::Owned(pin),
+        LocalRuntime::FixtureDefault,
+    )
+    .await
+    .err()
+    .expect("duplicate installation must fail");
+    assert_eq!(failure.operation_error().unwrap().code, ErrorCode::Conflict);
+    assert_eq!(disk.memory().storage_census().snapshot().readers, readers);
+    assert_eq!(disk.snapshot().live_files, before);
+    drop(image);
+    fixture.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(
+    clippy::result_large_err,
+    reason = "The fixture preserves the original storage failure."
+)]
+async fn local_bootstrap_reopens_with_no_room_for_one_more_spool_block()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    let fixture = Installation::with_budgets(None, Some(1 << 20)).await?;
+    fixture.seed_bootstrap()?;
+    let fixture = fixture.reopen().await?;
+    let disk = fixture.node.scratch_disk();
+    let mut held = EncryptedSpool::new(disk, 1 << 20)?;
+    held.reserve(15 * (64 << 10))?;
+    let before = disk.snapshot();
+    assert!(!EncryptedSpool::fits_budget(disk, 1)?);
+    let opened = open_existing_local(
+        fixture.stores.clone(),
+        fixture.audit.clone(),
+        fixture.incarnation,
+    )
+    .await?;
+    assert_eq!(
+        opened.engine().generation()?.incarnation(),
+        fixture.incarnation.to_string()
+    );
+    assert!(opened.raft_group().is_local());
+    opened.shutdown().await?;
+    drop(opened);
+    assert_eq!(disk.snapshot().charged_bytes, before.charged_bytes);
+    assert_eq!(disk.snapshot().live_files, before.live_files);
+    drop(held);
+    fixture.shutdown().await;
+    Ok(())
+}
+
+fn ordinary_headroom(admission: &Arc<crate::admission::NodeAdmission>) -> u64 {
+    let mut low = 0;
+    let mut high = admission.snapshot().high_water_bytes;
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if admission.reserve(mid, None).is_ok() {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    low
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(
+    clippy::result_large_err,
+    reason = "The admission regression retains the original native failure."
+)]
+async fn local_bootstrap_without_raft_snapshot_meters_all_documents_and_binds_the_image()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    use crate::snapshot_codec::{Encoder, Record};
+
+    const ROWS: u64 = 160;
+    let fixture = Installation::with_node_budget(Some(2 << 30)).await?;
+    let store = fixture.stores.application();
+    let disk = store.scratch_disk();
+    let engine = TenantEngine::new(
+        "tenant".into(),
+        fixture.incarnation.to_string(),
+        policy(),
+        Limits::default(),
+    )?;
+    let mut state = engine.generation()?.state.clone();
+    state.revision = ROWS;
+    state.revision_base = ROWS;
+    state.document_count = ROWS;
+    let body = serde_json::json!({"proof": "a".repeat(256 << 10)});
+    state.logical_bytes = ROWS * crate::accounting::encoded_len(&body)? as u64;
+    let collection = CollectionState {
+        definition: Arc::new(CollectionDefinition {
+            name: "proofs".into(),
+            write_mode: CollectionWriteMode::Mutable,
+            retention_class: CollectionRetentionClass::Operational,
+            schema: serde_json::json!({"type":"object"}),
+            indexes: vec![],
+            strict_read_audit: false,
+        }),
+        data_epoch: ROWS,
+        documents: Default::default(),
+        archived_documents: Default::default(),
+        archived_document_bytes: 0,
+    };
+    let image = SnapshotImage::capture(disk, 64 << 20, |writer| {
+        let mut encoder = Encoder::new(writer)?;
+        encoder.record(Record::Header(Box::new(crate::snapshot_codec::metadata(
+            &state,
+        ))))?;
+        encoder.record(Record::Collection("proofs".into(), collection))?;
+        for ordinal in 1..=ROWS {
+            encoder.record(Record::Document(
+                "proofs".into(),
+                OwnedDocument::Pending(Arc::new(Document {
+                    id: format!("proof-{ordinal:04}"),
+                    version: ordinal,
+                    body: body.clone(),
+                })),
+            ))?;
+        }
+        encoder.finish()
+    })?;
+    let layout = crate::snapshot_codec::inspect(&mut image.reader())?;
+    assert_eq!(layout.kinds[3].records, ROWS);
+    let expected = layout.materialization_workspace()? + CHUNK as u64;
+    let manifest = manifest_for(&image);
+    fixture.first_publish(
+        &image,
+        serde_json::to_vec(&manifest)?,
+        &manifest.digest,
+        None,
+    )?;
+    assert_eq!(kasumi_raft::recovery_snapshot_bytes(&fixture.stores)?, 0);
+    let full = recovery_workspace_bytes(&fixture.stores)?;
+    let admission = fixture.audit.admission();
+    let left = 132 << 20;
+    assert!(expected < left && left < full);
+    let held = admission.reserve_waiting(
+        ordinary_headroom(admission).checked_sub(left).unwrap(),
+        None,
+    )?;
+    assert_eq!(
+        admission.reserve(full, None).err().unwrap().code,
+        ErrorCode::ResourceExhausted
+    );
+    let workspace = OriginalRecoveryWorkspace::reserve(&fixture.stores, admission)?;
+    assert_eq!(workspace.metered_bootstrap.as_deref(), Some(image.sha256()));
+    assert!(workspace.metered_image.is_none());
+    let charge = workspace._reservation.observe_fixture_charge();
+    assert_eq!(charge(), Some((expected, false)));
+    workspace.check_bootstrap(store, &image)?;
+    drop(held);
+    let other = fixture.image()?;
+    assert!(workspace.check_bootstrap(store, &other).is_err());
+    drop((workspace, other, image));
+    assert_eq!(charge(), None);
     fixture.shutdown().await;
     Ok(())
 }
@@ -2219,16 +2535,7 @@ async fn pressure_reopen(
         snapshot_bytes > 120 << 20,
         "fixture snapshot {snapshot_bytes}"
     );
-    let mut low = 0;
-    let mut high = admission.snapshot().high_water_bytes;
-    while low < high {
-        let mid = low + (high - low).div_ceil(2);
-        if admission.reserve(mid, None).is_ok() {
-            low = mid;
-        } else {
-            high = mid - 1;
-        }
-    }
+    let low = ordinary_headroom(admission);
     // Manifest reads can release short-lived storage work between the probe
     // and actual reservation. Keep a real 32 MiB margin for this smaller image.
     let leave = remaining_budget.unwrap_or_else(|| full_estimate.checked_sub(32 << 20).unwrap());

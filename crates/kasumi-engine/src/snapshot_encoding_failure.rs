@@ -17,6 +17,22 @@ pub(crate) fn checked_io_failure(error: anyhow::Error) -> std::io::Error {
     std::io::Error::other(error.reallocate_into_boxed_dyn_error_without_backtrace())
 }
 
+pub(crate) fn replay_failure(error: &anyhow::Error) -> Option<anyhow::Error> {
+    causes(error)
+        .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .find_map(kasumi_store::SnapshotReplay::take_read_failure)
+}
+
+/// Genesis ranges borrow the original backup reader. Preserve the actual
+/// provider or cancellation outcome before classifying encoder errors:
+/// the worker must still distinguish an abandoned driver from a failed job.
+pub(crate) fn genesis_error(error: anyhow::Error) -> crate::SnapshotFailure {
+    if let Some(original) = replay_failure(&error) {
+        return original.into();
+    }
+    encoding_error(error).into()
+}
+
 pub(crate) fn encoding_error(error: anyhow::Error) -> Error {
     // An engine error was classified where it arose, including by an earlier
     // call here, so it passes through unchanged and is not reported twice.

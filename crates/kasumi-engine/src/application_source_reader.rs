@@ -1164,6 +1164,94 @@ impl DocumentReader {
                 .into())
             })
     }
+    /// Protected maintenance and committed apply keep their own grants.
+    /// Do not transfer either into a cache that can outlive the operation.
+    pub(crate) fn may_cache_bootstrap(&self) -> bool {
+        matches!(self, Self::Fork(reader) if crate::audit_maintenance::NodeAuditMaintenance::current_for(reader.roots.admission.memory()).is_none())
+    }
+
+    /// One authenticated, immutable bootstrap row through this reader's own
+    /// paired view. Do not open latest or broaden the body-reader namespaces.
+    /// The grant for the operation's point peak is transient. PlaintextValue
+    /// separately owns the actual admitted backing until cache eviction.
+    pub(crate) fn bootstrap_chunk(
+        &self,
+        manifest: &[u8],
+        index: u64,
+    ) -> Result<kasumi_store::PlaintextValue> {
+        use crate::bootstrap::{CHUNK, NS};
+        use kasumi_store::{APPLICATION_BOOTSTRAP_MANIFEST_BYTES, ApplicationBootstrapManifest};
+        let expected = ApplicationBootstrapManifest::decode(manifest)?;
+        ensure!(index < expected.chunks, "bootstrap chunk outside image");
+        let bytes = usize::try_from((expected.bytes - index * CHUNK as u64).min(CHUNK as u64))?;
+        let (roots, cell, covered, frozen) = match self {
+            Self::Fork(reader) => (&reader.roots, &reader.cell, reader.covered, reader.frozen),
+            Self::Borrowed {
+                selected,
+                roots,
+                covered,
+                frozen,
+            } => (roots, &selected.cell, *covered, *frozen),
+        };
+        let permit = SourceReader::loan(roots, cell, covered, frozen)?;
+        let view = permit.view.as_ref().expect("inflight bootstrap source");
+        let memory: Arc<dyn kasumi_store::NodeDiskMemoryAdmission> =
+            roots.admission.memory().clone();
+        view.require_memory(&memory)?;
+        view.require_domains(roots.stores.application(), roots.stores.custody().store())?;
+        let _workspace = crate::admission::DocumentWorkspace::new(
+            &roots.admission,
+            view.application_get_workspace_bytes(
+                NS.len(),
+                8,
+                bytes.max(APPLICATION_BOOTSTRAP_MANIFEST_BYTES),
+            )?
+            .max(view.custody_get_workspace_bytes(
+                "raft.meta".len(),
+                b"application_bootstrap_sha256".len(),
+                66,
+            )?),
+        )?;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_> {
+            ensure!(
+                view.application_get(NS, b"manifest", APPLICATION_BOOTSTRAP_MANIFEST_BYTES)?
+                    .as_deref()
+                    == Some(manifest),
+                "selected bootstrap manifest differs"
+            );
+            let digest = serde_json::to_vec(&expected.digest)?;
+            ensure!(
+                view.custody_get("raft.meta", b"application_bootstrap_sha256", 66)?
+                    .as_deref()
+                    == Some(digest.as_slice()),
+                "selected bootstrap control identity differs"
+            );
+            let value = view
+                .application_get(NS, &index.to_be_bytes(), bytes)?
+                .context("selected bootstrap chunk missing")?;
+            ensure!(
+                value.len() == bytes,
+                "selected bootstrap chunk length differs"
+            );
+            value.require_memory(&memory)?;
+            Ok(value)
+        }))
+        .unwrap_or_else(|payload| {
+            Err(SourcePanic {
+                _payload: Mutex::new(payload),
+            }
+            .into())
+        });
+        drop(permit);
+        match (result, self) {
+            (Err(error), Self::Fork(reader)) => {
+                reader.cell.record_failure(error, false);
+                Err(reader.cell.error())
+            }
+            (result, _) => result,
+        }
+    }
+
     pub(crate) fn with_record<T>(
         &mut self,
         workspace: &mut impl crate::admission::RetainedWorkspace,
