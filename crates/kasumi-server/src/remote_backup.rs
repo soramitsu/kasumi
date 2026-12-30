@@ -141,9 +141,9 @@ impl BackupSources {
     }
 }
 
-/// Each installed client retains its own opened TLS identity and CA. All PEM
-/// inputs have the runtime's 1 MiB cap. Reserve their copies plus parsing
-/// workspace before opening any member, then retain just the installed bound.
+/// Each route retains its TLS inputs and can also retain one open channel
+/// with its own parsed credentials, roots and transport state. Charge both
+/// up front, even before the first connection. PEM inputs are capped at 1 MiB.
 fn route_budget(
     admission: &Arc<NodeAdmission>,
     members: usize,
@@ -154,7 +154,9 @@ fn route_budget(
         "backup member count exceeds bound"
     );
     let (_, encoded) = kasumi_types::staged_digest(metadata)?;
-    let resident = (members as u64) * (4 << 20) + (encoded as u64) * 4 + 65536;
+    let inputs = 4 << 20;
+    let channel = 4 << 20;
+    let resident = (members as u64) * (inputs + channel) + (encoded as u64) * 4 + 65536;
     Ok((admission.reserve_resident(resident + (8 << 20))?, resident))
 }
 
@@ -199,11 +201,44 @@ pub(crate) enum Endpoint {
     Source(Arc<DataTransport>),
 }
 
+// One channel per installed route. The connector keeps its original mTLS
+// identity, pins and CA across reconnects. Each RPC still reads the current
+// bearer and verifies a fresh source capability and quorum response.
+struct BackupRoute {
+    config: KasumiClientConfig,
+    channel: tokio::sync::OnceCell<KasumiAdminClient>,
+}
+
+impl BackupRoute {
+    fn installed(routes: BTreeMap<u64, KasumiClientConfig>) -> BTreeMap<u64, Self> {
+        routes
+            .into_iter()
+            .map(|(id, config)| {
+                (
+                    id,
+                    Self {
+                        config,
+                        channel: tokio::sync::OnceCell::new(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    async fn client(&self) -> Result<KasumiAdminClient, ClientError> {
+        let client = self
+            .channel
+            .get_or_try_init(|| KasumiAdminClient::connect(&self.config))
+            .await?;
+        Ok(client.clone())
+    }
+}
+
 pub(crate) struct DataTransport {
     incarnation: Uuid,
     config: BackupAccess,
     writer_pin: String,
-    routes: BTreeMap<u64, KasumiClientConfig>,
+    routes: BTreeMap<u64, BackupRoute>,
     bearer: FileCredentialSource,
     admission: Arc<NodeAdmission>,
     pending: Mutex<BTreeMap<Uuid, Arc<BackupSourceCapability>>>,
@@ -244,7 +279,7 @@ impl DataTransport {
             incarnation: remote.root.control_incarnation,
             writer_pin,
             config: config.clone(),
-            routes,
+            routes: BackupRoute::installed(routes),
             bearer: FileCredentialSource::new(&config.bearer_file)?,
             admission,
             pending: Mutex::new(BTreeMap::new()),
@@ -330,10 +365,9 @@ impl DataTransport {
         let mut last = None;
         for route in self.routes.values() {
             let outcome = tokio::time::timeout_at(deadline, async {
-                let client =
-                    tokio::time::timeout(Duration::from_secs(3), KasumiAdminClient::connect(route))
-                        .await
-                        .map_err(|error| ClientError::Connection(error.into()))??;
+                let client = tokio::time::timeout(Duration::from_secs(3), route.client())
+                    .await
+                    .map_err(|error| ClientError::Connection(error.into()))??;
                 let bearer = token(&self.bearer).map_err(ClientError::Connection)?;
                 request(client, bearer).await
             })
@@ -402,7 +436,7 @@ impl RemoteBackupTransport for DataTransport {
 
 pub(crate) struct ControlVerifier {
     config: BackupSources,
-    routes: BTreeMap<u64, KasumiClientConfig>,
+    routes: BTreeMap<u64, BackupRoute>,
     bearer: FileCredentialSource,
     _routes_budget: kasumi_engine::admission::Reservation,
 }
@@ -417,7 +451,7 @@ impl ControlVerifier {
         routes_budget.retain(resident);
         Ok(Arc::new(Self {
             _routes_budget: routes_budget,
-            routes,
+            routes: BackupRoute::installed(routes),
             bearer: FileCredentialSource::new(&config.bearer_file)?,
             config: config.clone(),
         }))
@@ -445,7 +479,7 @@ impl RemoteBackupSourceVerifier for ControlVerifier {
             let route = self.routes.get(&id).ok_or_else(denied)?;
             let bearer = token(&self.bearer).map_err(physical)?;
             let confirmation = tokio::time::timeout(Duration::from_secs(10), async {
-                let mut client = KasumiAdminClient::connect(route).await?;
+                let mut client = route.client().await?;
                 client.confirm_backup_source(&bearer, challenge).await
             })
             .await

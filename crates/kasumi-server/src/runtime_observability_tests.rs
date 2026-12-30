@@ -1207,7 +1207,10 @@ async fn protected_observability_tls_reports_actual_state_and_fences_release_imp
     assert!(text.contains(
         "kasumi_local_group_audit_maintenance_committed_segments_total{tenant=\"tenant-a\"} "
     ));
-    drop(management_hold);
+    // Keep the sealed tenant installed through the following sweep and
+    // protected HTTP observation. Reconciliation legitimately detaches it
+    // and advances installed_routes as soon as we release the gate. The
+    // Control topology change and readiness probes run independently.
 
     // A committed roster larger than the diagnostic page cannot get a complete
     // coverage certificate from groups that have never been installed here.
@@ -1286,6 +1289,32 @@ async fn protected_observability_tls_reports_actual_state_and_fences_release_imp
     } else {
         assert_eq!(body, "protected node observation unavailable\n");
     }
+
+    // Check the epoch even if observation withheld the entire body.
+    assert_eq!(management.readiness_epoch().unwrap(), missing_epoch);
+    assert!(Arc::ptr_eq(
+        &management.test_generation("tenant-a", &tenant_incarnation),
+        &tenant_database
+    ));
+    // A negative observation with no coverage token is also bound to
+    // its epoch. Detach the exact route between encoding and release.
+    let hold = gate(&telemetry).await;
+    let pending = request(&client, &ready, &operator);
+    entered(&hold).await;
+    assert_eq!(management.readiness_epoch().unwrap(), missing_epoch);
+    let removed = registry.remove("tenant-a").unwrap().unwrap();
+    assert!(Arc::ptr_eq(&removed, &tenant_database));
+    assert_eq!(
+        management.readiness_epoch().unwrap(),
+        crate::readiness::Epoch {
+            installed_routes: missing_epoch.installed_routes + 1,
+            ..missing_epoch
+        }
+    );
+    hold.release.notify_one();
+    withheld(pending, 503, Some("coverage_stale")).await;
+    drop(removed);
+    drop(management_hold);
 
     let hold = gate(&telemetry).await;
     let pending = request(&client, &metrics, &operator);

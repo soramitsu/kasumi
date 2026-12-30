@@ -24,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -71,7 +71,10 @@ impl RemoteBackupTransport for SourceTrace {
         self.0.inventory(source, read)
     }
 }
-struct ControlTrace(Arc<ControlVerifier>);
+struct ControlTrace {
+    verifier: Arc<ControlVerifier>,
+    callbacks: Arc<AtomicUsize>,
+}
 impl RemoteBackupSourceVerifier for ControlTrace {
     fn confirm<'a>(
         &'a self,
@@ -80,7 +83,10 @@ impl RemoteBackupSourceVerifier for ControlTrace {
         peer: &'a str,
     ) -> RemoteBackupFuture<'a, RemoteBackupConfirmation> {
         Box::pin(async move {
-            let result = self.0.confirm(source, actor, peer).await;
+            let result = self.verifier.confirm(source, actor, peer).await;
+            if result.is_ok() {
+                self.callbacks.fetch_add(1, Ordering::Relaxed);
+            }
             eprintln!(
                 "dedicated backup callback returned {}",
                 match &result {
@@ -102,10 +108,18 @@ impl kasumi_clock::LeaseClock for FixtureClock {
         Duration::ZERO
     }
 }
-struct ListenerAudit;
+struct ListenerAudit {
+    callback_pin: kasumi_transport::CertificatePin,
+    handshakes: AtomicUsize,
+}
 #[async_trait::async_trait]
 impl crate::tls::TlsHandshakeAudit for ListenerAudit {
-    async fn record(&self, _: &crate::tls::TlsHandshakeEvent) -> anyhow::Result<()> {
+    async fn record(&self, event: &crate::tls::TlsHandshakeEvent) -> anyhow::Result<()> {
+        if event.outcome == crate::tls::TlsHandshakeOutcome::Accepted
+            && event.certificate_pin == Some(self.callback_pin)
+        {
+            self.handshakes.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(())
     }
 }
@@ -580,10 +594,13 @@ async fn dedicated_backup_transport_rechecks_both_quorums_and_original_after_los
     source
         .install_remote_backup_transport(Arc::new(SourceTrace(data_endpoint.clone())))
         .unwrap();
+    let callbacks = Arc::new(AtomicUsize::new(0));
     control
-        .install_remote_backup_verifier(Arc::new(ControlTrace(
-            ControlVerifier::open(&enrollment, &physicals[control_index].admission).unwrap(),
-        )))
+        .install_remote_backup_verifier(Arc::new(ControlTrace {
+            verifier: ControlVerifier::open(&enrollment, &physicals[control_index].admission)
+                .unwrap(),
+            callbacks: callbacks.clone(),
+        }))
         .unwrap();
     let directory = dir
         .path()
@@ -691,6 +708,10 @@ async fn dedicated_backup_transport_rechecks_both_quorums_and_original_after_los
     control_admin.backup = Some(Endpoint::Control(control.clone()));
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let ca = std::fs::read(&ids.ca).unwrap();
+    let listener_audit = Arc::new(ListenerAudit {
+        callback_pin: enrollment.tls.load().unwrap().certificate_pin(),
+        handshakes: AtomicUsize::new(0),
+    });
     let serve = |socket, id: usize, routes: axum::Router| {
         tokio::spawn(crate::tls::serve_tls(
             socket,
@@ -703,7 +724,7 @@ async fn dedicated_backup_transport_rechecks_both_quorums_and_original_after_los
             .unwrap(),
             routes,
             Default::default(),
-            Arc::new(ListenerAudit),
+            listener_audit.clone(),
             stopped.clone(),
         ))
     };
@@ -1123,6 +1144,10 @@ async fn dedicated_backup_transport_rechecks_both_quorums_and_original_after_los
     let mut scan = retention.clone();
     let mut references = BTreeSet::new();
     let mut unreadable = BTreeSet::new();
+    let before = callbacks.load(Ordering::Relaxed);
+    let connections = listener_audit.handshakes.load(Ordering::Relaxed);
+    assert!(connections > 0, "callback TLS identity was never observed");
+    let started = std::time::Instant::now();
     loop {
         let page = admin.read_key_retention(&operator, &scan).await.unwrap();
         if let KeyRetentionCoverage::Incomplete { missing, .. } = &page.coverage {
@@ -1145,6 +1170,17 @@ async fn dedicated_backup_transport_rechecks_both_quorums_and_original_after_los
         assert_ne!(scan.cursor.as_ref(), Some(&next));
         scan.cursor = Some(next);
     }
+    let confirmations = callbacks.load(Ordering::Relaxed) - before;
+    let handshakes = listener_audit.handshakes.load(Ordering::Relaxed) - connections;
+    eprintln!(
+        "retention inventory: {confirmations} confirmations over {handshakes} new callback connections in {:?}",
+        started.elapsed()
+    );
+    assert!(confirmations >= 2, "missing live Control confirmations");
+    assert!(
+        handshakes < confirmations,
+        "each callback repeated the TLS handshake"
+    );
     assert!(references.contains(&KeyReference::BackupSession {
         session_id: session
     }));
