@@ -2390,6 +2390,56 @@ impl Fixture {
         assert!(now < start_query.request.not_after_ms && now < initialize_query.request.not_after_ms,
             "closed reads must finish before the original dispatch caps");
     }
+    // Exercise real renewal under the unresolved Initialize marker. This
+    // callback is the last point at which the original siblings can renew.
+    // No grant is replaced by the fixture or held open through resolution.
+    async fn assert_initialization_renewal(&self) {
+        let renew = async |target: &Arc<TargetRecoveryRuntime>| {
+            let node = target.node_id();
+            let phase = target
+                .test_owned_phase("acme", self.target)
+                .await
+                .unwrap_or_else(|| panic!("original voter {node} absent before renewal"));
+            let gate = phase.scope().invocation().gate();
+            let attempt = || gate.current().unwrap().signed().claims.request.attempt_id;
+            let original = attempt();
+            let remaining = gate.remaining().unwrap();
+            phase.test_wake_renewal();
+            tokio::time::timeout(remaining, async {
+                while attempt() == original {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("original voter {node} did not renew in its own lease"));
+            assert!(phase.is_reusable(), "voter {node} renewal lost its storage grant");
+            assert!(
+                target.test_owned_phase("acme", self.target).await
+                    .is_some_and(|current| Arc::ptr_eq(&phase, &current)),
+                "voter {node} replaced its phase during renewal"
+            );
+        };
+        let [first, second, third] = self.targets.as_slice() else {
+            panic!("Initialize must renew the three original voters");
+        };
+        tokio::join!(
+            fixture_operation(|| renew(first)),
+            fixture_operation(|| renew(second)),
+            fixture_operation(|| renew(third)),
+        );
+    }
+    async fn report_initialization_grants(&self, stage: &str) {
+        for target in &self.targets {
+            let grants = target
+                .test_owned_phase("acme", self.target)
+                .await
+                .map(|phase| phase.test_grant_remaining());
+            eprintln!(
+                "initialization status node={} stage={stage} remaining_lifecycle_and_storage={grants:?}",
+                target.node_id(),
+            );
+        }
+    }
     async fn assert_initialization_snapshot_retention(
         &self,
         expected: &kasumi_raft::CommittedInitializationAssociation,
@@ -2398,7 +2448,9 @@ impl Fixture {
             let database = target
                 .test_owned_database("acme", self.target)
                 .await
-                .unwrap();
+                .unwrap_or_else(|| {
+                    panic!("original voter {} absent at snapshot", target.node_id())
+                });
             let raft = database.raft_group().raft();
             let report = |stage| {
                 let metrics = raft.metrics();
@@ -2615,6 +2667,12 @@ impl Fixture {
                         identity: identity.clone(),
                     };
                     self.probe_status_during_resume(control, receiver, async {
+                        // The unresolved callback lets every original voter renew.
+                        // Once resolved, idle owners may drain. Require both this
+                        // read and Control's continuation to work after log purge.
+                        self.report_initialization_grants("callback entered").await;
+                        fixture_operation(|| self.assert_initialization_snapshot_retention(&cause))
+                            .await;
                         let reads = receiver.test_marked_first_membership_reads();
                         let status = target
                             .read_initial_membership_history(&self.control_token, &query)
@@ -2683,6 +2741,8 @@ impl Fixture {
                             "status-only rejection owns no native failure"
                         );
                         drop(error);
+                        fixture_operation(|| self.assert_initialization_renewal()).await;
+                        self.report_initialization_grants("callback release").await;
                     }).await;
                     let resolved = self.inspection_phase(control, phase_id).await;
                     assert_eq!(resolved.effect_attempts, marked.effect_attempts);
@@ -2691,8 +2751,7 @@ impl Fixture {
                         if matches!(response.outcome, TargetRuntimeOutcome::Initialized { .. }))
                     );
                     assert!(resolved.resolved_revision.is_some());
-                    self.assert_phase_reader_closed(index, &identity, request.not_after_ms).await;
-                    fixture_operation(|| self.assert_initialization_snapshot_retention(&cause))
+                    self.assert_phase_reader_closed(index, &identity, request.not_after_ms)
                         .await;
                     for (receiver, original) in self.targets.iter().zip(&original_children) {
                         assert!(
@@ -2700,7 +2759,10 @@ impl Fixture {
                                 &receiver
                                     .test_replica_identity("acme", self.target)
                                     .await
-                                    .unwrap()
+                                    .unwrap_or_else(|| panic!(
+                                        "original voter {} absent after status",
+                                        receiver.node_id()
+                                    ))
                             ),
                             "Initialize and status continuation must keep all original children"
                         );

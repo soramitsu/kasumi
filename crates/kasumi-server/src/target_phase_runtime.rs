@@ -596,6 +596,19 @@ impl RuntimeTargetPhase {
         &self.scope
     }
     #[cfg(test)]
+    pub(crate) fn test_wake_renewal(&self) {
+        self.renewal.wake().notify_one();
+    }
+    #[cfg(test)]
+    pub(crate) fn test_grant_remaining(&self) -> (Option<Duration>, Option<Duration>) {
+        (
+            self.scope.invocation().gate().remaining().ok(),
+            self.serving
+                .as_ref()
+                .and_then(|lease| lease.gate().remaining().ok()),
+        )
+    }
+    #[cfg(test)]
     pub(crate) fn test_pause_renewal_after_issuer(
         &self,
     ) -> Arc<crate::runtime_worker::WorkerPause> {
