@@ -1,4 +1,4 @@
-//! Publish large replayable standalone snapshots without a second on-disk
+//! Publish large replayable snapshots without a second on-disk
 //! copy. Neither pass may select any new state. Only the caller's final
 //! application and custody transaction can select the staged chunks.
 use super::*;

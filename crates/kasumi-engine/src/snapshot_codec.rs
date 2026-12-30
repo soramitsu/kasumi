@@ -1410,6 +1410,7 @@ enum ReceiptSink {
     Staged(crate::mutation_receipt::Builder),
     Durable(crate::mutation_receipt::DurableReopen),
 }
+#[cfg(any(test, feature = "test-utils"))]
 pub(crate) fn read(
     disk: &Arc<kasumi_store::ScratchDisk>,
     reader: &mut dyn Read,

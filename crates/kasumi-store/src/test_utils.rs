@@ -847,6 +847,26 @@ pub fn storage_admission() -> std::sync::Arc<dyn kasumi_kv::StorageAdmission> {
     std::sync::Arc::new(FixtureStorageAdmission::default())
 }
 
+/// Hold the same key writer as rotation across one synchronous test poll.
+/// A blocking regression fails at a bounded deadline instead of hanging.
+pub fn with_key_writer_held(store: &crate::TenantStore, poll: impl FnOnce()) {
+    std::thread::scope(|scope| {
+        let (ready, entered) = std::sync::mpsc::channel();
+        let (release, waiter) = std::sync::mpsc::channel();
+        let deadline = Duration::from_secs(5);
+        scope.spawn(move || {
+            let _writer = store.state.write();
+            ready.send(()).unwrap();
+            waiter
+                .recv_timeout(deadline)
+                .expect("poll waited for the key writer");
+        });
+        entered.recv_timeout(deadline).unwrap();
+        poll();
+        release.send(()).unwrap();
+    });
+}
+
 /// Install the explicit local-replica-only tenant audit placement that a
 /// production installer selects from configuration before replay. Fixture
 /// storage uses the fixture placement; a fixture-assembled Control store keeps

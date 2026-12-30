@@ -404,9 +404,9 @@ impl Generation {
             .map_err(|error| Error::new(ErrorCode::Corruption, error.to_string()))
     }
 
-    /// Prefer one encode for small snapshots. Large local bundles can avoid
+    /// Prefer one encode for small snapshots. Large bundles can avoid
     /// two simultaneous scratch images. Admission still checks actual usage.
-    fn stream_local_snapshot(&self, by_reference: bool, scratch_bytes: u64) -> Result<bool> {
+    fn stream_snapshot(&self, by_reference: bool, scratch_bytes: u64) -> Result<bool> {
         let mut bytes = u128::from(self.encoded_snapshot_bytes()?);
         if !by_reference {
             // Embedded bundles append each encrypted segment with a one-byte
@@ -757,9 +757,8 @@ fn capture_tenant_snapshot(
         } else {
             snapshot_bundle::write
         };
-        let stream = local
-            && generation
-                .stream_local_snapshot(by_reference, store.scratch_disk().snapshot().max_bytes)?;
+        let stream =
+            generation.stream_snapshot(by_reference, store.scratch_disk().snapshot().max_bytes)?;
         let checkpoint_generation = generation.clone();
         let checkpoint_store = engine.application_sources.get().map(|_| store.clone());
         let captured =
@@ -793,10 +792,12 @@ fn capture_tenant_snapshot(
                 }
                 Ok(writes)
             });
-        Ok(if stream {
+        Ok(if !stream {
+            captured
+        } else if local {
             captured.with_streaming_local_capture()
         } else {
-            captured
+            captured.with_streaming_capture()
         })
     })
 }

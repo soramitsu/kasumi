@@ -1204,11 +1204,8 @@ mod tests {
             let generation = source.generation().unwrap();
             let logical = generation.encoded_snapshot_bytes().unwrap();
             let boundary = 4 * (logical + archived);
-            let streams = |by_reference, scratch| {
-                generation
-                    .stream_local_snapshot(by_reference, scratch)
-                    .unwrap()
-            };
+            let streams =
+                |by_reference, scratch| generation.stream_snapshot(by_reference, scratch).unwrap();
             assert!(!streams(false, boundary));
             assert!(streams(false, boundary - 1));
             assert!(!streams(true, boundary - 1));

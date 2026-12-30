@@ -1328,7 +1328,7 @@ fn cleanup_snapshots(store: &TenantStore, limit: u64, commits: &BackgroundCommit
     Ok(())
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SnapshotCoverage {
     pub(crate) kind: SnapshotKind,
@@ -1457,7 +1457,20 @@ pub(crate) fn validate_target_history_snapshot(
     let custody = domains.custody().store();
     let limit = RaftLimits::default().max_snapshot_bytes;
     let coverage = load_snapshot_coverage(custody)?;
-    let snapshot = load_snapshot(domains.application(), limit)?;
+    let snapshot = original_snapshot::load(domains, limit)?;
+    let checked = check_target_history(coverage, snapshot.as_ref(), first, applied);
+    if let Some(snapshot) = snapshot {
+        snapshot.backend.close()?;
+    }
+    checked
+}
+
+fn check_target_history(
+    coverage: Option<SnapshotCoverage>,
+    snapshot: Option<&SnapshotEnvelope>,
+    first: &crate::control::FirstAppliedMembership,
+    applied: &crate::control::AppliedCursor,
+) -> Result<(), ScratchOperationFailure> {
     match (coverage, snapshot) {
         (None, None) => {
             ensure!(
@@ -1471,7 +1484,8 @@ pub(crate) fn validate_target_history_snapshot(
                 coverage.kind == SnapshotKind::Application,
                 "target history snapshot has another kind"
             );
-            validate_snapshot_coverage(domains, &snapshot, limit)?;
+            // original_snapshot::load checked the full manifest, backend
+            // digest, membership and custody under the same control gate.
             if snapshot
                 .meta
                 .last_log_id
@@ -1610,7 +1624,8 @@ fn publish_snapshot(
         snapshot.first_membership.as_ref(),
         snapshot.initialization_association.as_ref(),
         backend,
-    )
+    )?;
+    Ok(())
 }
 
 fn publish_staged(
@@ -1620,7 +1635,7 @@ fn publish_staged(
     first_membership: Option<&crate::control::FirstAppliedMembership>,
     initialization_association: Option<&crate::initialization_association::AssociationState>,
     backend: Option<&dyn crate::PreparedStateMachineRestore>,
-) -> Result<()> {
+) -> Result<SnapshotCoverage> {
     let coverage = pending.coverage;
     let coverage_bytes = pending.coverage_bytes;
     let mut custody = crate::snapshot_custody::installation_writes(
@@ -1656,7 +1671,7 @@ fn publish_staged(
         drop(history);
         kasumi_store::NamespaceStage::reclaim_unselected(custody_store)?;
     }
-    Ok(())
+    Ok(coverage)
 }
 
 #[cfg(test)]
@@ -1994,6 +2009,20 @@ pub(crate) fn as_snapshot(
     })
 }
 
+// Bind the source grants to every application transfer, including
+// detached spools. A cached byte must still be authorized at release.
+fn application_transfer(
+    meta: SnapshotMeta<u64, BasicNode>,
+    image: SnapshotImage,
+    domains: &StorageHandle<TenantStorageSet>,
+    owner: &Arc<SnapshotBufferOwner>,
+) -> Result<Snapshot<TypeConfig>> {
+    Ok(Snapshot {
+        meta,
+        snapshot: Box::new(SnapshotBuffer::from_stored(image, domains.clone(), owner)?),
+    })
+}
+
 // How a build returns the snapshot covering its capture. Consensus transfers
 // the encoded image in a snapshot buffer; the standalone writer needs only
 // the covered position, and nothing waits on an image it could defer.
@@ -2002,12 +2031,15 @@ trait CoveringSnapshot: Sized + Send + 'static {
         None
     }
     fn current(
-        snapshot: &SnapshotEnvelope,
+        domains: &StorageHandle<TenantStorageSet>,
         limit: u64,
         snapshot_buffers: &Arc<SnapshotBufferOwner>,
-    ) -> Result<Self>;
+        commits: &BackgroundCommits,
+        accept: impl FnOnce(&SnapshotEnvelope) -> Result<bool>,
+    ) -> Result<Option<Self>, ScratchOperationFailure>;
     /// The covering value and the encoded image to stage.
     fn captured(
+        domains: &StorageHandle<TenantStorageSet>,
         snapshot: &SnapshotEnvelope,
         limit: u64,
         snapshot_buffers: &Arc<SnapshotBufferOwner>,
@@ -2018,20 +2050,28 @@ trait CoveringSnapshot: Sized + Send + 'static {
 }
 impl CoveringSnapshot for Snapshot<TypeConfig> {
     fn current(
-        snapshot: &SnapshotEnvelope,
+        domains: &StorageHandle<TenantStorageSet>,
         limit: u64,
         snapshot_buffers: &Arc<SnapshotBufferOwner>,
-    ) -> Result<Self> {
-        as_snapshot(snapshot, limit, snapshot_buffers)
+        _commits: &BackgroundCommits,
+        accept: impl FnOnce(&SnapshotEnvelope) -> Result<bool>,
+    ) -> Result<Option<Self>, ScratchOperationFailure> {
+        original_snapshot::transfer(domains, limit, snapshot_buffers, accept)
     }
     fn captured(
+        domains: &StorageHandle<TenantStorageSet>,
         snapshot: &SnapshotEnvelope,
         limit: u64,
         snapshot_buffers: &Arc<SnapshotBufferOwner>,
         _commits: &BackgroundCommits,
     ) -> Result<(Self, SnapshotImage)> {
-        let transfer = as_snapshot(snapshot, limit, snapshot_buffers)?;
-        let image = transfer.snapshot.image()?;
+        let image = snapshot.encode(limit)?;
+        let transfer = application_transfer(
+            snapshot.meta.clone(),
+            image.clone(),
+            domains,
+            snapshot_buffers,
+        )?;
         Ok((transfer, image))
     }
     fn deferred() -> Option<Self> {
@@ -2043,14 +2083,27 @@ impl CoveringSnapshot for crate::local::LocalSnapshot {
         Some(Self::Published(meta.last_log_id))
     }
     fn current(
-        snapshot: &SnapshotEnvelope,
-        _limit: u64,
+        domains: &StorageHandle<TenantStorageSet>,
+        limit: u64,
         snapshot_buffers: &Arc<SnapshotBufferOwner>,
-    ) -> Result<Self> {
+        commits: &BackgroundCommits,
+        accept: impl FnOnce(&SnapshotEnvelope) -> Result<bool>,
+    ) -> Result<Option<Self>, ScratchOperationFailure> {
+        let Some(snapshot) =
+            original_snapshot::load_while(domains, limit, &|| commits.check_private_capture())?
+        else {
+            return Ok(None);
+        };
+        let accepted = accept(&snapshot);
+        snapshot.backend.close()?;
+        if !accepted? {
+            return Ok(None);
+        }
         snapshot_buffers.check()?;
-        Ok(Self::Published(snapshot.meta.last_log_id))
+        Ok(Some(Self::Published(snapshot.meta.last_log_id)))
     }
     fn captured(
+        _domains: &StorageHandle<TenantStorageSet>,
         snapshot: &SnapshotEnvelope,
         limit: u64,
         snapshot_buffers: &Arc<SnapshotBufferOwner>,
@@ -2191,42 +2244,36 @@ impl SnapshotBuilder {
                 let captured_index = captured.meta.last_log_id.map(|id| id.index);
                 stage = "snapshot_read_current";
                 if stored_snapshot_may_cover(&domains, &store, limit, captured_index)?
-                    && let Some(current) = if local {
-                        original_snapshot::load_while(&domains, limit, &|| {
-                            commits.check_private_capture()
-                        })?
-                    } else {
-                        load_snapshot(&store, limit)?
-                    }
-                    && current.meta.last_log_id.map(|id| id.index) >= captured_index
+                    && let Some(covering) = O::current(
+                        &domains, limit, &snapshot_buffers, &commits, |current| {
+                            let index = current.meta.last_log_id.map(|id| id.index);
+                            if index < captured_index {
+                                return Ok(false);
+                            }
+                            stage = "snapshot_verify_current";
+                            if index == captured_index {
+                                ensure!(
+                                    current.meta.last_log_id == captured.meta.last_log_id
+                                        && current.meta.last_membership == captured.meta.last_membership,
+                                    "snapshot log or membership identity differs at the same position"
+                                );
+                                crate::snapshot_custody::check_same_retirement(
+                                    current.retirement.as_ref(),
+                                    captured.retirement.as_ref(),
+                                )?;
+                            }
+                            Ok(true)
+                        },
+                    )?
                 {
-                    stage = "snapshot_verify_current";
-                    validate_snapshot_coverage(&domains, &current, limit)?;
-                    if current.meta.last_log_id.map(|id| id.index)
-                        == captured.meta.last_log_id.map(|id| id.index)
-                    {
-                        ensure!(
-                            current.meta.last_log_id == captured.meta.last_log_id
-                                && current.meta.last_membership == captured.meta.last_membership,
-                            "snapshot log or membership identity differs at the same position"
-                        );
-                        crate::snapshot_custody::check_same_retirement(
-                            current.retirement.as_ref(),
-                            captured.retirement.as_ref(),
-                        )?;
-                    }
-                    let covering = O::current(&current, limit, &snapshot_buffers)?;
-                    current.backend.close()?;
                     return Ok(covering);
                 }
                 let logical = captured;
-                let (covering, mut pending) = if logical.backend.stream_local
-                    && let Some(covering) = O::local_publication(&logical.meta)
-                {
+                let (covering, mut pending) = if logical.backend.streams(local) {
                     snapshot_buffers.check()?;
                     stage = "snapshot_stream_generation";
                     (
-                        covering,
+                        O::local_publication(&logical.meta),
                         streaming::stage(&domains, &logical, limit, &commits)?,
                     )
                 } else {
@@ -2253,13 +2300,13 @@ impl SnapshotBuilder {
                     };
                     stage = "snapshot_encode_envelope";
                     let (covering, image) =
-                        O::captured(&captured, limit, &snapshot_buffers, &commits)?;
+                        O::captured(&domains, &captured, limit, &snapshot_buffers, &commits)?;
                     commits.check_private_capture()?;
                     // Staging transfers ownership to the durable publication
                     // protocol. Finish it even if the standalone group now closes.
                     stage = "snapshot_stage_chunks";
                     let pending = stage_snapshot(&domains, &image, limit, &captured, &commits)?;
-                    (covering, pending)
+                    (Some(covering), pending)
                 };
                 stage = "snapshot_checkpoint";
                 pending
@@ -2280,7 +2327,7 @@ impl SnapshotBuilder {
                 let control_publication = control
                     .lock()
                     .map_err(|_| anyhow::anyhow!("control publication lock poisoned"))?;
-                publish_staged(
+                let published = publish_staged(
                     &domains,
                     pending,
                     logical.retirement.as_ref(),
@@ -2300,7 +2347,28 @@ impl SnapshotBuilder {
                         None => return Err(error.into()),
                     }
                 }
-                Ok(covering)
+                if let Some(covering) = covering {
+                    return Ok(covering);
+                }
+                // A streamed Raft build has no detached transfer. Keep the
+                // snapshot gate, but release both publication locks before
+                // authenticating the newly selected wire image for the sender.
+                stage = "snapshot_verify_publication";
+                let transfer = O::current(
+                    &domains, limit, &snapshot_buffers, &commits, |current| {
+                        ensure!(
+                            current.meta == published.meta
+                                && current.backend.sha256() == published.backend_sha256
+                                && load_snapshot_coverage(domains.custody().store())?.as_ref()
+                                    == Some(&published),
+                            "streamed snapshot publication differs from capture"
+                        );
+                        Ok(true)
+                    },
+                )?
+                .context("streamed snapshot publication missing")?;
+                domains.check_access()?;
+                Ok(transfer)
             })();
             // A refusal before publication leaves the published snapshot, the
             // applied state and the journal unchanged. Staged chunks are
@@ -2842,7 +2910,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                 ensure!(!machine.failed(), "state machine requires recovery");
                 // Parsing stages bounded records into encrypted scratch. Keep disk,
                 // crypto, validation and materialization off the async runtime.
-                let snapshot = snapshot.into_image()?;
+                let snapshot = snapshot.into_image_on(Some(machine.store.scratch_disk()))?;
                 let envelope =
                     SnapshotEnvelope::decode_image(&snapshot, machine.limits.max_snapshot_bytes)?;
                 ensure!(
@@ -2947,21 +3015,17 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         // OpenRaft runs builds concurrently with this read. A build publishes
         // a new manifest and deletes its predecessor's chunks, so the manifest,
         // its chunks and the control coverage are read under the same gate.
-        let _gate = self.snapshot_gate.clone().lock_owned().await;
-        let store = self.store.clone();
+        let gate = self.snapshot_gate.clone().lock_owned().await;
         let domains = self.domains.clone();
         let limit = self.limits.max_snapshot_bytes;
         let snapshot_buffers = self.snapshot_buffers.clone();
         tokio::task::spawn_blocking(move || -> Result<_, ScratchOperationFailure> {
+            let _gate = gate;
             let scratch_guard = snapshot_buffers.scratch_failure_guard()?;
             let result = (|| -> Result<_, ScratchOperationFailure> {
                 domains.check_access()?;
-                let result = load_snapshot(&store, limit)?
-                    .map(|snapshot| {
-                        validate_snapshot_coverage(&domains, &snapshot, limit)?;
-                        as_snapshot(&snapshot, limit, &snapshot_buffers)
-                    })
-                    .transpose()?;
+                let result =
+                    original_snapshot::transfer(&domains, limit, &snapshot_buffers, |_| Ok(true))?;
                 domains.check_access()?;
                 Ok::<_, ScratchOperationFailure>(result)
             })();

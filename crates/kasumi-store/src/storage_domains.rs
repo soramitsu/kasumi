@@ -981,6 +981,21 @@ impl TenantStorageSet {
         self.custody.store.check_access()
     }
 
+    /// Check both leases immediately before returning buffered plaintext.
+    /// A key rotation holds the write lock through its catalog commit. On
+    /// contention (`None`), wait via `check_access` on a blocking worker,
+    /// then repeat this check. A refusal is final even if a later probe
+    /// succeeds. Run `check_access` off the runtime for normal sealing too.
+    pub fn try_snapshot_release(&self) -> Option<Result<()>> {
+        for store in [&self.application, &self.custody.store] {
+            let state = store.state.try_read()?;
+            if let Err(error) = store.require_access(&state) {
+                return Some(Err(error));
+            }
+        }
+        Some(Ok(()))
+    }
+
     /// Atomically seals/publishes a bounded write in both independent domains.
     /// Both leases are held through actual fsync, including on caller cancellation.
     /// The synchronous call must be owned by the caller's tracked blocking worker.

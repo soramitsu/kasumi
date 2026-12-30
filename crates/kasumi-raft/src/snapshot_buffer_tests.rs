@@ -38,6 +38,66 @@ impl ChildControl {
         }
     }
 }
+impl SnapshotBuffer {
+    // Leave a real joined read awaiting its release check, as after
+    // cancellation. A contended key lock must return Pending without
+    // lending bytes. Join the retry before the caller checks the result.
+    pub(crate) async fn contend_snapshot_release(
+        &mut self,
+        store: &kasumi_store::TenantStore,
+    ) -> anyhow::Result<()> {
+        fn poll_once(buffer: &mut SnapshotBuffer) {
+            let mut bytes = [0; 2048];
+            let mut dst = ReadBuf::new(&mut bytes);
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(
+                Pin::new(&mut *buffer)
+                    .poll_read(&mut cx, &mut dst)
+                    .is_pending()
+            );
+            assert!(dst.filled().is_empty());
+            assert!(buffer.cell.state.lock().unwrap().pending.is_some());
+        }
+        async fn join_read(cell: &Cell) {
+            std::future::poll_fn(|cx| {
+                let mut state = cell.state.lock().unwrap();
+                cell.join(&mut state, cx, 0)
+            })
+            .await;
+            let state = cell.state.lock().unwrap();
+            assert!(matches!(state.completion, Some(Completion::Read { .. })));
+        }
+        let pending = self.cell.state.lock().unwrap().completion.is_none();
+        if pending {
+            self.test_cancel_read().await.send(()).unwrap();
+            join_read(&self.cell).await;
+        }
+        kasumi_store::test_utils::with_key_writer_held(store, || poll_once(self));
+        join_read(&self.cell).await;
+        Ok(())
+    }
+    /// Cancel the waiter with the blocking read still in flight. The caller
+    /// can then either drop the facade or receive a shorter prefix.
+    pub(crate) async fn test_cancel_read(&mut self) -> std::sync::mpsc::Sender<()> {
+        let (control, release) = ChildControl::paused(self, 0);
+        let mut bytes = [0; 8192];
+        let mut read = Box::pin(self.read(&mut bytes));
+        std::future::poll_fn(|cx| {
+            assert!(read.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        drop(read);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            control.entered.notified(),
+        )
+        .await
+        .expect("snapshot read must enter its blocking worker");
+        release
+    }
+}
+
 #[derive(Debug)]
 struct OriginalFailure(u64);
 impl std::fmt::Display for OriginalFailure {
@@ -626,4 +686,24 @@ async fn startup_slot_reuse_preserves_complete_and_retained_original_failure_rep
             assert!(DrainIssueRef::ptr_eq(&outer.issues()[0], &original));
         }
     }
+}
+
+#[tokio::test]
+async fn pending_read_withholds_plaintext_if_the_owner_closed() -> anyhow::Result<()> {
+    let dir = kasumi_store::test_utils::private_tempdir()?;
+    let disk = kasumi_store::ScratchDisk::fixture(
+        dir.path(),
+        kasumi_store::test_utils::TestDiskMemory::new(256 << 20, 4096),
+    );
+    let owner = SnapshotBufferOwner::fixture();
+    let mut buffer = SnapshotBuffer::from_bytes(&disk, b"pending".to_vec(), 7, &owner)?;
+    let release = buffer.test_cancel_read().await;
+    owner.closed.store(true, Ordering::Release);
+    release.send(())?;
+    let mut bytes = [0; 7];
+    assert!(buffer.read_exact(&mut bytes).await.is_err());
+    assert_eq!(bytes, [0; 7]);
+    drop(buffer);
+    owner.drain().await?;
+    Ok(())
 }

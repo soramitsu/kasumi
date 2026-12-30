@@ -216,12 +216,19 @@ type SnapshotWriter = dyn Fn(&mut dyn std::io::Write) -> std::result::Result<(),
     + Sync;
 type CheckpointWrites =
     dyn Fn(&SnapshotRestoreContext) -> Result<Vec<kasumi_store::WriteOp>> + Send + Sync;
+
+enum StreamingCapture {
+    Disabled,
+    LocalOnly,
+    Enabled,
+}
+
 /// Immutable logical roots captured at one applied position. Materialization
 /// occurs after releasing the applied-state lock and can overlap new commits.
 pub struct CapturedSnapshot {
     pub retirement: Option<RetiredSnapshotState>,
     writer: Box<SnapshotWriter>,
-    stream_local: bool,
+    streaming: StreamingCapture,
     checkpoint_writes: Box<CheckpointWrites>,
 }
 impl CapturedSnapshot {
@@ -235,15 +242,28 @@ impl CapturedSnapshot {
         Self {
             retirement,
             writer: Box::new(writer),
-            stream_local: false,
+            streaming: StreamingCapture::Disabled,
             checkpoint_writes: Box::new(|_| Ok(Vec::new())),
         }
     }
     /// Opt in only for immutable, replayable standalone generations. The
     /// producer may run twice, and its length and both digests must match.
     pub fn with_streaming_local_capture(mut self) -> Self {
-        self.stream_local = true;
+        self.streaming = StreamingCapture::LocalOnly;
         self
+    }
+    /// Permit two identical passes when staging a local or transferable
+    /// snapshot. A transferable capture must embed every required dependency.
+    pub fn with_streaming_capture(mut self) -> Self {
+        self.streaming = StreamingCapture::Enabled;
+        self
+    }
+    fn streams(&self, local: bool) -> bool {
+        match self.streaming {
+            StreamingCapture::Disabled => false,
+            StreamingCapture::LocalOnly => local,
+            StreamingCapture::Enabled => true,
+        }
     }
     pub fn with_checkpoint_writes(
         mut self,
