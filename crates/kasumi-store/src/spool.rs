@@ -129,7 +129,17 @@ impl EncryptedSpool {
     /// including the installed per-file allowance. This is only a sample.
     /// Every real allocation still goes through file creation and reserve.
     pub fn fits_budget(disk: &ScratchDisk, length: u64) -> io::Result<bool> {
-        let charge = disk.file_ceiling(SpoolLayout::Sequential.ciphertext_len(length)?)?;
+        Self::fits_copies(disk, length, 1)
+    }
+
+    /// Include each file's encryption, rounding and separate allowance when
+    /// choosing between detached copies and a streaming plan. This hint does
+    /// not reserve capacity or replace any actual admission check.
+    pub fn fits_copies(disk: &ScratchDisk, length: u64, copies: u64) -> io::Result<bool> {
+        let charge = disk
+            .file_ceiling(SpoolLayout::Sequential.ciphertext_len(length)?)?
+            .checked_mul(copies)
+            .ok_or_else(|| io::Error::other("scratch copy charge overflow"))?;
         let sample = disk.snapshot();
         if !sample.filesystem_admission_ready {
             return Err(io::Error::other("scratch filesystem admission unavailable"));
@@ -636,14 +646,22 @@ impl Seek for EncryptedSpool {
     }
 }
 
+#[path = "composite_snapshot.rs"]
+mod composite_snapshot;
+pub use composite_snapshot::SnapshotAssembly;
 #[path = "pinned_snapshot.rs"]
 mod pinned_snapshot;
 pub use pinned_snapshot::StoredSnapshotLayout;
+#[path = "replay_snapshot.rs"]
+mod replay_snapshot;
+pub use replay_snapshot::SnapshotReplay;
 
 #[derive(Clone, Debug)]
 enum ImageBacking {
     Spool(Arc<Mutex<EncryptedSpool>>),
     Stored(Arc<Mutex<pinned_snapshot::Pinned>>),
+    Replay(Arc<Mutex<replay_snapshot::Replay>>),
+    Composite(Arc<Mutex<composite_snapshot::Composite>>),
 }
 
 /// An immutable, encrypted snapshot with cheap clones and independent readers.
@@ -711,6 +729,14 @@ impl SnapshotImage {
     pub fn is_empty(&self) -> bool {
         self.length == 0
     }
+    /// Whether this image holds a pinned native read view.
+    pub fn is_stored(&self) -> bool {
+        matches!(self.backing, ImageBacking::Stored(_))
+    }
+    /// Whether this image joins newly encoded metadata to unchanged ranges.
+    pub fn is_composite(&self) -> bool {
+        matches!(self.backing, ImageBacking::Composite(_))
+    }
     pub fn sha256(&self) -> &str {
         &self.sha256
     }
@@ -730,28 +756,39 @@ impl SnapshotImage {
         self.reader().read_to_end(&mut bytes)?;
         Ok(bytes)
     }
+    fn read_at(&self, position: u64, bytes: &mut [u8]) -> io::Result<usize> {
+        match &self.backing {
+            ImageBacking::Spool(spool) => {
+                let mut spool = spool
+                    .lock()
+                    .map_err(|_| io::Error::other("snapshot spool poisoned"))?;
+                spool.seek(SeekFrom::Start(position))?;
+                spool.read(bytes)
+            }
+            ImageBacking::Stored(pinned) => pinned
+                .lock()
+                .map_err(|_| io::Error::other("pinned snapshot poisoned"))?
+                .read(position, bytes),
+            ImageBacking::Replay(replay) => replay
+                .lock()
+                .map_err(|_| io::Error::other("snapshot replay poisoned"))?
+                .read(position, bytes),
+            ImageBacking::Composite(composite) => composite
+                .lock()
+                .map_err(|_| io::Error::other("composite snapshot poisoned"))?
+                .read(position, bytes),
+        }
+    }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SnapshotReader {
     image: SnapshotImage,
     position: u64,
 }
 impl Read for SnapshotReader {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        let count = match &self.image.backing {
-            ImageBacking::Spool(spool) => {
-                let mut spool = spool
-                    .lock()
-                    .map_err(|_| io::Error::other("snapshot spool poisoned"))?;
-                spool.seek(SeekFrom::Start(self.position))?;
-                spool.read(bytes)?
-            }
-            ImageBacking::Stored(pinned) => pinned
-                .lock()
-                .map_err(|_| io::Error::other("pinned snapshot poisoned"))?
-                .read(self.position, bytes)?,
-        };
+        let count = self.image.read_at(self.position, bytes)?;
         self.position += count as u64;
         Ok(count)
     }
@@ -807,6 +844,8 @@ mod tests {
         let length = BLOCK as u64;
         assert!(EncryptedSpool::fits_budget(&disk, length).unwrap());
         assert!(!EncryptedSpool::fits_budget(&disk, 2 * length).unwrap());
+        assert!(!EncryptedSpool::fits_copies(&disk, 1, 2).unwrap());
+        assert!(EncryptedSpool::fits_copies(&disk, 1, u64::MAX).is_err());
         assert!(EncryptedSpool::fits_budget(&disk, u64::MAX).is_err());
         assert_eq!(disk.snapshot().live_files, 0);
         let mut spool = EncryptedSpool::new(&disk, length).unwrap();

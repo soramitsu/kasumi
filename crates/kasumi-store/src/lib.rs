@@ -144,8 +144,8 @@ mod live_trust;
 pub mod private_files;
 pub use file_keys::{FileKeyOpenInput, FileKeyProvider};
 pub use spool::{
-    EncryptedSpool, RetainedSpool, SnapshotImage, SnapshotReader, SpoolClosePhase,
-    StoredSnapshotLayout,
+    EncryptedSpool, RetainedSpool, SnapshotAssembly, SnapshotImage, SnapshotReader, SnapshotReplay,
+    SpoolClosePhase, StoredSnapshotLayout,
 };
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;

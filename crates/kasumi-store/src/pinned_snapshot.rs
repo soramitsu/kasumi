@@ -97,22 +97,29 @@ impl Pinned {
 }
 
 impl SnapshotImage {
-    /// Acknowledge the pinned root before a new reservation or publication.
-    /// Call after all derived readers and clones have been released.
+    /// Release the pinned root or replay resources and return the first typed
+    /// read failure before a new reservation or publication.
+    /// Close pinned and replay images after releasing all dependent readers
+    /// and clones. A composite releases its shares, leaving any pending
+    /// staging owner responsible for final source closure.
     pub fn close(self) -> Result<()> {
-        if let ImageBacking::Stored(pinned) = self.backing {
-            let pinned = Arc::try_unwrap(pinned)
-                .map_err(|_| anyhow::anyhow!("snapshot readers still active"))?
-                .into_inner()
-                .map_err(|_| anyhow::anyhow!("pinned snapshot poisoned"))?;
-            drop(pinned.current);
-            let close = pinned.view.close();
-            if let Some(failure) = pinned.failure {
-                return Err(failure);
+        match self.backing {
+            ImageBacking::Spool(_) => Ok(()),
+            ImageBacking::Composite(composite) => composite_snapshot::Composite::close(composite),
+            ImageBacking::Replay(replay) => replay_snapshot::Replay::close(replay),
+            ImageBacking::Stored(pinned) => {
+                let pinned = Arc::try_unwrap(pinned)
+                    .map_err(|_| anyhow::anyhow!("snapshot readers still active"))?
+                    .into_inner()
+                    .map_err(|_| anyhow::anyhow!("pinned snapshot poisoned"))?;
+                drop(pinned.current);
+                let close = pinned.view.close();
+                if let Some(failure) = pinned.failure {
+                    return Err(failure);
+                }
+                close
             }
-            close?;
         }
-        Ok(())
     }
 
     /// Compute the digest from the pinned payload itself. The caller must also
