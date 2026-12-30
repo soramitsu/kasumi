@@ -40,7 +40,10 @@ pub use background_work::{
 };
 
 mod blocking_children;
-pub use blocking_children::{BlockingChildren, Call, ChildFailure, ChildLost, ChildRefused};
+pub use blocking_children::{
+    BlockingChildren, Call, ChildFailure, ChildLost, ChildRefused, INDEPENDENT_WORKER_STACK_BYTES,
+    ThreadPanic,
+};
 
 mod live_signer;
 pub use live_signer::*;

@@ -650,11 +650,20 @@ async fn cancelled_backup_producer_and_shutdown_waiter_keep_original_blocking_pa
         .await?
         .unwrap_err();
     assert_eq!(failure.completion(), DrainCompletion::Complete);
-    let original = panic_issue(&failure, "background worker");
+    let producer_panic = |failure: &DrainFailure| {
+        let issue = failure
+            .issues()
+            .iter()
+            .find(|issue| issue.component() == "background worker")
+            .unwrap();
+        assert!(issue.error().is::<kasumi_serving::ThreadPanic>());
+        issue.clone()
+    };
+    let original = producer_panic(&failure);
     let repeated = database.shutdown().await.unwrap_err();
     assert!(kasumi_types::drain::DrainIssueRef::ptr_eq(
         &original,
-        &panic_issue(&repeated, "background worker")
+        &producer_panic(&repeated)
     ));
     drop(worker);
     fixture.release().await

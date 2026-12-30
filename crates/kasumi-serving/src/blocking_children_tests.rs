@@ -418,3 +418,163 @@ async fn sealed_table_starts_nothing_and_still_drains_its_children() {
     tokio::time::timeout(WAIT, drain).await.unwrap().unwrap();
     assert!(!started.load(std::sync::atomic::Ordering::Acquire));
 }
+
+#[test]
+fn independent_worker_leaves_the_only_blocking_pool_thread_for_its_provider() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let children = BlockingChildren::new("independent", 1).unwrap();
+            let (request, requested) = oneshot::channel();
+            let (reply, response) = oneshot::channel();
+            let runtime = tokio::runtime::Handle::current().id();
+            let call = children
+                .start_thread(move || -> Outcome {
+                    assert_eq!(tokio::runtime::Handle::current().id(), runtime);
+                    request.send(()).unwrap();
+                    Ok(response.blocking_recv().unwrap())
+                })
+                .unwrap();
+            tokio::time::timeout(WAIT, requested)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut drain = Box::pin(children.drain());
+            pending_once(&mut drain).await;
+            assert_eq!(
+                children.start(|| -> Outcome { Ok(0) }).err(),
+                Some(ChildRefused::Full)
+            );
+            let value = tokio::time::timeout(WAIT, tokio::task::spawn_blocking(|| 42))
+                .await
+                .unwrap()
+                .unwrap();
+            reply.send(value).unwrap();
+            assert_eq!(
+                tokio::time::timeout(WAIT, call.wait())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap(),
+                42
+            );
+            tokio::time::timeout(WAIT, drain).await.unwrap().unwrap();
+        });
+}
+
+#[tokio::test]
+async fn independent_worker_survives_timeout_and_interrupted_drain_with_its_failure() {
+    let children = BlockingChildren::new("independent", 1).unwrap();
+    let owner = Arc::new(());
+    let captured = owner.clone();
+    let (started, running) = oneshot::channel();
+    let (release, held) = mpsc::channel();
+    let call = children
+        .start_thread(move || -> Outcome {
+            let _owner = captured;
+            started.send(()).unwrap();
+            held.recv_timeout(WAIT).unwrap();
+            Err(ChildFailure::Failed(OriginalFailure(41).into()))
+        })
+        .unwrap();
+    tokio::time::timeout(WAIT, running).await.unwrap().unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), call.wait())
+            .await
+            .is_err()
+    );
+    let mut drain = Box::pin(children.drain());
+    pending_once(&mut drain).await;
+    drop(drain);
+    assert_eq!(children.running(), 1);
+    assert_eq!(Arc::strong_count(&owner), 2);
+    assert_eq!(
+        children.start_thread(|| -> Outcome { Ok(0) }).err(),
+        Some(ChildRefused::Full)
+    );
+    release.send(()).unwrap();
+    let failure = tokio::time::timeout(WAIT, children.drain())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(Arc::strong_count(&owner), 1);
+    assert_eq!(
+        failure.issues()[0]
+            .error()
+            .downcast_ref::<OriginalFailure>()
+            .unwrap()
+            .0,
+        41
+    );
+    let repeated = children.drain().await.unwrap_err();
+    assert!(DrainIssueRef::ptr_eq(
+        &failure.issues()[0],
+        &repeated.issues()[0]
+    ));
+    assert_eq!(
+        children.start_thread(|| -> Outcome { Ok(0) }).err(),
+        Some(ChildRefused::Full)
+    );
+}
+
+#[tokio::test]
+async fn independent_worker_panic_retains_its_original_payload_with_or_without_a_caller() {
+    for claimed in [true, false] {
+        let children = BlockingChildren::new("independent", 1).unwrap();
+        let payload = Arc::new(());
+        let original = payload.clone();
+        let call = children
+            .start_thread(move || -> Outcome { std::panic::panic_any(original) })
+            .unwrap();
+        if claimed {
+            assert!(
+                tokio::time::timeout(WAIT, call.wait())
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+        } else {
+            drop(call);
+        }
+        let failure = tokio::time::timeout(WAIT, children.drain())
+            .await
+            .unwrap()
+            .unwrap_err();
+        let panic = failure.issues()[0]
+            .error()
+            .downcast_ref::<ThreadPanic>()
+            .unwrap();
+        let retained = panic._original.lock().unwrap();
+        assert!(Arc::ptr_eq(
+            &payload,
+            retained.downcast_ref::<Arc<()>>().unwrap()
+        ));
+    }
+}
+
+#[tokio::test]
+async fn spawn_refusal_leaves_the_slot_free_and_sealing_blocks_independent_workers() {
+    let children = BlockingChildren::new("independent", 1).unwrap();
+    let refused =
+        children.start_with::<u64, anyhow::Error>(|_| Err(std::io::ErrorKind::WouldBlock.into()));
+    assert_eq!(refused.err(), Some(ChildRefused::Full));
+    assert_eq!(children.running(), 0);
+    let call = children
+        .start_thread(|| -> Outcome { Err(ChildFailure::Stopped(anyhow::anyhow!("cancelled"))) })
+        .unwrap();
+    drop(call);
+    children.seal();
+    assert_eq!(
+        children
+            .start_thread(|| -> Outcome { panic!("sealed") })
+            .err(),
+        Some(ChildRefused::Sealed)
+    );
+    tokio::time::timeout(WAIT, children.drain())
+        .await
+        .unwrap()
+        .unwrap();
+}

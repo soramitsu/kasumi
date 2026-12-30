@@ -397,7 +397,7 @@ impl Database {
             // inner child can coexist; both spend this real metadata slice.
             .and_then(|bytes| bytes.checked_add(reader_bytes))
             .ok_or_else(query_workspace_overflow)?;
-        let stream_bytes = 96u64 << 20;
+        let stream_bytes = (96u64 << 20) + kasumi_serving::INDEPENDENT_WORKER_STACK_BYTES as u64;
         let total = stream_bytes
             .checked_add(source_bytes)
             .and_then(|bytes| {

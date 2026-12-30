@@ -1,6 +1,7 @@
 //! Process-local custody owns exact child handles; completion cells have no
 //! structural task/runtime back-reference. Original opaque panic payloads may
 //! themselves contain resources; retaining them does not prove resource release.
+use crate::blocking_children::Child;
 use anyhow::{Context, Result, ensure};
 use kasumi_types::{
     SharedBudgetCharge,
@@ -14,10 +15,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tokio::{
-    sync::{Mutex as AsyncMutex, Notify},
-    task::JoinHandle,
-};
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 use uuid::Uuid;
 
 /// Bounded metadata reservation, including child-task and join bookkeeping.
@@ -149,7 +147,7 @@ pub(crate) struct SpawnPause {
 struct Custody {
     id: Uuid,
     cell: Arc<BackgroundWork>,
-    task: AsyncMutex<Option<JoinHandle<Result<()>>>>,
+    task: AsyncMutex<Option<Child<Result<()>>>>,
 }
 fn custody() -> &'static Mutex<BTreeMap<Uuid, Arc<Custody>>> {
     static OWNERS: OnceLock<Mutex<BTreeMap<Uuid, Arc<Custody>>>> = OnceLock::new();
@@ -158,8 +156,8 @@ fn custody() -> &'static Mutex<BTreeMap<Uuid, Arc<Custody>>> {
 impl Custody {
     fn publish(
         &self,
-        task: &mut Option<JoinHandle<Result<()>>>,
-        result: std::result::Result<Result<()>, tokio::task::JoinError>,
+        task: &mut Option<Child<Result<()>>>,
+        result: Result<Result<()>>,
     ) -> DrainResult {
         // The exact handle has just returned Ready. Preserve its original error
         // and publish its terminal state synchronously, before any later await.
@@ -171,7 +169,7 @@ impl Custody {
                 self.cell.closed.store(true, Ordering::Release);
             }
             Err(error) => {
-                state.report.record("background worker", 0, error.into());
+                state.report.record("background worker", 0, error);
                 self.cell.closed.store(true, Ordering::Release);
             }
         }
@@ -201,14 +199,14 @@ impl Custody {
             return;
         }
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        if let std::task::Poll::Ready(result) = std::pin::Pin::new(child).poll(&mut context) {
+        if let std::task::Poll::Ready(result) = child.poll(&mut context) {
             let _ = self.publish(&mut task, result);
         }
     }
     async fn join(&self) -> DrainResult {
         let mut task = self.task.lock().await;
         if let Some(child) = task.as_mut() {
-            let result = child.await;
+            let result = std::future::poll_fn(|cx| child.poll(cx)).await;
             return self.publish(&mut task, result);
         }
         self.cell.snapshot().unwrap_or_else(|| {
@@ -245,10 +243,10 @@ impl BackgroundWork {
     ) -> Result<()> {
         self.start_child(
             |executor| {
-                executor.spawn(async move {
+                Ok(Child::Pool(executor.spawn(async move {
                     task.await;
                     Ok(())
-                })
+                })))
             },
             budget,
         )
@@ -260,11 +258,25 @@ impl BackgroundWork {
         task: impl FnOnce() -> Result<()> + Send + 'static,
         budget: &BackgroundWorkBudget,
     ) -> Result<()> {
-        self.start_child(|executor| executor.spawn_blocking(task), budget)
+        self.start_child(
+            |executor| Ok(Child::Pool(executor.spawn_blocking(task))),
+            budget,
+        )
     }
+
+    /// Retain a bounded producer's native join handle when its async consumer
+    /// must use the runtime's blocking pool. The caller funds the thread stack.
+    pub fn start_thread_result(
+        self: &Arc<Self>,
+        task: impl FnOnce() -> Result<()> + Send + 'static,
+        budget: &BackgroundWorkBudget,
+    ) -> Result<()> {
+        self.start_child(|_| Child::thread(task), budget)
+    }
+
     fn start_child(
         self: &Arc<Self>,
-        launch: impl FnOnce(&tokio::runtime::Handle) -> JoinHandle<Result<()>>,
+        launch: impl FnOnce(&tokio::runtime::Handle) -> std::io::Result<Child<Result<()>>>,
         budget: &BackgroundWorkBudget,
     ) -> Result<()> {
         let executor = tokio::runtime::Handle::try_current()?;
@@ -279,7 +291,7 @@ impl BackgroundWork {
             !owners.contains_key(&id),
             "background custody identity collision"
         );
-        state.slot = Some(budget.reserve()?);
+        let slot = budget.reserve()?;
         #[cfg(test)]
         if let Some(pause) = self.before_spawn.lock().unwrap().take() {
             pause.entered.notify_one();
@@ -288,8 +300,9 @@ impl BackgroundWork {
         let owner = Arc::new(Custody {
             id,
             cell: self.clone(),
-            task: AsyncMutex::new(Some(launch(&executor))),
+            task: AsyncMutex::new(Some(launch(&executor)?)),
         });
+        state.slot = Some(slot);
         state.phase = Phase::Running;
         state.custody = Some(id);
         owners.insert(id, owner);
