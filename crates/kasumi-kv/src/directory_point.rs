@@ -88,6 +88,14 @@ impl PreparedDirectory {
     }
 }
 
+// Fit both routes under the ordinary point traversal's single bounds grant.
+// Separators longer than this use the full-size traversal below.
+const PAIR_KEY_BYTES: usize = 1024;
+type PairBounds = BoundsStorage<PAIR_KEY_BYTES>;
+const _: () = assert!(
+    2 * std::mem::size_of::<(PairBounds, DirectoryPageRef)>() <= std::mem::size_of::<Bounds>()
+);
+
 impl DirectoryReader<'_> {
     /// A non-prepared lookup with no retained table proof can usually answer
     /// both questions from the same leaf. Reuse one page even on a split.
@@ -109,6 +117,12 @@ impl DirectoryReader<'_> {
         let _workspace = reserve(&self.admission, std::mem::size_of::<Bounds>())?;
         let mut buffer = PageBuffer::new(&self.admission)?;
         let row = DirectoryKey::row(table, key);
+        if root.height == 2
+            && row.encoded_len() <= PAIR_KEY_BYTES
+            && let Some(value) = self.try_get_row_pair(root, reference, marker, row, &mut buffer)?
+        {
+            return Ok(value);
+        }
         let mut marker_found = false;
         let value =
             self.with_floor_leaf(root, marker, false, reference, &mut buffer, |page, info| {
@@ -134,6 +148,54 @@ impl DirectoryReader<'_> {
             Some(value) => Ok(value),
             None => self.get_in(root, row, reference, &mut buffer),
         }
+    }
+
+    /// Resolve both leaves from one validated branch. The outer None
+    /// declines the shortcut before any leaf read. The marker's exclusive
+    /// upper bound also covers the gap after its last stored key.
+    fn try_get_row_pair(
+        &self,
+        root: DirectoryRoot,
+        reference: DirectoryPageRef,
+        marker: DirectoryKey<'_>,
+        row: DirectoryKey<'_>,
+        buffer: &mut [u8],
+    ) -> Result<Option<Option<DirectoryValue>>, CoreError> {
+        let mut marker_bounds = PairBounds::root(root);
+        let mut row_bounds = PairBounds::root(root);
+        let (branch, info) = self.view(buffer, root, reference, &marker_bounds)?;
+        let Some((index, at)) = info.floor_child(&branch, marker, false)? else {
+            return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
+        };
+        let Some(marker_ref) = marker_bounds.try_child_at(&branch, info, index, at)? else {
+            return Ok(None);
+        };
+        let row_ref = if marker_bounds.upper_len == 0
+            || row < decode_key(&marker_bounds.upper[..marker_bounds.upper_len])?.0
+        {
+            None
+        } else {
+            let Some((index, at)) = info.floor_child(&branch, row, false)? else {
+                return Ok(None);
+            };
+            let Some(reference) = row_bounds.try_child_at(&branch, info, index, at)? else {
+                return Ok(None);
+            };
+            Some(reference)
+        };
+        drop(branch);
+        // Never load another leaf on behalf of a missing table.
+        let (leaf, info) = self.view(buffer, root, marker_ref, &marker_bounds)?;
+        if lookup_leaf(&leaf, info, marker)?.is_none() {
+            return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
+        }
+        row.validate()?;
+        let Some(reference) = row_ref else {
+            return lookup_leaf(&leaf, info, row).map(Some);
+        };
+        drop(leaf);
+        let (leaf, info) = self.view(buffer, root, reference, &row_bounds)?;
+        lookup_leaf(&leaf, info, row).map(Some)
     }
 }
 

@@ -963,6 +963,9 @@ impl SegmentGroupBackend for SharedBackend {
     fn read(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<()> {
         self.0.read(file, at, out)
     }
+    fn read_with_len(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<Option<u64>> {
+        self.0.read_with_len(file, at, out)
+    }
     fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()> {
         self.0.write(file, at, bytes)
     }
@@ -1837,6 +1840,15 @@ mod tests {
         fn read(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<()> {
             self.inner.read(file, at, out)
         }
+        fn read_with_len(
+            &self,
+            file: GroupFile,
+            at: u64,
+            out: &mut [u8],
+        ) -> io::Result<Option<u64>> {
+            self.inner.read(file, at, out)?;
+            self.inner.len(file).map(Some)
+        }
         fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()> {
             self.inner.write(file, at, bytes)
         }
@@ -1862,6 +1874,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn retained_backend_forwards_verified_length_and_read_errors() {
+        let file = GroupFile::segment(1);
+        let backend = CountedBackend {
+            inner: InMemoryGroup::new(),
+            closes: Arc::new(AtomicUsize::new(0)),
+            close_behavior: CloseBehavior::Normal,
+        };
+        backend.create(file).unwrap();
+        backend.write(file, 0, &[3, 4, 5]).unwrap();
+        let mut opening = builder().retain_backend(Box::new(backend), DatabaseOpenMode::Create);
+        let shared = opening.backend.as_ref().unwrap();
+        let mut out = [0];
+        assert_eq!(shared.read_with_len(file, 1, &mut out).unwrap(), Some(3));
+        assert_eq!(out, [4]);
+        assert!(shared.read_with_len(file, 3, &mut out).is_err());
+        assert_eq!(opening.close().settlement(), DatabaseOpenSettlement::Closed);
     }
 
     #[test]

@@ -583,8 +583,12 @@ fn join_fragments<B: AsRef<[u8]>>(
                     );
                     match string.encoding {
                         Encoding::Json => output.extend_from_slice(value),
-                        Encoding::LowerHex => append_hex(&mut output, value, b"0123456789abcdef"),
-                        Encoding::UpperHex => append_hex(&mut output, value, b"0123456789ABCDEF"),
+                        Encoding::LowerHex => {
+                            append_hex(&mut output, value, &LOWER_HEX_PAIRS, bytes)?
+                        }
+                        Encoding::UpperHex => {
+                            append_hex(&mut output, value, &UPPER_HEX_PAIRS, bytes)?
+                        }
                         Encoding::Base64 => {
                             let length = base64::encoded_len(value.len(), true)
                                 .context("document base64 length overflow")?;
@@ -610,13 +614,41 @@ fn join_fragments<B: AsRef<[u8]>>(
     Ok(output)
 }
 
-fn append_hex(output: &mut Vec<u8>, bytes: &[u8], alphabet: &[u8; 16]) {
-    // Both the full output capacity and this exact 2:1 expansion were checked
-    // before any source read. Encode into that allocation, without a temporary.
-    for &byte in bytes {
-        output.push(alphabet[usize::from(byte >> 4)]);
-        output.push(alphabet[usize::from(byte & 15)]);
+const LOWER_HEX_PAIRS: [[u8; 2]; 256] = hex_pairs(b"0123456789abcdef");
+const UPPER_HEX_PAIRS: [[u8; 2]; 256] = hex_pairs(b"0123456789ABCDEF");
+
+const fn hex_pairs(alphabet: &[u8; 16]) -> [[u8; 2]; 256] {
+    let mut pairs = [[0; 2]; 256];
+    let mut i = 0;
+    while i < pairs.len() {
+        pairs[i] = [alphabet[i >> 4], alphabet[i & 15]];
+        i += 1;
     }
+    pairs
+}
+
+fn append_hex(
+    output: &mut Vec<u8>,
+    bytes: &[u8],
+    pairs: &[[u8; 2]; 256],
+    limit: usize,
+) -> Result<()> {
+    let length = bytes
+        .len()
+        .checked_mul(2)
+        .context("document hex length overflow")?;
+    let start = output.len();
+    let end = start
+        .checked_add(length)
+        .context("document output length overflow")?;
+    ensure!(end <= limit, "document hex output exceeds bound");
+    // The manifest's full canonical length was reserved before any blob read.
+    output.resize(end, 0);
+    let (dest, _) = output[start..].as_chunks_mut::<2>();
+    for (pair, &byte) in dest.iter_mut().zip(bytes) {
+        *pair = pairs[usize::from(byte)];
+    }
+    Ok(())
 }
 
 #[cfg(test)]

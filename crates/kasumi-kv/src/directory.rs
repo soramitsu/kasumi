@@ -963,6 +963,31 @@ impl PageInfo {
         })
     }
 
+    /// Select a branch entry in a validated page, keeping its byte offset
+    /// so the child bounds can be read without walking to the entry again.
+    fn floor_child(
+        self,
+        page: &[u8],
+        key: DirectoryKey<'_>,
+        exclusive: bool,
+    ) -> Result<Option<(usize, usize)>, CoreError> {
+        #[cfg(feature = "makoto-directory")]
+        if let Some(floor) = makoto::floor(page, &self, key, exclusive) {
+            return Ok(floor.map(|found| (found.index, found.at)));
+        }
+        let mut selected = None;
+        let (indices, mut at) = self.floor_window(page, key, exclusive)?;
+        for index in indices {
+            let (entry, end) = page_entry(page, at, self.used)?;
+            if entry.key > key || (exclusive && entry.key == key) {
+                break;
+            }
+            selected = Some((index, at));
+            at = end;
+        }
+        Ok(selected)
+    }
+
     /// The header's fields, which full validation checked for these bytes.
     fn header(bytes: &[u8], offsets: u64) -> Self {
         Self {
@@ -1244,22 +1269,24 @@ pub(crate) const fn point_page_request_bytes() -> u64 {
     (PageBuffer::payload_request_bytes() + LEASE_ALLOWANCE) as u64
 }
 
-struct Bounds {
-    lower: [u8; MAX_ENCODED_KEY],
+type Bounds = BoundsStorage<MAX_ENCODED_KEY>;
+
+struct BoundsStorage<const K: usize> {
+    lower: [u8; K],
     lower_len: usize,
-    upper: [u8; MAX_ENCODED_KEY],
+    upper: [u8; K],
     upper_len: usize,
     entries: u64,
     level: u8,
     generation: u64,
 }
 
-impl Bounds {
+impl<const K: usize> BoundsStorage<K> {
     fn root(root: DirectoryRoot) -> Self {
         Self {
-            lower: [0; MAX_ENCODED_KEY],
+            lower: [0; K],
             lower_len: 0,
-            upper: [0; MAX_ENCODED_KEY],
+            upper: [0; K],
             upper_len: 0,
             entries: root.entries,
             level: root.height - 1,
@@ -1286,25 +1313,46 @@ impl Bounds {
         index: usize,
         at: usize,
     ) -> Result<DirectoryPageRef, CoreError> {
+        self.try_child_at(bytes, info, index, at)?
+            .ok_or(CoreError::new(crate::CoreErrorCause::Corrupt(
+                "directory separator exceeds key limit",
+            )))
+    }
+
+    /// A compact point route can decline a long separator. The ordinary
+    /// traversal holds the full encoded key limit and always fits valid keys.
+    fn try_child_at(
+        &mut self,
+        bytes: &[u8],
+        info: PageInfo,
+        index: usize,
+        at: usize,
+    ) -> Result<Option<DirectoryPageRef>, CoreError> {
         if index >= info.count {
             return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
                 "directory child index exceeds page",
             )));
         }
         let (entry, end) = page_entry(bytes, at, info.used)?;
-        self.lower_len = entry.key_bytes.len();
-        self.lower[..self.lower_len].copy_from_slice(entry.key_bytes);
+        if entry.key_bytes.len() > K {
+            return Ok(None);
+        }
         // The last child retains its parent's upper limit. Earlier children
         // receive the next sibling's minimum instead.
         if index + 1 < info.count {
             let (next, _) = page_entry(bytes, end, info.used)?;
+            if next.key_bytes.len() > K {
+                return Ok(None);
+            }
             self.upper_len = next.key_bytes.len();
             self.upper[..self.upper_len].copy_from_slice(next.key_bytes);
         }
+        self.lower_len = entry.key_bytes.len();
+        self.lower[..self.lower_len].copy_from_slice(entry.key_bytes);
         self.entries = le_u64(&entry.value[PAGE_REF_BYTES..]);
         self.level = info.level - 1;
         self.generation = info.generation;
-        DirectoryPageRef::decode(&entry.value[..PAGE_REF_BYTES])
+        DirectoryPageRef::decode(&entry.value[..PAGE_REF_BYTES]).map(Some)
     }
 
     fn check(&self, bytes: &[u8], info: PageInfo) -> Result<(), CoreError> {
@@ -1582,12 +1630,12 @@ impl<'a> DirectoryReader<'a> {
 
     /// As `load`, but a page the backend lends is read in place rather than
     /// copied into `buffer`.
-    fn view<'b>(
+    fn view<'b, const K: usize>(
         &self,
         buffer: &'b mut [u8],
         root: DirectoryRoot,
         reference: DirectoryPageRef,
-        bounds: &Bounds,
+        bounds: &BoundsStorage<K>,
     ) -> Result<(PageBytes<'b>, PageInfo), CoreError> {
         let lent = self.lend(buffer, reference)?;
         let check = self.backend.page_check();
@@ -1942,25 +1990,7 @@ impl<'a> DirectoryReader<'a> {
             if info.level == 0 {
                 return visit(page, info);
             }
-            #[cfg(feature = "makoto-directory")]
-            if let Some(floor) = makoto::floor(&page, &info, upper, exclusive) {
-                let Some(found) = floor else {
-                    return Ok(None);
-                };
-                reference = bounds.child_at(&page, info, found.index, found.at)?;
-                continue;
-            }
-            let mut selected = None;
-            let (indices, mut at) = info.floor_window(&page, upper, exclusive)?;
-            for index in indices {
-                let (entry, end) = page_entry(&page, at, info.used)?;
-                if entry.key > upper || (exclusive && entry.key == upper) {
-                    break;
-                }
-                selected = Some((index, at));
-                at = end;
-            }
-            let Some((index, at)) = selected else {
+            let Some((index, at)) = info.floor_child(&page, upper, exclusive)? else {
                 return Ok(None);
             };
             reference = bounds.child_at(&page, info, index, at)?;

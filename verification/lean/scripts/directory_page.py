@@ -63,6 +63,13 @@ CONSTANTS = (
     (DIRECTORY, "const PAGE_REF_BYTES: usize = 48;"),
     (DIRECTORY, "const BRANCH_VALUE_BYTES: usize = PAGE_REF_BYTES + 8;"),
     (DIRECTORY, "const MAX_HEIGHT: usize = 48;"),
+    (DIRECTORY, "const MAX_ENCODED_KEY: usize = KEY_HEADER_BYTES + MAX_TABLE_BYTES + MAX_KEY_BYTES;"),
+    (DIRECTORY, "type Bounds = BoundsStorage<MAX_ENCODED_KEY>;"),
+    (POINT, "const PAIR_KEY_BYTES: usize = 1024;"),
+    (POINT, "type PairBounds = BoundsStorage<PAIR_KEY_BYTES>;"),
+    (POINT, """const _: () = assert!(
+        2 * std::mem::size_of::<(PairBounds, DirectoryPageRef)>() <= std::mem::size_of::<Bounds>()
+    );"""),
     (CORE, "const MAX_TABLE_BYTES: usize = 1024;"),
     (CORE, "const MAX_KEY_BYTES: usize = 4096;"),
     (CORE, "const MAX_VALUE_BYTES: usize = 40 << 20;"),
@@ -443,6 +450,14 @@ PLACES = {
         ("",),
     (DIRECTORY, "const MAX_HEIGHT: usize = 48;"):
         ("pub ( crate )",),
+    (DIRECTORY, "const MAX_ENCODED_KEY: usize = KEY_HEADER_BYTES + MAX_TABLE_BYTES + MAX_KEY_BYTES;"):
+        ("",),
+    (DIRECTORY, "type Bounds = BoundsStorage<MAX_ENCODED_KEY>;"):
+        ("",),
+    (DIRECTORY, "struct BoundsStorage<const K: usize> {"):
+        ("",),
+    (DIRECTORY, "impl<const K: usize> BoundsStorage<K>"):
+        ("",),
     (DIRECTORY, "fn value_bytes(level: u8) -> usize"):
         ("",),
     (DIRECTORY, "impl Ord for DirectoryKey<'_>"):
@@ -472,7 +487,7 @@ PLACES = {
     (DIRECTORY, "impl PageInfo", "fn entry_offset(self, bytes: &[u8], index: usize) -> Result<usize, CoreError>"):
         ("", "impl PageInfo",),
     (DIRECTORY, "fn check(&self, bytes: &[u8], info: PageInfo) -> Result<(), CoreError>"):
-        ("", "impl Bounds",),
+        ("", "impl < const K : usize > BoundsStorage < K >",),
     (DIRECTORY, "fn validate_page("):
         ("",),
     (DIRECTORY, "fn validate_checked_page("):
@@ -483,14 +498,22 @@ PLACES = {
         ("",),
     (DIRECTORY, "fn load("):
         ("", "impl < ' a > DirectoryReader < ' a >",),
-    (DIRECTORY, "fn view<'b>("):
+    (DIRECTORY, "fn view<'b, const K: usize>("):
         ("", "impl < ' a > DirectoryReader < ' a >",),
     (DIRECTORY, "fn nth_entry("):
         ("",),
-    (DIRECTORY, "fn floor_child("):
+    (DIRECTORY, "fn floor_child(bytes: &[u8],"):
         ("",),
+    (DIRECTORY, "fn floor_child(self,"):
+        ("", "impl PageInfo",),
+    (DIRECTORY, "fn root(root: DirectoryRoot) -> Self"):
+        ("", "impl < const K : usize > BoundsStorage < K >",),
+    (DIRECTORY, "fn child("):
+        ("", "impl < const K : usize > BoundsStorage < K >",),
     (DIRECTORY, "fn child_at("):
-        ("", "impl Bounds",),
+        ("", "impl < const K : usize > BoundsStorage < K >",),
+    (DIRECTORY, "fn try_child_at("):
+        ("", "impl < const K : usize > BoundsStorage < K >",),
     (DIRECTORY, "fn get_in("):
         ("", "impl < ' a > DirectoryReader < ' a >",),
     (DIRECTORY, "fn record(&self"):
@@ -545,7 +568,15 @@ PLACES = {
         ("", "impl PreparedDirectory",),
     (POINT, "pub(crate) fn get("):
         ("", "impl PreparedDirectory",),
+    (POINT, "const PAIR_KEY_BYTES: usize = 1024;"):
+        ("",),
+    (POINT, "type PairBounds = BoundsStorage<PAIR_KEY_BYTES>;"):
+        ("",),
+    (POINT, "const _: () = assert!("):
+        ("",),
     (POINT, "pub(crate) fn get_row("):
+        ("", "impl DirectoryReader < ' _ >",),
+    (POINT, "fn try_get_row_pair("):
         ("", "impl DirectoryReader < ' _ >",),
     (POINT, "pub(super) fn lookup_leaf("):
         ("",),
@@ -582,20 +613,27 @@ CALLERS = {
     (DIRECTORY, "fn validate_resident_page("): "bcf5265e90c4f96e",
     (DIRECTORY, "fn validate_into("): "425bddbd33d57b89",
     (DIRECTORY, "fn load("): "0fafbafc275b8f06",
-    (DIRECTORY, "fn view<'b>("): "3c9bfe2c5ac54285",
+    (DIRECTORY, "fn view<'b, const K: usize>("): "3c9bfe2c5ac54285",
     (DIRECTORY, "fn nth_entry("): "6e3a782bf08a3a45",
-    (DIRECTORY, "fn floor_child("): "795d114c5949317b",
-    (DIRECTORY, "fn child_at("): "fe50913a10b91846",
+    # Successor search defaults to child zero. Point and predecessor
+    # traversal must preserve no-floor and the requested exclusivity.
+    (DIRECTORY, "fn floor_child(bytes: &[u8],"): "795d114c5949317b",
+    (DIRECTORY, "fn floor_child(self,"): "0bbea1d23bbd1c7c",
+    (DIRECTORY, "fn root(root: DirectoryRoot) -> Self"): "2785b08d9b605b01",
+    (DIRECTORY, "fn child("): "beef6f6338bd1a85",
+    (DIRECTORY, "fn child_at("): "e4082fecef4236e0",
+    (DIRECTORY, "fn try_child_at("): "3257258e764c6f1f",
     (DIRECTORY, "fn get_in("): "8a37c9c5f152a7c3",
     (DIRECTORY, "fn record(&self"): "43955a66f4a3586d",
     (DIRECTORY, "fn record_at("): "126cc17f3233725d",
     (DIRECTORY, "pub(crate) fn previous("): "967727806563acfd",
     (DIRECTORY, "fn with_previous_leaf<T>("): "3c8010a6f6af35a6",
-    (DIRECTORY, "fn with_floor_leaf<T>("): "128b19cfafdae804",
+    (DIRECTORY, "fn with_floor_leaf<T>("): "d3e9186468864e59",
     (DIRECTORY, "pub(crate) fn next("): "257b427858a5e1cc",
     (POINT, "pub(crate) fn new("): "993e6e756887bab6",
     (POINT, "pub(crate) fn get("): "57b73e57a4e8392e",
-    (POINT, "pub(crate) fn get_row("): "11e9842626279397",
+    (POINT, "pub(crate) fn get_row("): "fe3621bd332e38d4",
+    (POINT, "fn try_get_row_pair("): "9e13db02dcd08fc2",
     (POINT, "pub(super) fn lookup_leaf("): "a29e17ced02f6f9d",
     (ORDINAL, "pub(crate) fn at_ordinal("): "ecb5a6e9e333d885",
     (ORDINAL, "pub(crate) fn ordinal_after("): "5eb83cb6c7cab626",
@@ -1497,12 +1535,15 @@ RECEIVERS = {
     (DIRECTORY, "DirectoryKey::encoded_len"): "8c91a42d49ac5601",
     (DIRECTORY, "DirectoryKey::validate"): "3e3986115dc266a2",
     (DIRECTORY, "PageInfo::entry_offset"): "21e792b80de57809",
-    (DIRECTORY, "Bounds::check"): "65b0b0af061e9d64",
-    (DIRECTORY, "Bounds::child"): "fe6cbddb43ff2cec",
-    (DIRECTORY, "Bounds::child_at"): "a4c96f8bd5623d83",
+    (DIRECTORY, "BoundsStorage::root"): "1a4fdd3d03a62a13",
+    (DIRECTORY, "BoundsStorage::check"): "851ae2f34b81e294",
+    (DIRECTORY, "BoundsStorage::child"): "7cff5c111fac7689",
+    (DIRECTORY, "BoundsStorage::child_at"): "4cc28fd4c8249d4f",
+    (DIRECTORY, "BoundsStorage::try_child_at"): "8c185c93fe85af0e",
     (DIRECTORY, "fresh_child"): "1b7227bd1b625991",
     (DIRECTORY, "nth_entry"): "db92a32cfd764d2d",
     (DIRECTORY, "floor_child"): "40a7bb67de19629d",
+    (DIRECTORY, "PageInfo::floor_child"): "bf159f7fa949c1e6",
     (DIRECTORY, "validate_page"): "d4664550dc66e868",
     (DIRECTORY, "validate_checked_page"): "7d5d95c222b69b3c",
     (DIRECTORY, "validate_entries"): "26617ca101ba3479",
@@ -1513,12 +1554,12 @@ RECEIVERS = {
     # the entire forwarding macro and all three impls that expand it.
     (DIRECTORY, "page_check"): "926a546e81899d6f",
     (DIRECTORY, "DirectoryReader::load"): "590c9a4ade4161a2",
-    (DIRECTORY, "DirectoryReader::view"): "e68e7253ef4e7775",
+    (DIRECTORY, "DirectoryReader::view"): "d820e67b9dcd4b46",
     (DIRECTORY, "DirectoryReader::get_in"): "130d5460e82a8a39",
     (DIRECTORY, "DirectoryReader::record_at"): "7e297c0d3569e40d",
     (DIRECTORY, "DirectoryReader::previous"): "c3a72670ca341b3d",
     (DIRECTORY, "DirectoryReader::with_previous_leaf"): "746cd5d85ea79ab5",
-    (DIRECTORY, "DirectoryReader::with_floor_leaf"): "1aefe639d6c76701",
+    (DIRECTORY, "DirectoryReader::with_floor_leaf"): "6c9cac2906e2264e",
     (DIRECTORY, "DirectoryReader::next"): "73f72bcd94fcab70",
     (ORDINAL, "DirectoryReader::at_ordinal"): "5fcd66e233043661",
     (ORDINAL, "DirectoryReader::ordinal_after"): "3e5886d6f851e15f",
@@ -1527,7 +1568,8 @@ RECEIVERS = {
     # validated page. Pin the lifetime of the samples with the page bytes.
     (POINT, "PreparedDirectory::new"): "a694b20d829aff0d",
     (POINT, "PreparedDirectory::get"): "3f88154bfd51ffe0",
-    (POINT, "DirectoryReader::get_row"): "86156389f6594cdb",
+    (POINT, "DirectoryReader::get_row"): "637e6bfb46306d53",
+    (POINT, "DirectoryReader::try_get_row_pair"): "66962c9aeb6f9cc5",
     (POINT, "lookup_leaf"): "d9066617f4e6c295",
     (PATHS, "Paths::apply"): "d1982b8fccede890",
     (PATHS, "Paths::plan"): "c3cf90adf030c4dc",
@@ -1562,8 +1604,8 @@ STATEMENTS_OF_CALLERS = {
     (CRATE, ""): "896bbaea2fddfa21",
 }
 SCOPES = {
-    DIRECTORY: "bdd605e573984cd3",
-    POINT: "3b29feb2814276c4",
+    DIRECTORY: "83d7ea2c9dedf985",
+    POINT: "47d571239c02e992",
     ORDINAL: "3d2416f22ac1a21f",
     LEAF: "e34d43d2c667be6e",
     UPDATE: "a397d1597750ca72",
@@ -1576,7 +1618,8 @@ PACKAGED = Package(
     forwarded={CARGO: ["dep:cc"]}, elsewhere=((CARGO, "bench", "required-features"),),
     calls=("makoto", '"makoto-directory"', "PageCheck", "validate_page", "validate_checked_page",
            "validate_resident_page", "validate_into", "validate_entries", "validated", "record_validated",
-           "bounds.check", "Bounds::root(root).check", "with_floor_leaf", "lookup_leaf", "first_path"),
+           "bounds.check", "Bounds::root(root).check", "with_floor_leaf", "lookup_leaf", "first_path",
+           "floor_child", "try_child_at", "try_get_row_pair"),
     whole=(BINDING, SHADOW, TESTS, BENCHMARKS, HARNESS, RUNNER),
     receivers=RECEIVERS, statements=STATEMENTS_OF_CALLERS, scopes=SCOPES,
     namespace=NAMESPACE, modules=STATEMENTS,
@@ -1773,6 +1816,16 @@ MUTATIONS = (
     (DIRECTORY, "key.row.is_none() || self.count < 16", "key.row.is_none() || self.count < 4"),
     (DIRECTORY, "if exclusive { probe < key } else { probe <= key }", "if exclusive { probe <= key } else { probe < key }"),
     (DIRECTORY, "floor.map_or((0, HEADER_BYTES),", "floor.map_or((1, HEADER_BYTES),"),
+    (DIRECTORY, "floor.map(|found| (found.index, found.at))", "floor.map(|found| (found.index, HEADER_BYTES))"),
+    (DIRECTORY, "self.floor_window(page, key, exclusive)", "self.floor_window(page, key, false)"),
+    (DIRECTORY, "info.floor_child(&page, upper, exclusive)", "info.floor_child(&page, upper, false)"),
+    (DIRECTORY, "type Bounds = BoundsStorage<MAX_ENCODED_KEY>", "type Bounds = BoundsStorage<1024>"),
+    (DIRECTORY, "if next.key_bytes.len() > K", "if next.key_bytes.len() >= K"),
+    (DIRECTORY, "self.upper_len = next.key_bytes.len()", "self.upper_len = 0"),
+    (POINT, "type PairBounds = BoundsStorage<PAIR_KEY_BYTES>", "type PairBounds = Bounds"),
+    (POINT, "row.encoded_len() <= PAIR_KEY_BYTES", "row.encoded_len() > PAIR_KEY_BYTES"),
+    (POINT, "row < decode_key(&marker_bounds.upper", "row <= decode_key(&marker_bounds.upper"),
+    (POINT, "self.view(buffer, root, reference, &row_bounds)", "self.view(buffer, root, reference, &marker_bounds)"),
     (DIRECTORY, "self.with_floor_leaf(root, key, false,", "self.with_floor_leaf(root, key, true,"),
     (DIRECTORY, "self.with_floor_leaf(root, upper, exclusive,", "self.with_floor_leaf(root, upper, false,"),
     (POINT, "found.at + key.encoded_len()", "found.at + key.encoded_len() + 8"),
@@ -1864,6 +1917,10 @@ EDITS = {
         ((DIRECTORY, "(**self).page_check()", "PageCheck::Digest"),),
         ((PAGE_CACHE, "self.cached.page_check()", "PageCheck::Digest"),),
         ((DIRECTORY, "    return makoto::validate(bytes, root);", "    return validate_entries(bytes, root);"),),
+        ((DIRECTORY, "makoto::floor(page, &self, key, exclusive)", "makoto::floor(page, &self, key, false)"),),
+        ((DIRECTORY, "makoto::floor(bytes, &info, key, false)", "makoto::floor(bytes, &info, key, true)"),),
+        ((POINT, "info.floor_child(&branch, row, false)", "info.floor_child(&branch, row, true)"),),
+        ((POINT, "if lookup_leaf(&leaf, info, marker)?.is_none()", "if false"),),
         ((POINT, "makoto::floor(page, &info, key, false)", "makoto::floor(page, &info, key, true)"),),
         ((POINT, "marker_found = lookup_leaf(&page, info, marker)?.is_some();", "marker_found = true;"),),
         ((POINT, "cursor.leaf = None;\n            reader.with_floor_leaf", "reader.with_floor_leaf"),),
@@ -1878,6 +1935,11 @@ EDITS = {
           "    #[cfg(not(any(test, feature = \"test-utils\")))]\n    true\n"),),
     ),
     "reviewed text beside or inside other code": (
+        ((DIRECTORY, "impl<const K: usize> BoundsStorage<K> {",
+          "#[cfg(any())]\nimpl<const K: usize> BoundsStorage<K> {"),),
+        ((DIRECTORY, "    fn floor_child(\n        self,", "    #[cfg(any())]\n    fn floor_child(\n        self,"),),
+        ((POINT, "    fn try_get_row_pair(", "    #[cfg(any())]\n    fn try_get_row_pair("),),
+        ((POINT, "const _: () = assert!(", "#[cfg(any())]\nconst _: () = assert!("),),
         ((DIRECTORY, "impl<T: DirectoryBackend + ?Sized> DirectoryBackend for Arc<T> {",
           "#[cfg(any())]\nimpl<T: DirectoryBackend + ?Sized> DirectoryBackend for Arc<T> {"),),
         ((DIRECTORY, "macro_rules! forward_directory_backend",

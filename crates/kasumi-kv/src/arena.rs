@@ -370,7 +370,7 @@ impl DirectoryBackend for DirectoryArenaBackend {
             .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))?;
         // The owner may have expired while this reader waited for scratch.
         check_owner(&self.admission)?;
-        self.backend.read(file, 0, &mut header.header)?;
+        let observed_len = self.backend.read_with_len(file, 0, &mut header.header)?;
         if !checked {
             check_owner(&self.admission)?;
         }
@@ -395,10 +395,17 @@ impl DirectoryBackend for DirectoryArenaBackend {
         } else {
             Some(header)
         };
-        let len = self.backend.len(file)?;
-        if !checked {
-            check_owner(&self.admission)?;
-        }
+        // A verified length belongs only to this read. The payload read
+        // below still verifies its own range and owner.
+        let len = if let Some(len) = observed_len {
+            len
+        } else {
+            let len = self.backend.len(file)?;
+            if !checked {
+                check_owner(&self.admission)?;
+            }
+            len
+        };
         if len < at + stored_bytes as u64 || len > ARENA_BYTES {
             return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
                 "directory arena length is invalid",
@@ -803,6 +810,7 @@ mod tests {
             inner: group,
             admission,
             expire: Mutex::new(None),
+            read_len: None,
             effects: Mutex::new(Vec::new()),
         });
         arena.backend = BackendRef::Original(
@@ -1290,6 +1298,7 @@ mod tests {
         inner: InMemoryGroup,
         admission: Arc<Admission>,
         expire: Mutex<Option<Effect>>,
+        read_len: Option<u64>,
         effects: Mutex<Vec<Effect>>,
     }
 
@@ -1351,6 +1360,15 @@ mod tests {
                 self.inner.read(file, at, out),
             )
         }
+        fn read_with_len(
+            &self,
+            file: GroupFile,
+            at: u64,
+            out: &mut [u8],
+        ) -> io::Result<Option<u64>> {
+            self.read(file, at, out)?;
+            Ok(self.read_len)
+        }
         fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()> {
             self.observed(
                 if at == 0 {
@@ -1396,6 +1414,7 @@ mod tests {
                     inner: group,
                     admission,
                     expire: Mutex::new(Some(effect)),
+                    read_len: None,
                     effects: Mutex::new(Vec::new()),
                 });
                 arena.backend = BackendRef::Original(
@@ -1436,6 +1455,7 @@ mod tests {
                 inner: group,
                 admission,
                 expire: Mutex::new(Some(effect)),
+                read_len: None,
                 effects: Mutex::new(Vec::new()),
             });
             arena.backend = BackendRef::Original(
@@ -1468,6 +1488,7 @@ mod tests {
                 inner: group,
                 admission,
                 expire: Mutex::new(Some(effect)),
+                read_len: None,
                 effects: Mutex::new(Vec::new()),
             });
             arena.backend = BackendRef::Original(
@@ -1478,6 +1499,53 @@ mod tests {
                 matches!(&(arena.read_page(reference, &mut bytes)), Err(native_error) if matches!(native_error.rejected_cause(), Some(crate::CoreErrorCause::OwnerFailed)))
             );
             assert_eq!(*backend.effects.lock().unwrap(), read_effects[..=index]);
+        }
+    }
+
+    #[test]
+    fn header_length_skips_only_the_separate_length_call_and_checks_both_bounds() {
+        use crate::checked_group::CheckedGroup;
+        use crate::native_backend::OriginalBackend;
+
+        let (group, _, admission, mut arena) = setup();
+        let reference = arena.append_page(&[3; DIRECTORY_PAGE_BYTES]).unwrap();
+        let file = GroupFile::directory(reference.arena_id);
+        let len = group.len(file).unwrap();
+        for read_len in [None, Some(len), Some(len - 1), Some(ARENA_BYTES + 1)] {
+            let backend = Arc::new(ExpiringGroup {
+                inner: group.clone(),
+                admission: admission.clone(),
+                expire: Mutex::new(None),
+                read_len,
+                effects: Mutex::new(Vec::new()),
+            });
+            arena.backend = BackendRef::Checked(NativeOwnedArc::new(CheckedGroup::new(
+                OriginalBackend::component_fixture(backend.clone()),
+                admission.clone(),
+            )));
+            let mut bytes = [0; DIRECTORY_PAGE_BYTES];
+            let result = arena.read_page(reference, &mut bytes);
+            let effects = backend.effects.lock().unwrap();
+            if read_len.is_some_and(|observed| observed != len) {
+                assert!(matches!(
+                    result.unwrap_err().rejected_cause(),
+                    Some(crate::CoreErrorCause::Corrupt(
+                        "directory arena length is invalid"
+                    ))
+                ));
+                assert_eq!(*effects, [Effect::HeaderRead]);
+            } else {
+                result.unwrap();
+                assert_eq!(bytes, [3; DIRECTORY_PAGE_BYTES]);
+                if read_len.is_some() {
+                    assert_eq!(*effects, [Effect::HeaderRead, Effect::PageRead]);
+                } else {
+                    assert_eq!(
+                        *effects,
+                        [Effect::HeaderRead, Effect::Length, Effect::PageRead]
+                    );
+                }
+            }
         }
     }
 
@@ -1708,6 +1776,7 @@ mod tests {
                 inner: InMemoryGroup::new(),
                 admission: concrete.clone(),
                 expire: Mutex::new(Some(effect)),
+                read_len: None,
                 effects: Mutex::new(Vec::new()),
             };
             if matches!(

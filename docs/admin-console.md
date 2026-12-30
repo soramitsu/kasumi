@@ -41,12 +41,21 @@ The top of the page names the identity that the open page uses. With a profile
 that names several members, choose the node there too.
 The console never forwards a request to another node by itself. When a request
 needs a leader that is on another node, the page offers a button that switches to
-it.
+it. If the chosen node does not answer at all, the console asks the profile's other
+nodes who leads now. Unsaved edits stay when you switch.
 
 On a replicated deployment, only the node that leads Control reports its health,
-accepts a compaction, and serves the service audit log and credential lookups.
-The overview therefore works on that node only; the others answer
-`CONTROL_QUORUM`. See [Protected node observations](observability.md).
+accepts a compaction, and serves the service audit log. The overview therefore
+works on that node only; the others answer `CONTROL_QUORUM`. See
+[Protected node observations](observability.md). Tokens come from an external
+issuer there, so the Credentials page has nothing to look up or revoke.
+
+A profile names several administrative nodes but only one data address, its
+`native_endpoint`. **Data** always reads documents from that address, whichever
+node is chosen, and Kasumi serves them only while that node leads the tenant. To
+search after a change of leader, keep one profile per node in the directory, each
+with that node's `native_endpoint` and `native_certificate_pin`, and choose the one
+for the leader at the top of the page.
 
 ## What it does
 

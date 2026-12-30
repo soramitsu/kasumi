@@ -18,9 +18,9 @@ const session = {
     const exact = all.filter((x) => x.kind === kind);
     return exact.length ? exact : all.filter((x) => x.kind === "unknown");
   },
-  target({ name, members, tenant, principal, incarnation, data }) {
+  target({ name, members, tenant, principal, incarnation, data, data_endpoint }) {
     const node = members.some((m) => m.node !== null && number(m.node) === number(this.node)) ? this.node : members[0]?.node ?? null;
-    return { instance: this.instance.id, identity: name, node, tenant, principal, incarnation, data };
+    return { instance: this.instance.id, identity: name, node, tenant, principal, incarnation, data, data_endpoint, nodes: members.map((m) => m.node).filter((id) => id !== null) };
   },
   as(name) { return this.target(this.instance.identities.find((x) => x.name === name)); },
   control() {
@@ -115,6 +115,8 @@ async function render(moving = true) {
       if (mine !== turn) return;
       if (error.code === "CONSOLE_TOKEN") return welcome();
       if (!error.code) console.error(error);
+      if (error.code === "UNREACHABLE") await views.withLeader(error.target, error);
+      if (mine !== turn) return;
       show(body, views.explain(session, error, { again: () => render(false) }));
       if (view.every) schedule(view.every);
     }

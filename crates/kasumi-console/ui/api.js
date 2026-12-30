@@ -48,10 +48,11 @@ export const state = () => send("/api/state");
 export const addInstance = async (path) => (await send("/api/instances/add", { path })).result;
 export const removeInstance = async (instance) => (await send("/api/instances/remove", { instance })).result;
 
-async function call({ instance, identity, node }, operation, input, writes) {
+async function call(target, operation, input, writes) {
+  const { instance, identity, node } = target;
   try { return (await send("/api/call", { instance, identity, node, operation, input }, writes)).result; }
   // The leader Kasumi names can be the node that refused.
-  catch (error) { throw Object.assign(error, { node }); }
+  catch (error) { throw Object.assign(error, { node, target }); }
 }
 
 export const read = (target, operation, input = null) => call(target, operation, input, false);

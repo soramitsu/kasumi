@@ -1,7 +1,7 @@
 // node --test crates/kasumi-console/tests/ui/
 import assert from "node:assert/strict";
 import test from "node:test";
-import { COMMANDS, backupLeaders, commandLeader, elsewhere, sessionActions } from "../../ui/leaders.js";
+import { COMMANDS, backupLeaders, commandLeader, elsewhere, sessionActions, survivor } from "../../ui/leaders.js";
 
 const status = (node_id, leader, control_leader, more) => ({ mode: "replicated", node_id, leader, control_leader, raft_voters: [1, 2, 3], ...more });
 
@@ -11,6 +11,21 @@ test("a refusal never offers the node that refused", () => {
   assert.equal(elsewhere(members, 1, 1), undefined);
   assert.equal(elsewhere(members, 3, 1), undefined, "a node without an endpoint cannot be offered");
   for (const none of [null, undefined]) assert.equal(elsewhere(members, none, 1), undefined);
+});
+
+test("when the chosen node does not answer, the others say who leads", async () => {
+  const asked = [], says = (answers) => async (node) => { asked.push(node); if (answers[node] instanceof Error) throw answers[node]; return answers[node]; };
+  assert.equal(await survivor([1, 2, 3], 1, says({ 2: 3, 3: 3 })), 3);
+  assert.deepEqual(asked, [2, 3], "the lost node is not asked again");
+  assert.equal(await survivor([1, 2, 3], 1, says({ 2: 1, 3: 2 })), 2, "a node that has not noticed yet does not count");
+  assert.equal(await survivor([1, 2, 3], 1, says({ 2: new Error("down"), 3: 3 })), 3);
+  assert.equal(await survivor([1, 2, 3], 1, says({ 2: null, 3: 1 })), null, "during an election");
+  assert.equal(await survivor([1], 1, says({})), null, "a standalone instance has nobody to ask");
+  assert.equal(await survivor([], null, says({})), null, "an administrative client file names no node");
+});
+
+test("a node that hangs does not hold up the others' answer", async () => {
+  assert.equal(await survivor([1, 2, 3], 1, (node) => node === 2 ? new Promise(() => {}) : Promise.resolve(3)), 3);
 });
 
 test("a backup needs one node that leads the tenant and Control", () => {

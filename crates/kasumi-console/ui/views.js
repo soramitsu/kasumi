@@ -7,7 +7,7 @@ import { h, button, badge, code, field, ident, table, json, changes, bytes, coun
 import { draft, keep } from "./drafts.js";
 import { OPERATORS, bare, fieldsOf, fromRows, many, pointer, toRows } from "./filter.js";
 import { canonical, copy, number, parse, print, text } from "./json.js";
-import { COMMANDS, backupLeaders, commandLeader, elsewhere, sessionActions } from "./leaders.js";
+import { COMMANDS, backupLeaders, commandLeader, elsewhere, sessionActions, survivor } from "./leaders.js";
 import { concerns, FIXED, level, limitChanges, limitProblems, losesAdmin, MOST, parseSize, percent, policyChanges, policyProblem, sizeText } from "./review.js";
 
 const mono = (attributes) => h("input", { type: "text", class: "mono", autocomplete: "off", spellcheck: "false", ...attributes });
@@ -38,17 +38,20 @@ function editor(value, { rows = 14, label } = {}) {
 const SETTLED = new Set(["FORBIDDEN", "NO_IDENTITY", "UNSUPPORTED", "NOT_FOUND", "CONSOLE_TOKEN"]);
 /**
  * `known` replaces the general advice for an uncertain outcome and for where to
- * go next. `again` repeats a read that failed.
+ * go next. `again` repeats a read that failed. `reason` replaces the hint where
+ * another node could not help.
  */
-export function explain(session, error, { known, again } = {}) {
-  const leader = known ? undefined : elsewhere(session.members(), error.leader, error.node);
-  const hint = {
+export function explain(session, error, { known, again, reason } = {}) {
+  const leader = known || reason ? undefined : elsewhere(session.members(), error.leader, error.node);
+  const hint = reason ?? {
     FORBIDDEN: "Choose another identity at the top of the page if you have one with this permission.",
     CONSOLE_TOKEN: "",
     CONTROL_QUORUM: leader ? "Only the node that leads Control can confirm a Control administrator. That another node refuses does not mean that it is in trouble."
       : "Control could not confirm this identity with most of its nodes. Check that enough of them are running. During an election this passes by itself.",
     SEALED: /suspended/.test(error.message) && ["Resume it on the ", h("a", { href: "#/operations" }, "Operations page"), " when it should work again."],
-    UNREACHABLE: "Check that the instance is running and that this identity's certificate and token are current.",
+    UNAVAILABLE: leader ? `Only the node that leads can answer this, and node ${leader.node} leads now.`
+      : /quorum/.test(error.message) && "The node could not confirm this with most of the group's nodes. During an election this passes by itself. If it stays, check that enough of them are running.",
+    UNREACHABLE: leader ? `Node ${error.node} does not answer, and node ${leader.node} leads now.` : "Check that the instance is running and that this identity's certificate and token are current.",
   }[error.code];
   return h("div", { class: `failure${error.outcome === "unknown" ? " failure--unknown" : ""}`, role: "alert" }, d.icon("bad"),
     h("div", {}, h("p", {}, h("b", {}, code(error.code ?? "ERROR")), ` ${error.message}`),
@@ -92,11 +95,20 @@ const exactly = (before, after) => h("details", {}, h("summary", {}, "The same c
  * A node that does not lead the group in question often says no more than that
  * the outcome is uncertain. Ask it who does lead, so the page can offer that node.
  * The answer itself names the tenant's leader at most; `leads` picks another one.
+ * A node that does not answer cannot say it, so then the others are asked.
  */
-async function withLeader(target, error, leads) {
+export async function withLeader(target, error, leads) {
+  if (error.asked) return error;
+  const leaderOf = (status) => (leads ? leads(status) : status.leader);
+  if (error.code === "UNREACHABLE") {
+    error.asked = true;
+    error.leader = await survivor(target?.nodes ?? [], target?.node, async (node) => leaderOf(await read({ ...target, node }, "status")));
+    return error;
+  }
   if (!["CONTROL_QUORUM", "UNAVAILABLE", "UNKNOWN_OUTCOME"].includes(error.code) || (!leads && (error.leader ?? null) !== null)) return error;
+  error.asked = true;
   error.leader = null;
-  try { const status = await read(target, "status"); error.leader = leads ? leads(status) : status.leader; } catch { /* no node to offer */ }
+  try { error.leader = leaderOf(await read(target, "status")); } catch { /* no node to offer */ }
   return error;
 }
 
@@ -305,16 +317,17 @@ export const data = {
     const limit = h("input", { type: "number", min: "1", max: "1000", value: state.limit, oninput: () => { state.limit = limit.value; } });
     const scan = d.toggle("Allow fields without an index", state.scan ?? false, (on) => { state.scan = on; });
     const allow = () => { state.scan = scan.querySelector("input").checked = true; run(); };
-    const fail = (error) => {
+    const fail = async (error) => {
       summary.textContent = "";
-      show(results, explain(session, error), error.code === "INDEX_REQUIRED" && !state.scan && actions(button("Allow fields without an index and search again", allow), note("Kasumi then reads documents one by one, up to this tenant's candidate limit.")));
+      const mine = latest, reason = await this.elsewhere(session, error);
+      if (mine === latest) show(results, explain(session, error, { reason }), error.code === "INDEX_REQUIRED" && !state.scan && actions(button("Allow fields without an index and search again", allow), note("Kasumi then reads documents one by one, up to this tenant's candidate limit.")));
     };
     let latest = 0;
     const ask = async (request, control, order) => {
       const mine = ++latest;
       control.classList.add("is-busy");
       try { const first = await read(session.tenant(), "query", request); if (mine === latest) this.rows(session, results, summary, request, first, order); }
-      catch (error) { if (mine === latest) fail(error); }
+      catch (error) { if (mine === latest) await fail(error); }
       finally { control.classList.remove("is-busy"); }
     };
     const run = (event) => {
@@ -372,11 +385,23 @@ export const data = {
         cursor && actions(button("Load more", async ({ currentTarget }) => {
           currentTarget.classList.add("is-busy");
           try { const page = await read(session.tenant(), "query", { ...request, cursor }); rows.push(...page.rows); cursor = page.cursor; draw(true); }
-          catch (error) { currentTarget.classList.remove("is-busy"); results.querySelector(".failure")?.remove(); results.append(explain(session, error)); }
+          catch (error) { const reason = await this.elsewhere(session, error); currentTarget.classList.remove("is-busy"); results.querySelector(".failure")?.remove(); results.append(explain(session, error, { reason })); }
         }))].filter(Boolean);
       if (more) results.replaceChildren(...content); else show(results, content);
     };
     draw();
+  },
+  /**
+   * Why no other node can be offered for a search. A profile names several
+   * administrative nodes but one data address, which the chosen node never changes.
+   */
+  async elsewhere(session, error) {
+    const target = session.tenant();
+    if (target.nodes.length < 2 || !["UNAVAILABLE", "UNREACHABLE"].includes(error.code)) return undefined;
+    let leader = null;
+    try { leader = (await read(target, "status")).leader; } catch { leader = await survivor(target.nodes, target.node, async (node) => (await read({ ...target, node }, "status")).leader); }
+    return ["Documents are read from ", code(target.data_endpoint), ", the only data address in this profile. The node chosen at the top does not change it. ",
+      leader === null ? "No leader of this tenant is known now. During an election this passes by itself." : `Node ${plain(leader)} leads this tenant now. To search, use a profile whose data address is on that node.`];
   },
   document(row) {
     return d.dialog(row.id, () => [facts(["ID", ident(row.id)], ["Version", plain(row.version)], row.score !== null && row.score !== undefined && ["Score", plain(row.score)]), json(row.body)], { wide: true });
@@ -803,6 +828,10 @@ export const credentials = {
   lede: "Look up a credential family, and revoke one that should stop working.",
   async load(session) {
     const target = session.control(), out = h("div", { class: "stack" });
+    // Kasumi keeps credential records only where it issues the tokens itself,
+    // which its configuration allows in standalone mode alone.
+    const { mode } = await read(target, "status").catch(() => ({}));
+    if (mode === "replicated") return [panel(null, h("p", {}, "This is a replicated deployment. Its access tokens come from an external issuer, so Kasumi has no credentials to look up or revoke here. Use the issuer for that."))];
     const id = mono({ required: true, pattern: "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", placeholder: "Credential family ID" });
     const look = async (family, control) => {
       let status;

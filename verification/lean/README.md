@@ -1005,7 +1005,7 @@ The check covers the macro that forwards page validation to each backend,
 the three implementations that use it and the cache view that lends pages.
 It follows point lookups and predecessor scans through their shared descent
 and checks where the point cursor and batch editor reuse validated pages.
-The self-test changes 39 tokens and tries 100 edits in 14 groups plus 77 shared
+The self-test changes 49 tokens and tries 108 edits in 14 groups plus 77 shared
 edits. The check must reject each change in isolation.
 
 The texts were compared with the Lean models by reading. Nothing proves that

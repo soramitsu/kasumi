@@ -4,6 +4,31 @@ use crate::ClientError;
 
 const CHECK_INTERVAL: usize = 1024;
 
+fn plain_string_prefix(input: &[u8]) -> usize {
+    const ONES: u64 = u64::from_ne_bytes([1; 8]);
+    let mut rest = input;
+    while let Some((chunk, tail)) = rest.split_first_chunk::<8>() {
+        let word = u64::from_ne_bytes(*chunk);
+        // Subtraction sets the high bit for bytes below the threshold.
+        // XOR turns a quote or backslash into a zero byte.
+        let below = |bytes: u64, limit: u64| bytes.wrapping_sub(ONES * limit) & !bytes;
+        let stops = below(word, 32)
+            | below(word ^ u64::from_ne_bytes([b'"'; 8]), 1)
+            | below(word ^ u64::from_ne_bytes([b'\\'; 8]), 1);
+        if stops & (ONES << 7) != 0 {
+            break;
+        }
+        rest = tail;
+    }
+    // Borrows can mark neighboring bytes. Find the exact stop in the
+    // suspect word or short tail in input order, independent of endianness.
+    input.len() - rest.len()
+        + rest
+            .iter()
+            .position(|b| matches!(b, 0..=31 | b'"' | b'\\'))
+            .unwrap_or(rest.len())
+}
+
 struct Scan<'a> {
     input: &'a [u8],
     index: usize,
@@ -228,10 +253,7 @@ impl Scan<'_> {
                     let count = if self.call.limits.max_string_bytes - decoded >= window
                         && self.call.limits.max_decoded_bytes - self.charge >= window as u64 * 8
                     {
-                        remaining[..window]
-                            .iter()
-                            .position(|b| matches!(b, 0..=31 | b'"' | b'\\'))
-                            .unwrap_or(window)
+                        plain_string_prefix(&remaining[..window])
                     } else {
                         1
                     };
@@ -445,6 +467,42 @@ mod tests {
         admit(br#"{"x":"\ud83d\ude00","x":-1.25e2}"#, &call).unwrap();
         for input in ["01", "1e", "[1,]", "{\"x\":}", "\"\\ud800\""] {
             assert!(admit(input.as_bytes(), &call).is_err());
+        }
+    }
+
+    fn check_plain_prefix(input: &[u8]) {
+        let expected = input
+            .iter()
+            .position(|&b| b < 32 || b == b'"' || b == b'\\')
+            .unwrap_or(input.len());
+        assert_eq!(plain_string_prefix(input), expected, "{input:?}");
+    }
+
+    #[test]
+    fn plain_prefix_matches_scalar_for_every_byte_and_lane() {
+        for lane in 0..8 {
+            let mut input = [b' '; 25];
+            input[17] = b'\\';
+            for byte in 0..=u8::MAX {
+                input[9 + lane] = byte;
+                check_plain_prefix(&input[1..]);
+            }
+        }
+    }
+
+    #[test]
+    fn plain_prefix_matches_scalar_for_all_window_lengths() {
+        let mut input = "💳ab#]".repeat(CHECK_INTERVAL.div_ceil(8)).into_bytes();
+        check_plain_prefix(&[]);
+        for len in 1..=CHECK_INTERVAL {
+            let window = &mut input[..len];
+            check_plain_prefix(window);
+            let last = window[len - 1];
+            for stop in [0, 31, b'"', b'\\'] {
+                window[len - 1] = stop;
+                check_plain_prefix(window);
+            }
+            window[len - 1] = last;
         }
     }
 

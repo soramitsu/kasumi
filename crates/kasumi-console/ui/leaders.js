@@ -12,6 +12,21 @@ export function elsewhere(members, leader, current) {
 }
 
 /**
+ * Who leads, when the chosen node does not answer: the first leader that one of
+ * the others names. One that has not noticed yet still names the lost node.
+ */
+export async function survivor(nodes, lost, ask) {
+  const others = nodes.map(node).filter((id) => id !== null && id !== node(lost));
+  try {
+    return await Promise.any(others.map(async (id) => {
+      const leader = node(await ask(id));
+      if (leader === null || leader === node(lost)) throw new Error("no new leader yet");
+      return leader;
+    }));
+  } catch { return null; }
+}
+
+/**
  * What a tenant's status says about creating or aborting a backup. Where the
  * same nodes host the tenant and Control, that takes one node that leads both.
  *
