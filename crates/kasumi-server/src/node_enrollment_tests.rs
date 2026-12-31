@@ -1,5 +1,8 @@
 use super::*;
-use kasumi_store::{NodeStore, StorageAccess, test_utils::LocalKeyProvider};
+use kasumi_store::{
+    NodeRetirement, NodeStore, StorageAccess, StorageCensusDisposition,
+    test_utils::LocalKeyProvider,
+};
 
 async fn fixture() -> Result<(tempfile::TempDir, NodeStore, Arc<TenantStore>, Input)> {
     let directory = kasumi_store::test_utils::private_tempdir()?;
@@ -49,6 +52,33 @@ async fn fixture() -> Result<(tempfile::TempDir, NodeStore, Arc<TenantStore>, In
             configuration: Box::new(configuration),
         },
     ))
+}
+
+async fn shutdown_fixture(node: NodeStore, store: Arc<TenantStore>) -> NodeRetirement {
+    store.shutdown().await.unwrap();
+    node.shutdown().await.unwrap();
+    drop(store);
+    node.retire()
+}
+
+async fn close_fixture(node: NodeStore, store: Arc<TenantStore>) {
+    assert_eq!(
+        shutdown_fixture(node, store).await.disposition(),
+        StorageCensusDisposition::Retired
+    );
+}
+
+#[tokio::test]
+async fn enrollment_fixture_retirement_waits_for_the_last_tenant_handle() -> Result<()> {
+    let (_directory, node, store, _input) = fixture().await?;
+    let tenant = store.clone();
+    let owner = node.locator();
+    let mut retirement = shutdown_fixture(node, store).await;
+    assert!(owner.same_owner(&retirement.locator()));
+    assert_eq!(retirement.disposition(), StorageCensusDisposition::Retained);
+    drop(tenant);
+    assert_eq!(retirement.retry(), StorageCensusDisposition::Retired);
+    Ok(())
 }
 
 fn record_genesis(enrollment: &Enrollment, store: &TenantStore, input: &Input) -> Result<()> {
@@ -117,7 +147,7 @@ async fn enrollment_requires_exact_completed_input_and_never_adopts_partial_hist
     store.shutdown().await.unwrap();
     drop(store);
     let reopened = TenantStore::open_existing(
-        node,
+        node.clone(),
         kasumi_engine::SECURITY_TENANT.into(),
         Arc::new(LocalKeyProvider::new([73; 32])),
         StorageAccess::security_audit(),
@@ -125,14 +155,14 @@ async fn enrollment_requires_exact_completed_input_and_never_adopts_partial_hist
     .await?;
     require_complete(&reopened, id, Kind::Data)?;
     assert_eq!(records(&reopened)?, completed);
-    reopened.shutdown().await.unwrap();
+    close_fixture(node, reopened).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn missing_or_substituted_enrollment_records_fail_without_logical_mutation() -> Result<()> {
     for corruption in [0, 1, 2] {
-        let (_directory, _node, store, input) = fixture().await?;
+        let (_directory, node, store, input) = fixture().await?;
         let (_, id) = input.identity();
         let enrollment = Enrollment::begin(&store, &input)?;
         record_genesis(&enrollment, &store, &input)?;
@@ -147,7 +177,7 @@ async fn missing_or_substituted_enrollment_records_fail_without_logical_mutation
         assert!(require_complete(&store, id, Kind::Data).is_err());
         assert!(Enrollment::begin(&store, &input).is_err());
         assert_eq!(records(&store)?, before);
-        store.shutdown().await.unwrap();
+        close_fixture(node, store).await;
     }
     Ok(())
 }
@@ -155,7 +185,7 @@ async fn missing_or_substituted_enrollment_records_fail_without_logical_mutation
 #[tokio::test]
 async fn completed_genesis_requires_all_tenant_records_and_rejects_the_old_head_format()
 -> Result<()> {
-    let (_directory, _node, store, input) = fixture().await?;
+    let (_directory, node, store, input) = fixture().await?;
     let (_, id) = input.identity();
     let enrollment = Enrollment::begin(&store, &input)?;
     assert!(enrollment.complete(&store).is_err());
@@ -181,14 +211,14 @@ async fn completed_genesis_requires_all_tenant_records_and_rejects_the_old_head_
     let before = records(&store)?;
     assert!(require_complete(&store, id, Kind::Data).is_err());
     assert_eq!(records(&store)?, before);
-    store.shutdown().await.unwrap();
+    close_fixture(node, store).await;
     Ok(())
 }
 
 #[tokio::test]
 async fn explicit_tenant_dispatch_and_prepared_outcome_never_restore_creation_permission()
 -> Result<()> {
-    let (_directory, _node, store, input) = fixture().await?;
+    let (_directory, node_store, store, input) = fixture().await?;
     let enrollment = Enrollment::begin(&store, &input)?;
     record_genesis(&enrollment, &store, &input)?;
     enrollment.complete(&store)?;
@@ -262,7 +292,7 @@ async fn explicit_tenant_dispatch_and_prepared_outcome_never_restore_creation_pe
         tenant_record(&store, &proposal.tenant)?.unwrap().stage,
         Stage::Prepared
     );
-    store.shutdown().await.unwrap();
+    close_fixture(node_store, store).await;
     Ok(())
 }
 
@@ -388,7 +418,7 @@ async fn noncanonical_enrollment_records_fail_closed_across_restart_without_rewr
         require_complete(&store, id, Kind::Data)?;
         assert_eq!(records(&store)?, completed);
     }
-    store.shutdown().await.unwrap();
+    close_fixture(node, store).await;
     Ok(())
 }
 
@@ -455,7 +485,7 @@ async fn completed_enrollment_reopens_original_input_without_current_scratch_pol
     let reopened = reopen(&node).await?;
     require_complete(&reopened, id, Kind::Data)?;
     assert_eq!(records(&reopened)?, original);
-    reopened.shutdown().await.unwrap();
+    close_fixture(node, reopened).await;
     Ok(())
 }
 
@@ -540,7 +570,7 @@ fn retained_enrollment_requires_unambiguous_complete_immutable_identities() -> R
 #[tokio::test]
 async fn retained_enrollment_rejects_tampering_and_substituted_identity_without_rewriting()
 -> Result<()> {
-    let (_directory, _node, store, input) = fixture().await?;
+    let (_directory, node, store, input) = fixture().await?;
     let (_, id) = input.identity();
     let enrollment = Enrollment::begin(&store, &input)?;
     record_genesis(&enrollment, &store, &input)?;
@@ -577,7 +607,7 @@ async fn retained_enrollment_rejects_tampering_and_substituted_identity_without_
         require_complete(&store, id, Kind::Data)?;
     }
     assert_eq!(records(&store)?, original);
-    store.shutdown().await.unwrap();
+    close_fixture(node, store).await;
     Ok(())
 }
 

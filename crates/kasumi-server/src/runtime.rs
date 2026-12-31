@@ -4487,7 +4487,7 @@ mod tests {
 mod lifecycle_tests {
     // Each fixture runs real replicas concurrently. Serialize separate fixtures
     // so unrelated storage/TLS bootstrap storms do not consume their test deadlines.
-    static LIFECYCLE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(super) static LIFECYCLE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     use super::*;
     use axum::{
         Json, Router,

@@ -263,6 +263,27 @@ fn native_timing(name: &str) -> Option<u64> {
             .unwrap_or_else(|_| panic!("{name} must be an unsigned integer")),
     )
 }
+
+// Resume ends with the same authenticated, quorum-read and released Control
+// head as Status. Use it only to choose the very next fixture observation.
+// Every dispatch still performs its own fresh admission. Re-read Status after
+// an ambiguous reply, a stationary head, or a terminal transition.
+fn resumed_progress(before: &RecoveryRecord, next: RecoveryRecord) -> Option<RecoveryRecord> {
+    assert!(next.request == before.request);
+    assert!(next.original_principal == before.original_principal);
+    assert_eq!(next.created_revision, before.created_revision);
+    assert!(next.next_phase_sequence >= before.next_phase_sequence);
+    assert!(next.updated_revision >= before.updated_revision);
+    if next.updated_revision == before.updated_revision {
+        assert!(
+            &next == before,
+            "different heads at the same recovery revision"
+        );
+        return None;
+    }
+    (!next.phase.terminal()).then_some(next)
+}
+
 fn recovery_progress(record: &RecoveryRecord) -> String {
     format!(
         "phase={:?} revision={} next={} pending={:?} last={:?} initialized={} completion_intent={:?} predecessor={:?} prepared={:?} prepare_attempt={:?} complete_attempt={:?} resolve_attempt={:?} terminal={:?} completion={:?} activated={} routed={} voters={:?}",
@@ -2278,9 +2299,17 @@ impl Fixture {
         }
         let (mut start_client, start_query, mut initialize_client, initialize_query) =
         tokio::time::timeout(Duration::from_secs(180), fixture_operation(|| async {
+            let mut released = None;
             for _ in 0..64 {
-                let before = self.status(&mut control, "initial Start progress").await;
-                if let Some(phase_id) = before.pending_phase {
+                let before = match released.take() {
+                    Some(record) => record,
+                    None => self.status(&mut control, "initial Start progress").await,
+                };
+                assert!(before.request == *request);
+                // Start(Quorum) belongs only to the Initialize phase.
+                if before.phase == RecoveryPhase::Initialize
+                    && let Some(phase_id) = before.pending_phase
+                {
                     let phase = self.inspection_phase(&mut control, phase_id).await;
                     if let RecoveryDispatch::Target { node_id, request: original } = &phase.input
                         && matches!(original.step, TargetRuntimeStep::Start(TargetReplicaInput::Quorum(_))) {
@@ -2372,7 +2401,11 @@ impl Fixture {
                         return (target, query, initialize_client, initialize_query);
                     }
                 }
-                let _ = self.step(&mut control).await;
+                released = self
+                    .step(&mut control)
+                    .await
+                    .ok()
+                    .and_then(|next| resumed_progress(&before, next));
             }
             panic!("initial Start was not reached in 64 exact phases");
         })).await.expect("installed lost-Start fixture exceeded its deadline");
@@ -2556,9 +2589,16 @@ impl Fixture {
         control: &mut kasumi_client::KasumiRecoveryPool,
     ) -> (kasumi_client::KasumiTargetClient, TargetInitialMembershipHistoryRequest) {
         let operation = self.request.as_ref().unwrap().operation_id;
+        let mut released = None;
         for _ in 0..16 {
-            let before = self.status(control, "Initialize progress").await;
-            if let Some(phase_id) = before.pending_phase {
+            let before = match released.take() {
+                Some(record) => record,
+                None => self.status(control, "Initialize progress").await,
+            };
+            assert!(&before.request == self.request.as_ref().unwrap());
+            if before.phase == RecoveryPhase::Initialize
+                && let Some(phase_id) = before.pending_phase
+            {
                 let phase = self.inspection_phase(control, phase_id).await;
                 if let RecoveryDispatch::Target { node_id, request } = &phase.input
                     && matches!(request.step, TargetRuntimeStep::Initialize(_))
@@ -2770,7 +2810,11 @@ impl Fixture {
                     return (target, query);
                 }
             }
-            let _ = self.step(control).await;
+            released = self
+                .step(control)
+                .await
+                .ok()
+                .and_then(|next| resumed_progress(&before, next));
         }
         panic!("Initialize was not reached in 16 exact phases");
     }
@@ -3145,9 +3189,21 @@ impl Fixture {
         // when the restart fixture uses a longer original dispatch lifetime.
         let recovery_budget = Duration::from_millis(request.phase_timeout_ms) * 5;
         let completed = tokio::time::timeout(recovery_budget, async {
+            // Keep independent Status reads after failover and throughout the
+            // restart, credential-rotation and forced-election variants.
+            let ordinary = !resumed_initial_inspection
+                && renew_confirm.is_none()
+                && !elect_during_confirm;
+            let mut released = None;
             loop {
-                let context = format!("stage=progress materialized_one={observed_one_materialization} isolated={isolated} restored={restored} steps={steps}; last_step={last_step}; last_eight_heads={progress:?}");
-                let before = self.status(&mut client, &context).await;
+                let before = match released.take() {
+                    Some(record) => record,
+                    None => {
+                        let context = format!("stage=progress materialized_one={observed_one_materialization} isolated={isolated} restored={restored} steps={steps}; last_step={last_step}; last_eight_heads={progress:?}");
+                        self.status(&mut client, &context).await
+                    }
+                };
+                assert!(before.request == *request);
                 last_pending = before.pending_phase;
                 let observation = recovery_progress(&before);
                 if progress.back() != Some(&observation) {
@@ -3331,7 +3387,13 @@ impl Fixture {
                     self.assert_source_backup_leader().await;
                 }
                 last_step = match self.step(stepping).await {
-                    Ok(record) => recovery_progress(&record),
+                    Ok(record) => {
+                        let detail = recovery_progress(&record);
+                        if ordinary {
+                            released = resumed_progress(&before, record);
+                        }
+                        detail
+                    }
                     Err(error) => recovery_step_error(&error),
                 };
                 if dispatches.len() == 8 {

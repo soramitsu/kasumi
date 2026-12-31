@@ -508,6 +508,20 @@ impl Fixture {
         self.database.shutdown().await.unwrap();
         self.security.shutdown().await.unwrap();
         self.node.drain_initializers().await.unwrap();
+        self.node.shutdown().await.unwrap();
+        // The registry retains the database and the authenticator retains
+        // the credential store. Keep the directory through native retirement.
+        drop((
+            self.registry,
+            self.database,
+            self.auth,
+            self.credentials,
+            self.security,
+        ));
+        assert_eq!(
+            self.node.retire().disposition(),
+            kasumi_store::StorageCensusDisposition::Retired
+        );
     }
 }
 
@@ -768,6 +782,7 @@ async fn catalog_response_wait_preserves_original_expiry_after_family_renewal() 
             .as_array()
             .is_some_and(|tools| !tools.is_empty())
     );
+    drop(renewed_context);
     fixture.close().await;
 }
 

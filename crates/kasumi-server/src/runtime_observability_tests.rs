@@ -1601,6 +1601,9 @@ fn protected_tls_certifies_all_129_installed_healthy_groups_and_rejects_raft_mem
 }
 
 async fn installed_healthy_group_coverage() {
+    // Keep this real 129-group deployment from competing with a separate
+    // replicated cluster's durable votes and time-bounded recovery grants.
+    let _cluster = lifecycle_tests::LIFECYCLE_GATE.lock().await;
     const TENANTS: usize = 128;
     const GROUPS: usize = TENANTS + 1; // Control is a separately probed group.
     let started = std::time::Instant::now();
