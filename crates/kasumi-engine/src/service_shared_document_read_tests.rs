@@ -95,6 +95,69 @@ fn shared_read_put(id: &str, value: u64) -> MutationBatch {
 }
 
 #[tokio::test]
+async fn native_read_census_waits_for_the_idle_monitors_source_reader() {
+    let fixture = CredentialFixture::new().await;
+    fixture
+        .db
+        .mutate(fixture.context.clone(), credential_batch("a"))
+        .await
+        .unwrap();
+    let db = &fixture.db;
+    let monitor = db.quiescent_monitor_for_test().await;
+    let roots = db.engine().application_sources_for_test().unwrap().clone();
+    let active_readers = || {
+        db.engine()
+            .application_sources_for_test()
+            .unwrap()
+            .reader_cells_for_test()
+            .1
+    };
+    let open = active_readers();
+    let generation = db.engine().generation().unwrap();
+    let bytes = || {
+        db.admission()
+            .snapshot()
+            .resident_reserved_bytes_by_origin
+            .document_source
+    };
+    let before = bytes();
+    let credit = crate::application_sources::document_reader_credit_bytes().unwrap();
+    let (entered, active) = tokio::sync::oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    // Force the interleaving where an idle reader is live at the first
+    // sample and retires while the foreground worker is draining.
+    *db.worker_test_hooks.monitor.lock().unwrap() = Some(Box::new(move || {
+        let selection = generation.application_selection.get().unwrap();
+        let reader = selection.open_document_reader(&roots).unwrap();
+        entered.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        reader.close().unwrap();
+    }));
+    db.seal_monitor_wake.notify_one();
+    drop(monitor);
+    tokio::time::timeout(Duration::from_secs(5), active)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut census = Box::pin(db.quiescent_monitor_for_test());
+    assert!(
+        std::future::poll_fn(|cx| Poll::Ready(census.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    assert_eq!(active_readers(), open + 1);
+    assert_eq!(bytes(), before + credit);
+    release.send(()).unwrap();
+    let monitor = tokio::time::timeout(Duration::from_secs(5), census)
+        .await
+        .unwrap();
+    assert_eq!(active_readers(), open);
+    assert_eq!(bytes(), before);
+    drop(monitor);
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn query_pages_and_snapshot_reads_load_their_documents_through_one_reader() {
     let fixture = CredentialFixture::new().await;
     let ids = ["c", "a", "b"];

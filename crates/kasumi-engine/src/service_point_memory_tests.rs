@@ -561,6 +561,9 @@ async fn point_memory_native_worker_keeps_source_and_charge_after_cancellation()
         .unwrap();
     let (entered, entry) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::channel();
+    // Idle index maintenance uses the same document-source ledger. Keep
+    // its transient reader out of both cancellation and drain measurements.
+    let monitor = fixture.db.quiescent_monitor_for_test().await;
     let original_generation = fixture.db.engine().generation().unwrap();
     // Exercise the actual primary lookup and the fallback resolver in the
     // same worker, including the lifetime of its temporary lookup charge.
@@ -666,6 +669,7 @@ async fn point_memory_native_worker_keeps_source_and_charge_after_cancellation()
     .unwrap();
     drop(held);
     assert_eq!(fixture.db.query_slots.available_permits(), 4);
+    drop(monitor);
     fixture.close().await;
 }
 
