@@ -7292,8 +7292,8 @@ mod lifecycle_tests {
             fixture_operation(|| recovery.drain_serving_targets(&managers, &stops)).await;
         // The terminal three-node recovery has already proved every voter
         // confirmed and the restored document is readable. A final
-        // confirmation may still leave one timed-out call response in local
-        // custody; require its exact shutdown diagnostic. Other fixture modes
+        // confirmation or Complete may leave one late response in local
+        // custody. Require its exact joined diagnostic. Other fixture modes
         // and all other shutdown issues remain failures.
         assert!(
             target_drain_failures.len() <= usize::from(canonical),
@@ -7319,31 +7319,57 @@ mod lifecycle_tests {
                 issue.instance(),
                 issue.error()
             );
-            issue
+            let joined = issue
                 .error()
                 .downcast_ref::<crate::target_runtime::TargetCallFailure>()
-                .expect("joined diagnostic retains its admitted cell")
-                .with_original(|original| {
-                    match original.expect("joined target call retains its original error") {
-                        kasumi_engine::SnapshotFailure::Operation(operation) => {
-                            assert_eq!(operation.code, kasumi_types::ErrorCode::Unavailable);
-                            assert_eq!(operation.message, "backup verification deadline expired");
-                        }
-                        kasumi_engine::SnapshotFailure::Source(source) => {
-                            let outer: &(dyn std::error::Error + Send + Sync) = source.as_ref();
-                            let Some(kasumi_client::ClientError::LocalDeadline(deadline)) =
-                                outer.downcast_ref::<kasumi_client::ClientError>()
-                            else {
-                                panic!("expected a locally measured recovery deadline: {source:?}");
-                            };
-                            assert_eq!(
-                                deadline.reason(),
-                                "installed recovery operation deadline elapsed"
-                            );
-                        }
-                        other => panic!("unexpected joined target call error: {other:?}"),
+                .expect("joined diagnostic retains its admitted cell");
+            assert!(!joined.unresolved_custody());
+            let marker = joined.marker().code;
+            joined.with_report(|report| {
+                let report = report.expect("joined target call retains its report");
+                assert!(report.body_returned() && report.future_disposal_returned());
+                assert!(!report.has_output() && !report.output_disposal_returned());
+                assert!(report.dispatch_error().is_none() && report.cleanup().is_none());
+                match report
+                    .original()
+                    .expect("joined target call retains its original error")
+                {
+                    kasumi_engine::SnapshotFailure::Operation(operation) => {
+                        assert_eq!(operation.code, kasumi_types::ErrorCode::Unavailable);
+                        assert_eq!(operation.message, "backup verification deadline expired");
                     }
-                });
+                    kasumi_engine::SnapshotFailure::Source(source) => {
+                        let outer: &(dyn std::error::Error + Send + Sync) = source.as_ref();
+                        if let Some(closed) = outer
+                            .downcast_ref::<crate::target_phase_runtime::InactiveTargetCallback>(
+                        ) {
+                            let (phase, command_id) = closed
+                                .operation()
+                                .expect("expected a verified operation, not a request read");
+                            assert_eq!(phase, kasumi_types::LifecyclePhase::Complete);
+                            assert_eq!(marker, kasumi_types::ErrorCode::UnknownOutcome);
+                            // A closed callback says nothing about the effect. Match it
+                            // independently to the committed fact on every restored voter.
+                            assert_eq!(activation_facts.len(), 3);
+                            for execution in &activation_facts {
+                                let fact = execution.completion.as_ref().unwrap();
+                                assert_eq!(fact.completion_intent.request.command_id, command_id);
+                            }
+                            return;
+                        }
+                        let Some(kasumi_client::ClientError::LocalDeadline(deadline)) =
+                            outer.downcast_ref::<kasumi_client::ClientError>()
+                        else {
+                            panic!("expected a locally measured recovery deadline: {source:?}");
+                        };
+                        assert_eq!(
+                            deadline.reason(),
+                            "installed recovery operation deadline elapsed"
+                        );
+                    }
+                    other => panic!("unexpected joined target call error: {other:?}"),
+                }
+            });
         }
         for (index, task) in tasks.into_iter().enumerate() {
             let draining = std::time::Instant::now();

@@ -80,6 +80,12 @@ impl MembershipFailures {
                         kasumi_client::ClientError::LocalDeadline(_) => "installed_route_deadline",
                         _ => "installed_client",
                     }
+                } else if source.is::<crate::target_phase_runtime::InactiveTargetCallback>() {
+                    // Record the original observation separately from the public
+                    // UnknownOutcome of the already accepted membership packet.
+                    failure.transport = Some(tonic::Code::Unavailable);
+                    failure.database = Some(kasumi_types::ErrorCode::Unavailable);
+                    "inactive_callback"
                 } else if let Some(error) = source.downcast_ref::<kasumi_types::Error>() {
                     failure.database = Some(error.code);
                     "database"
@@ -104,6 +110,24 @@ impl MembershipFailures {
             Packet::Initialize => &self.initialize,
         };
         let _ = slot.first.set(failure);
+    }
+
+    #[cfg(test)]
+    pub(super) fn assert_inactive(original: anyhow::Error) {
+        let failures = Self::default();
+        let diagnostic = MembershipDiagnostic {
+            accepted: Some((Packet::Initialize, Uuid::from_u128(1))),
+            stage: "observe_current_control",
+        };
+        failures.record(
+            &diagnostic,
+            &TargetTaskFailure::Snapshot(SnapshotFailure::Source(original)),
+        );
+        let first = failures.initialize.first.get().unwrap();
+        assert_eq!(first.class, "inactive_callback");
+        assert_eq!(first.transport, Some(tonic::Code::Unavailable));
+        assert_eq!(first.database, Some(kasumi_types::ErrorCode::Unavailable));
+        assert!(first.io.is_none());
     }
 
     pub(super) fn export(&self) {

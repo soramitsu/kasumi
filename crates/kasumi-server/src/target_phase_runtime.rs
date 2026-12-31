@@ -174,7 +174,115 @@ impl ObservationBudget<'_> {
             Self::Renewal(gate) => gate.remaining()?,
         })
     }
+
+    async fn observe(
+        &self,
+        control: &mut KasumiLifecyclePool,
+        original: &VerifiedControlIntent,
+    ) -> Result<VerifiedControlIntent> {
+        let remaining = self.remaining()?;
+        let command_id = original.observation().intent.request.command_id;
+        match self {
+            Self::Admission(_) => observe_request(control, command_id, remaining).await,
+            Self::Operation(_) => observe_operation(control, original, remaining).await,
+            Self::Renewal(_) => Ok(control.observe_intent(command_id, remaining).await?),
+        }
+    }
 }
+
+/// Only a concrete installed ObservePhase read can construct this diagnostic.
+/// The pool must receive an inactive reply from every member in a single pass.
+/// A closed callback gives no authority and says nothing about the effect.
+#[derive(Debug)]
+pub(crate) struct InactiveTargetCallback {
+    operation: Option<OperationObservation>,
+}
+
+#[derive(Debug)]
+struct OperationObservation {
+    phase: LifecyclePhase,
+    #[cfg(test)]
+    command_id: Uuid,
+}
+
+impl std::fmt::Display for InactiveTargetCallback {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.operation {
+            Some(operation) => write!(
+                f,
+                "no active Control callback for target {:?} revalidation",
+                operation.phase
+            ),
+            None => f.write_str("no active Control callback for target request validation"),
+        }
+    }
+}
+
+impl std::error::Error for InactiveTargetCallback {}
+
+impl InactiveTargetCallback {
+    #[cfg(test)]
+    pub(crate) fn operation(&self) -> Option<(LifecyclePhase, Uuid)> {
+        self.operation.as_ref().map(|op| (op.phase, op.command_id))
+    }
+
+    fn request_error(error: kasumi_client::ClientError) -> anyhow::Error {
+        if error.is_canonical_inactive_target_callback() {
+            Self { operation: None }.into()
+        } else {
+            error.into()
+        }
+    }
+}
+
+pub(crate) async fn observe_operation(
+    control: &mut KasumiLifecyclePool,
+    original: &VerifiedControlIntent,
+    remaining: Duration,
+) -> Result<VerifiedControlIntent> {
+    let request = &original.observation().intent.request;
+    let error = match control.observe_intent(request.command_id, remaining).await {
+        Ok(current) => return Ok(current),
+        Err(error) => error,
+    };
+    if error.is_canonical_inactive_target_callback() {
+        return Err(InactiveTargetCallback {
+            operation: Some(OperationObservation {
+                phase: request.phase,
+                #[cfg(test)]
+                command_id: request.command_id,
+            }),
+        }
+        .into());
+    }
+    Err(error.into())
+}
+
+// Both acquisition and initial membership inspection use the request budget.
+// Do not infer an operation phase from an unverified request, or a safe retry
+// from the absence of a callback. Inspection may run after local acceptance.
+pub(crate) async fn observe_request(
+    control: &mut KasumiLifecyclePool,
+    command_id: Uuid,
+    remaining: Duration,
+) -> Result<VerifiedControlIntent> {
+    control
+        .observe_intent(command_id, remaining)
+        .await
+        .map_err(InactiveTargetCallback::request_error)
+}
+
+pub(crate) async fn read_request_phase(
+    recovery: &mut KasumiRecoveryPool,
+    request: &RecoveryPhaseRequest,
+    remaining: Duration,
+) -> Result<kasumi_types::RecoveryPhaseRecord> {
+    recovery
+        .read_phase(request, remaining)
+        .await
+        .map_err(InactiveTargetCallback::request_error)
+}
+
 impl Drop for RuntimeTargetPhase {
     fn drop(&mut self) {
         self.admission_sealed.store(true, Ordering::Release);
@@ -298,11 +406,12 @@ impl RuntimeTargetPhase {
         )?;
         let original = admission
             .run(async {
-                Ok::<_, anyhow::Error>(
-                    control
-                        .observe_intent(request.command_id, admission.remaining_response()?)
-                        .await?,
+                observe_request(
+                    &mut control,
+                    request.command_id,
+                    admission.remaining_response()?,
                 )
+                .await
             })
             .await?;
         let intent = &original.observation().intent;
@@ -353,17 +462,15 @@ impl RuntimeTargetPhase {
             )?;
             let marked = admission
                 .run(async {
-                    Ok::<_, anyhow::Error>(
-                        recovery
-                            .read_phase(
-                                &RecoveryPhaseRequest {
-                                    operation_id: identity.operation_id,
-                                    phase_id: identity.phase_id,
-                                },
-                                admission.remaining_response()?,
-                            )
-                            .await?,
+                    read_request_phase(
+                        &mut recovery,
+                        &RecoveryPhaseRequest {
+                            operation_id: identity.operation_id,
+                            phase_id: identity.phase_id,
+                        },
+                        admission.remaining_response()?,
                     )
+                    .await
                 })
                 .await?;
             identity.validate_marked_phase(
@@ -639,12 +746,7 @@ impl RuntimeTargetPhase {
     async fn check_current(&self, budget: &ObservationBudget<'_>) -> Result<()> {
         self.scope.invocation().check()?;
         let mut control = self.control.lock().await;
-        let fresh = control
-            .observe_intent(
-                self.original.observation().intent.request.command_id,
-                budget.remaining()?,
-            )
-            .await?;
+        let fresh = budget.observe(&mut control, &self.original).await?;
         ensure!(
             fresh.observation().intent == self.original.observation().intent
                 && fresh.observation().root == self.original.observation().root
@@ -708,12 +810,7 @@ impl RuntimeTargetPhase {
             .await
             .clone()
             .with_credential(Arc::new(move || Ok(credential.clone())));
-        let fresh = control
-            .observe_intent(
-                self.original.observation().intent.request.command_id,
-                budget.remaining()?,
-            )
-            .await?;
+        let fresh = budget.observe(&mut control, &self.original).await?;
         ensure!(
             fresh.observation().intent == self.original.observation().intent
                 && fresh.observation().root == self.original.observation().root
@@ -835,14 +932,12 @@ pub(crate) async fn observe_initial_inspection_from_control(
     )?;
     let verified = admission
         .run(async {
-            Ok::<_, anyhow::Error>(
-                control
-                    .observe_intent(
-                        current.observation().intent.request.command_id,
-                        admission.remaining_response()?,
-                    )
-                    .await?,
+            observe_request(
+                &mut control,
+                current.observation().intent.request.command_id,
+                admission.remaining_response()?,
             )
+            .await
         })
         .await?;
     ensure!(
@@ -876,17 +971,15 @@ pub(crate) async fn observe_initial_inspection_from_control(
     {
         let current = admission
             .run(async {
-                Ok::<_, anyhow::Error>(
-                    recovery
-                        .read_phase(
-                            &RecoveryPhaseRequest {
-                                operation_id: expected.operation_id,
-                                phase_id: expected.phase_id,
-                            },
-                            admission.remaining_response()?,
-                        )
-                        .await?,
+                read_request_phase(
+                    &mut recovery,
+                    &RecoveryPhaseRequest {
+                        operation_id: expected.operation_id,
+                        phase_id: expected.phase_id,
+                    },
+                    admission.remaining_response()?,
                 )
+                .await
             })
             .await?;
         ensure!(
@@ -901,6 +994,46 @@ pub(crate) async fn observe_initial_inspection_from_control(
 #[cfg(test)]
 mod proactive_close_tests {
     use super::*;
+
+    #[test]
+    fn exact_callback_status_rejects_unrelated_metadata_details_and_sources() {
+        use kasumi_client::ClientError;
+        use kasumi_types::{Error, ErrorCode, INACTIVE_TARGET_CALLBACK_HEADER as HEADER};
+        use tonic::metadata::MetadataValue;
+
+        let one = MetadataValue::from_static("1");
+        let mut status = crate::api::status(Error::new(
+            ErrorCode::Unavailable,
+            kasumi_types::INACTIVE_TARGET_CALLBACK_REASON,
+        ));
+        let exact = |s| ClientError::Transport(s).is_canonical_inactive_target_callback();
+        assert!(!exact(status.clone()));
+        status.metadata_mut().insert(HEADER, one.clone());
+        assert!(exact(status.clone()));
+        status.metadata_mut().insert(
+            "content-type",
+            MetadataValue::from_static("application/grpc"),
+        );
+        assert!(exact(status.clone()));
+        let mut extra = status.clone();
+        extra.metadata_mut().append("other", one.clone());
+        assert!(!exact(extra));
+        let mut duplicate = status.clone();
+        duplicate.metadata_mut().append(HEADER, one);
+        assert!(!exact(duplicate));
+        let mut details = status.details().to_vec();
+        details.push(b' ');
+        let altered = tonic::Status::with_details_and_metadata(
+            status.code(),
+            status.message(),
+            details.into(),
+            status.metadata().clone(),
+        );
+        assert!(ClientError::Transport(altered.clone()).is_inactive_target_callback());
+        assert!(!exact(altered));
+        status.set_source(Arc::new(std::io::Error::other("opaque owner")));
+        assert!(!exact(status));
+    }
 
     #[test]
     fn idle_phase_drains_before_the_first_authority_expires() {

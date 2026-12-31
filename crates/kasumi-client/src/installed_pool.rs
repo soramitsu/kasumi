@@ -175,6 +175,31 @@ impl<C: RoutedClient> Connections<C> {
     }
 }
 
+impl ClientError {
+    /// An inactive reply with only the exact database refusal, the callback
+    /// marker and ordinary HTTP framing. This checks the shape of one reply,
+    /// not its origin or the outcome of any target command.
+    pub fn is_canonical_inactive_target_callback(&self) -> bool {
+        let Self::Transport(status) = self else {
+            return false;
+        };
+        if !self.is_inactive_target_callback() {
+            return false;
+        }
+        let expected = kasumi_types::Error::new(
+            kasumi_types::ErrorCode::Unavailable,
+            kasumi_types::INACTIVE_TARGET_CALLBACK_REASON,
+        );
+        let metadata = status.metadata();
+        let framing = ["content-type", "content-length", "date"]
+            .into_iter()
+            .filter(|key| metadata.contains_key(*key))
+            .count();
+        metadata.len() == framing + 1
+            && serde_json::to_vec(&expected).is_ok_and(|bytes| bytes == status.details())
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct InstalledPool<C: RoutedClient> {
     connections: Connections<C>,
@@ -239,6 +264,7 @@ impl<C: RoutedClient> InstalledPool<C> {
         let mut uncertain = false;
         loop {
             let mut inactive_members = 0;
+            let mut noncanonical = None;
             for (tried, member) in members.iter().enumerate() {
                 let remaining = budget.remaining()?;
                 let attempt_end = Instant::now()
@@ -320,8 +346,15 @@ impl<C: RoutedClient> InstalledPool<C> {
                             && error.is_inactive_target_callback() =>
                     {
                         inactive_members += 1;
+                        // Preserve a noncanonical response even when a later
+                        // member sends the exact marker. A live reply still wins,
+                        // and a new pass must observe every member afresh.
                         if inactive_members == members.len() {
-                            return Err(error);
+                            return Err(noncanonical.unwrap_or(error));
+                        }
+                        if noncanonical.is_none() && !error.is_canonical_inactive_target_callback()
+                        {
+                            noncanonical = Some(error);
                         }
                     }
                     Err(error) if retryable(&error) => {
@@ -528,7 +561,7 @@ mod tests {
                 reply(Err(error))
             })
             .await;
-        assert!(answer.unwrap_err().is_inactive_target_callback());
+        assert!(answer.unwrap_err().is_canonical_inactive_target_callback());
         assert_eq!(visited, [1, 2, 3, 1, 2, 3]);
         assert_eq!(loads.load(Ordering::SeqCst), 1);
         let answer = pool
@@ -542,6 +575,54 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(answer, 3);
+    }
+
+    #[tokio::test]
+    async fn callback_absence_preserves_noncanonical_member_in_every_order() {
+        for changed in 1..=3 {
+            let mut pool = pool(Members::default(), Arc::new(AtomicU64::new(0)));
+            let mut visited = Vec::new();
+            let answer: Result<(), _> = pool
+                .request(Duration::from_secs(2), ObservePhase, &(), |peer, _, _| {
+                    visited.push(peer.member);
+                    let mut error = inactive_member();
+                    if peer.member == changed {
+                        let ClientError::Transport(status) = &mut error else {
+                            unreachable!();
+                        };
+                        status.metadata_mut().insert(
+                            "other",
+                            tonic::metadata::MetadataValue::from_static("unrecognized"),
+                        );
+                        assert!(error.is_inactive_target_callback());
+                    }
+                    reply(Err(error))
+                })
+                .await;
+            assert_eq!(visited, [1, 2, 3]);
+            let ClientError::Transport(status) = answer.unwrap_err() else {
+                panic!("original transport expected");
+            };
+            assert_eq!(
+                status.metadata().get("other").map(|value| value.as_bytes()),
+                Some(b"unrecognized".as_slice()),
+                "lost the original response from member {changed}"
+            );
+            assert!(
+                !ClientError::Transport(status.clone()).is_canonical_inactive_target_callback()
+            );
+            let live = pool
+                .request(Duration::from_secs(2), ObservePhase, &(), |peer, _, _| {
+                    if peer.member == 3 {
+                        reply(Ok(peer.member))
+                    } else {
+                        reply(Err(ClientError::Transport(status.clone())))
+                    }
+                })
+                .await
+                .unwrap();
+            assert_eq!(live, 3);
+        }
     }
 
     #[tokio::test]

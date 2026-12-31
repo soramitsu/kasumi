@@ -1808,7 +1808,7 @@ mod tests {
 
     #[tokio::test]
     async fn genuine_local_authority_deadline_settles_its_cell_and_lets_shutdown_drain() {
-        assert_deadline_releases_cell(local_deadline(&mut authority_pool()).await).await;
+        assert_claimed_source_releases_cell(local_deadline(&mut authority_pool()).await).await;
     }
 
     #[tokio::test]
@@ -1825,10 +1825,10 @@ mod tests {
             if deadline.reason() == "installed recovery operation deadline elapsed")
         );
         assert_eq!(error.grpc_code(), tonic::Code::DeadlineExceeded);
-        assert_deadline_releases_cell(error.into()).await;
+        assert_claimed_source_releases_cell(error.into()).await;
     }
 
-    async fn assert_deadline_releases_cell(original: anyhow::Error) {
+    async fn assert_claimed_source_releases_cell(original: anyhow::Error) {
         let admission = NodeAdmission::new(Default::default()).unwrap();
         let baseline = admission.snapshot().reserved_bytes;
         let jobs = TargetCallJobs::new(&admission).unwrap();
@@ -1867,13 +1867,154 @@ mod tests {
         assert_eq!(admission.snapshot().reserved_bytes, baseline);
     }
 
+    impl TargetCallFailure {
+        // Called by the real pinned Control election/dispatch test after the
+        // original member drops the dispatch. No injected status can substitute.
+        pub(crate) async fn assert_closed_callback_custody(
+            mut control: kasumi_client::KasumiLifecyclePool,
+            mut phases: kasumi_client::KasumiRecoveryPool,
+            query: kasumi_types::RecoveryPhaseRequest,
+            original: kasumi_serving::VerifiedControlIntent,
+            direct: kasumi_client::ClientError,
+        ) {
+            use crate::target_phase_runtime::{
+                InactiveTargetCallback, observe_operation, observe_request, read_request_phase,
+            };
+            let request = &original.observation().intent.request;
+            let command = request.command_id;
+            let phase = request.phase;
+            let timeout = Duration::from_secs(10);
+            let contextual = observe_operation(&mut control, &original, timeout)
+                .await
+                .unwrap_err();
+            assert!(contextual.is::<InactiveTargetCallback>());
+            // Even a genuine member status outside the installed observation,
+            // and a genuine witness under an owning context, must stay opaque.
+            let retained = jobs();
+            let drops = Arc::new(AtomicUsize::new(0));
+            let request_failure = observe_request(&mut control, command, timeout)
+                .await
+                .unwrap_err();
+            assert!(request_failure.is::<InactiveTargetCallback>());
+            for error in [
+                direct.into(),
+                contextual.context(Owner(drops.clone())),
+                request_failure.context(Owner(drops.clone())),
+            ] {
+                let (failure, _) = failed_call(&retained, error).await;
+                assert!(failure.unresolved_custody());
+            }
+            assert_eq!(
+                retained.drain().await.unwrap_err().completion(),
+                DrainCompletion::Retained
+            );
+            drop(retained);
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+            // These are the same pinned reads used for initial acquisition and
+            // for inspection of a marked phase. Exercise both sides of acceptance.
+            for accepted in [false, true] {
+                let mut route = control.clone();
+                Self::assert_abandoned_read(accepted, None, async move {
+                    observe_request(&mut route, command, timeout)
+                        .await
+                        .map(|_| ())
+                })
+                .await;
+                let mut route = phases.clone();
+                let phase_query = query.clone();
+                Self::assert_abandoned_read(accepted, None, async move {
+                    read_request_phase(&mut route, &phase_query, timeout)
+                        .await
+                        .map(|_| ())
+                })
+                .await;
+            }
+            assert_claimed_source_releases_cell(
+                observe_request(&mut control, command, timeout)
+                    .await
+                    .unwrap_err(),
+            )
+            .await;
+            assert_claimed_source_releases_cell(
+                read_request_phase(&mut phases, &query, timeout)
+                    .await
+                    .unwrap_err(),
+            )
+            .await;
+            MembershipFailures::assert_inactive(
+                read_request_phase(&mut phases, &query, timeout)
+                    .await
+                    .unwrap_err(),
+            );
+            MembershipFailures::assert_inactive(
+                observe_operation(&mut control, &original, timeout)
+                    .await
+                    .unwrap_err(),
+            );
+            Self::assert_abandoned_read(true, Some((phase, command)), async move {
+                observe_operation(&mut control, &original, timeout)
+                    .await
+                    .map(|_| ())
+            })
+            .await;
+        }
+
+        async fn assert_abandoned_read(
+            accepted: bool,
+            expected: Option<(kasumi_types::LifecyclePhase, uuid::Uuid)>,
+            work: impl Future<Output = Result<()>> + Send + 'static,
+        ) {
+            let admission = NodeAdmission::new(Default::default()).unwrap();
+            let baseline = admission.snapshot().reserved_bytes;
+            let jobs = TargetCallJobs::new(&admission).unwrap();
+            let loan = submission::<()>(&jobs, Instant::now() + Duration::from_secs(10))
+                .await
+                .unwrap();
+            if accepted {
+                loan.seat().accepted();
+            }
+            let receive = loan
+                .submit(async move { work.await.map_err(SnapshotFailure::from) })
+                .unwrap();
+            drop(receive);
+            let drain = jobs.drain().await.unwrap_err();
+            assert_eq!(drain.completion(), DrainCompletion::Complete);
+            assert_eq!(drain.issues().len(), 1);
+            let issue = &drain.issues()[0];
+            assert_eq!(issue.component(), "abandoned target call");
+            let failure = issue.error().downcast_ref::<Self>().unwrap();
+            assert_eq!(failure.marker().code, ErrorCode::UnknownOutcome);
+            assert!(!failure.unresolved_custody());
+            failure.with_report(|report| {
+                let report = report.unwrap();
+                assert!(report.body_returned() && report.future_disposal_returned());
+                assert!(!report.has_output() && !report.output_disposal_returned());
+                assert!(report.dispatch_error().is_none() && report.cleanup().is_none());
+                let Some(SnapshotFailure::Source(error)) = report.original() else {
+                    panic!("missing original revalidation refusal");
+                };
+                let outer: &(dyn std::error::Error + Send + Sync) = error.as_ref();
+                let closed = outer
+                    .downcast_ref::<crate::target_phase_runtime::InactiveTargetCallback>()
+                    .unwrap();
+                assert_eq!(closed.operation(), expected);
+            });
+            assert!(jobs.original_failure(0).is_none());
+            drop(jobs);
+            assert!(admission.snapshot().reserved_bytes > baseline);
+            drop(drain);
+            assert_eq!(admission.snapshot().reserved_bytes, baseline);
+        }
+    }
+
     #[tokio::test]
     async fn opaque_transport_json_and_contextual_failures_stay_retained_by_actual_cell() {
         let admission = NodeAdmission::new(Default::default()).unwrap();
         let jobs = TargetCallJobs::new(&admission).unwrap();
         let charged = admission.snapshot().reserved_bytes;
         let mut pool = authority_pool();
-        // A live seat holds cell 0, so the failures land in cells 1 through 5.
+        // A live seat holds cell 0, so the failures start at cell 1.
         let held = jobs.acquire_failure().unwrap();
         let drops = Arc::new(AtomicUsize::new(0));
         // The same code and text with a source that owns something.
@@ -1883,7 +2024,26 @@ mod tests {
         // A peer can send the same code and text without any local expiry.
         let peer =
             tonic::Status::deadline_exceeded("installed recovery operation deadline elapsed");
+        let mut spoof = crate::api::status(Error::new(
+            ErrorCode::Unavailable,
+            kasumi_types::INACTIVE_TARGET_CALLBACK_REASON,
+        ));
+        spoof.metadata_mut().insert(
+            kasumi_types::INACTIVE_TARGET_CALLBACK_HEADER,
+            tonic::metadata::MetadataValue::from_static("1"),
+        );
+        let mut attached = spoof.clone();
+        attached.set_source(Arc::new(Owner(drops.clone())));
+        let extra = tonic::Status::with_details_and_metadata(
+            tonic::Code::Unavailable,
+            spoof.message(),
+            b"opaque details".as_slice().into(),
+            spoof.metadata().clone(),
+        );
         let originals = [
+            anyhow::Error::from(kasumi_client::ClientError::Transport(spoof)),
+            anyhow::Error::from(kasumi_client::ClientError::Transport(attached)),
+            anyhow::Error::from(kasumi_client::ClientError::Transport(extra)),
             anyhow::Error::from(kasumi_client::ClientError::Transport(owned)),
             anyhow::Error::from(kasumi_client::ClientError::Transport(peer)),
             anyhow::Error::from(kasumi_client::ClientError::Json(serde_json::Error::io(
