@@ -1294,17 +1294,13 @@ RECEIVERS = {
     (LEVELS, "ReadCache::lookup_with_probe"): "823a599355a60068",
     (LEVELS, "ReadCache::value"): "e55638005459e6a9",
     (LEVELS, "ReadCache::find"): "6600b1d7f0ad60c3",
-<<<<<<< HEAD
-    (LEVELS, "ReadCache::block"): "7f11b93f70e4a98e",
+    (LEVELS, "ReadCache::block"): "2f2f6b2327816fb4",
     # Retained blocks use a level index counted from the oldest level. Pin
     # removal and eviction as well as the assignment of the reverse index.
-    (LEVELS, "ReadCache::replace_prefix"): "abc379a1e847a7da",
-    (LEVELS, "ReadCache::evict"): "d4a42ad3d95dc7b7",
+    (LEVELS, "ReadCache::replace_prefix"): "fae672316e66b709",
+    (LEVELS, "ReadCache::evict_block"): "2de5c6cf777fc654",
     (LEVELS, "ReadCache::discard_directories"): "2add6460cae68b9e",
-    (LEVELS, "ReadCache::release_directory"): "29ab4c966bc0f1a9",
-=======
-    (LEVELS, "ReadCache::block"): "fa23d3a6786d4b43",
->>>>>>> origin/master
+    (LEVELS, "ReadCache::release_directory"): "cc13511529ad3e8f",
 }
 STATEMENTS_OF_CALLERS = {
     (CRATE, ""): "06aac16b95a96c9b",
@@ -1321,14 +1317,9 @@ SCOPES = {
     WRITE: "8b0270480941efd5",
     PARALLEL: "3adaf8b371ee8b25",
     CHUNKED: "f4051fa969e7c4a0",
-<<<<<<< HEAD
-    CURSOR: "33e66036390d4de3",
-    LEVELS: "dfac85f5bf5c8b9b",
-=======
     CURSOR: "2bd289966016a4b2",
-    LEVELS: "9ff742a323737aca",
+    LEVELS: "312fc90f384d8964",
     MERGE: "bac97b957ea34023",
->>>>>>> origin/master
 }
 IMPORTS = {
     CRATE: "7dce7ec63feb9934",
@@ -1351,11 +1342,7 @@ BLOCK_TESTS = {
     WRITE: "340189f6e494f7c1",
     PARALLEL: "18f25213d2fc4dea",
     PIECE: "a316544a5770c975",
-<<<<<<< HEAD
-    SRC + "live_levels_cache_tests.rs": "4121c16579e38440",
-=======
-    SRC + "live_levels_cache_tests.rs": "fb97f857f1d7330a",
->>>>>>> origin/master
+    SRC + "live_levels_cache_tests.rs": "431b46e970568895",
     FROZEN + "tests/live_bulk.rs": "95e0758bda6a5544",
 }
 # The other tests check the live store: its log, levels, filters, imports and
@@ -1375,13 +1362,8 @@ OTHER_TESTS = {
     SRC + "live_replay.rs": "74f1295d019acbf7",
     SRC + "live_sync.rs": "b4569348a43adc52",
     SRC + "live_sync_race_tests.rs": "df84d0afc14254cb",
-<<<<<<< HEAD
     SRC + "live_sync_tests.rs": "70e524ad4c257bc2",
-    SRC + "live_tests.rs": "c3095ec19543e14e",
-=======
-    SRC + "live_sync_tests.rs": "0ca84c4d87c39db2",
-    SRC + "live_tests.rs": "9988802b854fdd5c",
->>>>>>> origin/master
+    SRC + "live_tests.rs": "5c8aeac923e801ba",
     SRC + "live_wal.rs": "eb9deedaaf00ea17",
     SRC + "live_wal_group.rs": "ac5502d8628b0b77",
     SRC + "live_wal_serial.rs": "fca06c508d1ea051",
@@ -1625,7 +1607,7 @@ MUTATIONS = (
     (LEVELS, "self.decoded.value(*offset)", "self.decoded.value(*offset + 1)"),
     (LEVELS, "from_oldest: self.levels.len() - 1 - level_at", "from_oldest: level_at"),
     (LEVELS, "self.levels.len() - 1 - slot.from_oldest", "slot.from_oldest"),
-    (LEVELS, "self.levels.splice(..take, [None])", "self.levels.splice(..take, [])"),
+    (LEVELS, "self.levels.splice(..take, (0..cold).map(|_| None))", "self.levels.splice(..take, [])"),
     (CURSOR, "return Ok(Some(block.value(offset)));", "return Ok(None);"),
     (BINDING, "const DONE: u64 = 8", "const DONE: u64 = 9"),
     (BINDING, "5 => Err(invalid(\"sorted-run prefix expanded length differs\"))", "5 => Ok(())"),

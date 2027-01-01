@@ -946,7 +946,7 @@ holds digests of the private contracts, the Makoto sources, the generated C,
 the regeneration script, the differential tests and the Lean statements. The
 feature may be forwarded by the engine and server crates only, and no default
 may enable it. The self-test changes 22 operations and makes 83 edits of its
-own in 13 groups, and the 44 edits that all [Makoto packages](#makoto-packages)
+own in 13 groups, and the 77 edits that all [Makoto packages](#makoto-packages)
 share. Each must be rejected.
 
 A digest shows that a file is the reviewed one. It does not show that the
@@ -999,20 +999,15 @@ function of the Makoto package, the generated C, the regeneration script, the Le
 statements and the program of the axiom audit. The attributes and enclosing blocks
 of each compared Rust item are fixed too, and so are the imports. Reviewed text can
 therefore not stay under a disabled `cfg` beside other code. No manifest may
-<<<<<<< HEAD
-enable the feature or replace the `cc` crate. The self-test changes 35 tokens,
-makes 92 edits of its own in 14 groups and the 44 shared ones, one at a time. Each
-must be rejected.
-=======
 enable the feature or replace the `cc` crate.
 
 The check covers the macro that forwards page validation to each backend,
 the three implementations that use it and the cache view that lends pages.
 It follows point lookups and predecessor scans through their shared descent
 and checks where the point cursor and batch editor reuse validated pages.
-The self-test changes 49 tokens and tries 108 edits in 14 groups plus 77 shared
+Forward scans use `leaf_successor` and descend again at the inherited upper bound.
+The self-test changes 52 tokens and tries 108 edits in 14 groups plus 77 shared
 edits. The check must reject each change in isolation.
->>>>>>> origin/master
 
 The texts were compared with the Lean models by reading. Nothing proves that
 correspondence, so review it when either side changes. The hash, page loads,
@@ -1049,11 +1044,7 @@ On an accepted block of at most 32,768 bytes:
 
 The [source check](scripts/frozen_block.py) compares the text of the modelled Rust
 functions and of the whole contract file with the reviewed text beside the Lean
-<<<<<<< HEAD
-name that models it. It holds digests of the 81 Rust functions through which
-=======
-name that models it. It holds digests of the 84 Rust functions through which
->>>>>>> origin/master
+name that models it. It holds digests of the 88 Rust functions through which
 blocks, offsets and rows pass. They include every function of the writer, its parallel
 workers and the readers, because no test notices a port that these do not call. It
 also holds digests of the binding, its comparison with Rust, the block tests and
@@ -1061,13 +1052,8 @@ benchmarks, every import of the eight files involved, every function of the
 Makoto package, the generated C, the regeneration script and the Lean statements with all
 definitions beside them. The rest comes from the [shared part](#makoto-packages). No
 manifest may turn the feature on, or the switch with which benchmarks select the Rust
-<<<<<<< HEAD
-code. The self-test changes 39 tokens and makes 123 edits of its own in 17 groups and
-the 44 shared ones, one at a time. Each must be rejected.
-=======
-code. The self-test changes 37 tokens and makes 125 edits of its own in 17 groups and
+code. The self-test changes 40 tokens and makes 125 edits of its own in 17 groups and
 the 77 shared ones, one at a time. Each must be rejected.
->>>>>>> origin/master
 
 The tests that write and read blocks through this code are compared in full. In the
 other 22 files with tests or test modules, for the log, the levels, their filters and
@@ -1124,7 +1110,7 @@ Makoto package, the generated C, the parts of the regeneration script for this
 package and 39 Lean statements with all definitions beside them. The rest comes from the
 [shared part](#makoto-packages). Only the rules for Lean text are its own, because these modules
 have several namespaces. No manifest may turn the feature on. The self-test
-changes 55 tokens and makes 166 other edits in 22 groups, one at a time. Each must be
+changes 55 tokens and makes 199 other edits in 24 groups, one at a time. Each must be
 rejected.
 
 The texts were compared with the models by reading. The proof
@@ -1163,7 +1149,7 @@ The proof has three parts:
 Tests that stay in Rust are part of the model. Their result and their number of
 checks are inputs, as is whether a number has a word.
 
-The [source check](scripts/predicate_program.py) pins, by digest, the 39 Rust
+The [source check](scripts/predicate_program.py) pins, by digest, the 36 Rust
 functions through which filters, values and cancellation pass, the binding, both test
 files, the benchmarks, every function of the Makoto package, the generated C, all that the
 regeneration script does for the package and 18 Lean statements with all
@@ -1172,7 +1158,7 @@ of the two cannot see an edit there. A table pairs each Lean definition with the
 transcribes. In the binding, only the choice of a side for the tests and a
 count of programs may depend on `cfg(test)`. The limits on nodes, levels, listed values and bytes of texts are
 pinned too. The rest comes from the [shared part](#makoto-packages). The self-test
-changes 54 tokens and makes 146 other edits in 20 groups, one at a time. Each must be
+changes 54 tokens and makes 179 other edits in 22 groups, one at a time. Each must be
 rejected.
 
 The texts were compared with the models by reading. The proof takes from the
@@ -1204,14 +1190,14 @@ Proofs assume that a table counts fewer than 2^64 documents. The search for a ke
 ID, the mask of a filter and the limit on candidates are Rust on both sides and not in the model.
 
 The [source check](scripts/joint_table.py) pins, by digest, the Rust table, the wiring, the
-binding, all tests and benchmarks of the table, the 23 other Rust functions through which it is
+binding, all tests and benchmarks of the table, 12 fixture functions, the 70 other Rust functions through which it is
 built, changed and read, each place that names it, all 19 functions of the Makoto package, its
 published contracts, the generated C and inline Rust, what the regeneration script does
 for the package and 23 Lean statements with all definitions beside them. A table pairs each Lean
 definition with the text that it transcribes. The limits and the names of 16 tests are checked
 apart from the digests. The rest comes from the [shared part](#makoto-packages). One test file defines the
 C functions itself, to fail if a build does not call them. The shared part accepts this file by its
-digest. The self-test changes 67 tokens and makes 240 other edits in 20 groups, one at a time. Each
+digest. The self-test changes 90 tokens and makes 279 other edits in 22 groups, one at a time. Each
 must be rejected.
 
 The texts were compared with the models by reading. The proof takes from the Makoto
@@ -1266,7 +1252,7 @@ proves that correspondence, so review it when either side changes. Digests pin
 the contracts of private functions, the proofs, the generated C and inline
 Rust, the regeneration steps, the comparison tests and the Lean statements. The
 check also refuses assumptions in the package and a changed feature gate. It
-applies 169 changes to these files and the 62 shared edits, one at a time, and
+applies 169 changes to these files and the 95 shared edits, one at a time, and
 requires each to be rejected. For the inlined functions the proof also shows that no addition or
 subtraction wraps. For the other functions the model takes from the Makoto
 release that no operation wraps, every array access is in bounds and every
@@ -1405,7 +1391,7 @@ python3 verification/lean/compare_wire.py --mcp
 | LifecycleControl | The seven methods have proofs for command dispatch, selected status, retained intent/change, scoped signatures, topology release or target writer observations. Signatures, quorum and I/O are external. [Lifecycle](Kasumi/LifecycleApi.lean) |
 | All mounted native RPCs and all five MCP tools | An absent, duplicate, opaque or malformed bearer is rejected before body admission or dispatch. Native gRPC emits Unauthenticated. MCP challenges the caller with HTTP 401 after origin validation, or refuses an invalid origin with HTTP 403. A declared native body above the route-specific limit is refused after authentication. The SDK classifies that refusal as transient and a missing bearer as nontransient, with or without structured status details. For the two public OAuth discovery GET paths, the logical response fields and external-provider condition are exact. [Ingress](Kasumi/ApiEntry.lean), [SDK status](Kasumi/IngressExchange.lean) |
 | Data ReadChangeFeed and ReadRestoreLineage | Feed selection checks the cursor identity, head and retention floor. Page construction preserves event order and scope, and stops before an oversized event. Lineage projection preserves stored checkpoint order and commitments. Successful release requires an acyclic chain and matching authorization samples. Physical enumeration, measured sizes and hashing are external. [History reads](Kasumi/HistoryApi.lean) |
-| Embedded local open and shutdown | Reopening requires matching installed metadata. Only the initializing path can publish a new deployment binding and genesis. A shutdown that still owns a proposal, backup producer or consensus group stops before releasing the underlying stores. Subsequent attempts retain already recorded issues. Storage effects, scheduling and successful child termination remain external. [Bootstrap](Kasumi/EmbeddedOpen.lean), [shutdown](Kasumi/EmbeddedShutdown.lean) |
+| Embedded local open and shutdown | Reopening requires matching installed metadata. Only the initializing path can publish a new deployment binding and genesis. A shutdown that still owns a proposal, backup producer or consensus group stops before releasing the underlying stores. Subsequent attempts retain already recorded issues. The source checks cover copied and pinned bootstrap images. Storage effects, scheduling and successful child termination remain external. [Bootstrap](Kasumi/EmbeddedOpen.lean), [shutdown](Kasumi/EmbeddedShutdown.lean) |
 | Embedded Database::get_shared | A selected live or archived document keeps its original data and admission owner. A stored document keeps its existing owner and other documents carry the point history and charge. An authoritative miss bypasses materialization. Both routes recheck release and credential liveness. Arc reference counting and successful storage reads are assumptions. [Shared Get](Kasumi/SharedGet.lean) |
 | Data Get and MCP get | Under the specified routing, authorization, storage and release checks, a missing collection is an error and an absent document is a successful empty result. Live and archived lookups preserve ID and version. [Get](Kasumi/Get.lean) |
 | Data Collections and MCP collections | Both decoded responses give the same ordered definitions permitted by the grants. Every returned definition passes the post-audit epoch check. [Collections](Kasumi/Collections.lean) |
@@ -1486,7 +1472,8 @@ or prints such times by itself. Five additional Rust comparisons with `bench_` e
 points are pinned separately. Three cover schema checks, aggregates and ordering in
 `kasumi-query`. Two measure the storage census and the live writer's point cache.
 The check also pins the timing code for persisted text counts in `kasumi-engine`
-and ascending table scans in `kasumi-kv`.
+and ascending table scans in `kasumi-kv`. It also checks the `cold-lookup` and
+`live-bench` examples in `kasumi-frozen-run` and `tls_cost` in `kasumi-server`.
 These comparisons use their own sample counts and measure changes within Rust.
 What a file means by "Rust" is still a matter of reading.
 

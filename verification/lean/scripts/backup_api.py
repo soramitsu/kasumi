@@ -17,8 +17,12 @@ FENCES = {
         'fn backup_checkpoint_named(': 'c5dc3252c63fbc6477251590c0177d270ebef802eaaf64d05142ec13826181b3',
         'fn verify_backup_checkpoint_named(': 'a1cf8dbca3c1d58b7a6a887d3d318e176009ecc6868f64cecf759f29f9619d0b',
         'fn verify_backup_checkpoint_inner(': 'ffc6e98209825a42dd7a5c8873e808703227b4ec71929c6567b23b2f342b4e12',
-        'fn with_verified_backup<T,': 'cc0d76931a55255b9c7e4fa486ac6c0e0a09b803ee6266448de072cc5419aaa9',
+        'fn with_verified_backup<T,': 'efad1af35de68e17f9bda3cbcb94275809f51be0d5d9669bede72afcea761143',
         'fn backup_checkpoint_response_fence(': '7b5bde25df6a5dd8eeff4910d689e323e88dcd114296c66727ca1a1fa641624a',
+    },
+    'engine/src/backup_replay.rs': {
+        'async fn fetch(': 'ac0dea86c3fe76d3e4a40186c67cff571a31e800bc7388217e0467107db3a3a5',
+        'async fn drive<T>(': '94d529053328343adfc14b55623e09e029bf41bea429bfeec748e9fe30c5c54a',
     },
     'server/src/rpc.rs': {
         'fn create_backup_checkpoint(': 'dee877d09aed150f00076237fda30f969f83df681e1846ea867b5a72112e0b36',
@@ -41,6 +45,14 @@ def generate():
     # Completed sessions leave the publishing workspace before fresh
     # verification. Only the verified proof can reach the existing audit.
     checkpoint = read('crates/kasumi-engine/src/backup_checkpoints.rs')
+    sequence(body(checkpoint, 'fn with_verified_backup<T,'),
+             'crate::backup_verify::verify(', 'expected != &verified.checkpoint',
+             'verified.checkpoint.revision != session.intent().revision',
+             'std::mem::take(&mut verified.replay)', 'let finish_job = deadline.blocking(',
+             'finish(verified, deadline, worker_cancellation)',
+             'replay.drive(&reader, deadline, finish_job).await',
+             'self.maintenance_audit_inner(', '.authorize_release(context, None, Action::Admin, epoch)?',
+             'self.admission().check_release(&cancellation)?', 'self.access()?; Ok(proof)')
     sequence(body(checkpoint, 'fn backup_checkpoint_at('),
              'tokio::time::timeout(timeout, async {', 'let published = self.session_work',
              'Some(BackupSessionOutcome::Complete { .. }) => { return Ok(None); }',

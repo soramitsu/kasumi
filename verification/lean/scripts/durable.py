@@ -17,26 +17,21 @@ REVIEWS = {
     ('tables', 'fn publish( &mut self, created:', None): "0a6d47fdeddaf7e4a4afdf1bb581a36ccfc8c65957a415eb2e23d1916e123ef7",
     ('tables', 'fn commit_inner_with_writer(', None): "061a8d767a0a90393213fbc4c8951191240682957e75c526a097bb191bd51028",
     ('tables', 'pub fn commit(mut self)', None): "722255ff50cd0c8c1b139654da9ba7245ce0fc309ac0f19f7890e61dd229be86",
-<<<<<<< HEAD
-    ('core', 'pub fn commit(', None): "ab1c783c908b25e3a43ab5fb0c7d284babf4c1c05f36da011ecd13e79b880707",
-    ('disk_state', 'fn prepare_staged(', None): "397a9bbaca1ab519af0de2cb45b87c9e3dc8a7f10bf008f4ffcd36dbe33d0184",
-=======
     ('core', 'pub fn commit(', None): "a2c84b8ca7905fb2f7b377d27323bd2b0149401ee28c9cfd4399f6f00c37076a",
     ('core', 'fn run_admission<T>(', 'impl Shared'): "5959d56fcc41e7e902ac3faf19c5f18ca69e2a0cd8cf9dd9099fa266eea6abf6",
     ('core', 'fn check_owner(', 'impl Shared'): "0b64dbf2069d3535019a40b12550436a8648b5d5a1206faad503aba9f1a0c173",
     ('disk_state', "pub(crate) fn plan_commit<'a>(", None): "c6cbd19b4e562648527862403f0e34afaf838f214544f6fcb7144e5f0d73161f",
-    ('disk_state', "fn preflight_commit<'a>(", None): "d89828f22d7523ff10dc3066cac53bacb134384339461849117899072fc35add",
+    ('disk_state', "fn preflight_commit<'a>(", None): "027bcd65a7822827fdf915fecd7e6d458d1034be8a356846d2be4161713b6480",
     ('disk_state', 'pub(crate) fn stage(', None): "d07d4cfae8248c69e673eebc2b4119b0760ed479b79ad2f5253645cb61c7bc55",
     ('disk_state', 'pub(crate) fn restore_writer(', None): "d833209b70aecbfb19083217f2426dfea7ec14e52f068f38e7174f157846b324",
     ('disk_state', 'fn finish_operation<T>(', None): "fbe38fd4acaafe7ea9212ea30e2d6c9c7e780592fcf98ab6927958eee5076881",
-    ('disk_state', 'fn prepare_staged(', None): "9396bc919e21d7a84204d597d7ed046d939b74d0d6da2cb4c93b928e711413dc",
-    ('directory_paths', 'pub(crate) fn try_set_paths(', None): "f80dd97c0d7565f5bf271ea7e64d0597bba88aa77fba0aceff82aefd9caa9a35",
-    ('directory_paths', 'fn apply(', None): "6d90459631d3b4b0adf12fc66de1a87b588d69cd60858f9453b7440f82691d27",
-    ('directory_paths', 'fn plan(', None): "493b183c73bbc414fbf2b019ffa5d981752b3a33ae2839b74478a1c18c2e77d5",
+    ('disk_state', 'fn prepare_staged(', None): "3c6b675a0882342c3477c8e3e16479b83eefc1fa0ec0251de6a205638a290cdc",
+    ('directory_paths', 'pub(crate) fn try_set_paths(', None): "73c457dcb4c9f31217ce5b20ce85319604a31b492930d1b084768ba0d3ed26e9",
+    ('directory_paths', 'fn apply(', None): "7811eeb36a9c627d6e8efd5e268e2515ecac6fb001f4cb3725bd14c6c985a0bd",
+    ('directory_paths', 'fn plan(', None): "fef6654626e14f1ed6cb47bf705249cd6cd34f36fd4545162ab09346e46e4058",
     ('directory_paths', 'fn plan_leaf(', None): "1fe8eb9b63a0cd627a53a4469e98a93f5430cf78241f04f4e83e1d8ac39f2701",
     ('directory_paths', 'fn copy(', None): "eef11d2b5d2dfb0fadc260e745cf6955082ee6ece5a1aaf87073449966c5f149",
     ('directory_paths', 'fn edit_leaf(', None): "fc2e26c8bb7ee9cf92c9fc8540f96d7ca37caa82b4f85e5009a0e7b9da970a1d",
->>>>>>> origin/master
     ('segment', 'fn write_operations(', None): "95b5dd2f5ffdc75d10eb5321f028e200775be8e31061a03d4ad6ff24f499fab4",
     ('segment', 'fn write_commit(', None): "0f40b58161e8001d1183d7f26157b092dd79d6ab7df1ff2ad2e403cbc46282f9",
     ('directory_update', 'pub(crate) fn finish(&mut self, root:', None): "2d5b9cc3553f3dc17a9dc7226024b51d9353cc8dcc65c47f9688bddcc9096f32",
@@ -96,7 +91,8 @@ def generate():
              "Ok(PrivateCommit { writer, plan })")
     sequence(load("disk_state", "fn preflight_commit<'a>("),
              "DirectoryWriteWorkspace::for_tree_edits(", "let witness = self.selection_witness()", "self.prepare_cache_publication(operations.len())",
-             "self.writer.transaction_space(", "Ok(CommitPlan {")
+             "self.writer.transaction_space(", "PendingPages::for_transaction(operations.len(), workspace_bytes - values_bytes)",
+             "Ok(CommitPlan {", "page_batch, _workspace,")
     sequence(load("disk_state", "pub(crate) fn stage("), "owner.check()?",
              ".prepare_staged(&mut self.writer, &mut stage)", "owner.check().map_err(CoreError::into_unknown_commit)",
              "owner.finish_operation(self.writer.is_fenced(), result)")
@@ -109,11 +105,24 @@ def generate():
              "writer.finish_batch(", ".stage_install(witness.source, commit)")
     # Plan the entire run before appending. A verified delete miss can
     # share a changed leaf, but cannot make a leaf count as superseded.
-    sequence(prep, "mutator.try_set_paths(", "end_step(true)?", "mutator.finish(root)", ".finish_batch(")
+    # On refusal, discard the observations before retrying a fitting
+    # prefix. The ordinary editor handles only the unsupported run.
+    sequence(prep, "mutator.try_set_paths(", "std::ops::ControlFlow::Continue(next)",
+             "end_step(true)?", "applied = path_end", "std::ops::ControlFlow::Break(leaf) => { end_step(false)?",
+             "ordinary_end = applied + leaf.end", "path_end = applied + leaf.start",
+             "if leaf.start == 0", "while applied < ordinary_end", "mutator.try_set_leaf_batch(",
+             "mutator.set(", "mutator.finish(root)", ".finish_batch(")
     sequence(load("directory_paths", "pub(crate) fn try_set_paths("),
              "self.validate_edit_batch(", "paths.apply(reference, self.buffers, previous)")
-    sequence(load("directory_paths", "fn apply("), "if !self.plan(", "return Ok(None)", "self.copy(")
-    sequence(load("directory_paths", "fn plan("), "self.load(", "return self.plan_leaf(")
+    sequence(load("directory_paths", "fn apply("), "if let Some(refused) = self.plan(",
+             "return Ok(std::ops::ControlFlow::Break(refused))", "self.copy(",
+             "Ok(std::ops::ControlFlow::Continue(DirectoryRoot {")
+    sequence(load("directory_paths", "fn plan("), "self.load(", "if run.start == 0",
+             "self.first_path[usize::from(info.level)] = Some((reference, info))",
+             "let fits = self.plan_leaf(", "return Ok((!fits).then_some(run))", "first = Some(route)",
+             "self.plan(route.reference, route.span, start..end, below, previous)?",
+             "return Ok(Some(refused))", "if let Some(route) = first",
+             "return self.plan(route.reference, route.span, 0..route.end, below, previous)", "Ok(None)")
     sequence(load("directory_paths", "fn plan_leaf("),
              "if old.is_none() && edit.value.is_none() && self.allow_missed_deletes",
              "previous[index] = None", "continue", "changed = true", "Ok(changed)")
@@ -121,8 +130,9 @@ def generate():
     # their parent, and the outer finish supplies the page barrier.
     sequence(load("directory_paths", "fn edit_leaf("),
              "if let Some(value) = edit.value", "else if start != end", "info.count -= 1")
-    sequence(load("directory_paths", "fn copy("), "self.edit_leaf(", "self.copy(",
-             "self.editor.append_rewritten_page(page)?")
+    sequence(load("directory_paths", "fn copy("), "match self.first_path[usize::from(span.level)]",
+             "if run.start == 0 && reference == old => info", "_ => self.load(page, reference, span)?",
+             "self.edit_leaf(", "self.copy(", "self.editor.append_rewritten_page(page)?")
     operations = load("segment", "fn write_operations(")
     finish = load("segment", "fn write_commit(")
     directory = load("directory_update", "pub(crate) fn finish(&mut self, root:")

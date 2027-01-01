@@ -141,32 +141,25 @@ HARNESSES = {
         "assert_eq!(makoto, rust,",
     ),
 }
-<<<<<<< HEAD
 # These opt-in Rust comparisons are independent of the Makoto harness.
 # They have a bench_ entry point and also take their own thread CPU times.
 RUNTIME_TIMERS = {
-    "crates/kasumi-frozen-run/src/live_sync_tests.rs": "e907bcfabbe7feb6",
+    "crates/kasumi-frozen-run/src/live_sync_tests.rs": "4367be578361973f",
     "crates/kasumi-query/src/definition_identity_tests.rs": "e3cba089b44c22d5",
     "crates/kasumi-query/src/resident_aggregates/tests/bench.rs": "f22da83718903ae8",
     "crates/kasumi-query/src/resident_order/tests/bench.rs": "871684db326a43c9",
     "crates/kasumi-store/src/storage_census_registration_bench.rs": "e6c1b501d9348dd4",
 }
-# Programs that take their own CPU times. The analysis of their output,
+# Programs that take their own CPU times include tests, whole-store benchmarks
+# and TLS measurements. Review each in full. The analysis of their output,
 # like that of every printed line, is outside these checks.
-=======
-# Standalone programs that time whole stores or TLS connections. They use CPU
-# clocks independently of the paired harnesses, so review each program in full.
->>>>>>> origin/master
 PROGRAMS = {
     **RUNTIME_TIMERS,
     "crates/kasumi-engine/src/application_text_page_tests.rs": "d7e1f551bd46664b",
     "crates/kasumi-frozen-run/examples/cold-lookup.rs": "30e762451dc04036",
     "crates/kasumi-frozen-run/examples/live-bench.rs": "685af11dd3f2ed18",
-<<<<<<< HEAD
     "crates/kasumi-kv/src/table_forward_tests.rs": "b929e4e0e7537fdb",
-=======
     "crates/kasumi-server/examples/tls_cost.rs": "d2e1f1486eb97790",
->>>>>>> origin/master
 }
 # The files that hand two sides to a harness, by the digest of their tokens, or by
 # the check that compares the file in full. They choose the code of each side, its
