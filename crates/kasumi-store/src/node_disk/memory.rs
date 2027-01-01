@@ -26,8 +26,10 @@ impl NodeDisk {
         let (retained, _replacement) = ledger::map_limits(config)?;
         // Both banks fund the full F+D+R namespace. The inactive bank receives
         // census and is also the pre-effect tombstone rebuild workspace.
-        // No third map and no post-publication expansion allocation exist.
-        let ledgers = banks::<AccountedInode>(retained)?;
+        // One fixed name index is rebuilt in place from the published
+        // inode bank. Charge its backing before constructing either bank.
+        let index = add(ledger::Ledger::index_bytes(retained)?, 4096)?;
+        let ledgers = add(banks::<AccountedInode>(retained)?, index)?;
         let custody = file::CustodySlots::required_bytes(config.max_open_files)?;
         let children = add(
             kasumi_serving::BlockingChildren::required_bytes(Self::filesystem_children_capacity(

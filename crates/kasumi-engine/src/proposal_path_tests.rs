@@ -1,5 +1,5 @@
 use super::*;
-use proposal_group::{Queued, take};
+use proposal_group::Queued;
 use proposal_input::{MAX_COMMAND_NESTING, OperationInput, check_command_nesting};
 use std::{collections::VecDeque, hint::black_box, time::Instant};
 
@@ -153,7 +153,7 @@ fn queue(fixture: &CredentialFixture, count: usize, proof: &str) -> VecDeque<Que
                     _registration: Arc::new(db.work.begin(QueryCancellation::default()).unwrap()),
                     _reservation: ProposalBudget::new(reservation),
                 },
-                max_bytes: proposal_input_len(&command.command).unwrap() + (64 << 10),
+                max_bytes: proposal_input_len(&command.command).unwrap(),
                 command,
                 send: tokio::sync::oneshot::channel().0,
             }
@@ -161,10 +161,36 @@ fn queue(fixture: &CredentialFixture, count: usize, proof: &str) -> VecDeque<Que
         .collect()
 }
 
+fn backlog(queue: &mut VecDeque<Queued>) -> Vec<Queued> {
+    proposal_group::take(queue, false)
+}
+
+fn after_yield(queue: &mut VecDeque<Queued>) -> Vec<Queued> {
+    proposal_group::take(queue, true)
+}
+
 fn check_prefix(queue: &mut VecDeque<Queued>, expected: usize) {
+    check_selection(queue, expected, expected);
+}
+
+fn check_selection(queue: &mut VecDeque<Queued>, original: usize, current: usize) {
+    // Several cases edit a queued command to create a conflict. Recompute
+    // the exact preflight length a real submission carries after each edit.
+    for item in queue.iter_mut() {
+        assert_eq!(item.command.command.timestamp_ms, u64::MAX);
+        item.max_bytes = proposal_input_len(&item.command.command).unwrap();
+    }
     let wire = |item: &Queued| serde_json::to_vec(&item.command.command).unwrap();
     let commands: Vec<_> = queue.iter().map(wire).collect();
-    for select in [original_take, take] {
+    let yielded = if queue.len() > 16 { 1 } else { current };
+    for (select, expected) in [
+        (
+            original_take as fn(&mut VecDeque<Queued>) -> Vec<Queued>,
+            original,
+        ),
+        (backlog, current),
+        (after_yield, yielded),
+    ] {
         let selected = select(queue);
         assert_eq!(selected.len(), expected);
         assert_eq!(
@@ -213,12 +239,63 @@ async fn group_selection_preserves_conflicts_and_limits() {
         check_prefix(&mut items, expected);
     }
     let overhead = proposal_input_len(&queue(&fixture, 1, "")[0].command.command).unwrap();
-    for size in [(64 << 10) - 1, 64 << 10, (64 << 10) + 1] {
+    // The original selector stopped at 64 KiB. A single Put is now
+    // eligible up to 96 KiB, still within the aggregate 1 MiB ceiling.
+    for size in [64 << 10, 96 << 10]
+        .into_iter()
+        .flat_map(|n| [n - 1, n, n + 1])
+    {
         let mut items = queue(&fixture, 2, &"a".repeat(size - overhead));
         assert_eq!(proposal_input_len(&items[1].command.command).unwrap(), size);
-        check_prefix(&mut items, if size <= 64 << 10 { 2 } else { 1 });
+        let original = if size <= 64 << 10 { 2 } else { 1 };
+        let current = if size <= 96 << 10 { 2 } else { 1 };
+        check_selection(&mut items, original, current);
         items[0].command.command.operation = Operation::Mutate(grouped_put("small", "small"));
+        check_selection(&mut items, original, current);
+    }
+    // The extra allowance applies only to a single Put. A patch keeps
+    // the original per-member ceiling even with aggregate headroom.
+    let patch = |size| {
+        Operation::Mutate(MutationBatch::with_key("patch").patch(
+            "docs",
+            "other",
+            json!({"v": "a".repeat(size)}),
+        ))
+    };
+    let mut items = queue(&fixture, 2, "");
+    items[1].command.command.operation = patch(0);
+    let overhead_patch = proposal_input_len(&items[1].command.command).unwrap();
+    for size in [(64 << 10) - 1, 64 << 10, (64 << 10) + 1] {
+        items[1].command.command.operation = patch(size - overhead_patch);
+        assert_eq!(proposal_input_len(&items[1].command.command).unwrap(), size);
         check_prefix(&mut items, if size <= 64 << 10 { 2 } else { 1 });
+    }
+    drop(items);
+    for extra in [0, 1] {
+        let mut items = queue(&fixture, 16, "");
+        for (i, item) in items.iter_mut().enumerate() {
+            // Each serialized sequence number has its own width. Fill the
+            // entire group exactly, then go one byte over in the first Put.
+            let size = (64 << 10) + if i == 0 { extra } else { 0 };
+            let proof = "a".repeat(size - item.max_bytes);
+            item.command.command.operation =
+                Operation::Mutate(MutationBatch::with_key(format!("key-{i:02}")).upsert(
+                    "docs",
+                    format!("doc-{i:02}"),
+                    json!({"active": true, "seq": i, "proof": proof}),
+                ));
+            item.max_bytes = proposal_input_len(&item.command.command).unwrap();
+            assert_eq!(item.max_bytes, size);
+        }
+        assert_eq!(
+            items.iter().map(|item| item.max_bytes).sum::<usize>(),
+            (1 << 20) + extra
+        );
+        if extra == 0 {
+            check_prefix(&mut items, 16);
+        } else {
+            check_selection(&mut items, 1, 15);
+        }
     }
     fixture.close().await;
 }
@@ -299,7 +376,7 @@ async fn benchmark_proposal_paths() {
             }
             let path = if encode { "take+encode+nest" } else { "take" };
             report(&format!("{path} {name} items={count}"), calls, |i| {
-                let select = [original_take, take][i];
+                let select = [original_take, backlog][i];
                 let scan = [original_nesting, check_command_nesting][i];
                 let mut elapsed = Duration::ZERO;
                 for _ in 0..calls {

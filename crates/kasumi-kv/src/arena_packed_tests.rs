@@ -54,6 +54,7 @@ fn batched_payloads_keep_identical_references_images_and_syncs_with_fewer_writes
                 inner: group.clone(),
                 admission,
                 expire: Mutex::new(None),
+                read_len: None,
                 effects: Mutex::new(Vec::new()),
             });
             arena.backend = BackendRef::Original(
@@ -199,6 +200,7 @@ fn owner_expiry_after_batched_write_prevents_sync_and_unwind_releases_window() {
         inner: group,
         admission,
         expire: Mutex::new(Some(Effect::PageWrite)),
+        read_len: None,
         effects: Mutex::new(Vec::new()),
     });
     arena.backend = BackendRef::Original(crate::native_backend::OriginalBackend::ComponentFixture(

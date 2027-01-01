@@ -450,7 +450,7 @@ impl Identity {
 /// Fixed retained namespace identity. Component framing and distinct domains
 /// prevent ambiguous concatenations; hashing never allocates. This binds a
 /// closed inode to its enrolled name without retaining another path allocation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct NamespaceBinding([u8; 32]);
 
 impl NamespaceBinding {
@@ -587,7 +587,7 @@ struct State {
     refusals: RefusalLedger<5>,
     live: fixed_map::Banks<Weak<file::FileOwner>>,
     file_custody: file::CustodySlots,
-    accounted: fixed_map::Banks<AccountedInode>,
+    accounted: ledger::Ledger,
 }
 
 impl State {
@@ -753,7 +753,7 @@ struct PreparedResources {
     /// Accounting device of each filesystem, in filesystem index order.
     devices: Vec<u64>,
     ancestor_locks: Vec<File>,
-    accounted: fixed_map::Banks<AccountedInode>,
+    accounted: ledger::Ledger,
     live: fixed_map::Banks<Weak<file::FileOwner>>,
     file_custody: file::CustodySlots,
     streams: census::Streams,
@@ -901,11 +901,9 @@ impl NodeDisk {
             }
             binding = binding.child_bytes(name);
         }
-        Ok(state.accounted.values().find_map(|entry| {
-            (entry.binding() == binding).then_some(match entry {
-                AccountedInode::File(_) => NodeDiskEntryKind::File,
-                AccountedInode::Directory(_) => NodeDiskEntryKind::Directory,
-            })
+        Ok(state.accounted.named(binding).map(|entry| match entry {
+            AccountedInode::File(_) => NodeDiskEntryKind::File,
+            AccountedInode::Directory(_) => NodeDiskEntryKind::Directory,
         }))
     }
 
@@ -1009,7 +1007,7 @@ impl NodeDisk {
             unit = unit.max(filesystem(&root.file)?.1);
         }
         let (retained_limit, census_limit) = ledger::map_limits(config)?;
-        let accounted = fixed_map::Banks::new(retained_limit)?;
+        let accounted = ledger::Ledger::new(retained_limit)?;
         let live = fixed_map::Banks::new(
             usize::try_from(config.max_open_files).map_err(|_| disk_memory::overflow())?,
         )?;

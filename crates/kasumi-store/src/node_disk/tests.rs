@@ -4167,3 +4167,166 @@ fn pending_only_enrollment_drift_fences_without_releasing_credit() {
 fn pending_only_enrollment_released_allocation_is_promised_again_on_reopen_and_iteration() {
     exercise_pending_only_enrollment(PriorObservation::Larger);
 }
+
+fn assert_enrolled_kind(disk: &NodeDisk, name: &str, expected: Option<NodeDiskEntryKind>) {
+    let (result, allocations) =
+        crate::allocation_tests::measure(|| disk.enrolled_name_kind("data", Path::new(name)));
+    assert_eq!(result.unwrap(), expected, "{name}");
+    assert_eq!(allocations, 0, "enrollment lookup allocated for {name}");
+}
+
+#[test]
+fn name_ledger_rebinds_at_full_file_and_directory_quota_without_allocating() {
+    use NodeDiskEntryKind::{Directory, File};
+
+    let (_directory, mut config) = installation();
+    // Fill all 28 logical slots including the root. Renaming an enrolled
+    // inode must never need capacity for another persistent entry.
+    config.max_persistent_files = 26;
+    config.max_persistent_subdirectories = 1;
+    crate::private_files::create_directory(&config.roots["data"].join("nested")).unwrap();
+    seed(&config, "nested/staged", 0);
+    seed(&config, "staged", 0);
+    for number in 0..24 {
+        seed(&config, &format!("retained-{number}"), 0);
+    }
+    let disk = open(
+        config,
+        crate::test_utils::TestDiskMemory::new(256 << 20, 4096),
+    );
+    assert_enrolled_kind(&disk, "", Some(Directory));
+    assert_enrolled_kind(&disk, "nested", Some(Directory));
+    assert_enrolled_kind(&disk, "staged", Some(File));
+    assert_enrolled_kind(&disk, "nested/staged", Some(File));
+    let mut source = String::from("staged");
+    let mut file = disk.open_file("data", Path::new(&source)).unwrap();
+    let identity = file.identity().unwrap();
+    for number in 0..16 {
+        let parent = if number % 2 == 0 { "nested/" } else { "" };
+        let target = format!("{parent}published-{number}");
+        assert_enrolled_kind(&disk, &target, None);
+        let prepared = disk
+            .prepare_publication(file, "data", Path::new(&target))
+            .unwrap();
+        let (result, allocations) = crate::allocation_tests::measure(|| prepared.execute());
+        file = result.unwrap();
+        assert_eq!(allocations, 0);
+        assert_eq!(file.identity().unwrap(), identity);
+        assert_enrolled_kind(&disk, &source, None);
+        assert_enrolled_kind(&disk, &target, Some(File));
+        assert_enrolled_kind(&disk, "nested/staged", Some(File));
+        source = target;
+    }
+    assert_eq!(disk.snapshot().persistent_files, 26);
+    disk.delete_file(file).unwrap();
+    assert_enrolled_kind(&disk, &source, None);
+    let replacement = disk
+        .create_file("data", Path::new(&source), DiskWork::Foreground)
+        .unwrap();
+    assert_enrolled_kind(&disk, &source, Some(File));
+    drop(replacement);
+    disk.reconcile(&CensusCancellation::default()).unwrap();
+    assert_enrolled_kind(&disk, "staged", None);
+    assert_enrolled_kind(&disk, &source, Some(File));
+    for number in 0..24 {
+        assert_enrolled_kind(&disk, &format!("retained-{number}"), Some(File));
+    }
+    disk.pause().unwrap();
+}
+
+#[test]
+fn name_ledger_fences_post_rename_failure_until_a_complete_census() {
+    let (_directory, mut config) = installation();
+    config.max_persistent_files = 1;
+    config.max_persistent_subdirectories = 1;
+    let root = config.roots["data"].clone();
+    crate::private_files::create_directory(&root.join("nested")).unwrap();
+    seed(&config, "staged", 32 << 10);
+    let disk = open(
+        config,
+        crate::test_utils::TestDiskMemory::new(256 << 20, 4096),
+    );
+    let source = Path::new("staged");
+    let target = Path::new("nested/final");
+    let file = disk.open_file("data", source).unwrap();
+    let identity = file.identity().unwrap();
+    disk.namespace_failure.store(
+        file::NamespaceFailure::PublishSourceSync as u8,
+        Ordering::Relaxed,
+    );
+    assert_eq!(
+        disk.publish_file(file, "data", target).unwrap_err().kind(),
+        io::ErrorKind::Other
+    );
+    assert!(!root.join(source).exists());
+    assert_eq!(
+        crate::private_files::file_identity(&root.join(target)).unwrap(),
+        identity
+    );
+    let inode = Identity::of(&root.join(target).metadata().unwrap());
+    let base = NamespaceBinding::root(disk.roots["data"].identity);
+    let published = base.child(c"nested").child(c"final");
+    let assert_fenced = || {
+        let snapshot = disk.snapshot();
+        assert_eq!(snapshot.phase, NodeDiskPhase::Failed);
+        assert_eq!(snapshot.persistent_files, 1);
+        assert_eq!(snapshot.open_files, 1);
+        assert!(disk.enrolled_name_kind("data", source).is_err());
+        assert!(disk.enrolled_name_kind("data", target).is_err());
+        // Public access must stay fenced. Inspect the retained enrollment
+        // before a successful census could hide a late or missed rebind.
+        let state = disk.lock_state();
+        assert!(state.accounted.named(base.child(c"staged")).is_none());
+        let (id, entry) = state.accounted.named_file(published).unwrap();
+        assert_eq!((id, entry.binding), (inode, published));
+    };
+    assert_fenced();
+    let cancel = CensusCancellation::default();
+    cancel.cancel_at.store(5, Ordering::Relaxed);
+    assert!(disk.reconcile(&cancel).is_err());
+    assert!(cancel.cancelled.load(Ordering::Acquire));
+    assert_fenced();
+    disk.reconcile(&CensusCancellation::default()).unwrap();
+    assert_enrolled_kind(&disk, "staged", None);
+    assert_enrolled_kind(&disk, "nested/final", Some(NodeDiskEntryKind::File));
+    let file = disk.open_file("data", target).unwrap();
+    assert_eq!(file.identity().unwrap(), identity);
+    disk.delete_file(file).unwrap();
+    assert_enrolled_kind(&disk, "nested/final", None);
+    disk.pause().unwrap();
+}
+
+#[test]
+fn name_ledger_reuses_a_removed_directory_name_for_a_file_and_back() {
+    use NodeDiskEntryKind::{Directory, File};
+
+    let (_directory, mut config) = installation();
+    config.max_persistent_files = 1;
+    config.max_persistent_subdirectories = 1;
+    let disk = open(
+        config,
+        crate::test_utils::TestDiskMemory::new(256 << 20, 4096),
+    );
+    let root = disk.open_directory("data", Path::new("")).unwrap();
+    let child = root.create_child(c"slot", DiskWork::Foreground).unwrap();
+    assert_enrolled_kind(&disk, "slot", Some(Directory));
+    child.remove_if_empty().unwrap();
+    assert_enrolled_kind(&disk, "slot", None);
+    let file = disk
+        .create_file("data", Path::new("slot"), DiskWork::Foreground)
+        .unwrap();
+    assert_enrolled_kind(&disk, "slot", Some(File));
+    disk.delete_file(file).unwrap();
+    assert_enrolled_kind(&disk, "slot", None);
+    let child = root.create_child(c"slot", DiskWork::Foreground).unwrap();
+    assert_enrolled_kind(&disk, "slot", Some(Directory));
+    drop((child, root));
+    disk.reconcile(&CensusCancellation::default()).unwrap();
+    assert_enrolled_kind(&disk, "slot", Some(Directory));
+    disk.open_directory("data", Path::new("slot"))
+        .unwrap()
+        .remove_if_empty()
+        .unwrap();
+    assert_enrolled_kind(&disk, "slot", None);
+    disk.pause().unwrap();
+}

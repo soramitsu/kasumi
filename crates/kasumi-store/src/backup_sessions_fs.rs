@@ -45,10 +45,7 @@ impl Directory {
         let name = CString::new(relative.file_name().context("directory name")?.as_bytes())?;
         let directory = match parent.open_child(&name) {
             Ok(directory) => directory,
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && disk.snapshot().phase == crate::NodeDiskPhase::Open =>
-            {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && disk.is_open() => {
                 let mut admission = disk.admit_namespace(
                     &[NamespacePart {
                         root,
@@ -85,10 +82,7 @@ impl Directory {
                 self.1.clone(),
                 self.2.join(name.to_str()?),
             ))),
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && self.1.snapshot().phase == crate::NodeDiskPhase::Open =>
-            {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && self.1.is_open() => {
                 Ok(None)
             }
             Err(error) => Err(error.into()),

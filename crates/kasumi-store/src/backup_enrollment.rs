@@ -89,9 +89,7 @@ impl EnrolledRoot {
                     marker.owner() == owner && marker.namespace_id() == namespace_id
                 });
             }
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && disk.snapshot().phase == crate::NodeDiskPhase::Open => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && disk.is_open() => {}
             Err(error) => return Err(error.into()),
         }
         let mut admission = disk.admit_claimed_namespace(
@@ -303,9 +301,7 @@ fn reject_enrolled_ancestor(
             }
             // Only an unknown marker is a healthy absence; an enrolled one
             // disappearing has already fenced the owner.
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && disk.snapshot().phase == crate::NodeDiskPhase::Open => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && disk.is_open() => {}
             Err(error) => {
                 return Err(anyhow::Error::new(error)
                     .context("backup destination ancestor could not be checked for a marker"));

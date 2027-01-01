@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::arena::{
-    DirectoryArenaBackend, DirectoryArenaRoll, recover_directory_intent_with_format,
+    DirectoryArenaBackend, DirectoryArenaRoll, PendingPages, recover_directory_intent_with_format,
 };
 #[cfg(test)]
 use crate::cache::CachedBytes;

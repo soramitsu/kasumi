@@ -317,7 +317,27 @@ fn only_a_broad_resident_single_scalar_sort_skips_key_loans() {
     let from = |n: usize| query.clone().filter(Filter::new().gte("/n", n));
     compare(&source, &from(0), 1);
     compare(&source, &from(ROWS - 2), 1);
-    compare(&source, &from(ROWS - 1), 2);
+    // A single candidate fits the whole page. The document plan copies
+    // the row while reading its key, so a read count alone cannot tell
+    // the plans apart. Check the exact selectivity boundary directly.
+    let structured = &source.indexes.collections["docs"].structured;
+    for (count, indexed) in [(1, false), (2, true)] {
+        let ids = (ROWS - count..ROWS)
+            .map(|n| Arc::<str>::from(format!("d{n:05}")))
+            .collect();
+        let ordered = super::rows(
+            structured,
+            &query.sort[0],
+            &ids,
+            &QueryCancellation::default(),
+            &mut query_memory(),
+        )
+        .unwrap();
+        assert_eq!(ordered.is_some(), indexed);
+    }
+    let (first, tail) = compare(&source, &from(ROWS - 1), 1);
+    assert_eq!(first.rows[0].version, ROWS as u64);
+    assert!(tail.is_empty());
     source.disk = Some(&["d00014", "d00015"]);
     compare(&source, &from(ROWS - 2), 1);
     source.disk = None;
@@ -349,7 +369,23 @@ fn only_a_broad_resident_single_scalar_sort_skips_key_loans() {
         .entries
         .remove(&Scalar::Number(0.into()));
     compare(&source, &query, ROWS + 1);
-    compare(&source, &from(ROWS - 2), 3);
+    // Row zero was outside the filtered result. Supply the candidates
+    // independently, then remove a required posting from the sort index.
+    compare(&source, &from(ROWS - 2), 1);
+    source.disk = Some(&["d00014", "d00015"]);
+    assert!(
+        Arc::make_mut(source.indexes.collections.get_mut("docs").unwrap())
+            .structured
+            .fields
+            .get_mut("/n")
+            .unwrap()
+            .entries
+            .remove(&Scalar::Number(14.into()))
+            .is_some()
+    );
+    let (first, tail) = compare(&source, &from(ROWS - 2), 3);
+    assert_eq!(first.rows[0].version, 16);
+    assert_eq!(tail, [("d00014".into(), 15, None)]);
 
     let logical = collection(&[], (0..4).map(|n| json!({"n":n})));
     let source = Source::new(&logical);

@@ -755,7 +755,7 @@ impl ArchiveDirectory {
             // A new holder needs the disk open, as a fresh open would: an
             // existing owner on a paused disk admits no further archive, so it
             // cannot prolong that disk's drain.
-            if disk.snapshot().phase != crate::NodeDiskPhase::Open {
+            if !disk.is_open() {
                 return Err(std::io::Error::from(std::io::ErrorKind::Other).into());
             }
             shared.directory.verified_identity()?;

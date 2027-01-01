@@ -130,11 +130,9 @@ pub(crate) fn initial_config(
 ) -> Result<NodeDiskConfig> {
     directory_policy.validate()?;
     file_allocation_policy.validate()?;
-    // Admission charges installed metadata for every namespace and handle slot
-    // (about 0.5 KB per file or subdirectory, 67 KB per open file and 53 KB
-    // per open directory), so these caps size the generated admission total.
-    // Installations hold about ten files and directories and a few dozen
-    // descriptors; one million of each and 4,096 handles quoted 1.51 GB.
+    // The generated admission total funds both inode banks, the name
+    // index and every handle slot. Namespace backing grows in table-size
+    // steps. See docs/admission.md for measured upgrade budgets.
     Ok(NodeDiskConfig {
         native_storage: kasumi_store::NodeStorageConfig::new(1 << 30, 64),
         roots,

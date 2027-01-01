@@ -582,10 +582,7 @@ fn finish_open(
         .expect("retained open operation");
     let absent = error.kind() == io::ErrorKind::NotFound
         && operation.observation.step == NodeDiskDirectoryOperationStep::OpenChild
-        && !state
-            .accounted
-            .values()
-            .any(|entry| entry.binding() == operation.binding);
+        && state.accounted.named(operation.binding).is_none();
     if !absent {
         return Err(record_failure(disk, state, error));
     }
@@ -1152,12 +1149,7 @@ fn prepare_child(
     if work.is_some() && super::super::batch::reserved_binding(state, binding) {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    if work.is_some()
-        && state
-            .accounted
-            .values()
-            .any(|entry| entry.binding() == binding)
-    {
+    if work.is_some() && state.accounted.named(binding).is_some() {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     parent_entry

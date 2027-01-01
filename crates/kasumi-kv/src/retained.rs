@@ -1749,7 +1749,12 @@ mod tests {
             let direct = old.readable().unwrap();
             let before = loads();
             for key in 0..=u8::MAX {
-                assert!(direct.get_bytes(rows.name(), &[0xff, key], 8).unwrap().is_none());
+                assert!(
+                    direct
+                        .get_bytes(rows.name(), &[0xff, key], 8)
+                        .unwrap()
+                        .is_none()
+                );
             }
             assert_eq!(
                 loads() - before,

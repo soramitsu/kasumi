@@ -158,7 +158,7 @@ PROGRAMS = {
     "crates/kasumi-engine/src/application_text_page_tests.rs": "d7e1f551bd46664b",
     "crates/kasumi-frozen-run/examples/cold-lookup.rs": "30e762451dc04036",
     "crates/kasumi-frozen-run/examples/live-bench.rs": "685af11dd3f2ed18",
-    "crates/kasumi-kv/src/table_forward_tests.rs": "b929e4e0e7537fdb",
+    "crates/kasumi-kv/src/table_forward_tests.rs": "81d75d3ea52802ef",
     "crates/kasumi-server/examples/tls_cost.rs": "d2e1f1486eb97790",
 }
 # The files that hand two sides to a harness, by the digest of their tokens, or by

@@ -61,13 +61,17 @@ workspace). A fresh standalone installation therefore reports at least 2 GiB fre
 work still leaves the 128 MiB maintenance floor free, and retained sources and
 the cache leave the work reserve described below. The generated persistent disk
 allows 100,000 files, 10,000 subdirectories, 1,024 open files and 256 open
-directories, which quote about 118 MB. The generated total is therefore about
-2.42 GiB: 2,601,562,764 bytes for an installation path of 35 characters, plus
-17 bytes per further character. Each file or subdirectory slot adds about
-0.5 KB of quote (two preallocated ledger banks, rounded up to powers of two),
-each open-file slot 67 KB and each open-directory slot 53 KB. To raise a cap,
-raise `max_inflight_bytes` by the added quote as well, or the payload pays for
-it. Reaching a cap refuses that operation with a storage-full error before any
+directories. The persistent disk reserves about 129 MB. On macOS ARM64 the
+generated total was 2,612,241,716 bytes (2.43 GiB) for a 35-byte installation
+path and 2,612,310,753 bytes for a 4,096-byte path.
+
+The persistent disk preallocates two inode tables and one name index. All
+three cover the sum of file, subdirectory and root slots. They grow in steps
+as their bucket counts round up to powers of two. The index adds about
+6.13 MiB at the generated limits and about 196 MiB at a million files and a
+million subdirectories. Handle limits also affect the total. When raising a
+cap, increase `max_inflight_bytes` by the added quote to preserve the payload.
+Reaching a cap refuses that operation with a storage-full error before any
 effect. Installations measured on 2026-10-20 held under ten files and
 directories each and a few dozen descriptors. The earlier profile allowed one
 million files, one million subdirectories and 4,096 handles of each kind
@@ -94,11 +98,13 @@ Existing installations keep the values written at their initialization. To
 adopt this sizing, stop the daemon and set `persistent_disk.max_persistent_files`
 to 100000, `persistent_disk.max_persistent_subdirectories` to 10000,
 `persistent_disk.max_open_files` to 1024, `persistent_disk.max_open_directories`
-to 256 and `admission.max_inflight_bytes` to 2602000000, which covers any
-installation path up to 4,096 characters. The installation must hold fewer
-files and subdirectories than the new caps. Alternatively, keep the old caps
-and raise `max_inflight_bytes` to 4000000000, which needs about 7.5 GiB of
-memory. Run `kasumid check-config` on the edited file before starting it.
+to 256 and `admission.max_inflight_bytes` to 2620000000. First check that
+the installation fits the new caps. To keep the older million-file and
+million-subdirectory limits with 4,096 handles of each kind, use 4350000000
+instead. That profile needs at least 8.7 GB of detected memory with the default
+high-water mark. Both budgets cover the generated disk layout with installation
+paths up to 4,096 bytes. Additional roots or different limits require a fresh
+estimate. Run `kasumid check-config` on the edited file before starting it.
 
 `cache_work_reserve_bytes` and `cache_work_reserve_slots` keep optional cache
 growth out of shared capacity needed for required work. Null resolves to

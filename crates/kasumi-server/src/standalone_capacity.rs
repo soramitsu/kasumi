@@ -259,11 +259,12 @@ mod tests {
 
     /// The generated admission total docs/admission.md quotes (2 GiB of
     /// payload, five 64 MiB audit units and the installed metadata of both
-    /// disks) for an installation path of `length` characters, with the
-    /// persistent and scratch metadata quotes.
-    fn generated(length: usize) -> (u64, u64, u64) {
+    /// disks) for an installation path of `length` bytes, with the
+    /// persistent and scratch metadata quotes. Also check the upgrade
+    /// example that retains the older, larger namespace and handle caps.
+    fn generated(length: usize, legacy_caps: bool) -> (u64, u64, u64) {
         let base = std::path::PathBuf::from(format!("/{}", "i".repeat(length - 1)));
-        let persistent = crate::persistent_disk::initial_config(
+        let mut persistent = crate::persistent_disk::initial_config(
             std::collections::BTreeMap::from([
                 ("data".into(), base.join("data")),
                 ("backups".into(), base.join("backups")),
@@ -272,6 +273,12 @@ mod tests {
             kasumi_store::FileAllocationPolicy::fixture(),
         )
         .unwrap();
+        if legacy_caps {
+            persistent.max_persistent_files = 1_000_000;
+            persistent.max_persistent_subdirectories = 1_000_000;
+            persistent.max_open_files = 4096;
+            persistent.max_open_directories = 4096;
+        }
         let scratch = kasumi_store::ScratchDiskConfig {
             directory: base.join("scratch"),
             ..crate::runtime::example_config(
@@ -294,11 +301,12 @@ mod tests {
 
     #[test]
     fn generated_admission_matches_the_documented_quote() {
-        let quoted = [35, 36, 62, 4096].map(generated);
+        let quoted = [35, 36, 62, 4096].map(|length| generated(length, false));
+        let legacy = generated(4096, true);
         eprintln!(
-            "generated admission (total, persistent quote, scratch quote) for 35, 36, 62 and 4,096 characters: {quoted:?}"
+            "generated admission (total, persistent quote, scratch quote) for 35, 36, 62 and 4,096 bytes: {quoted:?}, legacy limits at 4,096 bytes: {legacy:?}"
         );
-        for (total, persistent, scratch) in quoted {
+        for (total, persistent, scratch) in quoted.into_iter().chain([legacy]) {
             assert_eq!(
                 total,
                 (2 << 30)
@@ -308,6 +316,11 @@ mod tests {
             );
         }
         assert!(quoted.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        // The documented upgrades must still cover the generated payload
+        // and all fixed metadata at the longest example path.
+        assert!(quoted[3].0 <= 2_620_000_000);
+        assert!(legacy.0 <= 4_350_000_000);
+        assert!(legacy.1 > quoted[3].1);
     }
 
     /// A standalone configuration with `tenants` tenants and the generated

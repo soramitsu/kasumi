@@ -1088,21 +1088,22 @@ fn path_runs_decline_separator_deletes_and_unchanged_leaves_before_appending() {
     let mut writer = DirectoryMutator::new(&backend, &mut ws).unwrap();
     let before = backend.pages.lock().unwrap().len();
     // Two full leaves hold rows 10..=12 and 13..=15.
-    for (ids, delete) in [
-        ([10, 13, 15], 13), // second leaf's separator
-        ([10, 11, 16], 16), // only a delete miss in the second leaf
-        ([10, 16, 17], 17), // inserting 16 would split the last leaf
+    for (ids, delete, refused) in [
+        ([10, 13, 15], 13, 1..3), // second leaf's separator
+        ([10, 11, 16], 16, 2..3), // only a delete miss in the second leaf
+        ([10, 16, 17], 17, 1..3), // inserting 16 would split the last leaf
     ] {
         let keys = ids.map(long_key);
         let edits = std::array::from_fn::<_, 3, _>(|i| DirectoryEdit {
             key: DirectoryKey::row("t", &keys[i]),
             value: (ids[i] != delete).then(|| value(2, 90)),
         });
-        assert!(
+        assert_eq!(
             writer
                 .try_set_paths(root, 2, &edits, &mut [None; 3])
                 .unwrap()
-                .is_none()
+                .break_value(),
+            Some(refused)
         );
         assert_eq!(backend.pages.lock().unwrap().len(), before);
     }
@@ -1116,6 +1117,7 @@ fn path_runs_decline_separator_deletes_and_unchanged_leaves_before_appending() {
     let next = writer
         .try_set_paths(root, 2, &edits, &mut previous)
         .unwrap()
+        .continue_value()
         .unwrap();
     assert_eq!(previous, [10, 14, 15].map(|id| Some(value(1, id))));
     writer.finish(next).unwrap();
@@ -1146,6 +1148,7 @@ fn branch_rewrite_consumes_the_first_preflighted_leaf_without_a_second_read() {
     let next = writer
         .try_set_paths(root, 2, &edits, &mut [None; 2])
         .unwrap()
+        .continue_value()
         .unwrap();
     // Root, both input leaves, and only the second leaf again.
     assert_eq!(backend.reads.load(AtomicOrdering::Relaxed) - before, 4);

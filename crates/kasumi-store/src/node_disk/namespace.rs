@@ -323,10 +323,7 @@ impl RetainedParent {
     pub(super) fn register(&mut self, _disk: &NodeDisk, state: &mut State) -> io::Result<()> {
         self.register_in(&mut state.accounted)
     }
-    pub(super) fn register_in(
-        &mut self,
-        accounted: &mut super::fixed_map::Banks<AccountedInode>,
-    ) -> io::Result<()> {
+    pub(super) fn register_in(&mut self, accounted: &mut super::ledger::Ledger) -> io::Result<()> {
         // The concrete file/directory-owner quota and envelope fund this parent.
         // Counting it again as an independent owner would reduce those quotas.
         if self.registered {

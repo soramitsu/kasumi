@@ -75,10 +75,7 @@ fn cache_table_admission_and_rejection_boundaries() {
             assert_eq!(node_reads(), before);
             // A disabled cache gets another chance at publication.
             cache.replace_prefix(1, 2);
-            assert_eq!(
-                cache.get(&levels, b"warm").unwrap(),
-                Some(Some(&[2][..]))
-            );
+            assert_eq!(cache.get(&levels, b"warm").unwrap(), Some(Some(&[2][..])));
         }
     }
 
@@ -140,10 +137,7 @@ fn prefix_replacement_preserves_slots_clocks_and_charges() {
     let mut levels = vec![one(b'z', Some(vec![9]))];
     let mut cache = ReadCache::new(MIN_BUDGET, 1);
     let outer = size_of::<Option<Vec<Piece>>>();
-    assert_eq!(
-        cache.get(&levels, b"z").unwrap(),
-        Some(Some(&[9][..]))
-    );
+    assert_eq!(cache.get(&levels, b"z").unwrap(), Some(Some(&[9][..])));
     let base = (cache.tables, cache.directories, cache.blocks);
     let charged = cache.charged();
 
@@ -153,10 +147,7 @@ fn prefix_replacement_preserves_slots_clocks_and_charges() {
     assert_eq!(cache.get(&levels, b"b").unwrap(), Some(None));
     levels.insert(0, one(b'a', Some(vec![1])));
     cache.replace_prefix(0, 3);
-    assert_eq!(
-        cache.get(&levels, b"a").unwrap(),
-        Some(Some(&[1][..]))
-    );
+    assert_eq!(cache.get(&levels, b"a").unwrap(), Some(Some(&[1][..])));
     assert_eq!(cache.slots.len(), 4);
     let before = block_reads();
     assert_eq!(cache.get(&levels, b"b").unwrap(), Some(None));
@@ -175,15 +166,9 @@ fn prefix_replacement_preserves_slots_clocks_and_charges() {
     assert_eq!(cache.charged(), charged + 2 * outer);
     assert_eq!(cache.free.len(), 3);
     let before = block_reads();
-    assert_eq!(
-        cache.get(&levels, b"z").unwrap(),
-        Some(Some(&[9][..]))
-    );
+    assert_eq!(cache.get(&levels, b"z").unwrap(), Some(Some(&[9][..])));
     assert_eq!(block_reads(), before);
-    assert_eq!(
-        cache.get(&levels, b"b").unwrap(),
-        Some(Some(&[2][..]))
-    );
+    assert_eq!(cache.get(&levels, b"b").unwrap(), Some(Some(&[2][..])));
     assert_eq!(block_reads(), before + 1);
     assert_eq!(cache.slots.len(), 4);
 
@@ -196,10 +181,7 @@ fn prefix_replacement_preserves_slots_clocks_and_charges() {
     cache.evict_block();
     assert_eq!(cache.blocks, 0);
     let before = block_reads();
-    assert_eq!(
-        cache.get(&levels, b"z").unwrap(),
-        Some(Some(&[9][..]))
-    );
+    assert_eq!(cache.get(&levels, b"z").unwrap(), Some(Some(&[9][..])));
     assert_eq!(block_reads(), before + 1);
     cache.evict_block();
     assert!(cache.release_directory(None));
@@ -212,11 +194,15 @@ fn prefix_replacement_preserves_slots_clocks_and_charges() {
 
 #[test]
 fn a_merge_install_keeps_only_the_older_levels_warm() {
-    let one = |key: u8, value: u8| level(&Delta::from([(vec![key], Some(vec![value]))]), usize::MAX);
+    let one =
+        |key: u8, value: u8| level(&Delta::from([(vec![key], Some(vec![value]))]), usize::MAX);
     let mut levels: Vec<_> = (0..5u8).map(|n| one(b'a' + n, n)).collect();
     let mut cache = ReadCache::new(MIN_BUDGET, levels.len());
     for n in 0..5u8 {
-        assert_eq!(cache.get(&levels, &[b'a' + n]).unwrap(), Some(Some(&[n][..])));
+        assert_eq!(
+            cache.get(&levels, &[b'a' + n]).unwrap(),
+            Some(Some(&[n][..]))
+        );
     }
     let tables = cache.tables;
     // Two inputs become one run below two newer levels, which the next
@@ -232,7 +218,10 @@ fn a_merge_install_keeps_only_the_older_levels_warm() {
     assert_eq!(cache.free.len() + 1, cache.slots.len());
     for (key, value, read) in [(b'e', 4, 0), (b'c', 7, 1), (b'a', 8, 1)] {
         let before = block_reads();
-        assert_eq!(cache.get(&levels, &[key]).unwrap(), Some(Some(&[value][..])));
+        assert_eq!(
+            cache.get(&levels, &[key]).unwrap(),
+            Some(Some(&[value][..]))
+        );
         assert_eq!(block_reads() - before, read);
     }
     assert_eq!(cache.get(&levels, b"b").unwrap(), Some(None));

@@ -199,6 +199,10 @@ impl<V> Index<&Identity> for Banks<V> {
 /// supported control-group width (16). This bounds requested backing, not the
 /// allocator's physical footprint. It replaces the former 4*count estimate.
 pub(super) fn bank_bytes<V>(limit: usize) -> io::Result<u64> {
+    table_bytes::<Identity, V>(limit)
+}
+
+pub(super) fn table_bytes<K, V>(limit: usize) -> io::Result<u64> {
     use std::{
         alloc::Layout,
         mem::{align_of, size_of},
@@ -218,11 +222,11 @@ pub(super) fn bank_bytes<V>(limit: usize) -> io::Result<u64> {
             .checked_next_power_of_two()
             .ok_or_else(overflow)?
     };
-    // Every key is a 16-byte Identity, so hashbrown's tiny-element minimum
+    // Keys are at least as large as a 16-byte Identity, so hashbrown's tiny-element minimum
     // exceptions cannot apply even when V has zero size.
     let group = 16usize;
-    let alignment = align_of::<(Identity, V)>().max(group);
-    let data = size_of::<(Identity, V)>()
+    let alignment = align_of::<(K, V)>().max(group);
+    let data = size_of::<(K, V)>()
         .checked_mul(buckets)
         .ok_or_else(overflow)?;
     let controls = data.checked_add(alignment - 1).ok_or_else(overflow)? & !(alignment - 1);

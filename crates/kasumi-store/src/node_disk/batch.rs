@@ -185,8 +185,7 @@ impl NamespaceAdmission {
             }
             let entry = state
                 .accounted
-                .values()
-                .find(|e| e.binding() == part.binding)
+                .named(part.binding)
                 .ok_or(io::ErrorKind::InvalidData)?;
             let valid = match (part.kind, entry) {
                 (NamespacePartKind::Directory, AccountedInode::Directory(entry)) => entry.settled,
@@ -492,12 +491,12 @@ impl NodeDisk {
                 parent = binding;
                 binding = binding.child(name);
             }
-            if state.accounted.values().any(|e| e.binding() == binding)
+            if state.accounted.named(binding).is_some()
                 || record.parts.iter().flatten().any(|p| p.binding == binding)
             {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
-            let parent_enrolled = state.accounted.values().find(|e| e.binding() == parent);
+            let parent_enrolled = state.accounted.named(parent);
             match parent_enrolled {
                 // A parent charged beyond its extent policy refuses every new
                 // child. Refuse before any effect, not in the admitted create,

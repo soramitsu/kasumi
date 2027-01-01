@@ -949,7 +949,11 @@ fn background_carries_keep_the_levels_below_them_cached() {
     // Only an installed merge creates an ordinary tier above the carry gap.
     let merged = |db: &LiveDb| {
         let tiers = background::CARRY + 2..usize::from(BULK_TIER);
-        let entry = db.head.entries.iter().find(|e| tiers.contains(&usize::from(e.tier)));
+        let entry = db
+            .head
+            .entries
+            .iter()
+            .find(|e| tiers.contains(&usize::from(e.tier)));
         entry.map(|e| e.sequence)
     };
     let (mut installs, mut last) = (0, None);

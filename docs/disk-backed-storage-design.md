@@ -475,9 +475,13 @@ trait. Namespace census streams the existing NodeDisk directory cursor; root
 census retains only fixed flags and garbage bookkeeping. Cursor-close errors
 take precedence over callback cancellation. The group owner still has a growing
 file-identity/envelope vector, but each expansion is admitted against installed
-memory. NodeDisk's underlying two inode-ledger banks are preallocated and charged
-at installation from explicit file/subdirectory/root caps. Neither is hidden
-unbounded RAM; the group vector duplicates some already enrolled information
+memory. NodeDisk charges two inode-ledger banks and a name index at installation.
+Each is sized for all file, subdirectory and root slots. The index maps the fixed
+namespace binding to a physical identity in the active bank. It lets backup
+publication check a name without scanning the entire ledger. A successful
+census rebuilds it under the state lock. Cancelled censuses leave it intact.
+The inode ledger and physical checks still establish ownership and durability.
+The group vector duplicates some already enrolled information
 and can cause capacity denial while opening a large group. A 64 MiB segment
 requires one file record, not one record per key, so explicit namespace caps can
 support datasets much larger than RAM. Include both layers in the total budget,

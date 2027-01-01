@@ -420,7 +420,7 @@ fn registered_preparation(
     let (roots, ancestor_locks, unit) = root_set(config);
     let identity = roots.values().next().unwrap().identity;
     let (limit, _) = super::super::ledger::map_limits(config).unwrap();
-    let accounted = fixed_map::Banks::new(limit).unwrap();
+    let accounted = super::super::ledger::Ledger::new(limit).unwrap();
     let live = fixed_map::Banks::new(config.max_open_files as usize).unwrap();
     let entry = super::super::List::prepare(RegisteredDisk {
         identity,

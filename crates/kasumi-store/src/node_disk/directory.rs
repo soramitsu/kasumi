@@ -108,10 +108,7 @@ fn walk_observe(
         let child = match census::open_at(&current, name, libc::O_RDONLY | libc::O_DIRECTORY) {
             Ok(child) => child,
             Err(error) => {
-                let known = state
-                    .accounted
-                    .values()
-                    .any(|entry| entry.binding() == binding);
+                let known = state.accounted.named(binding).is_some();
                 // This is the one healthy absence: an unknown final component
                 // below a completely verified enrolled ancestry.
                 let fence = !(absent_final

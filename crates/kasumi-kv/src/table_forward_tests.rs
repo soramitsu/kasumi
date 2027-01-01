@@ -29,9 +29,13 @@ fn forward_scan_benchmark() {
         })
         .collect();
     for byte_limit in [0, 32 << 20] {
-        let db = Database::builder(Arc::new(AllowAll), GROUP, CacheConfig { byte_limit })
-            .create_with_backend(InMemoryGroup::new())
-            .unwrap();
+        let db = Database::builder(
+            Arc::new(UnlimitedAdmission),
+            GROUP,
+            CacheConfig { byte_limit },
+        )
+        .create_with_backend(InMemoryGroup::new())
+        .unwrap();
         let write = db.begin_write().unwrap();
         {
             let mut table = write.open_table(TABLE).unwrap();
@@ -105,9 +109,13 @@ fn forward_bounds_and_snapshot_survive_leaf_and_table_boundaries() {
     use std::ops::RangeBounds;
 
     for byte_limit in [0, 4 << 20] {
-        let db = Database::builder(Arc::new(AllowAll), GROUP, CacheConfig { byte_limit })
-            .create_with_backend(InMemoryGroup::new())
-            .unwrap();
+        let db = Database::builder(
+            Arc::new(UnlimitedAdmission),
+            GROUP,
+            CacheConfig { byte_limit },
+        )
+        .create_with_backend(InMemoryGroup::new())
+        .unwrap();
         let adjacent: TableDefinition<u64, u64> = TableDefinition::new("recordsa");
         let write = db.begin_write().unwrap();
         {

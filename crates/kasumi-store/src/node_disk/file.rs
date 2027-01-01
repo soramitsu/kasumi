@@ -767,11 +767,7 @@ fn execute_prepared(
                 // was never enrolled and the prepared parent is still rooted.
                 if !create
                     && error.kind() == io::ErrorKind::NotFound
-                    && !state
-                        .accounted
-                        .values()
-                        .filter_map(AccountedInode::file)
-                        .any(|entry| entry.binding == resources.binding)
+                    && state.accounted.named_file(resources.binding).is_none()
                 {
                     if let Err(error) = verify_parent(
                         &disk.roots[&resources.root],
@@ -1320,12 +1316,7 @@ fn execute_publication(
         owner.binding = target.binding;
         // The source name stopped owning this inode at the rename. Update
         // the retained slot before any fallible durability step.
-        state
-            .accounted
-            .get_mut(&owner.identity)
-            .and_then(AccountedInode::file_mut)
-            .expect("validated publication enrollment")
-            .binding = target.binding;
+        state.accounted.publish_file(owner.identity, target.binding);
         // The descriptor now belongs to the new name even if durability or
         // post-publication verification fails. Every error remains inline.
         #[cfg(test)]
@@ -2036,12 +2027,7 @@ fn require_unenrolled_target(
         return Err(io::ErrorKind::WouldBlock.into());
     }
 
-    let Some((identity, enrolled)) = state
-        .accounted
-        .iter()
-        .filter_map(|(identity, entry)| entry.file().map(|file| (identity, file)))
-        .find(|(_, entry)| entry.binding == binding)
-    else {
+    let Some((identity, enrolled)) = state.accounted.named_file(binding) else {
         return Ok(());
     };
     let metadata = stat_leaf(parent, name, device)?;
