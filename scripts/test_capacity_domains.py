@@ -440,6 +440,96 @@ def replay(facts):
     return operations
 
 
+class CompactionWorkloadTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.fixture = Fixture(directory.name)
+        self.plan = self.fixture.plan
+        self.plan["churn"].update(rounds=64, compaction_rounds=192)
+        write_json(self.fixture.plan_path, self.plan)
+
+    def test_extended_plan_requires_full_snapshot_budget_and_a_bounded_integer(self):
+        for rounds in (65, 192):
+            self.plan["churn"]["compaction_rounds"] = rounds
+            self.assertEqual(standalone.check_plan(self.plan), self.fixture.corpus)
+        for change in ({"rounds": 63}, {"rounds": 65}, {"extra": 1},
+                       *({"compaction_rounds": n} for n in (None, True, 64, 65.0, 193))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                standalone.check_plan(dict(self.plan, churn={**self.plan["churn"], **change}))
+
+    def test_active_cycle_at_round_64_needs_another_full_write_wave_and_replay(self):
+        product = self.fixture.product
+        initial = product.metrics()
+        product.cycle += 1
+        product.reclaimed += 1
+        complete = product.metrics()
+        active = complete.replace(b'phase="idle"} 1', b'phase="idle"} 0')
+        samples = iter([initial] + [active] * 64)
+        with mock.patch.object(product, "metrics", side_effect=lambda: next(samples, complete)):
+            facts = self.fixture.record()
+        self.assertEqual(replay(facts), cap.OPERATIONS)
+        receipts = facts["receipts"]
+        steps = [step for step in receipts if step.startswith("compaction-churn-")]
+        self.assertEqual(len(steps), 65)
+        self.assertIn("compaction-metrics-65", receipts)
+        log = facts["custody"] / "services" / (steps[-1] + ".log")
+        lines = log.read_bytes().splitlines(keepends=True)
+        self.assertEqual([json.loads(line)["id"] for line in lines], list(range(16000, 16250)))
+        entry = facts["report"]["details"]["operations"]["compaction"]
+        self.assertEqual((entry["round_limit"], entry["rounds_completed"]), (192, 65))
+        for key in ("round_limit", "rounds_completed"):
+            with mock.patch.dict(entry, {key: 66}), self.assertRaisesRegex(ValueError, key):
+                replay(facts)
+        log.write_bytes(b"".join(lines[:-1]))
+        with self.assertRaisesRegex(ValueError, "session replies"):
+            replay(facts)
+
+    def test_extended_ha_needs_all_voters_in_the_same_observation(self):
+        fixture = self.fixture
+        self.plan["churn"]["compaction_rounds"] = 65
+        io = fixture.recorder
+        io.start({})
+        driver = cap.Corpus(io, fixture.corpus, fixture.profiles["data"], INCARNATION)
+        before = fixture.product.metrics()
+        fixture.product.cycle += 1
+        fixture.product.reclaimed += 1
+        after = fixture.product.metrics()
+        # Every voter qualifies in some wave, but never all three at once.
+        samples = [before] * 3 + [after, after, before] * 64 + [before, after, after]
+        observers = {"1": "/first", "2": "/second", "3": "/third"}
+        with mock.patch.object(fixture.product, "metrics", side_effect=samples), \
+                mock.patch.object(driver, "verify_and_finish") as verify, mock.patch.object(cap, "churn") as churn:
+            with self.assertRaisesRegex(ValueError, "not every data voter"):
+                driver.snapshot_and_compact(self.plan, "attempt-1", 1, lambda _: {"raft_snapshot_index": 1},
+                                            observers=observers)
+        self.assertEqual(churn.call_count, 65)
+        verify.assert_called_once_with("snapshot")
+        self.assertIn("compaction-metrics-65-3", io.receipts)
+
+    def test_original_and_extended_plans_both_fail_at_their_write_bound(self):
+        for extended, limit in ((False, 64), (True, 65)):
+            with self.subTest(extended=extended), tempfile.TemporaryDirectory() as directory:
+                fixture = Fixture(directory)
+                fixture.plan["churn"]["rounds"] = 64
+                if extended:
+                    fixture.plan["churn"]["compaction_rounds"] = limit
+                write_json(fixture.plan_path, fixture.plan)
+                with mock.patch.object(fixture.product, "metrics", return_value=fixture.product.metrics()):
+                    with self.assertRaisesRegex(ValueError, "no complete compaction cycle"):
+                        fixture.record()
+                steps = [step for step in fixture.recorder.receipts if step.startswith("compaction-churn-")]
+                self.assertEqual(len(steps), limit)
+
+    def test_extended_compaction_does_not_give_snapshot_an_extra_round(self):
+        product = self.fixture.product
+        with mock.patch.object(product, "status", return_value=product.status()):
+            with self.assertRaisesRegex(ValueError, "no snapshot publication"):
+                self.fixture.record()
+        steps = [step for step in self.fixture.recorder.receipts if step.startswith("snapshot-churn-")]
+        self.assertEqual(len(steps), 64)
+
+
 class GeneratorTests(unittest.TestCase):
     def test_snapshot_limit_rejects_impossible_capacity_corpus(self):
         corpus = {"documents": 98400, "document_bytes": 32768}

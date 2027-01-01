@@ -245,6 +245,19 @@ The structural workload validators enforce:
   namespace. Each operation references its original installed `verify` events and integrity journal. The
   verifier replays each prefix and binds the complete observed digest to the
   measured corpus, driver, platform and integrity file.
+
+  Both capacity plans use `churn.rounds` (1–64) as the write-round limit for
+  each of snapshot publication and compaction. A compaction already running
+  at the first observation can consume much of that budget before a new cycle
+  starts. For sustained writes on a paced worker, a plan with `churn.rounds`
+  set to 64 may declare `churn.compaction_rounds` (65–192) before admission.
+  This replaces only the compaction limit. Each round commits 250 mutations
+  before the next observation. The run stops churning at the first observation
+  where every measured member is idle, has advanced beyond its original cycle
+  and has reclaimed more files. Exhausting the declared rounds fails the run.
+  Replay checks the same plan, write replies and observations. The measured
+  phase, resource limits and exhaustive readback requirements stay unchanged.
+
   In the HA run, a filesystem recovery publishes the first target generation.
   That generation supplies the verified S3 checkpoint for the second recovery.
   Each restore plan names its request template, target configurations,

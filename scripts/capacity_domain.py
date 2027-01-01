@@ -102,6 +102,8 @@ SAMPLE_SECONDS = 5
 RENEW_SECONDS = 600
 REPLY_SECONDS = 120
 CHURN_REQUESTS = 250
+MAX_CHURN_ROUNDS = 64
+MAX_COMPACTION_ROUNDS = 192
 CHURN = "capacity_churn"
 # The only refusal a retained-read pressure reader may receive.
 PRESSURE_REFUSAL = "resource_exhausted"
@@ -228,9 +230,15 @@ def driver_executable(evidence, functional):
 # ---- Plans and installed limits. ----
 
 def common_plan(plan, kind):
-    exact(plan.get("churn"), {"pad_bytes", "rounds"}, "churn plan")
-    integer(plan["churn"]["pad_bytes"], "churn pad bytes", 1, 1 << 20)
-    integer(plan["churn"]["rounds"], "churn rounds", 1, 64)
+    writes = plan.get("churn")
+    fields = {"pad_bytes", "rounds"}
+    if isinstance(writes, dict) and "compaction_rounds" in writes:
+        fields.add("compaction_rounds")
+        require(writes.get("rounds") == MAX_CHURN_ROUNDS, "extended compaction needs the full churn plan")
+        integer(writes["compaction_rounds"], "compaction rounds", MAX_CHURN_ROUNDS + 1, MAX_COMPACTION_ROUNDS)
+    exact(writes, fields, "churn plan")
+    integer(writes["pad_bytes"], "churn pad bytes", 1, 1 << 20)
+    integer(writes["rounds"], "churn rounds", 1, MAX_CHURN_ROUNDS)
     exact(plan.get("pressure"), {"readers", "requests", "documents"}, "retained-read pressure plan")
     pressure = plan["pressure"]
     integer(pressure["readers"], "pressure readers", 2, 16)
@@ -1201,7 +1209,8 @@ class Corpus:
 
     def snapshot_and_compact(self, plan, attempt, corpus_index, status, *, observers=None):
         """Cover the loaded corpus with a snapshot, then complete a compaction on every node."""
-        io, rounds = self.io, plan["churn"]["rounds"]
+        io, writes = self.io, plan["churn"]
+        rounds = writes["rounds"]
         io.mark("snapshot", "started")
         for index in range(rounds + 1):
             snapshot = status(f"snapshot-status-{index}")["raft_snapshot_index"]
@@ -1218,8 +1227,14 @@ class Corpus:
                     for member, values in self._metrics(f"compaction-metrics-{index}", plan, observers)}
 
         io.mark("compaction", "started")
+        # A cycle already running at the baseline can consume most of the
+        # original waves. The extended plan keeps writing through every
+        # observation, with the same baseline and measured-phase deadline.
+        compaction_rounds = writes.get("compaction_rounds", rounds)
+        if "compaction_rounds" in writes:
+            io.record(("operations", "compaction", "round_limit"), compaction_rounds)
         before = metrics(0)
-        for index in range(rounds):
+        for index in range(compaction_rounds):
             churn(io, attempt, "compaction", index, plan)
             after = metrics(index + 1)
             if all(compacted(before[m], after[m]) for m in before):
@@ -1227,6 +1242,8 @@ class Corpus:
         else:
             raise ValueError("no complete compaction cycle within the churn bound" if observers is None
                              else "not every data voter completed a compaction cycle within the churn bound")
+        if "compaction_rounds" in writes:
+            io.record(("operations", "compaction", "rounds_completed"), index + 1)
         if observers is None:
             before, after = before[None], after[None]
         io.record(("operations", "compaction", "storage"), {"before": before, "after": after})
