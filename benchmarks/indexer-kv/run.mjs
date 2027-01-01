@@ -1,11 +1,11 @@
 // node benchmarks/indexer-kv/run.mjs TRACE_JSONL ROCKSDB_JS_PACKAGE [ROUNDS] [after-ingest|inline] [fixed|lz4|compact]
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {fileSha256, footprint, rowsSha256, sha256} from './checks.mjs';
 
 const [traceArg, rocksArg, roundsArg = '1', kasumiMaintenance = 'after-ingest', pageFormat = 'fixed', ...extra] = process.argv.slice(2);
 if (!traceArg || !rocksArg || extra.length || !['after-ingest', 'inline'].includes(kasumiMaintenance) ||
@@ -41,45 +41,29 @@ for (const {ops} of blocks) {
 }
 assert(finalRows.size, 'trace must leave at least one live row');
 const orderedKeys = [...finalRows.keys()].sort(); // Lowercase hex preserves unsigned byte order.
-function digestRow(hash, keyHex, valueHex) {
-  for (const field of [keyHex, valueHex]) {
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(field.length / 2);
-    hash.update(length).update(Buffer.from(field, 'hex'));
-  }
+function* orderedRows() {
+  for (const key of orderedKeys) yield {key:Buffer.from(key, 'hex'), value:Buffer.from(finalRows.get(key), 'hex')};
 }
-const stateHash = createHash('sha256');
-for (const key of orderedKeys) digestRow(stateHash, key, finalRows.get(key));
-const expectedState = stateHash.digest('hex');
+const expectedState = rowsSha256(orderedRows());
 const prefix = Buffer.from('x\0networkSnapshots\0y-t\0BLOCK\0').toString('hex');
 const primary = Buffer.from('d\0networkSnapshots\0');
-const latest = orderedKeys.filter(key => key.startsWith(prefix)).reverse().slice(0, 24);
-const pageHash = createHash('sha256');
-for (const key of latest) {
+const latest = [];
+for (let i = orderedKeys.length - 1; i >= 0 && latest.length < 24; --i) {
+  const key = orderedKeys[i];
+  if (!key.startsWith(prefix)) continue;
   const marker = Buffer.from(key, 'hex');
-  const document = Buffer.concat([primary, marker.subarray(marker.lastIndexOf(0) + 1)]).toString('hex');
-  assert(finalRows.has(document), 'timestamp index refers to a missing document');
-  digestRow(pageHash, document, finalRows.get(document));
+  const document = Buffer.concat([primary, marker.subarray(marker.lastIndexOf(0) + 1)]);
+  const value = finalRows.get(document.toString('hex'));
+  assert(value !== undefined, 'timestamp index refers to a missing document');
+  latest.push({key:document, value:Buffer.from(value, 'hex')});
 }
-const expectedPage = latest.length ? pageHash.digest('hex') : undefined;
+const expectedPage = latest.length ? rowsSha256(latest) : undefined;
 const run = (command, args, options = {}) => {
   const result = spawnSync(command, args, {cwd:repo, encoding:'utf8', maxBuffer:32 << 20, ...options});
   if (result.error) throw result.error;
   if (result.status !== 0) throw Error([command, result.status, result.stdout, result.stderr].join('\n'));
   return result.stdout;
 };
-function footprint(directory) {
-  let allocated = 0, apparent = 0, files = 0;
-  for (const name of fs.readdirSync(directory, {recursive:true})) {
-    const stat = fs.lstatSync(path.join(directory, name));
-    if (stat.isDirectory()) continue;
-    assert(stat.isFile());
-    allocated += stat.blocks * 512;
-    apparent += stat.size;
-    files++;
-  }
-  return {allocated, apparent, files};
-}
 const pkg = JSON.parse(fs.readFileSync(path.join(rocks, 'package.json')));
 assert.equal(pkg.name, '@harperfast/rocksdb-js');
 const trial = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'kasumi-indexer-bench-'));
@@ -99,7 +83,7 @@ try {
     const binary = path.join(trial, name);
     fs.copyFileSync(source, binary);
     fs.chmodSync(binary, 0o700);
-    return {binary, sha256:createHash('sha256').update(fs.readFileSync(binary)).digest('hex')};
+    return {binary, sha256:fileSha256(binary)};
   }
   const current = freezeWorker(harness, 'kasumi-test');
   const baseline = process.env.INDEXER_KV_BASELINE_HARNESS
@@ -108,7 +92,7 @@ try {
   const nativeRocks = process.env.INDEXER_KV_NATIVE_ROCKS
     ? freezeWorker(process.env.INDEXER_KV_NATIVE_ROCKS, 'rocksdb-native') : undefined;
   const nativeInput = nativeRocks
-    ? (await import('./native-live-input.mjs')).prepareNativeInput(blocks, trial) : undefined;
+    ? (await import('./native-live-input.mjs')).prepareNativeInput(blocks, orderedRows(), trial) : undefined;
   const engines = [...(baseline ? ['kasumi-baseline'] : []), compact ? 'kasumi-live' : 'kasumi', 'rocksdb',
     ...(addon ? ['kasumi-node'] : []), ...(nativeRocks ? ['rocksdb-native'] : [])];
   const usage = path.join(trial, 'process-usage');
@@ -184,7 +168,7 @@ try {
     }
   }
   process.stdout.write(JSON.stringify({
-    trace_sha256:createHash('sha256').update(fixture).digest('hex'),
+    trace_sha256:sha256(fixture),
     batches:blocks.length, operations:operationCount, logical_input_bytes:inputBytes,
     system:[os.type(), os.release(), os.arch()], node:process.version,
     ...(compact ? {kasumi_live_sha256:current.sha256} : {kasumi_test_sha256:current.sha256}),

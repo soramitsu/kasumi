@@ -381,6 +381,16 @@ async fn control_redirect_after_admission_is_uncertain_and_keeps_control_serving
         "a redirect does not prove that nothing was written: {redirected:?}"
     );
 
+    // The redirect can arrive during log truncation, before Raft publishes
+    // the next metrics. Observe the new leader on the former leader first.
+    // Otherwise lead(source) can see stale self-leadership and skip the
+    // campaign, with automatic elections disabled in this fixture.
+    control
+        .wait_for("redirected Control leader", || {
+            original.group.metrics().current_leader == Some(peer)
+        })
+        .await;
+
     // The caller resolves the uncertain claim by repeating it.
     control.lead(&fixture.router, source).await;
     claim().await.unwrap();

@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use kasumi_clock::LeaseClock;
 use kasumi_types::RequestContext;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -302,12 +302,7 @@ impl LiveSignerTrust {
         worker: Arc<crate::BackgroundWork>,
         task: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> Result<()> {
-        self.check_persistence()?;
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("live trust poisoned"))?;
-        ensure!(!state.closed, "live signer trust closed");
+        let mut state = self.checked_state()?;
         state
             .workers
             .retain(|worker| !matches!(worker.observed(), Some(Ok(()))));
@@ -376,14 +371,31 @@ impl LiveSignerTrust {
     pub fn historical(&self) -> &HistoricalSigningTrust {
         &self.historical
     }
-    pub fn current(&self) -> Result<LocalSignerTrustRecord> {
+    fn checked_state(&self) -> Result<MutexGuard<'_, LiveState>> {
         self.check_persistence()?;
         let state = self
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("live trust poisoned"))?;
         ensure!(!state.closed, "live signer trust closed");
-        Ok(state.record.clone())
+        Ok(state)
+    }
+    pub fn current(&self) -> Result<LocalSignerTrustRecord> {
+        Ok(self.checked_state()?.record.clone())
+    }
+    pub(super) fn verifier_identity(&self) -> Result<TrustVerifierIdentity> {
+        Ok(self.checked_state()?.record.verifier.clone())
+    }
+    pub(super) fn active_verifier(
+        &self,
+        certificate: &SigningCertificate,
+    ) -> Result<TrustVerifierIdentity> {
+        let state = self.checked_state()?;
+        ensure!(
+            state.record.active == *certificate,
+            "installed signer is not the exact active generation"
+        );
+        Ok(state.record.verifier.clone())
     }
     /// Capture current local state for an authenticated acknowledgement. The
     /// adapter must check this after encoding, along with current administrative

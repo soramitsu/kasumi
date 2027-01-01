@@ -1,6 +1,6 @@
 //! Local credential administration. Families are durable identities; renewal
 //! preserves their exact principal, resource and scopes until explicit revocation.
-use crate::{Action, CredentialResource, Error, ErrorCode, Result};
+use crate::{Action, CredentialResource, Result, invalid, is_sha256_hex, require};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -64,28 +64,17 @@ impl CreateCredential {
             || self.scopes.is_empty()
             || !(1..=3600).contains(&self.lifetime_seconds)
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid credential family, scopes or lifetime",
-            ));
+            return Err(invalid("invalid credential family, scopes or lifetime"));
         }
         if let Some(binding) = &self.client_certificate_sha256 {
-            if binding.len() != 64
-                || !binding
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            {
-                return Err(Error::new(
-                    ErrorCode::InvalidArgument,
-                    "client certificate binding must be 64 lowercase hex digits",
-                ));
-            }
-            if self.audience == CredentialAudience::Mcp {
-                return Err(Error::new(
-                    ErrorCode::InvalidArgument,
-                    "an MCP credential cannot be bound to a client certificate",
-                ));
-            }
+            require(
+                is_sha256_hex(binding),
+                "client certificate binding must be 64 lowercase hex digits",
+            )?;
+            require(
+                self.audience != CredentialAudience::Mcp,
+                "an MCP credential cannot be bound to a client certificate",
+            )?;
         }
         Ok(())
     }

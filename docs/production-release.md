@@ -12,6 +12,45 @@ implementation and qualification of the new goals remain open.
 
 ## Current verified status
 
+**2026-12-27 review of `967347ac` and follow-up acceptance work. Release decision remains NO-GO.**
+Use the [November persistence exceptions](first-release-goals.md#deployed-formats-and-release-scope-november-2026),
+[format contract](COMPATIBILITY.md) and [current TLS requirements](post-quantum.md)
+when interpreting the older tables. Keep both deployed formats and reject
+unsupported prototypes. Earlier instructions about checkout locations, a
+redb implementation and pre-hybrid TLS deployments describe historical work.
+
+The [December functional and rehearsal results](COMPATIBILITY.md#release-binary-checks)
+belong to two different sources. The native macOS ARM64 functional run on
+`3515ad02` passed all 22 steps with 4,731 workspace tests and 200 ignored
+cases. Only documentation changed from that commit to `967347ac`. The Linux
+ARM64 repeat builds, translated x86-64 standalone run and macOS upgrade
+rehearsals used `68ddd81d`. None supplies a native Linux x86-64 result.
+The six-process rehearsal hosted Control with Data and cannot certify the
+required nine-process deployment.
+
+| Goal | Evidence and outstanding qualification |
+| --- | --- |
+| G01 | Preserve the deployed `12140939` and `cf9959f1` byte layouts. Repeat write, snapshot, compaction and reopen checks on the candidate. An authorized isolated deployed backup remains untested. |
+| G02 | Native KV, disk-backed descriptors and background merge preparation are present. Measure physical growth, pinned readers, recovery replay, fsync counts and reclamation under pressure. |
+| G03 | The 98,400-document MinIO restore reached Finished but cold verification ran out of memory. Later changes to restore correction batches and descriptor replay require the same complete cold readback. |
+| G04 | Tenant archive preparation verifies the hot prefix and publishes before proposing a prune. Require real outage, recovery, lifetime crossing and replacement evidence with every replica retaining its dependencies. |
+| G05 | The 957-session failure during public abort is unresolved by a claim-reply fix alone. Require the [measured filesystem](release-acceptance-manifest.md#workload-completeness), 100,001 sessions, kill/reopen/replay and delayed-upload cleanup. |
+| G06 | Run the installed paged key inventory and retirement tests against historical providers, missing dependencies and racing changes. |
+| G07 | Preserve the original shutdown deadlines. Historical audit memory pressure and forced Authority exits still need complete process receipts and clean drains. |
+| G08 | Reproduce rejoin within 150 seconds and perform rotation and voter replacement under load. Replacing configured pins alone cannot migrate a classical replicated cluster. The earlier rollback capacity refusal has no identified limiting resource. |
+| G09 | Check approved target routes before source loss. Require the source-unavailable crash and cancellation matrix, one activation winner, confirmations, publication and cold deletion evidence. |
+| G10 | Exercise protected readiness, health, metrics, archive backlog, audit persistence and membership invalidation on the installed groups, including coverage above 128 groups. |
+| G11 | All 19 domain adapters are registered. Require 27 target-specific receipts and native attempt journals, including dependency review and retained failures. Registration alone supplies no result. |
+| G12 | Repeat all 22 functional checks on each of the three native targets. Verify actual provider restarts, credentials, offline installation and separate Data, Control and Authority quorums. |
+| G13 | Measure both capacity modes above 3 GiB, all fifteen million-document cases, concurrency and an uninterrupted 86,400-second HA soak. Report limits only from measured candidate evidence. |
+| G14 | Verify the 25 deliverables, including source-bound runbooks, independent builds, package, OCI and systemd smoke tests, SBOMs, notices and checksums against the same source. |
+
+The [final verifier](release-acceptance-manifest.md#invocation-and-custody)
+must accept a complete bundle with independently held journal heads before
+release. Keep failed and interrupted attempts in their original custody.
+
+## Historical assessments through November
+
 The [November 18 integration record](first-release-integration-20261118.md)
 tracks the native KV takeover, source identities, component runs, outstanding
 engineering and host requirements. **No source revision is release-qualified.**
@@ -73,7 +112,7 @@ release:
   [historical redb section](#historical-redb-backed-g02-superseded-2026-09-24)
   and was superseded with redb.
 
-What this means for current `master`:
+Implications recorded for the October source:
 
 - No successor has passed the 47-gate, 252-case cohort on any source. The
   repaired private-directory serving-owner fixtures passed 6/6 in `f2921f5`

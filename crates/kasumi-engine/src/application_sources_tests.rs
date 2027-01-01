@@ -382,6 +382,50 @@ async fn selected_sources_local_command_publishes_entry_and_drains_surviving_gen
         Some(kasumi_raft::SelectedAppliedRef::Entry { .. })
     ));
     assert!(!current.position.get().unwrap().is_covered_reconstruction());
+    // The selected cell may remember its root. Each read still needs a live
+    // child of that cell and the exact generation boundary.
+    let selected = generation.application_selection.get().unwrap();
+    let root = selected
+        .with_primary_records(None, &generation.state, |tree, _| Ok(*tree.root()))?
+        .context("local ordinary primary missing")?;
+    let proof = current.ordinary_primary.get().expect("verified primary");
+    let hits = proof.hits.load(Ordering::Relaxed);
+    let read = generation
+        .shared_document_read()?
+        .context("local selected reader")?;
+    assert_eq!(
+        selected.with_primary_records(Some(read.selected()), &generation.state, |tree, _| Ok(
+            *tree.root()
+        ))?,
+        Some(root),
+    );
+    assert_eq!(proof.hits.load(Ordering::Relaxed), hits + 1);
+    let mut wrong = generation.state.clone();
+    wrong.logical_bytes += 1;
+    assert!(
+        selected
+            .with_primary_records(Some(read.selected()), &wrong, |_, _| -> Result<()> {
+                panic!("lent a primary at the wrong generation totals")
+            })
+            .is_err()
+    );
+    // A proof miss must not let the manifest fallback lend another tenant's root.
+    let mut wrong = generation.state.clone();
+    wrong.tenant.push_str("-other");
+    for shared in [None, Some(read.selected())] {
+        let error = selected
+            .with_primary_records(shared, &wrong, |_, _| -> Result<()> {
+                panic!("lent a primary at the wrong tenant")
+            })
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("selected primary directory differs")
+        );
+    }
+    assert_eq!(proof.hits.load(Ordering::Relaxed), hits + 1);
+    read.finish()?;
     assert!(!initial.state.lock().unwrap().closed);
     drop(bootstrap);
     assert!(initial.state.lock().unwrap().closed);
@@ -389,6 +433,21 @@ async fn selected_sources_local_command_publishes_entry_and_drains_surviving_gen
     assert!(current.state.lock().unwrap().closed);
     // Metadata aliases remain readable but have no native parent left to pin.
     assert!(generation.application_selection.get().is_some());
+    let closed_hits = proof.hits.load(Ordering::Relaxed);
+    let read = generation
+        .shared_document_read()?
+        .context("closed selected reader")?;
+    assert!(
+        selected
+            .with_primary_records(
+                Some(read.selected()),
+                &generation.state,
+                |_, _| -> Result<()> { panic!("lent a primary after source shutdown") }
+            )
+            .is_err()
+    );
+    assert_eq!(proof.hits.load(Ordering::Relaxed), closed_hits);
+    read.finish()?;
     drop(generation);
     drop(database);
     drop(engine);
@@ -418,10 +477,22 @@ async fn selected_sources_rebase_moves_bootstrap_selection_to_the_current_root()
     let revision = initial.state.revision;
     drop(initial);
     // Nothing has been applied, so the authenticated bootstrap is the boundary.
+    // The temporary reader must not duplicate the image on scratch.
+    let disk = fixture.stores.application().scratch_disk();
+    let before = disk.snapshot();
+    let readers = disk.memory().storage_census().snapshot().readers;
     let stale = engine
         .stale_application_selection(u64::MAX)?
         .context("bootstrap selection predates a later evacuation")?;
+    assert_eq!(disk.snapshot().live_files, before.live_files);
+    assert_eq!(disk.snapshot().charged_bytes, before.charged_bytes);
+    assert_eq!(
+        disk.memory().storage_census().snapshot().readers,
+        readers + 1
+    );
     assert!(engine.rebase_application_selection(stale)?);
+    assert_eq!(disk.memory().storage_census().snapshot().readers, readers);
+    assert_eq!(disk.snapshot().live_files, before.live_files);
     let current = engine.generation()?;
     let selected = current.application_selection.get().unwrap();
     assert!(!CellRef::ptr_eq(&old, &selected.cell));
@@ -3392,6 +3463,27 @@ async fn ordinary_primary_round_trip(
                 assert!(stats.refusals > 0 && stats.charged == 0, "{stats:?}");
             }
         }
+    }
+    // Identical tree ids across revisions do not make the readers interchangeable.
+    {
+        let selection = pinned.application_selection.get().unwrap();
+        let proof = selection
+            .cell
+            .ordinary_primary
+            .get()
+            .expect("pinned primary");
+        assert!(proof.hits.load(Ordering::Relaxed) > 0);
+        let read = latest
+            .shared_document_read()?
+            .context("new selected reader")?;
+        assert!(
+            selection
+                .with_primary_records(Some(read.selected()), &pinned.state, |_, _| -> Result<()> {
+                    panic!("lent an old root through another selection")
+                })
+                .is_err()
+        );
+        read.finish()?;
     }
     assert!(resident(&pinned)[1].is_some());
     assert_eq!(resident(&latest)[1], None);

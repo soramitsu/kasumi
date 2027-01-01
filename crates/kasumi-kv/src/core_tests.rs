@@ -7,31 +7,37 @@ const GROUP: [u8; 16] = [0x63; 16];
 struct Admission {
     failed: AtomicBool,
     panic_check: AtomicBool,
+    checks_before_panic: AtomicUsize,
     panic_reserve: AtomicBool,
     notifications: AtomicUsize,
     limit: AtomicU64,
     deny_cache_growth: AtomicBool,
     cache_denials: AtomicUsize,
+    admission_pause: std::sync::OnceLock<std::sync::Barrier>,
 }
 impl Admission {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             failed: AtomicBool::new(false),
             panic_check: AtomicBool::new(false),
+            checks_before_panic: AtomicUsize::new(0),
             panic_reserve: AtomicBool::new(false),
             notifications: AtomicUsize::new(0),
             limit: AtomicU64::new(u64::MAX),
             deny_cache_growth: AtomicBool::new(false),
             cache_denials: AtomicUsize::new(0),
+            admission_pause: Default::default(),
         })
     }
 }
 impl StorageAdmission for Admission {
     fn check_owner(&self) -> Result<(), OwnerFailed> {
-        assert!(
-            !self.panic_check.load(Ordering::Acquire),
-            "owner check payload"
-        );
+        if self.panic_check.load(Ordering::Acquire) {
+            let skipped =
+                self.checks_before_panic
+                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+            assert!(skipped.is_ok(), "owner check payload");
+        }
         if self.failed.load(Ordering::Acquire) {
             Err(OwnerFailed)
         } else {
@@ -45,6 +51,12 @@ impl StorageAdmission for Admission {
         );
         self.check_owner()
             .map_err(|_| AdmissionError::OwnerFailed)?;
+        if bytes == PreparedPointRead::shell_request_bytes()
+            && let Some(pause) = self.admission_pause.get()
+        {
+            pause.wait();
+            pause.wait();
+        }
         if bytes > self.limit.load(Ordering::Acquire) {
             Err(AdmissionError::CapacityDenied)
         } else {
@@ -463,24 +475,95 @@ fn poisoned_state_fences_once_and_still_drains_exact_backend() {
 }
 
 #[test]
+fn point_workspace_allocation_does_not_wait_for_staging_or_bypass_close() {
+    let c = core(InMemoryGroup::new(), Admission::new());
+    let pin = c.snapshot().unwrap();
+    let before = c.foreground_activity();
+    let guard = c.hold_state_for_test();
+    let (send, recv) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| send.send(pin.prepare_point_read(8192)).unwrap());
+        let prepared = recv.recv_timeout(std::time::Duration::from_secs(10));
+        drop(guard);
+        assert_eq!(
+            prepared
+                .expect("workspace waited for disk state")
+                .unwrap()
+                .capacity(),
+            8192
+        );
+    });
+    assert_eq!(c.foreground_activity(), before + 1);
+    assert_eq!(c.close().entry(), BackendCloseEntry::NotEntered);
+    assert!(matches!(
+        pin.prepare_point_read(0).err().unwrap().rejected_cause(),
+        Some(crate::CoreErrorCause::Closed)
+    ));
+    drop(pin);
+    c.close().into_result().unwrap();
+    assert!(matches!(
+        c.prepare_point_read(0).err().unwrap().rejected_cause(),
+        Some(crate::CoreErrorCause::Closed)
+    ));
+}
+
+#[test]
+fn close_cannot_drain_during_pinned_or_unpinned_point_admission() {
+    for pinned in [false, true] {
+        let admission = Admission::new();
+        let group = InMemoryGroup::new();
+        let c = core(group.clone(), admission.clone());
+        let pin = pinned.then(|| c.snapshot().unwrap());
+        let pause = admission
+            .admission_pause
+            .get_or_init(|| std::sync::Barrier::new(2));
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| match &pin {
+                Some(pin) => pin.prepare_point_read(64),
+                None => c.prepare_point_read(64),
+            });
+            pause.wait();
+            let entry = c.close().entry();
+            pause.wait();
+            assert_eq!(entry, BackendCloseEntry::NotEntered);
+            assert_eq!(group.close_attempts(), 0);
+            assert!(matches!(
+                worker.join().unwrap().err().unwrap().rejected_cause(),
+                Some(crate::CoreErrorCause::Closed)
+            ));
+        });
+        drop(pin);
+        c.close().into_result().unwrap();
+        assert_eq!(group.close_attempts(), 1);
+        assert!(!c.is_fenced());
+    }
+}
+
+#[test]
 fn provider_only_panics_keep_the_original_payload_and_fence_without_poisoning_state() {
-    type Operation = fn(&Core) -> Result<(), CoreError>;
-    let reserve: Operation = |core| core.reserve_workspace(1).map(drop);
+    type Operation = fn(&Core, &ReadSnapshot) -> Result<(), CoreError>;
+    let reserve: Operation = |core, _| core.reserve_workspace(1).map(drop);
+    let point: Operation = |_, pin| pin.prepare_point_read(64).map(drop);
+
     for (operation, in_reservation) in [
-        (Core::check_owner as Operation, false),
-        (Core::check_read_owner as Operation, false),
+        ((|core, _| core.check_owner()) as Operation, false),
+        ((|core, _| core.check_read_owner()) as Operation, false),
+        (point, false),
+        (point, true),
         (reserve, false),
         (reserve, true),
     ] {
         let admission = Admission::new();
         let group = InMemoryGroup::new();
         let c = core(group.clone(), admission.clone());
+        let pin = c.snapshot().unwrap();
         if in_reservation {
             admission.panic_reserve.store(true, Ordering::Release);
         } else {
             admission.panic_check.store(true, Ordering::Release);
         }
-        let error = operation(&c).unwrap_err();
+        let error = operation(&c, &pin).unwrap_err();
+        drop(pin);
         let Some(crate::CoreErrorCause::Panicked(original)) = error.rejected_cause() else {
             panic!("provider panic was not retained: {error:?}");
         };

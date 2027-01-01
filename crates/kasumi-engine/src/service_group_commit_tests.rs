@@ -58,6 +58,59 @@ async fn queued_group_contexts(
     responses
 }
 
+#[test]
+fn standalone_group_commit_extra_bytes_are_for_single_puts_only() {
+    let mut batch = grouped_put("one", "a");
+    let fits = crate::state::journal_mutation_fits;
+    assert!(fits(&batch, 96 << 10));
+    assert!(!fits(&batch, (96 << 10) + 1));
+    let limits = crate::document_store::limits(96 << 10).unwrap();
+    assert!(limits.blobs < 32); // One more put for the manifest.
+    assert!(limits.manifest_bytes <= 256 << 10);
+
+    batch.operations.extend(grouped_put("two", "b").operations);
+    assert!(fits(&batch, 64 << 10));
+    assert!(!fits(&batch, (64 << 10) + 1));
+    batch.operations = vec![Mutation::Patch {
+        collection: "docs".into(),
+        id: "a".into(),
+        patch: json!({"a": 1}),
+        expected: Precondition::Any,
+    }];
+    assert!(!fits(&batch, (64 << 10) + 1));
+}
+
+#[tokio::test]
+async fn standalone_group_commit_large_puts_share_a_bounded_prefix() {
+    let fixture = CredentialFixture::new().await;
+    let before = fixture.db.group.fixture_local_joined_appends().unwrap();
+    // A 64 KiB hex field already exceeds the former cutoff once framed.
+    // Fourteen 76 KiB commands and two 64 KiB ones require two groups.
+    let batches = (0..16)
+        .map(|i| {
+            let id = format!("proof-{i}");
+            let mut batch = grouped_put(&id, &id);
+            let Mutation::Put { body, .. } = &mut batch.operations[0] else {
+                unreachable!()
+            };
+            let size = if i < 2 { 64 } else { 76 };
+            *body = json!({"owner": id, "proof": "ab".repeat(size << 9)});
+            batch
+        })
+        .collect();
+    let results = queued_group(&fixture, batches, None).await;
+    let mut revisions = Vec::new();
+    for result in results {
+        revisions.push(result.unwrap().revision);
+    }
+    assert_eq!(revisions.len(), 16);
+    assert!(revisions.windows(2).all(|r| r[0] + 1 == r[1]));
+    let after = fixture.db.group.fixture_local_joined_appends().unwrap();
+    assert_eq!(after.applied - before.applied, 16);
+    assert_eq!(after.groups - before.groups, 2);
+    fixture.close().await;
+}
+
 #[tokio::test]
 async fn standalone_group_commit_keeps_member_receipts_and_rejections_independent() {
     let fixture = CredentialFixture::new().await;
@@ -851,4 +904,101 @@ async fn standalone_group_commit_driver_keeps_progress_when_gate_order_differs_f
         made_progress,
         "queued original required an unrelated caller to drive it"
     );
+}
+
+#[tokio::test]
+async fn standalone_group_commit_window_only_for_a_growing_independent_prefix() {
+    async fn poll_once(mut step: std::pin::Pin<&mut impl Future<Output = bool>>) -> Poll<bool> {
+        std::future::poll_fn(|cx| Poll::Ready(step.as_mut().poll(cx))).await
+    }
+
+    let fixture = CredentialFixture::new().await;
+    let jobs = &fixture.db.proposals;
+    let gate = fixture.db.proposal_gate.lock().await;
+    let enqueue = |batch| {
+        let db = fixture.db.clone();
+        let context = fixture.context.clone();
+        tokio::spawn(async move { db.mutate(context, batch).await })
+    };
+    let wait_for_queue = |expected| async move {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while jobs.queued_for_test() < expected {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    let first = enqueue(grouped_put("one", "a"));
+    wait_for_queue(1).await;
+    // Drive the first turn ourselves under the proposal gate, so no worker
+    // can take this queue while we exercise different arrival orders.
+    let mut alone = Box::pin(jobs.gather_for_test());
+    let mut growing = Box::pin(jobs.gather_for_test());
+    let mut blocked = Box::pin(jobs.gather_for_test());
+    assert!(poll_once(alone.as_mut()).await.is_pending());
+    assert_eq!(poll_once(alone.as_mut()).await, Poll::Ready(true));
+    assert!(poll_once(growing.as_mut()).await.is_pending());
+    assert!(poll_once(blocked.as_mut()).await.is_pending());
+
+    let second = enqueue(grouped_put("two", "b"));
+    wait_for_queue(2).await;
+    // An already queued prefix is dispatched immediately.
+    let mut backlog = Box::pin(jobs.gather_for_test());
+    assert_eq!(poll_once(backlog.as_mut()).await, Poll::Ready(false));
+    tokio::time::pause();
+    assert!(poll_once(growing.as_mut()).await.is_pending());
+    tokio::time::advance(Duration::from_millis(3)).await;
+    assert_eq!(poll_once(growing.as_mut()).await, Poll::Ready(true));
+    tokio::time::resume();
+
+    // The same idempotency key closes the prefix. No window, even with
+    // two compatible requests ahead of this one.
+    let retry = enqueue(grouped_put("two", "b"));
+    wait_for_queue(3).await;
+    assert!(poll_once(blocked.as_mut()).await.is_ready());
+    assert_eq!(jobs.queued_for_test(), 3);
+    drop((alone, growing, blocked, backlog));
+    drop(gate);
+    let a = first.await.unwrap().unwrap();
+    let b = second.await.unwrap().unwrap();
+    assert_eq!(a.revision + 1, b.revision);
+    assert_eq!(retry.await.unwrap().unwrap(), b);
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn standalone_group_commit_only_preserves_a_new_head_when_a_burst_overflows() {
+    let fixture = CredentialFixture::new().await;
+    let jobs = &fixture.db.proposals;
+    let gate = fixture.db.proposal_gate.lock().await;
+    let mut tasks = Vec::new();
+    for i in 1..=17 {
+        let db = fixture.db.clone();
+        let context = fixture.context.clone();
+        let id = format!("arrival-{i}");
+        tasks.push(tokio::spawn(async move {
+            db.mutate(context, grouped_put(&id, &id)).await
+        }));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while jobs.queued_for_test() < i {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(jobs.group_len_for_test(true), if i <= 16 { i } else { 1 });
+        assert_eq!(jobs.group_len_for_test(false), i.min(16));
+        assert_eq!(jobs.queued_for_test(), i);
+    }
+    drop(gate);
+    let mut previous = None;
+    for task in tasks {
+        let rev = task.await.unwrap().unwrap().revision;
+        if let Some(prior) = previous {
+            assert_eq!(rev, prior + 1);
+        }
+        previous = Some(rev);
+    }
+    fixture.close().await;
 }

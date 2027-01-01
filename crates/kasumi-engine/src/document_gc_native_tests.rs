@@ -185,6 +185,133 @@ impl Replica {
     }
 }
 
+#[allow(
+    clippy::result_large_err,
+    reason = "The physical fixture retains the original native failure custody."
+)]
+fn indexed_fixture(
+    fixture: Fixture,
+) -> crate::test_fixture_failure::FixtureResult<OrdinaryFixture> {
+    crate::test_utils::install_fixture_audit_placement(fixture.stores.application())?;
+    let pinned = pinned_bootstrap(&fixture)?;
+    let engine = Arc::new(TenantEngine::from_bootstrap(TENANT, &pinned)?);
+    engine.install_storage_access(fixture.stores.application())?;
+    engine.install_application_sources(fixture.roots.clone(), &pinned)?;
+    pinned.close()?;
+    Ok(OrdinaryFixture { fixture, engine })
+}
+
+/// A local restore owns an indexed bootstrap. Its first subsequent Raft
+/// snapshot still contains the logical bodies of both kinds of documents.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(
+    clippy::result_large_err,
+    reason = "The physical fixture retains the original native failure custody."
+)]
+async fn indexed_bootstrap_reopen_keeps_frames_and_repairs_only_native_objects()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    use kasumi_types::{CollectionState, DocumentSlot};
+    let original = document("original", 1, hex::encode(proof()));
+    let genesis = TenantEngine::new(TENANT.into(), incarnation(), policy(), Limits::default())?;
+    let generation = genesis.generation()?;
+    let mut state = generation.state.clone();
+    state.revision = 1;
+    state.revision_base = 1;
+    state.policy_epoch = 1;
+    state.schema_epoch = 1;
+    let slot = Arc::new(DocumentSlot::Pending(Arc::new(original.clone())));
+    state.logical_bytes = slot.body_bytes()?;
+    state.document_count = 1;
+    let mut collection = CollectionState {
+        definition: Arc::new(definition()),
+        data_epoch: 1,
+        documents: Default::default(),
+        archived_documents: Default::default(),
+        archived_document_bytes: 0,
+    };
+    collection.documents.insert(original.id.clone(), slot);
+    state.collections.insert("docs".into(), collection);
+    let mut bytes = Vec::new();
+    crate::snapshot_codec::write(
+        &state,
+        &generation.receipts,
+        &generation.backup_bindings,
+        &generation.terminals,
+        &generation.target_resolutions,
+        &mut bytes,
+    )?;
+    let scratch = crate::codec_fixture::ScratchScope::new(
+        kasumi_store::test_utils::TestDiskMemory::new(128 << 20, 128),
+    )?;
+    let image = SnapshotImage::from_bytes(&scratch.disk, &bytes)?;
+    let fixture = indexed_fixture(Fixture::with_bootstrap(1, Some(&image)).await?)?;
+    let machine = Replica::open(&fixture).await?;
+    let mut replica = Replica {
+        fixture,
+        machine,
+        log: vec![],
+    };
+    assert!(published_objects(replica.store())?.is_empty());
+    // Share proof chunks across the indexed and native documents while
+    // retaining distinct body manifests.
+    let proof = hex::encode(proof());
+    replica
+        .commit(put("native", "later", proof.clone()))
+        .await?;
+    let expected = published_objects(replica.store())?;
+    let manifest = expected
+        .keys()
+        .find(|(ns, _)| *ns == BODIES)
+        .unwrap()
+        .1
+        .clone();
+    assert!(expected.keys().any(|(ns, _)| *ns == BLOBS));
+    replica.snapshot().await?;
+    replica
+        .store()
+        .write_batch(&[WriteOp::delete(BODIES, manifest)])?;
+
+    // Close all native owners before reopening the physical node. A lost
+    // native manifest must be repaired, while no bootstrap object is copied.
+    let Replica {
+        fixture,
+        machine,
+        log,
+    } = replica;
+    drop(machine);
+    let fixture = indexed_fixture(fixture.reopen_storage().await?)?;
+    let machine = Replica::open(&fixture).await?;
+    let mut reopened = Replica {
+        fixture,
+        machine,
+        log,
+    };
+    assert_eq!(published_objects(reopened.store())?, expected);
+    {
+        let generation = reopened.fixture.engine.generation()?;
+        assert_eq!(served(&generation, "original")?, proof);
+        assert_eq!(served(&generation, "later")?, proof);
+        assert!(
+            generation
+                .staged_documents
+                .as_ref()
+                .unwrap()
+                .bootstrap_workspace()?
+                > 0
+        );
+    }
+    // A subsequent entry must rebind the index to its own paired selection.
+    reopened
+        .commit(put("replace", "later", "changed".into()))
+        .await?;
+    {
+        let generation = reopened.fixture.engine.generation()?;
+        assert_eq!(served(&generation, "original")?, proof);
+        assert_eq!(served(&generation, "later")?, "changed");
+    }
+    reopened.close().await
+}
+
 /// Text that is neither hex nor base64: `shared` bytes every document of a
 /// test has in common, then `own` bytes only `ordinal` has.
 fn text(shared: usize, ordinal: u64, own: usize) -> String {

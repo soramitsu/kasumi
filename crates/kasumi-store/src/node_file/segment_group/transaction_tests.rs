@@ -195,6 +195,82 @@ fn warmed_transaction_write_checks_the_exact_file_once_for_growth_and_overwrite(
 }
 
 #[test]
+fn warmed_read_checks_the_range_and_reads_with_one_descriptor_verification() {
+    let (_directory, _, disk, group, core) = fixture();
+    let file = GroupFile::segment(1);
+    group.reserve_transaction(&plan(1)).unwrap();
+    group.create(file).unwrap();
+    group.write(file, 0, &[7; 64]).unwrap();
+    group.sync(file).unwrap();
+    group.finish_transaction(GROUP, 1).unwrap();
+
+    let mut data = [9; 2];
+    for (at, len) in [(63, 2), (64, 1), (65, 0)] {
+        let before = NodeDiskFile::descriptor_verifications_for_test();
+        assert_eq!(
+            group.read(file, at, &mut data[..len]).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        assert_eq!(
+            NodeDiskFile::descriptor_verifications_for_test() - before,
+            1
+        );
+        assert_eq!(data, [9; 2]);
+    }
+    group.read(file, 64, &mut []).unwrap();
+    let before = NodeDiskFile::descriptor_verifications_for_test();
+    group.read(file, 62, &mut data).unwrap();
+    assert_eq!(
+        NodeDiskFile::descriptor_verifications_for_test() - before,
+        1
+    );
+    assert_eq!(data, [7; 2]);
+    // A prefix read reports the complete logical file length without
+    // rechecking the descriptor or exposing the envelope's size.
+    let before = NodeDiskFile::descriptor_verifications_for_test();
+    assert_eq!(group.read_with_len(file, 0, &mut data).unwrap(), Some(64));
+    assert_eq!(
+        NodeDiskFile::descriptor_verifications_for_test() - before,
+        1
+    );
+    assert_eq!(group.read_with_len(file, 64, &mut []).unwrap(), Some(64));
+    assert_eq!(
+        group.read_with_len(file, 65, &mut []).unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    assert_eq!(disk.snapshot().phase, NodeDiskPhase::Open);
+    core.close().into_result().unwrap();
+    assert!(core.into_disposal().dispose().complete());
+}
+
+#[test]
+fn warmed_read_fences_external_truncation_before_reporting_a_range_miss() {
+    let (directory, _, disk, group, core) = fixture();
+    let file = GroupFile::segment(1);
+    group.reserve_transaction(&plan(1)).unwrap();
+    group.create(file).unwrap();
+    group.write(file, 0, &[7; 64]).unwrap();
+    group.sync(file).unwrap();
+    group.finish_transaction(GROUP, 1).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(directory.path().join("group").join(file.file_name()))
+        .unwrap()
+        .set_len(HEADER_BYTES as u64 + 63)
+        .unwrap();
+
+    let mut data = [9; 2];
+    assert_eq!(
+        group.read(file, 62, &mut data).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(data, [9; 2]);
+    assert_eq!(disk.snapshot().phase, NodeDiskPhase::Failed);
+    retire_failed(&group, &disk);
+    let _ = core.close();
+}
+
+#[test]
 fn warmed_transaction_rejects_changed_eof_before_transferring_or_writing() {
     use std::io::Write;
 

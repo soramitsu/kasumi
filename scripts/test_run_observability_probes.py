@@ -1,8 +1,11 @@
 import json
 import unittest
 import uuid
+from pathlib import Path
+from unittest.mock import patch
 
 import installed_observation as installed
+import run_installed_observability as runner
 import run_observability_probes as obs
 import verify_release_acceptance as acceptance
 
@@ -26,21 +29,25 @@ class Observability(unittest.TestCase):
                 "fresh": True, "expected_groups": 129, "examined_groups": 129, "healthy_groups": healthy,
                 "detail_limit": 128, "oldest_probe_age_seconds": 0.5, **change}}
 
-    def test_installed_metrics_bind_two_disk_budgets_and_the_actual_authority(self):
-        value = self.ready(129)
+    def installed_metrics(self, epoch):
+        value = self.ready(129, membership_epoch=epoch, covered_epoch=epoch)
         value["lifecycle"] = "serving"
         for group in value["groups"]:
             group.update(store_available=True, routed=True, authority_required=True, authority_remaining_seconds=4.5)
         metrics = {"ready": 1, "local_group_details": 128}
         for key in ("healthy", "examined", "expected"):
             metrics["readiness_groups_" + key] = 129
-        for key, count in self.epoch.items():
+        for key, count in epoch.items():
             metrics["readiness_epoch_" + key] = metrics["readiness_covered_epoch_" + key] = count
         for n, disk in enumerate(("persistent_disk", "scratch_disk"), 1):
             value[disk] = {"charged_bytes": 10, "max_bytes": n * 100}
             metrics[disk + "_max_bytes"] = n * 100
             metrics[disk + "_charged_bytes"] = 11
         text = "".join(f"kasumi_{key} {v}\n" for key, v in metrics.items())
+        return value, text
+
+    def test_installed_metrics_bind_two_disk_budgets_and_the_actual_authority(self):
+        value, text = self.installed_metrics(self.epoch)
         self.assertEqual(installed.measurements(value, text, 129, "tenant-7"), self.epoch)
         for bad in (text.replace("scratch_disk_max_bytes 200", "scratch_disk_max_bytes 100"),
                     text.replace("readiness_epoch_actual_membership 0", "readiness_epoch_actual_membership 1")):
@@ -49,6 +56,64 @@ class Observability(unittest.TestCase):
         value["groups"][7]["authority_remaining_seconds"] = 0
         with self.assertRaises(ValueError):
             installed.measurements(value, text, 129, "tenant-7")
+
+    def test_installed_readiness_total_survives_backup_metric_checks(self):
+        tenant, total = "tenant-7", 129
+        plan = {role + "_profile": role for role in runner.ROLES}
+        plan.update(destination="backup", recovery_request="recovery.json")
+        request = {"operation_id": str(uuid.uuid4()), "source_incarnation": str(uuid.uuid4())}
+        leader = {"node_id": 1, "leader": 1, "control_leader": 4, "raft_voters": [1, 2, 3], "raft_applied_index": 5}
+        prior, _ = self.installed_metrics(self.epoch)
+        latest, metrics = self.installed_metrics(dict(self.epoch, actual_membership=1))
+        latest["groups"][7].update(retention={"archive_backlog_bytes": 0}, audit_maintenance={})
+        before = {"completed": 2, "aborted": 0, "claimed_without_terminal": 1, "last_binding_revision": 7}
+        session, digest = str(uuid.uuid4()), "b" * 64
+        intent = {"session_id": session, "tenant": tenant, "revision": 5,
+                  "source_incarnation": request["source_incarnation"]}
+        checkpoint = {**intent, "backup_id": session, "key_lineage_digest": digest,
+                      "manifest_ciphertext_sha256": digest, "resident_sha256": digest}
+        outcome = {"outcome": "complete", "checkpoint": checkpoint, "intent_ciphertext_sha256": digest}
+        replies = {
+            "installed-health": {"lifecycle": "serving"},
+            "tenant-denied": {"error": "protected node observation unavailable", "reason": "forbidden"},
+            "installed-before": prior, "installed-after": latest,
+            "data-leader": leader, "committed-membership": dict(leader, raft_membership_index=6),
+            "data-membership": {"changed": True, "publish_control_route_required": True},
+            "installed-metrics": metrics.encode() + b"kasumi_service_audit_archive_backlog_bytes 0\n",
+            "control-backup-before": {"backup_sessions": before},
+            "backup-create": {"checkpoint": "checkpoint.json", "session_id": session},
+            "backup-status": {"intent": intent, "outcome": outcome, "source_purpose_sha256": digest},
+            "backup-verify": checkpoint,
+            "control-backup-metrics": b'kasumi_control_backup_sessions{state="completed"} 3\n'
+                                      b'kasumi_control_backup_sessions{state="aborted"} 0\n'
+                                      b'kasumi_control_backup_sessions{state="claimed_without_terminal"} 1\n',
+        }
+        for i, phase in enumerate(("prepare", "activate", "finished")):
+            record = {"request": request, "phase": phase, "pending_phase": None,
+                      "created_revision": 1, "updated_revision": i + 1}
+            replies["recovery-start" if not i else f"advance-recovery-{i - 1:03d}"] = record
+            replies[f"recovery-status-{i:03d}"] = record
+            replies[f"protected-recovery-{i:03d}"] = {
+                "operation_id": request["operation_id"], "phase": phase, "phase_pending": False,
+                "terminal": phase == "finished", "updated_revision": i + 1}
+
+        def command(step, *_):
+            value = replies[step]
+            return value if isinstance(value, bytes) else json.dumps(value).encode()
+
+        def settled(step, args, predicate):
+            if step == "membership-ready":
+                value = latest
+            else:
+                self.assertFalse(predicate({"backup_sessions": before}))
+                value = {"backup_sessions": dict(before, completed=3, last_binding_revision=8)}
+            self.assertTrue(predicate(value))
+            return value
+
+        with patch.object(runner.owned, "read", return_value=checkpoint):
+            result = runner.live({"kasumictl": "ctl", "kasumid": "server"}, plan, request,
+                                 Path("."), Path("."), (tenant, [1, 2, 3], total, [4]), command, settled)
+        self.assertEqual(runner.gate_details(result, {})["groups"], total)
 
     def test_installed_protected_phase_requires_the_same_private_record(self):
         req = {"operation_id": str(uuid.uuid4()), "source_incarnation": str(uuid.uuid4())}

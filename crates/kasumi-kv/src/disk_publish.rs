@@ -4,8 +4,8 @@
 //! fixed record admitted with the capture and proof workspace before the
 //! commit's first disk effect (`SupersededIdentities` bounds it by the
 //! batch's operations and the selected tree's height). The cache stays fully
-//! usable meanwhile: the commit's root publication runs without the Core
-//! state lock, and readers keep loading through the cache. Only once that
+//! usable during private writes and root publication. Both run without the
+//! Core state lock, and readers keep loading through the cache. Only once that
 //! publication is durable, back under the state lock, does the commit
 //! recapture pins, begin the candidate scope, mark the record and drain it.
 //! The state lock then excludes new pins, mutations and physical reclamation

@@ -1,18 +1,18 @@
 // Offline integration: actual indexer GraphQL resolver, query planner, row decoder
 // and checked-in wallet queries. Only the physical read binding differs.
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import {createRequire} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {gunzipSync} from 'node:zlib';
+import {driverHashes, fileSha256, liveBounds, livePages, sha256} from './checks.mjs';
+import {BLOCK_COUNT, readBlockBatches, TRACE_SHA256} from './fixtures/network-blocks.mjs';
 
-const [releaseArg, addonArg, mode, blocksArg = '4096', roundsArg = '1', ...extra] = process.argv.slice(2);
+const [releaseArg, addonArg, mode, blocksArg = BLOCK_COUNT, roundsArg = '1', ...extra] = process.argv.slice(2);
 const upsert = mode === '--upsert';
 const blockCount = Number(blocksArg), rounds = Number(roundsArg);
-assert(Number.isSafeInteger(blockCount) && blockCount >= 1 && blockCount <= 4096);
+assert(Number.isSafeInteger(blockCount) && blockCount >= 1 && blockCount <= BLOCK_COUNT);
 assert(Number.isSafeInteger(rounds) && rounds >= 1 && rounds <= 100);
 if (mode && !upsert) throw Error('unrecognized application replay mode');
 if (!releaseArg || !addonArg || extra.length) throw Error('usage: application-stats.mjs BUILT_INDEXER_RELEASE KASUMI_ADDON [--upsert [BLOCKS [ROUNDS]]]');
@@ -32,16 +32,7 @@ const {PINNED_NETWORK_VOLUME_QUERIES} = await moduleAt('tests/pinned-network-vol
 const rocksPackage = path.resolve(path.dirname(dep.resolve('@harperfast/rocksdb-js')), '..');
 const rocksEntry = JSON.parse(fs.readFileSync(path.join(rocksPackage, 'package.json'))).exports['.'].import;
 const {RocksDatabase} = await import(pathToFileURL(path.join(rocksPackage, rocksEntry)));
-const sha = data => createHash('sha256').update(data).digest('hex');
-const fixture = gunzipSync(fs.readFileSync(new URL('./fixtures/network-blocks-28280001-28284096.jsonl.gz', import.meta.url)));
-const traceDigest = sha(fixture);
-assert.equal(traceDigest, '7dc977b532aafb42ae07c4c9aa006cc56bb90ae04110f66daef4ea7e342b43dd');
-const fixtureLines = fixture.toString('utf8').trimEnd().split('\n');
-assert.equal(fixtureLines.length, 4096);
-const batches = fixtureLines.slice(0, blockCount).map(line => JSON.parse(line).ops.map(([op, key, value]) => {
-  assert.equal(op, 'put');
-  return {key:Buffer.from(key, 'hex'), value:Buffer.from(value, 'hex')};
-}));
+const batches = readBlockBatches(blockCount);
 assert.equal(batches.length, blockCount);
 const docs = batches.map(([{key, value}], i) => {
   const [kind, collection, id] = fromBufferKey(key);
@@ -50,7 +41,7 @@ const docs = batches.map(([{key, value}], i) => {
 });
 const queries = PINNED_NETWORK_VOLUME_QUERIES.filter(query => query.type === 'BLOCK' && query.positiveOnly);
 assert.deepEqual(queries.map(query => query.metric).sort(), ['fees', 'volumeUSD']);
-for (const query of queries) assert.equal(sha(query.query), query.querySha256);
+for (const query of queries) assert.equal(sha256(query.query), query.querySha256);
 
 const rawOptions = {keyEncoding:'binary', encoding:'binary', disableWAL:false};
 const settings = directory => ({
@@ -101,22 +92,15 @@ function physicalReads(db, evidence) {
     },
     *getRange({start, end, reverse = false, exclusiveStart = false, inclusiveEnd = false, values = true, limit = Infinity, ...other} = {}) {
       assert.deepEqual(Object.keys(other), [], 'unexpected repository range options');
-      const lower = reverse ? end : start, upper = reverse ? start : end;
-      const options = {reverse, start:lower && Buffer.from(toBufferKey(lower)), end:upper && Buffer.from(toBufferKey(upper)),
-        startExclusive:reverse ? !inclusiveEnd : exclusiveStart, endInclusive:reverse ? !exclusiveStart : inclusiveEnd};
-      while (limit > 0) {
-        const count = Math.min(limit, 128);
-        const rows = db.range({...options, limit:count});
+      const bounds = liveBounds({start, end, reverse, exclusiveStart, inclusiveEnd, limit});
+      if (bounds.start) bounds.start = Buffer.from(toBufferKey(bounds.start));
+      if (bounds.end) bounds.end = Buffer.from(toBufferKey(bounds.end));
+      for (const rows of livePages(db, bounds, 128)) {
         for (const row of rows) {
           const key = fromBufferKey(row.key);
           if (reverse && key[0] === 'x' && key[1] === 'networkSnapshots') evidence.reverseIndexRows++;
           yield {key, value:values ? unpack(row.value) : undefined};
         }
-        if (rows.length < count) return;
-        limit -= count;
-        const last = rows.at(-1).key;
-        if (reverse) { options.end = last; options.endInclusive = false; }
-        else { options.start = last; options.startExclusive = true; }
       }
     },
   };
@@ -171,7 +155,7 @@ async function queryBackend(repository, evidence) {
         assert(evidence.primaryReads > before.primaryReads, 'Kasumi did not hydrate documents for this query');
         assert(evidence.reverseIndexRows > before.reverseIndexRows, 'Kasumi did not traverse its descending secondary index');
       }
-      outcomes[entry.operation] = {query_sha256:entry.querySha256, rows:actual.length, response_sha256:sha(JSON.stringify(data))};
+      outcomes[entry.operation] = {query_sha256:entry.querySha256, rows:actual.length, response_sha256:sha256(JSON.stringify(data))};
     }
     return outcomes;
   } finally { await repository.close(); }
@@ -198,7 +182,7 @@ try {
     outcome = await verify(rocks, live);
   }
   const modules = Object.fromEntries(['src/graphql/resolvers.js','src/repository/rocksdb.js','src/repository/rocksdb-document.js']
-    .map(name => [name, sha(fs.readFileSync(path.join(release, 'dist', name)))]));
+    .map(name => [name, fileSha256(path.join(release, 'dist', name))]));
   const versions = {};
   for (const name of ['@harperfast/rocksdb-js','graphql','msgpackr','ordered-binary']) {
     let dir = path.dirname(dep.resolve(name));
@@ -218,9 +202,9 @@ try {
   }
   const rocksAddon = Object.keys(dep.cache).find(file => path.basename(file) === 'rocksdb-js.node');
   assert(rocksAddon, 'installed Rocks native library not identified');
-  const driver = Object.fromEntries(['application-stats.mjs','application-upsert.mjs','rocks-durable.mjs','sync.c']
-    .map(name => [name, sha(fs.readFileSync(new URL(name, import.meta.url)))]));
+  const driver = driverHashes('application-stats.mjs', 'application-upsert.mjs', 'rocks-durable.mjs', 'sync.c',
+    'checks.mjs', 'fixtures/network-blocks.mjs');
   console.log(JSON.stringify({node:process.version, node_abi:process.versions.modules, platform:process.platform, arch:process.arch,
-    versions, rocks_addon_sha256:sha(fs.readFileSync(rocksAddon)), driver, trace_sha256:traceDigest, addon_sha256:sha(fs.readFileSync(addon)), modules,
+    versions, rocks_addon_sha256:fileSha256(rocksAddon), driver, trace_sha256:TRACE_SHA256, addon_sha256:fileSha256(addon), modules,
     blocks:batches.length, ...outcome}, null, 2));
 } finally { fs.rmSync(trial, {recursive:true, force:true}); }

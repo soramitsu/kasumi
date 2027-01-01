@@ -7,14 +7,23 @@ production release acceptance. See scripts/validation/small-native-smoke.md.
 """
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import probe_tls
+if __name__ == "__main__":
+    probe_tls.initialize()
+
 import argparse
 import base64
+from contextlib import ExitStack
 import datetime as dt
 import hashlib
 import http.client
 import json
 import os
-from pathlib import Path
 import platform
 import re
 import signal
@@ -22,7 +31,6 @@ import socket
 import ssl
 import stat
 import subprocess
-import sys
 import time
 import uuid
 
@@ -44,11 +52,8 @@ def require(condition, message):
 
 
 def sha256(path):
-    digest = hashlib.sha256()
     with Path(path).open("rb") as source:
-        for block in iter(lambda: source.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
 def utc_now():
@@ -84,11 +89,15 @@ def write_json(path, value):
     private_write(path, (json.dumps(value, indent=2, sort_keys=True) + "\n").encode())
 
 
-def read_json(path, limit=MAX_JSON):
+def read_bounded(path, limit, message):
     with Path(path).open("rb") as source:
         data = source.read(limit + 1)
-    require(len(data) <= limit, "JSON exceeds its bounded input limit")
-    return json.loads(data)
+    require(len(data) <= limit, message)
+    return data
+
+
+def read_json(path, limit=MAX_JSON):
+    return json.loads(read_bounded(path, limit, "JSON exceeds its bounded input limit"))
 
 
 def private_inventory(root):
@@ -100,11 +109,11 @@ def private_inventory(root):
         require(not stat.S_ISLNK(info.st_mode), "private installation contains a symbolic link")
         require(info.st_uid == os.getuid() and info.st_mode & 0o077 == 0,
                 "private installation has wrong ownership or permissions: " + str(path))
-        require(stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode),
-                "private installation contains a special file")
+        regular = stat.S_ISREG(info.st_mode)
+        require(regular or stat.S_ISDIR(info.st_mode), "private installation contains a special file")
         entry = {"mode": oct(stat.S_IMODE(info.st_mode)), "uid": info.st_uid,
-                 "kind": "file" if path.is_file() else "directory"}
-        if path.is_file():
+                 "kind": "file" if regular else "directory"}
+        if regular:
             entry.update(bytes=info.st_size, sha256=sha256(path))
         result[str(path.relative_to(root))] = entry
     return result
@@ -311,17 +320,20 @@ class OwnedProcess:
         self.runner.persist()
 
 
-def load_directory_policy(path):
+def read_policy(path, name):
     def unique(pairs):
         value = {}
         for key, item in pairs:
-            require(key not in value, "duplicate directory policy field")
+            require(key not in value, f"duplicate {name} policy field")
             value[key] = item
         return value
-    with path.open("rb") as source:
-        raw = source.read(4097)
-    require(len(raw) <= 4096, "directory policy exceeds input bound")
-    value = json.loads(raw, object_pairs_hook=unique)
+
+    raw = read_bounded(path, 4096, f"{name} policy exceeds input bound")
+    return raw, json.loads(raw, object_pairs_hook=unique)
+
+
+def load_directory_policy(path):
+    raw, value = read_policy(path, "directory")
     require(isinstance(value, dict) and set(value) == {"extent_bytes", "max_entries"}
             and all(type(item) is int and item > 0 for item in value.values())
             and value["extent_bytes"] <= (1 << 63) - 1 and value["max_entries"] <= (1 << 64) - 1,
@@ -330,16 +342,7 @@ def load_directory_policy(path):
 
 
 def load_file_allocation_policy(path):
-    def unique(pairs):
-        value = {}
-        for key, item in pairs:
-            require(key not in value, "duplicate file allocation policy field")
-            value[key] = item
-        return value
-    with path.open("rb") as source:
-        raw = source.read(4097)
-    require(len(raw) <= 4096, "file allocation policy exceeds input bound")
-    value = json.loads(raw, object_pairs_hook=unique)
+    raw, value = read_policy(path, "file allocation")
     require(isinstance(value, dict) and set(value) == {"maximum_extra_extent_bytes"}
             and type(value["maximum_extra_extent_bytes"]) is int
             and 0 <= value["maximum_extra_extent_bytes"] <= (1 << 63) - 1,
@@ -362,18 +365,40 @@ class Runner:
                                             "graceful_stop": args.stop_timeout},
                        "host": {"platform": platform.platform(), "machine": platform.machine(),
                                 "python": sys.version, "openssl": ssl.OPENSSL_VERSION},
-                       "runner_sha256": sha256(__file__), "proxy_policy": "removed inherited proxy variables"}
+                       "runner_sha256": sha256(__file__), "probe_tls_sha256": sha256(probe_tls.__file__),
+                       "proxy_policy": "removed inherited proxy variables"}
 
     def persist(self):
         write_json(self.output / "evidence.json", self.record)
+
+    def retain_input(self, name, field, value, *, raw=None):
+        """Keep supplied policy bytes verbatim and encode generated settings deterministically."""
+        path = self.output / "provenance" / (name.replace("_", "-") + ".json")
+        private_write(path, json.dumps(value, sort_keys=True).encode() if raw is None else raw)
+        self.record[name] = {"file": str(path), "sha256": sha256(path), field: value}
+        return path
+
+    def cleanup_child(self, child, *, propagate):
+        def attempt(action):
+            try:
+                action()
+            except BaseException as error:
+                self.record["cleanup_errors"].append({"step": child.name, "error_type": type(error).__name__,
+                                                       "message": str(error)})
+                if propagate:
+                    raise
+
+        try:
+            attempt(child.terminate)
+        finally:
+            attempt(child.finish)
 
     def command(self, name, command, denied=False):
         child = OwnedProcess(self, name, command)
         primary = None
         try:
             code = child.process.wait(timeout=self.args.command_timeout)
-            child.entry["status"] = "passed" if code == 0 else "failed"
-            require((code != 0 and code > 0) if denied else code == 0,
+            require(code > 0 if denied else code == 0,
                     "command did not produce its expected exit: " + name)
             child.entry["status"] = "expected_nonzero_pending_validation" if denied else "passed"
         except BaseException as error:
@@ -382,60 +407,36 @@ class Runner:
                                error_type=type(error).__name__)
             raise
         finally:
-            try:
-                child.terminate()
-            except BaseException as error:
-                self.record["cleanup_errors"].append({"step": name, "error_type": type(error).__name__,
-                                                       "message": str(error)})
-                if primary is None:
-                    raise
-            finally:
-                try:
-                    child.finish()
-                except BaseException as error:
-                    self.record["cleanup_errors"].append({"step": name, "error_type": type(error).__name__,
-                                                           "message": str(error)})
-                    if primary is None:
-                        raise
+            self.cleanup_child(child, propagate=primary is None)
         return self.output / child.entry["stdout"]
 
     def prepare(self):
         def git(*arguments):
             log = self.command("source-git-" + str(len(self.record["steps"])),
                                ["git", "-C", self.args.repository, *arguments])
-            with log.open("rb") as source:
-                data = source.read(MAX_JSON + 1)
-            require(len(data) <= MAX_JSON, "source evidence object exceeded input bound")
-            return data
+            return read_bounded(log, MAX_JSON, "source evidence object exceeded input bound")
+
         commit = git("rev-parse", "--verify", "--end-of-options", self.args.source + "^{commit}").decode().strip()
         require(re.fullmatch(r"[0-9a-f]{40}", commit) is not None, "unexpected source commit identity")
         tree = git("rev-parse", commit + "^{tree}").decode().strip()
         lock = git("show", commit + ":Cargo.lock")
-        with self.args.build_evidence.open("rb") as source:
-            evidence_bytes = source.read((128 << 20) + 1)
-        require(len(evidence_bytes) <= 128 << 20, "build evidence exceeds input bound")
+        lock_digest = hashlib.sha256(lock).hexdigest()
+        evidence_bytes = read_bounded(self.args.build_evidence, 128 << 20, "build evidence exceeds input bound")
         evidence = json.loads(evidence_bytes)
-        artifacts = validate_build_evidence(evidence, commit, tree, hashlib.sha256(lock).hexdigest())
+        artifacts = validate_build_evidence(evidence, commit, tree, lock_digest)
         provenance = self.output / "provenance"
         provenance.mkdir(mode=0o700)
         private_write(provenance / "build-evidence.json", evidence_bytes)
         private_write(provenance / "Cargo.lock", lock)
-        directory_policy_bytes, directory_policy = load_directory_policy(self.args.directory_policy)
-        self.directory_policy_file = provenance / "directory-policy.json"
-        private_write(self.directory_policy_file, directory_policy_bytes)
-        self.record["directory_policy"] = {"file": str(self.directory_policy_file),
-                                           "sha256": sha256(self.directory_policy_file),
-                                           "policy": directory_policy}
-        allocation_bytes, allocation_policy = load_file_allocation_policy(self.args.file_allocation_policy)
-        self.file_allocation_policy_file = provenance / "file-allocation-policy.json"
-        private_write(self.file_allocation_policy_file, allocation_bytes)
-        self.record["file_allocation_policy"] = {"file": str(self.file_allocation_policy_file),
-                                                 "sha256": sha256(self.file_allocation_policy_file),
-                                                 "policy": allocation_policy}
+
+        raw, directory = load_directory_policy(self.args.directory_policy)
+        self.directory_policy_file = self.retain_input("directory_policy", "policy", directory, raw=raw)
+        raw, allocation = load_file_allocation_policy(self.args.file_allocation_policy)
+        self.file_allocation_policy_file = self.retain_input("file_allocation_policy", "policy", allocation, raw=raw)
         collection = git("show", commit + ":benchmarks/capacity-collection.json")
         require(json.loads(collection)["name"] == "capacity", "unexpected source collection schema")
         private_write(self.output / "collection.json", collection)
-        self.record.update(source_commit=commit, source_tree=tree, lockfile_sha256=hashlib.sha256(lock).hexdigest(),
+        self.record.update(source_commit=commit, source_tree=tree, lockfile_sha256=lock_digest,
                            source_repository=str(self.args.repository),
                            build_evidence_sha256=sha256(provenance / "build-evidence.json"),
                            build_overall_status=evidence.get("status"),
@@ -467,8 +468,7 @@ class Runner:
         require(url.scheme == "https" and url.hostname == "localhost" and url.port
                 and not url.username and not url.password and not url.query and not url.fragment,
                 "smoke HTTP endpoint must be installed loopback TLS")
-        context = ssl.create_default_context(cafile=profile["server_ca"])
-        context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
+        context = probe_tls.client(profile["server_ca"])
         context.load_cert_chain(profile["identity"]["certificate"], profile["identity"]["private_key"])
         connection = http.client.HTTPSConnection("localhost", url.port, context=context, timeout=5)
         try:
@@ -573,18 +573,12 @@ class Runner:
             self.persist()
 
     def initialize_installation(self, installation, network):
-        network_file = self.output / "provenance/standalone-network.json"
-        private_write(network_file, json.dumps(network, sort_keys=True).encode())
-        self.record["standalone_network"] = {
-            "file": str(network_file), "sha256": sha256(network_file), "network": network}
+        network_file = self.retain_input("standalone_network", "network", network)
         placements = {
             "__kasumi_control": {"kind": "local_replica_only"},
             "capacity-smoke": {"kind": "local_replica_only"},
         }
-        placements_file = self.output / "provenance/tenant-audit-placements.json"
-        private_write(placements_file, json.dumps(placements, sort_keys=True).encode())
-        self.record["tenant_audit_placements"] = {
-            "file": str(placements_file), "sha256": sha256(placements_file), "placements": placements}
+        placements_file = self.retain_input("tenant_audit_placements", "placements", placements)
         self.persist()
         self.command("init", [self.binaries["kasumid"], "init", "--mode", "standalone", installation,
                               "--directory-policy", self.directory_policy_file,
@@ -611,12 +605,11 @@ class Runner:
     def exercise(self):
         daemon = self.binaries["kasumid"]
         installation = self.output / "installation"
-        held = []
-        try:
+        with ExitStack() as held:
             ports = {}
             for name in ("native", "admin", "mcp"):
                 listener = socket.socket()
-                held.append(listener)
+                held.callback(listener.close)
                 listener.bind(("127.0.0.1", 0))
                 ports[name] = listener.getsockname()[1]
             network = {
@@ -640,9 +633,6 @@ class Runner:
             self.record["ports"] = ports
             write_json(self.output / "installation-initial.json", private_inventory(installation))
             self.command("check-config", [daemon, "check-config", self.config_file])
-        finally:
-            for listener in held:
-                listener.close()
         # Ports cannot be inherited by these binaries; a bind race is retained
         # as a failed startup, never repaired by silently changing identities.
         self.start("daemon-initial")
@@ -658,18 +648,21 @@ class Runner:
                                            "create-collection", self.output / "collection.json"])
         run_id = str(uuid.uuid4())
         corpus = self.output / "capacity.json"
-        write_json(corpus, capacity_config(profile, run_id))
-        self.record["corpus"] = capacity_config(profile, run_id)["corpus"]
+        capacity = capacity_config(profile, run_id)
+        write_json(corpus, capacity)
+        self.record["corpus"] = capacity["corpus"]
         load = self.output / "load"
         self.command("load", [self.binaries["kasumi-bench-capacity"], corpus, "load", load, "--allow-writes"])
         result = driver_result(load, corpus, self.record["binaries"]["kasumi-bench-capacity"]["sha256"])
         digest = result["observed_sha256"]
         before = sha256(profile["bearer_file"])
         renewal = read_json(self.command("renew", [daemon, "credential", "renew", profile_file]))
-        require(renewal["family_id"] == profile["family_id"] and sha256(profile["bearer_file"]) != before,
-                "credential renewal did not update its exact installed token file")
+        renewal_error = "credential renewal did not update its exact installed token file"
+        require(renewal["family_id"] == profile["family_id"], renewal_error)
+        after = sha256(profile["bearer_file"])
+        require(after != before, renewal_error)
         self.record["renewal"] = {"family_id": renewal["family_id"], "expires_at_ms": renewal["expires_at_ms"],
-                                   "before_file_sha256": before, "after_file_sha256": sha256(profile["bearer_file"])}
+                                   "before_file_sha256": before, "after_file_sha256": after}
         self.verify("verify-renewed", corpus, digest)
         # Native tokens are bound to their certificates and refused on MCP;
         # the installation's MCP credential has MCP's own audience.
@@ -734,17 +727,8 @@ class Runner:
 
     def cleanup(self):
         for child in reversed(self.children):
-            if child.entry.get("process_group_drained") is True:
-                continue
-            try:
-                child.terminate()
-            except BaseException as error:
-                self.record["cleanup_errors"].append({"step": child.name, "error_type": type(error).__name__, "message": str(error)})
-            finally:
-                try:
-                    child.finish()
-                except BaseException as error:
-                    self.record["cleanup_errors"].append({"step": child.name, "error_type": type(error).__name__, "message": str(error)})
+            if child.entry.get("process_group_drained") is not True:
+                self.cleanup_child(child, propagate=False)
         self.daemon = None
 
 

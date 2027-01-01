@@ -31,7 +31,7 @@ def client_rows(items, service):
         c.pos = i+len(begin)
         name = c.word()
         if name == 'connect':
-            continue
+            raise ValueError('unexpected generated connect method for Kasumi' + service)
         c.expect('(&mut self,request:impl tonic::IntoRequest<super::')
         request = c.word()
         c.expect('>)->std::result::Result<tonic::Response<super::')

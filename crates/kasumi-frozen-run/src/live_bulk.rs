@@ -57,7 +57,7 @@ impl LiveDb {
         let (root, count) =
             live_levels::write_sorted(&mut file, rows, expected_filter_rows, self.head.codec)?;
         entry.root = root;
-        self.publish_level(entry, file, 0)?;
+        self.publish_level(entry, file, 0, Vec::new())?;
         Ok(count)
     }
 }

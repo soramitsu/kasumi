@@ -1,5 +1,6 @@
 """Bind snapshot evaluation, serializable read assertions, timestamp and RPC release."""
 from native import position
+from publication import sequence
 from rust_source import body, read, reviewed_body, write_or_check
 
 
@@ -7,7 +8,20 @@ def generate():
     db = read('crates/kasumi-engine/src/service.rs')
     rpc = read('crates/kasumi-server/src/rpc.rs')
     types = read('crates/kasumi-types/src/lib.rs')
-    reviewed_body(body(db, 'impl SnapshotWork'), 'fn evaluate(', '337f91d5fd5c315f3cb1df2873bf9d0f5916a35ca46da09cfb2d02fdad8af01d')
+    work = body(db, 'impl SnapshotWork')
+    reviewed_body(work, 'fn evaluate(', '6442a810baa30ee9f8c4e8995be60683cdbe24754c8cdafed59301b7b0efa2d2')
+    # SnapshotReadApi.serve includes intermediate capacity checks in effectOK.
+    # measuredFits must still check the actual response before it can escape.
+    sequence(body(work, 'fn evaluate('),
+             'let mut remaining = state.limits.max_result_bytes', 'remaining.checked_sub(bytes)',
+             'charge(encoded_len(&result)?)?', 'for key in &request.documents',
+             'charge(encoded_len(&Point { key, document })?)?', 'result.documents.push(SnapshotDocument',
+             'for query in &request.queries', 'if remaining.len() != 0', 'response.revision = state.revision',
+             'if !result.collection_epochs.contains_key(&query.collection)',
+             'result.collection_epochs.insert(query.collection.clone(), epoch)',
+             'charge(encoded_len(&response)?)?', 'result.queries.push(response)',
+             'let actual = encoded_len(&result)?', 'if actual > state.limits.max_result_bytes { return Err(too_large()); }',
+             'Ok((result, retained))')
     reviewed_body(db, 'fn read_snapshot(', 'ec097b4274713c86481ab9ebc93efc0e0b0c3a0a0344bce757af94b3f40b3c7f')
     reviewed_body(db, 'fn read_snapshot_inner(', '1589a61b1ea2bac62bd90340cf61252bf8bf750e5c55f3c68427c7ba2843e45c')
     reviewed_body(db, 'fn attach_trusted_leader_time(', '9ba14abfd71e1e659c0461e0b0b4143a6dcf6b4122db1d5a9adf6651438a0e30')

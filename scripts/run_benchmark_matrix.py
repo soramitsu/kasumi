@@ -64,12 +64,13 @@ def host_sample(benchmark_group=None):
             continue
         processes.append({"pid": pid, "cpu_percent": cpu, "name": name, "resident_bytes": int(fields[2]) * 1024, "benchmark": benchmark_group is not None and group == benchmark_group})
     background = [p for p in processes if not p["benchmark"]]
+    competing = [p for p in background if competing_process(p["name"])]
     return {
         "unix_seconds": time.time(), "load_average": os.getloadavg(),
         "background_cpu_percent": sum(p["cpu_percent"] for p in background),
-        "competing_processes": [p for p in background if competing_process(p["name"])],
+        "competing_processes": competing,
         "background_process_count": len(background),
-        "competing_process_count": sum(competing_process(p["name"]) for p in background),
+        "competing_process_count": len(competing),
         "top_processes": sorted(processes, key=lambda p: p["cpu_percent"], reverse=True)[:12],
         "benchmark_processes": [p for p in processes if p["benchmark"]],
         "free_disk_bytes": shutil.disk_usage(ROOT).free,
@@ -102,10 +103,8 @@ def file_identity(path):
     stat=path.stat()
     return stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns
 
-def violation(sample, options, initial=False):
-    # Resource safety is independent of optional host-load qualification.
-    if sample["free_disk_bytes"] < options.min_free_gib * 2**30:
-        return "free disk space below configured minimum"
+
+def load_violation(sample, options, initial=False):
     if sample["competing_processes"]:
         return "competing compiler/linker or virtual machine process present"
     if sample["background_cpu_percent"] > options.max_background_cpu:
@@ -132,6 +131,31 @@ def stop(child):
     except subprocess.TimeoutExpired:
         os.killpg(child.pid, signal.SIGKILL)
         child.wait()
+
+
+def case_commands(tenants, options, executables, output, temporary):
+    embedded, loopback = executables[:2]
+    for count in tenants:
+        workload = ["--documents", str(options.documents), "--operations", str(options.operations),
+                    "--tenants", str(count)]
+        for mode in ("raw", "local", "replicated", "text"):
+            name = f"{mode}-{count}"
+            yield name, [str(embedded), *workload, "--modes", mode, "--output", str(output / f"{name}.json"),
+                         "--work-parent", temporary]
+        yield f"network-{count}", [str(loopback), *workload, "--output-prefix", str(output / "network")]
+
+
+def run_case(command, log_path, environment, sample):
+    with log_path.open("w") as log:
+        child = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            while child.poll() is None:
+                time.sleep(5)
+                sample(child.pid)
+        finally:
+            stop(child)
+    return child.returncode
 
 
 def main():
@@ -182,13 +206,14 @@ def main():
             value = host_sample(group)
             samples.write(json.dumps(value) + "\n")
             samples.flush()
-            reason = violation(value, options, initial)
+            if value["free_disk_bytes"] < options.min_free_gib * 2**30:
+                raise RuntimeError("free disk space below configured minimum")
+            reason = load_violation(value, options, initial)
             if reason:
-                if options.allow_host_load and reason != "free disk space below configured minimum":
-                    counts=manifest["host_load_violation_counts"]
-                    counts[reason]=counts.get(reason,0)+1
-                else:
+                if not options.allow_host_load:
                     raise RuntimeError(reason)
+                counts = manifest["host_load_violation_counts"]
+                counts[reason] = counts.get(reason, 0) + 1
             if source_identity() != identity:
                 raise RuntimeError("source changed during matrix")
             for path in executables:
@@ -206,27 +231,20 @@ def main():
             with tempfile.TemporaryDirectory(prefix="kasumi-matrix-") as temporary:
                 environment = os.environ.copy()
                 environment["TMPDIR"] = temporary
-                for count in tenants:
-                    commands = [(f"{mode}-{count}", [str(executables[0]),"--documents",str(options.documents),"--operations",str(options.operations),"--tenants",str(count),"--modes",mode,"--output",str(output/f"{mode}-{count}.json"),"--work-parent",temporary]) for mode in ("raw","local","replicated","text")]
-                    commands.append((f"network-{count}",[str(executables[1]),"--documents",str(options.documents),"--operations",str(options.operations),"--tenants",str(count),"--output-prefix",str(output/"network")]))
-                    for name, command in commands:
-                        sample()
-                        print(f"running {name}", flush=True)
-                        started=time.time()
-                        with (output/f"{name}.log").open("w") as log:
-                            child = subprocess.Popen(command,cwd=ROOT,env=environment,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
-                            try:
-                                while child.poll() is None:
-                                    time.sleep(5)
-                                    sample(child.pid)
-                            finally:
-                                stop(child)
-                        result_path=output/f"{name}.json"
-                        case_status="failed" if child.returncode else "passed"
-                        if child.returncode:
-                            manifest["failures"].append(f"{name} failed with exit {child.returncode}; see {name}.log")
-                        manifest["cases"].append({"name":name,"started_unix_seconds":started,"elapsed_seconds":time.time()-started,"command":command,"status":case_status,"exit_code":child.returncode,"result_sha256":digest(result_path) if result_path.exists() else None})
-                        store_json(manifest_path,manifest)
+                for name, command in case_commands(tenants, options, executables, output, temporary):
+                    sample()
+                    print(f"running {name}", flush=True)
+                    started = time.time()
+                    code = run_case(command, output / f"{name}.log", environment, sample)
+                    result = output / f"{name}.json"
+                    if code:
+                        manifest["failures"].append(f"{name} failed with exit {code}; see {name}.log")
+                    manifest["cases"].append({
+                        "name": name, "started_unix_seconds": started, "elapsed_seconds": time.time() - started,
+                        "command": command, "status": "failed" if code else "passed", "exit_code": code,
+                        "result_sha256": digest(result) if result.exists() else None,
+                    })
+                    store_json(manifest_path, manifest)
             for path in executables:
                 if digest(path) != binaries[str(path.relative_to(ROOT))]:
                     raise RuntimeError("executable content changed during matrix")

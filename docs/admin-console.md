@@ -37,9 +37,25 @@ Each page uses one of two identities:
 `mcp.json` is skipped, because the native and administrative endpoints refuse MCP
 tokens. The console reads profile files again for every call, so keep
 `kasumid credential watch` running for each one; the console does not renew them.
-With a profile that names several members, choose the node at the top of the page.
-The console never forwards a request to another node by itself. When Kasumi names
-another node as the leader, the page offers a button that switches to it.
+The top of the page names the identity that the open page uses. With a profile
+that names several members, choose the node there too.
+The console never forwards a request to another node by itself. When a request
+needs a leader that is on another node, the page offers a button that switches to
+it. If the chosen node does not answer at all, the console asks the profile's other
+nodes who leads now. Unsaved edits stay when you switch.
+
+On a replicated deployment, only the node that leads Control reports its health,
+accepts a compaction, and serves the service audit log. The overview therefore
+works on that node only; the others answer `CONTROL_QUORUM`. See
+[Protected node observations](observability.md). Tokens come from an external
+issuer there, so the Credentials page has nothing to look up or revoke.
+
+A profile names several administrative nodes but only one data address, its
+`native_endpoint`. **Data** always reads documents from that address, whichever
+node is chosen, and Kasumi serves them only while that node leads the tenant. To
+search after a change of leader, keep one profile per node in the directory, each
+with that node's `native_endpoint` and `native_certificate_pin`, and choose the one
+for the leader at the top of the page.
 
 ### Reusing data connections
 
@@ -70,10 +86,45 @@ checks the bearer on every request. Administrative calls are unchanged.
 
 Every change is shown before it is sent. Suspending a tenant, revoking a
 credential, deleting backup files and cluster commands also ask you to type a
-name.
+name. A change of access is shown as who gains and who loses what, and a change of
+limits as the old and the new values; the exact JSON is one click away.
+
+**Overview** starts with what needs attention: a database group whose last check
+did not confirm a quorum or whose store is closed, refused work, an audit log that
+cannot write, and memory, disk, audit space or a tenant's data at 80% or more of
+its limit. A check waits one second, so a busy node can miss one.
+
+**Data** builds a filter from conditions that must all hold. A value takes the
+type of its field: text for `string` and `decimal` fields, a number for `number`
+fields. For a field that neither an index nor the schema describes, `10` is a
+number and `"10"` is text. Choose **Write as JSON** for `or`, `not` and other
+filters of the [query language](query-language.md) that conditions cannot
+express. A column heading in the results sorts by that field. Each collection
+keeps its own search.
+
+**Limits** accepts sizes such as `64 MiB` or `1.5 GiB` as well as a number of
+bytes. It refuses `MB`, and a size that is not a whole number of bytes. Kasumi
+has a ceiling for some limits, and several start at theirs. The page shows it, and
+it does not send a value that Kasumi would refuse.
+
+**Access** does not send a policy that leaves a grant without a permission or the
+tenant without an administrator for all collections. It warns you before you take
+that permission from the identity you are using.
+
+**Audit** reads the log from its oldest record, because that is how Kasumi serves
+it. The page says how far it has read.
 
 It does not write documents, create credentials, restore backups or retire a
 tenant. Use `kasumictl` and `kasumid` for those.
+
+## Unsaved edits
+
+Edits on the Access and Limits pages, and the text of a collection's definition,
+stay when you open another page or switch to another node, and the page list marks
+them as unsaved. They are kept in the open tab only: the browser warns you before
+it closes or reloads one that has unsaved edits. If somebody else changes the
+policy or the limits in the meantime, the page shows the current version and lists
+your edits, so that you can make them again.
 
 ## When a change fails
 
@@ -83,7 +134,11 @@ The page says which of these happened:
 - **It may have been applied.** The answer was lost, or Kasumi reported
   `UNKNOWN_OUTCOME`, `UNAVAILABLE`, `AUDIT_UNAVAILABLE` or `CORRUPTION`. Reload
   and check before you try again. The button stays off so that the same change
-  is not sent twice by accident. Backups are the exception, described below.
+  is not sent twice by accident, and **Activity** counts the change as uncertain.
+  Backups are the exception, described below.
+  Kasumi often gives this answer for a cluster command that it refused, for
+  example because of a wrong order or a wrong node. Compare the leader and the
+  voters on the Operations page before you send the command again.
 
 Some cases need more care:
 

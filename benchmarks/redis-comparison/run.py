@@ -240,19 +240,16 @@ class Harness:
             # latency must not make an old publication look fresh.
             age = figures.get("status_age_seconds")
             fresh = isinstance(age, (int, float)) and 0 <= age <= observing - fresh_after
-            if (fresh and figures.get("compaction_requested") == 0
-                    and figures.get('compaction_phase{phase="idle"}') == 1):
-                if not confirmed_idle:
-                    confirmed_idle = True
-                    fresh_after = time.monotonic()
-                    continue
+            idle = (figures.get("compaction_requested") == 0
+                    and figures.get('compaction_phase{phase="idle"}') == 1)
+            if idle and not fresh:
+                continue  # A cached idle observation neither confirms nor resets the first one.
+            if idle and confirmed_idle:
                 return {"mode": mode, "seconds": time.monotonic() - started,
                         "cycle_before": cycle, "cycle_after": figures.get("compaction_cycle"),
                         "fresh_idle_publications": 2}
-            if (figures.get('compaction_phase{phase="idle"}') != 1
-                    or figures.get("compaction_requested") != 0):
-                confirmed_idle = False
-                fresh_after = time.monotonic()
+            confirmed_idle = idle
+            fresh_after = time.monotonic()
         raise RuntimeError(f"requested compaction did not finish within {self.arguments.recovery_timeout} s")
 
     @staticmethod
@@ -371,13 +368,12 @@ class Harness:
         # Metrics and compaction requests answer only the Control tenant's
         # profile, so its credential is renewed too.
         control_profile = installation / "profiles/control.json"
-        watchers = []
         with (directory / "credential.log").open("ab") as log:
             for renewed in (profile, control_profile):
-                watchers.append(subprocess.Popen(
+                watcher = subprocess.Popen(
                     [str(binaries / "kasumid"), "credential", "watch", str(renewed)],
-                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, env=environment))
-                cleanup.callback(self.stop_watcher, watchers[-1])
+                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, env=environment)
+                cleanup.callback(self.stop_watcher, watcher)
         # Collections are the tenant operator's to create; the data profile
         # is the application's and cannot administer.
         admin = directory / "admin-client.json"
@@ -401,7 +397,7 @@ class Harness:
         base = ["--system", "kasumi", "--profile", str(profile), "--collection", "bench"]
         info = {"init_seconds": init_seconds, "first_ready_seconds_kasumictl": first_ready,
                 "data_directory": str(installation / "data"), "installation": str(installation)}
-        return server, base, info, watchers
+        return server, base, info
 
     def redis(self, system, cleanup):
         directory = self.work / system
@@ -434,7 +430,7 @@ class Harness:
         started = time.monotonic()
         cleanup.callback(server.stop)
         server.start()
-        return server, base, {"data_directory": str(data), "appendfsync": fsync, "started": started}, []
+        return server, base, {"data_directory": str(data), "appendfsync": fsync, "started": started}
 
     # ------------------------------------------------------------ flow
 
@@ -443,21 +439,20 @@ class Harness:
         print(f"== {system}", flush=True)
         with contextlib.ExitStack() as cleanup:
             if system.startswith("kasumi"):
-                server, base, info, watchers = self.kasumi(system, cleanup)
+                server, base, info = self.kasumi(system, cleanup)
                 # Kasumi's readiness was observed with kasumictl during install.
                 self.record({"system": system, "phase": "install", **info,
                              "load_average": procstat.load_average()})
             else:
-                server, base, info, watchers = self.redis(system, cleanup)
+                server, base, info = self.redis(system, cleanup)
                 seconds, _ = self.probe(base, True, info.pop("started"), 120)
                 self.record({"system": system, "phase": "cold-start-empty", "seconds": seconds, **info,
                              "load_average": procstat.load_average()})
-            state = {"system": system, "server": server, "base": base, "info": info, "watchers": watchers}
             self.measured(system, server, base, "load", self.arguments.load_clients, phase="load")
             if self.arguments.idle_seconds:
                 self.idle(system, server)
-            state["cleanup"] = cleanup.pop_all()
-            return state
+            return {"system": system, "server": server, "base": base, "info": info,
+                    "cleanup": cleanup.pop_all()}
 
     def idle(self, system, server):
         """CPU and memory of a loaded server that receives no requests."""
@@ -502,11 +497,6 @@ class Harness:
                 watcher.kill()
                 watcher.wait()
 
-    @staticmethod
-    def stop_system(state):
-        # ExitStack attempts every cleanup even if one process fails to stop.
-        state["cleanup"].close()
-
     def retain_failure_logs(self, system):
         directory = self.work / system
         logs = [directory / "server.log", *sorted((directory / "tmp").glob("kasumi-daemon-*.log"))]
@@ -527,13 +517,12 @@ class Harness:
                      "redis_server": subprocess.run([self.arguments.redis_server, "--version"],
                                                     capture_output=True, text=True).stdout.strip()
                      if self.arguments.redis_server else None,
-                     "arguments": {k: v for k, v in vars(self.arguments).items()},
+                     "arguments": vars(self.arguments).copy(),
                      "load_average": procstat.load_average()})
-        failures = []
+        failures = {}
 
-        def failed(state_or_system, error):
-            system = state_or_system if isinstance(state_or_system, str) else state_or_system["system"]
-            failures.append(system)
+        def failed(system, error):
+            failures[system] = None  # Keep diagnostics in first-failure order.
             self.record({"system": system, "phase": "failed", "error": str(error)[-3000:]})
 
         running = []
@@ -554,20 +543,20 @@ class Harness:
                             self.measured(state["system"], state["server"], state["base"], workload, clients)
                         except Exception as error:
                             state["failed"] = True
-                            failed(state, error)
+                            failed(state["system"], error)
             for state in running:
                 if not state.get("failed"):
                     try:
                         self.finish_system(state)
                     except Exception as error:
-                        failed(state, error)
+                        failed(state["system"], error)
         finally:
             for state in running:
                 try:
-                    self.stop_system(state)
+                    state["cleanup"].close()
                 except Exception as error:
-                    failed(state, error)
-        for system in dict.fromkeys(failures):
+                    failed(state["system"], error)
+        for system in failures:
             try:
                 logs = self.retain_failure_logs(system)
                 self.record({"system": system, "phase": "diagnostics", "logs": logs})

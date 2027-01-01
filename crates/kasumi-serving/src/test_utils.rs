@@ -64,6 +64,25 @@ impl FixtureSigningRoot {
     }
 }
 impl FixtureAuthority {
+    #[cfg(test)]
+    pub(super) fn single_partition(group: &str) -> Self {
+        let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let root = FixtureSigningRoot::from_pkcs8(bytes.as_ref()).unwrap();
+        let manifest = AuthorityManifest {
+            lifecycle_controls: BTreeMap::new(),
+            authority_id: Uuid::new_v4(),
+            partitions: BTreeMap::from([(
+                0,
+                AuthorityPartition {
+                    group: group.into(),
+                    public_key: root.public_key(),
+                },
+            )]),
+            max_lease_ms: 1000,
+            clock_rate_error_ppm: 0,
+        };
+        root.install(manifest, 0).unwrap()
+    }
     pub fn for_verifier(&self, verifier: TrustVerifierIdentity) -> Result<Self> {
         Self::open(
             self.trust.manifest().clone(),

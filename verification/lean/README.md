@@ -999,9 +999,20 @@ function of the Makoto package, the generated C, the regeneration script, the Le
 statements and the program of the axiom audit. The attributes and enclosing blocks
 of each compared Rust item are fixed too, and so are the imports. Reviewed text can
 therefore not stay under a disabled `cfg` beside other code. No manifest may
+<<<<<<< HEAD
 enable the feature or replace the `cc` crate. The self-test changes 35 tokens,
 makes 92 edits of its own in 14 groups and the 44 shared ones, one at a time. Each
 must be rejected.
+=======
+enable the feature or replace the `cc` crate.
+
+The check covers the macro that forwards page validation to each backend,
+the three implementations that use it and the cache view that lends pages.
+It follows point lookups and predecessor scans through their shared descent
+and checks where the point cursor and batch editor reuse validated pages.
+The self-test changes 49 tokens and tries 108 edits in 14 groups plus 77 shared
+edits. The check must reject each change in isolation.
+>>>>>>> origin/master
 
 The texts were compared with the Lean models by reading. Nothing proves that
 correspondence, so review it when either side changes. The hash, page loads,
@@ -1038,16 +1049,25 @@ On an accepted block of at most 32,768 bytes:
 
 The [source check](scripts/frozen_block.py) compares the text of the modelled Rust
 functions and of the whole contract file with the reviewed text beside the Lean
+<<<<<<< HEAD
 name that models it. It holds digests of the 81 Rust functions through which
+=======
+name that models it. It holds digests of the 84 Rust functions through which
+>>>>>>> origin/master
 blocks, offsets and rows pass. They include every function of the writer, its parallel
 workers and the readers, because no test notices a port that these do not call. It
 also holds digests of the binding, its comparison with Rust, the block tests and
-benchmarks, every import of the seven files involved, every function of the
+benchmarks, every import of the eight files involved, every function of the
 Makoto package, the generated C, the regeneration script and the Lean statements with all
 definitions beside them. The rest comes from the [shared part](#makoto-packages). No
 manifest may turn the feature on, or the switch with which benchmarks select the Rust
+<<<<<<< HEAD
 code. The self-test changes 39 tokens and makes 123 edits of its own in 17 groups and
 the 44 shared ones, one at a time. Each must be rejected.
+=======
+code. The self-test changes 37 tokens and makes 125 edits of its own in 17 groups and
+the 77 shared ones, one at a time. Each must be rejected.
+>>>>>>> origin/master
 
 The tests that write and read blocks through this code are compared in full. In the
 other 22 files with tests or test modules, for the log, the levels, their filters and
@@ -1277,7 +1297,7 @@ can still lead to a handler error.
 | Surface | Checked contract | Proof |
 | --- | --- | --- |
 | `kasumictl` | Inventory of 32 command spellings, including help aliases and session. Profile data/admin routing for arbitrary trailing arguments, failure exit-code separation, and the exact database error codes classified as uncertain for writes. | [Client](Kasumi/Client.lean) |
-| `kasumid` | The 66 positive operator argument forms agree with the reviewed grammar and are disjoint for arbitrary argv. The 4 top-level serve/help spellings are disjoint from those forms. Entry and exit checks cover logging, core limits, archive mode and process drain. | [Daemon](Kasumi/Daemon.lean) |
+| `kasumid` | The 67 positive operator argument forms agree with the reviewed grammar and are disjoint for arbitrary argv. The 4 top-level serve/help spellings are disjoint from those forms. Entry and exit checks cover logging, core limits, archive mode and process drain. | [Daemon](Kasumi/Daemon.lean) |
 | `kasumi-authority` | Exact accepted argument lists for help, configuration checking, provisioning and serving. A failed configuration load prevents provisioning. Serving requires signals and a completed runtime open. | [Authority](Kasumi/Authority.lean) |
 | `kasumi-live-transfer` on Unix | Export option rejection, ordinary import codec selection, positive filtered import counts, verification argument binding, and the exact trailer acceptance condition on decoded counts, digest and end of input. | [Transfer](Kasumi/Transfer.lean) |
 | Five `kasumi-bench` binaries | Embedded and loopback workload bounds, compare workload dispatch, capacity modes, network write prerequisites, and the mutation count in each prefix of a configured network workload. | [Benchmark](Kasumi/Benchmark.lean) |

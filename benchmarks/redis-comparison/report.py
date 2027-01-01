@@ -16,15 +16,15 @@ from pathlib import Path
 
 
 def number(value, digits=0):
-    if value is None:
-        return "–"
-    if digits == 0:
-        return f"{value:,.0f}"
-    return f"{value:,.{digits}f}"
+    return "–" if value is None else f"{value:,.{digits}f}"
 
 
 def mib(value):
-    return "–" if value is None else f"{value / (1 << 20):,.0f}"
+    return "–" if value is None else number(value / (1 << 20))
+
+
+def row(*cells):
+    print("|", " | ".join(map(str, cells)), "|")
 
 
 def compaction(entry):
@@ -61,30 +61,25 @@ def main(argv=None):
               "driver shutdown in their resource totals; their denominators count successful "
               "measured operations or logical bytes. Throughput and latency use the measured "
               "interval. Keep warmup and duration identical when comparing these ratios.\n")
-    cases = [entry for entry in entries if entry.get("phase") in ("workload", "load")]
-    for clients in sorted({entry["clients"] for entry in cases}):
+    cases = {}
+    for entry in entries:
+        if entry.get("phase") in ("workload", "load"):
+            cases.setdefault(entry["clients"], []).append(entry)
+    for clients in sorted(cases):
         print(f"#### {clients} client{'s' if clients != 1 else ''}\n")
         print("| System | Workload | ops/s | docs/s | p50 µs | p99 µs | p99.9 µs | server CPU µs/op | "
               "peak RSS MiB | disk write amp | errors | load avg before→after | compaction during the case |")
         print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |")
-        for entry in cases:
-            if entry["clients"] != clients:
-                continue
+        for entry in cases[clients]:
             server = entry.get("server", {})
             amplification = entry.get("write_amplification_physical")
-            print("| {system} | {workload} | {ops} | {docs} | {p50} | {p99} | {p999} | {cpu} | {rss} | {amp} | "
-                  "{errors} | {before}→{after} | {compaction} |".format(
-                      system=entry["system"], workload=entry["workload"],
-                      ops=number(entry["throughput_ops_per_second"]),
-                      docs=number(entry["items_per_second"]),
-                      p50=number(entry["p50_microseconds"]), p99=number(entry["p99_microseconds"]),
-                      p999=number(entry["p999_microseconds"]),
-                      cpu=number(entry.get("server_cpu_microseconds_per_operation"), 1),
-                      rss=mib(server.get("peak_rss_bytes_sampled")),
-                      amp="–" if amplification is None else f"{amplification:.2f}",
-                      errors=entry["errors"],
-                      before=entry["load_average_before"][0], after=entry["load_average_after"][0],
-                      compaction=compaction(entry)))
+            row(entry["system"], entry["workload"],
+                number(entry["throughput_ops_per_second"]), number(entry["items_per_second"]),
+                number(entry["p50_microseconds"]), number(entry["p99_microseconds"]),
+                number(entry["p999_microseconds"]), number(entry.get("server_cpu_microseconds_per_operation"), 1),
+                mib(server.get("peak_rss_bytes_sampled")), "–" if amplification is None else f"{amplification:.2f}",
+                entry["errors"], f"{entry['load_average_before'][0]}→{entry['load_average_after'][0]}",
+                compaction(entry))
         print()
     restarts = [entry for entry in entries if entry.get("phase") in
                 ("cold-start-empty", "install", "graceful-restart", "crash-recovery")]
@@ -94,9 +89,8 @@ def main(argv=None):
         print("| --- | --- | ---: | ---: | ---: | --- |")
         for entry in restarts:
             seconds = entry.get("seconds", entry.get("first_ready_seconds_kasumictl"))
-            print(f"| {entry['system']} | {entry['phase']} | {number(seconds, 2)} | "
-                  f"{number(entry.get('shutdown_seconds'), 2)} | {mib(entry.get('rss_bytes_after'))} | "
-                  f"{entry.get('load_average', ['–'])[0]} |")
+            row(entry["system"], entry["phase"], number(seconds, 2), number(entry.get("shutdown_seconds"), 2),
+                mib(entry.get("rss_bytes_after")), entry.get("load_average", ["–"])[0])
         print()
     idle = [entry for entry in entries if entry.get("phase") == "idle"]
     if idle:
@@ -104,8 +98,8 @@ def main(argv=None):
         print("| System | CPU % | disk bytes written | RSS MiB | load avg |")
         print("| --- | ---: | ---: | ---: | --- |")
         for entry in idle:
-            print(f"| {entry['system']} | {entry['cpu_percent']:.2f} | {entry['disk_bytes_written']:,} | "
-                  f"{mib(entry['rss_bytes_after'])} | {entry['load_average_before'][0]} |")
+            row(entry["system"], f"{entry['cpu_percent']:.2f}", f"{entry['disk_bytes_written']:,}",
+                mib(entry["rss_bytes_after"]), entry["load_average_before"][0])
         print()
     disks = [entry for entry in entries if entry.get("phase") == "disk-usage"]
     if disks:
@@ -114,8 +108,7 @@ def main(argv=None):
         print("| --- | ---: | ---: | ---: |")
         for entry in disks:
             ratio = entry["data_directory_bytes"] / entry["logical_dataset_bytes"]
-            print(f"| {entry['system']} | {mib(entry['data_directory_bytes'])} | "
-                  f"{mib(entry['logical_dataset_bytes'])} | {ratio:.2f} |")
+            row(entry["system"], mib(entry["data_directory_bytes"]), mib(entry["logical_dataset_bytes"]), f"{ratio:.2f}")
         print()
     failures = [entry for entry in entries if entry.get("phase") == "failed"]
     for entry in failures:

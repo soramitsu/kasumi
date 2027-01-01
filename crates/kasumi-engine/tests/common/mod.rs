@@ -60,11 +60,18 @@ pub struct PhysicalFixture {
 #[allow(dead_code)]
 impl PhysicalFixture {
     pub fn new(path: &std::path::Path, config: kasumi_engine::admission::AdmissionConfig) -> Self {
+        Self::with_scratch_limit(path, config, 256 << 30)
+    }
+    pub fn with_scratch_limit(
+        path: &std::path::Path,
+        config: kasumi_engine::admission::AdmissionConfig,
+        max_bytes: u64,
+    ) -> Self {
         let scratch_directory = kasumi_store::test_utils::private_tempdir().unwrap();
         let persistent = kasumi_store::NodeDisk::fixture_config(path).unwrap();
         let scratch = kasumi_store::ScratchDiskConfig {
             directory: scratch_directory.path().to_owned(),
-            max_bytes: 256 << 30,
+            max_bytes,
             min_free_bytes: 0,
             file_allocation_policy: kasumi_store::FileAllocationPolicy::new(0).unwrap(),
             native_cache_bytes: 8 << 20,

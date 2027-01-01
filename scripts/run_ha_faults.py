@@ -15,7 +15,6 @@ if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.no_site
                                   and sys.flags.dont_write_bytecode):
     raise SystemExit("HA fault runner requires native Python -I -S -B")
 
-import argparse
 import json
 import os
 from pathlib import Path
@@ -37,6 +36,7 @@ if __name__ == "__main__":
 import domain_run
 from domain_run import require
 import ha_fault_driver as driver
+from ha_fault_driver import absolute, node_map
 import ha_peer_links
 import process_ha_topology as topology
 import repeatable_assembly as owned
@@ -58,12 +58,6 @@ REPLY_SECONDS = 60
 
 # ---- Inputs: identical in the producer and the adapter. ----
 
-def absolute(value, label):
-    require(isinstance(value, str) and Path(value).is_absolute()
-            and os.path.normpath(value) == value, label + " is not a canonical absolute path")
-    return value
-
-
 def check_plan(plan):
     owned.exact(plan, {"schema", "collection", "data_profile", "members", "control_members",
                        "spare", "trust_rotation"}, "HA fault plan")
@@ -72,11 +66,7 @@ def check_plan(plan):
             and "/" not in plan["collection"], "HA fault collection is invalid")
     absolute(plan["data_profile"], "data client profile")
     for key in ("members", "control_members"):
-        require(isinstance(plan[key], dict) and plan[key]
-                and all(value.isdigit() and int(value) > 0 and str(int(value)) == value
-                        for value in plan[key]), key + " must map node ids to profiles")
-        for node, path in plan[key].items():
-            absolute(path, key + " profile " + node)
+        node_map(plan[key], key, path_label=key + " profile")
     owned.exact(plan["spare"], {"id", "config"}, "spare data member")
     absolute(plan["spare"]["config"], "spare configuration")
     rotation = plan["trust_rotation"]
@@ -178,12 +168,9 @@ def profile_endpoint(profile, listener, node_id, leaf):
                 "trust profile does not pin exactly the rotated native leaf")
 
 
-def retained_inputs(read, leaf, keep, plan_path, admitted):
-    """Every installed input the script uses, through the producer's or adapter's reader.
-
-    ``read`` returns retained JSON, ``leaf`` a retained PEM chain's first-leaf
-    digest and ``keep`` retains exact bytes. Private keys are never retained.
-    """
+def retained_inputs(files, plan_path, admitted):
+    """Retain public inputs by exact bytes. Private keys stay on the host."""
+    read, leaf = files.read, files.leaf
     nodes = admitted["nodes"]
     plan = check_plan(read("ha-faults-plan", plan_path))
     configs = {node["id"]: read("node-" + node["id"], node["config"]) for node in nodes}
@@ -200,7 +187,7 @@ def retained_inputs(read, leaf, keep, plan_path, admitted):
                             spare_config["replication"]["listener"]["tls"]["certificate"]),
               "old": leaf("trust-installed-certificate", certificate),
               "new": leaf("trust-certificate", rotation["certificate"])}
-    keep("trust-invalid-certificate", rotation["invalid_certificate"])
+    files.keep("trust-invalid-certificate", rotation["invalid_certificate"])
     # The restore copy must be byte-identical to the new chain; the producer
     # checks that before dispatch and the adapter checks its replacement row.
     require(leaves["new"] != leaves["old"], "rotation does not install a new leaf")
@@ -762,23 +749,8 @@ def execute(run, parameters, topology_path, plan_path):
     target = run.bind()
     require(target == REFERENCE or run.report["qualification"] == domain_run.REHEARSAL,
             "qualifying HA faults run on the native Linux ARM64 reference")
-    run.configuration("ha-topology", topology_path)
-    admitted = topology.inspect(Path(topology_path).resolve(strict=True), run.environment)
-    for name in ("kasumid", "kasumi-authority"):
-        require(admitted["binaries"][name]["path"] == run.binary_paths[name]
-                and admitted["binaries"][name]["sha256"] == run.report["binaries"][name],
-                "HA topology does not install the qualified candidate: " + name)
-
-    def read(identifier, path):
-        return owned.read(run.configuration(identifier, path))
-
-    def leaf(identifier, path):
-        return topology.certificate(run.configuration(identifier, path))["leaf_sha256"]
-
-    def keep(identifier, path):
-        run.configuration(identifier, path)
-
-    inputs = retained_inputs(read, leaf, keep, plan_path, admitted)
+    admitted = driver.admit_topology(run, topology_path)
+    inputs = retained_inputs(driver.Configurations(run.configuration), plan_path, admitted)
     rotation = inputs["plan"]["trust_rotation"]
     require(owned.sha256(Path(rotation["restore_certificate"]))
             == owned.sha256(Path(rotation["certificate"])),
@@ -818,18 +790,11 @@ def execute(run, parameters, topology_path, plan_path):
             if load.rows.closed:
                 details["load"] = owned.ref(run.output, load.path)
             d.close()
-    run.report["topology"] = members(ctx, facts)
+    run.report["topology"] = driver.members(ctx.nodes, facts["members"])
     details["facts"] = facts
     run.save()
     verdict(run.output, run.report, ctx, facts)
     run.passed(details)
-
-
-def members(ctx, facts):
-    """The nine original executions: the gate's topology."""
-    return [{"id": node["id"], "role": node["role"], "group": node["group"],
-             "certificate_sha256": node["certificate"]["leaf_sha256"],
-             "process_id": facts["members"][node["id"]]} for node in ctx.nodes]
 
 
 def verdict(custody, report, ctx, facts):
@@ -850,13 +815,7 @@ def verdict(custody, report, ctx, facts):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
-    for name in ("evidence", "journal", "output", "topology", "plan"):
-        parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--attempt-id", required=True)
-    parser.add_argument("--rehearsal", action="store_true",
-                        help="non-qualifying: shorter budgets on any native target")
-    args = parser.parse_args(argv)
+    args = driver.arguments(argv, __doc__)
     parameters = dict(PARAMETERS)
     if args.rehearsal:
         parameters.update(measured_seconds=3600, startup_seconds=600, drain_seconds=600,
@@ -904,55 +863,16 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
     details = report["details"]
     owned.exact(details, {"admission", "binary_paths", "lease_seconds", "clock_rate_error_ppm",
                           "facts", "load", "attempts", "ledger"}, "HA fault details")
-    retained = {item["id"]: owned.check_ref(custody, item["file"])
-                for item in report["configurations"]}
-    admitted = owned.read(owned.check_ref(custody, details["admission"]))
-    nodes = admitted["nodes"]
-    topology.verify_retained_control(nodes, retained)
-    topology_plan = owned.read(retained["ha-topology"])
-    require(len(nodes) == 9 and admitted["plan_sha256"] == owned.sha256(retained["ha-topology"])
-            and topology_plan["nodes"] == [{key: node[key] for key in ("id", "role", "group", "config")}
-                                           for node in nodes]
-            and all(owned.sha256(retained["node-" + node["id"]]) == node["config_sha256"]
-                    and node["executable"]["sha256"] == domain["binaries"][
-                        "kasumi-authority" if node["role"] == "authority" else "kasumid"]
-                    for node in nodes)
-            and {name: item["sha256"] for name, item in admitted["binaries"].items()}
-            == {name: domain["binaries"][name] for name in ("kasumid", "kasumi-authority")},
-            "HA faults retained another topology or candidate")
+    admitted, retained = driver.replay_topology(facts, domain, "HA faults")
+    require(all(node["executable"]["sha256"] == domain["binaries"][
+                    "kasumi-authority" if node["role"] == "authority" else "kasumid"]
+                for node in admitted["nodes"]), "HA faults retained another topology or candidate")
+    inputs = driver.replay_inputs(retained_inputs, retained, admitted, "HA faults")
     paths = details["binary_paths"]
-    evidence = Path(report["evidence_root"])
-    require(set(paths) == set(domain["binaries"])
-            and all(Path(path).name == name and Path(path).is_relative_to(evidence)
-                    for name, path in paths.items())
-            and all(item["path"] == paths[name] for name, item in admitted["binaries"].items()),
-            "HA faults selected executables outside the frozen candidate")
-    used = set()
-
-    def read(identifier, path):
-        used.add(identifier)
-        return owned.read(retained[identifier])
-
-    def leaf(identifier, path):
-        used.add(identifier)
-        return topology.certificate(retained[identifier])["leaf_sha256"]
-
-    def keep(identifier, path):
-        used.add(identifier)
-
-    inputs = retained_inputs(read, leaf, keep, None, admitted)
-    require(used | {"ha-topology"} == set(retained), "HA faults retained an unused input")
     ctx = Context(inputs, admitted, paths, report["attempt_id"], PARAMETERS)
     d = driver.Replay(facts, paths)
     original = script(d, ctx, _NoLoad())
-    d.finish()
-    require(details["facts"] == original, "HA fault facts differ from the replayed script")
-    require(driver.scenario_rows(facts) == d.expected and set(d.expected) == set(SCENARIOS)
-            == acceptance.SCENARIOS[KIND], "HA fault scenario rows differ from the replayed script")
-    topology_members = members(ctx, original)
-    require(report["topology"] == topology_members == domain["topology"],
-            "HA fault topology differs from the nine original spawns")
-    acceptance.check_topology(topology_members, domain["processes"], domain["binaries"], "required")
+    d.finish(domain, ctx.nodes, original, SCENARIOS)
     staged = {ctx.plan["trust_rotation"][key]: name for key, name in (
         ("certificate", "trust-certificate"), ("invalid_certificate", "trust-invalid-certificate"),
         ("restore_certificate", "trust-certificate"))}

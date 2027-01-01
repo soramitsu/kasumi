@@ -410,7 +410,7 @@ pub(crate) fn require_runtime_ready(store: &TenantStore) -> Result<()> {
     // Its profiles, pins and Control topology may still name either generation.
     ensure!(
         !crate::standalone::certificate_rotation_pending(store)?,
-        "a certificate rotation is incomplete; rerun `kasumid maintenance rotate-certificates` before serving"
+        "a certificate rotation is incomplete; rerun the original `kasumid maintenance rotate-certificates` or `upgrade-tls` command before serving"
     );
     Ok(())
 }

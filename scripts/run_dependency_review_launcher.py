@@ -37,6 +37,7 @@ import dependency_matrix
 import dependency_provenance
 import path_patch_projection
 import repeatable_assembly as owned
+from repeatable_assembly import now, require
 import run_dependency_review_owned as review
 import run_repeatable_assembly_owned as shared
 import release_gate
@@ -45,17 +46,6 @@ from release_gate import inventory, sha256, write_json
 SCHEMA = "kasumi-owned-dependency-launcher-v3"
 LAUNCHER = "scripts/run_dependency_review_launcher.py"
 TIMEOUT = 86400
-GROUP_LEDGER = "descendant-groups.jsonl"
-TERMINAL_CENSUS = "descendant-census.json"
-
-
-def require(value, message):
-    if not value:
-        raise ValueError(message)
-
-
-def now():
-    return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
 def command(inputs, source, evidence, declaration, advisory, archives, output):
@@ -67,13 +57,7 @@ def command(inputs, source, evidence, declaration, advisory, archives, output):
 
 def source_scripts(evidence, source):
     files = owned.read(Path(evidence) / "source-files.json")
-    require(isinstance(files, dict), "frozen source inventory is absent")
-    scripts = {}
-    for relative in review.SCRIPTS:
-        entry = files.get(relative)
-        require(isinstance(entry, dict) and entry.get("sha256") == sha256(Path(source) / relative),
-                "frozen dependency launcher source differs: " + relative)
-        scripts[relative] = entry["sha256"]
+    scripts = owned.script_hashes(source, files, review.SCRIPTS, "frozen dependency launcher source")
     require(Path(__file__).resolve(strict=True) == Path(source) / LAUNCHER,
             "dependency launcher is not the frozen source executable")
     loaded = {advisory_upstream.SCRIPT: advisory_upstream,
@@ -113,31 +97,11 @@ def check_child_receipt(root, step, selected, source, allowed_exits):
             "dependency child original artifact paths differ")
     receipt = owned.read(paths["receipt"])
     exit_code = receipt.get("exit_code")
-    cleanup = receipt.get("cleanup")
-    group = receipt.get("process_group")
-    require(type(exit_code) is int and exit_code in allowed_exits
-            and receipt.get("command") == selected
-            and receipt.get("working_directory") == source
-            and receipt.get("executable") == {
-                "path": selected[0], "sha256": item["executable"]["sha256"]}
-            and receipt.get("stdout") == item["stdout"]
-            and receipt.get("stderr") == item["stderr"]
-            and receipt.get("timeout_seconds") == review.TIMEOUT
-            and receipt.get("process_exit_code") == exit_code
-            and receipt.get("status") == ("passed" if exit_code == 0 else "failed")
-            and receipt.get("outputs_stable") is True
-            and receipt.get("timed_out") is False
-            and receipt.get("received_signals") == []
-            and receipt.get("error") is None
-            and type(group) is int and group > 0
-            and isinstance(cleanup, dict) and cleanup.get("group") == group
-            and cleanup.get("process_returncode") == exit_code
-            and cleanup.get("drained") is True
-            and cleanup.get("before") == cleanup.get("after") == []
-            and cleanup.get("signals") == cleanup.get("errors") == []
+    require(review.clean_exit(receipt) and exit_code in allowed_exits
+            and review.matches_command(receipt, item, selected, source)
             and step.get("exit_code") == exit_code
             and step.get("tool_sha256") == item["executable"]["sha256"]
-            and step.get("drain") == cleanup
+            and step.get("drain") == receipt["cleanup"]
             and step.get("timed_out") is False
             and step.get("received_signals") == []
             and step.get("process_error") is None,
@@ -301,11 +265,9 @@ def verify(root):
             "dependency source or custody root differs")
     files = owned.read(evidence / "source-files.json")
     require(record["source_files_sha256"] == sha256(evidence / "source-files.json")
-            and inventory(source) == files and
-            record["source_scripts"] == {name: files[name]["sha256"] for name in review.SCRIPTS},
+            and inventory(source) == files
+            and record["source_scripts"] == owned.script_hashes(source, files, review.SCRIPTS, "dependency script"),
             "dependency frozen source differs")
-    for name, checksum in record["source_scripts"].items():
-        require(sha256(source / name) == checksum, "dependency script changed")
     require(sha256(Path(__file__)) == record["source_scripts"][LAUNCHER],
             "dependency launcher verifier is not the frozen script")
     inputs = owned.read(owned.check_ref(root, record["declaration"]))
@@ -418,7 +380,7 @@ def verify(root):
             "advisory findings, decisions or scanner outcome differ")
     ledger = owned.check_ref(root, record["group_ledger"])
     census_path = owned.check_ref(root, record["descendant_census"])
-    require(ledger == root / GROUP_LEDGER and census_path == root / TERMINAL_CENSUS
+    require(ledger == root / shared.GROUP_LEDGER and census_path == root / shared.TERMINAL_CENSUS
             and process["group_ledger"] == record["group_ledger"]
             and process["descendant_census"] == record["descendant_census"],
             "dependency group ledger or census differs")
@@ -485,24 +447,8 @@ def launch(evidence, declaration, advisory_declaration, upstream_archives, outpu
         record["declaration"] = owned.retain(output, declaration)
         record["advisory_declaration"] = owned.retain(output, advisory_declaration)
         write_json(path, record)
-        home = output / "home"
-        home.mkdir()
-        environment = assembly_inputs.environment(inputs, home)
-        ledger = output / GROUP_LEDGER
-        ledger.open("xb").close()
-        environment[owned.gate_process.GROUP_LEDGER_ENV] = str(ledger)
-        def seal(process):
-            owned.gate_process.seal_group_ledger(ledger)
-            process["group_ledger"] = owned.ref(output, ledger)
-            record["group_ledger"] = process["group_ledger"]
-            write_json(path, record)
-        def drain_children(process):
-            census = shared.terminal_census(output, ledger)
-            process["descendant_census"] = owned.ref(output, output / TERMINAL_CENSUS)
-            record["descendant_census"] = process["descendant_census"]
-            write_json(path, record)
-            if not census["complete"] or any(row["signals"] for row in census["groups"]):
-                raise ValueError("dependency descendants needed cleanup or were not drained")
+        environment, seal, drain_children = shared.prepare_runner(
+            output, inputs, record, "dependency descendants needed cleanup or were not drained")
         selected = command(inputs, source, evidence, declaration, advisory_declaration,
                            upstream_archives, output)
         # From here a missing receipt is uncertainty, not a preflight failure.

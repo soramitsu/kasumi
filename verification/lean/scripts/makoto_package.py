@@ -141,6 +141,7 @@ HARNESSES = {
         "assert_eq!(makoto, rust,",
     ),
 }
+<<<<<<< HEAD
 # These opt-in Rust comparisons are independent of the Makoto harness.
 # They have a bench_ entry point and also take their own thread CPU times.
 RUNTIME_TIMERS = {
@@ -152,12 +153,20 @@ RUNTIME_TIMERS = {
 }
 # Programs that take their own CPU times. The analysis of their output,
 # like that of every printed line, is outside these checks.
+=======
+# Standalone programs that time whole stores or TLS connections. They use CPU
+# clocks independently of the paired harnesses, so review each program in full.
+>>>>>>> origin/master
 PROGRAMS = {
     **RUNTIME_TIMERS,
     "crates/kasumi-engine/src/application_text_page_tests.rs": "d7e1f551bd46664b",
     "crates/kasumi-frozen-run/examples/cold-lookup.rs": "30e762451dc04036",
     "crates/kasumi-frozen-run/examples/live-bench.rs": "685af11dd3f2ed18",
+<<<<<<< HEAD
     "crates/kasumi-kv/src/table_forward_tests.rs": "b929e4e0e7537fdb",
+=======
+    "crates/kasumi-server/examples/tls_cost.rs": "d2e1f1486eb97790",
+>>>>>>> origin/master
 }
 # The files that hand two sides to a harness, by the digest of their tokens, or by
 # the check that compares the file in full. They choose the code of each side, its
@@ -318,7 +327,7 @@ WORKSPACE = {
 # Build scripts by the digest of their tokens. That of kasumi-query lists its
 # packages, which are left out here.
 BUILD_SCRIPTS = {
-    "crates/kasumi-client/build.rs": "26df59c4686f4821",
+    "crates/kasumi-client/build.rs": "8531a8591a95830d",
     "crates/kasumi-frozen-run/build.rs": "4c8a8b2cf9cd5c63",
     "crates/kasumi-kv/build.rs": "6032b1dd85ff2908",
     "crates/kasumi-live-node/build.rs": "59edd433f6954199",
@@ -1850,6 +1859,7 @@ def common_edits(package, proved, defined):
             ((quiet, "", "use crate::paired_bench as quiet;\n"),),
             ((quiet, "", 'fn quiet() {\n    println!("KERNEL {} cpu_ratio={}", 1, 2);\n}\n'),),
             (("crates/kasumi-frozen-run/examples/live-bench.rs", "libc::CLOCK_THREAD_CPUTIME_ID", "libc::CLOCK_MONOTONIC"),),
+            (("crates/kasumi-server/examples/tls_cost.rs", "libc::CLOCK_PROCESS_CPUTIME_ID", "libc::CLOCK_MONOTONIC"),),
         ),
         "files that a tool would pick up": (
             ((makoto + "subprocess.pyc", "", "x"),),

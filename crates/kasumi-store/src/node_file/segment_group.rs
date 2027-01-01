@@ -1629,20 +1629,26 @@ impl NodeSegmentGroup {
     }
 
     pub(crate) fn read(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<()> {
-        let end = physical(at, out.len())?;
+        self.read_and_len(file, at, out).map(|_| ())
+    }
+
+    fn read_and_len(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<u64> {
+        let start = physical(at, 0)?;
+        physical(at, out.len())?;
         self.with_file(file, false, |envelope, _, handle| {
             if envelope == Envelope::Interrupted {
                 return if at == 0 && out.is_empty() {
-                    Ok(())
+                    Ok(0)
                 } else {
                     Err(io::ErrorKind::UnexpectedEof.into())
                 };
             }
-            // Empty reads beyond EOF are range errors too.
-            if end > self.effect(handle.observed_len())? {
+            // Only a range miss before I/O is a non-fencing EOF.
+            let Some(len) = self.effect(handle.read_exact_if_in_bounds(out, start))? else {
                 return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            self.effect(handle.read_exact_at(out, physical(at, 0)?))
+            };
+            // Even an empty range starts at or past the end of the envelope.
+            Ok(len - HEADER_BYTES as u64)
         })
     }
 
@@ -2118,6 +2124,11 @@ impl SegmentGroupBackend for NodeSegmentGroup {
     fn read(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<()> {
         crate::sync_trace::transfer(transfer_kind(file, false), out.len(), || {
             NodeSegmentGroup::read(self, file, at, out)
+        })
+    }
+    fn read_with_len(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<Option<u64>> {
+        crate::sync_trace::transfer(transfer_kind(file, false), out.len(), || {
+            self.read_and_len(file, at, out).map(Some)
         })
     }
     fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()> {

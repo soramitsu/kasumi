@@ -420,6 +420,9 @@ impl SegmentGroupBackend for BackendRef {
     fn read(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<()> {
         self.as_ref().read(file, at, out)
     }
+    fn read_with_len(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<Option<u64>> {
+        self.as_ref().read_with_len(file, at, out)
+    }
     fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()> {
         self.as_ref().write(file, at, bytes)
     }

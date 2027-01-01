@@ -392,22 +392,10 @@ class Attempt:
     def conclude(self, process, source, original):
         """Bind actual compiler outputs, read only after the owned group drained."""
         target_release = self.build_root / "target" / "release"
-        packages, executables, problems = {}, {}, []
+        packages, executables, problems = {}, set(), []
         if process["outputs_stable"]:
-            for message in release_gate.compiler_artifact_messages(self.process_paths["log"]):
-                release_gate.record_compiled_package(packages, message)
-                raw = message.get("executable")
-                if raw is None:
-                    continue
-                emitted = release_gate.compiler_executable_identity(message)
-                name = emitted["target"]
-                if (name in package.BINARIES and not emitted["test"] and name not in executables
-                        and message["target"]["kind"] == ["bin"]
-                        and message["target"]["crate_types"] == ["bin"]
-                        and raw == str(target_release / name)):
-                    executables[name] = emitted
-                else:
-                    problems.append("Cargo emitted an unexpected executable: " + repr(raw))
+            packages, executables = release_gate.independent_compiler_outputs(
+                self.process_paths["log"], target_release, problems=problems)
             self.record["compiled_packages"] = packages
             for name in sorted(executables):
                 path = target_release / name
@@ -426,9 +414,8 @@ class Attempt:
         require(process["status"] == "passed" and process["exit_code"] == 0,
                 "Cargo production compilation failed with exit code " + str(process["exit_code"]))
         require(not problems, "; ".join(problems))
-        require(set(executables) == package.BINARIES, "Cargo production executable set is incomplete")
-        require(packages and not any(set(item["features"]) & release_gate.FORBIDDEN_FIXTURE_FEATURES
-                                     for item in packages.values()),
+        require(executables == package.BINARIES, "Cargo production executable set is incomplete")
+        require(packages and not release_gate.has_fixture_features(packages),
                 "production compilation contains fixture capabilities")
         require(release_gate.inventory(source) == original, "Cargo changed the frozen source")
 

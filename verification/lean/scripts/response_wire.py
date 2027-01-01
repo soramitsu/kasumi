@@ -49,9 +49,9 @@ def generate():
     sigs = sorted(proto_signatures())
     position(proto, 'syntax = "proto3";')
     build = read('crates/kasumi-client/build.rs')
-    reviewed_body(build, 'fn main', '1a85438e121ef10807d1f899b2ef3388cb870f82a94c54e13ebea4868bee35f6')
-    position(build, 'tonic_prost_build::configure().compile_with_config('
-             'config, &["proto/kasumi.proto"], &["proto"], )?;')
+    reviewed_body(build, 'fn main', '9946b7c199378596a0fff12a4ff4e1ce58eff3c25acbf4046e8b21cfbae18c24')
+    position(build, 'tonic_prost_build::configure().build_transport(false)'
+             '.compile_with_config(config, &["proto/kasumi.proto"], &["proto"])?;')
     lock = tomllib.loads((ROOT / 'Cargo.lock').read_text())['package']
     for crate, version in [('prost', '0.14.4'), ('prost-derive', '0.14.4'), ('prost-build', '0.14.4'),
                            ('tonic', '0.14.6'), ('tonic-prost', '0.14.6'), ('tonic-prost-build', '0.14.6')]:

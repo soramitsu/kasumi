@@ -81,6 +81,49 @@ fn single_literal_lends_its_authenticated_bytes_before_decode() {
 }
 
 #[test]
+fn hex_append_matches_both_reference_encoders_with_exact_capacity() {
+    let input: Vec<_> = (0..=u8::MAX).cycle().take(BLOB_CHUNK_BYTES + 1).collect();
+    for len in [
+        0,
+        1,
+        255,
+        256,
+        257,
+        BLOB_CHUNK_BYTES - 1,
+        BLOB_CHUNK_BYTES,
+        BLOB_CHUNK_BYTES + 1,
+    ] {
+        let bytes = &input[..len];
+        for (pairs, expected) in [
+            (&LOWER_HEX_PAIRS, hex::encode(bytes)),
+            (&UPPER_HEX_PAIRS, hex::encode_upper(bytes)),
+        ] {
+            let limit = 1 + expected.len();
+            let mut output = Vec::with_capacity(limit);
+            output.push(b'"');
+            let capacity = output.capacity();
+            let (first, last) = bytes.split_at(len.min(BLOB_CHUNK_BYTES));
+            append_hex(&mut output, first, pairs, limit).unwrap();
+            append_hex(&mut output, last, pairs, limit).unwrap();
+            assert_eq!(output.capacity(), capacity);
+            assert_eq!(output[0], b'"');
+            assert_eq!(&output[1..], expected.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn hex_append_rejects_overflowing_the_output_bound_before_writing() {
+    for pairs in [&LOWER_HEX_PAIRS, &UPPER_HEX_PAIRS] {
+        let mut output = Vec::with_capacity(16);
+        output.extend_from_slice(b"abc");
+        let error = append_hex(&mut output, &[0xab, 0xcd], pairs, 6).unwrap_err();
+        assert_eq!(error.to_string(), "document hex output exceeds bound");
+        assert_eq!(output, b"abc");
+    }
+}
+
+#[test]
 fn action_scoped_proofs_share_binary_chunks_without_changing_documents() {
     let raw: Vec<u8> = (0..BLOB_CHUNK_BYTES * 3 + 37)
         .map(|n| (n * 73 % 251) as u8)

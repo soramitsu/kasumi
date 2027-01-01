@@ -2,6 +2,7 @@ use kasumi_kv as cache_types;
 #[path = "../src/cache_test.rs"]
 mod cache_test;
 
+use cache_test::UnlimitedAdmission;
 use kasumi_kv::group::InMemoryGroup;
 use kasumi_kv::{
     AdmissionError, BackendCloseOutcome, BackendNativeDisposition, CacheConfig, Core, CoreError,
@@ -15,32 +16,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-#[derive(Default)]
-struct UnlimitedAdmission;
-
-impl StorageAdmission for UnlimitedAdmission {
-    fn check_owner(&self) -> Result<(), OwnerFailed> {
-        Ok(())
-    }
-
-    fn reserve_workspace(&self, _bytes: u64) -> Result<Box<dyn ResidentLease>, AdmissionError> {
-        Ok(Box::new(()))
-    }
-
-    fn reserve_growth(&self, _current: u64, _requested: u64) -> Result<(), AdmissionError> {
-        Ok(())
-    }
-
-    fn settle_growth(&self, _actual: u64) -> Result<(), OwnerFailed> {
-        Ok(())
-    }
-
-    fn owner_failed(&self) {}
-
-    cache_test::cache_memory_methods!(cache_test);
-}
-impl cache_test::Provider for UnlimitedAdmission {}
 
 #[derive(Clone, Copy)]
 enum FailureMode {

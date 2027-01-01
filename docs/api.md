@@ -179,8 +179,15 @@ to preserve the original principal. Credential renewal is observed by the next
 operation. `Kasumi` talks to one endpoint; replicated deployments with several
 members use the routing `KasumiClientPool`.
 
-Generate clients for other languages with the normal Protobuf toolchain, or use
-`kasumi_client::proto::kasumi_data_client::KasumiDataClient` directly.
+Generate clients for other languages with the normal Protobuf toolchain
+and configure their channels to meet the [TLS requirements](operations.md#tls-compatibility).
+For the generated Rust stubs, pass the channel returned by
+`kasumi_transport::grpc_channel` to
+`kasumi_client::proto::kasumi_data_client::KasumiDataClient::new`.
+The generated URL-only `connect` shortcut is disabled because it bypasses
+Kasumi's transport policy. Callers supplying their own channel are responsible
+for its TLS configuration.
+
 The low-level `KasumiClient` (also `Kasumi::client()`) exposes `get`, `query`,
 `read_snapshot`, `mutate`, staged transactions and read leases with explicit
 bearer tokens, decode limits and deadlines, constructed with
@@ -226,10 +233,14 @@ the profile or qualify a release. Native TLS verifies the installed CA, client
 identity and server leaf pin. The native service verifies current bearer claims,
 credential family, resource, scopes and policy on each operation. Format 1
 profiles are rejected; issue current profiles before using this API.
-Connect to the native data endpoint using TLS 1.3, the hybrid X25519MLKEM768
-key exchange, AES-256-GCM or ChaCha20-Poly1305 and an admitted ML-DSA-65
-client certificate. Client and server certificate chains and handshake
-signatures must use ML-DSA-65. In Rust, `kasumi_transport::grpc_channel` takes the HTTPS origin,
+
+Native and MCP clients must support [TLS 1.3](operations.md#tls-compatibility)
+with `X25519MLKEM768` and either AES-256-GCM or ChaCha20-Poly1305.
+Certificate chains and handshake signatures must use ML-DSA-65. The native
+endpoint requires an admitted client certificate. MCP authenticates the
+client with a bearer token.
+
+In Rust, `kasumi_transport::grpc_channel` takes the HTTPS origin,
 `TlsIdentity`, trusted CA PEM and a set of SHA-256 server leaf-certificate pins.
 It returns the channel accepted by the generated client.
 The server listeners, peer transport and SDK use this one shared implementation;

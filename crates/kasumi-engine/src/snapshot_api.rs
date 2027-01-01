@@ -279,6 +279,29 @@ impl TenantEngine {
         Ok(output.0)
     }
 
+    /// A target is already on a blocking worker. Its decode scope has
+    /// retired, so fund local archive verification separately just as
+    /// verify_bootstrap_dependencies_owned does for ordinary startup.
+    pub(crate) fn verify_target_dependencies(
+        &self,
+        admission: &Arc<NodeAdmission>,
+        check: impl Fn() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        check()?;
+        self.admitted_snapshot_store(admission)?;
+        if self
+            .generation()?
+            .state
+            .audit_retention
+            .archive_head
+            .is_some()
+        {
+            let _workspace = admission.reserve(WORKSPACE, None)?;
+            self.verify_bootstrap_dependencies_checked(&check)?;
+        }
+        check()
+    }
+
     pub(crate) fn verify_bootstrap_dependencies_checked(
         &self,
         check: impl Fn() -> anyhow::Result<()>,

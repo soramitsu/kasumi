@@ -5168,15 +5168,14 @@ mod worker_calls {
         }
     }
 
-    /// A fixture backend with two pause points: after a root synchronization,
-    /// halfway through a commit's root publication, where the commit holds the
-    /// write gate and the commit gate but not the KV core lock; and before a
-    /// data synchronization, in a commit's staging, which holds all three.
+    /// Data and root syncs hold both gates. Transaction settlement also
+    /// holds the KV state lock while adopting the durable root.
     #[derive(Clone, Default)]
     struct GatedBackend {
         inner: crate::test_utils::FaultBackend,
         root_sync: Arc<BackendPause>,
         data_sync: Arc<BackendPause>,
+        settlement: Arc<BackendPause>,
         closes: Arc<AtomicUsize>,
     }
     impl SegmentGroupBackend for GatedBackend {
@@ -5187,6 +5186,7 @@ mod worker_calls {
             self.inner.reserve_transaction(plan)
         }
         fn finish_transaction(&self, group_id: [u8; 16], batch_seq: u64) -> io::Result<()> {
+            self.settlement.pass();
             self.inner.finish_transaction(group_id, batch_seq)
         }
         fn cancel_transaction(&self, group_id: [u8; 16], batch_seq: u64) -> io::Result<()> {
@@ -5476,21 +5476,7 @@ mod worker_calls {
         assert_eq!(gated.backend.closes.load(Ordering::Acquire), 1);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn status_calls_answer_while_the_worker_waits_for_a_commit_in_staging() {
-        let gated = gated_node();
-        let node = &gated.node;
-        // Tenant A's commit stops in its staging, holding the write gate, the
-        // commit gate and the KV core lock.
-        let release = ReleasePause(gated.backend.data_sync.clone());
-        let committer = paused_commit(&gated, &gated.backend.data_sync);
-        // The worker's warm status read waits for the KV core lock.
-        let worker = waiting_worker_call(node, |node| node.body().db.cache_warmup_status());
-        assert!(
-            !worker.is_finished(),
-            "the warm status passed the KV core lock"
-        );
-
+    fn assert_status_calls_answer(node: &NodeStore) {
         // The node's maintenance status and foreground activity, which take
         // no lock of the database, answer; so does a maintenance step, which
         // finds the write gate held and returns at once.
@@ -5519,6 +5505,65 @@ mod worker_calls {
             }
         });
         assert_eq!(step.unwrap(), kasumi_kv::MaintenanceStep::Busy);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn status_calls_answer_while_the_worker_waits_for_a_commit_in_staging() {
+        let gated = gated_node();
+        let node = &gated.node;
+        let release = ReleasePause(gated.backend.data_sync.clone());
+        let committer = paused_commit(&gated, &gated.backend.data_sync);
+        // A warm step still needs the commit gate. The worker's status
+        // read and both tenants' reads only need the selected state.
+        let worker = waiting_worker_call(node, |node| node.body().db.warm_cache_if_needed(1));
+        assert!(
+            !worker.is_finished(),
+            "the warm step passed the commit gate"
+        );
+        completes("the warm status", {
+            let node = node.clone();
+            move || node.body().db.cache_warmup_status()
+        })
+        .unwrap();
+        let row = completes("a read of tenant A", {
+            let node = node.clone();
+            move || read_row(&node, TENANT_A, b"row")
+        });
+        assert_eq!(row.as_deref(), Some(&b"first"[..]));
+        let entry = completes("a registered read of tenant B", {
+            let node = node.clone();
+            move || registered_read_of_tenant_b(&node)
+        });
+        assert_eq!(entry.as_deref(), Some(&b"tenant b catalog"[..]));
+        assert_status_calls_answer(node);
+        assert!(!committer.is_finished() && !worker.is_finished());
+
+        drop(release);
+        joined("tenant A's commit", committer);
+        joined("the warm step", worker).unwrap();
+        assert_eq!(
+            read_row(node, TENANT_A, b"row").as_deref(),
+            Some(&b"second"[..])
+        );
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn status_calls_answer_while_the_worker_waits_for_commit_settlement() {
+        let gated = gated_node();
+        let node = &gated.node;
+        // During adoption the commit holds both gates and the KV state
+        // lock. The opening must remain available to other status calls.
+        let release = ReleasePause(gated.backend.settlement.clone());
+        let committer = paused_commit(&gated, &gated.backend.settlement);
+        // The worker's warm status read waits for the KV core lock.
+        let worker = waiting_worker_call(node, |node| node.body().db.cache_warmup_status());
+        assert!(
+            !worker.is_finished(),
+            "the warm status passed the KV core lock"
+        );
+
+        assert_status_calls_answer(node);
         assert!(!committer.is_finished() && !worker.is_finished());
 
         drop(release);

@@ -84,15 +84,23 @@ class AssemblyCustodyTests(unittest.TestCase):
         self.assertEqual(result[0]["outputs"], result[1]["outputs"])
 
     def test_failed_second_invocation_preserves_first_original_failure_and_never_retries(self):
+        # A temporary directory such as repeatable-assembly-b... must not
+        # trigger the injected failure on the first invocation.
+        self.custody = self.custody / "assembly-b-output"
+        self.custody.mkdir()
         with self.program.open("a") as output:
-            output.write("import sys\nif 'assembly-b' in a.output:\n print('second failed', file=sys.stderr)\n sys.exit(7)\n")
+            output.write("import sys\nif o.name == 'assembly-b-output':\n"
+                         " print('second failed', file=sys.stderr)\n sys.exit(7)\n")
         observed = []
         with self.assertRaisesRegex(ValueError, "exact drained"):
             assembly.execute_pair(self.custody, self.inputs, str(self.source), str(self.evidence),
                                   self.declaration, self.environment,
                                   lambda value: observed.append(copy.deepcopy(value)))
         self.assertEqual(len(observed[-1]), 2)
-        second = observed[-1][-1]
+        first, second = observed[-1]
+        self.assertEqual([first["id"], second["id"]], ["assembly-a", "assembly-b"])
+        self.assertEqual(first["outputs"], inventory(Path(first["output_root"])))
+        self.assertTrue(first["outputs"])
         self.assertIsNone(second["outputs"])
         process = assembly.read(assembly.check_ref(self.custody, second["process"]["receipt"]))
         self.assertEqual(process["process_exit_code"], 7)

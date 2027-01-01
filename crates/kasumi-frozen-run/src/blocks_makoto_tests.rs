@@ -153,7 +153,7 @@ fn search(bytes: &[u8], offsets: &[u16], rows: &[Row], random: &mut Random) {
     let mut block = Decoded {
         bytes: bytes.to_vec(),
         offsets: offsets.to_vec(),
-        ..Decoded::empty()
+        ..Decoded::default()
     };
     for (i, key) in probes(rows, random).iter().enumerate() {
         if i == 12 {

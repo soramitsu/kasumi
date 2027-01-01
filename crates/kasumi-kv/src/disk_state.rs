@@ -30,9 +30,7 @@ use crate::directory::{
 use crate::group::{GroupFile, SegmentGroupBackend};
 use crate::native_backend::BackendRef;
 use crate::native_owned_arc::NativeOwnedArc;
-use crate::page_cache::{
-    CachedDirectoryBackend, NativeIdentity, NativeSharedCache, SupersededIdentities,
-};
+use crate::page_cache::{CachedDirectoryBackend, NativeIdentity, NativeSharedCache, lock_record};
 use crate::root::{
     CompactionCursor, DirectoryCommit, MAX_GARBAGE, RootSelection, Superblock, Unlinked,
     publish_forget, publish_root, repair_mirror, select_root,
@@ -111,6 +109,25 @@ struct RootOwner {
 }
 
 impl RootOwner {
+    // Readers and the detached foreground writer share this same failure
+    // latch. A writer fence must be visible even before the writer returns
+    // to DiskState, including when its original error was a refusal.
+    fn finish_operation<T>(
+        &self,
+        writer_fenced: bool,
+        result: Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        if writer_fenced || result.as_ref().is_err_and(CoreError::fences_owner) {
+            self.failed.store(true, Ordering::Release);
+        }
+        if self.failed.load(Ordering::Acquire)
+            && result.as_ref().is_err_and(|error| !error.fences_owner())
+        {
+            return Err(CoreError::new(crate::CoreErrorCause::OwnerFailed));
+        }
+        result
+    }
+
     fn check(&self) -> Result<(), CoreError> {
         self.check_live()?;
         if self.admission.check_owner().is_err() {
@@ -257,8 +274,8 @@ pub(super) struct SelectionWitness {
     source: DirectoryRoot,
 }
 
-/// A foreground commit's successor root between its staging under the state
-/// lock and its adoption, back under that lock, once published.
+/// A foreground commit's successor root between its private staging and
+/// its adoption under the state lock once published.
 pub(crate) struct StagedRoot {
     previous: Superblock,
     next: Superblock,
@@ -267,7 +284,7 @@ pub(crate) struct StagedRoot {
 
 /// A foreground commit whose log batch and directory pages are durable and
 /// whose successor root is staged but not yet published. The Core publishes
-/// it with `publish_root` after releasing its state lock, so readers keep
+/// it with `publish_root` without the state lock, so readers keep
 /// using the selected root meanwhile, then completes it with
 /// `DiskState::complete_commit`. Dropping it unpublished leaves the outcome
 /// unknown: the caller has fenced, or must.
@@ -308,14 +325,6 @@ impl PreparedCommit {
         }
         result
     }
-}
-
-fn lock_record(
-    record: &Mutex<SupersededIdentities>,
-) -> Result<MutexGuard<'_, SupersededIdentities>, CoreError> {
-    record
-        .lock()
-        .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))
 }
 
 /// Fixed stages and error kinds only. Borrow the original; diagnostics
@@ -460,15 +469,7 @@ impl DiskState {
                 CorePanic::new(panic),
             )))
         });
-        if self.writer.is_fenced() || result.as_ref().is_err_and(CoreError::fences_owner) {
-            self.owner.failed.store(true, Ordering::Release);
-        }
-        if self.owner.failed.load(Ordering::Acquire)
-            && result.as_ref().is_err_and(|error| !error.fences_owner())
-        {
-            return Err(CoreError::new(crate::CoreErrorCause::OwnerFailed));
-        }
-        result
+        self.owner.finish_operation(self.writer.is_fenced(), result)
     }
 
     /// A critical pin of the selected root, as `Core::snapshot` takes.
@@ -721,7 +722,7 @@ impl DiskState {
 
     /// The whole commit under one exclusive borrow: `prepare_commit`, the
     /// root publication, then `complete_commit`. The Core runs the same
-    /// three steps but releases its state lock around the publication.
+    /// steps but releases its state lock for private I/O and publication.
     #[cfg(test)]
     pub(crate) fn commit(&mut self, operations: &[Operation]) -> Result<(), CoreError> {
         let prepared = self.prepare_commit(operations)?;
@@ -729,24 +730,43 @@ impl DiskState {
         self.complete_commit(prepared, operations)
     }
 
-    /// Everything durable except the root: the log batch and the directory
-    /// pages it binds, with the successor root staged in memory. Failures
-    /// keep their dispositions: refusals before the first effect prove no
-    /// effect, a capacity refusal during the mutation rolls back, and later
-    /// failures are unknown.
+    #[cfg(test)]
     pub(crate) fn prepare_commit(
         &mut self,
         operations: &[Operation],
     ) -> Result<PreparedCommit, CoreError> {
-        self.run(|state| {
+        let staged = self.plan_commit(operations)?.stage();
+        self.restore_writer(staged)
+    }
+
+    /// Admit and plan against the selected root before any private effect.
+    /// The commit gate excludes every other user of the append cursor until
+    /// restore_writer. Readers use immutable roots, never this cursor.
+    pub(crate) fn plan_commit<'a>(
+        &mut self,
+        operations: &'a [Operation],
+    ) -> Result<PrivateCommit<'a>, CoreError> {
+        let plan = self.run(|state| {
             catch_unwind(AssertUnwindSafe(|| {
                 let mut stage = "admission";
                 state
-                    .prepare_staged(operations, &mut stage)
+                    .preflight_commit(operations, &mut stage)
                     .inspect_err(|error| report_commit_failure(stage, error))
             }))
             .unwrap_or_else(|panic| Err(CoreError::unknown_commit(CorePanic::new(panic))))
-        })
+        })?;
+        // The temporary empty cursor owns no buffer. Move the real one
+        // only after all fallible work under the state lock has succeeded.
+        let writer = std::mem::replace(&mut self.writer, SegmentWriter::new(self.owner.group_id));
+        Ok(PrivateCommit { writer, plan })
+    }
+
+    pub(crate) fn restore_writer(
+        &mut self,
+        staged: StagedBatch,
+    ) -> Result<PreparedCommit, CoreError> {
+        self.writer = staged.writer;
+        staged.result
     }
 
     /// Adopt and select the root `PreparedCommit::publish_root` made durable,
@@ -784,11 +804,11 @@ impl DiskState {
         })
     }
 
-    fn prepare_staged(
-        &mut self,
-        operations: &[Operation],
+    fn preflight_commit<'a>(
+        &self,
+        operations: &'a [Operation],
         stage: &mut &'static str,
-    ) -> Result<PreparedCommit, CoreError> {
+    ) -> Result<CommitPlan<'a>, CoreError> {
         // Preflight table existence against the selected tree and earlier
         // creates in this batch. No growing all-table overlay is retained.
         if operations.is_empty() || operations.len() > MAX_BATCH_OPERATIONS {
@@ -833,7 +853,7 @@ impl DiskState {
         // record are admitted before any private disk effect. Nothing marks
         // the cache until the root is durable.
         *stage = "cache_publication_prepare";
-        let mut publication = self.prepare_cache_publication(operations.len())?;
+        let publication = self.prepare_cache_publication(operations.len())?;
         *stage = "directory_preflight";
         let preflight = self.pages.maintenance_private_view();
         // Keep only a borrowed witness for a consecutive table run. Bulk
@@ -897,23 +917,112 @@ impl DiskState {
             };
             (plan, first_directory)
         };
+<<<<<<< HEAD
         // Replay and the directory editor never overlap. The optional
         // append window borrows that reservation only through this edit.
         let page_batch = crate::arena::PendingPages::for_transaction(
             operations.len(),
             workspace_bytes - values_bytes,
         );
+=======
+        Ok(CommitPlan {
+            operations,
+            owner: self.owner.clone(),
+            arena: self.arena.clone(),
+            pages: CachedDirectoryBackend::with_shared_cache(
+                self.arena.clone(),
+                self.owner.admission.clone(),
+                self.owner.group_id,
+                self.cache.clone(),
+            ),
+            witness,
+            plan,
+            first_directory,
+            publication,
+            directory_workspace,
+            values_charge,
+            _workspace,
+        })
+    }
+}
+
+/// A single-use, gate-protected batch. Only inline handles are duplicated.
+/// The writer, all admitted scratch and the selected-root witness move.
+pub(crate) struct PrivateCommit<'a> {
+    writer: SegmentWriter,
+    plan: CommitPlan<'a>,
+}
+
+struct CommitPlan<'a> {
+    operations: &'a [Operation],
+    owner: NativeOwnedArc<RootOwner>,
+    arena: NativeOwnedArc<DirectoryArenaBackend>,
+    pages: CachedDirectoryBackend<NativeOwnedArc<DirectoryArenaBackend>>,
+    witness: SelectionWitness,
+    plan: crate::group::TransactionSpacePlan,
+    first_directory: u64,
+    publication: Option<publication::PublicationCache>,
+    directory_workspace: DirectoryWriteWorkspace,
+    values_charge: NativeResidentLease,
+    _workspace: NativeResidentLease,
+}
+
+/// Even an aborted batch returns its cursor, including any completed roll.
+pub(crate) struct StagedBatch {
+    writer: SegmentWriter,
+    result: Result<PreparedCommit, CoreError>,
+}
+
+impl PrivateCommit<'_> {
+    pub(crate) fn stage(mut self) -> StagedBatch {
+        let owner = self.plan.owner.clone();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            let mut stage = "transaction_reserve";
+            owner.check()?;
+            let prepared = self
+                .plan
+                .prepare_staged(&mut self.writer, &mut stage)
+                .inspect_err(|error| report_commit_failure(stage, error))?;
+            // The log marker is ordered. Losing the owner now cannot prove
+            // that the write had no effect.
+            owner.check().map_err(CoreError::into_unknown_commit)?;
+            Ok(prepared)
+        }))
+        .unwrap_or_else(|panic| Err(CoreError::unknown_commit(CorePanic::new(panic))));
+        let result = owner.finish_operation(self.writer.is_fenced(), result);
+        StagedBatch {
+            writer: self.writer,
+            result,
+        }
+    }
+}
+
+impl CommitPlan<'_> {
+    fn prepare_staged(
+        self,
+        writer: &mut SegmentWriter,
+        stage: &mut &'static str,
+    ) -> Result<PreparedCommit, CoreError> {
+        let Self {
+            operations,
+            plan,
+            first_directory,
+            witness,
+            mut publication,
+            mut directory_workspace,
+            values_charge,
+            _workspace,
+            ..
+        } = self;
+>>>>>>> origin/master
         *stage = "transaction_reserve";
         reserve_transaction(self.owner.backend.as_ref(), &plan)?;
         *stage = "log_prepare";
         let mut roll = Roll(self.owner.clone());
         let prepared =
-            match self
-                .writer
-                .prepare_batch(self.owner.backend.as_ref(), operations, &mut roll)
-            {
+            match writer.prepare_batch(self.owner.backend.as_ref(), operations, &mut roll) {
                 Ok(prepared) => prepared,
-                Err(original) if !self.writer.is_fenced() => {
+                Err(original) if !writer.is_fenced() => {
                     // prepare_batch mints this state only before entering operation
                     // writing. A backend must still prove its exact claim pristine.
                     self.owner
@@ -964,7 +1073,7 @@ impl DiskState {
                 None => &untracked,
             };
             let mut mutator = DirectoryMutator::new(private, &mut directory_workspace)?;
-            let mut root = self.selected;
+            let mut root = witness.source;
             let mut index = 0;
             while index < operations.len() {
                 let first = prepared_directory_edit(
@@ -1129,8 +1238,7 @@ impl DiskState {
                     .backend
                     .finish_transaction(plan.group_id, plan.batch_seq)?;
                 let bounds = self.owner.bounds()?;
-                self.writer
-                    .abort_prepared(self.owner.backend.as_ref(), prepared, &bounds)?;
+                writer.abort_prepared(self.owner.backend.as_ref(), prepared, &bounds)?;
                 return Err(error);
             }
             Err(error) => {
@@ -1142,8 +1250,7 @@ impl DiskState {
         };
         *stage = "log_finish";
         let committed =
-            self.writer
-                .finish_batch(self.owner.backend.as_ref(), prepared, root, &mut roll)?;
+            writer.finish_batch(self.owner.backend.as_ref(), prepared, root, &mut roll)?;
         // Abort/replay scratch is no longer live. Return that headroom before
         // retaining fitting data; only the prepared locations remain charged.
         drop(_workspace);
@@ -1181,7 +1288,9 @@ impl DiskState {
             values_charge,
         })
     }
+}
 
+impl DiskState {
     fn complete_staged(
         &mut self,
         prepared: PreparedCommit,

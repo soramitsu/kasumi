@@ -232,7 +232,11 @@ SCOPES = {
     SOURCE: "1b0b1892a9bbf52b",
     ALLOCATION: "49976328a238a9af",
     TOKEN: "fd4a3f36fde1a196",
+<<<<<<< HEAD
     CRATE: "51254e0fbe615fbb",
+=======
+    CRATE: "2fb73ae95ef79ba7",
+>>>>>>> origin/master
 }
 
 PACKAGED = Package(

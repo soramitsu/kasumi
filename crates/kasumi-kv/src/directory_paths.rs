@@ -77,15 +77,25 @@ struct Paths<'a, 'e> {
     generation: u64,
     edits: &'a [DirectoryEdit<'e>],
     positions: [Position; MAX_DIRECTORY_BATCH_EDITS],
+    allow_missed_deletes: bool,
+    first_path: [Option<(DirectoryPageRef, PageInfo)>; MAX_PATH_LEVELS],
 }
 
 impl DirectoryMutator<'_> {
     /// Apply a whole ordered run of distinct row edits, writing the previous
+<<<<<<< HEAD
     /// value of each into `previous`. On refusal, return the nonempty range
     /// routed to the first unsupported leaf, or the whole run if unsupported
     /// at the root. No page has been appended and `previous` is unspecified.
     /// Discard this attempt's observations before retrying a fitting prefix
     /// or using the ordinary editor.
+=======
+    /// value of each into `previous`. Decline runs that require a split or
+    /// new minimum, or leave a visited leaf unchanged. On refusal no page
+    /// has been appended, `previous` is unspecified and the mutator is reusable.
+    /// The caller drops what its backend observed of that attempt before it
+    /// uses the ordinary editor.
+>>>>>>> origin/master
     pub(crate) fn try_set_paths(
         &mut self,
         root: DirectoryRoot,
@@ -118,6 +128,12 @@ impl DirectoryMutator<'_> {
             generation,
             edits,
             positions: [Position::default(); MAX_DIRECTORY_BATCH_EDITS],
+            allow_missed_deletes: edits
+                .iter()
+                .filter(|edit| edit.value.is_some())
+                .nth(1)
+                .is_some(),
+            first_path: [None; MAX_PATH_LEVELS],
         };
         let result = paths.apply(reference, self.buffers, previous);
         if result.is_err() {
@@ -213,14 +229,21 @@ impl Paths<'_, '_> {
     ) -> Result<Option<std::ops::Range<usize>>, CoreError> {
         let (page, below) = buffers.split_at_mut(DIRECTORY_PAGE_BYTES);
         let info = self.load(page, reference, span)?;
+        if run.start == 0 {
+            self.first_path[usize::from(info.level)] = Some((reference, info));
+        }
         if info.level == 0 {
             let fits = self.plan_leaf(page, info, run.clone(), previous)?;
             return Ok((!fits).then_some(run));
         }
+        // Plan the first edit's path last so each buffer retains that
+        // path's verified page. Copy can consume it in place in key order.
+        let mut first = None;
         let mut start = run.start;
         let mut at = HEADER_BYTES;
         while start < run.end {
             let route = self.route(page, info, span, at, (start, run.end))?;
+<<<<<<< HEAD
             if route.end != start
                 && let Some(refused) = self.plan(
                     route.reference,
@@ -231,8 +254,20 @@ impl Paths<'_, '_> {
                 )?
             {
                 return Ok(Some(refused));
+=======
+            let (end, next) = (route.end, route.next);
+            if end != start {
+                if start == 0 {
+                    first = Some(route);
+                } else if !self.plan(route.reference, route.span, start..end, below, previous)? {
+                    return Ok(false);
+                }
+>>>>>>> origin/master
             }
-            (start, at) = (route.end, route.next);
+            (start, at) = (end, next);
+        }
+        if let Some(route) = first {
+            return self.plan(route.reference, route.span, 0..route.end, below, previous);
         }
         Ok(None)
     }
@@ -248,6 +283,7 @@ impl Paths<'_, '_> {
         // Deletions of the same run do not count: while the second pass
         // applies it, the page never holds more than this.
         let mut most = info.used;
+        let mut changed = false;
         for index in run {
             let edit = self.edits[index];
             let mut old = None;
@@ -269,6 +305,12 @@ impl Paths<'_, '_> {
                 at = next;
                 end = next;
             }
+            // Multiple puts can share this path even when interleaved
+            // with authenticated delete misses. A miss has no bytes to edit.
+            if old.is_none() && edit.value.is_none() && self.allow_missed_deletes {
+                previous[index] = None;
+                continue;
+            }
             // The first entry names this leaf in its parent: it may take a new
             // value, but neither leave nor lose its place.
             if old == edit.value || (at == HEADER_BYTES && old.is_some() != edit.value.is_some()) {
@@ -282,8 +324,11 @@ impl Paths<'_, '_> {
             }
             self.positions[index] = Position { start: at, end };
             previous[index] = old;
+            changed = true;
         }
-        Ok(true)
+        // The recording backend treats every visited page as superseded.
+        // Never accept a leaf that contains only delete misses.
+        Ok(changed)
     }
 
     /// Append the replacement of `reference` after those of its changed
@@ -296,7 +341,10 @@ impl Paths<'_, '_> {
         buffers: &mut [u8],
     ) -> Result<(DirectoryPageRef, u64), CoreError> {
         let (page, below) = buffers.split_at_mut(DIRECTORY_PAGE_BYTES);
-        let mut info = self.load(page, reference, span)?;
+        let mut info = match self.first_path[usize::from(span.level)] {
+            Some((old, info)) if run.start == 0 && reference == old => info,
+            _ => self.load(page, reference, span)?,
+        };
         if info.level == 0 {
             self.edit_leaf(page, &mut info, run);
         } else {
@@ -346,7 +394,7 @@ impl Paths<'_, '_> {
                     info.count += 1;
                 }
                 value.encode(&mut page[value_at..value_at + LEAF_VALUE_BYTES]);
-            } else {
+            } else if start != end {
                 page.copy_within(end..info.used, start);
                 let used = info.used - (end - start);
                 page[used..info.used].fill(0);
@@ -365,6 +413,7 @@ pub(super) fn scratch_bytes(levels: usize) -> usize {
         + MAX_DIRECTORY_BATCH_EDITS * std::mem::size_of::<Option<DirectoryValue>>()
         + levels
             * (std::mem::size_of::<Route<'_>>()
+                + std::mem::size_of::<Option<Route<'_>>>()
                 + 2 * std::mem::size_of::<Span<'_>>()
                 + 2 * std::mem::size_of::<PageInfo>()
                 + 2 * std::mem::size_of::<Entry<'_>>())

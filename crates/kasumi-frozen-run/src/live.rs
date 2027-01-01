@@ -6,8 +6,8 @@ use crate::{
     live_levels::{self, Level, ReadCache},
     live_merge::Delta,
     live_wal::{Reach, Wal, sync_to, validate_wal_batch, wal_header},
+    read::Scan,
 };
-use arrayvec::ArrayVec;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -31,6 +31,9 @@ pub const LIVE_GROUP_MAX_BYTES: u64 = 512 << 10;
 
 #[path = "live_group.rs"]
 mod group;
+
+#[path = "live_background.rs"]
+mod background;
 
 #[path = "live_replay.rs"]
 mod replay;
@@ -119,7 +122,7 @@ const BULK_TIER: u8 = (MAX_LEVELS - 1) as u8;
 const HEADER_BYTES: usize = 40;
 const ENTRY_BYTES: usize = 48;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Entry {
     tier: u8,
     sequence: u64,
@@ -248,8 +251,13 @@ impl Head {
         let tier = self.entries.first().map_or(0, |e| e.tier);
         Files::name(&self.id, &format!("wal-{}-{tier}", self.seq))
     }
+    fn encoded_with_binding(&self) -> (Vec<u8>, [u8; 32]) {
+        let encoded = self.encode();
+        let binding = Sha256::digest(&encoded).into();
+        (encoded, binding)
+    }
     fn binding(&self) -> [u8; 32] {
-        Sha256::digest(self.encode()).into()
+        self.encoded_with_binding().1
     }
     fn keep(&self) -> BTreeSet<String> {
         let mut keep: BTreeSet<_> = self.entries.iter().map(|e| e.name(&self.id)).collect();
@@ -298,41 +306,34 @@ pub struct LiveDb {
     fenced: bool,
     /// Present with interval durability.
     syncer: Option<sync::Syncer>,
-    /// Present with a point-read cache budget.
-    cache: Option<ReadCache>,
+    cache: ReadCache,
+    background_merges: bool,
+    merge: Option<background::Pending>,
     // Release the directory lock after the WAL and all immutable readers close.
     files: Files,
 }
 
 const FRAME_CHARGE: u64 = 128;
 
-fn op_charge(key: &[u8], value: Option<&[u8]>) -> u64 {
-    256 + (key.len() + value.map_or(0, <[u8]>::len)) as u64
-}
-
-/// The conservative checkpoint charge of one batch. A positive frame charge
-/// also bounds recovery of empty batches. Repeated writes are charged in full
-/// even when their map storage can be reused.
-fn batch_charge(ops: &[WalOp<'_>]) -> u64 {
-    ops.iter().fold(FRAME_CHARGE, |charge, op| {
-        charge
-            + match *op {
-                WalOp::Put(key, value) => op_charge(key, Some(value)),
-                WalOp::Delete(key) => op_charge(key, None),
-            }
-    })
-}
-
-/// Apply one validated batch and return its conservative checkpoint charge,
-/// `batch_charge(ops)`, computed in the same pass.
-fn apply(delta: &mut Delta, ops: &[WalOp<'_>]) -> u64 {
+/// Charge each operation in order, even if a repeated key reuses storage.
+/// The positive frame charge also bounds recovery of empty batches.
+fn visit_batch(ops: &[WalOp<'_>], mut visit: impl FnMut(&[u8], Option<&[u8]>)) -> u64 {
     let mut charge = FRAME_CHARGE;
-    for &op in ops {
-        let (key, value) = match op {
-            WalOp::Put(key, value) => (key, Some(value)),
-            WalOp::Delete(key) => (key, None),
-        };
-        charge += op_charge(key, value);
+    for op in ops {
+        let (key, value) = op.parts();
+        charge += 256 + (key.len() + value.map_or(0, <[u8]>::len)) as u64;
+        visit(key, value);
+    }
+    charge
+}
+
+fn batch_charge(ops: &[WalOp<'_>]) -> u64 {
+    visit_batch(ops, |_, _| {})
+}
+
+/// Apply and charge a validated batch in one pass.
+fn apply(delta: &mut Delta, ops: &[WalOp<'_>]) -> u64 {
+    visit_batch(ops, |key, value| {
         if let Some(current) = delta.get_mut(key) {
             if let Some(bytes) = value {
                 bytes.clone_into(current.get_or_insert_with(Vec::new));
@@ -342,8 +343,7 @@ fn apply(delta: &mut Delta, ops: &[WalOp<'_>]) -> u64 {
         } else {
             delta.insert(key.to_vec(), value.map(<[u8]>::to_vec));
         }
-    }
-    charge
+    })
 }
 
 fn open_levels(files: &Files, head: &Head) -> io::Result<Vec<Level>> {
@@ -371,21 +371,20 @@ fn open_levels(files: &Files, head: &Head) -> io::Result<Vec<Level>> {
 
 /// Recovery admits a frame only while the tail before it is under the budget,
 /// so the final frame alone may cross the checkpoint boundary.
-fn admit_frame(head: &Head, pending: u64) -> io::Result<()> {
-    if pending >= head.budget.unwrap_or(LIVE_CHECKPOINT_BYTES) {
-        return Err(invalid("live WAL exceeds checkpoint interval"));
-    }
-    Ok(())
-}
-
+/// Frames after a read-only view's cutoff still consume the same budget.
 fn replay_delta(
     head: &Head,
-    delta: &mut Delta,
+    delta: Option<&mut Delta>,
     pending: &mut u64,
     ops: &[WalOp<'_>],
 ) -> io::Result<()> {
-    admit_frame(head, *pending)?;
-    *pending += apply(delta, ops);
+    if *pending >= head.budget.unwrap_or(LIVE_CHECKPOINT_BYTES) {
+        return Err(invalid("live WAL exceeds checkpoint interval"));
+    }
+    *pending += match delta {
+        Some(delta) => apply(delta, ops),
+        None => batch_charge(ops),
+    };
     Ok(())
 }
 
@@ -472,8 +471,7 @@ impl LiveDb {
         files.sync(&mut dir_syncs)?;
         let wal_name = head.wal_name();
         let next = Files::name(&id, "head-next");
-        let binding = head.binding();
-        let encoded = head.encode();
+        let (encoded, binding) = head.encoded_with_binding();
         files.reset_bootstrap(
             &id,
             shape,
@@ -485,35 +483,9 @@ impl LiveDb {
         files.publish(&id, &encoded, &mut dir_syncs, Reach::Durable)?;
         files.remove_marker(&id, shape)?;
         files.sync(&mut dir_syncs)?;
-        let syncer = Self::syncer(options, &wal)?;
-        Ok(Self {
-            instance: std::sync::Arc::new(()),
-            files,
-            head,
-            levels: vec![],
-            wal,
-            delta: Delta::new(),
-            pending: 0,
-            checkpoints: 0,
-            level_bytes_written: 0,
-            largest_flush_bytes: 0,
-            file_syncs: 1,
-            directory_syncs: dir_syncs,
-            fenced: false,
-            syncer,
-            cache: (options.cache_bytes != 0).then(|| ReadCache::new(options.cache_bytes, 0)),
-        })
-    }
-
-    fn syncer(options: LiveOptions, wal: &Wal) -> io::Result<Option<sync::Syncer>> {
-        match options.durability {
-            Durability::Commit => Ok(None),
-            Durability::Interval(interval) => Ok(Some(sync::Syncer::start(
-                interval,
-                wal.duplicate()?,
-                wal.sequence(),
-            )?)),
-        }
+        let mut db = Self::from_wal(files, head, vec![], wal, dir_syncs, options)?;
+        db.file_syncs = 1;
+        Ok(db)
     }
 
     /// Acquire exclusive ownership, verify the selected levels' indexes, and
@@ -545,7 +517,7 @@ impl LiveDb {
             head.seq,
             head.binding(),
             options.recovery == Recovery::ValidPrefix,
-            |_, ops| replay_delta(&head, &mut delta, &mut pending, ops),
+            |_, ops| replay_delta(&head, Some(&mut delta), &mut pending, ops),
         )?;
         // A previous process may have renamed the selector and exited before
         // syncing the directory. Persist the observed winner before reclaiming.
@@ -555,17 +527,39 @@ impl LiveDb {
         if changed {
             files.sync(&mut dir_syncs)?;
         }
-        let syncer = Self::syncer(options, &wal)?;
-        let cache =
-            (options.cache_bytes != 0).then(|| ReadCache::new(options.cache_bytes, levels.len()));
+        let mut db = Self::from_wal(files, head, levels, wal, dir_syncs, options)?;
+        db.delta = delta;
+        db.pending = pending;
+        Ok(db)
+    }
+
+    fn from_wal(
+        files: Files,
+        head: Head,
+        levels: Vec<Level>,
+        wal: Wal,
+        dir_syncs: u64,
+        options: LiveOptions,
+    ) -> io::Result<Self> {
+        let syncer = match options.durability {
+            Durability::Commit => None,
+            Durability::Interval(interval) => Some(sync::Syncer::start(
+                interval,
+                wal.duplicate()?,
+                wal.sequence(),
+            )?),
+        };
+        let cache = ReadCache::new(options.cache_bytes, levels.len());
         Ok(Self {
             instance: std::sync::Arc::new(()),
+            background_merges: false,
+            merge: None,
             files,
             head,
             levels,
             wal,
-            delta,
-            pending,
+            delta: Delta::new(),
+            pending: 0,
             checkpoints: 0,
             level_bytes_written: 0,
             largest_flush_bytes: 0,
@@ -650,23 +644,26 @@ impl LiveDb {
             validate_wal_batch(ops)?;
             self.flush(false)?;
         }
-        let sequence = if self.syncer.is_none() {
-            self.wal.append(ops)?
-        } else {
+        let sequence = if let Some(syncer) = &self.syncer {
             // A write error fences the WAL, and stops interval durability.
             let appended = self.wal.append_unsynced(ops);
             let sequence = self.stop_counting_durable_after(appended)?;
-            if let Some(syncer) = &self.syncer {
-                syncer.wrote(sequence);
-            }
+            syncer.wrote(sequence);
             sequence
+        } else {
+            self.wal.append(ops)?
         };
-        self.pending += apply(&mut self.delta, ops);
+        let charge = apply(&mut self.delta, ops);
+        self.finish_commit(charge)?;
+        Ok(sequence)
+    }
+
+    fn finish_commit(&mut self, charge: u64) -> io::Result<()> {
+        self.pending += charge;
         if self.checkpoint_due() {
             self.flush(false)?;
         }
-        self.check()?;
-        Ok(sequence)
+        self.check()
     }
 
     /// The persisted codec every level of this database is written with.
@@ -710,7 +707,10 @@ impl LiveDb {
         if self.sequence() == self.head.seq && (!all || self.levels.len() <= 1) {
             return Ok(());
         }
+        let mut retired = Vec::new();
         let (take, tier) = if all {
+            self.fenced = true;
+            self.discard_merge()?;
             (
                 self.levels.len(),
                 self.head.entries.last().map_or(0, |e| e.tier),
@@ -728,7 +728,30 @@ impl LiveDb {
             if take >= MAX_LEVELS {
                 return Err(invalid("exhausted live sequence space"));
             }
-            (take, take as u8)
+            if self.background_merges && take >= background::CARRY {
+                self.fenced = true;
+                retired = self.install_merge()?;
+                // Keep one gap below the upper levels. A second run filling
+                // the gap starts the next immutable carry. Preexisting single
+                // levels at CARRY can still use the ordinary binary carry.
+                let next = self
+                    .head
+                    .entries
+                    .get(background::CARRY)
+                    .map(|e| usize::from(e.tier));
+                if next == Some(background::CARRY) {
+                    (take, take as u8)
+                } else {
+                    let tier = if next == Some(background::CARRY + 1) {
+                        background::CARRY
+                    } else {
+                        background::CARRY + 1
+                    };
+                    (background::CARRY, tier as u8)
+                }
+            } else {
+                (take, take as u8)
+            }
         };
         self.fenced = true;
         let mut entry = Entry {
@@ -743,18 +766,19 @@ impl LiveDb {
         } else {
             live_levels::WriterFilter::for_merge(&mut self.levels, take)
         };
-        let mut old: ArrayVec<_, MAX_LEVELS> = self.levels[..take].iter_mut().collect();
         entry.root = live_levels::write_level(
             &mut file,
             &self.delta,
-            &mut old,
+            &mut self.levels[..take],
             includes_oldest,
             self.head.codec,
             &mut filter,
         )?;
-        drop(old);
-        self.publish_level(entry, file, take)?;
+        self.publish_level(entry, file, take, retired)?;
         self.levels[0].writer_filter = filter;
+        if self.background_merges && !all {
+            self.prepare_merge().inspect_err(|_| self.fenced = true)?;
+        }
         Ok(())
     }
 
@@ -765,7 +789,13 @@ impl LiveDb {
     /// makes the rename durable before anything it replaces is removed. With
     /// interval durability both only order the device's writes, and the
     /// next background synchronization makes them durable.
-    fn publish_level(&mut self, entry: Entry, file: std::fs::File, take: usize) -> io::Result<()> {
+    fn publish_level(
+        &mut self,
+        entry: Entry,
+        file: std::fs::File,
+        take: usize,
+        mut retired: Vec<String>,
+    ) -> io::Result<()> {
         let sequence = entry.sequence;
         let barrier = if self.syncer.is_some() {
             Reach::Ordered
@@ -795,23 +825,25 @@ impl LiveDb {
         };
         let file = self.files.fresh(&head.wal_name())?;
         file.try_lock()?;
-        let wal = Wal::initialize_to(file, head.seq, head.binding(), Reach::Handed)?;
+        let (encoded, binding) = head.encoded_with_binding();
+        let wal = Wal::initialize_to(file, head.seq, binding, Reach::Handed)?;
         self.files
-            .publish(&head.id, &head.encode(), &mut self.directory_syncs, barrier)?;
+            .publish(&head.id, &encoded, &mut self.directory_syncs, barrier)?;
         let retired_wal = self.head.wal_name();
-        let retired: Vec<_> = self.head.entries[..take]
-            .iter()
-            .map(|e| e.name(&head.id))
-            .collect();
+        retired.extend(self.head.entries[..take].iter().map(|e| e.name(&head.id)));
         self.file_syncs = self
             .file_syncs
             .saturating_add(2)
             .saturating_add(self.wal.syncs());
         self.head = head;
         self.levels.splice(..take, [level]);
+<<<<<<< HEAD
         if let Some(cache) = &mut self.cache {
             cache.replace_prefix(take, self.levels.len());
         }
+=======
+        self.cache.reset(self.levels.len());
+>>>>>>> origin/master
         self.wal = wal;
         self.delta.clear();
         self.pending = 0;
@@ -841,20 +873,12 @@ impl LiveDb {
     /// Borrow a value from the live delta or its verified level until the next database operation.
     pub fn get_ref(&mut self, key: &[u8]) -> io::Result<Option<&[u8]>> {
         self.check()?;
-        if key.len() > crate::MAX_KEY {
-            return Ok(None);
-        }
-        if let Some(cache) = &mut self.cache
-            && let Some(found) = cache.get(&self.levels, &self.delta, key)?
-        {
-            return Ok(found);
-        }
-        live_levels::get(&mut self.levels, &self.delta, key)
+        live_levels::get(&mut self.levels, &self.delta, &mut self.cache, key)
     }
 
     /// Heap bytes the point-read cache holds, as it charges them.
     pub fn cache_bytes(&self) -> usize {
-        self.cache.as_ref().map_or(0, ReadCache::charged)
+        self.cache.charged()
     }
 
     /// Export all current rows and verify every physical key in a filtered
@@ -864,11 +888,8 @@ impl LiveDb {
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
         self.check()?;
-        if let Some(cache) = &mut self.cache {
-            cache.release();
-        }
-        let mut levels: ArrayVec<_, MAX_LEVELS> = self.levels.iter_mut().collect();
-        live_levels::visit_verified(&mut levels, &self.delta, emit)
+        self.cache.release();
+        live_levels::visit_verified(&mut self.levels, &self.delta, emit)
     }
 
     /// Visit current rows in ascending order between the given bounds.
@@ -879,7 +900,7 @@ impl LiveDb {
         limit: usize,
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
-        self.visit(lower, upper, limit, false, emit)
+        self.visit(Scan::new(lower, upper, false), limit, emit)
     }
 
     /// Visit current rows in descending order, using the same ascending bounds.
@@ -890,23 +911,18 @@ impl LiveDb {
         limit: usize,
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
-        self.visit(lower, upper, limit, true, emit)
+        self.visit(Scan::new(lower, upper, true), limit, emit)
     }
 
     fn visit(
         &mut self,
-        lower: Bound<&[u8]>,
-        upper: Bound<&[u8]>,
+        scan: Scan<'_>,
         limit: usize,
-        reverse: bool,
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
         self.check()?;
-        if let Some(cache) = &mut self.cache {
-            cache.release();
-        }
-        let mut levels: ArrayVec<_, MAX_LEVELS> = self.levels.iter_mut().collect();
-        live_levels::visit(&mut levels, &self.delta, lower, upper, limit, reverse, emit)
+        self.cache.release();
+        live_levels::visit(&mut self.levels, &self.delta, scan, limit, emit)
     }
 }
 

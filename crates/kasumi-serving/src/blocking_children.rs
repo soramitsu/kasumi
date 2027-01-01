@@ -12,10 +12,7 @@ use std::{
     sync::Mutex,
     task::{Context, Poll, Waker},
 };
-use tokio::{
-    sync::oneshot,
-    task::{JoinError, JoinHandle},
-};
+use tokio::{sync::oneshot, task::JoinHandle};
 
 /// How a child that did not produce its value classifies itself.
 pub enum ChildFailure<E> {
@@ -31,7 +28,8 @@ pub enum ChildFailure<E> {
 /// Why a table started nothing.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChildRefused {
-    /// Every slot holds a running child or retained evidence.
+    /// Every slot holds a running child or retained evidence, or the OS
+    /// refused to allocate an independent worker.
     Full,
     /// The process's final drain sealed the table.
     Sealed,
@@ -67,10 +65,91 @@ fn unclaimed<T, E: Into<anyhow::Error>>(
     }
 }
 
+type Undelivered = Option<anyhow::Error>;
+
+/// Preserve an opaque native panic for the drain, without printing its payload.
+#[derive(Debug)]
+pub struct ThreadPanic {
+    _original: Mutex<Box<dyn std::any::Any + Send>>,
+}
+impl fmt::Display for ThreadPanic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("independent blocking child panicked")
+    }
+}
+impl std::error::Error for ThreadPanic {}
+
+pub(super) enum Child<T> {
+    Pool(JoinHandle<T>),
+    Thread {
+        join: Option<std::thread::JoinHandle<T>>,
+        done: oneshot::Receiver<()>,
+    },
+}
+/// Fixed stack allowance for a worker that waits on the async caller.
+pub const INDEPENDENT_WORKER_STACK_BYTES: usize = 2 << 20;
+
+impl<T> Child<T> {
+    pub(super) fn thread(run: impl FnOnce() -> T + Send + 'static) -> std::io::Result<Self>
+    where
+        T: Send + 'static,
+    {
+        let runtime = tokio::runtime::Handle::try_current().ok();
+        let (signal, done) = oneshot::channel();
+        let join = std::thread::Builder::new()
+            .stack_size(INDEPENDENT_WORKER_STACK_BYTES)
+            .spawn(move || {
+                let _signal = signal;
+                let _context = runtime.as_ref().map(tokio::runtime::Handle::enter);
+                run()
+            })?;
+        Ok(Self::Thread {
+            join: Some(join),
+            done,
+        })
+    }
+
+    pub(super) fn is_finished(&self) -> bool {
+        match self {
+            Self::Pool(task) => task.is_finished(),
+            Self::Thread { join, .. } => join
+                .as_ref()
+                .is_some_and(std::thread::JoinHandle::is_finished),
+        }
+    }
+
+    pub(super) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<anyhow::Result<T>> {
+        match self {
+            Self::Pool(task) => Pin::new(task).poll(cx).map_err(Into::into),
+            Self::Thread { join, done } => {
+                // The worker drops the signal on return or unwind. That can
+                // precede std publishing completion by a few instructions.
+                // Never join an active job or poll a completed receiver again.
+                if !join
+                    .as_ref()
+                    .is_some_and(std::thread::JoinHandle::is_finished)
+                {
+                    if done.is_terminated() || Pin::new(done).poll(cx).is_ready() {
+                        cx.waker().wake_by_ref();
+                    }
+                    return Poll::Pending;
+                }
+                let thread = join.take().expect("finished thread still owned");
+                Poll::Ready(thread.join().map_err(|payload| {
+                    ThreadPanic {
+                        _original: Mutex::new(payload),
+                    }
+                    .into()
+                }))
+            }
+        }
+    }
+}
+
 struct Slot {
     // The child returns the failure of an output it could not deliver; a
     // delivered output, and everything it retains, travels to the caller.
-    child: Option<JoinHandle<Option<anyhow::Error>>>,
+    child: Option<Child<Undelivered>>,
     // A caller still claims this child's output. A handle wakes only its
     // latest poller, so that caller alone joins it; a drain waits to be told.
     claimed: bool,
@@ -98,14 +177,14 @@ impl State {
         &mut self,
         component: &'static str,
         index: usize,
-        result: Result<Option<anyhow::Error>, JoinError>,
+        result: anyhow::Result<Undelivered>,
     ) {
         let slot = &mut self.slots[index];
         slot.child = None;
         slot.claimed = false;
         let failure = match result {
             Ok(undelivered) => undelivered,
-            Err(error) => Some(error.into()),
+            Err(error) => Some(error),
         };
         if let Some(error) = failure {
             self.fail(component, index, error);
@@ -175,10 +254,8 @@ impl BlockingChildren {
             };
             let joined = match cx.as_deref_mut() {
                 _ if slot.claimed => Poll::Pending,
-                Some(cx) => Pin::new(child).poll(cx),
-                None if child.is_finished() => {
-                    Pin::new(child).poll(&mut Context::from_waker(Waker::noop()))
-                }
+                Some(cx) => child.poll(cx),
+                None if child.is_finished() => child.poll(&mut Context::from_waker(Waker::noop())),
                 None => Poll::Pending,
             };
             match joined {
@@ -199,6 +276,39 @@ impl BlockingChildren {
         T: Send + 'static,
         E: Into<anyhow::Error> + Send + 'static,
     {
+        self.start_with(|deliver| {
+            Ok(Child::Pool(tokio::task::spawn_blocking(move || {
+                deliver.send(run()).err().and_then(unclaimed)
+            })))
+        })
+    }
+
+    /// For a job that can wait for an async provider which itself needs
+    /// Tokio's blocking pool. Charge the same bounded table and retain the
+    /// actual OS handle through completion, even after caller cancellation.
+    pub fn start_thread<T, E>(
+        &self,
+        run: impl FnOnce() -> Result<T, ChildFailure<E>> + Send + 'static,
+    ) -> Result<Call<'_, T, E>, ChildRefused>
+    where
+        T: Send + 'static,
+        E: Into<anyhow::Error> + Send + 'static,
+    {
+        self.start_with(|deliver| {
+            Child::thread(move || deliver.send(run()).err().and_then(unclaimed))
+        })
+    }
+
+    fn start_with<T, E>(
+        &self,
+        spawn: impl FnOnce(
+            oneshot::Sender<Result<T, ChildFailure<E>>>,
+        ) -> std::io::Result<Child<Undelivered>>,
+    ) -> Result<Call<'_, T, E>, ChildRefused>
+    where
+        T: Send + 'static,
+        E: Into<anyhow::Error> + Send + 'static,
+    {
         let mut state = self.state();
         if state.sealed {
             return Err(ChildRefused::Sealed);
@@ -212,13 +322,9 @@ impl BlockingChildren {
         let (deliver, output) = oneshot::channel();
         // Installed under the table's lock: no drain can observe an accepted
         // child before its exact handle is in custody.
+        let child = spawn(deliver).map_err(|_| ChildRefused::Full)?;
         state.slots[index] = Slot {
-            child: Some(tokio::task::spawn_blocking(move || {
-                // A caller that already left cannot take the output. The child
-                // destroys it here, so nothing it retains (a charge, a work
-                // registration) waits for a drain, and keeps its failure.
-                deliver.send(run()).err().and_then(unclaimed)
-            })),
+            child: Some(child),
             claimed: true,
             failed: false,
         };
@@ -280,7 +386,7 @@ impl<T, E: Into<anyhow::Error>> Call<'_, T, E> {
                 .child
                 .as_mut()
                 .expect("a claimed child is joined only by its caller");
-            let Poll::Ready(result) = Pin::new(child).poll(cx) else {
+            let Poll::Ready(result) = child.poll(cx) else {
                 return Poll::Pending;
             };
             self.joined = true;

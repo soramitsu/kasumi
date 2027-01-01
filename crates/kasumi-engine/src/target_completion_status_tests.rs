@@ -87,6 +87,12 @@ fn status_requires_distinct_later_control_identity_and_exact_original_attempt() 
     let mut changed = original.clone();
     changed.status_intent.control_incarnation = uuid::Uuid::from_u128(333);
     assert!(changed.validate().is_err());
+    let mut changed = original.clone();
+    changed.status_intent.request_sha256 = "00".repeat(32);
+    assert!(changed.validate().is_err());
+    let mut changed = original.clone();
+    changed.status_intent.accepted_at_ms = changed.status_intent.original_credential_expires_at_ms;
+    assert!(changed.validate().is_err());
     let mut changed = original;
     changed.observed_revision = changed.attempt.revision - 1;
     assert!(changed.validate().is_err());

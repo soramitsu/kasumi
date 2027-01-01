@@ -1,7 +1,10 @@
 use crate::KasumiLifecycleClient;
 use crate::{
     ClientError, KasumiClientConfig,
-    installed_pool::{InstalledPool, RoutedClient},
+    installed_pool::{
+        Dispatch::{ObservePhase, Resolve, Retry},
+        InstalledPool, RoutedClient,
+    },
 };
 use kasumi_serving::{ControlTrust, VerifiedControlChange, VerifiedControlIntent};
 use kasumi_transport::credentials::CredentialSource;
@@ -47,19 +50,20 @@ impl KasumiLifecyclePool {
         request: &LifecycleControlCommand,
         timeout: Duration,
     ) -> std::result::Result<WriteReceipt, ClientError> {
-        let reference = ReadLifecycleStatus {
-            command_id: command_id(request),
-            expected_incarnation: self.incarnation,
-        };
+        let expected_incarnation = self.incarnation;
         self.inner
-            .request_with_resolution(
+            .request_with_probe(
                 timeout,
-                |client, bearer| {
-                    let reference = reference.clone();
-                    let request = request.clone();
+                Resolve,
+                request,
+                |client, bearer, request| {
+                    let reference = ReadLifecycleStatus {
+                        command_id: command_id(request),
+                        expected_incarnation,
+                    };
                     Box::pin(async move {
                         match client.read_status(bearer, &reference).await {
-                            Ok(status) => resolved(&request, &status),
+                            Ok(status) => resolved(request, &status),
                             // The initial installation has no status object yet.
                             // This endpoint has still performed its quorum barrier.
                             Err(ClientError::Transport(status))
@@ -72,10 +76,7 @@ impl KasumiLifecyclePool {
                         }
                     })
                 },
-                |client, bearer| {
-                    let request = request.clone();
-                    Box::pin(async move { client.execute(bearer, &request).await })
-                },
+                |client, bearer, request| Box::pin(client.execute(bearer, request)),
             )
             .await
     }
@@ -95,9 +96,8 @@ impl KasumiLifecyclePool {
         timeout: Duration,
     ) -> std::result::Result<SignedTargetWriterObservation, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let challenge = challenge.clone();
-                Box::pin(async move { client.observe_writer(bearer, &challenge, refresh).await })
+            .request(timeout, Retry, challenge, |client, bearer, challenge| {
+                Box::pin(client.observe_writer(bearer, challenge, refresh))
             })
             .await
     }
@@ -107,8 +107,8 @@ impl KasumiLifecyclePool {
         timeout: Duration,
     ) -> std::result::Result<VerifiedControlIntent, ClientError> {
         self.inner
-            .observe_phase(timeout, |client, bearer| {
-                Box::pin(async move { client.observe_intent(bearer, id).await })
+            .request(timeout, ObservePhase, &id, |client, bearer, &id| {
+                Box::pin(client.observe_intent(bearer, id))
             })
             .await
     }
@@ -119,9 +119,8 @@ impl KasumiLifecyclePool {
         timeout: Duration,
     ) -> std::result::Result<VerifiedControlChange, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let partition = partition.to_owned();
-                Box::pin(async move { client.observe_change(bearer, id, &partition).await })
+            .request(timeout, Retry, partition, |client, bearer, partition| {
+                Box::pin(client.observe_change(bearer, id, partition))
             })
             .await
     }
@@ -135,13 +134,8 @@ impl KasumiLifecyclePool {
         timeout: Duration,
     ) -> std::result::Result<crate::CurrentControlTopology, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let principal = principal.to_owned();
-                Box::pin(async move {
-                    client
-                        .observe_topology(bearer, &principal, maximum_lifetime_ms)
-                        .await
-                })
+            .request(timeout, Retry, principal, |client, bearer, principal| {
+                Box::pin(client.observe_topology(bearer, principal, maximum_lifetime_ms))
             })
             .await
     }
@@ -154,11 +148,10 @@ impl KasumiLifecyclePool {
         timeout: Duration,
     ) -> std::result::Result<crate::CurrentControlTopologyRelease, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let principal = principal.to_owned();
+            .request(timeout, Retry, principal, |client, bearer, principal| {
                 Box::pin(async move {
                     let original = client
-                        .observe_topology(bearer, &principal, maximum_lifetime_ms)
+                        .observe_topology(bearer, principal, maximum_lifetime_ms)
                         .await?;
                     client.release_topology(bearer, &original).await
                 })
@@ -171,9 +164,8 @@ impl KasumiLifecyclePool {
         timeout: Duration,
     ) -> std::result::Result<LifecycleStatus, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let request = request.clone();
-                Box::pin(async move { client.read_status(bearer, &request).await })
+            .request(timeout, Retry, request, |client, bearer, request| {
+                Box::pin(client.read_status(bearer, request))
             })
             .await
     }

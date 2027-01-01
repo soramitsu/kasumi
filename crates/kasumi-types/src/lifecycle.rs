@@ -1,7 +1,7 @@
 //! Closed lifecycle control commitments. Serialized records are facts, never
 //! live execution grants; cryptographic verification is a separate boundary.
 use crate::{
-    Error, ErrorCode, FullBackupCheckpoint, Policy, Result, validate_name, validate_sha256,
+    FullBackupCheckpoint, Policy, Result, invalid, require, validate_name, validate_sha256,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,17 +11,6 @@ pub const MAX_CONTROL_PARTITIONS: usize = 1024;
 pub const MAX_LIFECYCLE_STATE_BYTES: usize = 8 << 20;
 pub const MAX_LIFECYCLE_INTENTS: usize = 10_000;
 pub const MAX_CONTROL_CHANGES: usize = 1024;
-
-fn invalid(message: &str) -> Error {
-    Error::new(ErrorCode::InvalidArgument, message)
-}
-fn require(condition: bool, message: &str) -> Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(invalid(message))
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -262,6 +251,27 @@ pub struct LifecycleIntent {
     pub original_credential_expires_at_ms: u64,
     pub accepted_at_ms: u64,
     pub revision: u64,
+}
+impl LifecycleIntent {
+    pub(super) fn is_later_command_than(&self, original: &Self) -> bool {
+        self.control_incarnation == original.control_incarnation
+            && self.revision > original.revision
+            && self.request.command_id != original.request.command_id
+    }
+
+    pub(super) fn is_same_or_later_command(&self, original: &Self) -> bool {
+        self == original || self.is_later_command_than(original)
+    }
+
+    pub(super) fn allows_dispatch_until(&self, deadline_ms: u64) -> bool {
+        self.accepted_at_ms < deadline_ms && deadline_ms <= self.original_credential_expires_at_ms
+    }
+
+    pub(super) fn admits_dispatch(&self, admitted_at_ms: u64, deadline_ms: u64) -> bool {
+        self.accepted_at_ms <= admitted_at_ms
+            && admitted_at_ms < deadline_ms
+            && deadline_ms <= self.original_credential_expires_at_ms
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

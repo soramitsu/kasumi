@@ -27,7 +27,8 @@
 use super::maintenance::{Census, MaintenanceBudget, MaintenanceProgress, Measurement, can_mutate};
 use super::*;
 use crate::directory::{
-    DirectoryBackend, DirectoryCursor, DirectoryLeaf, DirectoryWalker, MAX_DIRECTORY_LEAF_RECORDS,
+    DirectoryBackend, DirectoryCursor, DirectoryLeaf, DirectoryPackPlan, DirectoryWalker,
+    MAX_DIRECTORY_LEAF_RECORDS,
 };
 use crate::reclaim::WALK_WORK_PER_UNIT;
 use crate::root::{CompactionCursor, CompactionPhase, CompactionRecord};
@@ -59,6 +60,13 @@ const KEPT_SPAN_PER_SEGMENT: u64 = 8;
 struct Cutoff {
     segment: u64,
     arena: u64,
+}
+
+/// Both edits can log a directory-only batch. The plan determines which
+/// paths to reserve and how to rewrite them.
+enum MaintenanceEdit<'a, 'leaf> {
+    Rewrite(&'leaf DirectoryLeaf, &'a mut LeafWork<'leaf>),
+    Pack(&'a DirectoryPackPlan),
 }
 
 /// Volatile mirror of the durable record's progress plus the Idle census.
@@ -678,7 +686,7 @@ impl DiskState {
             if !can_mutate(budget, progress) {
                 return Ok(false);
             }
-            self.maintain_leaf(&leaf, &mut plan, cursor)?;
+            self.maintain(MaintenanceEdit::Rewrite(&leaf, &mut plan), (0, cursor, 0))?;
             progress.mutations += 1;
             progress.relocated_bytes += plan.copied_bytes;
             self.maintenance.relocated_bytes = self
@@ -808,19 +816,9 @@ impl DiskState {
         self.compact.density = Density::default();
     }
 
-    fn maintain_leaf(
-        &mut self,
-        leaf: &DirectoryLeaf,
-        plan: &mut LeafWork<'_>,
-        cursor: CompactionCursor,
-    ) -> Result<(), CoreError> {
-        catch_unwind(AssertUnwindSafe(|| self.maintain_inner(leaf, plan, cursor)))
-            .unwrap_or_else(|panic| Err(CoreError::unknown_commit(CorePanic::new(panic))))
-    }
-
     /// Reserve the batch's complete space plan like `prepare_commit`. A refusal
     /// stops before any effect; the caller settles the returned plan.
-    pub(super) fn reserve_maintenance_space(
+    fn reserve_maintenance_space(
         &self,
         operations: &[MaintenanceOp<'_>],
         edits: usize,
@@ -863,33 +861,48 @@ impl DiskState {
         Ok(plan)
     }
 
+    fn maintain(
+        &mut self,
+        edit: MaintenanceEdit<'_, '_>,
+        cursor: (u8, CompactionCursor, u64),
+    ) -> Result<(), CoreError> {
+        catch_unwind(AssertUnwindSafe(|| self.maintain_inner(edit, cursor)))
+            .unwrap_or_else(|panic| Err(CoreError::unknown_commit(CorePanic::new(panic))))
+    }
+
     fn maintain_inner(
         &mut self,
-        leaf: &DirectoryLeaf,
-        plan: &mut LeafWork<'_>,
-        cursor: CompactionCursor,
+        mut edit: MaintenanceEdit<'_, '_>,
+        cursor: (u8, CompactionCursor, u64),
     ) -> Result<(), CoreError> {
-        // Hold abort/read workspace before any private effects. The leaf, key
-        // cursor and descriptor vectors already own independent admissions.
+        // Hold abort/read workspace before any private effects. The plans
+        // already own independent admissions.
         let workspace = self
             .owner
             .admission
             .reserve_workspace(segment::maintenance_workspace_bytes() + LEASE_ALLOWANCE as u64)
             .map(NativeResidentLease::new)?;
-        let mut directory_workspace =
-            DirectoryWriteWorkspace::for_leaf_rewrite(self.owner.admission.clone())?;
-        // The rewrite replaces the leaf's whole path; record it before any
-        // effect. Relocated values need no record: their old locations share
-        // the moved payloads and leave with their segment's reclamation.
-        let publication = self.prepare_maintenance_publication(1)?;
+        let (mut directory_workspace, paths, operations) = match &edit {
+            MaintenanceEdit::Rewrite(_, plan) => (
+                DirectoryWriteWorkspace::for_leaf_rewrite(self.owner.admission.clone())?,
+                1,
+                plan.operations.as_slice(),
+            ),
+            MaintenanceEdit::Pack(_) => (
+                DirectoryWriteWorkspace::for_pack(self.owner.admission.clone())?,
+                2,
+                &[MaintenanceOp::DirectoryOnly][..],
+            ),
+        };
+        // Record each path before any effect. Relocated values share the moved
+        // payloads and their old locations leave with segment reclamation.
+        let publication = self.prepare_maintenance_publication(paths)?;
         let witness = self.selection_witness();
-        // A leaf rewrite replaces fixed-size locations: one edit's path.
-        let space = self.reserve_maintenance_space(&plan.operations, 1)?;
-        let mut roll = Roll(self.owner.clone());
+        let space = self.reserve_maintenance_space(operations, paths)?;
         let prepared = match self.writer.prepare_maintenance(
             self.owner.backend.as_ref(),
-            &plan.operations,
-            &mut roll,
+            operations,
+            &mut Roll(self.owner.clone()),
         ) {
             Ok(prepared) => prepared,
             Err(original) if !self.writer.is_fenced() => {
@@ -901,34 +914,26 @@ impl DiskState {
             Err(original) => return Err(original),
         };
         self.owner.check()?;
-        if prepared.values().len() != plan.operations.len() {
-            return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
-                "maintenance location count differs",
-            )));
-        }
-        for (&index, &destination) in plan.indices.iter().zip(prepared.values()) {
-            plan.replacements[index] = Some(destination.ok_or(CoreError::new(
-                crate::CoreErrorCause::Corrupt("maintenance relocation has no location"),
-            ))?);
+        if let MaintenanceEdit::Rewrite(_, plan) = &mut edit {
+            plan.set_destinations(prepared.values())?;
         }
         let fresh = self.arena.append_floor();
-        let untracked = self.pages.maintenance_private_view();
-        let recording = publication
-            .as_ref()
-            .map(|publication| self.pages.recording_private_view(&publication.superseded));
-        let private: &dyn DirectoryBackend = match &recording {
-            Some(recording) => recording,
-            None => &untracked,
+        let private = match &publication {
+            Some(publication) => self.pages.recording_private_view(&publication.superseded),
+            None => self.pages.maintenance_private_view(),
         };
         let result = (|| {
             self.begin_maintenance_record(publication.as_ref(), fresh)?;
-            let mut mutator = DirectoryMutator::new(private, &mut directory_workspace)?;
-            let root = mutator.rewrite_leaf(
-                self.selected,
-                prepared.batch_seq(),
-                leaf,
-                &plan.replacements,
-            )?;
+            let mut mutator = DirectoryMutator::new(&private, &mut directory_workspace)?;
+            let generation = prepared.batch_seq();
+            let root = match &edit {
+                MaintenanceEdit::Rewrite(leaf, plan) => {
+                    mutator.rewrite_leaf(self.selected, generation, leaf, &plan.replacements)?
+                }
+                MaintenanceEdit::Pack(plan) => {
+                    mutator.pack_pair(self.selected, generation, plan)?
+                }
+            };
             mutator.finish(root)
         })();
         drop(directory_workspace);
@@ -950,38 +955,42 @@ impl DiskState {
                 return Err(error);
             }
         };
-        self.finish_maintenance(witness, prepared, root, workspace, &space, (0, cursor, 0))?;
-        let retained = (|| {
-            for (operation, &index) in plan.operations.iter().zip(&plan.indices) {
-                let MaintenanceOp::Relocate {
-                    source, table, key, ..
-                } = operation
-                else {
-                    return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
-                        "relocation plan operation differs",
-                    )));
-                };
-                let destination = plan.replacements[index].ok_or(CoreError::new(
-                    crate::CoreErrorCause::Corrupt("relocation plan destination is missing"),
-                ))?;
-                let identity =
-                    |value| NativeIdentity::value(self.owner.group_id, value, table, key);
-                self.cache
-                    .lock()
-                    .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))?
-                    .copy_relocated(identity(*source)?, identity(destination)?)?;
-            }
-            // Drop the old path no root reaches before retaining the new one.
-            self.reconcile_maintenance(publication)?;
-            self.warm_maintenance_pages(root, fresh)
-        })();
-        retained.map_err(|error: CoreError| error.into_unknown_commit())?;
+        self.finish_maintenance(witness, prepared, root, workspace, &space, cursor)?;
+        if let MaintenanceEdit::Rewrite(_, plan) = edit {
+            self.copy_relocated(plan)
+                .map_err(CoreError::into_unknown_commit)?;
+        }
+        // Drop the old paths no root reaches before retaining the new ones.
+        self.reconcile_maintenance(publication)
+            .and_then(|()| self.warm_maintenance_pages(root, fresh))
+            .map_err(CoreError::into_unknown_commit)
+    }
+
+    fn copy_relocated(&self, plan: &LeafWork<'_>) -> Result<(), CoreError> {
+        for (operation, &index) in plan.operations.iter().zip(&plan.indices) {
+            let MaintenanceOp::Relocate {
+                source, table, key, ..
+            } = operation
+            else {
+                return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
+                    "relocation plan operation differs",
+                )));
+            };
+            let destination = plan.replacements[index].ok_or(CoreError::new(
+                crate::CoreErrorCause::Corrupt("relocation plan destination is missing"),
+            ))?;
+            let identity = |value| NativeIdentity::value(self.owner.group_id, value, table, key);
+            self.cache
+                .lock()
+                .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))?
+                .copy_relocated(identity(*source)?, identity(destination)?)?;
+        }
         Ok(())
     }
 
     /// Commit a prepared maintenance batch and install it through the
     /// selection funnel with its in-phase cursor, then settle its space.
-    pub(super) fn finish_maintenance(
+    fn finish_maintenance(
         &mut self,
         witness: SelectionWitness,
         prepared: segment::PreparedBatch,
@@ -1022,7 +1031,7 @@ impl DiskState {
     }
 
     /// Retain the pages `root`'s publication appended at or above `fresh`.
-    pub(super) fn warm_maintenance_pages(
+    fn warm_maintenance_pages(
         &self,
         root: DirectoryRoot,
         fresh: AppendFloor,
@@ -1054,6 +1063,20 @@ struct LeafWork<'a> {
 }
 
 impl<'a> LeafWork<'a> {
+    fn set_destinations(&mut self, values: &[Option<ValueLocation>]) -> Result<(), CoreError> {
+        if values.len() != self.operations.len() {
+            return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
+                "maintenance location count differs",
+            )));
+        }
+        for (&index, &destination) in self.indices.iter().zip(values) {
+            self.replacements[index] = Some(destination.ok_or(CoreError::new(
+                crate::CoreErrorCause::Corrupt("maintenance relocation has no location"),
+            ))?);
+        }
+        Ok(())
+    }
+
     fn new(
         leaf: &'a DirectoryLeaf,
         cutoff: Cutoff,

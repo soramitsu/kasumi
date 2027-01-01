@@ -47,6 +47,7 @@ const ICONS = {
   refresh: "M20 11a8 8 0 0 0-14.3-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14.3 4l1.7-2M20 20v-5h-5",
   add: "M12 5v14M5 12h14",
   next: "m9 5 7 7-7 7",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
 };
 export const icon = (name) => s("svg", { class: "icon", viewBox: "0 0 24 24", "aria-hidden": "true" }, s("path", { d: ICONS[name] }));
 
@@ -55,6 +56,17 @@ export const button = (label, onclick, { kind = "plain", mark, ...rest } = {}) =
 
 export const badge = (state, label) => h("span", { class: `badge badge--${state}` }, icon(state === "off" ? "wait" : state), label);
 export const code = (value) => h("code", {}, value);
+
+function copier(value, label) {
+  const node = h("button", { type: "button", class: "icon-button icon-button--small", "aria-label": label, title: label, onclick: async () => {
+    try { await navigator.clipboard.writeText(value); } catch { return toast("bad", "The browser did not allow copying."); }
+    node.replaceChildren(icon("good")); node.setAttribute("aria-label", "Copied");
+    setTimeout(() => { node.replaceChildren(icon("copy")); node.setAttribute("aria-label", label); }, 1500);
+  } }, icon("copy"));
+  return node;
+}
+/** An identifier with a button that copies it. */
+export const ident = (value, name = "ID") => h("span", { class: "id" }, code(value), copier(value, `Copy the ${name}`));
 
 export function field(label, input, hint) {
   const id = `f${crypto.randomUUID()}`;
@@ -74,9 +86,17 @@ export function toggle(label, checked, onchange, disabled = false) {
     h("span", { class: "toggle__track", "aria-hidden": "true" }), h("span", {}, label));
 }
 
-export function table(caption, columns, rows, { empty = "Nothing here yet.", open } = {}) {
-  const head = h("tr", {}, columns.map(([label, kind]) => h("th", { scope: "col", class: kind }, label)));
-  const body = rows.map((cells, index) => h("tr", { class: open && "is-link", onclick: open && ((event) => event.target.closest("a, button, input") || open(index)) },
+/**
+ * `columns` are [label, class, {sorted, sort}]. `open(index)` makes a row a way
+ * in; `linked` says that its cells already hold a button for the keyboard.
+ */
+export function table(caption, columns, rows, { empty = "Nothing here yet.", open, linked } = {}) {
+  const head = h("tr", {}, columns.map(([label, kind, by]) => h("th", { scope: "col", class: kind, "aria-sort": by?.sorted },
+    by ? h("button", { type: "button", class: "sort", title: `Sort by ${label}`, onclick: by.sort }, label) : label)));
+  const body = rows.map((cells, index) => h("tr", { class: open && "is-link", tabindex: open && !linked && "0",
+    onclick: open && ((event) => event.target.closest("a, button, input") || open(index)),
+    // Unless the key is used up here, it goes on to press the button the dialog focuses.
+    onkeydown: open && ((event) => { if (event.key === "Enter" && event.target === event.currentTarget) { event.preventDefault(); open(index); } }) },
     cells.map((cell, column) => h("td", { class: columns[column][1] }, cell))));
   return h("div", { class: "table", tabindex: "0", role: "region", "aria-label": caption },
     h("table", {}, h("caption", { class: "unseen" }, caption), h("thead", {}, head), h("tbody", {}, body)),
@@ -95,7 +115,7 @@ export function json(value) {
     last = match.index + match[0].length;
   }
   out.append(source.slice(last));
-  return h("pre", { class: "json", tabindex: "0" }, out);
+  return h("div", { class: "json-box" }, h("pre", { class: "json", tabindex: "0" }, out), copier(source, "Copy the JSON"));
 }
 
 /** A changed value as marked lines, with long unchanged stretches folded. */
@@ -119,7 +139,11 @@ export function bytes(value) {
 }
 export const count = (value) => Number.isFinite(value) ? value.toLocaleString("en") : "unknown";
 export const plain = (value) => isRaw(value) ? value.rawJSON : value === null || value === undefined ? "—" : String(value);
-export const time = (ms) => new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
+const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
+export function time(ms) {
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? date.toString() : dateTime.format(date);
+}
 export function until(ms) {
   const minutes = Math.round((ms - Date.now()) / 6e4), format = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
   return Math.abs(minutes) < 90 ? format.format(minutes, "minute") : Math.abs(minutes) < 2880 ? format.format(Math.round(minutes / 60), "hour") : format.format(Math.round(minutes / 1440), "day");
@@ -141,9 +165,12 @@ export function roll(node, value, format = count) {
 }
 
 export function toast(state, message) {
-  const node = h("div", { class: `toast toast--${state}`, role: "status" }, icon(state), h("p", {}, message));
+  const leave = () => { node.classList.add("is-leaving"); setTimeout(() => node.remove(), 400); };
+  const node = h("div", { class: `toast toast--${state}` }, icon(state), h("p", {}, message),
+    h("button", { type: "button", class: "icon-button icon-button--small", "aria-label": "Dismiss", onclick: leave }, icon("close")));
   document.querySelector("#toasts").append(node);
-  setTimeout(() => { node.classList.add("is-leaving"); setTimeout(() => node.remove(), 400); }, 6000);
+  // Bad news waits until somebody has read it.
+  if (state !== "bad") setTimeout(leave, 6000);
 }
 
 /** Close a dialog unless it is sending a change. Says whether it closed. */

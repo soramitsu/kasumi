@@ -155,7 +155,10 @@ fn nodes_clone(nodes: &BTreeMap<u64, ControlNode>) -> Result<u64> {
         },
     )
 }
-fn configured_quote(replication: &crate::runtime::ReplicationConfig) -> Result<u64> {
+fn configured_quote(
+    replication: &crate::runtime::ReplicationConfig,
+    remote: Option<&ControlTopology>,
+) -> Result<u64> {
     let mut total = add(
         tree::<u64, ControlNode>(replication.peers.len())?,
         vector::<(u64, ControlNode)>(replication.peers.len())?,
@@ -164,12 +167,13 @@ fn configured_quote(replication: &crate::runtime::ReplicationConfig) -> Result<u
         // Actual control_nodes performs Url::parse -> Origin (scheme/host
         // clones) -> ascii_serialization. Four complete parser peaks cover the
         // retained normalized endpoint plus these overlapping copies/growth.
+        // Dedicated Control keeps one additional copy in the origin set.
         total = add(
             total,
             add(
                 mul(
                     ControlTopology::endpoint_workspace_bytes(&peer.endpoint)?,
-                    4,
+                    if remote.is_some() { 5 } else { 4 },
                 )?,
                 backing(64)?,
             )?,
@@ -184,6 +188,26 @@ fn configured_quote(replication: &crate::runtime::ReplicationConfig) -> Result<u
         )?;
         for pin in &peer.certificate_pins {
             total = add(total, backing(pin.len())?)?;
+        }
+    }
+    if let Some(remote) = remote {
+        // The combined map keeps exact remote identities. The origin set
+        // compares normalized endpoints and is dropped before publication.
+        let count = replication
+            .peers
+            .len()
+            .checked_add(remote.nodes.len())
+            .ok_or_else(overflow)?;
+        total = add(total, tree::<String, ()>(count)?)?;
+        total = add(total, nodes_clone(&remote.nodes)?)?;
+        for node in remote.nodes.values() {
+            total = add(
+                total,
+                mul(
+                    ControlTopology::endpoint_workspace_bytes(&node.endpoint)?,
+                    4,
+                )?,
+            )?;
         }
     }
     add(total, fixed()?)
@@ -254,13 +278,15 @@ impl Administration {
     pub(super) fn configured_nodes(&self) -> Result<ConfiguredNodes> {
         let selection = ControlPlane::select_local(self.control.local()?)?;
         selection.check_admission(&self.admission)?;
+        let remote = self.config.hosted_control()?.remote_data.as_ref();
         let local = if self.config.replication.is_none() {
+            ensure!(remote.is_none(), "Control replication roster missing");
             Some(self.committed_topology()?)
         } else {
             None
         };
         let quote = if let Some(replication) = &self.config.replication {
-            configured_quote(replication)?
+            configured_quote(replication, remote)?
         } else {
             add(
                 nodes_clone(&local.as_ref().expect("local source").nodes)?,
@@ -271,7 +297,7 @@ impl Administration {
         let result = (|| {
             self.admission.check_release(&work.cancellation)?;
             work.nodes = Some(if let Some(replication) = &self.config.replication {
-                replication.control_nodes()?
+                crate::control_genesis::configured_nodes(replication, remote)?
             } else {
                 local.as_ref().expect("local source").nodes.clone()
             });

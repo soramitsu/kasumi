@@ -72,6 +72,7 @@ import socket
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 
 STATE = "dev-standalone.json"
 STATE_LOCK = "dev-standalone.lock"
@@ -85,17 +86,26 @@ CAFFEINATE = "/usr/bin/caffeinate"
 RESTART_FIRST = 1.0
 RESTART_CAP = 300.0
 RESTART_RESET = 600.0
-# One `kasumid credential watch` per client profile: its process kind, the
-# state key naming the profile, the profile's file name, the watcher's log, and
-# the state key of the profile that renews it when it cannot renew itself. The
-# administrative listener refuses an MCP-audience token, so the Control
-# administrator renews it. The database profile always exists; the others are
-# watched where init made them.
-WATCHERS = (("watcher", "profile", "default.json", "credential.log", None),
-            ("control_watcher", "control_profile", "control.json", "control-credential.log", None),
-            ("operator_watcher", "operator_profile", "operator.json", "operator-credential.log", None),
-            ("mcp_watcher", "mcp_profile", "mcp.json", "mcp-credential.log", "control_profile"))
-WATCHER_KINDS = tuple(kind for kind, *_ in WATCHERS)
+
+
+class Watcher(NamedTuple):
+    """Profile and log names on disk and in the state file."""
+    profile_key: str
+    profile: str
+    log_key: str
+    log: str
+    renewer: str | None = None
+
+
+# The administrative listener refuses an MCP-audience token, so the Control
+# administrator renews it. Other watchers renew their own credentials.
+WATCHERS = {
+    "watcher": Watcher("profile", "default.json", "credential_watch", "credential.log"),
+    "control_watcher": Watcher("control_profile", "control.json", "control_credential_watch", "control-credential.log"),
+    "operator_watcher": Watcher("operator_profile", "operator.json", "operator_credential_watch", "operator-credential.log"),
+    "mcp_watcher": Watcher("mcp_profile", "mcp.json", "mcp_credential_watch", "mcp-credential.log", "control_profile"),
+}
+WATCHER_KINDS = tuple(WATCHERS)
 # The supervisor's processes, in stop order: watchers, server, keep-awake.
 # `stop` signals the supervisor first, so that it restarts nothing.
 CHILDREN = (*WATCHER_KINDS, "server")
@@ -189,10 +199,7 @@ def children(directory):
 
 def log_files(directory):
     return {"server": str(directory / "server.log"),
-            "credential_watch": str(directory / "credential.log"),
-            "control_credential_watch": str(directory / "control-credential.log"),
-            "operator_credential_watch": str(directory / "operator-credential.log"),
-            "mcp_credential_watch": str(directory / "mcp-credential.log"),
+            **{watcher.log_key: str(directory / watcher.log) for watcher in WATCHERS.values()},
             "supervisor": str(directory / "supervisor.log")}
 
 
@@ -224,8 +231,20 @@ def owned(pid, executable, argument):
 
 def watched_profile(state, kind):
     """The profile a watcher of KIND renews: as recorded, else beside the database profile."""
-    key, name = next((key, name) for watcher, key, name, *_ in WATCHERS if watcher == kind)
-    return state.get(key) or str(Path(state["profile"]).with_name(name))
+    watcher = WATCHERS[kind]
+    return state.get(watcher.profile_key) or str(Path(state["profile"]).with_name(watcher.profile))
+
+
+def optional_profiles(state):
+    """Find the profiles init made in addition to the required database profile."""
+    profiles = {}
+    for kind, watcher in WATCHERS.items():
+        if kind == "watcher":
+            continue
+        path = watched_profile(state, kind)
+        if Path(path).exists():
+            profiles[watcher.profile_key] = path
+    return profiles
 
 
 def recorded(state, kind, pid):
@@ -257,7 +276,7 @@ def alive(pid):
     return True
 
 
-def stop_process(entry, kind, wait):
+def stop_process(entry, kind):
     pid = entry.get(kind)
     if pid is None:
         return "absent"
@@ -266,7 +285,7 @@ def stop_process(entry, kind, wait):
     if not recorded(entry, kind, pid):
         return "not_owned"
     os.kill(pid, STOP_SIGNAL[kind])
-    deadline = time.monotonic() + wait
+    deadline = time.monotonic() + PATIENCE[kind]
     while time.monotonic() < deadline:
         if not alive(pid):
             return "stopped"
@@ -282,13 +301,8 @@ def stop_process(entry, kind, wait):
     return "killed"
 
 
-def stop_child(process, kind, wait):
-    """Stop and reap a process this invocation started and still holds."""
-    if process is None:
-        return "absent"
-    if process.poll() is not None:
-        return "exited"
-    process.send_signal(STOP_SIGNAL[kind])
+def wait_child(process, wait):
+    """Reap a child after signalling it, killing it only if the grace period expires."""
     try:
         process.wait(timeout=wait)
         return "stopped"
@@ -334,11 +348,14 @@ def save(directory, state):
         write_state(directory, state)
 
 
-def update_state(directory, changes):
-    """Merge CHANGES into the state file and return the result."""
+def update_state(directory, changes, *, exited=None):
+    """Merge changes and any child exit into the state file under one lock."""
     with state_lock(directory):
         state = read_json(directory / STATE)
         state.update(changes)
+        if exited is not None:
+            kind, status = exited
+            state.setdefault("last_exit", {})[kind] = {"status": status, "at": utc_now()}
         write_state(directory, state)
     return state
 
@@ -386,6 +403,12 @@ class Supervised:
         self.failures = 0  # Consecutive failed runs.
         self.due = 0.0  # time.monotonic() of its next start; None after a clean exit.
 
+    def schedule_restart(self):
+        self.failures += 1
+        delay = restart_delay(self.failures)
+        self.due = time.monotonic() + delay
+        return delay
+
 
 def supervised(state, directory, supervisor_pid):
     """The processes the supervisor of STATE runs, in start order."""
@@ -396,11 +419,12 @@ def supervised(state, directory, supervisor_pid):
         # releases the assertion when the supervisor exits, even if killed.
         entries.append(Supervised("keep_awake", [CAFFEINATE, "-i", "-s", "-w", supervisor_pid], None))
     entries.append(Supervised("server", [kasumid, "serve", state["configuration"]], directory / "server.log"))
-    for kind, key, _, log, renewer in WATCHERS:
-        if state.get(key) and (renewer is None or state.get(renewer)):
+    for kind, watcher in WATCHERS.items():
+        profile, renewer = state.get(watcher.profile_key), watcher.renewer
+        if profile and (renewer is None or state.get(renewer)):
             renewing = [] if renewer is None else [state[renewer]]
-            entries.append(Supervised(kind, [kasumid, "credential", "watch", state[key], *renewing],
-                                      directory / log))
+            entries.append(Supervised(kind, [kasumid, "credential", "watch", profile, *renewing],
+                                      directory / watcher.log))
     return entries
 
 
@@ -421,34 +445,17 @@ class Supervisor:
     def record(self, changes, exited=None):
         """Merge CHANGES into the state file; a failed write is logged, not fatal."""
         try:
-            with state_lock(self.directory):
-                state = read_json(self.directory / STATE)
-                state.update(changes)
-                if exited is not None:
-                    kind, status = exited
-                    state.setdefault("last_exit", {})[kind] = {"status": status, "at": utc_now()}
-                write_state(self.directory, state)
+            update_state(self.directory, changes, exited=exited)
         except (OSError, ValueError) as error:
             announce("WARN", "could not update the state file", error=str(error))
 
-    def schedule(self, entry):
-        """Back off before the next start after a failed run or start."""
-        entry.failures += 1
-        delay = restart_delay(entry.failures)
-        entry.due = time.monotonic() + delay
-        return delay
-
     def launch(self, entry):
         try:
-            if entry.log is None:
-                entry.process = subprocess.Popen(entry.command, stdin=subprocess.DEVNULL,
-                                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            else:
-                with open(entry.log, "ab") as log:
-                    entry.process = subprocess.Popen(entry.command, stdin=subprocess.DEVNULL,
-                                                     stdout=log, stderr=log)
+            output = contextlib.nullcontext(subprocess.DEVNULL) if entry.log is None else open(entry.log, "ab")
+            with output as log:
+                entry.process = subprocess.Popen(entry.command, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         except OSError as error:
-            delay = self.schedule(entry)
+            delay = entry.schedule_restart()
             announce("ERROR", "could not start supervised process; retrying", process=entry.kind,
                      error=str(error), restart_in_seconds=delay, consecutive_failures=entry.failures)
             return
@@ -466,12 +473,13 @@ class Supervisor:
                 continue
             pid, returncode = entry.process.pid, entry.process.returncode
             ran = round(time.monotonic() - entry.started, 1)
+            status = exit_status(returncode)
             entry.process = None
             if entry.kind in CHILDREN:
-                self.record({entry.kind: None}, exited=(entry.kind, exit_status(returncode)))
+                self.record({entry.kind: None}, exited=(entry.kind, status))
             if self.stopping is not None:
                 announce("INFO", "supervised process exited while stopping", process=entry.kind, pid=pid,
-                         status=exit_status(returncode), ran_seconds=ran)
+                         status=status, ran_seconds=ran)
                 continue
             # caffeinate -w exits by itself only once the supervisor has exited.
             if returncode == 0 and entry.kind != "keep_awake":
@@ -483,9 +491,9 @@ class Supervisor:
                 continue
             if ran >= RESTART_RESET:
                 entry.failures = 0
-            delay = self.schedule(entry)
+            delay = entry.schedule_restart()
             announce("WARN", "supervised process exited; restarting", process=entry.kind, pid=pid,
-                     status=exit_status(returncode), ran_seconds=ran, restart_in_seconds=delay,
+                     status=status, ran_seconds=ran, restart_in_seconds=delay,
                      consecutive_failures=entry.failures)
 
     def timeout(self):
@@ -534,13 +542,7 @@ class Supervisor:
                 entry.process.send_signal(STOP_SIGNAL[entry.kind])
             deadline = time.monotonic() + max((PATIENCE[entry.kind] for entry in running), default=0)
             for entry in running:
-                try:
-                    entry.process.wait(timeout=max(0.0, deadline - time.monotonic()))
-                    outcome = "stopped"
-                except subprocess.TimeoutExpired:
-                    entry.process.kill()
-                    entry.process.wait()
-                    outcome = "killed"
+                outcome = wait_child(entry.process, max(0.0, deadline - time.monotonic()))
                 announce("INFO", "supervised process stopped", process=entry.kind, pid=entry.process.pid,
                          outcome=outcome, status=exit_status(entry.process.returncode))
                 entry.process = None
@@ -583,15 +585,21 @@ def require_supervising(directory, supervisor):
         raise ValueError(f"kasumid serve exited with {exited['status']}; see server.log")
 
 
-def abandon(directory, supervisor):
-    """Stop what a failed start or resume launched."""
-    if supervisor is not None:
-        stop_child(supervisor, "supervisor", PATIENCE["supervisor"])
+def abandon(directory, supervisor, error, *, remove):
+    """Stop a failed launch and preserve its diagnostics. Only start owns a fresh directory."""
+    if supervisor is not None and supervisor.poll() is None:
+        supervisor.send_signal(STOP_SIGNAL["supervisor"])
+        wait_child(supervisor, PATIENCE["supervisor"])
     # The supervisor stops its own processes; these remain only if it had to be killed.
     with contextlib.suppress(OSError, ValueError, KeyError):
         state = read_json(directory / STATE)
         for kind in CHILDREN:
-            stop_process(state, kind, PATIENCE[kind])
+            stop_process(state, kind)
+    tail = log_tail(directory / "server.log")
+    if remove:
+        shutil.rmtree(directory)
+    if isinstance(error, ValueError) and tail:
+        raise ValueError(f"{error}\nserver.log ends:\n{tail}") from error
 
 
 def with_definition_defaults(definition):
@@ -647,8 +655,7 @@ def start(arguments):
                     "--tenant", TENANT], env=environment)
         require(init.returncode == 0, "kasumid init failed: " + init.stderr.decode(errors="replace")[-2000:])
         profile = Path(state["profile"])
-        update_state(directory, {key: str(installation / "profiles" / name) for _, key, name, *_ in WATCHERS[1:]
-                                 if (installation / "profiles" / name).exists()})
+        update_state(directory, optional_profiles(state))
         supervisor = launch_supervisor(directory)
         update_state(directory, {"supervisor": supervisor.pid})
         deadline = time.monotonic() + arguments.ready_timeout
@@ -686,12 +693,7 @@ def start(arguments):
             "collections": names,
         })
     except BaseException as error:
-        abandon(directory, supervisor)
-        tail = log_tail(directory / "server.log")
-        # The directory holds keys and tokens, and nothing started here still runs.
-        shutil.rmtree(directory)
-        if isinstance(error, ValueError) and tail:
-            raise ValueError(f"{error}\nserver.log ends:\n{tail}") from error
+        abandon(directory, supervisor, error, remove=True)
         raise
     return state
 
@@ -709,12 +711,12 @@ def stop(arguments):
     running = [kind for kind in RECORDED if state.get(kind) is not None and alive(state[kind])]
     strangers = [kind for kind in running if not recorded(state, kind, state[kind])]
     require(not strangers, f"refusing to signal processes this script did not start: {strangers}")
-    result = {"directory": str(directory), "supervisor": stop_process(state, "supervisor", PATIENCE["supervisor"])}
+    result = {"directory": str(directory), "supervisor": stop_process(state, "supervisor")}
     # A supervisor stops its own processes and clears them; any left (for
     # example after it was killed) are stopped here.
     latest = read_json(directory / STATE)
     for kind in CHILDREN:
-        outcome = stop_process({**latest, kind: latest.get(kind) or state.get(kind)}, kind, PATIENCE[kind])
+        outcome = stop_process({**latest, kind: latest.get(kind) or state.get(kind)}, kind)
         result[kind] = "stopped" if outcome in ("absent", "exited") and kind in running else outcome
     require("not_owned" not in result.values(), f"refusing to signal processes this script did not start: {result}")
     if arguments.remove:
@@ -738,9 +740,7 @@ def resume(arguments):
     require(not running, f"{', '.join(running)} still running; stop {directory} first")
     if "ports" in state:
         require_free(state["ports"])  # Held by an unrecorded kasumid, for example.
-    for kind, key, *_ in WATCHERS[1:]:
-        if Path(watched_profile(state, kind)).exists():
-            changes[key] = watched_profile(state, kind)
+    changes.update(optional_profiles(state))
     update_state(directory, changes)
     supervisor = None
     try:
@@ -755,10 +755,7 @@ def resume(arguments):
             require(time.monotonic() < deadline, "the supervisor did not start kasumid serve; see supervisor.log")
             time.sleep(0.1)
     except BaseException as error:
-        abandon(directory, supervisor)
-        tail = log_tail(directory / "server.log")
-        if isinstance(error, ValueError) and tail:
-            raise ValueError(f"{error}\nserver.log ends:\n{tail}") from error
+        abandon(directory, supervisor, error, remove=False)
         raise
 
 

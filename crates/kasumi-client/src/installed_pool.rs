@@ -4,7 +4,7 @@ use crate::{ClientError, KasumiClientConfig};
 use kasumi_clock::{LeaseClock, SystemLeaseClock};
 use kasumi_transport::credentials::{CredentialSource, token};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     future::Future,
     pin::Pin,
     sync::Arc,
@@ -15,10 +15,14 @@ use tokio::time::Instant;
 pub(crate) type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, ClientError>> + Send + 'a>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Dispatch {
+pub(crate) enum Dispatch {
     Retry,
+    /// Only a full pass of explicit refusals settles a callback's absence.
     ObservePhase,
+    /// A lost response must return to the caller without a second dispatch.
     Once,
+    /// Check the original receipt before dispatch and after any ambiguous
+    /// outcome. Even a fresh absence cannot authorize a second effect.
     Resolve,
 }
 
@@ -37,6 +41,59 @@ pub(crate) fn attempt_slice(remaining: Duration, untried: usize) -> Duration {
     (remaining / untried.max(1) as u32)
         .max(Duration::from_millis(1))
         .min(remaining)
+}
+
+pub(crate) enum PoolKind {
+    Native,
+    Authority,
+    Recovery,
+}
+
+impl PoolKind {
+    /// Check all installed routes before choosing the first member.
+    pub(crate) fn validate(
+        self,
+        endpoints: &BTreeMap<u64, KasumiClientConfig>,
+    ) -> anyhow::Result<u64> {
+        let (invalid_members, invalid_endpoint) = match self {
+            Self::Native => (
+                "native pool requires one to 64 installed member IDs",
+                "invalid or duplicate native member endpoint",
+            ),
+            Self::Authority => (
+                "authority requires one to 64 installed nonzero member IDs",
+                "invalid or duplicate authority member endpoint",
+            ),
+            Self::Recovery => (
+                "recovery routing requires one to 64 installed nonzero member IDs",
+                "invalid or duplicate installed recovery member",
+            ),
+        };
+        anyhow::ensure!(
+            (1..=64).contains(&endpoints.len()) && !endpoints.contains_key(&0),
+            invalid_members
+        );
+        let (&first, config) = endpoints.first_key_value().unwrap();
+        let certificate = config.identity.certificate_pin();
+        let mut origins = BTreeSet::new();
+        for config in endpoints.values() {
+            let url = url::Url::parse(&config.endpoint)?;
+            let pins = config.server_certificate_pins.len();
+            let within_limits = match self {
+                Self::Recovery => config.endpoint.len() <= 2048 && pins <= 8,
+                Self::Native | Self::Authority => true,
+            };
+            anyhow::ensure!(
+                within_limits
+                    && crate::profile::is_https_origin(&url)
+                    && pins > 0
+                    && config.identity.certificate_pin() == certificate
+                    && origins.insert(url),
+                invalid_endpoint
+            );
+        }
+        Ok(first)
+    }
 }
 
 /// Installed member clients, kept across attempts and invocations. A connect
@@ -80,39 +137,66 @@ impl<C: RoutedClient> Connections<C> {
             connecting: BTreeMap::new(),
         }
     }
-    pub(crate) fn members(&self) -> Vec<u64> {
-        self.endpoints.keys().copied().collect()
+    pub(crate) fn members_from(&self, preferred: u64) -> Vec<u64> {
+        let mut members: Vec<_> = self.endpoints.keys().copied().collect();
+        let index = members.iter().position(|id| *id == preferred).unwrap();
+        members.rotate_left(index);
+        members
     }
     pub(crate) fn contains(&self, member: u64) -> bool {
         self.endpoints.contains_key(&member)
     }
     /// The member's client, waiting for its connect until `end` at most.
     pub(crate) async fn client(&mut self, member: u64, end: Instant) -> Connected<'_, C> {
-        if !self.clients.contains_key(&member) {
-            let connecting = self.connecting.entry(member).or_insert_with(|| {
-                let config = self.endpoints[&member].clone();
-                let context = self.context.clone();
-                Connecting(tokio::spawn(
-                    async move { C::connect(&config, context).await },
-                ))
-            });
-            let Ok(connected) = tokio::time::timeout_at(end, &mut connecting.0).await else {
-                return Connected::Pending;
-            };
-            self.connecting.remove(&member);
-            match connected {
-                Ok(Ok(client)) => {
-                    self.clients.insert(member, client);
-                }
-                Ok(Err(_)) | Err(_) => return Connected::Failed,
-            }
+        let slot = match self.clients.entry(member) {
+            Entry::Occupied(entry) => return Connected::Ready(entry.into_mut()),
+            Entry::Vacant(entry) => entry,
+        };
+        let connecting = self.connecting.entry(member).or_insert_with(|| {
+            let config = self.endpoints[&member].clone();
+            let context = self.context.clone();
+            Connecting(tokio::spawn(
+                async move { C::connect(&config, context).await },
+            ))
+        });
+        let Ok(connected) = tokio::time::timeout_at(end, &mut connecting.0).await else {
+            return Connected::Pending;
+        };
+        self.connecting.remove(&member);
+        match connected {
+            Ok(Ok(client)) => Connected::Ready(slot.insert(client)),
+            Ok(Err(_)) | Err(_) => Connected::Failed,
         }
-        Connected::Ready(self.clients.get_mut(&member).unwrap())
     }
     /// Forget a client whose attempt got no answer in time. Its connection may
     /// be stalled; a member that answered, even with an error, keeps its client.
     pub(crate) fn discard(&mut self, member: u64) {
         self.clients.remove(&member);
+    }
+}
+
+impl ClientError {
+    /// An inactive reply with only the exact database refusal, the callback
+    /// marker and ordinary HTTP framing. This checks the shape of one reply,
+    /// not its origin or the outcome of any target command.
+    pub fn is_canonical_inactive_target_callback(&self) -> bool {
+        let Self::Transport(status) = self else {
+            return false;
+        };
+        if !self.is_inactive_target_callback() {
+            return false;
+        }
+        let expected = kasumi_types::Error::new(
+            kasumi_types::ErrorCode::Unavailable,
+            kasumi_types::INACTIVE_TARGET_CALLBACK_REASON,
+        );
+        let metadata = status.metadata();
+        let framing = ["content-type", "content-length", "date"]
+            .into_iter()
+            .filter(|key| metadata.contains_key(*key))
+            .count();
+        metadata.len() == framing + 1
+            && serde_json::to_vec(&expected).is_ok_and(|bytes| bytes == status.details())
     }
 }
 
@@ -129,36 +213,9 @@ impl<C: RoutedClient> InstalledPool<C> {
         context: C::Context,
         credential: Arc<dyn CredentialSource>,
     ) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            !endpoints.is_empty() && endpoints.len() <= 64 && !endpoints.contains_key(&0),
-            "recovery routing requires one to 64 installed nonzero member IDs"
-        );
-        let certificate = endpoints
-            .values()
-            .next()
-            .unwrap()
-            .identity
-            .certificate_pin();
-        let mut origins = BTreeSet::new();
-        for config in endpoints.values() {
-            let url = url::Url::parse(&config.endpoint)?;
-            anyhow::ensure!(
-                config.endpoint.len() <= 2048
-                    && url.scheme() == "https"
-                    && url.host_str().is_some()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.query().is_none()
-                    && url.fragment().is_none()
-                    && url.path() == "/"
-                    && (1..=8).contains(&config.server_certificate_pins.len())
-                    && config.identity.certificate_pin() == certificate
-                    && origins.insert(url.to_string()),
-                "invalid or duplicate installed recovery member"
-            );
-        }
+        let preferred = PoolKind::Recovery.validate(&endpoints)?;
         Ok(Self {
-            preferred: *endpoints.keys().next().unwrap(),
+            preferred,
             connections: Connections::new(endpoints, context),
             credential,
         })
@@ -169,112 +226,45 @@ impl<C: RoutedClient> InstalledPool<C> {
         self
     }
 
-    pub(crate) async fn request<T, F>(
-        &mut self,
-        timeout: Duration,
-        replay: bool,
-        dispatch: F,
-    ) -> Result<T, ClientError>
-    where
-        T: Send,
-        F: for<'a> FnMut(&'a mut C, &'a str) -> Reply<'a, T>,
-    {
-        self.request_with_probe(timeout, replay, |_, _| Box::pin(async { Ok(()) }), dispatch)
-            .await
-    }
-
-    /// The callback exists only on the member currently dispatching the
-    /// target request. A complete pass of explicit refusals settles this
-    /// observation. Ordinary transport failures keep their usual retry budget.
-    pub(crate) async fn observe_phase<T, F>(
-        &mut self,
-        timeout: Duration,
-        dispatch: F,
-    ) -> Result<T, ClientError>
-    where
-        T: Send,
-        F: for<'a> FnMut(&'a mut C, &'a str) -> Reply<'a, T>,
-    {
-        self.request_inner(
-            timeout,
-            Dispatch::ObservePhase,
-            |_, _| Box::pin(async { Ok(None) }),
-            dispatch,
-        )
-        .await
-    }
-
-    pub(crate) async fn request_with_probe<T, F, P>(
-        &mut self,
-        timeout: Duration,
-        replay: bool,
-        mut probe: P,
-        dispatch: F,
-    ) -> Result<T, ClientError>
-    where
-        T: Send,
-        F: for<'a> FnMut(&'a mut C, &'a str) -> Reply<'a, T>,
-        P: for<'a> FnMut(&'a mut C, &'a str) -> Reply<'a, ()>,
-    {
-        self.request_inner(
-            timeout,
-            if replay {
-                Dispatch::Retry
-            } else {
-                Dispatch::Once
-            },
-            |client, bearer| {
-                let observation = probe(client, bearer);
-                Box::pin(async move { observation.await.map(|()| None) })
-            },
-            dispatch,
-        )
-        .await
-    }
-
-    /// A fresh, linearizable receipt observation selects a leader before the
-    /// sole effect dispatch. After ambiguity, only the original receipt is
-    /// observed; even a fresh absence cannot authorize another dispatch.
-    pub(crate) async fn request_with_resolution<T, F, P>(
-        &mut self,
-        timeout: Duration,
-        observe: P,
-        dispatch: F,
-    ) -> Result<T, ClientError>
-    where
-        T: Send,
-        F: for<'a> FnMut(&'a mut C, &'a str) -> Reply<'a, T>,
-        P: for<'a> FnMut(&'a mut C, &'a str) -> Reply<'a, Option<T>>,
-    {
-        self.request_inner(timeout, Dispatch::Resolve, observe, dispatch)
-            .await
-    }
-
-    async fn request_inner<T, F, P>(
+    pub(crate) async fn request<I: ?Sized, T: Send>(
         &mut self,
         timeout: Duration,
         policy: Dispatch,
-        mut probe: P,
-        mut dispatch: F,
-    ) -> Result<T, ClientError>
-    where
-        T: Send,
-        F: for<'a> FnMut(&'a mut C, &'a str) -> Reply<'a, T>,
-        P: for<'a> FnMut(&'a mut C, &'a str) -> Reply<'a, Option<T>>,
-    {
+        input: &I,
+        dispatch: impl for<'a> FnMut(&'a mut C, &'a str, &'a I) -> Reply<'a, T>,
+    ) -> Result<T, ClientError> {
+        self.request_with_probe(
+            timeout,
+            policy,
+            input,
+            |_, _, _| Box::pin(async { Ok(None) }),
+            dispatch,
+        )
+        .await
+    }
+
+    /// Probe and dispatch borrow the same input on every attempt. A probe can
+    /// return the original receipt or select a member for the first dispatch.
+    pub(crate) async fn request_with_probe<I: ?Sized, T: Send>(
+        &mut self,
+        timeout: Duration,
+        policy: Dispatch,
+        input: &I,
+        mut probe: impl for<'a> FnMut(&'a mut C, &'a str, &'a I) -> Reply<'a, Option<T>>,
+        mut dispatch: impl for<'a> FnMut(&'a mut C, &'a str, &'a I) -> Reply<'a, T>,
+    ) -> Result<T, ClientError> {
         let mut budget = RequestDeadline::new(timeout, Arc::new(SystemLeaseClock))?;
         // Renewal is a new logical invocation, never a failover side effect.
         let bearer = token(self.credential.as_ref()).map_err(|_| ClientError::Authorization)?;
         budget.remaining()?;
-        let mut members = self.connections.members();
-        let preferred = members.iter().position(|id| *id == self.preferred).unwrap();
-        members.rotate_left(preferred);
+        let members = self.connections.members_from(self.preferred);
         let mut attempted = false;
         // A dispatched effect failed without a definite outcome. A later probe
         // or dispatch refusal cannot rule it out.
         let mut uncertain = false;
         loop {
             let mut inactive_members = 0;
+            let mut noncanonical = None;
             for (tried, member) in members.iter().enumerate() {
                 let remaining = budget.remaining()?;
                 let attempt_end = Instant::now()
@@ -297,7 +287,7 @@ impl<C: RoutedClient> InstalledPool<C> {
                             client.set_deadline(probe_end);
                             let Ok(observation) = tokio::time::timeout_at(
                                 attempt_end.min(probe_end),
-                                probe(client, &bearer),
+                                probe(client, &bearer, input),
                             )
                             .await
                             else {
@@ -327,8 +317,11 @@ impl<C: RoutedClient> InstalledPool<C> {
                             client.set_deadline(operation_end);
                             dispatched = true;
                             attempted = true;
-                            match tokio::time::timeout_at(dispatch_end, dispatch(client, &bearer))
-                                .await
+                            match tokio::time::timeout_at(
+                                dispatch_end,
+                                dispatch(client, &bearer, input),
+                            )
+                            .await
                             {
                                 Ok(reply) => reply.map(Some),
                                 Err(_) => {
@@ -353,8 +346,15 @@ impl<C: RoutedClient> InstalledPool<C> {
                             && error.is_inactive_target_callback() =>
                     {
                         inactive_members += 1;
+                        // Preserve a noncanonical response even when a later
+                        // member sends the exact marker. A live reply still wins,
+                        // and a new pass must observe every member afresh.
                         if inactive_members == members.len() {
-                            return Err(error);
+                            return Err(noncanonical.unwrap_or(error));
+                        }
+                        if noncanonical.is_none() && !error.is_canonical_inactive_target_callback()
+                        {
+                            noncanonical = Some(error);
                         }
                     }
                     Err(error) if retryable(&error) => {
@@ -418,15 +418,25 @@ impl RequestDeadline {
 fn deadline() -> ClientError {
     ClientError::LocalDeadline(crate::LocalDeadline::INSTALLED_RECOVERY)
 }
-fn retryable(error: &ClientError) -> bool {
-    matches!(error, ClientError::LocalDeadline(_))
-        || matches!(error, ClientError::Transport(status) if matches!(status.code(),
-        tonic::Code::Unavailable | tonic::Code::DeadlineExceeded | tonic::Code::Unknown | tonic::Code::Cancelled))
+pub(crate) fn retryable(error: &ClientError) -> bool {
+    match error {
+        // The same classification as the `DeadlineExceeded` status it replaces.
+        ClientError::LocalDeadline(_) => true,
+        ClientError::Transport(status) => matches!(
+            status.code(),
+            tonic::Code::Unavailable
+                | tonic::Code::DeadlineExceeded
+                | tonic::Code::Unknown
+                | tonic::Code::Cancelled
+        ),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Dispatch::{ObservePhase, Once, Resolve, Retry};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
     #[derive(Clone)]
@@ -512,6 +522,10 @@ mod tests {
         )
         .unwrap()
     }
+    fn reply<T: Send + 'static>(result: Result<T, ClientError>) -> Reply<'static, T> {
+        Box::pin(std::future::ready(result))
+    }
+
     fn inactive_member() -> ClientError {
         let error = kasumi_types::Error::new(
             kasumi_types::ErrorCode::Unavailable,
@@ -535,7 +549,7 @@ mod tests {
         let mut pool = pool(Members::default(), loads.clone());
         let mut visited = Vec::new();
         let answer: Result<(), _> = pool
-            .observe_phase(Duration::from_secs(2), |peer, _| {
+            .request(Duration::from_secs(2), ObservePhase, &(), |peer, _, _| {
                 visited.push(peer.member);
                 // One member sent an ordinary transport failure on the first
                 // pass. The other two members cannot speak for it.
@@ -544,22 +558,19 @@ mod tests {
                 } else {
                     inactive_member()
                 };
-                Box::pin(async move { Err(error) })
+                reply(Err(error))
             })
             .await;
-        assert!(answer.unwrap_err().is_inactive_target_callback());
+        assert!(answer.unwrap_err().is_canonical_inactive_target_callback());
         assert_eq!(visited, [1, 2, 3, 1, 2, 3]);
         assert_eq!(loads.load(Ordering::SeqCst), 1);
         let answer = pool
-            .observe_phase(Duration::from_secs(2), |peer, _| {
-                let member = peer.member;
-                Box::pin(async move {
-                    if member == 3 {
-                        Ok(member)
-                    } else {
-                        Err(inactive_member())
-                    }
-                })
+            .request(Duration::from_secs(2), ObservePhase, &(), |peer, _, _| {
+                if peer.member == 3 {
+                    reply(Ok(peer.member))
+                } else {
+                    reply(Err(inactive_member()))
+                }
             })
             .await
             .unwrap();
@@ -567,38 +578,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn callback_absence_preserves_noncanonical_member_in_every_order() {
+        for changed in 1..=3 {
+            let mut pool = pool(Members::default(), Arc::new(AtomicU64::new(0)));
+            let mut visited = Vec::new();
+            let answer: Result<(), _> = pool
+                .request(Duration::from_secs(2), ObservePhase, &(), |peer, _, _| {
+                    visited.push(peer.member);
+                    let mut error = inactive_member();
+                    if peer.member == changed {
+                        let ClientError::Transport(status) = &mut error else {
+                            unreachable!();
+                        };
+                        status.metadata_mut().insert(
+                            "other",
+                            tonic::metadata::MetadataValue::from_static("unrecognized"),
+                        );
+                        assert!(error.is_inactive_target_callback());
+                    }
+                    reply(Err(error))
+                })
+                .await;
+            assert_eq!(visited, [1, 2, 3]);
+            let ClientError::Transport(status) = answer.unwrap_err() else {
+                panic!("original transport expected");
+            };
+            assert_eq!(
+                status.metadata().get("other").map(|value| value.as_bytes()),
+                Some(b"unrecognized".as_slice()),
+                "lost the original response from member {changed}"
+            );
+            assert!(
+                !ClientError::Transport(status.clone()).is_canonical_inactive_target_callback()
+            );
+            let live = pool
+                .request(Duration::from_secs(2), ObservePhase, &(), |peer, _, _| {
+                    if peer.member == 3 {
+                        reply(Ok(peer.member))
+                    } else {
+                        reply(Err(ClientError::Transport(status.clone())))
+                    }
+                })
+                .await
+                .unwrap();
+            assert_eq!(live, 3);
+        }
+    }
+
+    #[tokio::test]
     async fn failover_keeps_one_credential_and_original_request_until_the_next_invocation() {
         let loads = Arc::new(AtomicU64::new(0));
         let mut pool = pool(Members::default(), loads.clone());
-        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut calls = Vec::new();
         let operation = uuid::Uuid::new_v4();
         for generation in 0..2 {
-            let calls = calls.clone();
             let reply = pool
-                .request(Duration::from_secs(1), true, |client, bearer| {
-                    let calls = calls.clone();
-                    Box::pin(async move {
-                        assert!(client.deadline.unwrap() > Instant::now());
-                        assert!(
-                            client.deadline.unwrap() <= Instant::now() + Duration::from_secs(1)
-                        );
-                        calls
-                            .lock()
-                            .unwrap()
-                            .push((client.member, bearer.to_owned(), operation));
+                .request(
+                    Duration::from_secs(1),
+                    Retry,
+                    &operation,
+                    |client, bearer, input| {
+                        assert!(std::ptr::eq(input, &operation));
+                        let deadline = client.deadline.unwrap();
+                        assert!(deadline > Instant::now());
+                        assert!(deadline <= Instant::now() + Duration::from_secs(1));
+                        calls.push((client.member, bearer.to_owned(), *input));
                         if client.member == 1 {
-                            return Err(tonic::Status::unavailable("election").into());
+                            return reply(Err(tonic::Status::unavailable("election").into()));
                         }
-                        Ok(operation)
-                    })
-                })
+                        reply(Ok(*input))
+                    },
+                )
                 .await
                 .unwrap();
             assert_eq!(reply, operation);
             assert_eq!(loads.load(Ordering::SeqCst), generation + 1);
         }
         assert_eq!(
-            *calls.lock().unwrap(),
+            calls,
             vec![
                 (1, "opaque-0".into(), operation),
                 (2, "opaque-0".into(), operation),
@@ -611,74 +668,60 @@ mod tests {
     {
         let loads = Arc::new(AtomicU64::new(0));
         let mut pool = pool(Members::unavailable([1]), loads.clone());
-        let dispatched = Arc::new(Mutex::new(Vec::new()));
-        let seen = dispatched.clone();
+        let mut dispatched = Vec::new();
         let result: Result<(), ClientError> = pool
-            .request(Duration::from_secs(1), false, |client, _| {
-                let seen = seen.clone();
-                Box::pin(async move {
-                    seen.lock().unwrap().push(client.member);
-                    Err(tonic::Status::unavailable("acknowledgement lost after dispatch").into())
-                })
+            .request(Duration::from_secs(1), Once, &(), |client, _, _| {
+                dispatched.push(client.member);
+                reply(Err(tonic::Status::unavailable(
+                    "acknowledgement lost after dispatch",
+                )
+                .into()))
             })
             .await;
         assert!(result.is_err());
-        assert_eq!(*dispatched.lock().unwrap(), vec![2]);
+        assert_eq!(dispatched, vec![2]);
         assert_eq!(loads.load(Ordering::SeqCst), 1);
     }
     #[tokio::test]
     async fn leader_probe_fails_over_without_a_second_resume_or_a_new_credential() {
         let loads = Arc::new(AtomicU64::new(0));
         let mut pool = pool(Members::default(), loads.clone());
-        let probes = Arc::new(Mutex::new(Vec::new()));
-        let dispatches = Arc::new(Mutex::new(Vec::new()));
-        let seen_probes = probes.clone();
-        let seen_dispatches = dispatches.clone();
+        let mut probes = Vec::new();
+        let mut dispatches = Vec::new();
         let result: Result<(), ClientError> = pool
             .request_with_probe(
                 Duration::from_secs(1),
-                false,
-                |client, bearer| {
-                    let seen = seen_probes.clone();
-                    Box::pin(async move {
-                        seen.lock()
-                            .unwrap()
-                            .push((client.member, bearer.to_owned()));
-                        if client.member == 1 {
-                            return Err(tonic::Status::unavailable("not the leader").into());
-                        }
-                        Ok(())
-                    })
+                Once,
+                &(),
+                |client, bearer, _| {
+                    probes.push((client.member, bearer.to_owned()));
+                    if client.member == 1 {
+                        return reply(Err(tonic::Status::unavailable("not the leader").into()));
+                    }
+                    reply(Ok(None))
                 },
-                |client, bearer| {
-                    let seen = seen_dispatches.clone();
-                    Box::pin(async move {
-                        seen.lock()
-                            .unwrap()
-                            .push((client.member, bearer.to_owned()));
-                        Err(tonic::Status::unavailable("lost acknowledgement").into())
-                    })
+                |client, bearer, _| {
+                    dispatches.push((client.member, bearer.to_owned()));
+                    reply(Err(
+                        tonic::Status::unavailable("lost acknowledgement").into()
+                    ))
                 },
             )
             .await;
         assert!(result.is_err());
-        assert_eq!(
-            *probes.lock().unwrap(),
-            vec![(1, "opaque-0".into()), (2, "opaque-0".into())]
-        );
-        assert_eq!(*dispatches.lock().unwrap(), vec![(2, "opaque-0".into())]);
+        assert_eq!(probes, vec![(1, "opaque-0".into()), (2, "opaque-0".into())]);
+        assert_eq!(dispatches, vec![(2, "opaque-0".into())]);
         assert_eq!(loads.load(Ordering::SeqCst), 1);
     }
     #[tokio::test]
     async fn stalled_dispatch_expires_without_credential_reload_or_second_resume() {
         let loads = Arc::new(AtomicU64::new(0));
         let mut pool = pool(Members::default(), loads.clone());
-        let calls = Arc::new(AtomicU64::new(0));
-        let seen = calls.clone();
+        let mut calls = 0;
         let result: Result<(), ClientError> = tokio::time::timeout(
             Duration::from_secs(1),
-            pool.request(Duration::from_millis(40), false, |_, _| {
-                seen.fetch_add(1, Ordering::SeqCst);
+            pool.request(Duration::from_millis(40), Once, &(), |_, _, _| {
+                calls += 1;
                 Box::pin(std::future::pending())
             }),
         )
@@ -690,45 +733,54 @@ mod tests {
                 crate::LocalDeadline::INSTALLED_RECOVERY
             ))
         ));
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(calls, 1);
         assert_eq!(loads.load(Ordering::SeqCst), 1);
+    }
+    #[tokio::test]
+    async fn existing_receipt_skips_dispatch() {
+        let mut pool = pool(Members::default(), Arc::new(AtomicU64::new(0)));
+        let original = uuid::Uuid::new_v4();
+        let receipt = pool
+            .request_with_probe(
+                Duration::from_secs(1),
+                Resolve,
+                &original,
+                |_, _, input| reply(Ok(Some(*input))),
+                |_, _, _| panic!("an existing receipt already settled this command"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt, original);
     }
     #[tokio::test]
     async fn receipt_resolution_selects_leader_then_resolves_without_redispatch_or_renewal() {
         let loads = Arc::new(AtomicU64::new(0));
         let mut pool = pool(Members::default(), loads.clone());
-        let committed = Arc::new(AtomicU64::new(0));
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let observed = calls.clone();
-        let effect = committed.clone();
-        let observation = committed.clone();
+        let committed = AtomicU64::new(0);
+        let calls = Mutex::new(Vec::new());
         let original = uuid::Uuid::new_v4();
         let end = Instant::now() + Duration::from_secs(1);
         let result = pool
-            .request_with_resolution(
+            .request_with_probe(
                 Duration::from_secs(1),
-                |client, bearer| {
-                    let calls = observed.clone();
-                    let committed = observation.clone();
-                    Box::pin(async move {
-                        assert_eq!(bearer, "opaque-0");
-                        assert!(client.deadline.unwrap() <= end + Duration::from_millis(1));
-                        calls.lock().unwrap().push(("read", client.member));
-                        if client.member == 1 {
-                            return Err(tonic::Status::unavailable("follower").into());
-                        }
-                        Ok((committed.load(Ordering::SeqCst) == 1).then_some(original))
-                    })
+                Resolve,
+                &original,
+                |client, bearer, input| {
+                    assert!(std::ptr::eq(input, &original));
+                    assert_eq!(bearer, "opaque-0");
+                    assert!(client.deadline.unwrap() <= end + Duration::from_millis(1));
+                    calls.lock().unwrap().push(("read", client.member));
+                    if client.member == 1 {
+                        return reply(Err(tonic::Status::unavailable("follower").into()));
+                    }
+                    reply(Ok((committed.load(Ordering::SeqCst) == 1).then_some(*input)))
                 },
-                |client, bearer| {
-                    let calls = calls.clone();
-                    let committed = effect.clone();
-                    Box::pin(async move {
-                        assert_eq!(bearer, "opaque-0");
-                        calls.lock().unwrap().push(("write", client.member));
-                        assert_eq!(committed.fetch_add(1, Ordering::SeqCst), 0);
-                        Err(tonic::Status::unknown("committed reply lost").into())
-                    })
+                |client, bearer, input| {
+                    assert!(std::ptr::eq(input, &original));
+                    assert_eq!(bearer, "opaque-0");
+                    calls.lock().unwrap().push(("write", client.member));
+                    assert_eq!(committed.fetch_add(1, Ordering::SeqCst), 0);
+                    reply(Err(tonic::Status::unknown("committed reply lost").into()))
                 },
             )
             .await
@@ -744,18 +796,20 @@ mod tests {
     async fn absent_receipt_after_ambiguity_never_authorizes_another_effect() {
         let loads = Arc::new(AtomicU64::new(0));
         let mut pool = pool(Members::default(), loads.clone());
-        let effects = Arc::new(AtomicU64::new(0));
-        let reads = Arc::new(AtomicU64::new(0));
+        let mut effects = 0;
+        let mut reads = 0;
         let result: Result<(), ClientError> = pool
-            .request_with_resolution(
+            .request_with_probe(
                 Duration::from_millis(40),
-                |_, _| {
-                    reads.fetch_add(1, Ordering::SeqCst);
-                    Box::pin(async { Ok(None) })
+                Resolve,
+                &(),
+                |_, _, _| {
+                    reads += 1;
+                    reply(Ok(None))
                 },
-                |_, _| {
-                    effects.fetch_add(1, Ordering::SeqCst);
-                    Box::pin(async { Err(tonic::Status::unknown("outcome lost").into()) })
+                |_, _, _| {
+                    effects += 1;
+                    reply(Err(tonic::Status::unknown("outcome lost").into()))
                 },
             )
             .await;
@@ -765,23 +819,25 @@ mod tests {
                 crate::LocalDeadline::INSTALLED_RECOVERY
             ))
         ));
-        assert_eq!(effects.load(Ordering::SeqCst), 1);
-        assert!(reads.load(Ordering::SeqCst) >= 3);
+        assert_eq!(effects, 1);
+        assert!(reads >= 3);
         assert_eq!(loads.load(Ordering::SeqCst), 1);
     }
     #[tokio::test]
     async fn absent_receipt_keeps_the_answering_members_connections() {
         let members = Members::default();
         let mut pool = pool(members.clone(), Arc::new(AtomicU64::new(0)));
-        let reads = Arc::new(AtomicU64::new(0));
+        let mut reads = 0;
         let result: Result<(), ClientError> = pool
-            .request_with_resolution(
+            .request_with_probe(
                 Duration::from_millis(300),
-                |_, _| {
-                    reads.fetch_add(1, Ordering::SeqCst);
-                    Box::pin(async { Ok(None) })
+                Resolve,
+                &(),
+                |_, _, _| {
+                    reads += 1;
+                    reply(Ok(None))
                 },
-                |_, _| Box::pin(async { Err(tonic::Status::unknown("outcome lost").into()) }),
+                |_, _, _| reply(Err(tonic::Status::unknown("outcome lost").into())),
             )
             .await;
         assert!(matches!(
@@ -792,25 +848,23 @@ mod tests {
         ));
         // Every member reported the absence several times over one connection
         // each, rather than reconnecting after every 25 ms pass.
-        assert!(reads.load(Ordering::SeqCst) >= 6);
+        assert!(reads >= 6);
         assert_eq!(*members.connects.lock().unwrap(), vec![1, 2, 3]);
     }
     #[tokio::test]
     async fn answering_member_keeps_its_connection_across_passes() {
         let members = Members::unavailable([2, 3]);
         let mut pool = pool(members.clone(), Arc::new(AtomicU64::new(0)));
-        let calls = Arc::new(AtomicU64::new(0));
+        let mut calls = 0;
         let reply = pool
-            .request(Duration::from_secs(5), true, |client, _| {
-                let call = calls.fetch_add(1, Ordering::SeqCst);
-                let member = client.member;
-                Box::pin(async move {
-                    assert_eq!(member, 1);
-                    if call < 2 {
-                        return Err(tonic::Status::unavailable("election").into());
-                    }
-                    Ok(call)
-                })
+            .request(Duration::from_secs(5), Retry, &(), |client, _, _| {
+                assert_eq!(client.member, 1);
+                let call = calls;
+                calls += 1;
+                if call < 2 {
+                    return reply(Err(tonic::Status::unavailable("election").into()));
+                }
+                reply(Ok(call))
             })
             .await
             .unwrap();
@@ -821,12 +875,13 @@ mod tests {
     async fn stalled_attempt_reconnects_its_member() {
         let members = Members::unavailable([2, 3]);
         let mut pool = pool(members.clone(), Arc::new(AtomicU64::new(0)));
-        let calls = Arc::new(AtomicU64::new(0));
-        pool.request(Duration::from_secs(3), true, |_, _| {
-            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+        let mut calls = 0;
+        pool.request(Duration::from_secs(3), Retry, &(), |_, _, _| {
+            calls += 1;
+            if calls == 1 {
                 return Box::pin(std::future::pending());
             }
-            Box::pin(async { Ok(()) })
+            reply(Ok(()))
         })
         .await
         .unwrap();
@@ -843,9 +898,8 @@ mod tests {
         };
         let mut pool = pool(members.clone(), Arc::new(AtomicU64::new(0)));
         let member = pool
-            .request(Duration::from_secs(3), true, |client, _| {
-                let member = client.member;
-                Box::pin(async move { Ok(member) })
+            .request(Duration::from_secs(3), Retry, &(), |client, _, _| {
+                reply(Ok(client.member))
             })
             .await
             .unwrap();
@@ -868,6 +922,21 @@ mod tests {
             Duration::from_millis(1)
         );
     }
+    #[test]
+    fn pools_reject_equivalent_origins_but_only_recovery_caps_pins() {
+        let mut members = endpoints();
+        members.get_mut(&2).unwrap().endpoint = "https://LOCALHOST:1/".into();
+        for pool in [PoolKind::Native, PoolKind::Authority, PoolKind::Recovery] {
+            assert!(pool.validate(&members).is_err());
+        }
+
+        let mut members = endpoints();
+        members.get_mut(&1).unwrap().server_certificate_pins = (0..9).map(|n| [n; 32]).collect();
+        assert_eq!(PoolKind::Native.validate(&members).unwrap(), 1);
+        assert_eq!(PoolKind::Authority.validate(&members).unwrap(), 1);
+        assert!(PoolKind::Recovery.validate(&members).is_err());
+    }
+
     #[test]
     fn uninstalled_origins_and_missing_pins_are_rejected_before_credentials_are_loaded() {
         for change in 0..4 {

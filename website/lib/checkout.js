@@ -92,17 +92,21 @@ export function isSimpleRecurring(price, { interval, currency, unitAmount }) {
   );
 }
 
-// Check that the Price found by lookup key is exactly the catalog entry.
-export function priceMatches(price, { tier, interval, currency, unitAmount }) {
-  const product = price && typeof price.product === "object" ? price.product : null;
+// Setup gets a product ID, while checkout requests the expanded Product.
+export function canReusePrice(price, expected) {
+  if (!price?.active || !isSimpleRecurring(price, expected)) return false;
+  const id = typeof price.product === "string" ? price.product : price.product?.id;
+  return id === productId(expected.tier) && price.metadata?.kasumi_tier === expected.tier;
+}
+
+// Checkout also needs the requested key and a Product currently sold online.
+export function priceMatches(price, expected) {
+  const { tier, interval, currency } = expected;
+  const product = price?.product;
+  if (!product || typeof product !== "object") return false;
   return Boolean(
-    price &&
-      price.active &&
-      isSimpleRecurring(price, { interval, currency, unitAmount }) &&
+    canReusePrice(price, expected) &&
       price.lookup_key === lookupKey(tier, interval, currency) &&
-      price.metadata?.kasumi_tier === tier &&
-      product &&
-      product.id === productId(tier) &&
       product.active &&
       product.metadata?.kasumi_tier === tier &&
       product.metadata?.kasumi_checkout === "true",

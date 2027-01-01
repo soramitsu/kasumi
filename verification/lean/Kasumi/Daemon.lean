@@ -27,7 +27,7 @@ def operatorContract : List Form :=
    single "verify-operator-keys" 2, single "backup-operator-keys" 3] ++
   family "maintenance" [("move-tenant-audit-cache", 4), ("export-service-audit", 5),
     ("prune-service-audit", 6), ("rotate-wrapping-keys", 3), ("rotate-signer", 3),
-    ("rotate-certificates", 3)] ++
+    ("upgrade-tls", 3), ("rotate-certificates", 3)] ++
   [⟨"init", none, .atLeast 1, []⟩] ++
   family "credential" [("observe", 3), ("inspect", 3), ("renew", 3), ("renew", 4),
     ("watch", 3), ("watch", 4), ("create", 5), ("create", 7), ("status", 4), ("revoke", 4)] ++

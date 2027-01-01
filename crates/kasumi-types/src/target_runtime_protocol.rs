@@ -255,7 +255,7 @@ impl TargetInitialStartRequest {
         );
         self.identity.validate_for(node_id, &self.request)?;
         ensure!(
-            serde_json::to_vec(self)?.len() <= 512 << 10,
+            canonical_json::encoded_len(self)? <= 512 << 10,
             "Start query exceeds bound"
         );
         Ok(())
@@ -298,7 +298,7 @@ impl TargetInitialMembershipHistoryRequest {
         );
         self.identity.validate_for(node_id, &self.request)?;
         ensure!(
-            serde_json::to_vec(self)?.len() <= 512 << 10,
+            canonical_json::encoded_len(self)? <= 512 << 10,
             "historical target query exceeds bound"
         );
         Ok(())
@@ -351,7 +351,7 @@ impl TargetExecuteRequest {
             identity.validate_for(node_id, &self.request)?;
         }
         ensure!(
-            serde_json::to_vec(self)?.len() <= 512 << 10,
+            canonical_json::encoded_len(self)? <= 512 << 10,
             "native target execute envelope exceeds bound"
         );
         Ok(())
@@ -405,7 +405,7 @@ impl TargetRuntimeRequest {
         ensure!(
             !self.command_id.is_nil()
                 && self.not_after_ms > 0
-                && serde_json::to_vec(self)?.len() <= 256 << 10,
+                && canonical_json::encoded_len(self)? <= 256 << 10,
             "target runtime request exceeds bounds"
         );
         match &self.step {
@@ -593,6 +593,7 @@ mod execute_tests {
         let envelope = initial();
         envelope.validate_for_node(1).unwrap();
         let bytes = serde_json::to_vec(&envelope).unwrap();
+        assert_eq!(canonical_json::encoded_len(&envelope).unwrap(), bytes.len());
         assert_eq!(
             serde_json::from_slice::<TargetExecuteRequest>(&bytes).unwrap(),
             envelope

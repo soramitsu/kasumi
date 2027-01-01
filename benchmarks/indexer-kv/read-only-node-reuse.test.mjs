@@ -36,6 +36,10 @@ test('a directory the script creates is removed, and one kept with KEEP_WORKDIR 
   const fresh = path.join(root, 'fresh');
   const created = run(fresh, {});
   assert.equal(created.status, 0, created.stderr);
+  // Keep the generated workload compatible with existing read-only builds.
+  const { build } = JSON.parse(created.stdout);
+  assert.equal(build.logical_bytes, 1_031_083);
+  assert.equal(build.state_sha256, '6bcf366385e0f7a3a1f6b6b1a872b320d432f472bb21793a3c62fbc236200889');
   assert.equal(fs.existsSync(fresh), false, 'a fresh work directory was left behind');
 
   const kept = path.join(root, 'kept');

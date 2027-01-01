@@ -51,17 +51,52 @@ fn current(
     topology.validate()?;
     Ok((document, topology))
 }
-pub(crate) fn next_input(
+/// Check the applied catalog before preparing retirement, fencing or activation,
+/// and again before the leader proposes a new one-use effect marker. This is a
+/// live admission check. Replaying the log or resolving a begun effect must not
+/// depend on a later topology. Publication still compares the current version.
+pub(crate) fn preflight(
     state: &TenantState,
     operation: &RecoveryRecord,
     resolver: Option<&dyn DocumentResolver>,
-) -> SourceResult<RecoveryRouteChange> {
-    activation::winner(state, operation)?;
-    if !operation.voters.values().all(|v| v.confirmation.is_some()) {
-        return Err(
-            conflict("route publication requires every local activation confirmation").into(),
-        );
+    reserve: impl FnOnce(u64) -> Result<()>,
+) -> SourceResult<()> {
+    if matches!(
+        operation.phase,
+        RecoveryPhase::RetireSource | RecoveryPhase::FenceSource | RecoveryPhase::Activate
+    ) {
+        reserve(workspace(state)?)?;
+        approved_version(state, operation, resolver)?;
     }
+    Ok(())
+}
+
+/// A prepared phase can outlive its original leader. Only a new dispatch
+/// marker needs live approval. Duplicate or stale proposals are rejected by
+/// the existing replicated reducer without granting another dispatch.
+pub(crate) fn preflight_effect(
+    state: &TenantState,
+    operation: &RecoveryRecord,
+    phase_id: Uuid,
+    effect: RecoveryEffect,
+    resolver: Option<&dyn DocumentResolver>,
+    reserve: impl FnOnce(u64) -> Result<()>,
+) -> SourceResult<()> {
+    if operation.pending_phase == Some(phase_id)
+        && !phase(state, operation, phase_id)?
+            .effect_attempts
+            .contains_key(&effect)
+    {
+        preflight(state, operation, resolver, reserve)?;
+    }
+    Ok(())
+}
+
+fn approved_version(
+    state: &TenantState,
+    operation: &RecoveryRecord,
+    resolver: Option<&dyn DocumentResolver>,
+) -> SourceResult<u64> {
     let (document, topology) = current(state, resolver)?;
     let source = topology
         .tenants
@@ -92,8 +127,22 @@ pub(crate) fn next_input(
             .into());
         }
     }
+    Ok(document.version)
+}
+
+pub(crate) fn next_input(
+    state: &TenantState,
+    operation: &RecoveryRecord,
+    resolver: Option<&dyn DocumentResolver>,
+) -> SourceResult<RecoveryRouteChange> {
+    activation::winner(state, operation)?;
+    if !operation.voters.values().all(|v| v.confirmation.is_some()) {
+        return Err(
+            conflict("route publication requires every local activation confirmation").into(),
+        );
+    }
     Ok(RecoveryRouteChange {
-        expected_topology_version: document.version,
+        expected_topology_version: approved_version(state, operation, resolver)?,
         expected_source_incarnation: operation.request.source_incarnation,
         target_incarnation: operation.request.target_incarnation,
         target_voters: operation.voters.keys().copied().collect(),
@@ -146,19 +195,20 @@ pub(crate) fn apply(
     );
     topology.validate()?;
     let revision = state.revision;
+    let batch = MutationBatch {
+        idempotency_key: format!("recovery-route-{}", operation.request.operation_id),
+        read_set: vec![],
+        operations: vec![Mutation::Put {
+            collection: COLLECTION.into(),
+            id: DOCUMENT.into(),
+            body: serde_json::to_value(topology).map_err(|_| conflict("route encoding failed"))?,
+            expected: Precondition::Version(input.expected_topology_version),
+        }],
+    };
     apply_batch(
         state,
-        &MutationBatch {
-            idempotency_key: format!("recovery-route-{}", operation.request.operation_id),
-            read_set: vec![],
-            operations: vec![Mutation::Put {
-                collection: COLLECTION.into(),
-                id: DOCUMENT.into(),
-                body: serde_json::to_value(topology)
-                    .map_err(|_| conflict("route encoding failed"))?,
-                expected: Precondition::Version(input.expected_topology_version),
-            }],
-        },
+        &batch,
+        encoded_len(&batch)?,
         revision,
         now,
         &QueryIndexes::default(),

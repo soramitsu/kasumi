@@ -135,6 +135,48 @@ async fn queued_entry_cancel_refusal_and_shutdown_preserve_fixed_registry_and_ch
 }
 
 #[tokio::test]
+async fn joined_proposals_wait_for_custody_credit_and_protect_reserved_entries() {
+    let admission = admission();
+    let jobs = Jobs::default();
+    jobs.prepare(&admission).unwrap();
+    let mut held = Vec::new();
+    for _ in 0..MAX_PROPOSALS {
+        let call = jobs.start_task(async { Ok(()) }).unwrap();
+        call.worker.drain().await.unwrap();
+        held.push(call);
+    }
+    jobs.check().unwrap();
+    // Simulate descheduled callers after the exact joins. Their handles still
+    // own all metadata credits, even though every registry position is free.
+    assert!(jobs.state.lock().unwrap().slots.iter().all(Option::is_none));
+    let mut waiting = Box::pin(jobs.entry(&admission));
+    std::future::poll_fn(|cx| {
+        assert!(waiting.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    let last = held.pop().unwrap();
+    let release = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        drop(last);
+    });
+    let entry = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    release.await.unwrap();
+    assert_eq!(
+        jobs.start_task(async { Ok(()) }).err().unwrap().code,
+        ErrorCode::ResourceExhausted
+    );
+    let registered = jobs.start_task_at(async { Ok(17) }, Some(entry)).unwrap();
+    assert_eq!(registered.wait(Duration::from_secs(5)).await.unwrap(), 17);
+    drop(held);
+    jobs.drain().await.unwrap();
+    assert_eq!(crate::test_utils::reserved_payload_bytes(&admission), 0);
+}
+
+#[tokio::test]
 async fn queued_entry_wakes_when_a_later_child_finishes_before_the_first() {
     let admission = admission();
     let jobs = Jobs::default();

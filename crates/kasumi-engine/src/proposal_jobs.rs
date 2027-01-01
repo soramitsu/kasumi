@@ -22,7 +22,7 @@ pub(super) struct Jobs {
     queue: Arc<Mutex<std::collections::VecDeque<super::proposal_group::Queued>>>,
     state: Mutex<State>,
     entry_queue: tokio::sync::Mutex<()>,
-    changed: tokio::sync::Notify,
+    changed: Arc<tokio::sync::Notify>,
     // Registration and terminal failure use the same short synchronous gate.
     // A failed child closes it before releasing its final poll, including panic.
     closed: Arc<Mutex<bool>>,
@@ -37,6 +37,18 @@ struct State {
     reserved: [bool; MAX_PROPOSALS],
     budget: Option<BackgroundWorkBudget>,
     report: DrainReport,
+}
+
+impl State {
+    /// A joined child can still have a live caller or drain observer. Its
+    /// registry position is free before its custody credit is returned.
+    /// All starts and entry reservations serialize on this state lock.
+    fn has_unreserved_credit(&self) -> bool {
+        let reserved = self.reserved.iter().filter(|&&claimed| claimed).count();
+        self.budget
+            .as_ref()
+            .is_some_and(|budget| budget.available() > reserved)
+    }
 }
 
 /// One already-free registry position; no child has been dispatched. Dropping
@@ -139,6 +151,7 @@ impl Jobs {
                     .iter()
                     .enumerate()
                     .position(|(slot, worker)| worker.is_none() && !state.reserved[slot])
+                    && state.has_unreserved_credit()
                 {
                     state.reserved[slot] = true;
                     return Ok(Entry {
@@ -259,9 +272,10 @@ impl Jobs {
             let mut charge = admission.reserve(bytes, None)?;
             charge.retain(bytes);
             state.budget = Some(
-                BackgroundWorkBudget::new(
+                BackgroundWorkBudget::with_release_signal(
                     MAX_PROPOSALS,
                     kasumi_types::SharedBudgetCharge::new(charge),
+                    Some(self.changed.clone()),
                 )
                 .map_err(|_| {
                     Error::new(
@@ -281,6 +295,7 @@ impl Jobs {
         max_bytes: usize,
         entry: Option<Entry<'_>>,
     ) -> Result<Call<Response>> {
+        let mut first_turn = entry.is_some() && work.group.is_local();
         let queue = self.queue.clone();
         let gate = work.admission_gate.clone();
         #[cfg(test)]
@@ -318,8 +333,11 @@ impl Jobs {
                         }
                         Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
                     }
+                    let from_singleton = std::mem::take(&mut first_turn)
+                        && super::proposal_group::gather(&queue).await;
                     let batch = super::proposal_group::take(
                         &mut queue.lock().unwrap_or_else(|p| p.into_inner()),
+                        from_singleton,
                     );
                     super::proposal_group::run(batch).await?;
                     drop(guard);
@@ -380,6 +398,8 @@ impl Jobs {
                 .iter()
                 .enumerate()
                 .position(|(slot, worker)| worker.is_none() && !state.reserved[slot])
+                // An immediate task cannot spend a queued mutation's credit.
+                .filter(|_| state.budget.is_none() || state.has_unreserved_credit())
                 .ok_or_else(|| {
                     Error::new(ErrorCode::ResourceExhausted, "proposal registry is full")
                 })?
@@ -433,10 +453,16 @@ impl Jobs {
         Ok(Call { worker, response })
     }
 
-    /// Drive this request through any asynchronous preflight until this registry
-    /// owns its actual child. Tests hold the ordered proposal gate and submit no
-    /// other requests concurrently. A prior completed slot cannot satisfy this
-    /// boundary, and an initial Pending read is not mistaken for admission.
+    #[cfg(test)]
+    pub(super) async fn gather_for_test(&self) -> bool {
+        super::proposal_group::gather(&self.queue).await
+    }
+
+    #[cfg(test)]
+    pub(super) fn group_len_for_test(&self, from_singleton: bool) -> usize {
+        super::proposal_group::group_len(&self.queue.lock().unwrap(), from_singleton)
+    }
+
     #[cfg(test)]
     pub(super) fn queued_for_test(&self) -> usize {
         self.queue.lock().unwrap_or_else(|p| p.into_inner()).len()
@@ -449,6 +475,10 @@ impl Jobs {
         release
     }
 
+    /// Drive this request through any asynchronous preflight until this registry
+    /// owns its actual child. Tests hold the ordered proposal gate and submit no
+    /// other requests concurrently. A prior completed slot cannot satisfy this
+    /// boundary, and an initial Pending read is not mistaken for admission.
     #[cfg(test)]
     pub(super) async fn wait_for_admission<F: Future>(&self, mut request: std::pin::Pin<&mut F>) {
         let before = self

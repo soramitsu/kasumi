@@ -1,6 +1,6 @@
 //! Immutable restoration provenance. Wire records are observations, not live
 //! authority; only authenticated engine/SDK wrappers construct verified proofs.
-use crate::{Error, ErrorCode, FullBackupCheckpoint, Result, validate_name, validate_sha256};
+use crate::{FullBackupCheckpoint, Result, invalid, validate_name, validate_sha256};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -131,26 +131,9 @@ fn bounded<T: Serialize>(links: &[T]) -> Result<()> {
     if links.len() > MAX_RESTORE_LINEAGE_LINKS {
         return Err(invalid("restore lineage link bound reached"));
     }
-    struct Counter(usize);
-    impl std::io::Write for Counter {
-        fn write(&mut self, value: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.saturating_add(value.len());
-            if self.0 > MAX_RESTORE_LINEAGE_BYTES {
-                return Err(std::io::Error::other("restore lineage byte bound reached"));
-            }
-            Ok(value.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    serde_json::to_writer(&mut Counter(0), links)
+    crate::canonical_json::measure(links, MAX_RESTORE_LINEAGE_BYTES as u64, |_| {})
         .map_err(|_| invalid("restore lineage byte bound reached"))?;
     Ok(())
-}
-
-fn invalid(message: &str) -> Error {
-    Error::new(ErrorCode::InvalidArgument, message)
 }
 
 #[cfg(test)]
@@ -204,5 +187,14 @@ mod tests {
                 .is_err()
         );
         validate_restore_lineage("tenant", &current, 1, None, &[]).unwrap();
+    }
+
+    #[test]
+    fn lineage_bound_counts_the_exact_json_encoding() {
+        // Two brackets and two quotes frame the one-element array.
+        let text = "x".repeat(MAX_RESTORE_LINEAGE_BYTES - 4);
+        bounded(&[&text]).unwrap();
+        let oversized = text + "x";
+        assert!(bounded(&[oversized]).is_err());
     }
 }

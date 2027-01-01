@@ -24,24 +24,28 @@ if __name__ == "__main__":
     ):
         raise SystemExit("installed lifecycle needs source-only Python imports")
     sys.path.insert(0, str(scripts))
+    if sys.argv[1:2] == ["helper"]:
+        import probe_tls
+        probe_tls.initialize()
 
 import domain_run
 from domain_run import require
 import installed_lifecycle as probe
 import repeatable_assembly as owned
 import run_package_smoke as package
+import standalone_install as install
 import verify_release_acceptance as acceptance
 
 KIND = "installed"
 RUNNER = "scripts/run_installed.py"
-MODULES = (
-    "scripts/installed_lifecycle.py",
-    "scripts/run_package_smoke.py",
-    "scripts/run_oci_smoke.py",
-    "scripts/mcp_probe.py",
-)
+MODULES = ("scripts/installed_lifecycle.py", package.RUNNER, *package.MODULES)
 INTENT = "release/installed-default-intent.json"
 COLLECTION = "installed_docs"
+COMMAND_TIMEOUT = 600
+DISCOVERY_PATHS = (
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/mcp",
+)
 EXPECTED_REFUSALS = {
     "family-denied": 4,
     "old-generation-denied": 4,
@@ -62,9 +66,6 @@ class Live:
         self.attempt = run.attempt_id
         self.daemon = None
         self.count = 0
-        self.times = {}
-        self.witness = {}
-        self.checked = []
 
     def input(self, name, obj):
         path = self.output / (name + ".json")
@@ -75,11 +76,10 @@ class Live:
         data = self.run.command(
             name,
             list(map(str, command)),
-            600,
+            COMMAND_TIMEOUT,
             scenario=scenario,
             expected_exit=expected,
         )
-        self.checked.append(name)
         return data.read_bytes()
 
     def stderr(self, name):
@@ -97,7 +97,6 @@ class Live:
             self.daemon == f"daemon-{self.count:04d}",
             "unexpected installed process ordinal",
         )
-        self.checked.append(self.daemon)
 
     def stop(self, scenario=None):
         record = self.run.services.stop("daemon", 180)
@@ -116,11 +115,7 @@ class Live:
                 record["process_exit_code"],
             )
 
-    def captured_rejection(self, payload):
-        return verify_rejection(self.output, self.daemon, payload)
-
-    def check_readback(self, witness, expected):
-        self.witness = {"files": witness, "expected": expected}
+    def admin_evidence(self):
         # Original process references for still-running services have no content
         # hash until stop. The semantic component consumes only the three CLI steps.
         steps = [
@@ -128,9 +123,7 @@ class Live:
             for v in self.run.report["processes"]
             if v["id"] in ("policy-before", "schema", "policy-after")
         ]
-        acceptance.check_native_admin_readback(
-            self.output, witness, steps, self.run.report["binaries"], expected
-        )
+        return steps, self.run.report["binaries"]
 
 
 def verify_rejection(root, daemon, payload):
@@ -147,15 +140,34 @@ def verify_rejection(root, daemon, payload):
     with log.open("rb") as stream:
         stream.seek(payload["log_offset"])
         return any(
-            row.get("fields", {}).get("event") == "tls_reload_failed"
+            json.loads(line).get("fields", {}).get("event") == "tls_reload_failed"
             for line in stream.read(1 << 20).splitlines()
             if line.startswith(b"{")
-            for row in [json.loads(line)]
         )
 
 
-def evidence_path(run, name):
-    return owned.ref(run.output, run.output / (name + ".json"))
+def admin_readback(run, incarnation):
+    def evidence_path(name):
+        return owned.ref(run.output, run.output / (name + ".json"))
+
+    witness = {
+        "admin_config": evidence_path("operator-client"),
+        "policy_request": evidence_path("policy-request"),
+        "schema_request": evidence_path("schema-request"),
+        "policy_before": "policy-before",
+        "schema": "schema",
+        "policy_after": "policy-after",
+    }
+    expected = {
+        "admin_config_sha256": witness["admin_config"]["sha256"],
+        "incarnation": incarnation,
+        **run.intent,
+    }
+    steps, binaries = run.admin_evidence()
+    acceptance.check_native_admin_readback(
+        run.output, witness, steps, binaries, expected, original_root=run.original
+    )
+    return {"files": witness, "expected": expected}
 
 
 def lifecycle(run):
@@ -167,6 +179,9 @@ def lifecycle(run):
     )
     root = private / "installation"
     profiles = root / "profiles"
+    default = profiles / "default.json"
+    operator = profiles / "operator.json"
+    control = profiles / "control.json"
     config = root / "kasumi.json"
     run.config = config
     prog = run.binary
@@ -174,11 +189,11 @@ def lifecycle(run):
     python = [p["python"], "-I", "-B", "-S"]
     helper = [*python, str(run.source / RUNNER), "helper"]
 
-    def command(name, args, scenario=None, expected=0):
-        return run.command(name, list(map(str, args)), scenario, expected)
+    def attempt_uuid(purpose):
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, run.attempt + "/" + purpose))
 
     def obj(name, args, scenario=None, expected=0):
-        return json.loads(command(name, args, scenario, expected))
+        return json.loads(run.command(name, args, scenario, expected))
 
     def observation(name, op, *values, scenario=None):
         return obj(name, [*helper, op, *values], scenario)
@@ -186,8 +201,23 @@ def lifecycle(run):
     def data(name, profile, *args, scenario=None, expected=0):
         return obj(name, [ctl, "--profile", profile, *args], scenario, expected)
 
+    def request(name, profile, *args, scenario):
+        response = data(name, profile, *args, scenario=scenario)
+        require(
+            response.get("ok") is True and isinstance(response.get("result"), dict),
+            "native application request failed",
+        )
+        return response["result"]
+
+    def expect_denial(name, profile, scenario):
+        response = data(name, profile, "collections", scenario=scenario, expected=4)
+        require(
+            response.get("ok") is False and response["error"]["class"] == "unauthorized",
+            "credential was not refused for lack of authority",
+        )
+
     def mcp(name, scenario, profile_name=None):
-        result = command(
+        result = run.command(
             name,
             [
                 *python,
@@ -203,9 +233,11 @@ def lifecycle(run):
         package.check_output("mcp-1", result, p, prog)
         return json.loads(result)
 
-    def listeners(n):
-        output = command(
-            "listeners-" + str(n),
+    def start(*, ready_profile=control):
+        run.serve()
+        name = f"listeners-{run.count}"
+        output = run.command(
+            name,
             [
                 *python,
                 str(run.source / "scripts/run_package_smoke.py"),
@@ -213,72 +245,21 @@ def lifecycle(run):
                 str(p["base_port"]),
             ],
         )
-        package.check_output("listeners-" + str(n), output, p, prog)
-
-    def ready(n, profile=None):
-        result = data("ready-" + str(n), profile or profiles / "control.json", "ready")
+        package.check_output(name, output, p, prog)
+        if ready_profile is None:
+            return
+        result = data(f"ready-{run.count}", ready_profile, "ready")
         require(
             result["ready"] is True and result["lifecycle"] == "serving",
             "candidate is not ready",
         )
 
-    def claims(c, expected_profile, inc):
-        require(
-            c["resource"] == {"kind": "database", "incarnation": inc}
-            and c["family_id"] == expected_profile["family_id"]
-            and c["sub"] == c["principal"] == expected_profile["principal"]
-            and isinstance(c["iat"], int)
-            and type(c["exp"]) is int
-            and c["exp"] - c["iat"] == 3600
-            and c["kid"]
-            and c["cnf"] == {"x5t#S256": c["client_thumbprint"]}
-            and c["tenant"] == package.TENANT
-            and len(c["sha256"]) == 64,
-            "credential is not an hour-long certificate-bound grant",
-        )
-
-    def key_report(value):
-        require(
-            value["files"] > 0
-            and value["wrapping_keyrings"] >= 5
-            and value["retained_wrapping_generations"] >= value["wrapping_keyrings"]
-            and len(value["manifest_sha256"]) == 64,
-            "operator backup verification omitted key dependencies",
-        )
-
-    def record(x):
-        require(
-            x.get("ok") is True and isinstance(x.get("result"), dict),
-            "native application request failed",
-        )
-        return x["result"]
-
-    def denial(x):
-        require(
-            x.get("ok") is False and x["error"]["class"] == "unauthorized",
-            "credential was not refused for lack of authority",
-        )
-
-    fixed = package.init_inputs(p["base_port"])
-    command(
-        "init",
-        [
-            node,
-            "init",
-            "--mode",
-            "standalone",
-            root,
-            *[a for k in sorted(fixed) for a in ("--" + k, run.inputs[k])],
-            "--tenant",
-            package.TENANT,
-        ],
-        "offline-initialize",
-    )
+    run.command("init", [node, *install.init_args(root, run.inputs)], "offline-initialize")
     initial = observation(
         "installation", "installation", root, scenario="offline-initialize"
     )
     require(
-        initial["tenant"] == run.intent["tenant"] == package.TENANT
+        initial["tenant"] == run.intent["tenant"] == install.TENANT
         and initial["policy"] == run.intent["policy"]
         and initial["limits"] == run.intent["limits"]
         and initial["serving"]["kind"] == "standalone"
@@ -314,20 +295,30 @@ def lifecycle(run):
     spec = run.input("collection", run.intent["collections"][COLLECTION])
     policy = run.input(
         "policy-request",
-        {"tenant": package.TENANT, "expected_incarnation": incarnation},
+        {"tenant": install.TENANT, "expected_incarnation": incarnation},
     )
     schema = run.input("schema-request", {"selection": "all"})
-    default, operator, control = [
-        profiles / (name + ".json") for name in ("default", "operator", "control")
-    ]
-    before = observation("jwt-before", "token", default, scenario="one-hour-jwt")
-    claims(before, native, incarnation)
-    run.serve()
-    listeners(1)
-    ready(1)
-    grant = record(
-        data("original-authorized", default, "collections", scenario="one-hour-jwt")
-    )
+
+    def token(name, scenario):
+        c = observation(name, "token", default, scenario=scenario)
+        require(
+            c["resource"] == {"kind": "database", "incarnation": incarnation}
+            and c["family_id"] == native["family_id"]
+            and c["sub"] == c["principal"] == native["principal"]
+            and isinstance(c["iat"], int)
+            and type(c["exp"]) is int
+            and c["exp"] - c["iat"] == 3600
+            and c["kid"]
+            and c["cnf"] == {"x5t#S256": c["client_thumbprint"]}
+            and c["tenant"] == install.TENANT
+            and len(c["sha256"]) == 64,
+            "credential is not an hour-long certificate-bound grant",
+        )
+        return c
+
+    before = token("jwt-before", "one-hour-jwt")
+    start()
+    grant = request("original-authorized", default, "collections", scenario="one-hour-jwt")
     require(grant["collections"] == [], "initial namespace is not empty")
     result = obj(
         "create-schema",
@@ -344,27 +335,7 @@ def lifecycle(run):
         ("policy-after", "read-policy-limits", policy),
     ):
         obj(name, [ctl, "--config", admin_path, op, file], "native-mtls")
-    witness = {
-        **{
-            k: evidence_path(run, n)
-            for k, n in (
-                ("admin_config", "operator-client"),
-                ("policy_request", "policy-request"),
-                ("schema_request", "schema-request"),
-            )
-        },
-        "policy_before": "policy-before",
-        "schema": "schema",
-        "policy_after": "policy-after",
-    }
-    run.check_readback(
-        witness,
-        {
-            "admin_config_sha256": witness["admin_config"]["sha256"],
-            "incarnation": incarnation,
-            **run.intent,
-        },
-    )
+    readback = admin_readback(run, incarnation)
     seen = mcp("mcp-first", "mcp")
     require(
         seen["certificate_sha256"] == initial["tls"]["mcp"],
@@ -372,21 +343,14 @@ def lifecycle(run):
     )
     discover = observation("oauth", "discovery", root, scenario="oauth-discovery")
     require(
-        all(
-            discover[path]["status"] == 404
-            for path in (
-                "/.well-known/oauth-protected-resource",
-                "/.well-known/oauth-protected-resource/mcp",
-            )
-        )
+        all(discover[path]["status"] == 404 for path in DISCOVERY_PATHS)
         and discover["/mcp"]["status"] == 401
         and discover["/mcp"]["challenge"] == "Bearer"
         and all(x["leaf_sha256"] == initial["tls"]["mcp"] for x in discover.values()),
         "local OAuth discovery incorrectly advertised a provider",
     )
     renewed = obj("renew", [node, "credential", "renew", default], "renewal")
-    after = observation("jwt-renewed", "token", default, scenario="renewal")
-    claims(after, native, incarnation)
+    after = token("jwt-renewed", "renewal")
     require(
         after["sha256"] != before["sha256"]
         and after["exp"] >= before["exp"]
@@ -394,13 +358,13 @@ def lifecycle(run):
         and renewed["expires_at_ms"] // 1000 == after["exp"],
         "renewal did not produce the enrolled one-hour family",
     )
-    record(data("renewed-authorized", default, "collections", scenario="renewal"))
-    family = str(uuid.uuid5(uuid.NAMESPACE_URL, run.attempt + "/revocation"))
+    request("renewed-authorized", default, "collections", scenario="renewal")
+    family = attempt_uuid("revocation")
     issue = run.input(
         "credential-request",
         {
             "family_id": family,
-            "tenant": package.TENANT,
+            "tenant": install.TENANT,
             "resource": native["resource"],
             "principal": native["principal"],
             "scopes": ["read"],
@@ -425,23 +389,23 @@ def lifecycle(run):
         == family,
         "another family was issued",
     )
-    record(data("family-authorized", rev, "collections", scenario="revocation"))
-    command("revoke", [node, "credential", "revoke", control, family], "revocation")
-    denial(data("family-denied", rev, "collections", scenario="revocation", expected=4))
-    body = json.dumps({"marker": run.attempt}, separators=(",", ":"))
-    put = record(
-        data(
-            "put",
-            default,
-            "put",
-            COLLECTION,
-            "kept",
-            body,
-            "--if",
-            "absent",
-            scenario="native-mtls",
+    request("family-authorized", rev, "collections", scenario="revocation")
+    run.command("revoke", [node, "credential", "revoke", control, family], "revocation")
+    expect_denial("family-denied", rev, "revocation")
+
+    marker = {"marker": run.attempt}
+    body = json.dumps(marker, separators=(",", ":"))
+
+    def put_marker(name, key, scenario):
+        return request(
+            name, default, "put", COLLECTION, key, body, "--if", "absent", scenario=scenario
         )
-    )
+
+    def check_marker(name, profile, scenario, message):
+        result = request(name, profile, "get", COLLECTION, "kept", scenario=scenario)
+        require(result["document"]["body"] == marker, message)
+
+    put = put_marker("put", "kept", "native-mtls")
     require(
         put["receipt"]["versions"]
         == {"/" + COLLECTION + "/kept": put["receipt"]["revision"]},
@@ -460,7 +424,7 @@ def lifecycle(run):
     )
     require(
         created["checkpoint"] == str(checkpoint_path)
-        and checkpoint["tenant"] == package.TENANT
+        and checkpoint["tenant"] == install.TENANT
         and checkpoint["source_incarnation"] == incarnation
         and checkpoint["backup_id"] == created["session_id"]
         and checkpoint["revision"] >= put["receipt"]["revision"]
@@ -474,20 +438,8 @@ def lifecycle(run):
         ),
         "checkpoint did not authenticate original data",
     )
-    record(
-        data(
-            "post-checkpoint",
-            default,
-            "put",
-            COLLECTION,
-            "later",
-            body,
-            "--if",
-            "absent",
-            scenario="backup",
-        )
-    )
-    command(
+    put_marker("post-checkpoint", "later", "backup")
+    run.command(
         "live-admin-refused",
         [node, "recover-administrator", config, private / "refused"],
         "exclusive-stopped-admin-recovery",
@@ -506,7 +458,7 @@ def lifecycle(run):
         scenario="invalid-tls-replacement",
     )
     require(
-        run.captured_rejection(payload),
+        verify_rejection(run.output, run.daemon, payload),
         "TLS replacement rejection was not produced by the original running daemon",
     )
     require(
@@ -518,7 +470,7 @@ def lifecycle(run):
     )
     run.stop("restart")
     backup = private / "operator-backup"
-    command(
+    run.command(
         "operator-backup",
         [node, "backup-operator-keys", config, backup],
         "operator-key-backup",
@@ -526,7 +478,13 @@ def lifecycle(run):
     operator_backup = obj(
         "operator-verify", [node, "verify-operator-keys", backup], "operator-key-backup"
     )
-    key_report(operator_backup)
+    require(
+        operator_backup["files"] > 0
+        and operator_backup["wrapping_keyrings"] >= 5
+        and operator_backup["retained_wrapping_generations"] >= operator_backup["wrapping_keyrings"]
+        and len(operator_backup["manifest_sha256"]) == 64,
+        "operator backup verification omitted key dependencies",
+    )
     protection = observation(
         "operator-permissions",
         "operator-backup",
@@ -537,7 +495,7 @@ def lifecycle(run):
         protection["private"] and protection["files"] >= operator_backup["files"],
         "unsafe operator key backup",
     )
-    command(
+    run.command(
         "wrapping",
         [node, "maintenance", "rotate-wrapping-keys", config],
         "wrapping-rotation",
@@ -555,33 +513,24 @@ def lifecycle(run):
             "wrapping rotation failed to retain an original generation",
         )
     require(signer["generation"] >= 2, "signer generation did not advance")
-    run.serve()
-    listeners(2)
-    ready(2)
+    start()
     obj("renew-rotated", [node, "credential", "renew", default], "signer-rotation")
-    current = observation("jwt-rotated", "token", default, scenario="signer-rotation")
-    claims(current, native, incarnation)
+    current = token("jwt-rotated", "signer-rotation")
     require(current["kid"] != after["kid"], "renewal reused the retired signer")
-    retained = record(
-        data("retained", default, "get", COLLECTION, "kept", scenario="restart")
-    )
-    require(
-        retained["document"]["body"] == json.loads(body),
-        "original document failed restart",
-    )
+    check_marker("retained", default, "restart", "original document failed restart")
     run.stop("restore")
-    operation = str(uuid.uuid5(uuid.NAMESPACE_URL, run.attempt + "/restore"))
-    restored = str(uuid.uuid5(uuid.NAMESPACE_URL, run.attempt + "/new-incarnation"))
-    request = {
+    operation = attempt_uuid("restore")
+    restored = attempt_uuid("new-incarnation")
+    restore_request = {
         "operation_id": operation,
-        "tenant": package.TENANT,
+        "tenant": install.TENANT,
         "expected_active_incarnation": incarnation,
         "target_incarnation": restored,
         "checkpoint": checkpoint,
         "source_purpose": {
             "kind": "Standalone",
             "installation_id": initial["serving"]["installation_id"],
-            "tenant": package.TENANT,
+            "tenant": install.TENANT,
             "incarnation": incarnation,
         },
         "source_keys": initial["source_keys"],
@@ -589,7 +538,7 @@ def lifecycle(run):
         "destination": "local",
         "phase_timeout_ms": 600000,
     }
-    restore = run.input("restore-request", request)
+    restore = run.input("restore-request", restore_request)
     obj("restore", [node, "local-recovery", "start", config, restore], "restore")
     status = obj(
         "restore-status",
@@ -607,43 +556,18 @@ def lifecycle(run):
         "stopped restore did not activate the original checkpoint",
     )
     restored_profile = status["client_profile"]
-    run.serve()
-    listeners(3)
-    ready(3)
-    recovered_doc = record(
-        data(
-            "restored-read",
-            restored_profile,
-            "get",
-            COLLECTION,
-            "kept",
-            scenario="restore",
-        )
-    )
-    require(
-        recovered_doc["document"]["body"] == json.loads(body),
+    start()
+    check_marker(
+        "restored-read",
+        restored_profile,
+        "restore",
         "restored data differs from checkpoint",
     )
-    missing = record(
-        data(
-            "restored-absence",
-            restored_profile,
-            "get",
-            COLLECTION,
-            "later",
-            scenario="restore",
-        )
+    missing = request(
+        "restored-absence", restored_profile, "get", COLLECTION, "later", scenario="restore"
     )
     require(missing["document"] is None, "restore included a post-checkpoint write")
-    denial(
-        data(
-            "old-generation-denied",
-            default,
-            "collections",
-            scenario="restore",
-            expected=4,
-        )
-    )
+    expect_denial("old-generation-denied", default, "restore")
     run.stop("restore")
     recovery = private / "recovered"
     admin_paths = obj(
@@ -656,9 +580,7 @@ def lifecycle(run):
         set(admin_paths) == {str(recovery / "control.json"), str(recovered)},
         "administrator recovery did not replace the installed authorities",
     )
-    run.serve()
-    listeners(4)
-    ready(4, recovery / "control.json")
+    start(ready_profile=recovery / "control.json")
     require(
         data(
             "control-before-rotation", control, "ready", scenario="certificate-rotation"
@@ -666,28 +588,20 @@ def lifecycle(run):
         is True,
         "enrolled Control family lost admission before rotation",
     )
-    result = record(
-        data(
-            "recovered-admin-read",
-            recovered,
-            "get",
-            COLLECTION,
-            "kept",
-            scenario="exclusive-stopped-admin-recovery",
-        )
-    )
-    require(
-        result["document"]["body"] == json.loads(body),
+    check_marker(
+        "recovered-admin-read",
+        recovered,
+        "exclusive-stopped-admin-recovery",
         "newly recovered administrator cannot read the activated checkpoint",
     )
     # Restore fences the original database incarnation. Exercise certificate
     # rotation with an MCP family issued for the activated checkpoint.
-    mcp_family = str(uuid.uuid5(uuid.NAMESPACE_URL, run.attempt + "/restored-mcp"))
+    mcp_family = attempt_uuid("restored-mcp")
     mcp_request = run.input(
         "restored-mcp-request",
         {
             "family_id": mcp_family,
-            "tenant": package.TENANT,
+            "tenant": install.TENANT,
             "resource": {"kind": "database", "incarnation": restored},
             "principal": "application",
             "scopes": ["read"],
@@ -728,8 +642,7 @@ def lifecycle(run):
         "wrong isolated external OAuth installation",
     )
     run.config = Path(external["config"])
-    run.serve()
-    listeners(5)
+    start(ready_profile=None)
     observed = observation(
         "oauth-external",
         "external-discovery",
@@ -750,10 +663,7 @@ def lifecycle(run):
         "bearer_methods_supported": ["header"],
     }
     observed_metadata = observed["metadata"]
-    for path in (
-        "/.well-known/oauth-protected-resource",
-        "/.well-known/oauth-protected-resource/mcp",
-    ):
+    for path in DISCOVERY_PATHS:
         require(
             observed_metadata[path]["status"] == 200
             and observed_metadata[path]["metadata"] == expected_metadata
@@ -786,21 +696,18 @@ def lifecycle(run):
         and renewed_tls["tls"]["admin"] == certificate["admin_certificate_pin"],
         "new listener generation missing",
     )
-    run.serve()
-    listeners(6)
-    ready(6)
+    start()
     live = mcp("mcp-rotated", "certificate-rotation", "restored-mcp.json")
     require(
         live["certificate_sha256"] == renewed_tls["tls"]["mcp"],
         "running daemon lost certificate rotation",
     )
     run.stop("certificate-rotation")
+    return readback
 
 
 class Replay:
     """Replay every original binary, helper, input, refusal and service lifetime."""
-
-    expected_refusals = EXPECTED_REFUSALS
 
     def __init__(self, facts, params, binary, hashes, inputs, intent):
         self.facts = facts
@@ -814,12 +721,12 @@ class Replay:
         self.inputs = inputs
         self.intent = intent
         self.attempt = report["attempt_id"]
-        self.sequence = iter(report["processes"])
+        self.processes = domain_run.ProcessReplay(facts, COMMAND_TIMEOUT)
+        self.expected_refusals = acceptance.domain_expected_exits(report["kind"])
         self.count = 0
         self.daemon = None
         self.previous = None
         self.scenarios = {}
-        self.witness = {}
 
     def input(self, name, obj):
         relative = name + ".json"
@@ -828,50 +735,21 @@ class Replay:
         )
         return str(self.original / relative)
 
-    def take(self, name, args, service):
-        item = next(self.sequence, None)
-        require(
-            item is not None and item["id"] == name,
-            "missing or reordered original process: " + name,
-        )
-        original = self.facts["receipts"][name]
-        record = original["record"]
-        expected = self.hashes[args[0]]
-        require(
-            original["service"] is service
-            and record["command"] == args
-            and record["working_directory"] == str(self.source)
-            and item["executable"]["sha256"] == expected
-            and record["executable"] == {"path": args[0], "sha256": expected},
-            "original installation command or candidate substitution: " + name,
-        )
-        return item, record
-
     def command(self, name, args, scenario=None, expected=0):
-        item, record = self.take(name, list(map(str, args)), False)
+        receipt = self.facts["receipts"].get(name)
         require(
-            expected == self.expected_refusals.get(name, 0)
-            and record["exit_code"] == expected
-            and item["receipt"]["path"] == name + "/process.json"
-            and item["log"]["path"] == name + "/stdout.log"
-            and item["log"] == record["stdout"]
-            and record["stderr"]["path"] == name + "/stderr.log",
+            receipt is not None and receipt["service"] is False
+            and expected == self.expected_refusals.get(name, 0)
+            and receipt["record"]["stderr"]["path"] == name + "/stderr.log",
             "original command or refusal outcome differs: " + name,
         )
-        gate = {
-            "command": record["command"],
-            "process": item["receipt"]["path"],
-            "process_sha256": item["receipt"]["sha256"],
-            "process_cleanup": record["cleanup"],
-            "timeout_seconds": 600,
-            "timed_out": record["timed_out"],
-            "received_signals": record["received_signals"],
-            "process_error": record["error"],
-        }
-        domain_run.package.verify_process_receipt(self.output, gate, 600, expected)
+        command = list(map(str, args))
+        output = self.processes.command(
+            name, command, self.hashes[command[0]], expected_exit=expected
+        )
         if scenario:
             self.scenarios.setdefault(scenario, []).append(name)
-        return owned.check_ref(self.output, item["log"]).read_bytes()
+        return output
 
     def stderr(self, name):
         return owned.check_ref(
@@ -881,16 +759,9 @@ class Replay:
     def serve(self):
         self.count += 1
         self.daemon = f"daemon-{self.count:04d}"
-        item, record = self.take(
-            self.daemon, [self.binary["kasumid"], "serve", str(self.config)], True
-        )
-        require(
-            record["id"] == self.daemon
-            and record["name"] == "daemon"
-            and item["log"]["path"] == "services/" + self.daemon + ".log"
-            and item["receipt"]["path"] == "services/" + self.daemon + ".json"
-            and domain_run.service_disposition(record) == "clean-stop",
-            "daemon lacks original clean termination",
+        daemon = self.binary["kasumid"]
+        record, _ = self.processes.service(
+            self.daemon, [daemon, "serve", str(self.config)], self.hashes[daemon]
         )
         if self.previous is not None:
             require(
@@ -908,19 +779,17 @@ class Replay:
             self.scenarios.setdefault(scenario, []).append(self.daemon)
         self.daemon = None
 
-    def captured_rejection(self, payload):
-        return verify_rejection(self.output, self.daemon, payload)
-
-    def check_readback(self, witness, expected):
-        self.witness = {"files": witness, "expected": expected}
-        acceptance.check_native_admin_readback(
-            self.output,
-            witness,
-            self.facts["report"]["processes"],
-            self.facts["report"]["binaries"],
-            expected,
-            original_root=self.original,
+    def finish(self):
+        self.processes.finish()
+        require(
+            self.scenarios == {key: [row["step"] for row in rows]
+                               for key, rows in self.facts["scenarios"].items()},
+            "installed scenario steps differ from original execution",
         )
+
+    def admin_evidence(self):
+        report = self.facts["report"]
+        return report["processes"], report["binaries"]
 
 
 def execute(run, params):
@@ -930,15 +799,10 @@ def execute(run, params):
         owned.sha256(params["python"]) == functional["python_executable"]["sha256"],
         "installed interpreter differs from functional qualification",
     )
-    inputs = {}
-    for name, value in sorted(package.init_inputs(params["base_port"]).items()):
-        path = run.output / (name + ".json")
-        domain_run.durable_json(path, value)
-        inputs[name] = str(run.configuration(name, path))
+    inputs = install.retain_inputs(run, params["base_port"], durable=True)
     intent = run.configuration("installed-intent", run.source / INTENT)
     run.start_services(21600, 0, 0)
-    live = Live(run, params, inputs, owned.read(intent))
-    lifecycle(live)
+    readback = lifecycle(Live(run, params, inputs, owned.read(intent)))
     require(
         set(run.scenarios) == acceptance.SCENARIOS[KIND],
         "installed lifecycle omitted a scenario",
@@ -946,7 +810,7 @@ def execute(run, params):
     run.passed(
         {
             "functional_sha256": owned.sha256(run.evidence / "evidence.json"),
-            "readback": live.witness,
+            "readback": readback,
         }
     )
 
@@ -977,7 +841,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
     }
     hashes = {path: domain["binaries"][name] for name, path in binaries.items()}
     hashes[params["python"]] = functional["python_executable"]["sha256"]
-    expected = package.init_inputs(params["base_port"])
+    expected = install.init_inputs(params["base_port"])
     inputs = {}
     configs_by_name = {v["id"]: v["file"] for v in report["configurations"]}
     require(
@@ -1000,13 +864,11 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
         inputs,
         owned.read(owned.check_ref(custody, configs_by_name["installed-intent"])),
     )
-    lifecycle(replay)
+    readback = lifecycle(replay)
+    replay.finish()
     require(
-        next(replay.sequence, None) is None
-        and replay.witness == details["readback"]
-        and set(replay.scenarios) == acceptance.SCENARIOS[KIND]
-        and {key: [v["step"] for v in rows] for key, rows in facts["scenarios"].items()}
-        == replay.scenarios,
+        readback == details["readback"]
+        and set(replay.scenarios) == acceptance.SCENARIOS[KIND],
         "installed lifecycle lacks original complete scenario evidence",
     )
     return facts["evidence"]

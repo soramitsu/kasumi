@@ -4,7 +4,7 @@ use crate::{
     GenerationSignature, GenerationSigner, LiveSignerTrust, SignerGenerationFence,
     SigningCertificate,
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -24,18 +24,13 @@ impl LiveGenerationSigner {
         self.signer.certificate()
     }
     pub fn verifier_identity(&self) -> Result<crate::TrustVerifierIdentity> {
-        self.check()?;
-        Ok(self.trust.current()?.verifier)
+        self.trust.active_verifier(self.certificate())
     }
     pub fn same_verifier_owner(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.trust, &other.trust)
     }
     pub fn check(&self) -> Result<()> {
-        ensure!(
-            self.trust.current()?.active == *self.signer.certificate(),
-            "installed signer is not the exact active generation"
-        );
-        Ok(())
+        self.verifier_identity().map(|_| ())
     }
     /// Retain the returned guard through adapter encoding and check it at the
     /// response release boundary, together with original invocation authority.

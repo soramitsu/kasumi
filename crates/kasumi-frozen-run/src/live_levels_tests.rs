@@ -2,6 +2,7 @@ use super::*;
 use std::io::{Read, SeekFrom, Write};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::ops::RangeBounds;
+use std::slice::from_mut;
 
 std::thread_local! {
     /// The codec this test's levels are written with. Each test has its own
@@ -18,7 +19,7 @@ impl Level {
     }
 }
 
-fn level(delta: &Delta, older: &mut [&mut Level], final_run: bool, target: usize) -> Level {
+fn level(delta: &Delta, older: &mut [Level], final_run: bool, target: usize) -> Level {
     let mut file = tempfile::tempfile().unwrap();
     let hash = write_pieces(
         &mut file,
@@ -48,7 +49,8 @@ fn writer_filters_hash_once_per_level_walk_with_and_without_the_read_cache() {
         run.writer_filter = filter;
         run
     });
-    let mut cache = ReadCache::new(1 << 20, levels.len());
+    let mut uncached = ReadCache::default();
+    let mut cached = ReadCache::new(1 << 20, levels.len());
     let delta = Delta::from([(b"c".to_vec(), None)]);
     let hashes = || filter::POINT_HASHES.with(std::cell::Cell::get);
     for (key, value, count) in [
@@ -58,12 +60,18 @@ fn writer_filters_hash_once_per_level_walk_with_and_without_the_read_cache() {
         (b"g", Some(b"g".as_slice()), 1), // oldest level
         (b"e", Some(b"e".as_slice()), 1),
     ] {
-        let before = hashes();
-        assert_eq!(get(&mut levels, &delta, key).unwrap(), value);
-        assert_eq!(hashes() - before, count);
-        let before = hashes();
-        assert_eq!(cache.get(&levels, &delta, key).unwrap(), Some(value));
-        assert_eq!(hashes() - before, count);
+        for cache in [&mut uncached, &mut cached] {
+            let before = hashes();
+            assert_eq!(get(&mut levels, &delta, cache, key).unwrap(), value);
+            assert_eq!(hashes() - before, count);
+        }
+        if !delta.contains_key(key.as_slice()) {
+            let mut query = PointProbe::new(key);
+            assert_eq!(
+                cached.lookup_with_probe(&levels, &mut query).unwrap(),
+                Some(value)
+            );
+        }
     }
 }
 
@@ -103,20 +111,23 @@ fn tiered_bounded_scans_and_point_reads_resolve_newest_puts_and_tombstones() {
             rows
         },
     );
-    let mut base = level(&old, &mut [], true, 244);
-    let mut changes = level(&mid, &mut [], false, 230);
-    let mut merged = level(&mem, &mut [&mut changes, &mut base], true, 227);
+    let mut levels = [
+        level(&mid, &mut [], false, 230),
+        level(&old, &mut [], true, 244),
+    ];
+    let mut merged = [level(&mem, &mut levels, true, 227)];
+    let mut cache = ReadCache::default();
     for (levels, delta) in [
-        (&mut [&mut changes, &mut base][..], &mem),
-        (&mut [&mut merged][..], &Delta::new()),
+        (levels.as_mut_slice(), &mem),
+        (merged.as_mut_slice(), &Delta::new()),
     ] {
         assert_eq!(
-            get(levels.iter_mut().map(|level| &mut **level), delta, b"").unwrap(),
+            get(levels, delta, &mut cache, b"").unwrap(),
             Some([].as_slice())
         );
         for i in 0..102 {
             assert_eq!(
-                get(levels.iter_mut().map(|level| &mut **level), delta, &key(i)).unwrap(),
+                get(levels, delta, &mut cache, &key(i)).unwrap(),
                 expected.get(&key(i)).map(Vec::as_slice)
             );
         }
@@ -140,7 +151,7 @@ fn tiered_bounded_scans_and_point_reads_resolve_newest_puts_and_tombstones() {
                     }
                     for n in [0, 1, 9, usize::MAX] {
                         let mut actual = Vec::new();
-                        let count = visit(levels, delta, lo, hi, n, rev, |k, v| {
+                        let count = visit(levels, delta, Scan::new(lo, hi, rev), n, |k, v| {
                             actual.push((k.to_vec(), v.to_vec()));
                             Ok(())
                         })
@@ -165,7 +176,7 @@ fn staged_scans_resolve_ties_and_count_only_visible_rows_in_either_direction() {
         .copied()
         .map(|k| (vec![k], Some(vec![1])))
         .collect();
-    let mut disk = level(&base, &mut [], true, 80);
+    let mut disk = [level(&base, &mut [], true, 80)];
     let delta: Delta = [
         (b"a".to_vec(), Some(vec![2])),
         (b"b".to_vec(), None),
@@ -213,13 +224,11 @@ fn staged_scans_resolve_ties_and_count_only_visible_rows_in_either_direction() {
                 for limit in [0, 1, 3, usize::MAX] {
                     let mut seen = 0;
                     let count = visit_overlay(
-                        &mut [&mut disk],
+                        &mut disk,
                         &delta,
                         &overlay,
-                        lo,
-                        hi,
+                        Scan::new(lo, hi, rev),
                         limit,
-                        rev,
                         |key, value| {
                             assert_eq!((key, value), want[seen]);
                             seen += 1;
@@ -242,17 +251,15 @@ fn staged_limit_and_visitor_errors_stop_before_advancing_tied_disk_rows() {
     for rev in [false, true] {
         // Each key is in a separate piece. The first key ties in all
         // three sources. Advancing its cursor would read the next block.
-        let mut disk = level(&rows, &mut [], true, 1);
+        let mut disk = [level(&rows, &mut [], true, 1)];
         let reads = || crate::read::BLOCK_READS.with(std::cell::Cell::get);
         let before = reads();
         let count = visit_overlay(
-            &mut [&mut disk],
+            &mut disk,
             &rows,
             &overlay,
-            Unbounded,
-            Unbounded,
+            Scan::new(Unbounded, Unbounded, rev),
             1,
-            rev,
             |k, v| {
                 assert_eq!(k, &[if rev { 3 } else { 1 }]);
                 assert_eq!(v, &[2]);
@@ -263,13 +270,11 @@ fn staged_limit_and_visitor_errors_stop_before_advancing_tied_disk_rows() {
         assert_eq!(count, 1);
         assert_eq!(reads(), before + 1);
         let error = visit_overlay(
-            &mut [&mut disk],
+            &mut disk,
             &rows,
             &overlay,
-            Unbounded,
-            Unbounded,
+            Scan::new(Unbounded, Unbounded, rev),
             3,
-            rev,
             |_, _| Err(io::ErrorKind::BrokenPipe.into()),
         )
         .unwrap_err();
@@ -280,7 +285,7 @@ fn staged_limit_and_visitor_errors_stop_before_advancing_tied_disk_rows() {
 
 #[test]
 fn merge_advances_all_tied_levels_without_skipping_a_later_winner() {
-    let mut runs = Vec::new();
+    let mut levels = Vec::new();
     for i in 0..u64::BITS {
         let mut rows: Delta = [
             (b"a".to_vec(), Some(vec![i as u8])),
@@ -294,9 +299,8 @@ fn merge_advances_all_tied_levels_without_skipping_a_later_winner() {
             rows.insert(Vec::new(), Some(vec![1]));
             rows.insert(b"z".to_vec(), Some(vec![2]));
         }
-        runs.push(level(&rows, &mut [], false, 1024));
+        levels.push(level(&rows, &mut [], false, 1024));
     }
-    let mut levels: Vec<_> = runs.iter_mut().collect();
     let delta: Delta = [(b"a".to_vec(), None), (b"c".to_vec(), Some(vec![]))].into();
     let mut expected = [
         (Vec::new(), Some(vec![1])),
@@ -307,12 +311,11 @@ fn merge_advances_all_tied_levels_without_skipping_a_later_winner() {
     ];
     for rev in [false, true] {
         let mut want = expected.iter();
+        let scan = Scan::new(Unbounded, Unbounded, rev);
         merge(
             &mut levels,
-            ordered_changes(&delta, Unbounded, Unbounded, rev),
-            Unbounded,
-            Unbounded,
-            rev,
+            scan.changes(&delta),
+            scan,
             false,
             |key, value| {
                 let (k, v) = want.next().unwrap();
@@ -328,21 +331,22 @@ fn merge_advances_all_tied_levels_without_skipping_a_later_winner() {
 
 #[test]
 fn full_rollup_elides_tombstones_and_partial_rollup_preserves_them() {
-    let mut old = level(
+    let old = level(
         &[(b"a".to_vec(), Some(vec![1]))].into(),
         &mut [],
         true,
         1000,
     );
-    let mut next = level(
+    let next = level(
         &[(b"a".to_vec(), None), (b"b".to_vec(), Some(vec![]))].into(),
         &mut [],
         false,
         1000,
     );
-    let mut retained = level(&Delta::new(), &mut [&mut next], false, 1000);
-    let mut bottom = level(&Delta::new(), &mut [&mut retained, &mut old], true, 1000);
-    assert_eq!(retained.lookup(b"a").unwrap(), Some(None));
+    let retained = level(&Delta::new(), &mut [next], false, 1000);
+    let mut levels = [retained, old];
+    let mut bottom = level(&Delta::new(), &mut levels, true, 1000);
+    assert_eq!(levels[0].lookup(b"a").unwrap(), Some(None));
     assert_eq!(bottom.lookup(b"a").unwrap(), None);
     assert_eq!(bottom.lookup(b"b").unwrap(), Some(Some([].as_slice())));
     assert!(bottom.loaded.as_ref().unwrap().deletes.is_none());
@@ -361,8 +365,11 @@ fn sparse_index_and_empty_level_are_authenticated() {
         &mut Default::default(),
     )
     .unwrap();
-    let mut db = Level::open(file.try_clone().unwrap(), hash, false).unwrap();
-    assert_eq!(get([&mut db], &Delta::new(), b"").unwrap(), None);
+    let db = Level::open(file.try_clone().unwrap(), hash, false).unwrap();
+    assert_eq!(
+        get(&mut [db], &Delta::new(), &mut ReadCache::default(), b"").unwrap(),
+        None
+    );
     assert!(Level::open(file, [0; 32], false).is_err());
 
     let delta = (0u8..5).map(|i| (vec![i], Some(vec![i]))).collect();
@@ -545,12 +552,10 @@ fn bulk_hot_piece_rotation_preserves_point_gaps_and_cursor_order() {
     for reverse in [true, false] {
         let mut result = Vec::new();
         visit(
-            &mut [&mut base],
+            from_mut(&mut base),
             &Delta::new(),
-            Excluded(&[6]),
-            Included(&[16]),
+            Scan::new(Excluded(&[6]), Included(&[16]), reverse),
             20,
-            reverse,
             |key, value| {
                 result.push((key[0], value[0]));
                 Ok(())
@@ -627,12 +632,10 @@ fn repeated_descents_follow_kept_branches_and_read_only_the_leaf() {
     node_reads();
     let mut seen = Vec::new();
     visit(
-        &mut [&mut run],
+        from_mut(&mut run),
         &Delta::new(),
-        Included(&key(140)),
-        Excluded(&key(143)),
+        Scan::new(Included(&key(140)), Excluded(&key(143)), false),
         9,
-        false,
         |key, _| {
             seen.push(key.to_vec());
             Ok(())
@@ -750,12 +753,10 @@ fn a_warm_memo_serves_every_scan_and_still_authenticates_what_it_reads() {
                     }
                     let mut seen = Vec::new();
                     visit(
-                        &mut [&mut run],
+                        from_mut(&mut run),
                         &Delta::new(),
-                        lo,
-                        hi,
+                        Scan::new(lo, hi, rev),
                         usize::MAX,
-                        rev,
                         |key, _| {
                             seen.push(key.to_vec());
                             Ok(())
@@ -833,7 +834,7 @@ fn verified_scan_rejects_a_self_consistent_filter_that_hides_a_shadowed_key() {
     let delta = Delta::from([(b"old".to_vec(), None)]);
     // The logical view is empty, but even this physically shadowed key must
     // be covered before the filtered database can pass qualification.
-    let err = visit_verified(&mut [&mut level], &delta, |_, _| Ok(())).unwrap_err();
+    let err = visit_verified(from_mut(&mut level), &delta, |_, _| Ok(())).unwrap_err();
     assert_eq!(err.to_string(), "bulk filter omits a stored key");
 }
 
@@ -856,7 +857,7 @@ fn compacted_filter_size_tracks_surviving_rows_and_retained_tombstones() {
         let root = write_pieces(
             &mut compacted,
             &deletes,
-            &mut [&mut base],
+            from_mut(&mut base),
             drop_tombstones,
             PIECE_TARGET,
             codec(),
@@ -879,7 +880,7 @@ fn compacted_filter_size_tracks_surviving_rows_and_retained_tombstones() {
             if drop_tombstones { None } else { Some(None) }
         );
         let mut visible = 0;
-        visit_verified(&mut [&mut level], &Delta::new(), |_, _| {
+        visit_verified(from_mut(&mut level), &Delta::new(), |_, _| {
             visible += 1;
             Ok(())
         })

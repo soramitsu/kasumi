@@ -1,4 +1,4 @@
-use crate::{ClientError, KasumiClientConfig, encode, proto};
+use crate::{ClientError, KasumiClientConfig, proto};
 use kasumi_serving::{ControlTrust, VerifiedControlChange, VerifiedControlIntent};
 use kasumi_types::*;
 use tonic::transport::Channel;
@@ -34,13 +34,7 @@ impl KasumiLifecycleClient {
         config: &KasumiClientConfig,
         trust: ControlTrust,
     ) -> std::result::Result<Self, ClientError> {
-        let channel = kasumi_transport::grpc_channel(
-            &config.endpoint,
-            &config.identity,
-            &config.trusted_ca_pem,
-            config.server_certificate_pins.clone(),
-        )
-        .await?;
+        let channel = config.channel().await?;
         Ok(Self {
             deadline: None,
             inner: proto::kasumi_lifecycle_control_client::KasumiLifecycleControlClient::new(
@@ -59,12 +53,7 @@ impl KasumiLifecycleClient {
     ) -> std::result::Result<WriteReceipt, ClientError> {
         let response = self
             .inner
-            .execute(self.authorized(
-                bearer,
-                proto::ControlJsonRequest {
-                    request_json: encode(command)?,
-                },
-            )?)
+            .execute(crate::control_request(bearer, command, self.deadline)?)
             .await?
             .into_inner();
         Ok(serde_json::from_slice(&response.response_json)?)
@@ -83,12 +72,7 @@ impl KasumiLifecycleClient {
         challenge: &SignedTargetWriterChallenge,
         refresh: Option<uuid::Uuid>,
     ) -> std::result::Result<SignedTargetWriterObservation, ClientError> {
-        let mut request = self.authorized(
-            bearer,
-            proto::ControlJsonRequest {
-                request_json: encode(challenge)?,
-            },
-        )?;
+        let mut request = crate::control_request(bearer, challenge, self.deadline)?;
         if let Some(nonce) = refresh {
             request.metadata_mut().insert(
                 TARGET_WRITER_REFRESH_HEADER,
@@ -165,12 +149,7 @@ impl KasumiLifecycleClient {
         }
         let response = self
             .inner
-            .read_status(self.authorized(
-                bearer,
-                proto::ControlJsonRequest {
-                    request_json: encode(request)?,
-                },
-            )?)
+            .read_status(crate::control_request(bearer, request, self.deadline)?)
             .await?
             .into_inner();
         let status: LifecycleStatus = serde_json::from_slice(&response.response_json)?;

@@ -1,6 +1,8 @@
 //! Bounded snapshot transfer children. The retained owner, never an awaiting
 //! future or a background reaper, owns every actual blocking-task handle.
-use kasumi_store::{EncryptedSpool, SnapshotImage};
+use crate::lifetime::StorageHandle;
+use crate::storage::receive::Receiver;
+use kasumi_store::{EncryptedSpool, ScratchDisk, SnapshotImage, TenantStorageSet};
 use kasumi_types::{
     SharedBudgetCharge,
     drain::{DrainReport, DrainResult},
@@ -11,7 +13,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     pin::Pin,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, RwLock, RwLockReadGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
@@ -58,13 +60,64 @@ pub const LOCAL_SNAPSHOT_BUFFER_CELLS: usize = 4;
 #[derive(Debug)]
 enum Backing {
     Receiving(Box<EncryptedSpool>),
+    Incoming(Box<Receiver>),
     Captured(SnapshotImage),
+    Stored(StoredTransfer),
+}
+
+// A transfer may outlive the state machine that selected it. Keep its reader
+// and plaintext under the exact storage lease, even on a cancelled RPC.
+struct StoredTransfer {
+    image: SnapshotImage,
+    domains: StorageHandle<TenantStorageSet>,
+}
+impl std::fmt::Debug for StoredTransfer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredTransfer").finish_non_exhaustive()
+    }
+}
+impl StoredTransfer {
+    // A direct move (including an in-process install) may not export a native
+    // pin outside its source group's custody. Detach onto the receiver's disk
+    // before returning. Normal RPC reads do not take this path.
+    fn detach(
+        self,
+        destination: Option<&Arc<ScratchDisk>>,
+        owner: &SnapshotBufferOwner,
+    ) -> anyhow::Result<SnapshotImage> {
+        if !self.image.is_stored() {
+            // Already detached by capture. Still check authorization at
+            // handoff, exactly as when returning bytes to an RPC.
+            self.domains.check_access()?;
+            owner.check()?;
+            return Ok(self.image);
+        }
+        let result = (|| {
+            self.domains.check_access()?;
+            let disk = destination.unwrap_or_else(|| self.image.disk());
+            let mut spool = EncryptedSpool::new(disk, self.image.len())?;
+            spool.reserve(self.image.len())?;
+            io::copy(&mut self.image.reader(), &mut spool)?;
+            let copy = SnapshotImage::freeze(spool)?;
+            anyhow::ensure!(
+                copy == self.image,
+                "detached snapshot differs from stored image"
+            );
+            self.domains.check_access()?;
+            owner.check()?;
+            Ok(copy)
+        })();
+        owner.settle_transfer(result, self.image.close())
+    }
 }
 #[derive(Debug)]
 enum Completion {
     Read { bytes: Vec<u8>, offset: usize },
     Write(usize),
     Flush,
+    AccessDenied(anyhow::Error),
+    // The worker started after the terminal application fence. No I/O ran.
+    Retired,
 }
 #[derive(Debug)]
 enum Kind {
@@ -85,6 +138,10 @@ struct State {
     shutdown_started: bool,
     shutdown_done: bool,
     released: bool,
+    // At most one native close in addition to the last outstanding I/O.
+    // Both handles stay in the prepaid cell until their actual joins.
+    stored: bool,
+    closing: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
     report: DrainReport,
 }
 
@@ -114,8 +171,29 @@ impl Wake for ChildWake {
         }
     }
 }
+// Read permits cover actual I/O and final byte release, never the queue
+// or the lifetime of a facade. The only writer permanently retires this
+// application. A contended try_read therefore already means refusal.
+#[derive(Debug, Default)]
+struct TransferFence(RwLock<bool>);
+impl TransferFence {
+    fn enter(&self) -> Option<RwLockReadGuard<'_, bool>> {
+        let permit = self.0.try_read().ok()?;
+        (!*permit).then_some(permit)
+    }
+    fn retire(&self) -> anyhow::Result<()> {
+        let mut retired = self
+            .0
+            .write()
+            .map_err(|_| anyhow::anyhow!("snapshot transfer fence poisoned"))?;
+        *retired = true;
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 struct Cell {
+    fence: Arc<TransferFence>,
     backing: Arc<Mutex<Option<Backing>>>,
     length: Arc<AtomicU64>,
     limit: u64,
@@ -244,6 +322,7 @@ impl Drop for ApplicationSourceBinding {
 pub struct SnapshotBufferOwner {
     id: uuid::Uuid,
     cells: Mutex<Box<[Option<Arc<Cell>>]>>,
+    fence: Arc<TransferFence>,
     closed: AtomicBool,
     startup_closing: AtomicBool,
     // Published only after a delivered group's positive final drain removes
@@ -329,6 +408,7 @@ impl SnapshotBufferOwner {
         let owner = Arc::new(Self {
             id: uuid::Uuid::new_v4(),
             cells: Mutex::new((0..cells).map(|_| None).collect()),
+            fence: Arc::default(),
             closed: AtomicBool::new(false),
             startup_closing: AtomicBool::new(false),
             delivered_group_released: AtomicBool::new(false),
@@ -846,6 +926,31 @@ impl SnapshotBufferOwner {
         self.check()
     }
 
+    /// Preserve the original selection or transfer error while retaining
+    /// any independent close failure through owner drain.
+    pub(crate) fn settle_transfer<T, E: From<anyhow::Error>>(
+        &self,
+        result: Result<T, E>,
+        close: anyhow::Result<()>,
+    ) -> Result<T, E> {
+        match (result, close) {
+            (result, Ok(())) => result,
+            (Ok(_), Err(error)) => Err(error.into()),
+            (Err(original), Err(error)) => {
+                self.failed.store(true, Ordering::Release);
+                let mut report = self.report.lock().unwrap_or_else(|p| p.into_inner());
+                report.record("stored snapshot transfer cleanup", 0, error);
+                Err(original)
+            }
+        }
+    }
+    /// Called on the installation worker outside the state and control
+    /// locks. Wait only for work already touching storage or releasing
+    /// plaintext. Queued children and their joins stay in their exact cells.
+    pub(crate) fn retire_application_transfers(&self) -> anyhow::Result<()> {
+        self.closed.store(true, Ordering::Release);
+        self.fence.retire()
+    }
     pub(crate) fn check(&self) -> io::Result<()> {
         if self.closed.load(Ordering::Acquire)
             || (self.failed.load(Ordering::Acquire) || self.apply_failure.completion().failed())
@@ -857,7 +962,7 @@ impl SnapshotBufferOwner {
     }
     fn acquire(
         self: &Arc<Self>,
-        backing: impl FnOnce() -> io::Result<Backing>,
+        backing: impl FnOnce(usize) -> io::Result<Backing>,
         length: u64,
         limit: u64,
     ) -> io::Result<SnapshotBuffer> {
@@ -870,8 +975,7 @@ impl SnapshotBufferOwner {
                 let mut state = cell.state.lock().unwrap_or_else(|p| p.into_inner());
                 if state.released {
                     let mut cx = Context::from_waker(Waker::noop());
-                    let _ = cell.join(&mut state, &mut cx, 1);
-                    if state.pending.is_none() {
+                    if cell.retire(&mut state, &mut cx).is_ready() {
                         self.report
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())
@@ -883,9 +987,10 @@ impl SnapshotBufferOwner {
             }
         }
         self.check()?;
-        let slot = cells
+        let (index, slot) = cells
             .iter_mut()
-            .find(|slot| slot.is_none())
+            .enumerate()
+            .find(|(_, slot)| slot.is_none())
             .ok_or_else(|| io::Error::other("snapshot buffer inventory exhausted"))?;
         // Admission precedes file creation. Idle owners have no global custody;
         // the first actual cell installs it before any worker can be spawned.
@@ -896,12 +1001,18 @@ impl SnapshotBufferOwner {
         {
             return Err(io::Error::other("snapshot custody identity collision"));
         }
+        let backing = backing(index)?;
+        let stored = matches!(backing, Backing::Stored(_) | Backing::Incoming(_));
         let cell = Arc::new(Cell {
-            backing: Arc::new(Mutex::new(Some(backing()?))),
+            fence: self.fence.clone(),
+            backing: Arc::new(Mutex::new(Some(backing))),
             length: Arc::new(AtomicU64::new(length)),
             limit,
             failed: self.failed.clone(),
-            state: Default::default(),
+            state: Mutex::new(State {
+                stored,
+                ..State::default()
+            }),
             wake: Default::default(),
             #[cfg(test)]
             next_child: Default::default(),
@@ -1046,8 +1157,12 @@ impl SnapshotBufferOwner {
                 let mut state = cell.state.lock().unwrap_or_else(|p| p.into_inner());
                 match cell.shutdown(&mut state, cx, 1, &self.failed) {
                     Poll::Pending => all_ready = false,
-                    Poll::Ready(result) => {
-                        report.merge_result(&result);
+                    Poll::Ready(_) => {
+                        if cell.retire(&mut state, cx).is_pending() {
+                            all_ready = false;
+                            continue;
+                        }
+                        report.merge_result(&state.report.complete());
                         // No child can still use the backing after shutdown.
                         cell.backing
                             .lock()
@@ -1159,7 +1274,7 @@ impl Cell {
                 control.run()?;
             }
             let result = work();
-            if result.is_err() {
+            if result.is_err() || matches!(result, Ok(Completion::AccessDenied(_))) {
                 guard.failed.store(true, Ordering::Release);
             }
             guard.returned = true;
@@ -1180,6 +1295,9 @@ impl Cell {
         };
         state.pending.take();
         match result {
+            Ok(Ok(Completion::AccessDenied(error))) => {
+                state.report.record("snapshot transfer access", 0, error);
+            }
             Ok(Ok(completion)) => {
                 if let Completion::Write(count) = &completion {
                     state.position += *count as u64;
@@ -1201,6 +1319,58 @@ impl Cell {
         }
         Poll::Ready(())
     }
+    // The backing mutex serializes close with an executing read. An
+    // abandoned queued read may instead observe an already retired source.
+    // Never wait on this mutex on a dropping RPC's async thread.
+    fn close_stored(&self, state: &mut State) {
+        if !state.stored || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        state.stored = false;
+        state.shutdown_started = true;
+        state.shutdown_done = true;
+        state.completion.take();
+        let backing = self.backing.clone();
+        let failed = self.failed.clone();
+        let fence = self.fence.clone();
+        state.closing = Some(tokio::task::spawn_blocking(move || {
+            let mut guard = FailureGuard {
+                failed,
+                returned: false,
+            };
+            let source = backing.lock().unwrap_or_else(|p| p.into_inner()).take();
+            let result = match source {
+                Some(Backing::Stored(source)) => {
+                    let result = source.image.close();
+                    drop(source.domains);
+                    result
+                }
+                Some(Backing::Incoming(receiver)) => match fence.enter() {
+                    Some(_permit) => receiver.abandon(),
+                    // Retirement owns every private marker once fenced.
+                    None => Ok(()),
+                },
+                _ => anyhow::bail!("stored snapshot backing absent"),
+            };
+            guard.returned = result.is_ok();
+            result
+        }));
+    }
+    fn retire(&self, state: &mut State, cx: &mut Context<'_>) -> Poll<()> {
+        self.close_stored(state);
+        if self.join(state, cx, 1).is_pending() || state.stored {
+            return Poll::Pending;
+        }
+        if let Some(close) = &mut state.closing {
+            let result = std::task::ready!(Pin::new(close).poll(cx));
+            state.closing.take();
+            if let Err(error) = result.unwrap_or_else(|error| Err(error.into())) {
+                self.failed.store(true, Ordering::Release);
+                state.report.record("stored snapshot close", 0, error);
+            }
+        }
+        Poll::Ready(())
+    }
     fn flush(
         &self,
         state: &mut State,
@@ -1218,10 +1388,12 @@ impl Cell {
             return Poll::Ready(Ok(()));
         }
         let backing = self.backing.clone();
+        let stored = state.stored;
         self.spawn(state, Kind::Flush, failed, move || {
             match backing.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
                 Some(Backing::Receiving(spool)) => spool.flush()?,
-                Some(Backing::Captured(_)) => {}
+                Some(Backing::Captured(_) | Backing::Stored(_) | Backing::Incoming(_)) => {}
+                None if stored => {}
                 None => return Err(io::Error::other("snapshot storage is closed")),
             }
             Ok(Completion::Flush)
@@ -1241,7 +1413,7 @@ impl Cell {
     ) -> Poll<DrainResult> {
         state.shutdown_started = true;
         if state.shutdown_done {
-            return Poll::Ready(state.report.complete());
+            return self.join(state, cx, role).map(|()| state.report.complete());
         }
         match self.flush(state, cx, role, failed) {
             Poll::Pending => Poll::Pending,
@@ -1251,6 +1423,11 @@ impl Cell {
             }
         }
     }
+}
+
+pub(crate) enum Installation {
+    Incoming(Box<Receiver>),
+    Detached(SnapshotImage),
 }
 
 /// One exclusively polled transfer facade; dropping it never drops an unjoined
@@ -1267,7 +1444,7 @@ impl SnapshotBuffer {
         owner: &Arc<SnapshotBufferOwner>,
     ) -> io::Result<Self> {
         owner.acquire(
-            || {
+            |_| {
                 Ok(Backing::Receiving(Box::new(EncryptedSpool::new(
                     disk, limit,
                 )?)))
@@ -1276,9 +1453,40 @@ impl SnapshotBuffer {
             limit,
         )
     }
+    pub(crate) fn receiving_application(
+        domains: StorageHandle<TenantStorageSet>,
+        limit: u64,
+        owner: &Arc<SnapshotBufferOwner>,
+    ) -> io::Result<Self> {
+        // Wire length is unknown until the last RPC. Allocate only a
+        // cell here. Memory and disk admission run on the write worker.
+        owner.acquire(
+            |index| {
+                let receiver = Receiver::new(domains, index, limit).map_err(io::Error::other)?;
+                Ok(Backing::Incoming(Box::new(receiver)))
+            },
+            0,
+            limit,
+        )
+    }
     pub fn from_image(image: SnapshotImage, owner: &Arc<SnapshotBufferOwner>) -> io::Result<Self> {
         let length = image.len();
-        owner.acquire(|| Ok(Backing::Captured(image)), length, length)
+        owner.acquire(|_| Ok(Backing::Captured(image)), length, length)
+    }
+    pub(crate) fn from_stored(
+        image: SnapshotImage,
+        domains: StorageHandle<TenantStorageSet>,
+        owner: &Arc<SnapshotBufferOwner>,
+    ) -> anyhow::Result<Self> {
+        let length = image.len();
+        let mut source = Some(StoredTransfer { image, domains });
+        let acquired = owner.acquire(
+            |_| Ok(Backing::Stored(source.take().expect("fresh transfer"))),
+            length,
+            length,
+        );
+        let close = source.map_or(Ok(()), |unclaimed| unclaimed.image.close());
+        owner.settle_transfer(acquired.map_err(Into::into), close)
     }
     pub fn from_bytes(
         disk: &Arc<kasumi_store::ScratchDisk>,
@@ -1290,7 +1498,7 @@ impl SnapshotBuffer {
             return Err(io::Error::other("snapshot exceeds byte limit"));
         }
         owner.acquire(
-            || {
+            |_| {
                 Ok(Backing::Captured(
                     SnapshotImage::from_bytes(disk, &bytes).map_err(io::Error::other)?,
                 ))
@@ -1312,7 +1520,13 @@ impl SnapshotBuffer {
         })
         .await
     }
-    pub fn into_image(self) -> anyhow::Result<SnapshotImage> {
+    pub(crate) fn transfer_permit(&self) -> io::Result<RwLockReadGuard<'_, bool>> {
+        self.cell
+            .fence
+            .enter()
+            .ok_or_else(|| io::Error::other("snapshot transfers retired"))
+    }
+    fn take_backing(&self) -> anyhow::Result<Backing> {
         let mut state = self.cell.state.lock().unwrap_or_else(|p| p.into_inner());
         anyhow::ensure!(
             state.pending.is_none(),
@@ -1322,6 +1536,9 @@ impl SnapshotBuffer {
         state.shutdown_started = true;
         state.shutdown_done = true;
         state.completion.take();
+        if state.stored {
+            self.owner.check()?;
+        }
         let backing = self
             .cell
             .backing
@@ -1329,32 +1546,68 @@ impl SnapshotBuffer {
             .unwrap_or_else(|p| p.into_inner())
             .take()
             .ok_or_else(|| anyhow::anyhow!("snapshot storage is closed"))?;
-        drop(state);
-        match backing {
-            Backing::Receiving(spool) => SnapshotImage::freeze(*spool),
-            Backing::Captured(image) => Ok(image),
+        state.stored = false;
+        Ok(backing)
+    }
+    /// Keep the facade alive until the sealed candidate is adopted. Its
+    /// inventory index is also the durable receive marker's slot.
+    pub(crate) fn take_installation(
+        &mut self,
+        destination: &Arc<ScratchDisk>,
+    ) -> anyhow::Result<Installation> {
+        let _permit = self.transfer_permit()?;
+        match self.take_backing()? {
+            Backing::Incoming(receiver) => Ok(Installation::Incoming(receiver)),
+            other => self
+                .detach(other, Some(destination))
+                .map(Installation::Detached),
         }
     }
-    pub(crate) fn image(&self) -> anyhow::Result<SnapshotImage> {
-        match self
-            .cell
-            .backing
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-        {
-            Some(Backing::Captured(image)) => Ok(image.clone()),
-            _ => anyhow::bail!("snapshot is not a captured image"),
+    pub fn into_image(self) -> anyhow::Result<SnapshotImage> {
+        let _permit = self.transfer_permit()?;
+        let backing = self.take_backing()?;
+        self.detach(backing, None)
+    }
+    fn detach(
+        &self,
+        backing: Backing,
+        destination: Option<&Arc<ScratchDisk>>,
+    ) -> anyhow::Result<SnapshotImage> {
+        match backing {
+            Backing::Incoming(mut receiver) => {
+                let result = (|| -> anyhow::Result<_> {
+                    let disk = receiver.domains().application().scratch_disk().clone();
+                    let mut spool = EncryptedSpool::new(&disk, self.len())?;
+                    spool.reserve(self.len())?;
+                    let mut buffer = vec![0; WORKSPACE];
+                    while spool.len() < self.len() {
+                        self.owner.check()?;
+                        let count = receiver.read_at(spool.len(), &mut buffer)?;
+                        anyhow::ensure!(count > 0, "incoming snapshot ended early");
+                        spool.write_all(&buffer[..count])?;
+                    }
+                    let image = SnapshotImage::freeze(spool)?;
+                    receiver.domains().check_access()?;
+                    self.owner.check()?;
+                    Ok(image)
+                })();
+                self.owner.settle_transfer(result, receiver.abandon())
+            }
+            Backing::Receiving(spool) => SnapshotImage::freeze(*spool),
+            Backing::Captured(image) => Ok(image),
+            Backing::Stored(source) => source.detach(destination, &self.owner),
         }
     }
 }
 impl Drop for SnapshotBuffer {
     fn drop(&mut self) {
-        self.cell
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .released = true;
+        let mut state = self.cell.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.released = true;
+        // OpenRaft can consume only the metadata at startup. Do not leave
+        // that generation pinned until the next snapshot or shutdown.
+        if !std::thread::panicking() {
+            self.cell.close_stored(&mut state);
+        }
     }
 }
 fn check_open(state: &State) -> io::Result<()> {
@@ -1395,29 +1648,78 @@ impl AsyncRead for SnapshotBuffer {
         if state.pending.is_none() && state.completion.is_none() {
             let backing = cell.backing.clone();
             let position = state.position;
+            let stored = state.stored;
             let count = buffer.remaining().min(WORKSPACE);
+            let fence = cell.fence.clone();
             cell.spawn(&mut state, Kind::Read, &self.owner.failed, move || {
+                let Some(_permit) = fence.enter() else {
+                    return Ok(Completion::Retired);
+                };
                 let mut bytes = vec![0; count];
                 let count = match backing.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+                    Some(Backing::Incoming(receiver)) => receiver
+                        .read_at(position, &mut bytes)
+                        .map_err(io::Error::other)?,
                     Some(Backing::Receiving(spool)) => {
                         spool.seek(SeekFrom::Start(position))?;
                         spool.read(&mut bytes)?
                     }
-                    Some(Backing::Captured(image)) => {
+                    Some(
+                        Backing::Captured(image) | Backing::Stored(StoredTransfer { image, .. }),
+                    ) => {
                         let mut reader = image.reader();
                         reader.seek(SeekFrom::Start(position))?;
                         reader.read(&mut bytes)?
                     }
+                    // Only abandonment can retire a stored read before
+                    // its queued worker starts. No reader remains.
+                    None if stored => 0,
                     None => return Err(io::Error::other("snapshot storage is closed")),
                 };
                 bytes.truncate(count);
                 Ok(Completion::Read { bytes, offset: 0 })
             });
         }
-        if cell.join(&mut state, cx, 0).is_pending() {
-            return Poll::Pending;
+        loop {
+            if cell.join(&mut state, cx, 0).is_pending() {
+                return Poll::Pending;
+            }
+            state.report.complete().map_err(io::Error::other)?;
+            self.owner.check()?;
+            // Recheck even a joined remainder from a cancelled read. The
+            // storage key lock may be held through a catalog commit.
+            let backing = cell.backing.lock().unwrap_or_else(|p| p.into_inner());
+            let domains = match backing.as_ref() {
+                Some(Backing::Stored(source)) => &source.domains,
+                Some(Backing::Incoming(receiver)) => receiver.domains(),
+                _ => break,
+            };
+            let refusal = match domains.try_snapshot_release() {
+                Some(Ok(())) => break,
+                Some(Err(error)) => {
+                    cell.failed.store(true, Ordering::Release);
+                    Some(error)
+                }
+                None => None,
+            };
+            let domains = domains.clone();
+            drop(backing);
+            // Move the existing completion into the same tracked slot. A
+            // blocking check waits for the key writer or seals a denied
+            // lease. Its success alone never authorizes a later poll.
+            let read = state.completion.take().expect("joined read");
+            cell.spawn(&mut state, Kind::Read, &self.owner.failed, move || {
+                let checked = domains.check_access();
+                Ok(match refusal.or_else(|| checked.err()) {
+                    Some(error) => Completion::AccessDenied(error),
+                    None => read,
+                })
+            });
         }
-        state.report.complete().map_err(io::Error::other)?;
+        // A sibling can fail or seal the owner while the read is in
+        // flight. Join and report this child's outcome before release.
+        let _release = self.transfer_permit()?;
+        self.owner.check()?;
         let Some(Completion::Read { bytes, offset }) = state.completion.as_mut() else {
             unreachable!("read child outcome")
         };
@@ -1474,18 +1776,34 @@ impl AsyncWrite for SnapshotBuffer {
             let backing = cell.backing.clone();
             let position = state.position;
             let length = cell.length.clone();
+            let stored = state.stored;
+            let fence = cell.fence.clone();
             cell.spawn(
                 &mut state,
                 Kind::Write { count, digest },
                 &self.owner.failed,
                 move || {
-                    let mut backing = backing.lock().unwrap_or_else(|p| p.into_inner());
-                    let Some(Backing::Receiving(spool)) = backing.as_mut() else {
-                        return Err(io::Error::other("snapshot is not writable"));
+                    let Some(_permit) = fence.enter() else {
+                        return Ok(Completion::Retired);
                     };
-                    spool.seek(SeekFrom::Start(position))?;
-                    let count = spool.write(&bytes)?;
-                    length.store(spool.len(), Ordering::Release);
+                    let mut backing = backing.lock().unwrap_or_else(|p| p.into_inner());
+                    let count = match backing.as_mut() {
+                        Some(Backing::Incoming(receiver)) => {
+                            receiver
+                                .write_at(position, &bytes)
+                                .map_err(io::Error::other)?;
+                            bytes.len()
+                        }
+                        Some(Backing::Receiving(spool)) => {
+                            spool.seek(SeekFrom::Start(position))?;
+                            spool.write(&bytes)?
+                        }
+                        // The abandoned facade was retired before a queued
+                        // write began. There is no remaining installer.
+                        None if stored => return Ok(Completion::Write(0)),
+                        _ => return Err(io::Error::other("snapshot is not writable")),
+                    };
+                    length.fetch_max(position + count as u64, Ordering::Release);
                     Ok(Completion::Write(count))
                 },
             );
@@ -1494,6 +1812,8 @@ impl AsyncWrite for SnapshotBuffer {
             return Poll::Pending;
         }
         state.report.complete().map_err(io::Error::other)?;
+        let _release = self.transfer_permit()?;
+        self.owner.check()?;
         let Some(Completion::Write(count)) = state.completion.take() else {
             unreachable!("write child outcome")
         };
@@ -1502,7 +1822,10 @@ impl AsyncWrite for SnapshotBuffer {
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let mut state = self.cell.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.shutdown_done {
-            return Poll::Ready(state.report.complete().map_err(io::Error::other));
+            return self
+                .cell
+                .join(&mut state, cx, 0)
+                .map(|()| state.report.complete().map_err(io::Error::other));
         }
         self.cell
             .flush(&mut state, cx, 0, &self.owner.failed)

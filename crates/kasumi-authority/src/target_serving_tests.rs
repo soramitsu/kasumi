@@ -177,6 +177,7 @@ impl Serving {
         // Reinstall the fixture's live audit placement before serving replay.
         kasumi_engine::test_utils::install_local_replica_audit_placement(stores.application())
             .unwrap();
+        let held = f.hold_scratch(id, &stores);
         let owner = kasumi_engine::open_serving_target(
             projection.clone(),
             stores.clone(),
@@ -190,6 +191,8 @@ impl Serving {
         )
         .await
         .unwrap();
+        f.assert_bulk_documents(&owner.database().unwrap());
+        drop(held);
         router.register(
             format!("city/{}", f.target.incarnation),
             id,

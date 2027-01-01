@@ -8,6 +8,19 @@ import shutil
 import subprocess
 import sys
 
+if __name__ == "__main__":
+    # A subsequent independent build rejects even a cache created by its
+    # own preflight. Isolated Python also omits the script's directory.
+    sys.dont_write_bytecode = True
+    scripts = Path(__file__).resolve(strict=True).parent
+    if sys.flags.isolated:
+        if sys.pycache_prefix is not None or "PYTHONPYCACHEPREFIX" in os.environ:
+            raise SystemExit("isolated preflight forbids a redirected Python bytecode cache")
+        if any(p.name == "__pycache__" or p.suffix in {".pyc", ".pyo"} or
+               (p.suffix == ".py" and p.is_symlink()) for p in scripts.rglob("*")):
+            raise SystemExit("isolated preflight requires source-only Python imports")
+        sys.path.insert(0, str(scripts))
+
 from release_gate import sha256, write_json
 
 MIN_MEMORY_BYTES = 15 << 30

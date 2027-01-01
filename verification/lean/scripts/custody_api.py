@@ -111,9 +111,14 @@ REVIEWED = {
         ('fn prepare_applied_at', '1a19a28029d4efe70c8f9e1d6ac73bc7e2b1465e5a8fb406328889bb0dd1683d'),
         ('fn apply_custody', '1c5a1bcf56366dfd0860078fd933eacc071343801e34c372f77a544b0db3b8c5'),
     ],
+    'crates/kasumi-types/src/canonical_json.rs': [
+        ('fn sha256(', '7dd5340ec14c61d0703f63a497efe2e681ec236bb0a063377ffc66013d79e0ce'),
+        ('fn digest_and_len(', '5da6952925b67576636132e62dcf5de8e677a1e6ea5b5853f12a2135e71484b2'),
+        ('fn measure(', '6965de4716c2723e51cc9a54270770c4a4329cebc1ae835986cbe864a6c3ab23'),
+    ],
     'crates/kasumi-types/src/custody.rs': [
         ('pub enum CustodyAction', '527ae8903d5ec1b71a24dbfc65630c8cb79292bcbee497adb7abc07c5791ec4f'),
-        ('impl CustodyRequest', 'd8625c7200b1eead5284899d95e71ad4abc446f6fc320b44af29070f0f54b86a'),
+        ('impl CustodyRequest', 'be1bbc595c6f48f391a62059d1396304f1adf3d7c91deaf47eac935a7e52aed0'),
         ('impl CustodyReceipt', 'f44a2fbf3e7095a9011822addbb91ba66474fd33e7095ded51df00e8a5092a16'),
     ],
 }

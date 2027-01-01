@@ -14,6 +14,11 @@ use std::{
 };
 #[path = "backup_history_work.rs"]
 mod history_work;
+#[path = "backup_replay.rs"]
+mod replay;
+#[cfg(test)]
+pub(crate) use replay::REPLAY_BYTES;
+pub(crate) use replay::Replay;
 #[path = "backup_phase.rs"]
 mod phase;
 pub(crate) use phase::{VerificationPhase, decode_progress};
@@ -158,9 +163,13 @@ pub(crate) fn indexed_audit_dependency<'a>(
 /// report keeps a marker, as a database drain does for a failed custody detach.
 pub(crate) trait WorkerFailure: From<anyhow::Error> + Send + 'static {
     fn unclaimed(self) -> anyhow::Error;
+    fn original(&self) -> Option<&anyhow::Error>;
     fn matches_stop(&self, stop: &Error) -> bool;
 }
 impl WorkerFailure for anyhow::Error {
+    fn original(&self) -> Option<&anyhow::Error> {
+        Some(self)
+    }
     fn unclaimed(self) -> anyhow::Error {
         self
     }
@@ -170,6 +179,12 @@ impl WorkerFailure for anyhow::Error {
     }
 }
 impl WorkerFailure for kasumi_store::ScratchOperationFailure {
+    fn original(&self) -> Option<&anyhow::Error> {
+        match self {
+            Self::Operation(e) => Some(e),
+            _ => None,
+        }
+    }
     fn unclaimed(self) -> anyhow::Error {
         match self {
             Self::Operation(original) => original,
@@ -181,6 +196,9 @@ impl WorkerFailure for kasumi_store::ScratchOperationFailure {
     }
 }
 impl WorkerFailure for crate::SnapshotFailure {
+    fn original(&self) -> Option<&anyhow::Error> {
+        self.source_error()
+    }
     fn unclaimed(self) -> anyhow::Error {
         self.into_scratch_failure().unclaimed()
     }
@@ -325,7 +343,12 @@ impl VerificationDeadline {
     {
         let phase = VerificationPhase::start(wait_phase, Some(self));
         self.check().map_err(E::from)?;
-        let started = owner.blocking_children().start(move || {
+        // A replay reader waits for async filesystem reads. Those reads
+        // may need the runtime's only blocking thread, so the reader must
+        // use a separate child under the same bounded ownership and drain.
+        let driver = replay::DRIVER.try_with(Clone::clone).ok();
+        let independent = driver.is_some();
+        let run = move || {
             let phase = VerificationPhase::start(worker_phase, Some(self));
             let check_stop = |resources: &R| {
                 if tokio::time::Instant::now() >= self.0 {
@@ -338,10 +361,17 @@ impl VerificationDeadline {
                 kasumi_serving::ChildFailure::Stopped(Unclaimed(E::from(error.into())))
             };
             check_stop(&resources).map_err(stopped)?;
-            let value = work(&mut resources).map_err(|error| {
+            let value = if independent {
+                replay::worker(|| work(&mut resources)).map_err(replay::recover)
+            } else {
+                work(&mut resources)
+            };
+            let value = value.map_err(|error| {
                 // Cancellation may coincide with an independent storage failure.
                 // Only the original cancellation/deadline is an expected stop.
-                if check_stop(&resources).is_err_and(|stop| error.matches_stop(&stop)) {
+                if driver.as_ref().is_some_and(|d| d.stopped(&error))
+                    || check_stop(&resources).is_err_and(|stop| error.matches_stop(&stop))
+                {
                     kasumi_serving::ChildFailure::Stopped(Unclaimed(error))
                 } else {
                     kasumi_serving::ChildFailure::Failed(Unclaimed(error))
@@ -350,7 +380,13 @@ impl VerificationDeadline {
             check_stop(&resources).map_err(stopped)?;
             phase.complete();
             Ok((value, resources))
-        });
+        };
+        let children = owner.blocking_children();
+        let started = if independent {
+            children.start_thread(run)
+        } else {
+            children.start(run)
+        };
         let waited = match started {
             Ok(call) => self.run(call.wait()).await,
             Err(refused) => Err(child_refused(refused).into()),
@@ -365,6 +401,7 @@ impl VerificationDeadline {
 }
 
 pub(crate) struct VerifiedBackup {
+    pub replay: Replay,
     pub state: VerifiedState,
     pub bytes: Option<kasumi_store::SnapshotImage>,
     pub checkpoint: FullBackupCheckpoint,
@@ -506,7 +543,7 @@ const RESIDENT_STAGING_PHASES: (&str, &str) = ("verify.chunk_staging_wait", "ver
 /// it returns, as every verification child does.
 struct ResidentStaging {
     spool: Option<(
-        kasumi_store::EncryptedSpool,
+        replay::Resident,
         Box<crate::snapshot_codec::StreamInspector>,
     )>,
     captured: Option<Sha256>,
@@ -576,7 +613,7 @@ impl ResidentStaging {
             // Inspect the same authenticated bytes that enter the private
             // image. The later canonical visit checks the frozen image
             // independently against these bounds before publication.
-            for block in snapshot.chunks(64 << 10) {
+            spool.push(snapshot, |block| {
                 deadline.check()?;
                 if let Some(work) = &self.registration {
                     work.check()?;
@@ -584,9 +621,8 @@ impl ResidentStaging {
                 if let Some(token) = &self.cancellation {
                     token.check()?;
                 }
-                inspector.push(block)?;
-                spool.write_all(block)?;
-            }
+                inspector.push(block)
+            })?;
         }
         Ok(())
     }
@@ -679,6 +715,8 @@ pub(crate) async fn verify(
         reservation,
         ownership,
         spool,
+        pages,
+        mut replay,
         phase,
     ) = async {
         let phase = VerificationPhase::start("verify.manifest", Some(deadline));
@@ -774,19 +812,18 @@ pub(crate) async fn verify(
         );
         phase.complete();
         let phase = VerificationPhase::start("verify.resident_chunks", Some(deadline));
-        let spool = if capture.is_some() {
-            None
+        let (spool, replay) = if capture.is_some() {
+            (None, Replay::default())
         } else {
-            let mut spool =
-                kasumi_store::EncryptedSpool::new(reader.scratch_disk(), manifest.resident_bytes)?;
-            // The authenticated manifest gives the exact total. Admit it
-            // before copying so the anonymous file can extend in bounded
-            // steps instead of resizing once per encrypted block.
-            spool.reserve(manifest.resident_bytes)?;
-            Some((
-                spool,
-                Box::new(crate::snapshot_codec::StreamInspector::new()),
-            ))
+            let (storage, replay) =
+                replay::Resident::prepare(reader, admission, &manifest, deadline)?;
+            (
+                Some((
+                    storage,
+                    Box::new(crate::snapshot_codec::StreamInspector::new()),
+                )),
+                replay,
+            )
         };
         let owner = reservation.blocking_owner();
         let overlap = ResidentStaging::reserve_overlap(
@@ -797,8 +834,8 @@ pub(crate) async fn verify(
         let pipeline = overlap.is_some();
         let mut staging = Some(ResidentStaging {
             spool,
-            // The encrypted append-only spool hashes every byte it accepts. Only
-            // the captured-generation path, which has no spool, needs its own hash.
+            // Both private image builders hash every byte they accept.
+            // Only the captured generation needs a separate digest.
             captured: capture.as_ref().map(|_| Sha256::new()),
             _reservation: reservation.clone(),
             _overlap: overlap,
@@ -810,14 +847,7 @@ pub(crate) async fn verify(
         let mut resident_bytes = 0u64;
         let mut chunk_count = 0u64;
         for index in (0..manifest.page_count).rev() {
-            pages.seek(SeekFrom::Start(index * (PAGE_BYTES + 8) as u64))?;
-            let mut length = [0; 8];
-            pages.read_exact(&mut length)?;
-            let size = u64::from_be_bytes(length);
-            anyhow::ensure!(size <= PAGE_BYTES as u64, "staged backup page corrupt");
-            let mut bytes = vec![0; size as usize];
-            pages.read_exact(&mut bytes)?;
-            let page: BackupPage = serde_json::from_slice(&bytes)?;
+            let page = replay::read_page(&mut pages, index)?;
             for chunk in &page.chunks {
                 reader.check_access().await?;
                 let fetch = reader.object(
@@ -896,6 +926,8 @@ pub(crate) async fn verify(
             reservation,
             ownership,
             spool,
+            pages,
+            replay,
             phase,
         ))
     }
@@ -906,60 +938,33 @@ pub(crate) async fn verify(
     let semantic_cancellation = reader.cancellation();
     let resident_bytes = manifest.resident_bytes;
     let resident_sha256 = manifest.resident_sha256.clone();
-    let (state, bytes) = deadline
-        .blocking(
-            reservation.clone(),
-            ownership.clone(),
-            move || -> std::result::Result<_, kasumi_store::ScratchOperationFailure> {
-                match capture {
-                    Some(capture) => Ok((VerifiedState::Captured(capture.generation), None)),
-                    None => {
-                        let (bytes, disk, layout) =
-                            kasumi_store::ScratchOperationFailure::ordinary(|| {
-                                let phase = VerificationPhase::start(
-                                    "verify.snapshot_freeze",
-                                    Some(deadline),
-                                );
-                                let (spool, inspector) = spool.ok_or_else(|| {
-                                    anyhow::anyhow!("historical backup staging missing")
-                                })?;
-                                let bytes = kasumi_store::SnapshotImage::freeze(spool)?;
-                                anyhow::ensure!(
-                                    bytes.len() == resident_bytes
-                                        && bytes.sha256() == resident_sha256,
-                                    "full backup resident stream differs"
-                                );
-                                phase.complete();
-                                let disk = bytes
-                                    .len()
-                                    .checked_mul(8)
-                                    .and_then(|v| v.checked_add(64 << 20))
-                                    .ok_or_else(|| {
-                                        anyhow::anyhow!("snapshot index disk budget overflow")
-                                    })?;
-                                deadline.check()?;
-                                if let Some(work) = &semantic_work {
-                                    work.check()?;
-                                }
-                                if let Some(token) = &semantic_cancellation {
-                                    token.check()?;
-                                }
-                                let layout = inspector.finish()?;
-                                phase::snapshot_layout(&layout);
-                                let phase = VerificationPhase::start(
-                                    "verify.semantic_admission",
-                                    Some(deadline),
-                                );
-                                // Retain the complete index/cache floor while admitting
-                                // the measured peak record work before any DTO decode.
-                                semantic_reservation.handoff_workspace(
-                                    &semantic_admission,
-                                    layout.index_workspace()?,
-                                )?;
-                                phase.complete();
-                                Ok((bytes, disk, layout))
+    let validation = deadline.blocking(
+        reservation.clone(),
+        ownership.clone(),
+        move || -> std::result::Result<_, kasumi_store::ScratchOperationFailure> {
+            match capture {
+                Some(capture) => Ok((VerifiedState::Captured(capture.generation), None)),
+                None => {
+                    let (bytes, disk, layout) =
+                        kasumi_store::ScratchOperationFailure::ordinary(|| {
+                            let phase =
+                                VerificationPhase::start("verify.snapshot_freeze", Some(deadline));
+                            let (spool, inspector) = spool.ok_or_else(|| {
+                                anyhow::anyhow!("historical backup staging missing")
                             })?;
-                        let mut check = || -> anyhow::Result<()> {
+                            let bytes = spool.freeze(pages)?;
+                            anyhow::ensure!(
+                                bytes.len() == resident_bytes && bytes.sha256() == resident_sha256,
+                                "full backup resident stream differs"
+                            );
+                            phase.complete();
+                            let disk = bytes
+                                .len()
+                                .checked_mul(8)
+                                .and_then(|v| v.checked_add(64 << 20))
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!("snapshot index disk budget overflow")
+                                })?;
                             deadline.check()?;
                             if let Some(work) = &semantic_work {
                                 work.check()?;
@@ -967,33 +972,55 @@ pub(crate) async fn verify(
                             if let Some(token) = &semantic_cancellation {
                                 token.check()?;
                             }
-                            Ok(())
-                        };
-                        let phase = VerificationPhase::start(
-                            "verify.application_validation",
-                            Some(deadline),
-                        );
-                        let validated =
+                            let layout = inspector.finish()?;
+                            phase::snapshot_layout(&layout);
+                            let phase = VerificationPhase::start(
+                                "verify.semantic_admission",
+                                Some(deadline),
+                            );
+                            // Retain the complete index/cache floor while admitting
+                            // the measured peak record work before any DTO decode.
+                            semantic_reservation.handoff_workspace(
+                                &semantic_admission,
+                                layout.index_workspace()?,
+                            )?;
+                            phase.complete();
+                            Ok((bytes, disk, layout))
+                        })?;
+                    let mut check = || -> anyhow::Result<()> {
+                        deadline.check()?;
+                        if let Some(work) = &semantic_work {
+                            work.check()?;
+                        }
+                        if let Some(token) = &semantic_cancellation {
+                            token.check()?;
+                        }
+                        Ok(())
+                    };
+                    let phase =
+                        VerificationPhase::start("verify.application_validation", Some(deadline));
+                    let validated =
                         crate::state::snapshot_validation::ValidatedApplicationSnapshot::validate(
                             bytes.clone(),
                             disk,
                             &mut check,
-                        )?;
-                        kasumi_store::ScratchOperationFailure::ordinary(|| {
-                            anyhow::ensure!(
-                                validated.index().summary() == layout,
-                                "backup differs from admitted typed framing"
-                            );
-                            Ok(())
-                        })?;
-                        phase.complete();
-                        let state = VerifiedState::Indexed(Box::new(validated));
-                        Ok((state, Some(bytes)))
-                    }
+                        );
+                    let validated = validated?;
+                    kasumi_store::ScratchOperationFailure::ordinary(|| {
+                        anyhow::ensure!(
+                            validated.index().summary() == layout,
+                            "backup differs from admitted typed framing"
+                        );
+                        Ok(())
+                    })?;
+                    phase.complete();
+                    let state = VerifiedState::Indexed(Box::new(validated));
+                    Ok((state, Some(bytes)))
                 }
-            },
-        )
-        .await?;
+            }
+        },
+    );
+    let (state, bytes) = replay.drive(reader, deadline, validation).await?;
     phase.complete();
     async {
         let phase = VerificationPhase::start("verify.state_authorization", Some(deadline));
@@ -1013,8 +1040,16 @@ pub(crate) async fn verify(
         state.authorize_source(&source_purpose, &source_purpose)?;
         phase.complete();
         let phase = VerificationPhase::start("verify.history_dependencies", Some(deadline));
-        for archive in state.records(11, None)? {
-            let crate::snapshot_codec::Record::Archive(_, archive) = archive? else {
+        let mut archives = replay::Archives::new(&state)?;
+        while let Some(record) = replay
+            .drive(
+                reader,
+                deadline,
+                archives.next(deadline, &reservation, &ownership),
+            )
+            .await?
+        {
+            let crate::snapshot_codec::Record::Archive(_, archive) = record else {
                 unreachable!()
             };
 
@@ -1063,51 +1098,51 @@ pub(crate) async fn verify(
                 let semantic_reservation = reservation.clone();
                 let semantic_admission = admission.clone();
                 let retained_workspace = state.verification_workspace()?;
-                deadline
-                    .blocking(
-                        reservation.clone(),
-                        ownership.clone(),
-                        move || -> anyhow::Result<_> {
-                            let mut check = || -> anyhow::Result<()> {
-                                deadline.check()?;
-                                if let Some(token) = &semantic_cancellation {
-                                    token.check()?;
-                                }
-                                if let Some(work) = &semantic_work {
-                                    work.check()?;
-                                }
-                                Ok(())
-                            };
-                            check()?;
-                            let chunk = &semantic_archive.manifest.chunks[index];
-                            let archive = semantic_archive.as_ref();
-                            anyhow::ensure!(
-                                contents.source_purpose == semantic_purpose
-                                    && contents.snapshot.len() == chunk.plaintext_bytes
-                                    && hex::encode(Sha256::digest(&contents.snapshot))
-                                        == chunk.plaintext_sha256,
-                                "full backup history chunk plaintext differs"
-                            );
-                            history_work::verify_body(
-                                contents.snapshot,
-                                &semantic_reservation,
-                                &semantic_admission,
-                                retained_workspace,
-                                &mut check,
-                                |body, check| {
-                                    body.verify_against(
-                                        &semantic_state,
-                                        &archive.manifest,
-                                        index,
-                                        check,
-                                    )
-                                },
-                            )
-                        },
-                    )
-                    .await?;
+                let history = deadline.blocking(
+                    reservation.clone(),
+                    ownership.clone(),
+                    move || -> anyhow::Result<_> {
+                        let mut check = || -> anyhow::Result<()> {
+                            deadline.check()?;
+                            if let Some(token) = &semantic_cancellation {
+                                token.check()?;
+                            }
+                            if let Some(work) = &semantic_work {
+                                work.check()?;
+                            }
+                            Ok(())
+                        };
+                        check()?;
+                        let chunk = &semantic_archive.manifest.chunks[index];
+                        let archive = semantic_archive.as_ref();
+                        anyhow::ensure!(
+                            contents.source_purpose == semantic_purpose
+                                && contents.snapshot.len() == chunk.plaintext_bytes
+                                && hex::encode(Sha256::digest(&contents.snapshot))
+                                    == chunk.plaintext_sha256,
+                            "full backup history chunk plaintext differs"
+                        );
+                        history_work::verify_body(
+                            contents.snapshot,
+                            &semantic_reservation,
+                            &semantic_admission,
+                            retained_workspace,
+                            &mut check,
+                            |body, check| {
+                                body.verify_against(
+                                    &semantic_state,
+                                    &archive.manifest,
+                                    index,
+                                    check,
+                                )
+                            },
+                        )
+                    },
+                );
+                replay.drive(reader, deadline, history).await?;
             }
         }
+        drop(archives);
         phase.complete();
         let phase = VerificationPhase::start("verify.audit_dependencies", Some(deadline));
         let retention = &state.metadata().audit_retention;
@@ -1181,6 +1216,7 @@ pub(crate) async fn verify(
         checkpoint.validate()?;
         phase.complete();
         Ok(VerifiedBackup {
+            replay,
             source_purpose,
             state: Arc::try_unwrap(state).map_err(|_| {
                 anyhow::anyhow!("backup semantic worker retained state after completion")

@@ -154,7 +154,10 @@ use std::{
 };
 #[cfg(any(test, feature = "test-utils"))]
 pub use storage::received_application_snapshot_for_test;
-pub use storage::{LogStore, StateMachine, recovery_snapshot_backend, recovery_snapshot_bytes};
+pub use storage::{
+    LogStore, StateMachine, recovery_snapshot_backend, recovery_snapshot_backend_while,
+    recovery_snapshot_bytes,
+};
 pub use timing::server_config;
 pub use write_errors::{
     LocalAppendCapacityDenied, PostCommitAccessLost, is_application_write_capacity_denied,
@@ -213,11 +216,19 @@ type SnapshotWriter = dyn Fn(&mut dyn std::io::Write) -> std::result::Result<(),
     + Sync;
 type CheckpointWrites =
     dyn Fn(&SnapshotRestoreContext) -> Result<Vec<kasumi_store::WriteOp>> + Send + Sync;
+
+enum StreamingCapture {
+    Disabled,
+    LocalOnly,
+    Enabled,
+}
+
 /// Immutable logical roots captured at one applied position. Materialization
 /// occurs after releasing the applied-state lock and can overlap new commits.
 pub struct CapturedSnapshot {
     pub retirement: Option<RetiredSnapshotState>,
     writer: Box<SnapshotWriter>,
+    streaming: StreamingCapture,
     checkpoint_writes: Box<CheckpointWrites>,
 }
 impl CapturedSnapshot {
@@ -231,7 +242,27 @@ impl CapturedSnapshot {
         Self {
             retirement,
             writer: Box::new(writer),
+            streaming: StreamingCapture::Disabled,
             checkpoint_writes: Box::new(|_| Ok(Vec::new())),
+        }
+    }
+    /// Opt in only for immutable, replayable standalone generations. The
+    /// producer may run twice, and its length and both digests must match.
+    pub fn with_streaming_local_capture(mut self) -> Self {
+        self.streaming = StreamingCapture::LocalOnly;
+        self
+    }
+    /// Permit two identical passes when staging a local or transferable
+    /// snapshot. A transferable capture must embed every required dependency.
+    pub fn with_streaming_capture(mut self) -> Self {
+        self.streaming = StreamingCapture::Enabled;
+        self
+    }
+    fn streams(&self, local: bool) -> bool {
+        match self.streaming {
+            StreamingCapture::Disabled => false,
+            StreamingCapture::LocalOnly => local,
+            StreamingCapture::Enabled => true,
         }
     }
     pub fn with_checkpoint_writes(
@@ -378,6 +409,18 @@ pub trait StateMachineBackend: Send + Sync + 'static {
         context: &SnapshotRestoreContext,
         bytes: &mut dyn std::io::Read,
     ) -> std::result::Result<Box<dyn PreparedStateMachineRestore + 'a>, ScratchOperationFailure>;
+    /// Install from the verified immutable backend image. The caller owns
+    /// its final close. A prepared restore may borrow the backing through
+    /// staging, but must release all aliases by successful stage_application
+    /// or when dropped, before the caller closes it and publishes.
+    fn prepare_restore_image<'a>(
+        &'a self,
+        context: &SnapshotRestoreContext,
+        image: &kasumi_store::SnapshotImage,
+    ) -> std::result::Result<Box<dyn PreparedStateMachineRestore + 'a>, ScratchOperationFailure>
+    {
+        self.prepare_restore(context, &mut image.reader())
+    }
     /// Whether this backend's durably selected state always sits exactly at
     /// the custody applied cursor: every effect publishes with that cursor and
     /// every restore selects its generation with it. Reopen then resumes after
@@ -524,6 +567,14 @@ impl StateMachineBackend for OwnedBackend {
     ) -> std::result::Result<Box<dyn PreparedStateMachineRestore + 'a>, ScratchOperationFailure>
     {
         self.inner.prepare_restore(context, bytes)
+    }
+    fn prepare_restore_image<'a>(
+        &'a self,
+        context: &SnapshotRestoreContext,
+        image: &kasumi_store::SnapshotImage,
+    ) -> std::result::Result<Box<dyn PreparedStateMachineRestore + 'a>, ScratchOperationFailure>
+    {
+        self.inner.prepare_restore_image(context, image)
     }
     fn resumes_durable_selection(&self) -> bool {
         self.inner.resumes_durable_selection()

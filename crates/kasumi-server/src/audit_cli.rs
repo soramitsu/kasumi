@@ -1,6 +1,6 @@
 //! Historical page attempts persist their endpoint, trust and exact cursor
 //! before dispatch. Retrying never chooses a later stream or end position.
-use crate::standalone::ClientProfile;
+use crate::{standalone::ClientProfile, standalone_cli::print_pretty};
 use anyhow::{Context, Result, ensure};
 use kasumi_store::private_files;
 use kasumi_types::*;
@@ -64,6 +64,16 @@ fn require_key_scope(
     Ok(())
 }
 
+fn tenant_audit_profile(path: &str) -> Result<(ClientProfile, Uuid)> {
+    let profile = ClientProfile::load(Path::new(path))?;
+    let incarnation = match profile.resource {
+        CredentialResource::Database { incarnation }
+        | CredentialResource::Control { incarnation } => incarnation,
+        _ => anyhow::bail!("tenant audit requires a database or Control credential"),
+    };
+    Ok((profile, incarnation))
+}
+
 pub(crate) async fn command(arguments: &[String]) -> Result<bool> {
     match arguments {
         [command, action, profile, input] if command == "key-retention" => {
@@ -72,7 +82,7 @@ pub(crate) async fn command(arguments: &[String]) -> Result<bool> {
             let mut client =
                 kasumi_client::KasumiAdminClient::connect(&profile.connection(true)?).await?;
             let bearer = profile.bearer()?;
-            let result = match action.as_str() {
+            match action.as_str() {
                 "read" => {
                     let request: ReadKeyRetentionRequest = serde_json::from_slice(&input)?;
                     if matches!(
@@ -89,16 +99,12 @@ pub(crate) async fn command(arguments: &[String]) -> Result<bool> {
                     } else {
                         require_key_scope(&profile.resource, &profile.tenant, &request.scope)?;
                     }
-                    serde_json::to_string_pretty(
-                        &client.read_key_retention(&bearer, &request).await?,
-                    )?
+                    print_pretty(&client.read_key_retention(&bearer, &request).await?)?;
                 }
                 "status" => {
                     let request: KeyRetirementStatusRequest = serde_json::from_slice(&input)?;
                     require_key_scope(&profile.resource, &profile.tenant, &request.scope)?;
-                    serde_json::to_string_pretty(
-                        &client.key_retirement_status(&bearer, &request).await?,
-                    )?
+                    print_pretty(&client.key_retirement_status(&bearer, &request).await?)?;
                 }
                 "retire" | "abort" => {
                     let request: RetireKeyVersionsRequest = serde_json::from_slice(&input)?;
@@ -108,23 +114,17 @@ pub(crate) async fn command(arguments: &[String]) -> Result<bool> {
                     } else {
                         client.abort_key_retirement(&bearer, &request).await?
                     };
-                    serde_json::to_string_pretty(&status)?
+                    print_pretty(&status)?;
                 }
                 _ => anyhow::bail!(
                     "usage: kasumid key-retention read|retire|abort|status PROFILE REQUEST_JSON"
                 ),
             };
-            println!("{result}");
         }
         [command, action, profile]
             if command == "tenant-audit" && matches!(action.as_str(), "status" | "capacity") =>
         {
-            let profile = ClientProfile::load(Path::new(profile))?;
-            let expected = match profile.resource {
-                CredentialResource::Database { incarnation }
-                | CredentialResource::Control { incarnation } => incarnation,
-                _ => anyhow::bail!("tenant audit requires a database or Control credential"),
-            };
+            let (profile, expected) = tenant_audit_profile(profile)?;
             let mut client =
                 kasumi_client::KasumiAdminClient::connect(&profile.connection(true)?).await?;
             let bearer = profile.bearer()?;
@@ -152,12 +152,7 @@ pub(crate) async fn command(arguments: &[String]) -> Result<bool> {
         [command, action, profile, input]
             if command == "tenant-audit" && matches!(action.as_str(), "verify" | "export") =>
         {
-            let profile = ClientProfile::load(Path::new(profile))?;
-            let expected = match profile.resource {
-                CredentialResource::Database { incarnation }
-                | CredentialResource::Control { incarnation } => incarnation,
-                _ => anyhow::bail!("tenant audit requires a database or Control credential"),
-            };
+            let (profile, expected) = tenant_audit_profile(profile)?;
             let input = private_files::read(Path::new(input), 32 << 10)?;
             let mut client =
                 kasumi_client::KasumiAdminClient::connect(&profile.connection(true)?).await?;
@@ -200,13 +195,11 @@ pub(crate) async fn command(arguments: &[String]) -> Result<bool> {
             let mut client =
                 kasumi_client::KasumiAdminClient::connect(&profile.connection(true)?).await?;
             let bearer = profile.bearer()?;
-            let json = match action.as_str() {
-                "status" => {
-                    serde_json::to_string_pretty(&client.security_audit_status(&bearer).await?)?
-                }
-                _ => serde_json::to_string_pretty(&client.security_audit_capacity(&bearer).await?)?,
-            };
-            println!("{json}");
+            if action == "status" {
+                print_pretty(&client.security_audit_status(&bearer).await?)?;
+            } else {
+                print_pretty(&client.security_audit_capacity(&bearer).await?)?;
+            }
         }
         [command, action, profile, stream, index] if command == "audit" && action == "verify" => {
             let profile = ClientProfile::load(Path::new(profile))?;
@@ -222,7 +215,7 @@ pub(crate) async fn command(arguments: &[String]) -> Result<bool> {
                     },
                 )
                 .await?;
-            println!("{}", serde_json::to_string_pretty(proof.observation())?);
+            print_pretty(proof.observation())?;
         }
         [command, action, profile, input, output]
             if command == "audit" && (action == "export" || action == "archives") =>

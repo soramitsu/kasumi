@@ -990,6 +990,9 @@ async fn pagination_native_continuation_keeps_worker_and_decode_charge_after_can
             .await
             .unwrap();
     }
+    // Idle index maintenance uses the same document-source ledger. Keep
+    // its transient reader out of both cancellation and drain measurements.
+    let monitor = fixture.db.quiescent_monitor_for_test().await;
     let mut request = query_memory_request();
     let first = fixture
         .db
@@ -998,6 +1001,8 @@ async fn pagination_native_continuation_keeps_worker_and_decode_charge_after_can
         .unwrap();
     request.cursor = first.cursor.clone();
     let token = request.cursor.as_ref().unwrap().clone();
+    let revision = first.revision;
+    let retry = request.clone();
     drop(first);
     let (entered, entry) = tokio::sync::oneshot::channel();
     let (release, released) = std::sync::mpsc::channel();
@@ -1080,6 +1085,16 @@ async fn pagination_native_continuation_keeps_worker_and_decode_charge_after_can
     );
     drop(held_slots);
     assert_eq!(fixture.db.query_slots.available_permits(), 4);
+    // Cancelling the waiter must leave the original cursor usable.
+    assert!(fixture.db.cursors.lock().unwrap().contains_key(&token));
+    let last = fixture.db.query(&fixture.context, retry).await.unwrap();
+    assert_eq!(last.revision, revision);
+    assert_eq!(last.rows.len(), 1);
+    assert_eq!(last.rows[0].id, "b");
+    assert!(last.cursor.is_none());
+    assert!(!fixture.db.cursors.lock().unwrap().contains_key(&token));
+    drop(last);
+    drop(monitor);
     fixture.close().await;
 }
 

@@ -239,6 +239,23 @@ class PackageReleaseTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     package.verify_evidence(root)
 
+    def test_attributions_follow_notices_and_cannot_replace_license_text(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            dependency = {"name": "example", "version": "1", "id": "example",
+                          "manifest_path": str(root / "Cargo.toml")}
+            supplements = {"packages": {}, "workspace_members": []}
+            (root / "AUTHORS").write_text("authors")
+            with self.assertRaisesRegex(ValueError, "missing upstream license"):
+                package.license_files(dependency, root, supplements)
+            (root / "docs").mkdir()
+            for name in ("docs/NOTICE", "docs/Contributors.txt", "LICENSE", "COPYRIGHTS", "terms"):
+                (root / name).write_text(name)
+            for declared, extra in [("LICENSE", []), (str(root / "terms"), ["terms"])]:
+                files = package.license_files(dict(dependency, license_file=declared), root, supplements)
+                self.assertEqual([name for _, name, _ in files],
+                                 ["LICENSE", "docs/NOTICE", *extra, "AUTHORS", "docs/Contributors.txt"])
+
     def test_cached_notice_must_match_locked_archive_and_cannot_follow_symlink(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

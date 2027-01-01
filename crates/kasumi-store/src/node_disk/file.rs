@@ -3274,6 +3274,25 @@ impl NodeDiskFile {
     }
 
     pub fn read_exact_at(&self, out: &mut [u8], offset: u64) -> io::Result<()> {
+        self.read_exact_at_inner(out, offset, false).map(|_| ())
+    }
+
+    /// Return the verified file length on success or None without touching
+    /// the buffer for an out-of-range read. I/O errors still fail the disk.
+    pub(crate) fn read_exact_if_in_bounds(
+        &self,
+        out: &mut [u8],
+        offset: u64,
+    ) -> io::Result<Option<u64>> {
+        self.read_exact_at_inner(out, offset, true)
+    }
+
+    fn read_exact_at_inner(
+        &self,
+        out: &mut [u8],
+        offset: u64,
+        check_range: bool,
+    ) -> io::Result<Option<u64>> {
         self.ensure_open()?;
         let budget = self.0.lock_budget()?;
         let file = budget.file.as_ref().expect("live persistent descriptor");
@@ -3294,6 +3313,15 @@ impl NodeDiskFile {
             self.0.disk.fail_locked(&mut state);
             return Err(self.0.record_error(error));
         }
+        // Check even empty ranges against the verified length under the
+        // same budget lock that protects the read.
+        if check_range
+            && offset
+                .checked_add(out.len() as u64)
+                .is_none_or(|end| end > budget.actual_len)
+        {
+            return Ok(None);
+        }
         // Reads of other files and their writers' syscalls need not wait for
         // this one; the budget lock keeps this file's mutations out.
         drop(state);
@@ -3306,7 +3334,7 @@ impl NodeDiskFile {
             .disk
             .read_bytes
             .fetch_add(out.len() as u64, std::sync::atomic::Ordering::Relaxed);
-        Ok(())
+        Ok(Some(budget.actual_len))
     }
 
     /// Verified materialization retires only pending filesystem promises; the

@@ -393,6 +393,7 @@ fn dispersed_puts_copy_each_leaf_and_the_shared_root_once() {
     assert_eq!(admission.used.load(Ordering::Acquire), 0);
 }
 
+<<<<<<< HEAD
 // Reproduce the key distribution of a single encrypted namespace. Only
 // the last 32 bytes vary. This isolates the directory from encryption and
 // file system latency. Report per-interval page counts at each dataset size.
@@ -496,3 +497,71 @@ fn unsupported_middle_leaf_keeps_both_adjacent_runs_batched() {
     }
     assert_eq!(reads.count(), resident);
 }
+=======
+#[test]
+fn dispersed_puts_share_a_root_with_missed_deletes_and_replay_present_deletes() {
+    for cache in [CacheConfig { byte_limit: 0 }, LARGE_CACHE] {
+        for delete in [199u32, 200] {
+            let reads = Reads::new(InMemoryGroup::new());
+            let admission = Admission::new(32 << 20);
+            let mut state = create(reads.clone(), admission.clone(), cache);
+            let mut setup = vec![Operation::create_table("accounts")];
+            for id in (0..256u32).step_by(2) {
+                setup.push(Operation::put("accounts", padded_key(id), [id as u8; 16]));
+            }
+            state.commit(&setup).unwrap();
+            let old = state.snapshot().unwrap();
+            assert_eq!(old.root().height, 2);
+            let mut operations = vec![Operation::delete("accounts", padded_key(delete))];
+            let changed = [197u32, 2, 113, 114, 56, 1, 198];
+            for id in changed {
+                operations.push(Operation::put("accounts", padded_key(id), id.to_be_bytes()));
+            }
+            operations.push(Operation::delete("accounts", padded_key(3)));
+            let before = state.arena.stats().unwrap();
+            state.commit(&operations).unwrap();
+            let after = state.arena.stats().unwrap();
+            if delete == 199 {
+                // Four changed leaves and one root, including two missed deletes.
+                assert_eq!(after.pages_written - before.pages_written, 5);
+            }
+            assert_eq!(after.syncs - before.syncs, 1);
+            let current = state.snapshot().unwrap();
+            assert_eq!(
+                current.root().entries,
+                old.root().entries + 3 - u64::from(delete == 200)
+            );
+            for id in [3, delete] {
+                assert_eq!(
+                    value(&mut state, &old, &padded_key(id)),
+                    (id == 200).then(|| vec![200; 16])
+                );
+                assert_eq!(value(&mut state, &current, &padded_key(id)), None);
+            }
+            let expected = current.root();
+            drop((old, current, state));
+            let mut reopened = DiskState::open(
+                Arc::new(reads.group.crash()),
+                admission.clone(),
+                GROUP,
+                cache,
+            )
+            .unwrap();
+            let current = reopened.snapshot().unwrap();
+            assert_eq!(current.root(), expected);
+            for id in 0..256u32 {
+                let expected = if changed.contains(&id) {
+                    Some(id.to_be_bytes().to_vec())
+                } else if id != delete && id % 2 == 0 {
+                    Some(vec![id as u8; 16])
+                } else {
+                    None
+                };
+                assert_eq!(value(&mut reopened, &current, &padded_key(id)), expected);
+            }
+            drop((current, reopened));
+            assert_eq!(admission.used.load(Ordering::Acquire), 0);
+        }
+    }
+}
+>>>>>>> origin/master

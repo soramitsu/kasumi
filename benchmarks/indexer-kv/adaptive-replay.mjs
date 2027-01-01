@@ -4,20 +4,15 @@
 // same policy, use KASUMI_MANUAL_GROUPS=1 for manual sizing on PREVIOUS.
 // Alternate KASUMI_ADAPTIVE_FIRST=1 between fresh Node processes.
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdtempSync, rmSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
-import {gunzipSync} from 'node:zlib';
+import {fileSha256, rowsAfterPuts, verifyRows} from './checks.mjs';
+import {readBlockBatches} from './fixtures/network-blocks.mjs';
 
 const load = createRequire(import.meta.url);
-const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-const fixture = new URL('fixtures/network-blocks-28280001-28284096.jsonl.gz', import.meta.url);
-const raw = gunzipSync(readFileSync(fixture));
-assert.equal(sha256(raw), '7dc977b532aafb42ae07c4c9aa006cc56bb90ae04110f66daef4ea7e342b43dd');
-const stats = raw.toString().trimEnd().split('\n').map(line => JSON.parse(line).ops.map(
-  ([, k, v]) => ({key: Buffer.from(k, 'hex'), value: Buffer.from(v, 'hex')})));
+const stats = readBlockBatches();
 const blocks = Number(process.argv[4] ?? stats.length);
 assert(Number.isInteger(blocks) && blocks > 0 && blocks <= stats.length, 'expected 1–4096 blocks');
 const previous = process.env.KASUMI_MANUAL_GROUPS === '1' ? 'manual' : 'fixed8';
@@ -53,10 +48,7 @@ function workload(bursty) {
   }
   limits[count === 64 ? 'frames' : 'tail']++;
   groups.push(count);
-  const rows = new Map();
-  for (const ops of plan) for (const op of ops) rows.set(op.key.toString('hex'), op);
-  const expected = [...rows.values()].sort((a, b) => Buffer.compare(a.key, b.key));
-  return {plan, groups, limits, bursts, expected};
+  return {plan, groups, limits, bursts, expected: rowsAfterPuts(plan)};
 }
 
 function replay(db, policy, plan) {
@@ -120,12 +112,9 @@ function run(policy, addon, {plan, groups, expected}) {
     const view = ReadOnlyLiveDatabase.open(path);
     try {
       assert.equal(view.sequence(), BigInt(blocks));
-      for (let i = 0; i <= expected.length; i += 1024) {
-        const page = view.range({start: expected[i - 1]?.key, startExclusive: true, limit: 1024});
-        assert.deepEqual(page, expected.slice(i, i + 1024));
-      }
+      verifyRows(view, expected);
     } finally { view.close(); }
-    return {policy, addon: sha256(readFileSync(addon)), wall, cpu, durableCommitCalls: sizes.length,
+    return {policy, addon: fileSha256(addon), wall, cpu, durableCommitCalls: sizes.length,
       maxGroup: Math.max(...sizes), verified: expected.length};
   } finally { rmSync(root, {recursive: true}); }
 }

@@ -31,6 +31,23 @@ impl ClientResources {
     pub fn usage(&self) -> ClientResourceUsage {
         *self.used.lock().unwrap()
     }
+    fn admit(
+        self: &Arc<Self>,
+        limits: ClientDecodeLimits,
+        until: Instant,
+        expected_incarnation: Option<uuid::Uuid>,
+    ) -> Result<Call, ClientError> {
+        if Instant::now() >= until {
+            return Err(deadline());
+        }
+        Ok(Call {
+            reservation: self.reserve(limits.accounted_bytes()?)?,
+            limits,
+            deadline: until,
+            expected_incarnation,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        })
+    }
     fn reserve(self: &Arc<Self>, bytes: u64) -> Result<Arc<Reservation>, ClientError> {
         let mut used = self.used.lock().unwrap();
         let next = used
@@ -133,17 +150,8 @@ impl SnapshotReadOptions {
         if self.expected_incarnation.is_nil() {
             return Err(invalid("nil expected snapshot incarnation"));
         }
-        if Instant::now() >= self.deadline {
-            return Err(deadline());
-        }
-        let reservation = self.resources.reserve(self.limits.accounted_bytes()?)?;
-        Ok(Call {
-            reservation,
-            limits: self.limits,
-            deadline: self.deadline,
-            expected_incarnation: Some(self.expected_incarnation),
-            cancelled: Arc::new(AtomicBool::new(false)),
-        })
+        self.resources
+            .admit(self.limits, self.deadline, Some(self.expected_incarnation))
     }
 }
 /// Finite admission for ordinary native JSON reads and canonical input decoding.
@@ -156,16 +164,7 @@ pub struct JsonReadOptions {
 }
 impl JsonReadOptions {
     pub(crate) fn admit(&self) -> Result<Call, ClientError> {
-        if Instant::now() >= self.deadline {
-            return Err(deadline());
-        }
-        Ok(Call {
-            reservation: self.resources.reserve(self.limits.accounted_bytes()?)?,
-            limits: self.limits,
-            deadline: self.deadline,
-            expected_incarnation: None,
-            cancelled: Arc::new(AtomicBool::new(false)),
-        })
+        self.resources.admit(self.limits, self.deadline, None)
     }
 }
 #[derive(Clone)]

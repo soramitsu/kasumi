@@ -172,7 +172,7 @@ fn choose(rust: bool) {
 }
 
 fn decoded(sample: &Sample) -> RefCell<Decoded> {
-    let mut decoded = Decoded::empty();
+    let mut decoded = Decoded::default();
     decoded.bytes.clone_from(&sample.bytes);
     Decoded::index_plain(
         &sample.bytes,

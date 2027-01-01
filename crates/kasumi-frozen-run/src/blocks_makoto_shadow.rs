@@ -28,7 +28,7 @@ fn block(bytes: &[u8], offsets: &[u16], heads: &[u32], shared: u16) -> Decoded {
         heads: heads.into(),
         shared,
         point_reads: INDEX_AFTER_READS,
-        ..Decoded::empty()
+        ..Decoded::default()
     }
 }
 

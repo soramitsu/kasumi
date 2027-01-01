@@ -277,6 +277,12 @@ pub trait SegmentGroupBackend: Send + Sync {
     fn create(&self, file: GroupFile) -> io::Result<()>;
     fn len(&self, file: GroupFile) -> io::Result<u64>;
     fn read(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<()>;
+    /// Like `read`, optionally returning the exact logical file length verified
+    /// for that same read. Backends without this observation return `None`
+    /// so callers can issue a separate `len` operation when needed.
+    fn read_with_len(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<Option<u64>> {
+        self.read(file, at, out).map(|()| None)
+    }
     fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()>;
     fn set_len(&self, file: GroupFile, length: u64) -> io::Result<()>;
     fn sync(&self, file: GroupFile) -> io::Result<()>;
@@ -344,6 +350,14 @@ macro_rules! forward_group_backend {
             }
             fn read(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<()> {
                 (**self).read(file, at, out)
+            }
+            fn read_with_len(
+                &self,
+                file: GroupFile,
+                at: u64,
+                out: &mut [u8],
+            ) -> io::Result<Option<u64>> {
+                (**self).read_with_len(file, at, out)
             }
             fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()> {
                 (**self).write(file, at, bytes)

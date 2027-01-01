@@ -337,6 +337,214 @@ fn fixture_state() -> (TenantState, RecoveryRecord, TargetCompletionAttempt) {
     (state, operation, attempt)
 }
 
+mod recovery_route_preflight {
+    use super::*;
+    use crate::control::{ControlNode, ControlPlane, ControlTopology, DeploymentMode, TenantRoute};
+
+    fn approved(request: &RecoveryStart) -> ControlTopology {
+        ControlTopology {
+            nodes: (1..=6)
+                .map(|id| {
+                    (
+                        id,
+                        ControlNode {
+                            endpoint: format!("https://target-{id}:7400"),
+                            failure_domain: format!("zone-{id}"),
+                            certificate_pins: BTreeSet::from([format!("{id:064x}")]),
+                        },
+                    )
+                })
+                .collect(),
+            tenants: BTreeMap::from([(
+                request.tenant.clone(),
+                TenantRoute {
+                    incarnation: request.source_incarnation.to_string(),
+                    mode: DeploymentMode::Replicated,
+                    voters: BTreeSet::from([4, 5, 6]),
+                },
+            )]),
+        }
+    }
+
+    fn install(state: &mut TenantState, topology: &ControlTopology, version: u64) {
+        topology.validate().unwrap();
+        let document = Document {
+            id: route::DOCUMENT.into(),
+            version,
+            body: serde_json::to_value(topology).unwrap(),
+        };
+        state.collections.insert(
+            route::COLLECTION.into(),
+            CollectionState {
+                definition: Arc::new(ControlPlane::topology_definition()),
+                data_epoch: version,
+                documents: [(
+                    document.id.clone(),
+                    Arc::new(DocumentSlot::Pending(Arc::new(document))),
+                )]
+                .into_iter()
+                .collect(),
+                archived_documents: Default::default(),
+                archived_document_bytes: 0,
+            },
+        );
+    }
+
+    #[test]
+    fn missing_or_substituted_approval_blocks_each_irreversible_phase() {
+        let (mut state, mut operation, _) = fixture_state();
+        operation.pending_phase = None;
+        let approved = approved(&operation.request);
+        for phase in [
+            RecoveryPhase::RetireSource,
+            RecoveryPhase::FenceSource,
+            RecoveryPhase::Activate,
+        ] {
+            operation.phase = phase;
+            for change in ["missing", "endpoint", "pin", "domain", "source"] {
+                let mut changed = approved.clone();
+                match change {
+                    "missing" => {
+                        changed.nodes.remove(&3);
+                    }
+                    "endpoint" => {
+                        changed.nodes.get_mut(&3).unwrap().endpoint = "https://other:7400".into()
+                    }
+                    "pin" => {
+                        changed.nodes.get_mut(&3).unwrap().certificate_pins =
+                            BTreeSet::from(["ab".repeat(32)])
+                    }
+                    "domain" => changed.nodes.get_mut(&3).unwrap().failure_domain = "other".into(),
+                    "source" => {
+                        changed
+                            .tenants
+                            .get_mut(&operation.request.tenant)
+                            .unwrap()
+                            .incarnation = Uuid::new_v4().to_string()
+                    }
+                    _ => unreachable!(),
+                }
+                install(&mut state, &changed, 90);
+                let failure = route::preflight(&state, &operation, None, |_| Ok(())).unwrap_err();
+                assert!(
+                    matches!(failure, ReadFailure::Query(error) if error.code == ErrorCode::Conflict),
+                    "{phase:?} accepted {change}"
+                );
+            }
+            install(&mut state, &approved, 91);
+            let mut charged = None;
+            route::preflight(&state, &operation, None, |bytes| {
+                charged = Some(bytes);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(charged, Some(route::workspace(&state).unwrap()));
+        }
+    }
+
+    #[test]
+    fn restarted_activation_rechecks_each_unbegun_effect_only() {
+        let ledger = confirm_ledger();
+        let mut state = ledger.state;
+        let mut operation = ledger.operation;
+        operation.phase = RecoveryPhase::Activate;
+        operation.current_intent = Some(ledger.issuer_under.request.command_id);
+        operation.pending_phase = Some(ledger.winner);
+        operation.activation = None;
+        let record = state
+            .recovery_control
+            .phases
+            .get_mut(&ledger.winner.to_string())
+            .unwrap();
+        record.outcome = None;
+        record.resolved_revision = None;
+        let mut topology = approved(&operation.request);
+        let check = |state: &TenantState, effect| {
+            route::preflight_effect(state, &operation, ledger.winner, effect, None, |_| Ok(()))
+        };
+        let acceptance = RecoveryEffect::ActivationIntentAcceptance;
+        install(&mut state, &topology, 89);
+        check(&state, acceptance).unwrap();
+        topology.nodes.remove(&3);
+        install(&mut state, &topology, 90);
+        assert!(matches!(check(&state, acceptance),
+            Err(ReadFailure::Query(error)) if error.code == ErrorCode::Conflict));
+
+        // Reopen with an already committed acceptance marker. Its exact
+        // replay belongs to the reducer, but the separate issuer command
+        // must still see current approval before it can get a ticket.
+        let record = state
+            .recovery_control
+            .phases
+            .get_mut(&ledger.winner.to_string())
+            .unwrap();
+        record.effect_attempts.insert(
+            acceptance,
+            RecoveryEffectAttempt {
+                attempt_id: Uuid::new_v4(),
+                input_sha256: record.input_sha256.clone(),
+                admitted_at_ms: record.admitted_at_ms,
+                begun_revision: record.prepared_revision + 1,
+            },
+        );
+        check(&state, acceptance).unwrap();
+        assert!(matches!(check(&state, RecoveryEffect::AuthorityCommand),
+            Err(ReadFailure::Query(error)) if error.code == ErrorCode::Conflict));
+        install(&mut state, &approved(&operation.request), 91);
+        check(&state, RecoveryEffect::AuthorityCommand).unwrap();
+    }
+
+    #[test]
+    fn post_activation_progress_and_stop_do_not_depend_on_current_approval() {
+        let mut ledger = confirm_ledger();
+        let retained = ledger.proof(1, &ledger.current);
+        for node in 1..=3 {
+            let step = if node == 1 {
+                ledger.activate()
+            } else {
+                TargetRuntimeStep::ConfirmActivation(Box::new(retained.clone()))
+            };
+            ledger.dispatch(Uuid::new_v4(), node, 500, step, 80 + node * 2);
+            ledger.resolve(TargetRuntimeOutcome::Activated(Box::new(
+                ledger.proof(node, &ledger.current),
+            )));
+        }
+        let mut operation = ledger.operation;
+        operation.pending_phase = None;
+        let mut state = ledger.state;
+        let mut topology = approved(&operation.request);
+        let removed = topology.nodes.remove(&3).unwrap();
+        install(&mut state, &topology, 90);
+        for phase in [
+            RecoveryPhase::Confirm,
+            RecoveryPhase::StopActivation,
+            RecoveryPhase::StopTarget,
+            RecoveryPhase::Cleanup,
+        ] {
+            operation.phase = phase;
+            route::preflight(&state, &operation, None, |_| {
+                panic!("unexpected route read")
+            })
+            .unwrap();
+        }
+        operation.phase = RecoveryPhase::Publish;
+        assert!(matches!(route::next_input(&state, &operation, None),
+            Err(ReadFailure::Query(error)) if error.message.contains("not approved")));
+        topology.nodes.insert(3, removed);
+        install(&mut state, &topology, 91);
+        let publication = route::next_input(&state, &operation, None).unwrap();
+        assert_eq!(publication.expected_topology_version, 91);
+        assert_eq!(publication.target_voters, BTreeSet::from([1, 2, 3]));
+        assert_eq!(
+            activation::winner(&state, &operation)
+                .unwrap()
+                .command
+                .command_id,
+            ledger.winner
+        );
+    }
+}
+
 // These are deterministic reducer fixtures, not native process-crash evidence.
 mod initial_membership_inspection_tests {
     use super::*;

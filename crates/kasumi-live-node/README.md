@@ -278,3 +278,14 @@ directory `0700` and its files `0600`, so another user can read it only after
 an operator grants that access, for example through a group. Each file must
 be a regular file with a single link. Reads may update access times as the
 mount's `atime` policy decides.
+
+### Background merges
+
+A writer using per-commit durability can call `db.enableBackgroundMerges()`
+after opening or creating a database. The setting lasts for that handle.
+One worker prepares a larger run from consecutive immutable tiers. Commits
+still synchronously flush the smaller tiers, publish through the same manifest
+and acknowledge only durable writes. The next carry through both lower tiers
+waits if preparation has yet to finish. Explicit checkpoints and close also
+join the worker. Reopening discards any unpublished output. Ordinary readers
+and writers can reopen these databases without enabling background merges.

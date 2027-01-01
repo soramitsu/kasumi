@@ -8,12 +8,13 @@ do not reinitialize them to adopt this execution path. Replicated installations
 cannot be reopened as standalone.
 
 Each local journal entry and its commit cursor share one durable transaction;
-the application state is applied before the write succeeds. A mutation of at
-most 16 operations and 64 KiB also publishes its applied state in that same
-transaction, so it costs one durable commit; other entries, larger batches
-included, publish in a second commit after the journal entry. If anything the
-mutation writes ahead of its publication would precede that transaction, the
-journal entry commits first, by itself. Snapshot serialization
+the application state is applied before the write succeeds. Mutations of at
+most 16 operations and 64 KiB can publish their applied state in the same
+transaction. A single `Put` qualifies up to 96 KiB. The writer can group
+independent queued mutations up to 16 entries, 32 operations and 1 MiB of
+encoded proposals. Larger writes publish in a second commit after the journal
+entry. If a mutation needs to write anything before publication, the journal
+entry commits first, by itself. Snapshot serialization
 can overlap later writes, and compaction is triggered by journal growth rather
 than a consensus timer. Idle audit maintenance checks the retained backlog before
 acquiring command or archive capacity. Retired standalone custody also uses the
@@ -323,6 +324,73 @@ and prune a service audit that already refuses records; see
 Administrator recovery issues new private profiles for administrators in the current policies. It does not silently replace policy or change existing credential-family outcomes. It requires the installed encryption and signing keys. Run the renewal watcher for recovered profiles before their one-hour lifetime expires.
 
 The `operator` directory contains plaintext wrapping keys, signing keys, and the CA private key. It is separate from ordinary encrypted data backups. The key-backup command copies the exact installed file keyrings, signer, and CA material, including file keyrings stored outside the default operator directory. It publishes an owner-only manifest after copying every dependency and verifies every digest and wrapping-key generation inventory. Retain the returned manifest digest independently with key escrow; verification compares against this inventory and does not authenticate an untrusted replacement inventory. The command requires local file keyrings; external KMS keys require their provider’s backup procedure. Store this backup separately on a trusted encrypted host. Retain all generations needed by completed data backups. These facilities protect data against storage disclosure while trusting the host running Kasumi; possession of the operator keys and stopped installation is administrative authority.
+
+## Upgrading a generated standalone TLS root
+
+Use this one-time procedure on a stopped installation that uses the generated
+ECDSA P-256 CA, listener and client identities. Leave a current ML-DSA
+installation on its existing CA and use ordinary certificate rotation for
+routine leaf replacement. An external CA, unmanaged identity, malformed
+profile or unfinished credential creation requires operator review first.
+
+1. Prepare the matching server, clients, SDKs and probes. Rehearse the move
+   on private test state. Pause application traffic, then stop credential
+   watchers, clients, the daemon and automatic restarts. Resolve pending
+   local recovery or leaf rotation with the original software. The helper
+   holds the watch locks for all installed profiles during the upgrade.
+   Watchers of copies on other paths must be stopped separately.
+2. Take a verified offline recovery point covering all installed disks,
+   configuration, operator material, profiles, client copies, receipts and
+   binaries. Retain the physical identities of enrolled storage roots, files
+   and the installation lock. Rehearse restoration at the original paths.
+   Keep operator material under separate access controls.
+3. With the new binary, run this command as the installation owner.
+
+   ```sh
+   kasumid maintenance upgrade-tls /var/lib/kasumi/kasumi.json
+   ```
+
+   The command journals the public replacement certificate, publishes the
+   key at `operator/ca-key.pem`, then publishes `tls/ca.pem`. A stopped
+   installation can briefly have a mismatched pair. The rotation journal
+   fences startup until the same command completes the new listener and
+   client generation, pins, profiles and Control topology. Always resume
+   with `upgrade-tls` after an interruption. If the successful response
+   was lost, repeating the command returns the same report while the
+   completed generation and profile inventory still match.
+4. The report lists listener pins and generated identity paths. A previously
+   shared client key is separated by the registered credential family.
+   Control uses `control-client`, database families with Admin scope use
+   `operator-client`, and the remaining database families use `client`.
+   Legacy profile filenames and unbound credentials stay unchanged. A
+   bound native family gets the same signed issuance rebound to its new
+   certificate, preserving its original expiration. Revoked families stay
+   revoked. Credential recovery remains a separate operation.
+5. Update external copies and signed configuration digests under each
+   recipient's existing access controls. Validate the CA, endpoint names,
+   listener and client pins, family identities, current credentials and
+   application readbacks before reopening access. Refresh operator key
+   escrow for the new CA.
+
+If the migration cannot complete, keep all processes stopped. Before
+accepting new writes, restore the entire coordinated offline recovery point
+with the original software, then verify the original identities, receipts
+and records. Restoring only the old CA, restarting an old binary on a
+partially upgraded store or importing into a new incarnation cannot recover
+the original state. After new writes, reconcile those writes before choosing
+a recovery point.
+
+For an end-to-end rehearsal using disposable loopback data, run
+`python3 scripts/smoke_upgrade_tls.py --old-bin-dir OLD --bin-dir NEW`
+with paired `kasumid` and `kasumictl` binaries in each directory. To run
+the migration helper separately, add `--upstream-bin-dir RELEASE`. In this
+mode only maintenance uses the helper from `NEW`. The upgraded daemon,
+clients and watchers use the independent `RELEASE` pair. The rehearsal
+checks both split bound and legacy shared unbound test profiles, a pending
+record, an idempotent write receipt, a pending renewal and offline restoration.
+The old reader must fail on the new listener. The old watcher must refuse
+or defer renewal without changing the pending journal or token. The stock
+watcher may then resume with the original renewal identity.
 
 # Local data recovery
 

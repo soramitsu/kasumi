@@ -29,7 +29,7 @@ REVIEWED = {
     'runtime/impl AdminClientConfig/from_profile': 'a73957aee9f4a1bbdb81f23cb072567d9eee86240aa4d09f4cf9e72a823c4709',
     'runtime/impl AdminClientConfig/load': '97e900667be79a6c3fa27d9eb9fecd2253e80004a4e2fee43d251138d698cd09',
     'runtime/impl AdminClientConfig/validate': '3074a224d90777b6d702951c005efdfa22a9b4662d1d12d843b52f1c7fb1b24f',
-    'runtime/impl AdminClientConfig/protected_http': 'dadf28426cd51ae3b78156d0c7ab0eb342107b02f0d755d557719fbca82b4364',
+    'runtime/impl AdminClientConfig/protected_http': '084b85f8c722fff20945701c49ed78aec0d6d81479be840d64c78bde145dc96a',
     'runtime//origin': '195e73109718a5f2efb29bf5163eb7251c87ee031451bbb618ec9b8b73530ce3',
     'obs/impl Service/observe': '0c9744d2827f749b51a49cd79590990c800c91791a835f65ce2f409797ea3208',
     'obs/impl Service/request_compaction': '00478b789b8b1dd4148f2c1e21e23f281716a870ecc9cbd4b76b82f98e3027f3',
@@ -125,6 +125,8 @@ def generate():
     services.expect('.with_state(Service{auth,management,telemetry,})')
     services.done()
     client = body(admin, 'async fn protected_http')
+    # Observation.request models one direct request to the selected origin.
+    at(client, '.https_only(true).no_proxy().redirect(reqwest::redirect::Policy::none())')
     c = at(client, 'const LIMIT:usize=1<<')
     bits = int(c.items[c.pos])
     c = at(obs, 'const MAX_RESPONSE_BYTES:usize=1<<')

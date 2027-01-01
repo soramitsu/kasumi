@@ -206,8 +206,13 @@ REFERENCE = (
         };
         u32::from_be_bytes(bytes)
     """),
+    ("Source.rustKey", READ, ("impl Decoded", "fn record(&self, offset: u16) -> &[u8]",), """
+        #[cfg(test)]
+        ROW_PROBES.with(|count| count.set(count.get() + 1));
+        &self.bytes[offset as usize..]
+    """),
     ("Source.rustKey", READ, ("impl Decoded", "fn key(&self, offset: u16) -> &[u8]",), """
-        let record = &self.bytes[offset as usize..];
+        let record = self.record(offset);
         let len = u16::from_le_bytes(record[..2].try_into().unwrap()) as usize;
         &record[ROW_HEADER..ROW_HEADER + len]
     """),
@@ -304,6 +309,8 @@ PLACES = {
         ("", "impl Decoded",),
     (READ, "fn key_head(suffix: &[u8]) -> u32"):
         ("",),
+    (READ, "impl Decoded", "fn record(&self, offset: u16) -> &[u8]"):
+        ("", "impl Decoded",),
     (READ, "impl Decoded", "fn key(&self, offset: u16) -> &[u8]"):
         ("", "impl Decoded",),
     (READ, "fn build_heads(&mut self)"):
@@ -327,10 +334,10 @@ PLACES = {
 FILES = {
     PREFIX: "d6eec3327b6d65c7",
     BINDING: "7bea0922200755ed",
-    SHADOW: "70833e634b4daeb1",
-    TESTS: "e061f7e46597efd0",
+    SHADOW: "1479fe6a6feb19b9",
+    TESTS: "82f67be164baddd3",
     BUILD: "4c8a8b2cf9cd5c63",
-    BENCHMARKS: "343e0709355db7cc",
+    BENCHMARKS: "b71d34dca89e2b00",
     HARNESS: "8aadae5cb55b44a1",
     RUNNER: "7cb63d33dcc98f4a",
 }
@@ -1212,12 +1219,13 @@ RECEIVERS = {
     (READ, "Block::last"): "bd831bf5c88cbb10",
     (READ, "Block::expand"): "397c75052c158ae9",
     (READ, "key_head"): "3424061bcc6694ff",
-    (READ, "Decoded::key"): "9e2cf79557b5a778",
+    (READ, "Decoded::key"): "58cb7a2d9d2c6783",
     (READ, "Decoded::build_heads"): "1f1a1cd205b867dc",
     (READ, "Decoded::find"): "74bf8ca23cb649d1",
     (READ, "Decoded::value"): "e06269aeb99dfadb",
-    (READ, "Decoded::row"): "6dccadc97cdad911",
-    (READ, "Decoded::empty"): "e57161e4bf86cb5d",
+    (READ, "Decoded::row"): "ab50313c673b73b1",
+    (READ, "Decoded::default"): "5bf63a37ec536a3c",
+    (READ, "Decoded::record"): "550626a760fba0f8",
     (READ, "Decoded::index_plain"): "71b72a1caa973f6b",
     (READ, "FrozenRun::open"): "32508a04c9c6644b",
     (READ, "FrozenRun::from_file"): "39d36e4f44ebbe27",
@@ -1230,7 +1238,7 @@ RECEIVERS = {
     (READ, "RunIndex::read_block"): "2c43e6fdeead2960",
     (READ, "RunIndex::decode_into"): "92b1f2b3abfff517",
     (READ, "RunIndex::index_decoded"): "2c164a488fc01a46",
-    (READ, "RunIndex::load_block"): "531031ab4934a3b9",
+    (READ, "RunIndex::load_block"): "a9b25f1ee0156ae5",
     (READ, "RunIndex::bounds"): "647a13ff1b35ccc0",
     (READ, "RunIndex::heap_bytes"): "e4dcd38f32948978",
     (READ, "FrozenRun::index_heap_bytes"): "ad6af017ac69eb96",
@@ -1240,9 +1248,9 @@ RECEIVERS = {
     (READ, "FrozenRun::block"): "a72a94d5cd0ac76e",
     (READ, "FrozenRun::get"): "ca589a9d27c242eb",
     (READ, "FrozenRun::get_ref"): "9d83bca8e7cb42f3",
-    (READ, "FrozenRun::visit_forward"): "2e527d660766deea",
-    (READ, "FrozenRun::visit_reverse"): "6ba2fdde20334ef2",
-    (READ, "FrozenRun::visit"): "495cdd0eb5892851",
+    (READ, "FrozenRun::visit_forward"): "3ba1d92c4a38b08d",
+    (READ, "FrozenRun::visit_reverse"): "bfb44a146dbf6200",
+    (READ, "FrozenRun::visit"): "bf952f48f54b1070",
     (WRITE, "seal"): "00fa107ebb2f115d",
     (WRITE, "seal_with_codec"): "9b2d5b90655c97ee",
     (WRITE, "RunWriter::new"): "b2b93a94f86ce06d",
@@ -1269,17 +1277,24 @@ RECEIVERS = {
     (CHUNKED, "Chunked::heap_bytes"): "19755893e23e0d4c",
     (CHUNKED, "Chunked::find"): "b63103bfc23cb038",
     (CHUNKED, "Chunked::start"): "264eccece53c04cc",
-    (CURSOR, "below"): "95c7e1241001d10a",
-    (CURSOR, "above"): "fc7fe7ea903e74f9",
-    (CURSOR, "RunCursor::new"): "4973a9321f764d07",
-    (CURSOR, "RunCursor::next"): "b7028b76fac89877",
+    (READ, "Scan::new"): "d8c0b9c4ffee16d3",
+    (READ, "Scan::next"): "db752f7ee290f74d",
+    (READ, "Scan::below"): "33d3de0ec7658ba0",
+    (READ, "Scan::above"): "f40ba4c50560a1b3",
+    (READ, "ScanBlocks::new"): "4a4e7c0f98e4b6e4",
+    (READ, "ScanBlocks::next"): "0f445aa39b39ab49",
+    (CURSOR, "RunCursor::new"): "7967f2b68d22ed25",
+    (CURSOR, "RunCursor::next"): "973d5401e1daedfb",
     (CURSOR, "FrozenRun::point_block"): "4cc9819a30ae1df5",
     (CURSOR, "FrozenRun::get_with_filters"): "41c6b53b74e32d5c",
     (CURSOR, "FrozenRun::cursor_row"): "be54f032ea5c96e4",
     (CURSOR, "FrozenRun::extent_bounds"): "987a3df73dc57aa6",
-    (LEVELS, "ReadCache::get"): "b3f5e141a003cd70",
+    (MERGE, "get"): "c472d834d1b36294",
+    (MERGE, "Level::lookup_with_probe"): "08488dc365a8840d",
+    (LEVELS, "ReadCache::lookup_with_probe"): "823a599355a60068",
     (LEVELS, "ReadCache::value"): "e55638005459e6a9",
     (LEVELS, "ReadCache::find"): "6600b1d7f0ad60c3",
+<<<<<<< HEAD
     (LEVELS, "ReadCache::block"): "7f11b93f70e4a98e",
     # Retained blocks use a level index counted from the oldest level. Pin
     # removal and eviction as well as the assignment of the reverse index.
@@ -1287,6 +1302,9 @@ RECEIVERS = {
     (LEVELS, "ReadCache::evict"): "d4a42ad3d95dc7b7",
     (LEVELS, "ReadCache::discard_directories"): "2add6460cae68b9e",
     (LEVELS, "ReadCache::release_directory"): "29ab4c966bc0f1a9",
+=======
+    (LEVELS, "ReadCache::block"): "fa23d3a6786d4b43",
+>>>>>>> origin/master
 }
 STATEMENTS_OF_CALLERS = {
     (CRATE, ""): "06aac16b95a96c9b",
@@ -1299,21 +1317,28 @@ STATEMENTS_OF_CALLERS = {
 }
 SCOPES = {
     CRATE: "94e52b97e158e41e",
-    READ: "510c1e3d7e180a4a",
+    READ: "cd0cfc8038336def",
     WRITE: "8b0270480941efd5",
     PARALLEL: "3adaf8b371ee8b25",
     CHUNKED: "f4051fa969e7c4a0",
+<<<<<<< HEAD
     CURSOR: "33e66036390d4de3",
     LEVELS: "dfac85f5bf5c8b9b",
+=======
+    CURSOR: "2bd289966016a4b2",
+    LEVELS: "9ff742a323737aca",
+    MERGE: "bac97b957ea34023",
+>>>>>>> origin/master
 }
 IMPORTS = {
     CRATE: "7dce7ec63feb9934",
-    READ: "2bb3ba78a1a75104",
+    READ: "7d9aba8d1396bb13",
     WRITE: "ca8178fb6084bc0d",
     PARALLEL: "c34497d7dee118be",
     CHUNKED: "94a4534b34214ec6",
-    CURSOR: "b33b63836241b97f",
-    LEVELS: "aff5e5db1f9a2605",
+    CURSOR: "5a4d9e04e013c201",
+    LEVELS: "9c1510a32b754a88",
+    MERGE: "f38d03b967cd4fc8",
 }
 # All functions of these files are in RECEIVERS, so that none can take the place of
 # one that calls the port.
@@ -1326,7 +1351,11 @@ BLOCK_TESTS = {
     WRITE: "340189f6e494f7c1",
     PARALLEL: "18f25213d2fc4dea",
     PIECE: "a316544a5770c975",
+<<<<<<< HEAD
     SRC + "live_levels_cache_tests.rs": "4121c16579e38440",
+=======
+    SRC + "live_levels_cache_tests.rs": "fb97f857f1d7330a",
+>>>>>>> origin/master
     FROZEN + "tests/live_bulk.rs": "95e0758bda6a5544",
 }
 # The other tests check the live store: its log, levels, filters, imports and
@@ -1346,8 +1375,13 @@ OTHER_TESTS = {
     SRC + "live_replay.rs": "74f1295d019acbf7",
     SRC + "live_sync.rs": "b4569348a43adc52",
     SRC + "live_sync_race_tests.rs": "df84d0afc14254cb",
+<<<<<<< HEAD
     SRC + "live_sync_tests.rs": "70e524ad4c257bc2",
     SRC + "live_tests.rs": "c3095ec19543e14e",
+=======
+    SRC + "live_sync_tests.rs": "0ca84c4d87c39db2",
+    SRC + "live_tests.rs": "9988802b854fdd5c",
+>>>>>>> origin/master
     SRC + "live_wal.rs": "eb9deedaaf00ea17",
     SRC + "live_wal_group.rs": "ac5502d8628b0b77",
     SRC + "live_wal_serial.rs": "fca06c508d1ea051",
@@ -1583,6 +1617,7 @@ MUTATIONS = (
     (READ, "bytes.len() > BLOCK_TARGET && !input.is_empty()", "bytes.len() >= BLOCK_TARGET && !input.is_empty()"),
     (READ, "previous != Some(last)", "previous == None"),
     (READ, "u32::from_be_bytes(bytes)", "u32::from_le_bytes(bytes)"),
+    (READ, "&self.bytes[offset as usize..]", "&self.bytes[offset as usize + 1..]"),
     (READ, "group[HEAD_STRIDE - 1]", "group[0]"),
     (READ, "partition_point(|&h| h < head)", "partition_point(|&h| h <= head)"),
     (READ, "(high + 1) * HEAD_STRIDE", "high * HEAD_STRIDE"),
@@ -1670,7 +1705,9 @@ EDITS = {
         ((BINDING, "    #[cfg(not(feature = \"test-utils\"))]\n    false\n", "    #[cfg(not(feature = \"test-utils\"))]\n    true\n"),),
         ((BINDING, "        ABSENT => None,\n        _ => return None,\n", "        _ => None,\n"),),
         ((LEVELS, "directory.index.read_block(id, &mut self.scratch)?;", "directory.index.read_block(id + 1, &mut self.scratch)?;"),),
-        ((CURSOR, "            blocks: start..stop,", "            blocks: start + 1..stop,"),),
+        ((READ, "            remaining: start..end,", "            remaining: start + 1..end,"),),
+        ((CURSOR, "self.block = block.id;", "self.block = block.id + 1;"),),
+        ((MERGE, "return Ok(found);", "return Ok(None);"),),
         ((READ, "use super::*;\n", "use super::*;\nuse super::write::Quiet;\n"),),
         ((CRATE, "#[cfg(not(feature = \"makoto-blocks\"))]\nuse prefix as blocks;",
           "#[cfg(not(feature = \"makoto-blocks\"))]\nuse codec as blocks;"),),

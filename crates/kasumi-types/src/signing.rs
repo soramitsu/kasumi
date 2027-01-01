@@ -1,8 +1,7 @@
 //! Canonical signing wire records. Deserialization does not verify a signature
 //! or grant authority to change a verifier's current accepted generation.
-use crate::{Error, ErrorCode, Result, validate_name, validate_sha256};
+use crate::{Result, invalid, validate_name, validate_sha256};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// Immutable physical verifier installation, separate from a tenant, authority
@@ -69,9 +68,10 @@ impl SigningDomain {
     }
     pub fn digest(&self) -> Result<String> {
         self.validate()?;
-        let bytes = serde_json::to_vec(&("kasumi.signing-domain.v1", self))
-            .map_err(|_| invalid("signing domain encoding failed"))?;
-        Ok(format!("{:x}", Sha256::digest(bytes)))
+        crate::canonical_json::sha256(
+            &("kasumi.signing-domain.v1", self),
+            "signing domain encoding failed",
+        )
     }
 }
 
@@ -110,8 +110,4 @@ pub struct SigningCertificate {
 pub struct GenerationSignature {
     pub certificate: SigningCertificate,
     pub signature: String,
-}
-
-fn invalid(message: &str) -> Error {
-    Error::new(ErrorCode::InvalidArgument, message)
 }

@@ -1,5 +1,4 @@
 import copy
-import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -39,6 +38,7 @@ def load_records(tenants, documents, attempt, disputed=None, size=256, principal
         for at in range(0, len(ordinals), size):
             chunk, sequence = ordinals[at:at + size], len(records)
             key = f"{attempt}-load-{sequence}"
+            request, bodies = acceptance.corpus_batch_digests(key, chunk, len(tenants))
             scope = {"tenant": tenant, "incarnation": "incarnation-" + tenant, "principal": principal}
             steps = copy.deepcopy(disputed.get(sequence, [step("send", 0, 50 + sequence, "committed")]))
             label = acceptance.LOAD_FIRST_ATTEMPT
@@ -47,15 +47,15 @@ def load_records(tenants, documents, attempt, disputed=None, size=256, principal
             if sequence in disputed:
                 label = acceptance.LOAD_FOUND_BEFORE_RESEND if sum(
                     s["action"] == "send" for s in steps) == 1 else acceptance.LOAD_CONFIRMED_AFTER_RESEND
-                receipt = {"scope": dict(scope), "request_digest": acceptance.corpus_batch_digest(key, chunk, len(tenants)),
+                receipt = {"scope": dict(scope), "request_digest": request,
                            "revision": revision, "versions": {f"/docs/{o}": revision for o in chunk}}
-                effects = [{"id": str(o), "version": revision, "body_sha256": hashlib.sha256(
-                    acceptance.canonical_json(acceptance.corpus_body(o, len(tenants)))).hexdigest()} for o in chunk]
+                effects = [{"id": str(o), "version": revision, "body_sha256": digest}
+                           for o, digest in zip(chunk, bodies, strict=True)]
                 effects_ns = 40
             elapsed = steps[-1]["offset_ns"] + steps[-1]["elapsed_ns"]
             records.append({"sequence": sequence, "tenant": tenant, "first": chunk[0], "documents": len(chunk),
                             "canonical_bytes": 1024 * len(chunk), "idempotency_key": key,
-                            "request_digest": acceptance.corpus_batch_digest(key, chunk, len(tenants)),
+                            "request_digest": request,
                             "scope": scope, "started_ns": start, "elapsed_ns": elapsed, "steps": steps,
                             "resolution": label, "failure": None, "revision": revision, "receipt": receipt,
                             "effects": effects, "effects_elapsed_ns": effects_ns})
@@ -157,8 +157,8 @@ class InstalledMatrixTests(unittest.TestCase):
             for row in records:
                 change(row)
                 row["receipt"]["scope"] = dict(row["scope"])
-                row["request_digest"] = row["receipt"]["request_digest"] = acceptance.corpus_batch_digest(
-                    row["idempotency_key"], [0, 1, 2], 1)
+                request, _ = acceptance.corpus_batch_digests(row["idempotency_key"], [0, 1, 2], 1)
+                row["request_digest"] = row["receipt"]["request_digest"] = request
             with self.subTest(label=label), self.assertRaisesRegex(ValueError, "differ from this plan and attempt"):
                 self.collect(self.seal({**self.case, "load": self.summary(records)}, records))
         with self.assertRaisesRegex(ValueError, "corpus load bound outside release limits"):

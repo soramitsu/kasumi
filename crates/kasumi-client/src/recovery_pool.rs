@@ -1,7 +1,10 @@
 use crate::KasumiRecoveryClient;
 use crate::{
     ClientError, KasumiClientConfig,
-    installed_pool::{InstalledPool, RoutedClient},
+    installed_pool::{
+        Dispatch::{ObservePhase, Once, Retry},
+        InstalledPool, RoutedClient,
+    },
 };
 use kasumi_transport::credentials::CredentialSource;
 use kasumi_types::*;
@@ -43,9 +46,8 @@ impl KasumiRecoveryPool {
         timeout: Duration,
     ) -> std::result::Result<RecoveryRecord, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let request = request.clone();
-                Box::pin(async move { client.start(bearer, &request).await })
+            .request(timeout, Retry, request, |client, bearer, request| {
+                Box::pin(client.start(bearer, request))
             })
             .await
     }
@@ -55,9 +57,8 @@ impl KasumiRecoveryPool {
         timeout: Duration,
     ) -> std::result::Result<RecoveryRecord, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let request = request.clone();
-                Box::pin(async move { client.status(bearer, &request).await })
+            .request(timeout, Retry, request, |client, bearer, request| {
+                Box::pin(client.status(bearer, request))
             })
             .await
     }
@@ -66,25 +67,19 @@ impl KasumiRecoveryPool {
         request: &RecoveryResume,
         timeout: Duration,
     ) -> std::result::Result<RecoveryRecord, ClientError> {
-        if !(1..=16).contains(&request.max_steps) {
-            return Err(
-                anyhow::anyhow!("recovery resume work limit is one to sixteen phases").into(),
-            );
-        }
+        crate::recovery::validate_resume(request)?;
         self.inner
             .request_with_probe(
                 timeout,
-                false,
-                |client, bearer| {
+                Once,
+                request,
+                |client, bearer, request| {
                     let status = RecoveryStatusRequest {
                         operation_id: request.operation_id,
                     };
-                    Box::pin(async move { client.status(bearer, &status).await.map(|_| ()) })
+                    Box::pin(async move { client.status(bearer, &status).await.map(|_| None) })
                 },
-                |client, bearer| {
-                    let request = request.clone();
-                    Box::pin(async move { client.resume(bearer, &request).await })
-                },
+                |client, bearer, request| Box::pin(client.resume(bearer, request)),
             )
             .await
     }
@@ -94,9 +89,8 @@ impl KasumiRecoveryPool {
         timeout: Duration,
     ) -> std::result::Result<RecoveryRecord, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let request = request.clone();
-                Box::pin(async move { client.stop(bearer, &request).await })
+            .request(timeout, Retry, request, |client, bearer, request| {
+                Box::pin(client.stop(bearer, request))
             })
             .await
     }
@@ -106,9 +100,8 @@ impl KasumiRecoveryPool {
         timeout: Duration,
     ) -> std::result::Result<RecoveryIssuerStop, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let request = request.clone();
-                Box::pin(async move { client.read_issuer_stop(bearer, &request).await })
+            .request(timeout, Retry, request, |client, bearer, request| {
+                Box::pin(client.read_issuer_stop(bearer, request))
             })
             .await
     }
@@ -118,9 +111,8 @@ impl KasumiRecoveryPool {
         timeout: Duration,
     ) -> std::result::Result<TargetDeletionStatus, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let query = query.clone();
-                Box::pin(async move { client.read_target_deletion(bearer, &query).await })
+            .request(timeout, Retry, query, |client, bearer, query| {
+                Box::pin(client.read_target_deletion(bearer, query))
             })
             .await
     }
@@ -130,9 +122,8 @@ impl KasumiRecoveryPool {
         timeout: Duration,
     ) -> std::result::Result<RecoveryPhaseRecord, ClientError> {
         self.inner
-            .observe_phase(timeout, |client, bearer| {
-                let request = request.clone();
-                Box::pin(async move { client.read_phase(bearer, &request).await })
+            .request(timeout, ObservePhase, request, |client, bearer, request| {
+                Box::pin(client.read_phase(bearer, request))
             })
             .await
     }

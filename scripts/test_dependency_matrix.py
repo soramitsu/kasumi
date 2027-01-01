@@ -80,6 +80,15 @@ class DependencyMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unclassified|product case differs"):
             matrix.roster(self.source, self.manifest)
 
+    def test_identical_features_cannot_replace_or_duplicate_the_product_case(self):
+        package = matrix.MATRIX["vendor/lru-0.16.4"]["packages"]["."]
+        product, = package["cases"]
+        for cases, error in [((product, product), "duplicate dependency matrix case"),
+                             ((dict(product, id="default"),), "product case differs")]:
+            with self.subTest(error=error), patch.dict(package, cases=cases):
+                with self.assertRaisesRegex(ValueError, error):
+                    matrix.roster(self.source, self.manifest)
+
     def test_case_cannot_enable_a_nightly_or_external_feature(self):
         changed = copy.deepcopy(matrix.MATRIX)
         package = changed["vendor/openraft-0.9.25"]["packages"]["openraft"]

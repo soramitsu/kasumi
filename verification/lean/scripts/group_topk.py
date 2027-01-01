@@ -1126,7 +1126,11 @@ SCOPES = {
     ADMISSION: "e815fe8a885d6d6d",
     REMAINING: "6b97a4e139962590",
     LOWEST: "c2476d675b70fe2e",
+<<<<<<< HEAD
     CRATE: "21f810b9a284a428",
+=======
+    CRATE: "f706d0de402c3948",
+>>>>>>> origin/master
     TOKEN: "6428a07e375301d0",
     GROUPS: "8ede8c0fbf40747d",
     POSTINGS: "866cc99ce52b030a",

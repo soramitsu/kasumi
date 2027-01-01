@@ -236,7 +236,13 @@ async fn actual_child_abort_keeps_its_original_cancelled_join_error() {
     worker.start(std::future::pending(), &budget(1)).unwrap();
     let id = worker.state.lock().unwrap().custody.unwrap();
     let owner = custody().lock().unwrap().get(&id).unwrap().clone();
-    owner.task.lock().await.as_ref().unwrap().abort();
+    {
+        let task = owner.task.lock().await;
+        let Some(Child::Pool(child)) = task.as_ref() else {
+            panic!("expected original async child");
+        };
+        child.abort();
+    }
     let failed = worker.drain().await.unwrap_err();
     assert_eq!(failed.completion(), DrainCompletion::Complete);
     assert_eq!(failed.issues().len(), 1);

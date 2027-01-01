@@ -81,7 +81,7 @@ class PackageSmokeTests(ImageFixture):
         super().setUp()
         tls = self.root / "tls"
         tls.mkdir()
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ML-DSA-65", "-nodes", "-days", "2",
                         "-keyout", str(tls / "key.pem"), "-out", str(tls / "leaf.pem"),
                         "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"],
                        check=True, capture_output=True)
@@ -137,6 +137,20 @@ class PackageSmokeTests(ImageFixture):
         with self.assertRaisesRegex(ValueError, "smoked another package"):
             accept()
         delivered[key]["file"] = owned.ref(self.root, self.package)
+
+        def reverse_inputs(report):
+            report["configurations"].reverse()
+        self.rewrite(custody, reverse_inputs)
+        with self.assertRaisesRegex(ValueError, "configuration roster differs"):
+            accept()
+        self.rewrite(custody, reverse_inputs)
+
+        def change_port(report, delta):
+            report["invocation"]["parameters"]["base_port"] += delta
+        self.rewrite(custody, lambda report: change_port(report, 1))
+        with self.assertRaisesRegex(ValueError, "configuration changed: network"):
+            accept()
+        self.rewrite(custody, lambda report: change_port(report, -1))
 
         def substitute(report):
             by_id = {item["id"]: item for item in report["processes"]}

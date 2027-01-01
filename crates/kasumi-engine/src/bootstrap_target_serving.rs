@@ -79,6 +79,40 @@ impl Drop for TargetServingReplica {
         }
     }
 }
+/// Load the published image of a materialized target under its own recovery
+/// admission. When detached copies do not fit beside the live tables the image
+/// stays pinned in place, so every later refusal must settle it.
+pub(super) fn load_target(
+    stores: &TenantStorageSet,
+    workspace: &OriginalRecoveryWorkspace,
+    check: &dyn Fn() -> anyhow::Result<()>,
+) -> std::result::Result<SnapshotImage, crate::SnapshotFailure> {
+    let store = stores.application();
+    let image = load_checked(store, check)?.context("published target bootstrap missing")?;
+    let admitted = workspace
+        .check_bootstrap(store, &image)
+        .and_then(|()| validate_bootstrap_control(stores, &image));
+    match admitted {
+        Ok(()) => Ok(image),
+        Err(error) => Err(close_refused(image, error.into())),
+    }
+}
+
+/// Settle a target image after its engine is gone. A failed native read keeps
+/// its original error behind Read's io::Error; as in `failed_local_start`,
+/// never replace a typed refusal or creation failure with it.
+pub(super) fn close_refused(
+    image: SnapshotImage,
+    failure: crate::SnapshotFailure,
+) -> crate::SnapshotFailure {
+    if let Err(original) = image.close()
+        && matches!(failure, crate::SnapshotFailure::Source(_))
+    {
+        return original.into();
+    }
+    failure
+}
+
 /// Opens only an already materialized exact target. This never creates a new
 /// bootstrap, changes membership, or reads a source backup/key on recovery.
 /// The detached owner retains actual startup work through caller cancellation.
@@ -113,72 +147,85 @@ pub async fn open_serving_target(
     let task = tokio::spawn(async move {
         let _serial = BOOTSTRAP_GATE.lock().await;
         projection.check(&gate)?;
-        let reservation = Arc::new(
-            config
-                .admission
-                .reserve(recovery_workspace_bytes(&stores)?, None)?,
-        );
         let material = stores.clone();
         let proof = projection.clone();
         let live = gate.clone();
-        let (engine, bootstrap, bytes) = tokio::task::spawn_blocking(move || {
-            let _reservation = reservation;
-            proof.check(&live)?;
-            let bytes =
-                load(material.application())?.context("published target bootstrap missing")?;
-            validate_bootstrap_control(&material, &bytes)?;
-            let engine = Arc::new(TenantEngine::from_bootstrap(
-                material.application().tenant(),
-                &bytes,
-            )?);
-            let expected = proof.execution()?;
-            let state = engine.generation()?;
-            crate::SnapshotFailure::ordinary(|| {
-                anyhow::ensure!(
-                    state
-                        .state
-                        .target_lifecycle
-                        .get(&state.state.incarnation)
-                        .is_some_and(|entry| entry.origin == expected.origin)
-                        && bytes.sha256()
-                            == expected
-                                .completion
-                                .as_ref()
-                                .context("completion missing")?
-                                .bootstrap_sha256,
-                    "existing physical bootstrap differs from committed target"
-                );
-                Ok(())
-            })?;
-            let bootstrap = decode_current_target_deployment(&material)?;
-            crate::SnapshotFailure::ordinary(|| {
-                anyhow::ensure!(
-                    bootstrap.incarnation == proof.target_incarnation().to_string()
-                        && bootstrap.voters.len() == expected.origin.input.voters.len()
-                        && bootstrap.voters.iter().all(|(id, peer)| expected
-                            .origin
-                            .input
-                            .voters
-                            .get(id)
-                            .is_some_and(|original| peer.address == original.endpoint
-                                && peer.failure_domain == original.failure_domain)),
-                    "target deployment identity differs"
-                );
-                Ok(())
-            })?;
-            drop(state);
-            engine.install_storage_access(material.application())?;
-            engine.verify_bootstrap_dependencies_checked(|| proof.check(&live))?;
-            proof.check(&live)?;
-            Ok::<_, crate::SnapshotFailure>((engine, bootstrap, bytes))
-        })
+        let admission = config.admission.clone();
+        let (engine, bootstrap, image, workspace) = tokio::task::spawn_blocking(
+            move || -> std::result::Result<_, crate::SnapshotFailure> {
+                let check = || proof.check(&live);
+                check()?;
+                let workspace = OriginalRecoveryWorkspace::reserve_checked(
+                    &material, &admission, None, &check,
+                )?;
+                let image = load_target(&material, &workspace, &check)?;
+                // Every refusal below first retires the unpublished engine, which
+                // can still borrow the image, and then settles the image itself.
+                let prepared = (|| -> std::result::Result<_, crate::SnapshotFailure> {
+                    let engine = Arc::new(workspace.decode_bootstrap(
+                        material.application(),
+                        &image,
+                        &check,
+                    )?);
+                    workspace.install(&engine, material.application())?;
+                    let expected = proof.execution()?;
+                    let state = engine.generation()?;
+                    crate::SnapshotFailure::ordinary(|| {
+                        anyhow::ensure!(
+                            state
+                                .state
+                                .target_lifecycle
+                                .get(&state.state.incarnation)
+                                .is_some_and(|entry| entry.origin == expected.origin)
+                                && image.sha256()
+                                    == expected
+                                        .completion
+                                        .as_ref()
+                                        .context("completion missing")?
+                                        .bootstrap_sha256,
+                            "existing physical bootstrap differs from committed target"
+                        );
+                        Ok(())
+                    })?;
+                    let bootstrap = decode_current_target_deployment(&material)?;
+                    crate::SnapshotFailure::ordinary(|| {
+                        anyhow::ensure!(
+                            bootstrap.incarnation == proof.target_incarnation().to_string()
+                                && bootstrap.voters.len() == expected.origin.input.voters.len()
+                                && bootstrap.voters.iter().all(|(id, peer)| expected
+                                    .origin
+                                    .input
+                                    .voters
+                                    .get(id)
+                                    .is_some_and(|original| peer.address == original.endpoint
+                                        && peer.failure_domain == original.failure_domain)),
+                            "target deployment identity differs"
+                        );
+                        Ok(())
+                    })?;
+                    drop(state);
+                    engine.install_storage_access(material.application())?;
+                    engine.verify_target_dependencies(&admission, check)?;
+                    check()?;
+                    Ok((engine, bootstrap))
+                })();
+                match prepared {
+                    Ok((engine, bootstrap)) => Ok((engine, bootstrap, image, workspace)),
+                    Err(failure) => Err(close_refused(image, failure)),
+                }
+            },
+        )
         .await??;
-        projection.check(&gate)?;
-        engine.install_audit_maintenance(&config.admission)?;
+        let ready = projection
+            .check(&gate)
+            .and_then(|()| Ok(engine.install_audit_maintenance(&config.admission)?));
+        if let Err(error) = ready {
+            return Err(failed_local_start(engine, Cow::Owned(image), error.into()));
+        }
         let database = construction
-            .start_replicated(
+            .start_replicated_with_image(
                 engine,
-                &bytes,
+                Cow::Owned(image),
                 config.node_id,
                 format!("{}/{}", projection.tenant(), bootstrap.incarnation),
                 transport,
@@ -188,6 +235,8 @@ pub async fn open_serving_target(
                 },
             )
             .await?;
+        // Raft open restores the selected snapshot under this same admission.
+        drop(workspace);
         let owner = TargetServingReplica {
             database,
             projection,

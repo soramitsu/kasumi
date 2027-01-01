@@ -6,35 +6,32 @@ import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join, relative } from "node:path";
 import { loadPlans } from "../lib/plans.js";
-import { PAGES, chromeFromIndex, syncPage } from "./sync-chrome.mjs";
+import { chromeUpdates } from "./sync-chrome.mjs";
 
 const PUBLIC = fileURLToPath(new URL("../public/", import.meta.url));
 
-async function htmlFiles(dir) {
-  const out = [];
+async function* htmlFiles(dir) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...(await htmlFiles(path)));
-    else if (entry.name.endsWith(".html")) out.push(path);
+    if (entry.isDirectory()) yield* htmlFiles(path);
+    else if (entry.name.endsWith(".html")) yield path;
   }
-  return out;
 }
 
 export async function launchProblems() {
   const problems = [];
-  for (const file of await htmlFiles(PUBLIC)) {
+  for await (const file of htmlFiles(PUBLIC)) {
     const html = await readFile(file, "utf8");
-    if (html.includes("launch-todo")) problems.push(`public/${relative(PUBLIC, file)}: fill in the fields marked launch-todo`);
-    if (/soramitsu\.co\.jp\/privacy-policy/.test(html)) problems.push(`public/${relative(PUBLIC, file)}: privacy link should be https://soramitsu.co.jp/privacy`);
+    const name = relative(PUBLIC, file);
+    if (html.includes("launch-todo")) problems.push(`public/${name}: fill in the fields marked launch-todo`);
+    if (/soramitsu\.co\.jp\/privacy-policy/.test(html)) problems.push(`public/${name}: privacy link should be https://soramitsu.co.jp/privacy`);
   }
   const plans = await loadPlans();
   if (!/^https:\/\/billing\.stripe\.com\//.test(plans.portalUrl || "")) {
     problems.push("public/assets/plans.js: set portalUrl to the Stripe customer-portal login link");
   }
-  const chrome = await chromeFromIndex();
-  for (const name of PAGES) {
-    const page = await readFile(join(PUBLIC, name), "utf8");
-    if (syncPage(page, chrome) !== page) problems.push(`public/${name}: header/footer out of date (npm run sync-chrome)`);
+  for await (const { name } of chromeUpdates()) {
+    problems.push(`public/${name}: header/footer out of date (npm run sync-chrome)`);
   }
   return problems;
 }

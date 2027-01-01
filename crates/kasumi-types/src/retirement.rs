@@ -1,7 +1,8 @@
 //! Planned retirement observations and exact request identity. These are wire
 //! records, never constructors for a verified engine or SDK proof.
 use crate::{
-    Error, ErrorCode, FullBackupCheckpoint, Result, staged_digest, validate_name, validate_sha256,
+    Error, ErrorCode, FullBackupCheckpoint, Result, invalid, staged_digest, staged_len,
+    validate_name, validate_sha256,
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,20 +22,15 @@ impl RetireSourceRequest {
         validate_name(&self.expected_source_incarnation)?;
         validate_name(&self.destination)?;
         self.checkpoint.validate()?;
-        let target = uuid::Uuid::parse_str(&self.target_incarnation).map_err(|_| {
-            Error::new(
-                ErrorCode::InvalidArgument,
-                "retirement target must be a UUID incarnation",
-            )
-        })?;
+        let target = uuid::Uuid::parse_str(&self.target_incarnation)
+            .map_err(|_| invalid("retirement target must be a UUID incarnation"))?;
         if target.is_nil()
             || target.to_string() != self.target_incarnation
             || self.target_incarnation == self.expected_source_incarnation
             || self.checkpoint.source_incarnation != self.expected_source_incarnation
             || self.not_after_ms == 0
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
+            return Err(invalid(
                 "retirement source, target or deadline binding differs",
             ));
         }
@@ -96,7 +92,7 @@ impl RetirementReceipt {
         validate_sha256(&self.closure_digest)?;
         self.checkpoint.validate()?;
         let target = uuid::Uuid::parse_str(&self.target_incarnation)
-            .map_err(|_| Error::new(ErrorCode::InvalidArgument, "retirement target is invalid"))?;
+            .map_err(|_| invalid("retirement target is invalid"))?;
         if target.is_nil()
             || target.to_string() != self.target_incarnation
             || self.tenant != self.checkpoint.tenant
@@ -105,10 +101,7 @@ impl RetirementReceipt {
             || self.revision <= self.checkpoint.revision
             || self.policy_epoch == 0
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "retirement receipt binding differs",
-            ));
+            return Err(invalid("retirement receipt binding differs"));
         }
         Ok(())
     }
@@ -130,8 +123,8 @@ pub const PERMANENT_OUTCOME_HEADROOM: u64 = Error::MAX_MESSAGE_BYTES as u64 * 6 
 
 impl StoredRetirement {
     pub fn entry_bytes(&self, key: &str) -> Result<u64> {
-        let value = staged_digest(self)?.1 as u64;
-        (staged_digest(&key)?.1 as u64)
+        let value = staged_len(self)? as u64;
+        (staged_len(key)? as u64)
             .checked_add(1)
             .and_then(|n| n.checked_add(value))
             .ok_or_else(|| Error::new(ErrorCode::Corruption, "retirement accounting overflow"))

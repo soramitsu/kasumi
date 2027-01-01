@@ -28,6 +28,19 @@ async fn seed_admitted_output(fixture: &Fixture) -> Value {
     body
 }
 
+// Both idle index work and the durable audit use the same admission ledger
+// as the response. Hold these guards only while taking exact measurements.
+async fn quiescent_admission(
+    fixture: &Fixture,
+) -> (
+    tokio::sync::MutexGuard<'_, ()>,
+    tokio::sync::MutexGuard<'_, ()>,
+) {
+    let monitor = fixture.db.quiescent_monitor_for_test().await;
+    let audit = fixture.audit.quiescent_jobs_for_test().await;
+    (monitor, audit)
+}
+
 // The native page/value cache shares this governor with the durable service
 // audit. Authentication may grow that fitting cache; only its measured provider
 // charge is excluded here, never the query source or adapter reservations.
@@ -51,7 +64,7 @@ async fn admitted_response_fences_keep_control_credit_when_execution_slots_are_f
     let fixture = Fixture::new().await;
     let context = admitted_query_context();
     let node = &fixture.physical.admission;
-    let quiescent = fixture.audit.quiescent_jobs_for_test().await;
+    let quiescent = quiescent_admission(&fixture).await;
     let baseline = node.snapshot();
     let active = (baseline.inflight_operations..node.policy().max_inflight_operations)
         .map(|_| node.reserve(0, None).unwrap())
@@ -122,7 +135,7 @@ async fn admitted_native_output_survives_unpolled_body_and_last_frame_clone() {
     let node = &fixture.physical.admission;
     // HTTP authentication has real durable audit jobs; reap their retained
     // handles and pause maintenance while establishing this isolated census.
-    let quiescent = fixture.audit.quiescent_jobs_for_test().await;
+    let quiescent = quiescent_admission(&fixture).await;
     let baseline = node.snapshot();
     assert_eq!(baseline.inflight_operations, 0);
     let baseline_bytes = admitted_non_cache_bytes(&fixture);
@@ -159,7 +172,7 @@ async fn admitted_native_output_survives_unpolled_body_and_last_frame_clone() {
         // The response owns source, bytes and fences across this await. Reap
         // only completed audit jobs; hold off maintenance through disposal.
         // This guard ends before the next HTTP request or fixture shutdown.
-        let _quiescent = fixture.audit.quiescent_jobs_for_test().await;
+        let _quiescent = quiescent_admission(&fixture).await;
         let held = node.snapshot();
         assert_eq!(held.inflight_operations, 0);
         let held_cache = fixture.node.cache_stats().unwrap();
@@ -261,7 +274,14 @@ async fn admitted_native_mutation_receipt_survives_body_and_last_frame_clone() {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let _quiescent = fixture.audit.quiescent_jobs_for_test().await;
+        let _quiescent = quiescent_admission(&fixture).await;
+        // Observe the original slot and generation without keeping the owner alive.
+        let charge = response
+            .extensions()
+            .get::<response_owner::ReplyOwner>()
+            .unwrap()
+            .observe_mutation_workspace();
+        let receipt_bytes = charge().expect("the response owns its receipt");
         let held = fixture.physical.admission.snapshot();
         assert_eq!(held.inflight_operations, 0);
         let (parts, mut body) = response.into_parts();
@@ -287,8 +307,10 @@ async fn admitted_native_mutation_receipt_survives_body_and_last_frame_clone() {
             fixture.physical.admission.snapshot().reserved_bytes,
             held.reserved_bytes
         );
+        assert_eq!(charge(), Some(receipt_bytes));
         drop(last);
         if retain_parts {
+            assert_eq!(charge(), Some(receipt_bytes));
             assert_eq!(
                 fixture.physical.admission.snapshot().reserved_bytes,
                 held.reserved_bytes
@@ -297,7 +319,9 @@ async fn admitted_native_mutation_receipt_survives_body_and_last_frame_clone() {
         }
         let released = fixture.physical.admission.snapshot();
         assert_eq!(released.live_reservations + 1, held.live_reservations);
+        assert_eq!(charge(), None);
         let retired = held.reserved_bytes - released.reserved_bytes;
+        assert_eq!(retired, receipt_bytes);
         assert!(
             retired > 0 && retired < 64 << 10,
             "small receipt retained {retired} bytes"
@@ -351,7 +375,7 @@ async fn admitted_mcp_output_survives_http_handoff_and_last_frame_clone() {
     let node = &fixture.physical.admission;
     // HTTP authentication has real durable audit jobs; reap their retained
     // handles and pause maintenance while establishing this isolated census.
-    let quiescent = fixture.audit.quiescent_jobs_for_test().await;
+    let quiescent = quiescent_admission(&fixture).await;
     let baseline = node.snapshot();
     assert_eq!(baseline.inflight_operations, 0);
     let baseline_bytes = admitted_non_cache_bytes(&fixture);
@@ -383,7 +407,7 @@ async fn admitted_mcp_output_survives_http_handoff_and_last_frame_clone() {
         // The response owns source, bytes and fences across this await. Reap
         // only completed audit jobs; hold off maintenance through disposal.
         // This guard ends before the next HTTP request or fixture shutdown.
-        let _quiescent = fixture.audit.quiescent_jobs_for_test().await;
+        let _quiescent = quiescent_admission(&fixture).await;
         let held = node.snapshot();
         assert_eq!(held.inflight_operations, 0);
         let held_cache = fixture.node.cache_stats().unwrap();
@@ -488,7 +512,7 @@ async fn admitted_native_feed_survives_unpolled_body_and_last_frame_clone() {
             .unwrap(),
     );
     let node = &fixture.physical.admission;
-    let quiescent = fixture.audit.quiescent_jobs_for_test().await;
+    let quiescent = quiescent_admission(&fixture).await;
     let baseline = node.snapshot();
     assert_eq!(baseline.inflight_operations, 0);
     let baseline_bytes = admitted_non_cache_bytes(&fixture);
@@ -524,7 +548,7 @@ async fn admitted_native_feed_survives_unpolled_body_and_last_frame_clone() {
         assert_eq!(response.status(), StatusCode::OK);
         // Reap completed durable authentication jobs and exclude only measured
         // native cache provider bytes. Source/adapter owners stay in the census.
-        let _quiescent = fixture.audit.quiescent_jobs_for_test().await;
+        let _quiescent = quiescent_admission(&fixture).await;
         let held = node.snapshot();
         assert_eq!(held.inflight_operations, 0);
         let held_cache = fixture.node.cache_stats().unwrap();
@@ -628,7 +652,7 @@ async fn admitted_native_point_survives_unpolled_body_and_last_frame_clone() {
     let node = &fixture.physical.admission;
     // HTTP authentication has real durable audit jobs; reap their retained
     // handles and pause maintenance while establishing this isolated census.
-    let quiescent = fixture.audit.quiescent_jobs_for_test().await;
+    let quiescent = quiescent_admission(&fixture).await;
     let baseline = node.snapshot();
     assert_eq!(baseline.inflight_operations, 0);
     let baseline_bytes = admitted_non_cache_bytes(&fixture);
@@ -666,7 +690,7 @@ async fn admitted_native_point_survives_unpolled_body_and_last_frame_clone() {
         // The response owns source, bytes and fences across this await. Reap
         // only completed audit jobs; hold off maintenance through disposal.
         // This guard ends before the next HTTP request or fixture shutdown.
-        let _quiescent = fixture.audit.quiescent_jobs_for_test().await;
+        let _quiescent = quiescent_admission(&fixture).await;
         let held = node.snapshot();
         assert_eq!(held.inflight_operations, 0);
         let held_cache = fixture.node.cache_stats().unwrap();
@@ -749,7 +773,7 @@ async fn admitted_mcp_point_survives_http_handoff_and_last_frame_clone() {
     let node = &fixture.physical.admission;
     // HTTP authentication has real durable audit jobs; reap their retained
     // handles and pause maintenance while establishing this isolated census.
-    let quiescent = fixture.audit.quiescent_jobs_for_test().await;
+    let quiescent = quiescent_admission(&fixture).await;
     let baseline = node.snapshot();
     assert_eq!(baseline.inflight_operations, 0);
     let baseline_bytes = admitted_non_cache_bytes(&fixture);
@@ -781,7 +805,7 @@ async fn admitted_mcp_point_survives_http_handoff_and_last_frame_clone() {
         // The response owns source, bytes and fences across this await. Reap
         // only completed audit jobs; hold off maintenance through disposal.
         // This guard ends before the next HTTP request or fixture shutdown.
-        let _quiescent = fixture.audit.quiescent_jobs_for_test().await;
+        let _quiescent = quiescent_admission(&fixture).await;
         let held = node.snapshot();
         assert_eq!(held.inflight_operations, 0);
         let held_cache = fixture.node.cache_stats().unwrap();

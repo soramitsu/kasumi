@@ -601,10 +601,12 @@ impl Target<'_> {
 
     async fn observe(&self, route: &str) -> Answer {
         let result = async {
-            self.identity
-                .administration(self.node)?
-                .observe(route)
+            let config = self.identity.administration(self.node)?;
+            // Its own limit is longer than an operator should wait to learn
+            // that a node hangs.
+            tokio::time::timeout(TIMEOUT, config.observe(route))
                 .await
+                .with_context(|| format!("{} did not answer in time", config.endpoint))?
         }
         .await;
         let (status, body) = result.map_err(|e| Failure::unreachable(&e))?;

@@ -105,6 +105,38 @@ class AssemblyTransportTests(unittest.TestCase):
         subprocess.run(["tar", "-xpf", str(self.archive), "-C", str(extracted)], check=True)
         self.assertEqual(stat.S_IMODE((extracted / "assembly/empty").stat().st_mode), 0o750)
 
+    def test_manifest_checks_every_parent_and_the_last_allowed_depth(self):
+        paths = ["/".join(["d"] * depth) for depth in range(1, 65)]
+        tree = {"root_mode": 0o700, "max_bytes": 100, "directories": dict.fromkeys(paths[:-1], 0o700),
+                "files": {paths[-1]: {"mode": 0o600, "bytes": 7, "sha256": "a" * 64}}}
+        self.assertEqual(transport.validate_tree(tree, "test", 1, 64), 7)
+        for parent in (paths[0], paths[32], paths[-2]):
+            with self.subTest(parent=parent), self.assertRaisesRegex(ValueError, "parent"):
+                missing = copy.deepcopy(tree)
+                del missing["directories"][parent]
+                transport.validate_tree(missing, "test", 1, 64)
+        tree["directories"][paths[-1]] = 0o700
+        tree["files"][paths[-1] + "/file"] = tree["files"].pop(paths[-1])
+        with self.assertRaisesRegex(ValueError, "work limit"):
+            transport.validate_tree(tree, "test", 1, 64)
+
+    def test_publication_only_cleans_up_its_own_files(self):
+        pending = self.producer.with_suffix(".json.pending")
+        pending.write_bytes(b"other producer")
+        with self.assertRaises(FileExistsError):
+            transport.publish(self.producer, IDENTITY)
+        self.assertEqual(pending.read_bytes(), b"other producer")
+        pending.unlink()
+
+        with patch.object(Path, "read_bytes", return_value=b"changed"):
+            with self.assertRaisesRegex(ValueError, "record changed during publication"):
+                transport.publish(self.producer, IDENTITY)
+        self.assertFalse(self.producer.exists())
+        self.assertFalse(pending.exists())
+        digest = transport.publish(self.producer, IDENTITY)
+        self.assertEqual(sha256(self.producer), digest)
+        self.assertEqual(stat.S_IMODE(self.producer.stat().st_mode), 0o600)
+
     def test_external_producer_digest_and_archive_bytes_are_required(self):
         native = self.produce()
         with self.assertRaisesRegex(ValueError, "external digest"):
@@ -125,6 +157,16 @@ class AssemblyTransportTests(unittest.TestCase):
         self.receipt.write_text(json.dumps(sidecar, indent=2, sort_keys=True) + "\n")
         with self.assertRaisesRegex(ValueError, "fields differ"):
             transport.read_native_receipt(self.receipt)
+
+    def test_success_and_interruption_require_distinct_identity_fields(self):
+        passed = self.produce()
+        interrupted = self.snapshot_failure()
+        for native, other in ((passed, interrupted), (interrupted, passed)):
+            with self.subTest(status=native["status"]):
+                changed = {**native, "identity": other["identity"]}
+                self.receipt.write_bytes(transport.canonical(changed))
+                with self.assertRaisesRegex(ValueError, "identity fields differ"):
+                    transport.read_native_receipt(self.receipt)
 
     def test_rehashed_member_mode_extra_and_missing_are_rejected(self):
         native = self.produce()
@@ -151,6 +193,14 @@ class AssemblyTransportTests(unittest.TestCase):
         changed.write_bytes(self.archive.read_bytes() + b"\x00" * 10240)
         with self.assertRaisesRegex(ValueError, "trailer"):
             transport.check_archive(changed, sha256(changed), native["manifest_sha256"], 1 << 20)
+
+    def test_archive_budget_includes_headers_and_padding(self):
+        # The payload and manifest fit, but even one complete tar record does not.
+        with self.assertRaisesRegex(ValueError, "exceeds explicit byte budget"):
+            self.produce(tarfile.RECORDSIZE - 1)
+        for path in (self.archive, self.producer, self.receipt):
+            self.assertFalse(path.exists())
+        self.assertEqual(list(self.root.glob("*.pending")), [])
 
     def test_symlink_and_byte_cap_fail_before_success_marker(self):
         (self.assembly / "alias").symlink_to(self.assembly / "launcher.json")

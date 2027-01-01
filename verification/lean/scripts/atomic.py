@@ -16,7 +16,7 @@ def generate():
       };
       kasumi_store::ScratchOperationFailure::ordinary(|| {
         let mut reserved = state.clone(); reserved.revision = revision;
-        let permit = match Permit::prepare(&reserved, command, batch, applied, digest) {
+        let permit = match Permit::prepare(&reserved, command, batch, applied, key, digest) {
           Ok(permit) => permit,
           Err(error) if error.code == ErrorCode::QuotaExceeded => {
             return self.prepare_mutation_observation(previous, command, revision, Err(error),);
@@ -38,21 +38,20 @@ def generate():
         let mut next = state.clone(); next.revision = revision;
         apply.begin_mutation_change_tree(batch)?; let changed = batch_changes(batch);
         let attempt = (|| -> SourceResult<WriteReceipt> {
-          let receipt = apply_batch(&mut next, batch, revision, command.timestamp_ms, &previous.indexes,
+          let receipt = apply_batch(&mut next, batch, batch_bytes, revision, command.timestamp_ms, &previous.indexes,
                                     previous.document_resolver(),)?;
           crate::application_structured::unique::validate_ordinary(previous, &next, &changed,
                            self.application_sources.get(), apply.prior_group_claims(),)?;
           crate::change_feed_state::append(state, &mut next, &changed)?;
           Ok(receipt)
         })();
-        let attempt = match attempt {
+        let outcome = match attempt {
           Err(ReadFailure::Source(error)) => return Err(error.0),
           Err(ReadFailure::Query(error)) if error.code == ErrorCode::Corruption => { return Err(error.into()); }
           Err(ReadFailure::Query(error)) => Err(error),
           Ok(receipt) => Ok(receipt),
         };
-        if let Ok(receipt) = attempt.as_ref() {
-          let outcome = Ok(receipt.clone());
+        if outcome.is_ok() {
           let pending = permit.finalize(&owner, &absent, &mut next, &outcome, applied)?;
           append_audit(&mut next, committed_audit)?;
           let accounting = previous.snapshot_accounting.updated(state, &next, &changed, &BTreeSet::new(),)?;
@@ -84,7 +83,7 @@ def generate():
             return Ok(PreparedCommand { receipt_publication, generation: Some(candidate), changed, outcome, });
           }
         }
-        let error = match attempt {
+        let error = match outcome {
           Err(error) => error, Ok(_) => Error::new(ErrorCode::CAP_budget, MESSAGE,),
         };
         drop(next); let mut rejected = state.clone(); rejected.revision = revision;

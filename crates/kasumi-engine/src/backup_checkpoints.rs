@@ -423,9 +423,10 @@ impl Database {
         alias: Option<&str>,
     ) -> std::result::Result<VerifiedBackupCheckpoint, crate::SnapshotFailure> {
         let mut publication_admitted = false;
-        let result = self
-            .session_work(|| async {
-                tokio::time::timeout(Duration::from_millis(BACKUP_OPERATION_TIMEOUT_MS), async {
+        let timeout = Duration::from_millis(BACKUP_OPERATION_TIMEOUT_MS);
+        let result = tokio::time::timeout(timeout, async {
+            let published = self
+                .session_work::<_, crate::SnapshotFailure, _>(|| async {
                     let fence = self.response_fence(&context)?;
                     self.engine.authorize(&context, None, Action::Admin)?;
                     if session_id.is_nil() {
@@ -441,13 +442,9 @@ impl Database {
                     {
                         match session.outcome() {
                             Some(BackupSessionOutcome::Complete { .. }) => {
-                                return self
-                                    .verify_backup_checkpoint_inner(
-                                        &context,
-                                        destination,
-                                        session_id,
-                                    )
-                                    .await;
+                                // Verification rereads the selected session after its own
+                                // barrier. Release this session and its workspace first.
+                                return Ok(None);
                             }
                             Some(BackupSessionOutcome::Aborted { .. }) => {
                                 return Err(Error::new(
@@ -475,7 +472,7 @@ impl Database {
                                 )
                                 .await?;
                                 fence.check()?;
-                                return Ok(proof);
+                                return Ok(Some(proof));
                             }
                         }
                     }
@@ -502,18 +499,25 @@ impl Database {
                     self.finish_backup_session(&context, destination, &session, proof.checkpoint())
                         .await?;
                     fence.check()?;
-                    Ok(proof)
+                    Ok(Some(proof))
                 })
-                .await
-                .map_err(|_| {
-                    crate::SnapshotFailure::from(Error::new(
-                        ErrorCode::UnknownOutcome,
-                        "backup publication deadline expired; immutable artifacts may exist",
-                    ))
-                })
-                .and_then(|result| result)
-            })
-            .await;
+                .await?;
+            match published {
+                Some(proof) => Ok(proof),
+                None => {
+                    self.verify_backup_checkpoint_inner(&context, destination, session_id)
+                        .await
+                }
+            }
+        })
+        .await
+        .map_err(|_| {
+            crate::SnapshotFailure::from(Error::new(
+                ErrorCode::UnknownOutcome,
+                "backup publication deadline expired; immutable artifacts may exist",
+            ))
+        })
+        .and_then(|result| result);
         let result = self.audit_snapshot_result(&context, result).await;
         if publication_admitted {
             result.map_err(|original| {
@@ -801,7 +805,7 @@ impl Database {
             cancellation: cancellation.clone(),
             registration: registration.clone(),
         };
-        let verified = tokio::select! {
+        let mut verified = tokio::select! {
             result = deadline.run(Box::pin(crate::backup_verify::verify(&reader, backup_id, self.admission(), deadline, capture))) => result.map_err(|error| verification_error(error, deadline))?.map_err(crate::SnapshotFailure::from)?,
             _ = cancelled(&cancellation) => return Err(cancelled_error().into()),
         };
@@ -821,12 +825,14 @@ impl Database {
         // Decoded resident state can be large; its destructor and reservation
         // also belong to the actual blocking worker, not a canceled caller.
         let worker_cancellation = cancellation.clone();
-        let proof = deadline
-            .blocking(
-                verified._reservation.clone(),
-                Some(registration),
-                move || finish(verified, deadline, worker_cancellation),
-            )
+        let mut replay = std::mem::take(&mut verified.replay);
+        let finish_job = deadline.blocking(
+            verified._reservation.clone(),
+            Some(registration),
+            move || finish(verified, deadline, worker_cancellation),
+        );
+        let proof = replay
+            .drive(&reader, deadline, finish_job)
             .await
             .map_err(|error| verification_error(error, deadline))?;
         if observe_keys.is_none() {

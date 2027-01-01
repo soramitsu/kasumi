@@ -62,6 +62,7 @@ def _renew(arguments):
 if __name__ == "__main__" and sys.argv[1:2] == ["renew"]:
     raise SystemExit(_renew(sys.argv[2:]))
 
+import argparse  # noqa: E402
 import ctypes  # noqa: E402
 import hashlib  # noqa: E402
 import json  # noqa: E402
@@ -81,12 +82,15 @@ import repeatable_assembly as owned  # noqa: E402
 from release_gate import sha256  # noqa: E402
 
 LIBRARY = "scripts/capacity_domain.py"
+MODULES = (LIBRARY,)
 PLAN_SCHEMA = "kasumi-capacity-plan-v1"
 REFERENCE = "aarch64-unknown-linux-gnu"
 MIN_CORPUS = 3 << 30
 OPERATIONS = ("snapshot", "compaction", "restart", "filesystem-backup", "s3-backup",
               "retained-read-pressure", "filesystem-restore", "s3-restore")
-HA_OPERATIONS = OPERATIONS[:6] + ("follower-replacement",) + OPERATIONS[6:]
+# The first recovery publishes the generation from which HA takes its S3 checkpoint.
+HA_OPERATIONS = OPERATIONS[:4] + ("retained-read-pressure", "follower-replacement",
+                                  "filesystem-restore", "s3-backup", "s3-restore")
 TIMING = {"measured_seconds": 86400, "startup_seconds": 3600, "drain_seconds": 3600}
 DRIVER_TIMEOUT = 86400
 COMMAND_TIMEOUT = 3600
@@ -98,6 +102,8 @@ SAMPLE_SECONDS = 5
 RENEW_SECONDS = 600
 REPLY_SECONDS = 120
 CHURN_REQUESTS = 250
+MAX_CHURN_ROUNDS = 64
+MAX_COMPACTION_ROUNDS = 192
 CHURN = "capacity_churn"
 # The only refusal a retained-read pressure reader may receive.
 PRESSURE_REFUSAL = "resource_exhausted"
@@ -224,9 +230,15 @@ def driver_executable(evidence, functional):
 # ---- Plans and installed limits. ----
 
 def common_plan(plan, kind):
-    exact(plan.get("churn"), {"pad_bytes", "rounds"}, "churn plan")
-    integer(plan["churn"]["pad_bytes"], "churn pad bytes", 1, 1 << 20)
-    integer(plan["churn"]["rounds"], "churn rounds", 1, 64)
+    writes = plan.get("churn")
+    fields = {"pad_bytes", "rounds"}
+    if isinstance(writes, dict) and "compaction_rounds" in writes:
+        fields.add("compaction_rounds")
+        require(writes.get("rounds") == MAX_CHURN_ROUNDS, "extended compaction needs the full churn plan")
+        integer(writes["compaction_rounds"], "compaction rounds", MAX_CHURN_ROUNDS + 1, MAX_COMPACTION_ROUNDS)
+    exact(writes, fields, "churn plan")
+    integer(writes["pad_bytes"], "churn pad bytes", 1, 1 << 20)
+    integer(writes["rounds"], "churn rounds", 1, MAX_CHURN_ROUNDS)
     exact(plan.get("pressure"), {"readers", "requests", "documents"}, "retained-read pressure plan")
     pressure = plan["pressure"]
     integer(pressure["readers"], "pressure readers", 2, 16)
@@ -369,19 +381,20 @@ def check_measurement(directory, corpus, digest):
     rows = journal(Path(directory) / "events.jsonl")
     require(len(rows) == 2, "corpus measurement did not complete")
     start, end = rows
+    total = corpus_bytes(corpus)
     require(start.get("event") == "started" and start.get("mode") == "measure"
             and start.get("corpus") == corpus and start.get("executable_sha256") == digest
-            and start.get("expected_canonical_bytes") == corpus_bytes(corpus)
+            and start.get("expected_canonical_bytes") == total
             and end.get("event") == "measured" and end.get("algorithm") == "gzip-9"
-            and end.get("documents") == corpus["documents"] and end.get("input_bytes") == corpus_bytes(corpus)
-            and type(end.get("output_bytes")) is int and end["output_bytes"] * 4 >= corpus_bytes(corpus) * 3,
+            and end.get("documents") == corpus["documents"] and end.get("input_bytes") == total
+            and type(end.get("output_bytes")) is int and end["output_bytes"] * 4 >= total * 3,
             "corpus measurement differs from the plan or is compressible")
     return {"input_bytes": end["input_bytes"], "output_bytes": end["output_bytes"],
             "expected_sha256": end["expected_sha256"]}
 
 
 def check_driver(directory, mode, corpus, digest, profile, incarnation, expected):
-    """A completed driver run against this profile's endpoint and credential resource."""
+    """Validate the run and recover batch revisions from the same load journal."""
     directory = Path(directory)
     rows = journal(directory / "events.jsonl")
     start, end = rows[0], rows[-1]
@@ -399,6 +412,7 @@ def check_driver(directory, mode, corpus, digest, profile, incarnation, expected
             "driver did not exhaustively verify the measured corpus")
     if mode == "load":
         require(any(row.get("event") == "load_completed" for row in rows), "corpus load did not complete")
+        return committed_batches(rows, corpus)
 
 
 def churn_requests(attempt, label, start, count, pad_bytes):
@@ -424,12 +438,11 @@ def churn_reply(reply, request):
 
 def committed_batches(rows, corpus):
     revisions = []
-    remaining = corpus["documents"]
+    first = 0
     for row in rows:
         if row.get("event") != "committed":
             continue
-        first = corpus["documents"] - remaining
-        count = min(remaining, corpus["batch_documents"])
+        count = min(corpus["documents"] - first, corpus["batch_documents"])
         revision = integer(row["revision"], "original mutation revision", 1)
         expected = {"/" + corpus["collection"] + "/" + document_id(corpus, i): revision
                     for i in range(first, first + count)}
@@ -438,8 +451,8 @@ def committed_batches(rows, corpus):
                 and row["versions"] == expected and (not revisions or revision > revisions[-1]),
                 "original mutation receipts do not cover the exact corpus in commit order")
         revisions.append(revision)
-        remaining -= count
-    require(remaining == 0, "missing original corpus mutation receipts")
+        first += count
+    require(first == corpus["documents"], "missing original corpus mutation receipts")
     return revisions
 
 
@@ -546,6 +559,52 @@ def allocated_bytes(root):
     return total
 
 
+def anonymous_scratch(pid, root):
+    """Allocated blocks on the owned Linux process's unlinked scratch files.
+
+    ScratchDisk unlinks each file before writing. Walk the process descriptor
+    directory by handle, never opening a payload. A concurrent close can retire
+    a descriptor between observations. Permission failures must fail the run.
+    """
+    directory = Path(root).resolve(strict=True)
+    device = directory.stat().st_dev
+    sizes = {}
+    try:
+        descriptors = os.open(f"/proc/{pid}/fd", os.O_RDONLY | os.O_DIRECTORY)
+    except (FileNotFoundError, ProcessLookupError):
+        # A vanished process is excluded by the caller's final identity check.
+        if Path("/proc/self/fd").is_dir():
+            return sizes
+        raise
+    try:
+        for name in os.listdir(descriptors):
+            try:
+                target = os.readlink(name, dir_fd=descriptors)
+                if not target.endswith(" (deleted)") or Path(target).parent != directory:
+                    continue
+                info = os.stat(name, dir_fd=descriptors)
+                if (info.st_dev != device or info.st_nlink or not stat.S_ISREG(info.st_mode)
+                        or os.readlink(name, dir_fd=descriptors) != target):
+                    continue
+                sizes[info.st_dev, info.st_ino] = info.st_blocks * 512
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+    finally:
+        os.close(descriptors)
+    return sizes
+
+
+def check_boundary_sample(row, active):
+    """At each operation boundary the procedure has its measured servers up.
+
+    During the operation a restart or recovery can legitimately leave no server
+    running. Keep those disk observations without counting them as RSS evidence.
+    """
+    observed = {process["name"]: process["node"] for process in row["processes"] if process["rss_bytes"] > 0}
+    require(active and observed == active and len(row["processes"]) == len(active),
+            "operation boundary lacks live RSS for the active measured servers")
+
+
 class Sampler:
     """Raw samples on the controller clock; projections are recomputed later."""
 
@@ -566,28 +625,37 @@ class Sampler:
         with self.lock:
             self.tracked.pop(name, None)
 
-    def sample(self):
+    def sample(self, *, boundary=False):
         with self.lock:
+            # A service can exit during the filesystem walk. Timestamp its
+            # observation before reading RSS, while the tracked roster is fixed.
+            elapsed = self.clock()
+            require(elapsed > self.last, "resource sample clock did not advance")
+            self.last = elapsed
             processes = []
+            unlinked = {node: {} for node in self.nodes}
             for name, (node, pid, birth) in sorted(self.tracked.items()):
                 if gate_process.leader_identity(pid) != {"group": pid, "birth": birth}:
                     continue
                 rss = resident_bytes(pid)
-                if rss is None or gate_process.leader_identity(pid) != {"group": pid, "birth": birth}:
+                if rss is None:
                     continue
+                hidden = anonymous_scratch(pid, self.nodes[node]["scratch"]) if sys.platform.startswith("linux") else {}
+                if gate_process.leader_identity(pid) != {"group": pid, "birth": birth}:
+                    continue
+                unlinked[node].update(hidden)
                 processes.append({"name": name, "node": node, "pid": pid, "birth": birth, "rss_bytes": rss})
             disk = {}
             for node, roots in sorted(self.nodes.items()):
                 disk[node] = {"persistent_bytes": sum(allocated_bytes(p) for p in roots["persistent"]),
-                              "scratch_bytes": allocated_bytes(roots["scratch"])}
-            elapsed = self.clock()
-            require(elapsed > self.last, "resource sample clock did not advance")
-            self.last = elapsed
+                              "scratch_bytes": allocated_bytes(roots["scratch"]) + sum(unlinked[node].values())}
             row = {"elapsed_seconds": elapsed, "processes": processes, "disk": disk}
             with self.path.open("ab") as stream:
                 stream.write(canonical(row) + b"\n")
                 stream.flush()
                 os.fsync(stream.fileno())
+            if boundary:
+                check_boundary_sample(row, {name: node for name, (node, _, _) in self.tracked.items()})
             return elapsed
 
     def start(self):
@@ -641,7 +709,8 @@ def project(rows, started, finished, nodes):
             "rss_bytes": max([p["rss_bytes"] for p in row["processes"] if p["node"] in nodes] or [0]),
             "allocated_disk_bytes": max(u["persistent_bytes"] + u["scratch_bytes"] for u in row["disk"].values()),
             "maintenance_workspace_bytes": max(u["scratch_bytes"] for u in row["disk"].values())})
-    require(len(result) >= 2, "operation has fewer than two actual resource samples")
+    require(len({row["elapsed_seconds"] for row in result if row["rss_bytes"] > 0}) >= 2,
+            "operation has fewer than two live RSS samples")
     return result
 
 
@@ -775,8 +844,8 @@ class Live:
         with self.lock:
             identifier = self.run.service(name, argv, {"path": argv[0], "sha256": self.digest(argv[0])},
                                           interactive=interactive)
-        record = self.run.services.active[name]["record"]
         if node is not None:
+            record = self.run.services.active[name]["record"]
             self.sampler.track(identifier, node, record["process_group"], record["leader_birth"])
         return identifier
 
@@ -804,19 +873,13 @@ class Live:
     def end(self, name):
         self._ended(name, self.run.services.end_input(name, 180), "input-closed")
 
-    def spawn_session(self, name, argv):
-        with self.lock:
-            identifier = self.run.service(name, argv, {"path": argv[0], "sha256": self.digest(argv[0])},
-                                          interactive=True)
-        return identifier
-
     def converse(self, sessions, during=None):
         """Run every session's requests concurrently; ``during`` samples meanwhile.
 
         Sessions are spawned and ended on this thread; only replies move on
         worker threads. Returns the parsed replies and the number of samples.
         """
-        identifiers = {name: self.spawn_session(name, argv) for name, (argv, _) in sessions.items()}
+        identifiers = {name: self.serve(name, argv, interactive=True) for name, (argv, _) in sessions.items()}
         results, errors = {}, []
 
         def talk(name):
@@ -865,7 +928,7 @@ class Live:
         return results, count
 
     def mark(self, operation, edge):
-        elapsed = self.sampler.sample()
+        elapsed = self.sampler.sample(boundary=True)
         self.record(("operations", operation, edge), elapsed)
         return elapsed
 
@@ -901,13 +964,13 @@ class Replay:
         self.source = str(Path(self.report["evidence_root"]) / "source")
         self.details = self.report["details"]
         self.paths, self.digests = paths, digests
-        self.items = list(self.report["processes"])
-        self.position = 0
+        self.items = iter(self.report["processes"])
         self.configurations = iter(self.report["configurations"])
         self.stops = iter(self.details.get("stops", []))
         self.nodes = {}
         self.services = {}
-        self.members = 0
+        self.boundaries = {}
+        self.members = iter(self.report["topology"])
 
     def save(self):
         pass
@@ -942,15 +1005,11 @@ class Replay:
         require(len(names) == 1, "replayed command selects an unadmitted executable")
         return self.digests[names[0]]
 
-    def _next(self, step):
-        require(self.position < len(self.items), "run ended before step " + step)
-        item = self.items[self.position]
-        self.position += 1
-        require(item["id"] == step, "original step differs: expected " + step + ", found " + item["id"])
-        return item, self.receipts[step]
-
     def command(self, step, argv, timeout=COMMAND_TIMEOUT, *, node=None, scenario=None):
-        item, original = self._next(step)
+        item = next(self.items, None)
+        require(item is not None, "run ended before step " + step)
+        require(item["id"] == step, "original step differs: expected " + step + ", found " + item["id"])
+        original = self.receipts[step]
         record = original["record"]
         require(not original["service"] and record["command"] == argv and record["exit_code"] == 0
                 and record["timeout_seconds"] == timeout and record["working_directory"] == self.source
@@ -987,16 +1046,17 @@ class Replay:
         return owned.read(self.custody / name)
 
     def member(self, entry):
-        topology = self.report["topology"]
-        require(self.members < len(topology) and topology[self.members] == entry,
-                "original HA member differs from its replay")
-        self.members += 1
+        require(next(self.members, None) == entry, "original HA member differs from its replay")
 
     def enter(self, phase):
         require(phase in self.details["phases"], "run omitted a controller phase")
 
     def serve(self, name, argv, *, node=None, interactive=False):
-        item, original = self._next_service(name)
+        item = next(self.items, None)
+        require(item is not None, "run ended before service " + name)
+        require(re.fullmatch(re.escape(name) + r"-[0-9]{4}", item["id"]) is not None,
+                "original service order differs at " + name)
+        original = self.receipts[item["id"]]
         record = original["record"]
         require(original["service"] and record["name"] == name and record["command"] == argv
                 and record["executable"]["sha256"] == self.digest(argv[0])
@@ -1007,14 +1067,6 @@ class Replay:
             self.nodes[item["id"]] = node
         self.services[name] = item["id"]
         return item["id"]
-
-    def _next_service(self, name):
-        require(self.position < len(self.items), "run ended before service " + name)
-        item = self.items[self.position]
-        self.position += 1
-        require(re.fullmatch(re.escape(name) + r"-[0-9]{4}", item["id"]) is not None,
-                "original service order differs at " + name)
-        return item, self.receipts[item["id"]]
 
     def _ended(self, name, disposition):
         identifier = self.services.pop(name, None)
@@ -1049,6 +1101,7 @@ class Replay:
     def mark(self, operation, edge):
         value = self.details["operations"][operation][edge]
         require(type(value) is float and math.isfinite(value), "operation boundary is missing")
+        self.boundaries[value] = {key: self.nodes[key] for key in self.services.values() if key in self.nodes}
         return value
 
     def sleep(self, _):
@@ -1057,6 +1110,10 @@ class Replay:
     def finish(self, operations, nodes):
         rows = raw_samples(owned.check_ref(self.custody, self.details["samples"]))
         require(self.details["samples"]["path"] == "resources/samples.jsonl", "raw samples substituted")
+        by_time = {row["elapsed_seconds"]: row for row in rows}
+        for elapsed, active in self.boundaries.items():
+            require(elapsed in by_time, "operation boundary has no matching resource sample")
+            check_boundary_sample(by_time[elapsed], active)
         previous = -1.0
         for operation in operations:
             entry = self.details["operations"][operation]
@@ -1071,9 +1128,10 @@ class Replay:
         return rows
 
     def done(self):
-        require(self.position == len(self.items) and next(self.configurations, None) is None
-                and next(self.stops, None) is None and self.members == len(self.report["topology"])
-                and not self.services, "run retained an unreplayed process, input, member or stop")
+        end = object()
+        streams = self.items, self.configurations, self.stops, self.members
+        require(all(next(stream, end) is end for stream in streams) and not self.services,
+                "run retained an unreplayed process, input, member or stop")
 
 
 # ---- Steps shared by both procedures. ----
@@ -1081,51 +1139,162 @@ class Replay:
 class Corpus:
     """Measurement, load and exhaustive verification through the exact driver."""
 
-    def __init__(self, io, corpus):
+    def __init__(self, io, corpus, profile, incarnation):
         self.io, self.corpus = io, corpus
+        self.root = io.custody if io.replay else io.output
+        self.profile, self.incarnation = profile, incarnation
         self.driver = io.paths["driver"]
         self.digest = io.digests["driver"]
         self.measured = None
         self.revisions = None
 
-    def measure(self, profile):
-        connection = self.io.input("connection/measure.json", driver_config(profile, self.corpus))
+    def measure(self):
+        connection = self.io.input("connection/measure.json", driver_config(self.profile, self.corpus))
         self.io.command("measure-corpus", [self.driver, connection, "measure", self.io.path("measure")], DRIVER_TIMEOUT)
-        root = self.io.custody if self.io.replay else self.io.output
-        self.measured = check_measurement(root / "measure", self.corpus, self.digest)
+        self.measured = check_measurement(self.root / "measure", self.corpus, self.digest)
         self.io.record(("measurement",), self.measured)
 
-    def run(self, step, mode, directory, profile, incarnation, *, scenario=None, node=None):
+    def load(self, plan, status):
+        """Create both collections and record the corpus commit used by later operations."""
+        admin = [self.io.paths["kasumictl"], "--profile", plan["operator_profile"]]
+        self.io.command("set-limits", [*admin, "set-limits", plan["tenant_limits"]])
+        for name, spec in (("corpus", corpus_collection(self.corpus["collection"])), ("churn", churn_collection())):
+            path = self.io.input(f"inputs/{name}-collection.json", spec)
+            self.io.command(f"create-{name}-collection", [*admin, "create-collection", path])
+        self.revisions = self._run("load", "load", "corpus-load", self.profile, self.incarnation)
+        loaded = status("corpus-status")
+        require(loaded["incarnation"] == self.incarnation, "corpus loaded into another generation")
+        index, revision = loaded["raft_applied_index"], loaded["revision"]
+        self.io.record(("corpus_commit",), {"index": index, "revision": revision})
+        return index, revision
+
+    def verify(self, operation, profile, incarnation):
+        self._run(operation + "-verify", "verify", "ops/" + operation, profile, incarnation, scenario=operation)
+
+    def verify_and_finish(self, operation):
+        """Finish a step on the original installation after checking the entire corpus."""
+        self.verify(operation, self.profile, self.incarnation)
+        self.io.mark(operation, "finished")
+
+    def _run(self, step, mode, directory, profile, incarnation, *, scenario=None):
         connection = self.io.input(directory + "/connection.json", driver_config(profile, self.corpus))
-        argv = [self.driver, connection, mode, self.io.path(directory + "/driver")]
+        output = self.io.path(directory + "/driver")
+        argv = [self.driver, connection, mode, output]
         if mode == "load":
             argv.append("--allow-writes")
         try:
-            self.io.command(step, argv, DRIVER_TIMEOUT, scenario=scenario, node=node)
+            self.io.command(step, argv, DRIVER_TIMEOUT, scenario=scenario)
         except ValueError:
-            pending = Path(self.io.path(directory + "/driver")) / "last-original-batch.json"
-            if mode == "load" and not self.io.replay and pending.is_file():
+            if mode == "load" and not self.io.replay and (Path(output) / "last-original-batch.json").is_file():
                 # Read-only inspection of the original uncertain batch; never a retry.
                 self.io.command(step + "-resolve", [self.driver, connection, "resolve",
-                                                    self.io.path(directory + "/resolution"),
-                                                    self.io.path(directory + "/driver")], DRIVER_TIMEOUT)
+                                                    self.io.path(directory + "/resolution"), output], DRIVER_TIMEOUT)
             raise
-        root = self.io.custody if self.io.replay else self.io.output
-        check_driver(root / directory / "driver", mode, self.corpus, self.digest, profile, incarnation,
-                     self.measured["expected_sha256"])
-        if mode == "load":
-            self.revisions = committed_batches(journal(root / directory / "driver" / "events.jsonl"), self.corpus)
+        retained = self.root / directory / "driver"
+        revisions = check_driver(retained, mode, self.corpus, self.digest, profile, incarnation,
+                                 self.measured["expected_sha256"])
         self.io.record(("driver", step), {
-            "events": owned.ref(root, root / directory / "driver" / "events.jsonl"),
-            "integrity": owned.ref(root, root / directory / "driver" / "integrity.jsonl")})
+            "events": owned.ref(self.root, retained / "events.jsonl"),
+            "integrity": owned.ref(self.root, retained / "integrity.jsonl")})
+        return revisions
+
+    def _metrics(self, step, plan, observers):
+        """Sample the standalone control endpoint or each data voter's observer."""
+        if observers is None:
+            observers = {None: plan["control_profile"]}
+        for member, path in observers.items():
+            label = step if member is None else step + "-" + member
+            raw = self.io.command(label, [self.io.paths["kasumictl"], "--profile", path, "metrics"])
+            yield member, gauges(raw.decode())
+
+    def snapshot_and_compact(self, plan, attempt, corpus_index, status, *, observers=None):
+        """Cover the loaded corpus with a snapshot, then complete a compaction on every node."""
+        io, writes = self.io, plan["churn"]
+        rounds = writes["rounds"]
+        io.mark("snapshot", "started")
+        for index in range(rounds + 1):
+            snapshot = status(f"snapshot-status-{index}")["raft_snapshot_index"]
+            if snapshot is not None and snapshot >= corpus_index:
+                break
+            require(index < rounds, "no snapshot publication covered the corpus within the churn bound"
+                    if observers is None else "no Raft snapshot covered the corpus within the churn bound")
+            churn(io, attempt, "snapshot", index, plan)
+        io.record(("operations", "snapshot", "snapshot_index"), snapshot)
+        self.verify_and_finish("snapshot")
+
+        def metrics(index):
+            return {member: storage(values, self.profile["tenant"])
+                    for member, values in self._metrics(f"compaction-metrics-{index}", plan, observers)}
+
+        io.mark("compaction", "started")
+        # A cycle already running at the baseline can consume most of the
+        # original waves. The extended plan keeps writing through every
+        # observation, with the same baseline and measured-phase deadline.
+        compaction_rounds = writes.get("compaction_rounds", rounds)
+        if "compaction_rounds" in writes:
+            io.record(("operations", "compaction", "round_limit"), compaction_rounds)
+        before = metrics(0)
+        for index in range(compaction_rounds):
+            churn(io, attempt, "compaction", index, plan)
+            after = metrics(index + 1)
+            if all(compacted(before[m], after[m]) for m in before):
+                break
+        else:
+            raise ValueError("no complete compaction cycle within the churn bound" if observers is None
+                             else "not every data voter completed a compaction cycle within the churn bound")
+        if "compaction_rounds" in writes:
+            io.record(("operations", "compaction", "rounds_completed"), index + 1)
+        if observers is None:
+            before, after = before[None], after[None]
+        io.record(("operations", "compaction", "storage"), {"before": before, "after": after})
+        self.verify_and_finish("compaction")
+
+    def retained_read_pressure(self, plan, attempt, limits, *, observers=None):
+        """Sample each data voter during concurrent reads and churn, or the single standalone node."""
+        io, ctl = self.io, self.io.paths["kasumictl"]
+        operation = "retained-read-pressure"
+        io.mark(operation, "started")
+        pressure = plan["pressure"]
+        readers = {f"pressure-reader-{r}": pressure_requests(self.corpus, pressure, r)
+                   for r in range(pressure["readers"])}
+        churn = churn_requests(attempt, operation, 0, CHURN_REQUESTS, plan["churn"]["pad_bytes"])
+        sessions = {name: ([ctl, "--profile", plan["data_profile"], "session"], requests)
+                    for name, requests in {**readers, "pressure-churn": churn}.items()}
+        observed = []
+
+        def during(index):
+            for member, values in self._metrics(f"pressure-metrics-{index}", plan, observers):
+                sample = {} if member is None else {"member": member}
+                sample["reserved_bytes"] = values.get("kasumi_admission_reserved_bytes")
+                sample["storage"] = storage(values, self.profile["tenant"])
+                observed.append(sample)
+
+        replies, count = io.converse(sessions, during)
+        io.record(("operations", operation, "samples"), count)
+        for reply, request in zip(replies["pressure-churn"], churn):
+            churn_reply(reply, request)
+        served = {}
+        for name, requests in readers.items():
+            outcomes = [pressure_reply(reply, request, self.corpus, self.incarnation, self.revisions)
+                        for reply, request in zip(replies[name], requests)]
+            require(any(outcomes), "a retained reader never obtained a coherent snapshot")
+            served[name] = {"served": sum(outcomes), "refused": len(outcomes) - sum(outcomes)}
+        budget = limits["read_retention_budget_bytes"]
+        require(all(isinstance(item["reserved_bytes"], float) and item["reserved_bytes"] <= budget for item in observed),
+                "admitted retained reads exceeded the reservation budget")
+        io.record(("operations", operation, "readers"), served)
+        io.record(("operations", operation, "observations"), observed)
+        self.verify_and_finish(operation)
 
 
-def churn(io, attempt, label, round_index, plan, data_profile_path, ctl):
+def churn(io, attempt, label, round_index, plan):
     requests = churn_requests(attempt, label, round_index * CHURN_REQUESTS, CHURN_REQUESTS,
                               plan["churn"]["pad_bytes"])
     name = label + "-churn-" + str(round_index)
-    replies, _ = io.converse({name: ([ctl, "--profile", data_profile_path, "session"], requests)})
-    return [churn_reply(reply, request) for reply, request in zip(replies[name], requests)]
+    command = [io.paths["kasumictl"], "--profile", plan["data_profile"], "session"]
+    replies, _ = io.converse({name: (command, requests)})
+    for reply, request in zip(replies[name], requests):
+        churn_reply(reply, request)
 
 
 def backup(io, operation, alias, kasumid, operator, tenant, incarnation, revision):
@@ -1244,3 +1413,76 @@ def verify_scenarios(facts, operations):
         require([row["step"] for row in rows] == [operation + "-verify"]
                 and rows[0]["exit_code"] == rows[0]["expected_exit"] == 0,
                 "capacity scenario does not select its own exhaustive verification")
+
+
+# ---- Entry points shared by both capacity runners. ----
+
+def run_live(run, plan_path, target, procedure):
+    """Run the installed procedure with the driver and interpreter from the frozen evidence."""
+    evidence = run.evidence / "evidence.json"
+    functional = owned.read(evidence)
+    driver, digest = driver_executable(run.evidence, functional)
+    python = functional["python_executable"]
+    paths = {**run.binary_paths, "driver": str(driver), "python": python["path"]}
+    digests = {**run.report["binaries"], "driver": digest, "python": python["sha256"]}
+    details = {"target": target, "paths": paths, "digests": digests, "functional_sha256": sha256(evidence)}
+    io = Live(run, paths, digests, details)
+    operations, nodes = procedure(io, plan_path, run.attempt_id)
+    io.finish(operations, nodes)
+    run.passed(io.details)
+
+
+def verify_domain(root, domain, files, configs, candidates, *, kind, runner, procedure):
+    """Bind the gate to its original qualifying run and replay every retained operation."""
+    import verify_release_acceptance as acceptance
+
+    root = Path(root).resolve(strict=True)
+    report_path = locate_report(root, domain)
+    located = {**domain, "details": {"report": owned.ref(root, report_path)}}
+    facts = domain_run.verify_run(root, located, files, configs, kind, runner, MODULES)
+    report = facts["report"]
+    contract = (report["target"] == acceptance.REFERENCE and report["invocation"]["parameters"] == PARAMETERS
+                and domain["artifacts"] == {})
+    ha = kind == "capacity-ha"
+    if ha:
+        require(contract, "HA capacity ran on another platform or contract")
+    else:
+        require(contract and domain["topology"] == report["topology"] == [],
+                "standalone capacity ran on another platform, contract or topology")
+    details = report["details"]
+    target = domain["id"].split(":", 1)[1]
+    require(details["digests"] == admitted_digests(root, domain, candidates)
+            and details["target"] == report["target"]
+            and details["functional_sha256"] == candidates[target]["primary"]["functional"]["sha256"],
+            "capacity run used other executables or functional evidence")
+    replay = Replay(facts, details["paths"], details["digests"])
+    operations, nodes = procedure(replay, None, report["attempt_id"])
+    rows = replay.finish(operations, nodes)
+    replay.done()
+    if ha:
+        require(domain["topology"] == report["topology"] and len(report["topology"]) == 9,
+                "gate topology differs from the nine original daemons")
+    verify_samples(rows, replay, facts["receipts"])
+    verify_renewals(facts, details)
+    verify_scenarios(facts, operations)
+    expected = HA_OPERATIONS if ha else OPERATIONS
+    require(domain["details"] == gate_details(root, facts["custody"] / "report.json", expected),
+            "capacity gate details differ from the original run")
+    return facts["evidence"]
+
+
+def run_cli(description, kind, runner, execute):
+    import package_release as package
+
+    parser = argparse.ArgumentParser(description=description)
+    for name in ("evidence", "journal", "output", "plan"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--attempt-id", required=True)
+    args = parser.parse_args()
+    plan_path = args.plan.resolve(strict=True)
+    _, _, target, _ = package.verify_evidence(args.evidence.resolve(strict=True))
+    mode = qualification(owned.read(plan_path), target)
+    with domain_run.Run(kind, runner, MODULES, args.evidence, args.output, args.journal, args.attempt_id,
+                        PARAMETERS, mode) as run:
+        execute(run, plan_path)
+    return 0

@@ -1,100 +1,41 @@
 //! Pull one bounded row from a frozen run for a multi-run merge.
 use super::*;
-use std::ops::Range;
 
 /// Keep the position for later value retrieval and borrow the key directly
 /// from the same block lookup that found its offset.
 type PositionedKey<'a> = ((usize, u16), &'a [u8]);
 
 pub(crate) struct RunCursor {
-    blocks: Range<usize>,
+    blocks: ScanBlocks,
     rows: Range<usize>,
     block: usize,
-    reverse: bool,
-}
-
-fn below(key: &[u8], lower: Bound<&[u8]>) -> bool {
-    match lower {
-        Bound::Included(k) => key < k,
-        Bound::Excluded(k) => key <= k,
-        Bound::Unbounded => false,
-    }
-}
-
-fn above(key: &[u8], upper: Bound<&[u8]>) -> bool {
-    match upper {
-        Bound::Included(k) => key > k,
-        Bound::Excluded(k) => key >= k,
-        Bound::Unbounded => false,
-    }
 }
 
 impl RunCursor {
-    pub(crate) fn new(
-        run: &FrozenRun,
-        lower: Bound<&[u8]>,
-        upper: Bound<&[u8]>,
-        reverse: bool,
-    ) -> Self {
-        let directory = run.index.directory.as_slice();
-        let start = run
-            .index
-            .blocks
-            .partition_point(|b| below(b.last(directory), lower));
-        let stop = run
-            .index
-            .blocks
-            .partition_point(|b| !above(b.first(directory), upper));
+    pub(crate) fn new(run: &FrozenRun, scan: Scan<'_>) -> Self {
         Self {
-            blocks: start..stop,
+            blocks: ScanBlocks::new(&run.index, scan),
             rows: 0..0,
             block: 0,
-            reverse,
         }
     }
 
     pub(crate) fn next<'a>(
         &mut self,
         run: &'a mut FrozenRun,
-        lower: Bound<&[u8]>,
-        upper: Bound<&[u8]>,
+        scan: Scan<'_>,
     ) -> io::Result<Option<PositionedKey<'a>>> {
         loop {
-            let row = if self.reverse {
-                self.rows.next_back()
-            } else {
-                self.rows.next()
-            };
-            if let Some(row) = row {
+            if let Some(row) = scan.next(&mut self.rows) {
                 let decoded = run.block(self.block)?;
                 let offset = decoded.offsets[row];
                 return Ok(Some(((self.block, offset), decoded.key(offset))));
             }
-            let block = if self.reverse {
-                self.blocks.next_back()
-            } else {
-                self.blocks.next()
+            let Some((block, rows)) = self.blocks.next(run, scan)? else {
+                return Ok(None);
             };
-            let Some(block) = block else { return Ok(None) };
-            self.block = block;
-            let cut_low = below(run.index.blocks[block].first(&run.index.directory), lower);
-            let cut_high = above(run.index.blocks[block].last(&run.index.directory), upper);
-            let decoded = run.block(block)?;
-            let lo = if cut_low {
-                decoded
-                    .offsets
-                    .partition_point(|&o| below(decoded.key(o), lower))
-            } else {
-                0
-            };
-            let hi = if cut_high {
-                decoded
-                    .offsets
-                    .partition_point(|&o| !above(decoded.key(o), upper))
-            } else {
-                decoded.offsets.len()
-            };
-            self.rows = lo..hi;
+            self.block = block.id;
+            self.rows = rows;
         }
     }
 }

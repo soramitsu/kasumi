@@ -63,6 +63,8 @@ pub struct IdentityView {
     pub members: Vec<MemberView>,
     /// This identity can also use the instance's data endpoint.
     pub data: bool,
+    /// The one address that serves its documents, whichever member is chosen.
+    pub data_endpoint: Option<String>,
     pub error: Option<String>,
 }
 
@@ -170,6 +172,7 @@ impl Identity {
             family: None,
             members: Vec::new(),
             data: false,
+            data_endpoint: None,
             error: None,
         };
         match self.profile() {
@@ -192,6 +195,7 @@ impl Identity {
                     _ => (IdentityKind::Unknown, None),
                 };
                 view.data = view.kind == IdentityKind::Database;
+                view.data_endpoint = view.data.then_some(profile.native_endpoint);
                 view.family = Some(profile.family_id.to_string());
                 view.tenant = Some(profile.tenant);
                 view.principal = Some(profile.principal);
@@ -359,5 +363,50 @@ mod tests {
         }
         assert!(instances.add(Path::new("relative.json")).is_err());
         assert!(instances.views().is_empty());
+    }
+
+    #[test]
+    fn only_a_database_identity_names_a_data_address() {
+        let directory = tempfile::tempdir().unwrap();
+        let view = |kind: &str| {
+            let path = directory.path().join(format!("{kind}.json"));
+            let member = |port: u16| {
+                serde_json::json!({
+                    "endpoint": format!("https://localhost:{port}"),
+                    "certificate_pins": ["01".repeat(32)],
+                })
+            };
+            let profile = serde_json::json!({
+                "format": 2,
+                "family_id": "00000000-0000-4000-8000-000000000001",
+                "tenant": "acme",
+                "principal": "operator",
+                "resource": {
+                    "kind": kind,
+                    "incarnation": "00000000-0000-4000-8000-000000000002",
+                },
+                "native_endpoint": "https://localhost:9444",
+                "administrative_members": { "1": member(9445), "2": member(9545) },
+                "mcp_endpoint": "https://localhost:9443/mcp",
+                "identity": { "certificate": "/tls/client.pem", "private_key": "/tls/key.pem" },
+                "server_ca": "/tls/ca.pem",
+                "native_certificate_pin": "01".repeat(32),
+                "bearer_file": "/tls/token",
+            });
+            std::fs::write(&path, profile.to_string()).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            Identity::open(&path).unwrap().view()
+        };
+        let database = view("database");
+        assert_eq!(database.members.len(), 2);
+        assert_eq!(
+            database.data_endpoint.as_deref(),
+            Some("https://localhost:9444")
+        );
+        assert_eq!(view("control").data_endpoint, None);
     }
 }

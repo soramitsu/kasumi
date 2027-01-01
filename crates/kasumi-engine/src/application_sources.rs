@@ -207,6 +207,8 @@ struct Cell {
     position: OnceLock<Position>,
     // This immutable cell served primary descriptors and headers at this boundary.
     verified_primary: OnceLock<(u64, u64)>,
+    // Inline, covered by cell_bytes. A fork gets its own empty proof.
+    ordinary_primary: OnceLock<reader::VerifiedPrimaryRoot>,
     // A snapshot feed opened on this immutable selection at the applied boundary.
     verified_feed: OnceLock<(u64, u64, u64)>,
     replay_predecessor: OnceLock<ReplayPredecessor>,
@@ -1231,6 +1233,7 @@ impl SourceRootsRef {
                 }),
                 position: OnceLock::new(),
                 verified_primary: OnceLock::new(),
+                ordinary_primary: OnceLock::new(),
                 verified_feed: OnceLock::new(),
                 replay_predecessor: OnceLock::new(),
                 evacuations: OnceLock::new(),

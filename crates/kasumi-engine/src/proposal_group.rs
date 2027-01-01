@@ -1,12 +1,13 @@
 //! Bounded standalone group commit. The existing proposal gate covers every
 //! admission and the final apply; nothing is admitted against an in-flight
-//! candidate. A lone caller proceeds immediately, without a batching timer.
+//! candidate. A lone caller never waits on a batching timer.
 use super::*;
 use std::collections::VecDeque;
 
 pub(super) struct Queued {
     pub(super) work: ProposalWork,
     pub(super) command: proposal_input::ProposalCommand,
+    // For mutations this is the encoded length with the longest timestamp.
     pub(super) max_bytes: usize,
     pub(super) send: tokio::sync::oneshot::Sender<proposal_jobs::Response>,
 }
@@ -17,31 +18,92 @@ fn batch(item: &Queued) -> Option<&MutationBatch> {
     };
     (item.work.group.is_local()
         && !batch.operations.is_empty()
-        && batch.operations.len() <= 16
-        && proposal_input_len(&item.command.command).ok()? <= 64 << 10)
-        .then_some(batch)
+        && crate::state::journal_mutation_fits(batch, item.max_bytes))
+    .then_some(batch)
+}
+
+const MAX_MEMBERS: usize = 16;
+
+/// The first proposal worker can run ahead of runnable submitters. Give
+/// those tasks one turn. Only wait on a timer if another mutation actually
+/// joined and the entire queue is still an extensible independent prefix.
+/// The proposal gate keeps the head stable, but never hold the queue lock
+/// across a suspension. Return whether the head originally stood alone.
+pub(super) async fn gather(queue: &Mutex<VecDeque<Queued>>) -> bool {
+    {
+        let ready = queue.lock().unwrap_or_else(|p| p.into_inner());
+        if ready.len() != 1 || ready.front().and_then(batch).is_none() {
+            return false;
+        }
+    }
+    tokio::task::yield_now().await;
+    let growing = {
+        let ready = queue.lock().unwrap_or_else(|p| p.into_inner());
+        (2..MAX_MEMBERS).contains(&ready.len()) && prefix(&ready).can_grow
+    };
+    if growing {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    true
+}
+
+pub(super) fn group_len(queue: &VecDeque<Queued>, from_singleton: bool) -> usize {
+    // If the new arrivals already need another group, preserve the original
+    // head's early response. This avoids releasing a full wave of dependent
+    // reads into a saturated writer queue. Existing backlogs batch normally.
+    if from_singleton && queue.len() > MAX_MEMBERS {
+        1
+    } else {
+        prefix(queue).len
+    }
 }
 
 /// Take only a consecutive independent prefix. Other commands and conflicting
 /// targets stay ordered behind it, so their admission sees its applied state.
-pub(super) fn take(queue: &mut VecDeque<Queued>) -> Vec<Queued> {
-    let Some(first) = queue.pop_front() else {
-        return Vec::new();
+pub(super) fn take(queue: &mut VecDeque<Queued>, from_singleton: bool) -> Vec<Queued> {
+    let count = group_len(queue, from_singleton);
+    queue.drain(..count).collect()
+}
+
+struct Prefix {
+    len: usize,
+    can_grow: bool,
+}
+
+fn prefix(queue: &VecDeque<Queued>) -> Prefix {
+    const MAX_OPERATIONS: usize = 32;
+    const MAX_BYTES: usize = 1 << 20;
+    let Some(first) = queue.front() else {
+        return Prefix {
+            len: 0,
+            can_grow: false,
+        };
     };
-    let mut operations = batch(&first).map_or(0, |batch| batch.operations.len());
-    let mut selected = vec![first];
+    let mut operations = batch(first).map_or(0, |batch| batch.operations.len());
+    // Preserve the former aggregate ceiling of 16 × 64 KiB even when
+    // a single-document command uses more than one member's old share.
+    let mut bytes = first.max_bytes;
+    let mut selected = 1;
     if operations == 0 {
-        return selected;
+        return Prefix {
+            len: selected,
+            can_grow: false,
+        };
     }
-    while selected.len() < 16 {
-        let Some(next) = queue.front() else { break };
+    for next in queue.iter().take(MAX_MEMBERS).skip(1) {
         let Some(candidate) = batch(next) else { break };
-        if operations + candidate.operations.len() > 32 {
+        if operations + candidate.operations.len() > MAX_OPERATIONS
+            || bytes + next.max_bytes > MAX_BYTES
+        {
             break;
         }
+<<<<<<< HEAD
         let conflict = selected.iter().any(|prior| {
             // Every selected command passed batch() and stays immutable during
             // selection. Don't serialize it again for each later candidate.
+=======
+        let conflict = queue.iter().take(selected).any(|prior| {
+>>>>>>> origin/master
             let Operation::Mutate(prior_batch) = &prior.command.command.operation else {
                 unreachable!("selected mutation")
             };
@@ -58,9 +120,16 @@ pub(super) fn take(queue: &mut VecDeque<Queued>) -> Vec<Queued> {
             break;
         }
         operations += candidate.operations.len();
-        selected.push(queue.pop_front().expect("peeked proposal"));
+        bytes += next.max_bytes;
+        selected += 1;
     }
-    selected
+    Prefix {
+        len: selected,
+        can_grow: selected == queue.len()
+            && selected < MAX_MEMBERS
+            && operations < MAX_OPERATIONS
+            && bytes < MAX_BYTES,
+    }
 }
 
 fn denied(error: Error) -> anyhow::Result<Vec<u8>> {
@@ -103,10 +172,10 @@ fn prepare(items: &mut [Queued]) -> anyhow::Result<Option<(Vec<Vec<u8>>, u64)>> 
         if proposal_input::check_command_nesting(&bytes).is_err() {
             return Ok(None);
         }
-        let Ok((joined, member)) = item
-            .work
-            .source_engine
-            .quote_command_publication(command, Some(bytes.len()))
+        let Ok((joined, member)) =
+            item.work
+                .source_engine
+                .quote_command_publication(command, bytes.len(), true)
         else {
             return Ok(None);
         };

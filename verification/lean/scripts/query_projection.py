@@ -15,7 +15,11 @@ FENCES = {
     ('select', 'fn serialize<', "impl Serialize for View<'_>"): '450b85af9d5c027abe7ef2f960fc0ec427911f8a6823c579861c2ed28bc8057d',
     ('lib', 'fn serialize<', "impl serde::Serialize for BorrowedRow<'_>"): '69be2f19035d50572b0bf16b9cd454c017ba83c52ae684b4126fb939eaf9908c',
     ('lib', 'fn into_owned(self)', "impl BorrowedRow<'_>"): 'ddff905216e06908b69ee94a58b3cf078083e6962642b5c4b07ab6f78db959ec',
+<<<<<<< HEAD
     ('lib', 'fn execute_in<', None): 'd3dd2040dbb6c9386c85bef8beacba5b6986e2472725c4347bd2a3e1ca0aacc3',
+=======
+    ('lib', 'fn execute_in<', None): '464618904c0ad64c7355041df762dcbb890b51eaf4ca222dcb658a2946d40279',
+>>>>>>> origin/master
     ('page', 'pub(crate) fn push_with_cursor_bytes<', None): '9d2164997dd362090fe5be24bd0f0b25dc3f13ed7463bb61556a218e00380f35',
 }
 @cache

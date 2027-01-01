@@ -151,16 +151,13 @@ def feature_table(cargo):
     table = {name: list(values) for name, values in cargo.get("features", {}).items()}
     require(all(isinstance(value, str) for values in table.values() for value in values),
             "vendored feature table is malformed")
-    optional = set()
-    tables = [cargo.get("dependencies", {})]
-    tables += [target.get("dependencies", {}) for target in cargo.get("target", {}).values()]
-    for dependencies in tables:
-        optional |= {name for name, spec in dependencies.items()
-                     if isinstance(spec, dict) and spec.get("optional") is True}
+    optional = {name for section in (cargo, *cargo.get("target", {}).values())
+                for name, spec in section.get("dependencies", {}).items()
+                if isinstance(spec, dict) and spec.get("optional") is True}
     named = {value[4:] for values in table.values() for value in values
              if value.startswith("dep:")}
     implicit = optional - named
-    require(not implicit & set(table), "optional dependency shadows a declared feature")
+    require(implicit.isdisjoint(table), "optional dependency shadows a declared feature")
     table.update({name: [] for name in implicit})
     return table, implicit
 
@@ -215,9 +212,7 @@ def discovered_targets(cargo, files, member):
             "tests": tests}
 
 
-def package_roster(source, root, member, selection, files):
-    path = PurePosixPath(root) / ("" if member == "." else member) / "Cargo.toml"
-    cargo = tomllib.loads((Path(source) / path).read_text())
+def package_roster(path, cargo, member, selection, files):
     require(cargo.get("package", {}).get("name") == selection["name"],
             "vendored package identity differs from the reviewed matrix: " + selection["name"])
     table, implicit = feature_table(cargo)
@@ -227,59 +222,55 @@ def package_roster(source, root, member, selection, files):
                 for item in (*excluded_features.values(), *excluded_targets.values())),
             "unknown dependency suite exclusion class")
     targets = discovered_targets(cargo, files, member)
-    require(set(excluded_targets) <= set(targets["tests"]),
+    require(excluded_targets.keys() <= targets["tests"].keys(),
             "reviewed matrix excludes an absent test target")
-    cases = []
+    cases = {}
     covered = set()
-    ids = set()
     for case in selection["cases"]:
-        require(case["id"] not in ids, "duplicate dependency matrix case")
-        ids.add(case["id"])
+        require(case["id"] not in cases, "duplicate dependency matrix case")
         enabled = enabled_features(table, implicit, case)
-        require(not enabled & set(excluded_features),
+        require(enabled.isdisjoint(excluded_features),
                 "matrix case enables an excluded feature: " + selection["name"])
         covered |= enabled
-        cases.append({**case, "enabled": sorted(enabled),
-                      "tests": sorted(name for name, needed in targets["tests"].items()
-                                      if name not in excluded_targets and set(needed) <= enabled)})
-    require(covered | set(excluded_features) == set(table)
-            and not covered & set(excluded_features),
+        tests = sorted(name for name, needed in targets["tests"].items()
+                       if name not in excluded_targets and enabled.issuperset(needed))
+        cases[case["id"]] = {**case, "enabled": sorted(enabled), "tests": tests}
+    require(covered | excluded_features.keys() == table.keys(),
             "unclassified or misclassified vendored feature: " + selection["name"])
-    if selection["product"] is not None:
-        product = [case for case in cases if case["id"] == "product"]
-        require(len(product) == 1 and product[0]["enabled"] == sorted(selection["product"]),
+    product = selection["product"]
+    if product is not None:
+        product = sorted(product)
+        require("product" in cases and cases["product"]["enabled"] == product,
                 "product case differs from the reviewed product features: " + selection["name"])
-    run = {name for case in cases for name in case["tests"]}
+    run = {name for case in cases.values() for name in case["tests"]}
     excluded = []
     for name, needed in sorted(targets["tests"].items()):
         if name in excluded_targets:
             excluded.append({"name": name, **excluded_targets[name], "blocked_by": []})
         elif name not in run:
-            blocked = sorted(set(needed) & set(excluded_features))
+            blocked = sorted(excluded_features.keys() & needed)
             require(blocked, "vendored test target is run by no matrix case: " + name)
             excluded.append({"name": name, "class": excluded_features[blocked[0]]["class"],
                              "reason": "requires an excluded feature", "blocked_by": blocked})
     generated = selection.get("generated_output")
     return {"member": member, "name": selection["name"], "manifest": path.as_posix(),
-            "product": None if selection["product"] is None else sorted(selection["product"]),
-            "lib": targets["lib"], "bins": targets["bins"], "cases": cases,
+            "product": product,
+            "lib": targets["lib"], "bins": targets["bins"], "cases": list(cases.values()),
             "excluded_features": [{"name": name, **excluded_features[name]}
                                   for name in sorted(excluded_features)],
             "excluded_targets": excluded,
-            "generated_output": None if generated is None else
-            (PurePosixPath(root) / member / generated).as_posix()}
+            "generated_output": None if generated is None else (path.parent / generated).as_posix()}
 
 
 def roster(source, manifest):
     """Validate the frozen vendor manifests against the reviewed matrix."""
     require(manifest.get("format") == 2 and isinstance(manifest.get("inventories"), list),
             "unsupported reviewed vendor manifest")
-    suites = []
-    seen = set()
+    source = Path(source)
+    suites = {}
     for item in manifest["inventories"]:
         root = item.get("path")
-        require(root in MATRIX and root not in seen, "unknown or duplicate reviewed vendor root")
-        seen.add(root)
+        require(root in MATRIX and root not in suites, "unknown or duplicate reviewed vendor root")
         selection = MATRIX[root]
         files = item.get("files")
         require(isinstance(files, dict) and {"Cargo.toml", "Cargo.lock"}.issubset(files),
@@ -290,7 +281,7 @@ def roster(source, manifest):
         require(isinstance(packages, list)
                 and sorted(package.get("name") for package in packages) == reviewed,
                 "reviewed package roster differs")
-        cargo = tomllib.loads((Path(source) / root / "Cargo.toml").read_text())
+        cargo = tomllib.loads((source / root / "Cargo.toml").read_text())
         workspace = "workspace" in cargo
         excluded_members = selection.get("excluded_members", {})
         excluded_unlocked = []
@@ -316,15 +307,18 @@ def roster(source, manifest):
                 "unclassified reviewed vendor package manifest")
         require(all(value["class"] in EXCLUSION_CLASSES for value in excluded_members.values()),
                 "unknown dependency suite exclusion class")
-        suites.append({
-            "root": root, "workspace": workspace,
-            "packages": [package_roster(source, root, member, selection["packages"][member], files)
-                         for member in sorted(selection["packages"])],
+        package_rows = []
+        for member, package in sorted(selection["packages"].items()):
+            path = PurePosixPath(root) / member / "Cargo.toml"
+            metadata = cargo if member == "." else tomllib.loads((source / path).read_text())
+            package_rows.append(package_roster(path, metadata, member, package, files))
+        suites[root] = {
+            "root": root, "workspace": workspace, "packages": package_rows,
             "excluded_members": [{"member": member, **excluded_members[member]}
                                  for member in sorted(excluded_members)],
-            "excluded_unlocked": excluded_unlocked})
-    require(seen == set(MATRIX), "reviewed vendor suites are incomplete")
-    return sorted(suites, key=lambda suite: suite["root"])
+            "excluded_unlocked": excluded_unlocked}
+    require(suites.keys() == MATRIX.keys(), "reviewed vendor suites are incomplete")
+    return [suites[root] for root in sorted(suites)]
 
 
 def step_name(suite, package, case):

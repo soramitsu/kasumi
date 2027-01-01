@@ -1176,10 +1176,13 @@ impl Pending {
         );
         serde_json::to_writer(&mut bytes, row)?;
         ensure!(bytes.len() == length, "receipt encoded length changed");
-        let index = serde_json::to_vec(&Ordinal {
+        // The ordinal and prospective head authenticate the same immutable
+        // row. Use the digest we put in the index for the comparison below.
+        let entry = Ordinal {
             key: row.key.clone(),
             sha256: row.sha256()?,
-        })?;
+        };
+        let index = serde_json::to_vec(&entry)?;
         let id = id_key(&row.key);
         let ordinal = ordinal_key(row.ordinal);
         let source = self
@@ -1206,7 +1209,7 @@ impl Pending {
             _ => anyhow::bail!("partially published receipt row/index"),
         }
         ensure!(
-            row.ordinal == self.head.count && row.sha256()? == self.head.sha256,
+            row.ordinal == self.head.count && entry.sha256 == self.head.sha256,
             "prospective receipt head differs from immutable pair"
         );
         let tenant = row.receipt.scope.tenant.clone();

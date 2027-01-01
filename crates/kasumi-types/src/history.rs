@@ -1,5 +1,5 @@
 //! Durable change feeds and verified archive contracts. All fields are v1 inputs.
-use crate::{Document, Error, ErrorCode, Result};
+use crate::{Document, Result, require};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -231,27 +231,41 @@ pub struct RetainedHistoryArchive {
     pub published_revision: u64,
 }
 
+pub(crate) fn is_lower_hex(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Whether `value` is a SHA-256 digest in its canonical form, 64 lowercase hex digits.
 pub fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    value.len() == 64 && is_lower_hex(value)
 }
 
 pub fn validate_sha256(value: &str) -> Result<()> {
-    if !is_sha256_hex(value) {
-        return Err(Error::new(
-            ErrorCode::InvalidArgument,
-            "invalid SHA-256 digest",
-        ));
-    }
-    Ok(())
+    require(is_sha256_hex(value), "invalid SHA-256 digest")
 }
 
 #[cfg(test)]
 mod archive_wire_tests {
     use super::*;
+
+    #[test]
+    fn digests_require_exactly_64_lowercase_hex_digits() {
+        validate_sha256(&"0123456789abcdef".repeat(4)).unwrap();
+        for bad in [
+            "0".repeat(63),
+            "0".repeat(65),
+            "A".repeat(64),
+            "g".repeat(64),
+            "é".repeat(32),
+        ] {
+            assert_eq!(
+                validate_sha256(&bad).unwrap_err().message,
+                "invalid SHA-256 digest"
+            );
+        }
+    }
 
     #[test]
     fn archive_publication_requires_current_schema_fence_outside_manifest() {

@@ -9,6 +9,7 @@ layout so the final acceptance verifier can reopen every referenced byte.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -127,6 +128,76 @@ def sync_directory(path):
         os.close(descriptor)
 
 
+def write_private(path, data):
+    """Create and sync a private file. The caller syncs the directory after publication."""
+    stream = path.open("xb")
+    try:
+        with stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        sync_directory(path.parent)
+        raise
+
+
+def read_producer_record(path, expected_sha256, message):
+    """Decode only the bounded bytes checked against the external producer digest."""
+    digest = acceptance.checksum(expected_sha256)
+    with path.open("rb") as stream:
+        data = stream.read(acceptance.MAX_JSON_BYTES + 1)
+    require(len(data) <= acceptance.MAX_JSON_BYTES and hashlib.sha256(data).hexdigest() == digest,
+            message)
+    return data, acceptance.decode(data)
+
+
+@contextmanager
+def publish_record(path, data):
+    """Link a complete record without replacing an existing one, then let the caller verify it."""
+    pending = path.with_suffix(path.suffix + ".pending")
+    write_private(pending, data)
+    try:
+        os.link(pending, path)
+        try:
+            sync_directory(path.parent)
+            yield hashlib.sha256(data).hexdigest()
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+    finally:
+        pending.unlink(missing_ok=True)
+        sync_directory(path.parent)
+
+
+def create_run(root):
+    root.mkdir(mode=0o700)
+    root.chmod(0o700)
+    sync_directory(root.parent)
+    run = root / "run"
+    run.mkdir(mode=0o700)
+    run.chmod(0o700)
+    return run
+
+
+def check_run(run, manifest, message):
+    files, target = roster(run)
+    require(files == manifest["files"] and target == manifest["target"] and inventory(run) == files,
+            message)
+    return files
+
+
+def sync_run(run):
+    """Persist directory entries from the leaves up before publishing a manifest."""
+    for directory in sorted((path for path in run.rglob("*") if path.is_dir()),
+                            key=lambda path: len(path.parts), reverse=True):
+        directory.chmod(0o700)
+        sync_directory(directory)
+    sync_directory(run)
+    sync_directory(run.parent)
+
+
 def export(evidence, output, max_bytes):
     require(type(max_bytes) is int and 0 < max_bytes <= (1 << 64) - 1,
             "an explicit positive export byte budget is required")
@@ -145,26 +216,12 @@ def export(evidence, output, max_bytes):
     manifest_size = len((json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode())
     require(manifest_size <= acceptance.MAX_JSON_BYTES and total + manifest_size <= max_bytes,
             "functional export exceeds explicit byte budget")
-    output.mkdir(parents=False, exist_ok=False, mode=0o700)
-    output.chmod(0o700)
-    sync_directory(output.parent)
-    exported = output / "run"
-    exported.mkdir(mode=0o700)
-    exported.chmod(0o700)
+    exported = create_run(output)
     for relative, expected in files.items():
         copy_checked(package.owned_file(evidence, relative), exported / relative, expected)
         require(identity(evidence, relative) == expected, "original functional input changed during export: " + relative)
-    copied, copied_target = roster(exported)
-    require(copied == files and copied_target == target and inventory(exported) == files,
-            "copied functional evidence differs from original roster")
-    # A manifest is the success marker: file content, modes, and directory
-    # entries must reach stable storage before its atomic/fsynced publication.
-    for directory in sorted((path for path in exported.rglob("*") if path.is_dir()),
-                            key=lambda path: len(path.parts), reverse=True):
-        directory.chmod(0o700)
-        sync_directory(directory)
-    sync_directory(exported)
-    sync_directory(output)
+    check_run(exported, manifest, "copied functional evidence differs from original roster")
+    sync_run(exported)
     write_json(output / "manifest.json", manifest)
     return sha256(output / "manifest.json")
 
@@ -182,9 +239,7 @@ def verify(export_root, expected_manifest_sha256):
             "functional export did not pass")
     require({item.name for item in root.iterdir()} == {"manifest.json", "run"},
             "functional export root contains unexpected entries")
-    files, target = roster(root / "run")
-    require(target == manifest["target"] and files == manifest["files"] and inventory(root / "run") == files,
-            "transported functional evidence differs from export manifest")
+    files = check_run(root / "run", manifest, "transported functional evidence differs from export manifest")
     require(manifest["source_evidence_sha256"] == files["evidence.json"]["sha256"]
             and type(manifest["file_count"]) is int and manifest["file_count"] == len(files)
             and type(manifest["max_bytes"]) is int and 0 < manifest["max_bytes"] <= (1 << 64) - 1
@@ -264,6 +319,35 @@ def check_transport_member(member, name, length, mode):
             "unsafe or mismatched functional transport member")
 
 
+def read_manifest(source, entries, limit, label):
+    first = next(entries, None)
+    require(first is not None and first.name == "manifest.json" and first.size <= limit,
+            label + " lacks a bounded first manifest")
+    check_transport_member(first, "manifest.json", first.size, 0o600)
+    with source.extractfile(first) as stream:
+        return stream.read(limit + 1)
+
+
+def read_member(source, member, destination=None):
+    """Hash a checked file member, optionally restoring it to an exclusive new file."""
+    digest = hashlib.sha256()
+    length = 0
+    with source.extractfile(member) as stream:
+        with destination.open("xb") if destination is not None else nullcontext() as copied:
+            while block := stream.read(CHUNK):
+                length += len(block)
+                require(length <= member.size, "transport file exceeds recorded length")
+                digest.update(block)
+                if copied is not None:
+                    copied.write(block)
+            if copied is not None:
+                os.fchmod(copied.fileno(), member.mode)
+                copied.flush()
+                os.fsync(copied.fileno())
+    require(length == member.size, "transport file is shorter than recorded length")
+    return digest.hexdigest()
+
+
 def check_transport(archive_path, expected_archive_sha256, expected_manifest_sha256, max_bytes,
                     output=None):
     """Hash an uncompressed archive, then stream-check and optionally restore it."""
@@ -286,66 +370,27 @@ def check_transport(archive_path, expected_archive_sha256, expected_manifest_sha
                 "transport readback output must be fresh and outside archive custody")
     with tarfile.open(archive_path, "r:") as source:
         entries = iter(source)
-        first = next(entries, None)
-        require(first is not None and first.name == "manifest.json" and first.size <= acceptance.MAX_JSON_BYTES,
-                "functional transport lacks a bounded first manifest")
-        check_transport_member(first, "manifest.json", first.size, 0o600)
-        with source.extractfile(first) as stream:
-            data = stream.read(acceptance.MAX_JSON_BYTES + 1)
+        data = read_manifest(source, entries, acceptance.MAX_JSON_BYTES, "functional transport")
         manifest = validate_transport_manifest(data, expected_manifest_sha256)
-        expected = manifest["files"]
-        names = ["run/" + name for name in sorted(expected)]
         if destination is not None:
-            destination.mkdir(parents=False, exist_ok=False, mode=0o700)
-            destination.chmod(0o700)
-            sync_directory(destination.parent)
-            run = destination / "run"
-            run.mkdir(mode=0o700)
-            run.chmod(0o700)
-        seen = 0
-        for member in entries:
-            require(seen < len(names), "functional transport has an extra member")
-            relative = names[seen]
-            value = expected[relative.removeprefix("run/")]
+            create_run(destination)
+        for name, value in manifest["files"].items():
+            member = next(entries, None)
+            require(member is not None, "functional transport omitted a required file")
+            relative = "run/" + name
             mode = 0o755 if value["executable"] else 0o644
             check_transport_member(member, relative, value["bytes"], mode)
-            digest = hashlib.sha256()
-            count = 0
-            with source.extractfile(member) as stream:
-                if destination is None:
-                    while block := stream.read(CHUNK):
-                        count += len(block)
-                        require(count <= value["bytes"], "transport file exceeds recorded length")
-                        digest.update(block)
-                else:
-                    path = destination / relative
-                    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    with path.open("xb") as copied:
-                        while block := stream.read(CHUNK):
-                            count += len(block)
-                            require(count <= value["bytes"], "transport file exceeds recorded length")
-                            digest.update(block)
-                            copied.write(block)
-                        os.fchmod(copied.fileno(), mode)
-                        copied.flush()
-                        os.fsync(copied.fileno())
-            require(count == value["bytes"] and digest.hexdigest() == value["sha256"],
+            path = destination / relative if destination is not None else None
+            if path is not None:
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            require(read_member(source, member, path) == value["sha256"],
                     "transport file bytes differ from original functional evidence")
-            seen += 1
-        require(seen == len(names), "functional transport omitted a required file")
+        require(next(entries, None) is None, "functional transport has an extra member")
     require(sha256(archive_path) == expected_archive_sha256,
             "functional transport archive changed during readback")
     if destination is not None:
-        files, target = roster(destination / "run")
-        require(files == manifest["files"] and target == manifest["target"]
-                and inventory(destination / "run") == files,
-                "transport readback differs from verified functional export")
-        for directory in sorted((path for path in (destination / "run").rglob("*") if path.is_dir()),
-                                key=lambda path: len(path.parts), reverse=True):
-            directory.chmod(0o700)
-            sync_directory(directory)
-        sync_directory(destination / "run")
-        sync_directory(destination)
+        check_run(destination / "run", manifest, "transport readback differs from verified functional export")
+        sync_run(destination / "run")
         try:
             write_json(destination / "manifest.json", manifest)
             require(sha256(destination / "manifest.json") == expected_manifest_sha256,
@@ -455,27 +500,10 @@ def produce_identity(evidence, export_root, archive, manifest_sha256,
     }
     data = (json.dumps(record, indent=2, sort_keys=True) + "\n").encode()
     require(len(data) <= acceptance.MAX_JSON_BYTES, "producer record exceeds JSON limit")
-    pending = output.with_suffix(output.suffix + ".pending")
-    linked = False
-    try:
-        with pending.open("xb") as stream:
-            os.fchmod(stream.fileno(), 0o600)
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.link(pending, output)
-        linked = True
-        sync_directory(output.parent)
-        require(acceptance.read_json(output) == record and sha256(output) == hashlib.sha256(data).hexdigest(),
+    with publish_record(output, data) as digest:
+        require(acceptance.read_json(output) == record and sha256(output) == digest,
                 "producer record changed during publication")
-        return hashlib.sha256(data).hexdigest()
-    except BaseException:
-        if linked:
-            output.unlink(missing_ok=True)
-        raise
-    finally:
-        pending.unlink(missing_ok=True)
-        sync_directory(output.parent)
+        return digest
 
 
 def main():

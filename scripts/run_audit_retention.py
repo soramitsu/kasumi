@@ -1,8 +1,10 @@
 """Qualify all six audit-retention scenarios on a fresh native Linux ARM64 installation.
 
 Invoke from the frozen functional source with Python -I -B -S, --evidence,
---output, --journal, --attempt-id, --plan and --topology. Run output includes
-the original nine services, native tests and backup session installation.
+--output, --journal, --attempt-id, --plan, --topology and --session-profile.
+Generate the profile with probe_session_floor_filesystem.py on the output
+filesystem. Run output includes the original nine services, native tests and
+backup session installation.
 """
 import argparse
 import math
@@ -26,6 +28,7 @@ import audit_domain_evidence as audit
 import domain_run
 from domain_run import require
 import package_release as package
+import probe_session_floor_filesystem as filesystem
 import repeatable_assembly as owned
 import run_correctness as libtest
 import run_installed_observability as processes
@@ -102,30 +105,51 @@ def session_installation(original, custody, raw, command, checksum, total, recei
     return base, witness
 
 
-def verify_session(original, custody, raw, command, checksum, total, receipt, commit):
+def verify_session(original, custody, raw, command, checksum, total, receipt, commit, profile):
     import backup_session_acceptance
 
     base, witness = session_installation(original, custody, raw, command, checksum, total, receipt, commit)
+    require(acceptance.canonical_hash(profile) == acceptance.canonical_hash(witness["plan"].get("profile")),
+            "applied backup-session profile differs from original inputs")
     count = backup_session_acceptance.verify(base, witness)
     require(type(count) is int and count == witness["observed_distinct_sessions"],
             "native count differs from independently read backup sessions")
     return {"witness": owned.ref(custody, base / "witness.json"), "observed": count}
 
 
+def session_inputs(report, custody, *, live=False):
+    parameters = report["invocation"]["parameters"]
+    owned.exact(parameters, {"session_profile_sha256"}, "audit session profile parameters")
+    inputs = acceptance.unique(report["configurations"], "id", "audit input")
+    require({"session-profile", "session-filesystem-probe"} <= inputs.keys(),
+            "missing measured backup session profile or filesystem probe")
+    path = owned.check_ref(custody, inputs["session-profile"]["file"])
+    probe = owned.check_ref(custody, inputs["session-filesystem-probe"]["file"])
+    profile = owned.read(path)
+    require(isinstance(profile, dict) and owned.sha256(path) == parameters["session_profile_sha256"]
+            and owned.sha256(probe) == profile.get("probe_sha256"), "session profile or filesystem probe changed")
+    filesystem.check_profile(profile, owned.read(probe), output=custody if live else None)
+    return profile
+
+
 def execute(run, plan, topology, session_profile=None):
-    if session_profile is not None:
-        path = run.configuration("session-profile", session_profile)
-        probe = run.configuration("session-filesystem-probe", session_profile.with_name("filesystem-probe.json"))
-        require(owned.sha256(path) == run.report["invocation"]["parameters"]["session_profile_sha256"]
-                and owned.sha256(probe) == owned.read(path)["probe_sha256"], "session profile or filesystem probe changed")
-        inputs = run.output / "session-inputs"
-        inputs.mkdir()
-        shutil.copyfile(path, inputs / "session-profile.json")
-        shutil.copyfile(probe, inputs / "filesystem-probe.json")
-        run.environment["KASUMI_BACKUP_FLOOR_PROFILE"] = str(inputs / "session-profile.json")
+    # The unprofiled fixture caps a directory at 32,768 entries. Reject
+    # before starting the nine processes, keeping the failed admission.
+    require(session_profile is not None, "100,001 sessions require --session-profile from probe_session_floor_filesystem.py")
+    path = run.configuration("session-profile", session_profile)
+    probe = run.configuration("session-filesystem-probe", session_profile.with_name("filesystem-probe.json"))
+    session_inputs(run.report, run.output, live=True)
     details = audit.collect(run, plan, topology)
     functional = owned.read(run.evidence / "evidence.json")
     args, checksum, total = session_command(run.evidence, run.evidence, functional, run.output, run.report["processes"])
+    # The installed and native audit stages can consume hours and disk space.
+    # Check the retained bytes and live headroom again before population.
+    profile = session_inputs(run.report, run.output, live=True)
+    inputs = run.output / "session-inputs"
+    inputs.mkdir()
+    shutil.copyfile(path, inputs / "session-profile.json")
+    shutil.copyfile(probe, inputs / "filesystem-probe.json")
+    run.environment["KASUMI_BACKUP_FLOOR_PROFILE"] = str(inputs / "session-profile.json")
     run.environment["KASUMI_BACKUP_FLOOR_EVIDENCE"] = str(run.output / "sessions")
     run.environment["KASUMI_SOURCE_COMMIT"] = run.report["source"]["commit"]
     raw = run.command(SESSIONS, args, SESSION_TIMEOUT).read_bytes()
@@ -133,7 +157,7 @@ def execute(run, plan, topology, session_profile=None):
     require(item["executable"]["sha256"] == checksum, "session process changed from the frozen native listing")
     receipt = owned.read(owned.check_ref(run.output, item["receipt"]))
     details["session"] = verify_session(run.output, run.output, raw, args, checksum, total, receipt,
-                                        run.report["source"]["commit"])
+                                        run.report["source"]["commit"], profile)
     audit.record_scenarios(run, SESSIONS)
     run.passed(details)
 
@@ -149,20 +173,18 @@ def verify_domain(root, domain, files, configs, _artifacts, candidates):
     report, custody = facts["report"], facts["custody"]
     details = report["details"]
     owned.exact(details, {"installation", "native", "session"}, "audit-retention run")
-    parameters = report["invocation"]["parameters"]
-    require(report["target"] == acceptance.REFERENCE and set(parameters) in (set(), {"session_profile_sha256"})
+    require(report["target"] == acceptance.REFERENCE
             and domain["artifacts"] == {} and report["topology"] == domain["topology"],
             "audit qualification requires the original native installation and nine processes")
+    profile = session_inputs(report, custody)
     primary = candidates[acceptance.REFERENCE]["primary"]["functional"]
     evidence = acceptance.reference(root, primary).parent
     functional, _, target, binaries = package.verify_evidence(evidence)
     require(target == acceptance.REFERENCE and primary["sha256"] == details["installation"]["functional_sha256"]
             and report["binaries"] == {name: checksum for name, (_, checksum) in binaries.items()},
             "audit qualification selected another functional candidate")
-    installation_report = report
-    if parameters:
-        installation_report = {**report, "configurations": [row for row in report["configurations"]
-                               if row["id"] not in {"session-profile", "session-filesystem-probe"}]}
+    installation_report = {**report, "configurations": [row for row in report["configurations"]
+                           if row["id"] not in {"session-profile", "session-filesystem-probe"}]}
     installed, measured, remaining = audit.replay(custody, installation_report, evidence, functional, binaries)
     require([row["id"] for row in remaining] == [SESSIONS], "original full backup-session process missing or reordered")
     row = remaining[0]
@@ -171,18 +193,8 @@ def verify_domain(root, domain, files, configs, _artifacts, candidates):
     code, raw = processes.original_command(custody, row, SESSIONS, args, original / "source", checksum, SESSION_TIMEOUT)
     require(code == 0, "full session cohort failed")
     result = verify_session(Path(report["custody_root"]), custody, raw, args, checksum, total,
-                            facts["receipts"][SESSIONS]["record"], report["source"]["commit"])
+                            facts["receipts"][SESSIONS]["record"], report["source"]["commit"], profile)
     require(result == details["session"], "session summary differs from the original permanent history")
-    witness = owned.read(owned.check_ref(custody, result["witness"]))
-    if parameters:
-        inputs = {row["id"]: owned.check_ref(custody, row["file"]) for row in report["configurations"]}
-        profile = inputs["session-profile"]
-        require(owned.sha256(profile) == parameters["session_profile_sha256"]
-                and owned.read(profile) == witness["plan"]["profile"]
-                and owned.sha256(inputs["session-filesystem-probe"]) == witness["plan"]["profile"]["probe_sha256"],
-                "applied backup-session profile differs from original inputs")
-    else:
-        require(witness["plan"].get("profile") is None, "undeclared session workload profile")
     audit.compare_scenarios(facts["scenarios"], SESSIONS)
     expected = gate_details(root, custody, installed, measured, report["processes"], result["observed"])
     expected_counts = {r["id"]: r for r in expected.pop("lifetime_counts")}
@@ -197,13 +209,14 @@ def main():
     for option in ("evidence", "output", "journal", "plan", "topology"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--attempt-id", required=True)
-    parser.add_argument("--session-profile", type=Path, help="prospective workload and measured physical filesystem limits")
+    parser.add_argument("--session-profile", type=Path, help="required measured profile for the session output filesystem")
     args = parser.parse_args()
     previous = os.umask(0o077)
     try:
         with domain_run.Run(KIND, RUNNER, MODULES, args.evidence, args.output, args.journal,
-                            args.attempt_id, {"session_profile_sha256": owned.sha256(args.session_profile)}
-                            if args.session_profile else {}, domain_run.QUALIFYING) as run:
+                            args.attempt_id, {}, domain_run.QUALIFYING) as run:
+            if args.session_profile is not None:
+                run.report["invocation"]["parameters"]["session_profile_sha256"] = owned.sha256(args.session_profile)
             execute(run, args.plan, args.topology, args.session_profile)
     finally:
         os.umask(previous)

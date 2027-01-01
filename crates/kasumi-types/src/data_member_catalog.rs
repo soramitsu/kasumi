@@ -1,8 +1,7 @@
 //! Read one enrolled Data member's physical service inventory through its Data leader.
 use crate::{
-    Error, ErrorCode, KeyCatalogDomain, KeyReference, KeyRetentionEntry,
-    MAX_MISSING_KEY_DEPENDENCIES, Result, TrustVerifierIdentity, staged_digest, validate_name,
-    validate_sha256,
+    KeyCatalogDomain, KeyReference, KeyRetentionEntry, MAX_MISSING_KEY_DEPENDENCIES, Result,
+    TrustVerifierIdentity, invalid, staged_digest, validate_name, validate_sha256,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -216,10 +215,6 @@ impl DataMemberCatalogPage {
         }
         Ok(())
     }
-}
-
-fn invalid(message: &'static str) -> Error {
-    Error::new(ErrorCode::InvalidArgument, message)
 }
 
 /// The configured administrative routes for one Data group, including learners.

@@ -26,9 +26,21 @@ impl Replica {
             &kasumi_store::ScratchDiskConfig,
         ) -> anyhow::Result<crate::admission::AdmissionConfig>,
     ) -> crate::test_fixture_failure::FixtureResult<Self> {
+        Self::with_scratch_limit(config, None).await
+    }
+    async fn with_scratch_limit(
+        config: impl FnOnce(
+            &kasumi_store::NodeDiskConfig,
+            &kasumi_store::ScratchDiskConfig,
+        ) -> anyhow::Result<crate::admission::AdmissionConfig>,
+        scratch_bytes: Option<u64>,
+    ) -> crate::test_fixture_failure::FixtureResult<Self> {
         let directory = kasumi_store::test_utils::private_tempdir()?;
-        let (persistent_config, scratch_config) =
+        let (persistent_config, mut scratch_config) =
             crate::test_utils::fixture_disk_configs(directory.path())?;
+        if let Some(bytes) = scratch_bytes {
+            scratch_config.max_bytes = bytes;
+        }
         let config = config(&persistent_config, &scratch_config)?;
         let admission = crate::admission::NodeAdmission::with_fixed_memory(config, 2 << 30, 0)?;
         let storage = crate::test_utils::FixtureStorage::with_admission(
@@ -1176,6 +1188,11 @@ async fn existing_replicas_replay_committed_state_and_membership_after_full_clos
     let first = leader(&nodes)
         .await
         .context("elect initial leader with a successful linearizable barrier")?;
+    // A second campaign between the joint and uniform writes leaves a
+    // legitimate joint configuration. This fixture needs a completed
+    // replacement before shutdown. Keep the elected leader's heartbeats
+    // and all four replicas' real vote and replication paths active.
+    let campaigns = crate::test_utils::FollowerElectionTimers::hold(nodes.values(), first);
     nodes[&first]
         .administer(
             RequestContext {
@@ -1269,16 +1286,12 @@ async fn existing_replicas_replay_committed_state_and_membership_after_full_clos
                                 serde_json::to_vec(collection).is_ok_and(|bytes| bytes == retained_collection)
                             })
                     })
-                    && node
-                        .raft_group()
-                        .raft()
-                        .metrics()
-                        .borrow()
-                        .membership_config
-                        .membership()
-                        .voter_ids()
-                        .collect::<BTreeSet<_>>()
-                        == voters
+                    && {
+                        let metrics = node.raft_group().metrics();
+                        *metrics.membership_config.log_id() == Some(membership_log)
+                            && metrics.membership_config.membership().get_joint_config().as_slice()
+                                == std::slice::from_ref(&voters)
+                    }
             }) {
                 break;
             }
@@ -1303,6 +1316,7 @@ async fn existing_replicas_replay_committed_state_and_membership_after_full_clos
             "wait for replacement voters to apply collection revision and membership; observations={observations:?}"
         )
     })?;
+    drop(campaigns);
     let mut closed_positions = BTreeMap::new();
     for (&id, node) in &nodes {
         router.unregister(&group, id);
@@ -1410,6 +1424,15 @@ async fn existing_replicas_replay_committed_state_and_membership_after_full_clos
         );
         let metrics = database.raft_group().raft().metrics().borrow().clone();
         assert_eq!(metrics.last_applied, Some(closed_positions[&id]));
+        assert_eq!(*metrics.membership_config.log_id(), Some(membership_log));
+        assert_eq!(
+            metrics
+                .membership_config
+                .membership()
+                .get_joint_config()
+                .as_slice(),
+            std::slice::from_ref(&voters)
+        );
         assert_eq!(
             metrics
                 .membership_config
@@ -1468,6 +1491,370 @@ async fn legacy_replica_total_refuses_maintenance_without_consuming_existing_own
     // Refusal dropped only its uninstalled escrow; the real prior security
     // audit and physical stores still complete their normal close paths.
     drop(quiescent);
+    drop(fixture.close().await);
+    Ok(())
+}
+
+/// The fixture's whole 2 GiB is ordinary workload, so a restored bootstrap can
+/// be admitted, metered or refused by its own size.
+fn restored_budget(
+    persistent: &kasumi_store::NodeDiskConfig,
+    scratch: &kasumi_store::ScratchDiskConfig,
+) -> anyhow::Result<crate::admission::AdmissionConfig> {
+    let mut config = replica_budget::planned_config(persistent, scratch)?;
+    config.high_water_bytes = Some(2 << 30);
+    config.max_inflight_bytes = Some(2 << 30);
+    Ok(config)
+}
+
+fn native_readers(stores: &TenantStorageSet) -> usize {
+    let disk = stores.application().scratch_disk();
+    disk.memory().storage_census().snapshot().readers
+}
+
+/// Neither the scratch disk nor one detached copy can hold this target image.
+/// It is read in place, and every refusal returns the native reader it pinned.
+#[tokio::test]
+#[allow(
+    clippy::result_large_err,
+    reason = "The fixture preserves the original storage failure."
+)]
+async fn target_load_pins_its_image_and_settles_it_on_every_refusal()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    let fixture = Replica::with_scratch_limit(restored_budget, Some(1 << 20)).await?;
+    let stores = &fixture.stores;
+    let disk = stores.application().scratch_disk();
+    let installed = bootstrap();
+    let first = vec![0x76; CHUNK];
+    let last = [0x21, 0x42];
+    let manifest = ApplicationBootstrapManifest {
+        format: 2,
+        bytes: CHUNK as u64 + 2,
+        chunks: 2,
+        digest: hex::encode(
+            Sha256::new()
+                .chain_update(&first)
+                .chain_update(last)
+                .finalize(),
+        ),
+    };
+    bind_deployment(stores, &serde_json::to_vec(&("replicated", &installed))?)?;
+    fixture.first_publish_image(
+        &fixture.image(&installed, &installed.incarnation)?,
+        serde_json::to_vec(&manifest)?,
+        &manifest.digest,
+        &installed.incarnation,
+        Some(first),
+        false,
+    )?;
+    stores
+        .application()
+        .write_batch(&[WriteOp::put(NS, 1u64.to_be_bytes(), last)])?;
+    let workspace = OriginalRecoveryWorkspace::reserve_checked(
+        stores,
+        fixture.audit.admission(),
+        None,
+        &|| Ok(()),
+    )?;
+    let before = disk.snapshot();
+    let readers = native_readers(stores);
+    let image = target_serving::load_target(stores, &workspace, &|| Ok(()))?;
+    assert_eq!(image.sha256(), manifest.digest);
+    assert!(native_readers(stores) > readers);
+    assert_eq!(disk.snapshot().charged_bytes, before.charged_bytes);
+    assert_eq!(disk.snapshot().live_files, before.live_files);
+    image.close()?;
+    assert_eq!(native_readers(stores), readers);
+
+    // The caller's own stop ends the read inside the image.
+    let token = kasumi_query::QueryCancellation::default();
+    let checks = std::cell::Cell::new(0);
+    let stopped = target_serving::load_target(stores, &workspace, &|| {
+        checks.set(checks.get() + 1);
+        if checks.get() == 2 {
+            token.cancel();
+        }
+        Ok(token.check()?)
+    })
+    .unwrap_err();
+    assert_eq!(checks.get(), 2);
+    assert_eq!(
+        stopped.operation_error().expect("original stop").code,
+        ErrorCode::ResourceExhausted
+    );
+    assert_eq!(native_readers(stores), readers);
+
+    // Loading was allowed, but the request ended before the one-use
+    // initialization write. A still-open store cannot authorize it alone.
+    let late = kasumi_query::QueryCancellation::default();
+    let pinned = target_serving::load_target(stores, &workspace, &|| Ok(late.check()?))?;
+    let intent = || {
+        stores
+            .custody()
+            .store()
+            .get_bounded("target.lifecycle", b"initialize", 256 << 10)
+    };
+    assert!(intent()?.is_none());
+    late.cancel();
+    let stopped =
+        target_quorum::persist_prepared_start(stores, fixture.audit.admission(), vec![1], &|| {
+            Ok(late.check()?)
+        })
+        .unwrap_err();
+    assert_eq!(
+        stopped.downcast_ref::<Error>(),
+        Some(&late.check().unwrap_err())
+    );
+    assert!(intent()?.is_none());
+    let admission = fixture.audit.admission();
+    let held = admission.reserve_waiting(
+        super::existing_tests::ordinary_headroom(admission) - (32 << 20),
+        None,
+    )?;
+    let refused =
+        target_quorum::persist_prepared_start(stores, admission, vec![1], &|| Ok(())).unwrap_err();
+    assert_eq!(
+        refused.downcast_ref::<Error>().unwrap().code,
+        ErrorCode::ResourceExhausted
+    );
+    drop(held);
+    assert!(intent()?.is_none());
+    pinned.close()?;
+    assert_eq!(native_readers(stores), readers);
+
+    // The image is complete and pinned before custody contradicts it.
+    kasumi_store::test_utils::inject_authenticated_rows_below_facade(
+        stores,
+        &[],
+        &[WriteOp::put(
+            "raft.meta",
+            b"application_bootstrap_sha256",
+            serde_json::to_vec("0".repeat(64).as_str())?,
+        )],
+    )?;
+    let refused = target_serving::load_target(stores, &workspace, &|| Ok(())).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("application bootstrap/control identity differs"),
+        "{refused:?}"
+    );
+    assert_eq!(native_readers(stores), readers);
+    assert_eq!(disk.snapshot().charged_bytes, before.charged_bytes);
+    assert_eq!(disk.snapshot().live_files, before.live_files);
+    drop(workspace);
+    drop(fixture.close().await);
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(
+    clippy::result_large_err,
+    reason = "The fixture preserves the original storage failure."
+)]
+async fn refused_replicated_start_settles_its_owned_pin()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    let fixture = Replica::new().await?;
+    let stores = &fixture.stores;
+    let installed = bootstrap();
+    fixture.seed(&installed, &installed.incarnation)?;
+    let manifest = read_current_manifest(stores.application())?.expect("seeded bootstrap");
+    let readers = native_readers(stores);
+    let pin = pin_local(stores.application(), &manifest, &|| Ok(()))?;
+    // This engine was never decoded from the pinned image, so binding its
+    // sources to that image must fail before any Raft group exists.
+    let unrelated = Arc::new(TenantEngine::new(
+        "replica".into(),
+        installed.incarnation.clone(),
+        installed.initial_policy.clone(),
+        installed.initial_limits.clone(),
+    )?);
+    let refused = DatabaseConstruction::new(stores.clone(), fixture.audit.clone())?
+        .start_replicated_with_image(
+            unrelated,
+            Cow::Owned(pin),
+            1,
+            format!("replica/{}", installed.incarnation),
+            Arc::new(InProcessRouter::default()),
+            kasumi_raft::RaftGroupConfig {
+                raft: raft_config(),
+                limits: kasumi_raft::RaftLimits::default(),
+            },
+        )
+        .await
+        .err()
+        .expect("an unrelated engine cannot start from this image");
+    assert!(
+        refused
+            .to_string()
+            .contains("application source differs from authenticated bootstrap image"),
+        "{refused:?}"
+    );
+    assert_eq!(native_readers(stores), readers);
+    drop(fixture.close().await);
+    Ok(())
+}
+
+/// A restored replicated bootstrap carries the whole corpus before its group
+/// has any Raft snapshot. Its measured admission must fit where four times the
+/// image does not, and the start must serve every document after the pin closes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(
+    clippy::result_large_err,
+    reason = "The fixture preserves the original storage failure."
+)]
+async fn restored_replica_starts_from_its_pin_under_measured_admission()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    use crate::snapshot_codec::{Encoder, Record};
+
+    const ROWS: u64 = 160;
+    // Enough scratch to construct this fixture, too little for three
+    // detached copies. Exercise the same image selection as a target opener.
+    let fixture = Replica::with_scratch_limit(restored_budget, Some(80 << 20)).await?;
+    let stores = &fixture.stores;
+    let store = stores.application();
+    let installed = bootstrap();
+    let seed = TenantEngine::new(
+        "replica".into(),
+        installed.incarnation.clone(),
+        installed.initial_policy.clone(),
+        installed.initial_limits.clone(),
+    )?;
+    let mut header = crate::snapshot_codec::metadata(&seed.generation()?.state);
+    header.revision = ROWS;
+    header.revision_base = ROWS;
+    header.schema_epoch = 1;
+    header.policy_epoch = 1;
+    header.document_count = ROWS;
+    let body = serde_json::json!({"proof": "a".repeat(256 << 10)});
+    header.logical_bytes = ROWS * crate::accounting::encoded_len(&body)? as u64;
+    let collection = CollectionState {
+        definition: Arc::new(CollectionDefinition {
+            name: "proofs".into(),
+            write_mode: CollectionWriteMode::Mutable,
+            retention_class: CollectionRetentionClass::Operational,
+            schema: serde_json::json!({"type":"object"}),
+            indexes: vec![],
+            strict_read_audit: false,
+        }),
+        data_epoch: ROWS,
+        documents: Default::default(),
+        archived_documents: Default::default(),
+        archived_document_bytes: 0,
+    };
+    let image = SnapshotImage::capture(store.scratch_disk(), 64 << 20, |writer| {
+        let mut encoder = Encoder::new(writer)?;
+        encoder.record(Record::Header(Box::new(header)))?;
+        encoder.record(Record::Collection("proofs".into(), collection))?;
+        for ordinal in 1..=ROWS {
+            encoder.record(Record::Document(
+                "proofs".into(),
+                OwnedDocument::Pending(Arc::new(Document {
+                    id: format!("proof-{ordinal:04}"),
+                    version: ordinal,
+                    body: body.clone(),
+                })),
+            ))?;
+        }
+        encoder.finish()
+    })?;
+    let expected = crate::snapshot_codec::inspect(&mut image.reader())?
+        .materialization_workspace()?
+        + CHUNK as u64;
+    let manifest = manifest_for(&image);
+    bind_deployment(stores, &serde_json::to_vec(&("replicated", &installed))?)?;
+    fixture.first_publish_image(
+        &image,
+        serde_json::to_vec(&manifest)?,
+        &manifest.digest,
+        &installed.incarnation,
+        None,
+        false,
+    )?;
+    drop(image);
+
+    let admission = fixture.audit.admission();
+    let full = recovery_workspace_bytes(stores)?;
+    let _pool = crate::audit_maintenance::NodeAuditMaintenance::install(admission)?;
+    let left = 132 << 20;
+    assert!(expected < left && left < full);
+    let headroom = super::existing_tests::ordinary_headroom(admission);
+    let held = admission.reserve_waiting(headroom.checked_sub(left).unwrap(), None)?;
+    assert_eq!(
+        admission.reserve(full, None).err().unwrap().code,
+        ErrorCode::ResourceExhausted
+    );
+    let token = kasumi_query::QueryCancellation::default();
+    let workspace = OriginalRecoveryWorkspace::reserve_checked(
+        stores,
+        admission,
+        Some(token.clone()),
+        &|| Ok(token.check()?),
+    )?;
+    assert_eq!(
+        workspace.metered_bootstrap.as_deref(),
+        Some(manifest.digest.as_str())
+    );
+    let charge = workspace.reservation.observe_fixture_charge();
+    assert_eq!(charge(), Some((expected, false)));
+    let readers = native_readers(stores);
+    let pin = target_serving::load_target(stores, &workspace, &|| Ok(token.check()?))?;
+    assert!(pin.is_stored());
+    assert!(native_readers(stores) > readers);
+    // Exercise both inspection and the later independent canonical decode.
+    // Each pass must propagate the same typed stop, then release its reader.
+    for at in [2, pin.len().div_ceil(64 << 10) + 2] {
+        let calls = std::sync::atomic::AtomicU64::new(0);
+        let late = kasumi_query::QueryCancellation::default();
+        let stopped = workspace
+            .decode_bootstrap(store, &pin, &|| {
+                if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 == at {
+                    late.cancel();
+                }
+                Ok(late.check()?)
+            })
+            .err()
+            .expect("cancelled decode");
+        assert_eq!(stopped.operation_error(), Some(&late.check().unwrap_err()));
+        assert_eq!(charge(), Some((expected, false)));
+    }
+    let engine = Arc::new(workspace.decode_bootstrap(store, &pin, &|| Ok(token.check()?))?);
+    let retained = workspace
+        .decode
+        .as_ref()
+        .expect("metered documents")
+        .retained;
+    assert!(retained > CHUNK as u64 && retained < expected);
+    assert_eq!(charge(), Some((retained, false)));
+    assert!(workspace.decode_bootstrap(store, &pin, &|| Ok(())).is_err());
+    workspace.install(&engine, store)?;
+    engine.install_storage_access(store)?;
+    let database = DatabaseConstruction::new(stores.clone(), fixture.audit.clone())?
+        .start_replicated_with_image(
+            engine,
+            Cow::Owned(pin),
+            1,
+            format!("replica/{}", installed.incarnation),
+            Arc::new(InProcessRouter::default()),
+            kasumi_raft::RaftGroupConfig {
+                raft: raft_config(),
+                limits: kasumi_raft::RaftLimits::default(),
+            },
+        )
+        .await?;
+    drop((workspace, held));
+    assert_eq!(charge(), None);
+    let generation = database.engine().generation()?;
+    assert_eq!(generation.state.document_count, ROWS);
+    for ordinal in [1, ROWS / 2, ROWS] {
+        let id = format!("proof-{ordinal:04}");
+        let document = crate::test_utils::fixture_document(&generation, "proofs", &id)?;
+        assert_eq!(document.body, body);
+    }
+    drop(generation);
+    database.shutdown().await?;
+    drop(database);
+    assert_eq!(native_readers(stores), readers);
     drop(fixture.close().await);
     Ok(())
 }

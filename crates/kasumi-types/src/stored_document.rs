@@ -9,7 +9,6 @@ use crate::{CanonicalJsonValue, Document, SharedDocument, validate_name};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
-use std::io::{self, Write};
 use std::sync::Arc;
 
 /// Immutable logical identity plus the content identity of its encoded body.
@@ -470,29 +469,9 @@ impl StoredDocument {
 }
 
 fn fingerprint(value: &impl Serialize) -> Result<(u64, [u8; 32])> {
-    struct Fingerprint {
-        bytes: u64,
-        digest: Sha256,
-    }
-    impl Write for Fingerprint {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.bytes = self
-                .bytes
-                .checked_add(bytes.len() as u64)
-                .ok_or_else(|| io::Error::other("document byte length overflow"))?;
-            self.digest.update(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut writer = Fingerprint {
-        bytes: 0,
-        digest: Sha256::new(),
-    };
-    serde_json::to_writer(&mut writer, value)?;
-    Ok((writer.bytes, writer.digest.finalize().into()))
+    let mut digest = Sha256::new();
+    let bytes = crate::canonical_json::measure(value, u64::MAX, |part| digest.update(part))?;
+    Ok((bytes, digest.finalize().into()))
 }
 
 /// The serialized length that [`fingerprint`] reports, without its digest.
@@ -514,22 +493,7 @@ fn framed_document_bytes(document: &Document, measured_body_bytes: u64) -> Resul
 }
 
 fn canonical_len(value: &impl Serialize) -> Result<u64> {
-    struct Length(u64);
-    impl Write for Length {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_add(bytes.len() as u64)
-                .ok_or_else(|| io::Error::other("document byte length overflow"))?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut writer = Length(0);
-    serde_json::to_writer(&mut writer, value)?;
-    Ok(writer.0)
+    Ok(crate::canonical_json::measure(value, u64::MAX, |_| {})?)
 }
 
 #[cfg(test)]
@@ -630,7 +594,17 @@ mod tests {
             canonical_len(document).unwrap(),
             fingerprint(document).unwrap().0
         );
-        assert_eq!(canonical_len(&body).unwrap(), fingerprint(&body).unwrap().0);
+        let encoded = serde_json::to_vec(&body).unwrap();
+        let digest = Sha256::digest(&encoded);
+        assert_eq!(canonical_len(&body).unwrap(), encoded.len() as u64);
+        assert_eq!(
+            fingerprint(&body).unwrap(),
+            (encoded.len() as u64, digest.into())
+        );
+        assert_eq!(
+            crate::staged_digest(&body).unwrap(),
+            (format!("{digest:x}"), encoded.len())
+        );
         assert_eq!(
             canonical_len(document).unwrap(),
             serde_json::to_vec(document).unwrap().len() as u64

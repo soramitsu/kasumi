@@ -260,7 +260,7 @@ async fn materialize_origin(
         replica.node_id,
         &format!("{}/{}", target.tenant(), bootstrap.incarnation),
     )?;
-    let restored = operation
+    let (restored, reader) = operation
         .run(verified.into_genesis(
             operation.deadline,
             operation.token.clone(),
@@ -278,7 +278,7 @@ async fn materialize_origin(
     let expected = restored.sha256.clone();
     let authorization = TargetPublication::new(operation);
     operation
-        .run(operation.deadline.blocking(
+        .run(reader.drive(operation.deadline.blocking(
             publication_workspace,
             Some(operation.work.clone()),
             move || {
@@ -296,7 +296,7 @@ async fn materialize_origin(
                 }
                 authorization.check()
             },
-        ))
+        )))
         .await?;
     let installed = kasumi_raft::ControlLog::installed(targets.custody().clone())?
         .ok_or_else(|| anyhow::anyhow!("target consensus identity is missing"))?;

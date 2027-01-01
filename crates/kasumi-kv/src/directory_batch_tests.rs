@@ -826,8 +826,13 @@ fn path_runs_refuse_a_late_split_before_writing_and_fence_partial_appends() {
     let mut writer = DirectoryMutator::new(&backend, &mut ws).unwrap();
     let before = backend.inner.pages.lock().unwrap().len();
     // The first two puts replace rows in separate leaves. The final insert
+<<<<<<< HEAD
     // would overflow the second leaf after the first was found to fit.
     assert_eq!(
+=======
+    // would overflow the second leaf even though the first fits.
+    assert!(
+>>>>>>> origin/master
         writer
             .try_set_paths(root, 2, &edits, &mut previous)
             .unwrap()
@@ -1036,4 +1041,86 @@ fn path_runs_decline_every_topology_change_and_no_op_without_effects() {
     drop(ws);
     assert_directory_model(&backend, admission.clone(), root, &model);
     assert_eq!(admission.0.used.load(AtomicOrdering::Relaxed), 0);
+}
+
+#[test]
+fn path_runs_decline_separator_deletes_and_unchanged_leaves_before_appending() {
+    let backend = MemoryPages::default();
+    let admission = Admission::new(256 << 10);
+    let model = long_model(6);
+    let root = build_model(&backend, &model);
+    assert_eq!(root.height, 2);
+    let mut ws = DirectoryWriteWorkspace::for_edits(admission.clone()).unwrap();
+    let mut writer = DirectoryMutator::new(&backend, &mut ws).unwrap();
+    let before = backend.pages.lock().unwrap().len();
+    // Two full leaves hold rows 10..=12 and 13..=15.
+    for (ids, delete) in [
+        ([10, 13, 15], 13), // second leaf's separator
+        ([10, 11, 16], 16), // only a delete miss in the second leaf
+        ([10, 16, 17], 17), // inserting 16 would split the last leaf
+    ] {
+        let keys = ids.map(long_key);
+        let edits = std::array::from_fn::<_, 3, _>(|i| DirectoryEdit {
+            key: DirectoryKey::row("t", &keys[i]),
+            value: (ids[i] != delete).then(|| value(2, 90)),
+        });
+        assert!(
+            writer
+                .try_set_paths(root, 2, &edits, &mut [None; 3])
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(backend.pages.lock().unwrap().len(), before);
+    }
+    // A present non-minimum can be removed without changing any separator.
+    let keys = [10, 14, 15].map(long_key);
+    let edits = std::array::from_fn::<_, 3, _>(|i| DirectoryEdit {
+        key: DirectoryKey::row("t", &keys[i]),
+        value: (i != 1).then(|| value(2, 90)),
+    });
+    let mut previous = [None; 3];
+    let next = writer
+        .try_set_paths(root, 2, &edits, &mut previous)
+        .unwrap()
+        .unwrap();
+    assert_eq!(previous, [10, 14, 15].map(|id| Some(value(1, id))));
+    writer.finish(next).unwrap();
+    drop(ws);
+    assert_directory_model(&backend, admission.clone(), root, &model);
+    let mut new = model;
+    new.remove(&("t".into(), Some(keys[1].to_vec())));
+    for i in [0, 2] {
+        new.insert(("t".into(), Some(keys[i].to_vec())), value(2, 90));
+    }
+    assert_directory_model(&backend, admission, next, &new);
+}
+
+#[test]
+fn branch_rewrite_consumes_the_first_preflighted_leaf_without_a_second_read() {
+    let backend = MemoryPages::default();
+    let admission = Admission::new(256 << 10);
+    let model = long_model(6);
+    let root = build_model(&backend, &model);
+    let mut workspace = DirectoryWriteWorkspace::for_edits(admission.clone()).unwrap();
+    let mut writer = DirectoryMutator::new(&backend, &mut workspace).unwrap();
+    let keys = [long_key(10), long_key(13)];
+    let edits = keys.each_ref().map(|key| DirectoryEdit {
+        key: DirectoryKey::row("t", key),
+        value: Some(value(2, 90)),
+    });
+    let before = backend.reads.load(AtomicOrdering::Relaxed);
+    let next = writer
+        .try_set_paths(root, 2, &edits, &mut [None; 2])
+        .unwrap()
+        .unwrap();
+    // Root, both input leaves, and only the second leaf again.
+    assert_eq!(backend.reads.load(AtomicOrdering::Relaxed) - before, 4);
+    writer.finish(next).unwrap();
+    drop(workspace);
+    assert_directory_model(&backend, admission.clone(), root, &model);
+    let mut new = model;
+    for key in keys {
+        new.insert(("t".into(), Some(key.to_vec())), value(2, 90));
+    }
+    assert_directory_model(&backend, admission, next, &new);
 }

@@ -338,6 +338,17 @@ async fn ordinary_receipts_share_one_native_commit_for_success_rejection_delete_
         assert_eq!(row.receipt.outcome, outcome);
         if expected_rows != 0 {
             assert!(previous.receipts.get(&identity)?.is_none());
+            let digest = row.sha256()?;
+            assert_eq!(selected.state.mutation_receipt_head.sha256, digest);
+            let (_, _, ordinal) = observed
+                .receipt_rows
+                .iter()
+                .find(|(_, key, _)| key.starts_with(b"ordinal/"))
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(ordinal)?,
+                json!({"key": identity, "sha256": digest})
+            );
         }
         if key == "joint-delete" || expected_rows == 0 {
             assert!(

@@ -15,6 +15,8 @@ class InstalledEvidence(unittest.TestCase):
     def test_native_refusals_only_accept_the_named_original_exit(self):
         with tempfile.TemporaryDirectory() as private:
             root = Path(private).resolve()
+            source = root / "source"
+            source.mkdir()
             cmd = [
                 str(Path(sys.executable).resolve()),
                 "-I",
@@ -22,7 +24,7 @@ class InstalledEvidence(unittest.TestCase):
                 "raise SystemExit(4)",
             ]
             item = owned.run_owned(
-                root, "family-denied", cmd, str(root), {"PATH": "/usr/bin:/bin"}, 60
+                root, "family-denied", cmd, str(source), {"PATH": "/usr/bin:/bin"}, installed.COMMAND_TIMEOUT
             )
             proc = {
                 "id": "family-denied",
@@ -32,6 +34,26 @@ class InstalledEvidence(unittest.TestCase):
             }
             original = acceptance.domain_expected_exits("installed")
             acceptance.check_processes(root, [proc], 60, expected_exits=original)
+
+            report = {"evidence_root": str(root), "custody_root": str(root), "attempt_id": "test",
+                      "processes": [proc], "kind": "installed"}
+            receipt = {"record": owned.read(root / "family-denied/process.json"), "service": False}
+            facts = {"report": report, "custody": root, "receipts": {"family-denied": receipt},
+                     "scenarios": {"revocation": [{"step": "family-denied"}]}}
+            hashes = {cmd[0]: item["executable"]["sha256"]}
+
+            def replay(kind="installed"):
+                report["kind"] = kind
+                return installed.Replay(facts, {}, {}, hashes, {}, None)
+
+            run = replay()
+            self.assertEqual(run.command("family-denied", cmd, "revocation", expected=4), b"")
+            run.finish()
+            with self.assertRaisesRegex(ValueError, "trailing process"):
+                replay().finish()
+            with self.assertRaisesRegex(ValueError, "refusal"):
+                replay("key-retention").command("family-denied", cmd, expected=4)
+
             for kind, name in (
                 ("installed", "renew"),
                 ("correctness", "family-denied"),
@@ -44,6 +66,10 @@ class InstalledEvidence(unittest.TestCase):
                         60,
                         expected_exits=acceptance.domain_expected_exits(kind),
                     )
+
+            (root / item["stderr"]["path"]).write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "artifact changed"):
+                replay().command("family-denied", cmd, expected=4)
 
     def test_tls_rejection_binds_the_log_suffix_and_original_process(self):
         with tempfile.TemporaryDirectory() as private:

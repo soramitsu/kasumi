@@ -306,6 +306,30 @@ class AcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from frozen source: notice"):
             acceptance.check_source_deliverables(files, replaced)
 
+    def test_delivered_runbooks_match_their_frozen_operator_guides(self):
+        guides = {"installation": "docs/standalone.md", "maintenance": "docs/operations.md",
+                  "recovery": "docs/administration.md"}
+        source = Path(__file__).resolve().parents[1]
+        files, artifacts = {}, {}
+        for key, name in {**acceptance.SOURCE_DELIVERABLES, **guides}.items():
+            ref = self.file("delivery/" + name, (source / name).read_bytes())
+            files[name] = {"sha256": ref["sha256"], "bytes": ref["bytes"], "executable": False}
+            artifacts[key] = {"id": key, "file": ref}
+        acceptance.check_source_deliverables(files, artifacts)
+        for key in guides:
+            with self.subTest(guide=key):
+                changed = copy.deepcopy(artifacts)
+                changed[key]["file"] = self.file(key + ".md", b"superseded instructions\n")
+                with self.assertRaisesRegex(ValueError, "differs from frozen source: " + key):
+                    acceptance.check_source_deliverables(files, changed)
+
+    def test_two_deliverables_cannot_select_one_checksum_path(self):
+        artifacts = [{"id": key, "file": self.file("artifacts/" + str(index))}
+                     for index, key in enumerate(sorted(acceptance.required_artifacts()))]
+        artifacts[-1]["file"] = artifacts[0]["file"]
+        with self.assertRaisesRegex(ValueError, "two deliverables selected the same file"):
+            acceptance.verify_artifacts(self.root, {"artifacts": artifacts}, {}, {}, {})
+
     def test_sample_stream_is_complete_contiguous_and_successful(self):
         measurement = self.measurement()
         acceptance.check_samples(self.root, measurement)
@@ -411,6 +435,21 @@ class AcceptanceTests(unittest.TestCase):
             self.assertEqual(summary["documents_per_second"], 9 * 1e9 / summary["wall_ns"])
             with self.assertRaisesRegex(ValueError, "exceed the declared bound"):
                 self.corpus_load(records, documents=9)
+
+    def test_corpus_load_requires_complete_tenants_and_advancing_local_revisions(self):
+        with patch.object(acceptance, "LOAD_BATCH_DOCUMENTS", 2):
+            rows = load_records(["a", "b", "c"], 10, "run", size=2)
+            # Each tenant starts at its own ordinal and may reuse earlier tenants' revisions.
+            _, order, scopes, _ = self.corpus_load(rows, tenants=3, documents=10)
+            self.assertEqual(order, ["a", "b", "c"])
+            self.assertEqual(list(scopes), order)
+            rows[3]["revision"] = rows[2]["revision"]
+            with self.assertRaisesRegex(ValueError, "revisions do not advance"):
+                self.corpus_load(rows, tenants=3, documents=10)
+            # Keep sequence numbers contiguous so the incomplete tenant is detected at the switch.
+            rows[2]["sequence"] = 1
+            with self.assertRaisesRegex(ValueError, "tenant loads are not complete"):
+                self.corpus_load([rows[0], rows[2]], tenants=3, documents=10)
 
     def test_corpus_load_rejects_incomplete_unsettled_or_overclaimed_batches(self):
         base = load_records(["a", "b"], 5, "run", {1: CONFIRMED})
@@ -530,12 +569,10 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_corpus_batch_digest_matches_the_driver(self):
         # crates/kasumi-bench/src/corpus_load_tests.rs pins the same vectors.
-        self.assertEqual(acceptance.corpus_batch_digest("unit-load-0", [0, 3], 3),
-                         "dd19f062d74cb61fa8d6b56be2619c0c78325842c317d6c25abea052618997da")
-        self.assertEqual([hashlib.sha256(acceptance.canonical_json(acceptance.corpus_body(n, 3))).hexdigest()
-                          for n in (0, 3)],
-                         ["224169d68453ee4cc5a0461aa6d44ee016a711e5bfab723f74785e25aaa9a560",
-                          "25af119de508f39cf6e36570ed791d713f2856c46a3e308b1d6f41a08ab36f8b"])
+        request, bodies = acceptance.corpus_batch_digests("unit-load-0", [0, 3], 3)
+        self.assertEqual(request, "dd19f062d74cb61fa8d6b56be2619c0c78325842c317d6c25abea052618997da")
+        self.assertEqual(bodies, ["224169d68453ee4cc5a0461aa6d44ee016a711e5bfab723f74785e25aaa9a560",
+                                  "25af119de508f39cf6e36570ed791d713f2856c46a3e308b1d6f41a08ab36f8b"])
         self.assertEqual(len(acceptance.canonical_json(acceptance.corpus_body(999_999, 1))), 1024)
 
     def test_benchmark_processes_bind_the_driver_embedding_the_qualified_daemon(self):
@@ -639,6 +676,24 @@ class AcceptanceTests(unittest.TestCase):
                     batches[0]["observed_sha256"] = "c" * 64
                 value["operations"][0]["integrity"] = self.lines("altered-integrity.jsonl", batches)
             with self.subTest(change=change), self.assertRaises(ValueError):
+                acceptance.check_capacity(self.root, value, "capacity-ha")
+
+    def test_capacity_requires_multiple_live_rss_samples_even_across_stops(self):
+        value = self.capacity()
+        operation = next(op for op in value["operations"] if op["id"] == "restart")
+        limits = operation["limits"]
+        samples = [{"elapsed_seconds": i, **limits, "rss_bytes": size} for i, size in enumerate((10, 0, 12))]
+        operation["resources"] = self.lines("restart.jsonl", samples)
+        acceptance.check_capacity(self.root, value, "capacity-ha")
+        samples[1]["allocated_disk_bytes"] += 1
+        operation["resources"] = self.lines("restart.jsonl", samples)
+        with self.assertRaisesRegex(ValueError, "exceeds admitted limit"):
+            acceptance.check_capacity(self.root, value, "capacity-ha")
+        samples[1]["allocated_disk_bytes"] -= 1
+        for index in (0, 2):
+            samples[index]["rss_bytes"] = 0
+            operation["resources"] = self.lines("restart.jsonl", samples)
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, "multiple live RSS"):
                 acceptance.check_capacity(self.root, value, "capacity-ha")
 
     def test_soak_requires_real_full_interval_unbroken_workload_and_maintenance(self):
@@ -807,6 +862,18 @@ class AcceptanceTests(unittest.TestCase):
                 output.addfile(entry, io.BytesIO(b"x") if entry.isfile() else None)
             with self.subTest(change=change), self.assertRaises(ValueError):
                 acceptance.archive_inventory(archive)
+
+    def test_runner_adapters_forward_to_the_registered_verifier(self):
+        special = {"benchmark-matrix": "run_benchmark_matrix_owned",
+                   "observability": "run_installed_observability"}
+        inputs = tuple(object() for _ in range(6))
+        for kind, adapter in acceptance.DOMAIN_ADAPTERS.items():
+            if kind in {"repeatable-assembly", "dependency-review"}:
+                continue
+            module = special.get(kind, "run_" + kind.replace("-", "_"))
+            with self.subTest(kind=kind), patch(module + ".verify_domain") as verify:
+                self.assertIs(adapter(*inputs), verify.return_value)
+                verify.assert_called_once_with(*inputs)
 
     def test_only_domains_with_a_real_runner_are_registered(self):
         self.assertEqual(set(acceptance.DOMAIN_ADAPTERS),

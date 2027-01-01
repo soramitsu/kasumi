@@ -562,7 +562,7 @@ fn parse_query(rest: &[String], input: &JsonInput) -> Result<DataCommand> {
             all: !options.is_empty(),
         });
     }
-    let Some((collection, mut rest)) = rest.split_first() else {
+    let Some((collection, options)) = rest.split_first() else {
         bail!("query takes <collection> or --json <query>");
     };
     ensure!(
@@ -571,60 +571,34 @@ fn parse_query(rest: &[String], input: &JsonInput) -> Result<DataCommand> {
     );
     let mut query = QueryRequest::new(collection.clone());
     let mut all = false;
-    if let Some((filter, tail)) = rest.split_first()
-        && !filter.starts_with("--")
-    {
+    let mut options = options.iter().peekable();
+    if let Some(filter) = options.next_if(|arg| !arg.starts_with("--")) {
         let filter: Filter = input.parse(filter).context("invalid filter")?;
         query = query.filter(filter);
-        rest = tail;
     }
-    while let Some((flag, tail)) = rest.split_first() {
-        let mut value = |name: &str| -> Result<&String> {
-            let (value, tail) = tail
-                .split_first()
-                .with_context(|| format!("{name} needs a value"))?;
-            rest = tail;
-            Ok(value)
+    while let Some(flag) = options.next() {
+        let mut value = || {
+            options
+                .next()
+                .with_context(|| format!("{flag} needs a value"))
         };
         match flag.as_str() {
             "--sort" => {
-                let field = value("--sort")?;
                 query.sort.push(
-                    serde_json::from_value::<Sort>(Value::String(field.clone()))
+                    serde_json::from_value::<Sort>(Value::String(value()?.clone()))
                         .context("invalid sort key")?,
                 );
             }
-            "--select" => {
-                let field = value("--select")?.clone();
-                query.select.push(field);
-            }
-            "--limit" => {
-                let limit = value("--limit")?;
-                query.limit = Some(limit.parse().context("--limit needs a number")?);
-            }
+            "--select" => query.select.push(value()?.clone()),
+            "--limit" => query.limit = Some(value()?.parse().context("--limit needs a number")?),
             "--search" => {
-                let index = value("--search")?.clone();
-                let text = {
-                    let (text, tail) = rest
-                        .split_first()
-                        .context("--search needs <index> <text>")?;
-                    rest = tail;
-                    text.clone()
-                };
+                let index = value()?;
+                let text = options.next().context("--search needs <index> <text>")?;
                 query.search = Some(TextSearch::new(index, text));
             }
-            "--allow-scan" => {
-                query.allow_scan = true;
-                rest = tail;
-            }
-            "--seek" => {
-                query.paging = Paging::Seek;
-                rest = tail;
-            }
-            "--all" => {
-                all = true;
-                rest = tail;
-            }
+            "--allow-scan" => query.allow_scan = true,
+            "--seek" => query.paging = Paging::Seek,
+            "--all" => all = true,
             other => bail!("unknown query option `{other}`"),
         }
     }
@@ -641,12 +615,13 @@ fn parse_write(command: &str, rest: &[String], input: &JsonInput) -> Result<Data
         "{command} takes <collection> <id>{}",
         if command == "delete" { "" } else { " <json>" }
     );
-    let (arguments, mut options) = rest.split_at(positional);
+    let (arguments, options) = rest.split_at(positional);
+    let mut options = options.iter();
     let mut expected = Precondition::Any;
     let mut key = None;
-    while let Some((flag, tail)) = options.split_first() {
-        let (value, tail) = tail
-            .split_first()
+    while let Some(flag) = options.next() {
+        let value = options
+            .next()
             .with_context(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--if" => {
@@ -664,7 +639,6 @@ fn parse_write(command: &str, rest: &[String], input: &JsonInput) -> Result<Data
             "--key" => key = Some(value.clone()),
             other => bail!("unknown {command} option `{other}`"),
         }
-        options = tail;
     }
     let (collection, id) = (arguments[0].clone(), arguments[1].clone());
     let mutation = match command {
@@ -1138,24 +1112,20 @@ pub(crate) async fn answer(base: &Session, timeout: Duration, line: &str) -> (Va
         execute(command, &session).await
     })
     .await;
-    let (document, status) = match outcome {
-        Ok(document) => (document, 0),
-        Err(failure) => (failure.document(), failure.class.exit_code()),
-    };
-    // A transport failure may have broken the kept connection; the next request
-    // connects again rather than reusing it.
-    if [
-        ErrorClass::Internal,
-        ErrorClass::Unavailable,
-        ErrorClass::Uncertain,
-    ]
-    .iter()
-    .any(|class| class.exit_code() == status)
-        && let Some(shared) = &base.shared
-    {
-        shared.reset();
+    match outcome {
+        Ok(document) => (request.id, document, 0),
+        Err(failure) => {
+            // A transport failure may have broken the kept connection.
+            if matches!(
+                failure.class,
+                ErrorClass::Internal | ErrorClass::Unavailable | ErrorClass::Uncertain
+            ) && let Some(shared) = &base.shared
+            {
+                shared.reset();
+            }
+            (request.id, failure.document(), failure.class.exit_code())
+        }
     }
-    (request.id, document, status)
 }
 
 /// One answered request: its id, the command's exit status and its document.
@@ -1653,6 +1623,9 @@ mod tests {
             ("query docs --sort amount", "invalid sort key"),
             ("query docs {\"status\":\"open\"}", "invalid filter"),
             ("query docs --limit many", "--limit needs a number"),
+            ("query docs --select", "--select needs a value"),
+            ("query docs --search", "--search needs a value"),
+            ("query docs --search body", "--search needs <index> <text>"),
             ("query docs --frobnicate", "unknown query option"),
             ("query --json", "query --json takes"),
             ("query --json {} --sort /n", "query --json takes"),
@@ -1676,6 +1649,7 @@ mod tests {
             ),
             ("put docs a", "put takes"),
             ("put docs a {} --if later", "--if takes"),
+            ("put docs a {} --key", "--key needs a value"),
             ("patch docs a {} --if absent", "--if takes"),
             ("put docs a {broken", "invalid JSON argument"),
             ("collections extra", "takes no arguments"),

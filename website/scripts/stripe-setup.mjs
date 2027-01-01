@@ -15,7 +15,7 @@
 import { pathToFileURL } from "node:url";
 import { stripeClient, StripeError } from "../lib/stripe.js";
 import { LOOKUP_PREFIX, checkoutPrices, loadPlans, productId, text } from "../lib/plans.js";
-import { isSimpleRecurring } from "../lib/checkout.js";
+import { canReusePrice } from "../lib/checkout.js";
 
 export async function planChanges(stripe, plans, { taxCode = plans.stripeTaxCode } = {}) {
   const wanted = checkoutPrices(plans);
@@ -55,21 +55,13 @@ export async function planChanges(stripe, plans, { taxCode = plans.stripeTaxCode
   }
 
   // Prices: one per tier × currency × interval, addressed by lookup key.
-  const keep = new Set();
-  const archiving = new Set();
+  const handled = new Set();
   for (const price of wanted) {
     const found = await stripe.get("/v1/prices", { lookup_keys: [price.lookupKey], limit: 1 });
     const current = found.data?.[0];
-    const same =
-      current &&
-      current.active &&
-      isSimpleRecurring(current, price) &&
-      (typeof current.product === "string" ? current.product : current.product?.id) === productId(price.tier) &&
-      current.metadata?.kasumi_tier === price.tier;
-    if (same) {
-      keep.add(current.id);
-      continue;
-    }
+    // Active lookup-key holders are either kept or archived below.
+    if (current?.active) handled.add(current.id);
+    if (canReusePrice(current, price)) continue;
     actions.push({
       kind: "create-price",
       lookupKey: price.lookupKey,
@@ -89,7 +81,6 @@ export async function planChanges(stripe, plans, { taxCode = plans.stripeTaxCode
     });
     if (current?.active) {
       actions.push({ kind: "archive-price", id: current.id, lookupKey: price.lookupKey });
-      archiving.add(current.id);
     }
   }
 
@@ -105,9 +96,9 @@ export async function planChanges(stripe, plans, { taxCode = plans.stripeTaxCode
       if (!(err instanceof StripeError) || err.status !== 404) throw err;
     }
     for (const p of active) {
-      if (keep.has(p.id) || archiving.has(p.id)) continue;
+      if (handled.has(p.id)) continue;
       actions.push({ kind: "archive-price", id: p.id, lookupKey: p.lookup_key || "(none)" });
-      archiving.add(p.id);
+      handled.add(p.id);
     }
   }
 

@@ -16,7 +16,7 @@ use anyhow::{Context, Result, ensure};
 use kasumi_store::{InspectedAuditDependency, StoragePurpose, TenantStore};
 use kasumi_types::{AuditArchiveLink, AuditArchiveReference, MAX_AUDIT_SEGMENT_BYTES, TenantState};
 use sha2::{Digest, Sha256};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 const MAGIC: &[u8; 8] = b"KASUMID1";
 /// A standalone group's own snapshot: the logical state, with its archive chain
@@ -440,17 +440,125 @@ impl Decoder<'_> {
 /// Verify both framing layers and their actual typed counts/digests with fixed
 /// buffers. No JSON DTO or aggregate permanent history is allocated here.
 pub(super) fn inspect(reader: &mut dyn Read) -> Result<crate::snapshot_codec::StreamSummary> {
-    inspect_form(reader, false)
+    inspect_form(reader, false).map(|(summary, _)| summary)
 }
 pub(crate) fn inspect_reopening(
     reader: &mut dyn Read,
 ) -> Result<crate::snapshot_codec::StreamSummary> {
-    inspect_form(reader, true)
+    inspect_form(reader, true).map(|(summary, _)| summary)
 }
+
+/// Positions within an inspected, transported bundle. LogicalReader proves
+/// fixed-size records except for the final short one. Never derive a class
+/// position from the aggregate bundle length, which includes the archive.
+#[derive(Clone, Copy)]
+pub(crate) struct InstallFrames {
+    first: u64,
+    bytes: u64,
+}
+
+impl InstallFrames {
+    pub(crate) fn inspect(
+        image: &kasumi_store::SnapshotImage,
+    ) -> Result<(crate::snapshot_codec::StreamSummary, Self)> {
+        ensure!(image.is_stored(), "install requires a pinned bundle");
+        inspect_form(&mut image.reader(), false)
+    }
+
+    pub(crate) fn bytes(self) -> u64 {
+        self.bytes
+    }
+
+    /// Resolve a logical record during validation without copying the
+    /// bundle to scratch. The image reader itself traverses the outer Raft
+    /// framing and checks the pinned root's access on every read.
+    pub(crate) fn read_at(
+        self,
+        image: &kasumi_store::SnapshotImage,
+        mut position: u64,
+        mut output: &mut [u8],
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        ensure!(
+            position
+                .checked_add(u64::try_from(output.len())?)
+                .is_some_and(|end| end <= self.bytes),
+            "install record outside logical payload"
+        );
+        let mut reader = image.reader();
+        while !output.is_empty() {
+            check()?;
+            let ordinal = position / CHUNK as u64;
+            let within = position % CHUNK as u64;
+            let length = (self.bytes - (position - within)).min(CHUNK as u64);
+            let offset = ordinal
+                .checked_mul(CHUNK as u64 + 9)
+                .and_then(|delta| self.first.checked_add(delta))
+                .context("install frame offset overflow")?;
+            reader.seek(SeekFrom::Start(offset))?;
+            let mut header = [0u8; 9];
+            reader.read_exact(&mut header)?;
+            ensure!(
+                header[0] == LOGICAL && header[1..] == length.to_be_bytes(),
+                "install logical frame differs"
+            );
+            reader.seek(SeekFrom::Current(i64::try_from(within)?))?;
+            let take = output.len().min(usize::try_from(length - within)?);
+            reader.read_exact(&mut output[..take])?;
+            position += u64::try_from(take)?;
+            output = &mut output[take..];
+        }
+        Ok(())
+    }
+
+    /// Replay just the logical stream from the same already verified root.
+    /// Staging starts only after the enclosing bundle, state and custody
+    /// have all passed verification. It never selects an object or cursor.
+    pub(crate) fn visit_documents(
+        self,
+        image: &kasumi_store::SnapshotImage,
+        expected: &crate::snapshot_codec::StreamSummary,
+        mut visit: impl FnMut(&kasumi_types::Document) -> Result<()>,
+    ) -> Result<()> {
+        use crate::snapshot_codec::Record;
+        let mut reader = image.reader();
+        reader.seek(SeekFrom::Start(self.first))?;
+        let mut decoder = Decoder {
+            reader: &mut reader,
+            digest: Sha256::new(),
+            counts: Counts::default(),
+        };
+        let mut logical = LogicalReader {
+            decoder: &mut decoder,
+            buffer: Vec::with_capacity(CHUNK),
+            offset: 0,
+            short: false,
+            ended: false,
+        };
+        let actual = crate::snapshot_codec::visit::<anyhow::Error>(&mut logical, |_, record| {
+            match record {
+                Record::Document(_, document) => visit(&document)?,
+                Record::ChangeItem(_, _, change) => {
+                    if let Some(document) = change.document {
+                        visit(&document)?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        ensure!(
+            logical.ended && &actual == expected && actual.bytes == self.bytes,
+            "replayed install framing differs"
+        );
+        Ok(())
+    }
+}
+
 fn inspect_form(
     reader: &mut dyn Read,
     reopen: bool,
-) -> Result<crate::snapshot_codec::StreamSummary> {
+) -> Result<(crate::snapshot_codec::StreamSummary, InstallFrames)> {
     let mut decoder = Decoder {
         reader,
         digest: Sha256::new(),
@@ -498,7 +606,15 @@ fn inspect_form(
         decoder.finish()?.logical_bytes == summary.bytes,
         "snapshot logical framed bytes differ"
     );
-    Ok(summary)
+    Ok((
+        summary,
+        InstallFrames {
+            // The magic, encoded purpose length and bounded purpose precede
+            // the first logical record header.
+            first: MAGIC.len() as u64 + 8 + u64::try_from(length)?,
+            bytes: summary.bytes,
+        },
+    ))
 }
 
 struct LogicalReader<'a, 'b> {
@@ -559,7 +675,39 @@ pub(super) fn read_reopening(
     reader: &mut dyn Read,
     rows: &crate::snapshot_codec::ReopenRows<'_>,
 ) -> std::result::Result<Generation, kasumi_store::ScratchOperationFailure> {
-    read_inner(engine, baseline, reader, None, true, Some(rows), &|| Ok(()))
+    read_inner(
+        engine,
+        baseline,
+        reader,
+        None,
+        true,
+        Some(crate::snapshot_codec::RestoreRows::Reopen(rows)),
+        &|| Ok(()),
+    )
+}
+
+pub(super) fn read_install(
+    engine: &TenantEngine,
+    baseline: &ValidationBaseline<'_>,
+    image: &kasumi_store::SnapshotImage,
+    summary: &crate::snapshot_codec::StreamSummary,
+    frames: InstallFrames,
+) -> std::result::Result<Generation, kasumi_store::ScratchOperationFailure> {
+    read_inner(
+        engine,
+        baseline,
+        &mut image.reader(),
+        Some(*summary),
+        false,
+        Some(crate::snapshot_codec::RestoreRows::Install(
+            crate::snapshot_codec::IndexedRows {
+                image,
+                summary,
+                install: Some(frames),
+            },
+        )),
+        &|| Ok(()),
+    )
 }
 
 pub(super) fn read_checked(
@@ -579,7 +727,7 @@ fn read_inner(
     reader: &mut dyn Read,
     expected: Option<crate::snapshot_codec::StreamSummary>,
     reopen: bool,
-    rows: Option<&crate::snapshot_codec::ReopenRows<'_>>,
+    rows: Option<crate::snapshot_codec::RestoreRows<'_>>,
     check: &(dyn Fn() -> anyhow::Result<()> + Send + Sync),
 ) -> std::result::Result<Generation, kasumi_store::ScratchOperationFailure> {
     let (store, mut decoder, source, form) =
@@ -1197,6 +1345,20 @@ mod tests {
             .map(|reference| 9 + reference.ciphertext_bytes)
             .sum();
         assert_eq!(embedded.len() as u64 - local.len() as u64, archived);
+        // At this scratch limit the logical state fits the single-encode
+        // budget. Only the embedded chain pushes the snapshot over it,
+        // including the last byte of archive framing.
+        {
+            let generation = source.generation().unwrap();
+            let logical = generation.encoded_snapshot_bytes().unwrap();
+            let boundary = 4 * (logical + archived);
+            let streams =
+                |by_reference, scratch| generation.stream_snapshot(by_reference, scratch).unwrap();
+            assert!(!streams(false, boundary));
+            assert!(streams(false, boundary - 1));
+            assert!(!streams(true, boundary - 1));
+            assert!(streams(true, 4 * logical - 1));
+        }
         // It is never installed: not as a Raft install, not as a transported
         // snapshot's validation, and not on a node whose cache lacks the chain.
         let before = target.generation().unwrap().state.audit_retention.clone();

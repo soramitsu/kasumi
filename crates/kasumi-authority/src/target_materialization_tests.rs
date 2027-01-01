@@ -283,8 +283,60 @@ struct MaterialFixture {
     target_files: std::sync::Mutex<BTreeSet<u64>>,
     target_nodes: std::sync::Mutex<BTreeMap<u64, NodeStore>>,
     target_start_timeout_ms: u64,
+    /// Scratch left to each target start when the source holds bulk documents.
+    start_scratch: Option<u64>,
+}
+/// Together these make one image larger than `BULK_START_SCRATCH`.
+const BULK_DOCUMENTS: usize = 32;
+const BULK_SCRATCH: u64 = 96 << 20;
+const BULK_START_SCRATCH: u64 = 22 << 20;
+
+fn bulk_body(index: usize) -> serde_json::Value {
+    let text: String = (0..16)
+        .map(|part| format!("b{index:03x}{part:04x}").repeat(6 << 10))
+        .collect();
+    serde_json::json!({"payload":text})
 }
 impl MaterialFixture {
+    /// Fill the target's scratch disk until less than one image copy is left,
+    /// as a node restoring more data than its scratch limit would see.
+    fn hold_scratch(
+        &self,
+        id: u64,
+        stores: &TenantStorageSet,
+    ) -> Option<kasumi_store::EncryptedSpool> {
+        let left = self.start_scratch?;
+        let disk = &self.physical[&id].scratch;
+        let manifest = stores
+            .application()
+            .get("engine.bootstrap", b"manifest")
+            .unwrap()
+            .unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(manifest.as_bytes()).unwrap();
+        let sample = disk.snapshot();
+        let bytes = sample
+            .max_bytes
+            .checked_sub(sample.charged_bytes)
+            .and_then(|free| free.checked_sub(left))
+            .unwrap();
+        let mut held = kasumi_store::EncryptedSpool::new(disk, bytes).unwrap();
+        held.reserve(bytes).unwrap();
+        let image = manifest["bytes"].as_u64().unwrap();
+        assert!(!kasumi_store::EncryptedSpool::fits_budget(disk, image).unwrap());
+        Some(held)
+    }
+    fn assert_bulk_documents(&self, database: &kasumi_engine::Database) {
+        if self.start_scratch.is_none() {
+            return;
+        }
+        let generation = database.engine().generation().unwrap();
+        for index in [0, BULK_DOCUMENTS - 1] {
+            let id = format!("bulk-{index:02}");
+            let document =
+                kasumi_engine::test_utils::fixture_document(&generation, "history", &id).unwrap();
+            assert_eq!(document.body, bulk_body(index));
+        }
+    }
     fn reserve_dispatch(
         &self,
         journal: &Arc<kasumi_engine::TargetJournal>,
@@ -330,11 +382,9 @@ impl MaterialFixture {
         Self::with_replay_observation(false).await
     }
     async fn with_replay_observation(observe: bool) -> Self {
-        let control = ControlFixture::new();
-        let mut issuer = control.issuer().await;
-        if observe {
-            issuer.replayed_unknown_replies = Some(Mutex::default());
-        }
+        Self::with_source(observe, false).await
+    }
+    async fn with_source(observe: bool, bulk: bool) -> Self {
         let source_physical = PhysicalFixture::new().unwrap();
         let node = source_physical
             .create_new(source_physical.path("source.kv"), Uuid::new_v4())
@@ -359,6 +409,7 @@ impl MaterialFixture {
             scopes: BTreeSet::from([Action::Admin, Action::Read, Action::Write]),
             authorization: RequestAuthorization::service_identity(),
         };
+        let source_store = stores.application().clone();
         let source_db = kasumi_engine::open_local(
             stores,
             Policy {
@@ -404,6 +455,26 @@ impl MaterialFixture {
             )
             .await
             .unwrap();
+        let bulk_documents = if bulk { BULK_DOCUMENTS } else { 0 };
+        for index in 0..bulk_documents {
+            let id = format!("bulk-{index:02}");
+            source_db
+                .mutate(
+                    context.clone(),
+                    MutationBatch {
+                        idempotency_key: id.clone(),
+                        read_set: vec![],
+                        operations: vec![Mutation::Put {
+                            collection: "history".into(),
+                            id,
+                            expected: Precondition::Absent,
+                            body: bulk_body(index),
+                        }],
+                    },
+                )
+                .await
+                .unwrap();
+        }
         let destination = Arc::new(
             FilesystemBackupDestination::new(
                 source_physical.path("backups"),
@@ -412,10 +483,55 @@ impl MaterialFixture {
             )
             .unwrap(),
         );
-        let checkpoint = source_db
-            .backup_checkpoint(context, destination.as_ref(), uuid::Uuid::new_v4())
+        let session = Uuid::new_v4();
+        let publish =
+            || source_db.backup_checkpoint(context.clone(), destination.as_ref(), session);
+        let first = match publish().await {
+            Ok(proof) => Some(proof),
+            Err(failure)
+                if failure.operation_error().is_some_and(|error| {
+                    error.code == ErrorCode::UnknownOutcome && !error.has_physical_source()
+                }) =>
+            {
+                eprintln!(
+                    "uncertain source backup {session}: {failure:?}, admission {:?}",
+                    source_admission.snapshot()
+                );
+                None
+            }
+            Err(failure) => panic!("source backup {session} failed: {failure:?}"),
+        };
+        // An expired proposal waiter can leave the completion audit applied.
+        // Never replace the session or start over if its intent is absent.
+        // The replay cases also exercise this path after a known completion.
+        let checkpoint = match first {
+            Some(proof) if !observe => proof,
+            original => tokio::time::timeout(FIXTURE_OBSERVATION_WINDOW, async {
+                while source_db.fixture_running_proposals() != 0 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let verified = source_store
+                    .verify_backup_session(destination.as_ref(), session)
+                    .await
+                    .unwrap()
+                    .expect("original backup intent missing");
+                let intent = verified.intent();
+                assert_eq!(intent.session_id, session);
+                assert_eq!(intent.tenant, context.tenant);
+                assert_eq!(intent.principal, context.principal);
+                assert_eq!(intent.request_id, context.request_id);
+                drop(verified);
+                let proof = publish().await.expect("verify original source backup");
+                if let Some(prior) = original {
+                    assert_eq!(prior.checkpoint(), proof.checkpoint());
+                }
+                proof
+            })
             .await
-            .unwrap();
+            .expect("original source backup did not settle"),
+        };
+        assert_eq!(checkpoint.backup_id(), session);
+        drop(source_store);
         let target = RecoveryTarget {
             incarnation: Uuid::new_v4(),
             nodes: nodes(),
@@ -426,6 +542,13 @@ impl MaterialFixture {
         security.shutdown().await.unwrap();
         drop(security);
         node.shutdown().await.unwrap();
+        // Issuer consensus is first needed for enrollment. Keep its three
+        // voters out of the independent standalone backup's lifetime.
+        let control = ControlFixture::new();
+        let mut issuer = control.issuer().await;
+        if observe {
+            issuer.replayed_unknown_replies = Some(Mutex::default());
+        }
         let source_id = Uuid::parse_str(&target.checkpoint.source_incarnation).unwrap();
         super::activation_gate_tests::exact_administrative(
             &issuer,
@@ -500,8 +623,16 @@ impl MaterialFixture {
             target_files: Default::default(),
             target_nodes: Default::default(),
             target_start_timeout_ms: 60_000,
+            start_scratch: bulk.then_some(BULK_START_SCRATCH),
             physical: (1..=3)
-                .map(|id| (id, PhysicalFixture::new().unwrap()))
+                .map(|id| {
+                    let physical = if bulk {
+                        PhysicalFixture::with_scratch_limit(BULK_SCRATCH)
+                    } else {
+                        PhysicalFixture::new()
+                    };
+                    (id, physical.unwrap())
+                })
                 .collect(),
             _source_physical: source_physical,
         }
@@ -1265,6 +1396,7 @@ impl MaterialFixture {
             let (scope, stores, audit) = self.phase(id, phase).await;
             let operation = scope.begin_operation(self.target_start_timeout_ms).unwrap();
             let (startup, initial_start) = self.initial_start(id, phase, &input).await;
+            let held = self.hold_scratch(id, &stores);
             let owner = open_target_replica(
                 &operation,
                 stores.clone(),
@@ -1280,6 +1412,8 @@ impl MaterialFixture {
             )
             .await
             .unwrap();
+            self.assert_bulk_documents(owner.database());
+            drop(held);
             if let Some(start) = &initial_start {
                 let verified = ControlTrust::install(self.control.root.clone())
                     .unwrap()
@@ -1358,14 +1492,14 @@ async fn current_target(targets: &[RunningTarget]) -> usize {
     .unwrap()
 }
 
-async fn elect_original_target(target: &RunningTarget) {
+async fn elect_original_target(targets: &[RunningTarget], target: &RunningTarget) {
     let database = target.owner.database();
     let group = database.raft_group();
-    // Restore this selected physical member's quorum role without replacing
-    // its original phase owner or operation deadline. Under load an election
-    // and its barrier can take longer than one fixed attempt budget; the
-    // operation's own deadline still bounds every loop below.
+    // Forcing a new term every 300 ms can invalidate votes still in flight.
+    // Wait for the incumbent to replicate its log to this exact candidate
+    // before allowing its heartbeat lease to expire.
     tokio::time::timeout(FIXTURE_OBSERVATION_WINDOW, async {
+        let mut peers = None;
         loop {
             target.operation.check().unwrap();
             let metrics = group.raft().metrics().borrow().clone();
@@ -1374,27 +1508,63 @@ async fn elect_original_target(target: &RunningTarget) {
                     let after = group.raft().metrics().borrow().clone();
                     if after.current_leader == Some(target.id)
                         && after.current_term == metrics.current_term
+                        && targets.iter().all(|t| {
+                            let observed = t.owner.database().raft_group().metrics();
+                            observed.current_term == after.current_term
+                                && observed.current_leader == Some(target.id)
+                        })
                     {
                         break;
                     }
                 }
-            } else {
-                group.raft().trigger().elect().await.unwrap();
+            } else if peers.is_none()
+                && let Some(leader) = metrics.current_leader
+            {
+                let incumbent = targets.iter().find(|t| t.id == leader).unwrap();
+                let current = incumbent.owner.database().raft_group().metrics();
+                if current.current_leader == Some(leader)
+                    && current.current_term == metrics.current_term
+                    && current.last_log_index.is_some()
+                    && current
+                        .replication
+                        .as_ref()
+                        .and_then(|r| r.get(&target.id))
+                        .and_then(Option::as_ref)
+                        .is_some_and(|matched| Some(matched.index) == current.last_log_index)
+                {
+                    let mut timers = kasumi_engine::test_utils::FollowerElectionTimers::hold(
+                        targets.iter().map(|t| t.owner.database()),
+                        target.id,
+                    );
+                    timers.pause_heartbeats();
+                    peers = Some(timers);
+                }
             }
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("original target member did not regain fixture leadership");
+    .unwrap_or_else(|_| {
+        panic!(
+            "target {} did not regain fixture leadership: {:?}",
+            target.id,
+            targets
+                .iter()
+                .map(|t| t.owner.database().raft_group().metrics().to_string())
+                .collect::<Vec<_>>()
+        )
+    });
+    target.operation.check().unwrap();
 }
 
 async fn exact_target_completion(
+    targets: &[RunningTarget],
     target: &RunningTarget,
     input: &kasumi_types::TargetCompletionInput,
 ) -> kasumi_engine::VerifiedTargetCompletion {
     loop {
         target.operation.check().unwrap();
-        elect_original_target(target).await;
+        elect_original_target(targets, target).await;
         match target
             .owner
             .database()
@@ -1415,13 +1585,14 @@ async fn exact_target_completion(
 }
 
 async fn exact_target_activation(
+    targets: &[RunningTarget],
     target: &RunningTarget,
     receipt: &kasumi_serving::SignedAuthorityReceipt,
 ) -> kasumi_engine::VerifiedTargetActivation {
     let database = target.owner.database();
     loop {
         target.operation.check().unwrap();
-        elect_original_target(target).await;
+        elect_original_target(targets, target).await;
         match database
             .activate_target(&target.operation, receipt.clone())
             .await
@@ -1448,6 +1619,7 @@ async fn exact_target_activation(
 }
 
 async fn exact_target_inspection(
+    targets: &[RunningTarget],
     target: &RunningTarget,
     signer: &TargetSigner,
     input: &TargetInspectionInput,
@@ -1460,7 +1632,7 @@ async fn exact_target_inspection(
     tokio::time::timeout(FIXTURE_OBSERVATION_WINDOW, async {
         loop {
             target.operation.check().unwrap();
-            elect_original_target(target).await;
+            elect_original_target(targets, target).await;
             let mut observed_term = group.raft().metrics().borrow().current_term;
             let result = async {
                 let proof = database
@@ -1945,7 +2117,7 @@ async fn three_actual_materializations_initialize_and_commit_completion_with_res
     let selected = &targets[index];
     // Selection is only an observation of leadership. Recover this same phase
     // and operation if leadership changes before its completion is acknowledged.
-    let proof = exact_target_completion(selected, &initial_complete(&input)).await;
+    let proof = exact_target_completion(&targets, selected, &initial_complete(&input)).await;
     let signed = f.signers[&selected.id]
         .sign_completed(&proof, &selected.operation)
         .await
@@ -1957,7 +2129,7 @@ async fn three_actual_materializations_initialize_and_commit_completion_with_res
         f.target.checkpoint
     );
     assert!(first.revision > f.target.checkpoint.revision);
-    let again = exact_target_completion(selected, &initial_complete(&input)).await;
+    let again = exact_target_completion(&targets, selected, &initial_complete(&input)).await;
     assert_eq!(again.observation().fact, first);
     drop(again);
     drop(proof);
@@ -2004,16 +2176,25 @@ mod serving_tests;
 
 #[tokio::test]
 async fn exact_actual_completion_is_required_for_issuer_and_target_activation() {
-    Box::pin(exercise_target_activation(false)).await;
+    let f = MaterialFixture::with_replay_observation(true).await;
+    Box::pin(exercise_target_activation(f, false)).await;
+}
+
+/// Every replicated start of a restored target, first membership, completion,
+/// activation and ordinary serving, reads an image its scratch disk cannot copy.
+#[tokio::test]
+async fn restored_target_starts_when_its_image_does_not_fit_in_scratch() {
+    let f = MaterialFixture::with_source(true, true).await;
+    Box::pin(exercise_target_activation(f, false)).await;
 }
 
 #[tokio::test]
 async fn activated_target_keeps_operational_suspension_and_membership_across_restart() {
-    Box::pin(exercise_target_activation(true)).await;
+    let f = MaterialFixture::with_replay_observation(true).await;
+    Box::pin(exercise_target_activation(f, true)).await;
 }
 
-async fn exercise_target_activation(maintenance: bool) {
-    let mut f = MaterialFixture::with_replay_observation(true).await;
+async fn exercise_target_activation(mut f: MaterialFixture, maintenance: bool) {
     // This positive integration case opens three encrypted replicas sequentially
     // before activation and restart proof. Bound the original setup operations
     // for that work with the API maximum, so a loaded host's re-elections stay
@@ -2034,7 +2215,7 @@ async fn exercise_target_activation(maintenance: bool) {
     let index = current_target(&targets).await;
     // Leadership may change after selection. Resolve the same original phase
     // through the existing helper before using its proof for activation.
-    let proof = exact_target_completion(&targets[index], &initial_complete(&input)).await;
+    let proof = exact_target_completion(&targets, &targets[index], &initial_complete(&input)).await;
     let signed = f.signers[&targets[index].id]
         .sign_completed(&proof, &targets[index].operation)
         .await
@@ -2211,7 +2392,14 @@ async fn exercise_target_activation(maintenance: bool) {
             &f.writer(&journal),
         )
         .unwrap();
-    let completed = exact_target_activation(selected, &accepted_signed).await;
+    if maintenance {
+        // Exercise real loss of leadership after the journal binds the
+        // original phase. Activation must return to this same physical owner.
+        let challenger = &targets[(index + 1) % targets.len()];
+        assert_ne!(challenger.id, selected.id);
+        elect_original_target(&targets, challenger).await;
+    }
+    let completed = exact_target_activation(&targets, selected, &accepted_signed).await;
     assert_eq!(
         completed.fact().issuer_receipt_sha256,
         accepted.digest().unwrap()
@@ -2501,7 +2689,7 @@ async fn expired_completion_with_missing_journal_recovers_only_exact_inspection_
     let index = current_target(&targets).await;
     // Leadership can change after selection. Recover this original permanent
     // completion phase without replacing its operation or extending its lifetime.
-    let proof = exact_target_completion(&targets[index], &initial_complete(&input)).await;
+    let proof = exact_target_completion(&targets, &targets[index], &initial_complete(&input)).await;
     let original = proof.observation().fact.clone();
     // Do not sign or publish any completion acknowledgement. Only actual target
     // consensus state survives; no independent journal supplies success.
@@ -2589,8 +2777,13 @@ async fn expired_completion_with_missing_journal_recovers_only_exact_inspection_
     let mut wrong = inspection_input.clone();
     wrong.quorum.origin_sha256 = "aa".repeat(32);
     assert!(db.inspect_target(&selected.operation, wrong).await.is_err());
-    let (observed, signed) =
-        exact_target_inspection(selected, &f.signers[&selected.id], &inspection_input).await;
+    let (observed, signed) = exact_target_inspection(
+        &targets,
+        selected,
+        &f.signers[&selected.id],
+        &inspection_input,
+    )
+    .await;
     assert_eq!(observed.observation().completion, original);
     assert_eq!(
         observed.observation().completion.completion_intent,
