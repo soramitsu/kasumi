@@ -153,6 +153,16 @@ The tenant policy grants `application` read and write and `administrator` read, 
 
 Administer the tenant through the operator profile, for example `kasumictl --profile /var/lib/kasumi/profiles/operator.json create-collection invoices.json`. `kasumictl --profile` selects administration for an administrative command and the data CLI for any other; `--config <client.json>` still takes an explicit admin client file.
 
+### Memory check before upgrading
+
+Run the new `kasumid check-config` on the installed configuration. The disk
+name index uses additional memory, especially with the earlier limits of
+one million files and one million subdirectories. Follow the
+[upgrade sizing guidance](admission.md#upgrade-checks-for-existing-installations)
+if the command warns about the fixed admission budget. Verify that actual
+usage fits any lower disk limits and that the machine supports the revised
+memory budget before restarting.
+
 ### Client certificate admission
 
 A new installation's native and administrative listeners admit a client certificate only if the installation CA issued it (chain, validity and client-authentication usage, as before) and its SHA-256 pin is listed in `tls/client-pins.json`. Both listeners name that file as `client_certificate_pins` in `kasumi.json`; the installer lists the three generated client certificates under their names (`client`, `operator-client`, `control-client`). An unlisted certificate fails the TLS handshake before any request is read. MCP takes no client certificate and is unaffected.

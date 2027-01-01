@@ -156,6 +156,31 @@ fn holds(available: u64, fixed: u64, per_group: u64) -> usize {
         .saturating_sub(1)
 }
 
+/// Compare a fixed standalone budget with what a fresh install would
+/// allocate for these exact disk limits. An upgrade keeps the old budget
+/// even when metadata costs change. Custom payload sizes remain valid.
+pub fn admission_warning(config: &RuntimeConfig) -> anyhow::Result<Option<String>> {
+    let (DeploymentMode::Standalone, Some(configured)) =
+        (&config.mode, config.admission.max_inflight_bytes)
+    else {
+        return Ok(None);
+    };
+    let profile =
+        crate::runtime::generated_admission(&config.persistent_disk, &config.scratch_disk)?;
+    let Some(quoted) = profile
+        .max_inflight_bytes
+        .filter(|total| configured < *total)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(format!(
+        "admission.max_inflight_bytes is {configured} bytes. The current standalone profile \
+         budgets {quoted} bytes for these disk limits with 2 GiB of working space. \
+         Strict reads may be refused after startup. Review the disk limits, memory budget \
+         and high-water mark before upgrading. See docs/admission.md."
+    )))
+}
+
 /// Check a standalone configuration's roster against the limits every open
 /// group draws on, in the order a growing roster would reach them.
 /// Replicated nodes are not sized here.
@@ -340,6 +365,41 @@ mod tests {
             })
             .collect();
         config
+    }
+
+    #[test]
+    fn check_config_warns_about_fixed_pre_upgrade_budgets_without_resizing() {
+        let mut config = standalone(1);
+        assert_eq!(admission_warning(&config).unwrap(), None);
+        let disk = &mut config.persistent_disk;
+        disk.max_persistent_files = 1_000_000;
+        disk.max_persistent_subdirectories = 1_000_000;
+        disk.max_open_files = 4096;
+        disk.max_open_directories = 4096;
+        let quote = crate::runtime::generated_admission(disk, &config.scratch_disk)
+            .unwrap()
+            .max_inflight_bytes
+            .unwrap();
+        for total in [2 << 30, quote - 1] {
+            config.admission.max_inflight_bytes = Some(total);
+            let warning = admission_warning(&config).unwrap().unwrap();
+            assert!(warning.contains(&total.to_string()));
+            assert!(warning.contains(&quote.to_string()));
+            assert_eq!(config.admission.max_inflight_bytes, Some(total));
+            assert_eq!(check(&config), Ok(()));
+        }
+        for total in [None, Some(quote), Some(quote + 1)] {
+            config.admission.max_inflight_bytes = total;
+            assert_eq!(admission_warning(&config).unwrap(), None);
+        }
+        let mut replicated = crate::runtime::example_config(
+            kasumi_store::DirectoryPolicy::fixture(),
+            kasumi_store::FileAllocationPolicy::fixture(),
+        )
+        .unwrap();
+        assert_ne!(replicated.mode, DeploymentMode::Standalone);
+        replicated.admission.max_inflight_bytes = Some(2 << 30);
+        assert_eq!(admission_warning(&replicated).unwrap(), None);
     }
 
     /// The generated configuration holds Control and 63 tenants: the 64th is

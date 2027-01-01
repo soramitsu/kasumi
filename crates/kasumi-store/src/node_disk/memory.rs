@@ -17,7 +17,20 @@ const DIRECTORY_STREAM_WORKSPACE: u64 = 64 << 10;
 fn banks<V>(count: usize) -> io::Result<u64> {
     mul(2, add(fixed_map::bank_bytes::<V>(count)?, 4096)?)
 }
+fn name_index_bytes(retained: usize) -> io::Result<u64> {
+    add(ledger::Ledger::index_bytes(retained)?, 4096)
+}
+
 impl NodeDisk {
+    /// The fixed name table already charged by this fixture's persistent disk.
+    /// Keep legacy test budgets for all remaining storage and operation leases.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn fixture_name_index_bytes(path: &std::path::Path) -> anyhow::Result<u64> {
+        let config = Self::fixture_config(path)?;
+        let (retained, _) = ledger::map_limits(&config)?;
+        Ok(name_index_bytes(retained)?)
+    }
+
     pub fn required_metadata_bytes(config: &NodeDiskConfig) -> anyhow::Result<u64> {
         config.validate()?;
         let depth = u64::from(config.max_depth);
@@ -28,7 +41,7 @@ impl NodeDisk {
         // census and is also the pre-effect tombstone rebuild workspace.
         // One fixed name index is rebuilt in place from the published
         // inode bank. Charge its backing before constructing either bank.
-        let index = add(ledger::Ledger::index_bytes(retained)?, 4096)?;
+        let index = name_index_bytes(retained)?;
         let ledgers = add(banks::<AccountedInode>(retained)?, index)?;
         let custody = file::CustodySlots::required_bytes(config.max_open_files)?;
         let children = add(
@@ -149,4 +162,23 @@ impl NodeDisk {
             )?,
         )?)
     }
+}
+
+#[test]
+fn fixture_name_index_is_charged_once_beside_both_inode_banks() -> anyhow::Result<()> {
+    let path = std::path::Path::new("/fixture/node.kv");
+    let mut config = NodeDisk::fixture_config(path)?;
+    let (limit, _) = ledger::map_limits(&config)?;
+    assert_eq!(limit, 32_769);
+    let index = NodeDisk::fixture_name_index_bytes(path)?;
+    assert_eq!(index, 65_536 * (48 + 1) + 16 + 4096);
+    let metadata = NodeDisk::required_metadata_bytes(&config)?;
+    config.max_persistent_files /= 2;
+    let (smaller, _) = ledger::map_limits(&config)?;
+    assert_eq!(
+        metadata - NodeDisk::required_metadata_bytes(&config)?,
+        banks::<AccountedInode>(limit)? - banks::<AccountedInode>(smaller)?
+            + (index - name_index_bytes(smaller)?)
+    );
+    Ok(())
 }

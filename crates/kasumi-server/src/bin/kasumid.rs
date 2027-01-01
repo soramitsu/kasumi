@@ -227,7 +227,10 @@ async fn run(arguments: &[String]) -> Result<()> {
             Ok(())
         }
         [command, path] if command == "check-config" => {
-            RuntimeConfig::load(path)?;
+            let config = RuntimeConfig::load(path)?;
+            if let Some(warning) = kasumi_server::standalone_capacity::admission_warning(&config)? {
+                eprintln!("Warning: {warning}");
+            }
             println!(
                 "Configuration structure is valid; selected installed key identities are verified when their explicit operation opens them."
             );

@@ -957,11 +957,17 @@ async fn exercise_original_dispatch_after_election(f: OriginalDispatch<'_>) {
     .await;
 
     // The rest of this fixture addresses the original member as the leader.
+    // A campaign cannot displace a leader whose heartbeats keep renewing
+    // its lease. Pause the other timers only for this return election.
+    // Every member still votes and the read barrier still needs a quorum.
+    let mut timers =
+        kasumi_engine::test_utils::FollowerElectionTimers::hold(f.controls, original_id);
+    timers.pause_heartbeats();
     tokio::time::timeout(Duration::from_secs(120), async {
         loop {
             let group = original.raft_group();
             if group.metrics().current_leader != Some(original_id) {
-                let _ = group.raft().trigger().elect().await;
+                group.raft().trigger().elect().await.unwrap();
             }
             let leads = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {

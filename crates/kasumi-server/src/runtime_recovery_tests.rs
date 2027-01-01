@@ -2283,6 +2283,35 @@ impl Fixture {
             "closed callback must be observed before the original command expires");
     }
 
+    // Only after inspecting a pending dispatch that is not a loss injection,
+    // let its Resume also prepare the next phase. This saves a status probe
+    // and a released head per pair without spending extra phase steps. The
+    // next pending dispatch still goes through the fixture before execution.
+    async fn advance_to_loss(
+        &self,
+        control: &mut kasumi_client::KasumiRecoveryPool,
+        before: &RecoveryRecord,
+        remaining: &mut u16,
+    ) -> Option<RecoveryRecord> {
+        let max_steps = if before.pending_phase.is_some() && *remaining >= 2 {
+            2
+        } else {
+            1
+        };
+        *remaining -= max_steps;
+        control
+            .resume(
+                &RecoveryResume {
+                    operation_id: before.request.operation_id,
+                    max_steps,
+                },
+                Duration::from_secs(60),
+            )
+            .await
+            .ok()
+            .and_then(|next| resumed_progress(before, next))
+    }
+
     /// Drive installed Control/issuer/target services through Start and the
     /// distinct Initialize, discard each actual reply, and resolve their
     /// original accepted markers while retaining the same owned children.
@@ -2300,7 +2329,8 @@ impl Fixture {
         let (mut start_client, start_query, mut initialize_client, initialize_query) =
         tokio::time::timeout(Duration::from_secs(180), fixture_operation(|| async {
             let mut released = None;
-            for _ in 0..64 {
+            let mut remaining = 64;
+            while remaining > 0 {
                 let before = match released.take() {
                     Some(record) => record,
                     None => self.status(&mut control, "initial Start progress").await,
@@ -2401,11 +2431,7 @@ impl Fixture {
                         return (target, query, initialize_client, initialize_query);
                     }
                 }
-                released = self
-                    .step(&mut control)
-                    .await
-                    .ok()
-                    .and_then(|next| resumed_progress(&before, next));
+                released = self.advance_to_loss(&mut control, &before, &mut remaining).await;
             }
             panic!("initial Start was not reached in 64 exact phases");
         })).await.expect("installed lost-Start fixture exceeded its deadline");
@@ -2590,7 +2616,8 @@ impl Fixture {
     ) -> (kasumi_client::KasumiTargetClient, TargetInitialMembershipHistoryRequest) {
         let operation = self.request.as_ref().unwrap().operation_id;
         let mut released = None;
-        for _ in 0..16 {
+        let mut remaining = 16;
+        while remaining > 0 {
             let before = match released.take() {
                 Some(record) => record,
                 None => self.status(control, "Initialize progress").await,
@@ -2711,8 +2738,13 @@ impl Fixture {
                         // Once resolved, idle owners may drain. Require both this
                         // read and Control's continuation to work after log purge.
                         self.report_initialization_grants("callback entered").await;
-                        fixture_operation(|| self.assert_initialization_snapshot_retention(&cause))
-                            .await;
+                        // Renew the original grants while snapshotting. Each grant
+                        // retains the original credential cap, so leaving renewal
+                        // until after the probes can race the idle drain reserve.
+                        tokio::join!(
+                            fixture_operation(|| self.assert_initialization_renewal()),
+                            fixture_operation(|| self.assert_initialization_snapshot_retention(&cause)),
+                        );
                         let reads = receiver.test_marked_first_membership_reads();
                         let status = target
                             .read_initial_membership_history(&self.control_token, &query)
@@ -2781,7 +2813,6 @@ impl Fixture {
                             "status-only rejection owns no native failure"
                         );
                         drop(error);
-                        fixture_operation(|| self.assert_initialization_renewal()).await;
                         self.report_initialization_grants("callback release").await;
                     }).await;
                     let resolved = self.inspection_phase(control, phase_id).await;
@@ -2810,11 +2841,7 @@ impl Fixture {
                     return (target, query);
                 }
             }
-            released = self
-                .step(control)
-                .await
-                .ok()
-                .and_then(|next| resumed_progress(&before, next));
+            released = self.advance_to_loss(control, &before, &mut remaining).await;
         }
         panic!("Initialize was not reached in 16 exact phases");
     }

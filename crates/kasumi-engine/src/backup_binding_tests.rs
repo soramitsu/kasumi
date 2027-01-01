@@ -118,17 +118,16 @@ async fn durable() -> (
     View,
 ) {
     let directory = kasumi_store::test_utils::private_tempdir().unwrap();
-    // Snapshot decoding holds all four staging tables and their native workspaces.
-    let memory = kasumi_store::test_utils::TestDiskMemory::new(64 << 20, 64);
+    // Keep the pre-index 64 MiB limit for the four staging tables, their
+    // workspaces and all other owners. The large point decode must still fail.
+    let path = directory.path().join("persistent/node.kv");
+    let index = kasumi_store::NodeDisk::fixture_name_index_bytes(&path).unwrap();
+    let memory = kasumi_store::test_utils::TestDiskMemory::new((64 << 20) + index, 64);
     kasumi_store::private_files::create_directory(&directory.path().join("persistent")).unwrap();
     let disk = ScratchDisk::fixture(directory.path().join("scratch"), memory.clone());
-    let node = NodeStore::create_new_fixture(
-        directory.path().join("persistent/node.kv"),
-        kasumi_store::test_utils::NODE_STORE_ID,
-        memory,
-        disk,
-    )
-    .unwrap();
+    let node =
+        NodeStore::create_new_fixture(path, kasumi_store::test_utils::NODE_STORE_ID, memory, disk)
+            .unwrap();
     let store = TenantStore::initialize_catalog_fixture(
         node.clone(),
         crate::control::CONTROL_TENANT.into(),

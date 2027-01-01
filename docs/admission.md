@@ -94,8 +94,23 @@ figures before `daemon_failed`. For an existing configuration, lower
 `max_inflight_bytes` together with the disk caps whose metadata it covers, set
 `high_water_bytes` up to the detected memory, or add memory.
 
-Existing installations keep the values written at their initialization. To
-adopt this sizing, stop the daemon and set `persistent_disk.max_persistent_files`
+### Upgrade checks for existing installations
+
+An upgrade preserves the installed limits and total. Run `kasumid check-config`
+with the new binary before restarting. For a fixed standalone total below the
+current generated profile it prints a warning on standard error with both
+byte counts. This comparison uses the configured disk limits and the 2 GiB
+payload. It leaves custom budgets unchanged. A successful structural check
+alone cannot establish that requests will fit.
+
+The earlier 2 GiB total with million-file and million-subdirectory limits is
+particularly exposed. The name index alone consumes about 196 MiB of the
+previously measured 0.38 GB of idle headroom. That estimate leaves about
+40 MB above the 128 MiB maintenance floor, less than the roughly 70 MB held
+by a strict read and its audit. A node can start yet refuse strict reads.
+Review this budget before upgrading and test strict reads on the new binary.
+
+To adopt the current sizing, stop the daemon and set `persistent_disk.max_persistent_files`
 to 100000, `persistent_disk.max_persistent_subdirectories` to 10000,
 `persistent_disk.max_open_files` to 1024, `persistent_disk.max_open_directories`
 to 256 and `admission.max_inflight_bytes` to 2620000000. First check that

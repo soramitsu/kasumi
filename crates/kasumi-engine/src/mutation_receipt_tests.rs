@@ -615,20 +615,16 @@ async fn durable_with_node() -> (
     View,
 ) {
     let directory = kasumi_store::test_utils::private_tempdir().unwrap();
-    // The 32-slot fixture exhausted slots at 54,004,507 used bytes. Allow
-    // bounded overlap of installed owners, replacement tables, transactions
-    // and cache leases without raising the 64 MiB cap. This is fixture
-    // headroom, not a measured minimum or provider qualification.
-    let memory = kasumi_store::test_utils::TestDiskMemory::new(64 << 20, 128);
+    // Keep 128 slots for overlapping owners, tables, transactions and cache
+    // leases. Only the fixed name index is additional to the old 64 MiB cap.
+    let path = directory.path().join("persistent/node.kv");
+    let index = kasumi_store::NodeDisk::fixture_name_index_bytes(&path).unwrap();
+    let memory = kasumi_store::test_utils::TestDiskMemory::new((64 << 20) + index, 128);
     kasumi_store::private_files::create_directory(&directory.path().join("persistent")).unwrap();
     let disk = ScratchDisk::fixture(directory.path().join("scratch"), memory.clone());
-    let node = NodeStore::create_new_fixture(
-        directory.path().join("persistent/node.kv"),
-        kasumi_store::test_utils::NODE_STORE_ID,
-        memory,
-        disk,
-    )
-    .unwrap();
+    let node =
+        NodeStore::create_new_fixture(path, kasumi_store::test_utils::NODE_STORE_ID, memory, disk)
+            .unwrap();
     let store = TenantStore::initialize_catalog_fixture(
         node.clone(),
         "tenant".into(),
