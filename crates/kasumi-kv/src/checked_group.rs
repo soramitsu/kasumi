@@ -110,6 +110,10 @@ impl SegmentGroupBackend for CheckedGroup {
         self.checked(|| self.backend.as_ref().read(file, at, out))
     }
 
+    fn read_with_len(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<Option<u64>> {
+        self.checked(|| self.backend.as_ref().read_with_len(file, at, out))
+    }
+
     fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()> {
         self.checked(|| self.backend.as_ref().write(file, at, bytes))
     }
@@ -181,29 +185,9 @@ mod tests {
             self.expired.store(true, Ordering::Release);
         }
 
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
+        crate::cache_test::cache_memory_methods!(crate::cache_test);
     }
-    impl crate::cache_test::Provider for Admission {
-        fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
-            let _ = first;
-            let _ = bytes;
-            Ok(())
-        }
-        fn release_cache(&self, bytes: u64, last: bool) {
-            let _ = (bytes, last);
-        }
-    }
+    impl crate::cache_test::Provider for Admission {}
 
     struct Probe {
         inner: InMemoryGroup,
@@ -319,7 +303,7 @@ mod tests {
     }
 
     type Operation = fn(&dyn SegmentGroupBackend) -> io::Result<()>;
-    fn operations() -> [Operation; 13] {
+    fn operations() -> [Operation; 14] {
         [
             |b| b.read_root(RootSlot::A, &mut [0; ROOT_SLOT_BYTES]),
             |b| b.write_root(RootSlot::A, &[1; ROOT_SLOT_BYTES]),
@@ -329,6 +313,10 @@ mod tests {
             |b| b.create(GroupFile::directory(1)),
             |b| b.len(GroupFile::segment(1)).map(|_| ()),
             |b| b.read(GroupFile::segment(1), 0, &mut [0; 4]),
+            |b| {
+                b.read_with_len(GroupFile::segment(1), 0, &mut [0; 4])
+                    .map(|_| ())
+            },
             |b| b.write(GroupFile::segment(1), 0, b"next"),
             |b| b.set_len(GroupFile::segment(1), 3),
             |b| b.sync(GroupFile::segment(1)),

@@ -1,0 +1,4 @@
+ship : test result: ok. 229 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 2.80s
+ship --test-threads=1: test result: ok. 229 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 5.93s
+est : test result: ok. 229 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 3.74s
+est --test-threads=1: test result: ok. 229 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 6.58s

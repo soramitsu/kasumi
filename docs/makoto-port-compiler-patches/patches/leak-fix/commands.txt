@@ -1,0 +1,14 @@
+# Base: bcaa7ddcf37dcb385549ae2c2e863ea3e32c6ff3070ecb477216578da02a845a. SHA-256 of each target file before and after the patch:
+before 4946eef9478cc2bc868a3f0afbb132f916d45747981e165bbea631a87f618a72  crates/makoto-cgen/src/emission_tests/plain_loops.rs
+after  39d1c41492e76f62644de077cff72058f9673eeb7890889cf611578c728aae92  crates/makoto-cgen/src/emission_tests/plain_loops.rs
+before 61a3e40ef0b732b0b998e48a3592e238422b370bb7a260758c30e8f81fcd922e  crates/makoto-cgen/src/emit.rs
+after  9e3d6027bc9bf29c2f7baab1c28e07eb9d72d568ba89c945a7e68187c47e43da  crates/makoto-cgen/src/emit.rs
+before a64aa26612fb66ba5f5ec317c76d955dc073286ba50643589c6e98a7aa6d84a4  crates/makoto-cgen/src/slice_compare.rs
+after  a4d389b315bfb4525a74b470bb68d3187562b3b5611747aa664e665835b7e2a9  crates/makoto-cgen/src/slice_compare.rs
+before d978000f7f9232fd53559b4f2f52bcf9c0850dd2fad0426d443f3f89ffd3aca9  crates/makoto-cgen/tests/behavior/bigint.rs
+after  f8a18ea5f0fe43f43205b5b09de8263abd8304f3a0c976e0bc37bb0dad34e4c8  crates/makoto-cgen/tests/behavior/bigint.rs
+
+# Check, apply and reverse (from the root of the checkout; nothing is committed):
+git apply --check /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/leak-fix/0001-release-big-integers-in-grouped-comparisons.patch
+git apply /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/leak-fix/0001-release-big-integers-in-grouped-comparisons.patch
+git apply -R /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/leak-fix/0001-release-big-integers-in-grouped-comparisons.patch

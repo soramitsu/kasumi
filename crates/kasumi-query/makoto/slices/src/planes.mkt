@@ -1,0 +1,661 @@
+// One row of state per axis. [min, max, width, depth, idle, shape, base,
+// ceiling, up to 32 plane slots in most-significant-first order].
+// Slots [0,sum(depth)) are live. A slot stores a single bit of the projected value.
+
+pub fn classify(min: u32, max: u32, lo: u32, hi: u32) -> u8 {
+    if lo > hi || hi < min || lo > max {
+        return 0;
+    }
+    if lo <= min && max <= hi {
+        return 2;
+    }
+    1
+}
+
+fn matches(v: [u32; 4], n: usize, q: [u32; 8]) -> bool {
+    v[0] >= q[0]
+        && v[0] <= q[1]
+        && (n < 2 || (v[1] >= q[2] && v[1] <= q[3]))
+        && (n < 3 || (v[2] >= q[4] && v[2] <= q[5]))
+        && (n < 4 || (v[3] >= q[6] && v[3] <= q[7]))
+}
+
+fn row(rows: &[[u32; 4]], tail: &[[u32; 4]], id: usize) -> [u32; 4]
+    requires rows.len() <= 50000 && tail.len() <= 50000 && id < rows.len() + tail.len()
+{
+    if id < rows.len() { rows[id] } else { tail[id - rows.len()] }
+}
+
+fn shape(size: usize, n: usize, cap: usize) -> u32
+    requires size <= 100000 && n <= 4 && cap <= 128
+{
+    (size + 100001 * (n + 5 * cap)) as u32
+}
+
+fn middle(a: u32, b: u32, c: u32) -> u32 {
+    let x = if a < b { a } else { b };
+    let y = if a < b { b } else { a };
+    if c < x { x } else if c > y { y } else { c }
+}
+
+// Three interleaved samples estimate the central span. Only compress the
+// tails when the full domain is much wider. Bounds are still exact even
+// when a sample misses a whole population, since the edge bins are open.
+fn domain(lo: u32, hi: u32, a: u32, b: u32) -> [u32; 2] {
+    if a <= lo && b >= hi {
+        return [lo, hi];
+    }
+    if a >= b || a < lo || b > hi || b - a > (hi - lo) / 8 {
+        return [lo, hi];
+    }
+    let pad = (b - a) / 8 + 1;
+    let left = if a - lo <= pad { lo } else { a - pad };
+    let right = if hi - b <= pad { hi } else { b + pad };
+    [left, right]
+}
+
+fn project(v: u32, base: u32, ceiling: u32) -> u32 {
+    if v <= base { 0u32 } else if v >= ceiling { ceiling -% base } else { v - base }
+}
+
+// Learn the domain in the first full scan. No second pass or index
+// construction on a one-off request.
+fn first(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    n: usize,
+    q: [u32; 8],
+    state: &mut [[u32; 40]],
+    cap: usize,
+    mask: &mut [u64],
+)
+    requires rows.len() <= 50000 && tail.len() <= 50000 && n >= 1 && n <= 4
+    requires state.len() == 4 && cap <= 128 && mask.len() <= 1563
+    requires rows.len() + tail.len() <= mask.len() * 64
+{
+    let count = rows.len() + tail.len();
+    let mut lo = [4294967295u32; 4];
+    let mut hi = [0u32; 4];
+    let mut small = [4294967295u32; 12];
+    let mut large = [0u32; 12];
+    let mut sample = 0usize;
+    let mut next = 0usize;
+    let mut i = 0usize;
+    while i < count
+        invariant i <= count && sample <= 192
+        decreases count - i
+    {
+        let v = row(&rows, &tail, i);
+        if count >= 192 && i == next && sample < 192 {
+            let base = 4 * (sample % 3);
+            let mut p = 0usize;
+            while p < n
+                invariant p <= n
+                decreases n - p
+            {
+                if v[p] < small[base + p] {
+                    small[base + p] = v[p];
+                }
+                if v[p] > large[base + p] {
+                    large[base + p] = v[p];
+                }
+                p = p + 1;
+            }
+            sample = sample + 1;
+            next = sample * count / 192;
+        }
+        let mut f = 0usize;
+        while f < n
+            invariant f <= n
+            decreases n - f
+        {
+            if v[f] < lo[f] {
+                lo[f] = v[f];
+            }
+            if v[f] > hi[f] {
+                hi[f] = v[f];
+            }
+            f = f + 1;
+        }
+        if matches(v, n, q) {
+            mask[i / 64] = mask[i / 64] | (1u64 << ((i % 64) as u32));
+        }
+        i = i + 1;
+    }
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        let a = middle(small[d], small[d + 4], small[d + 8]);
+        let b = middle(large[d], large[d + 4], large[d + 8]);
+        let bounds = domain(lo[d], hi[d], a, b);
+        let mut span = bounds[1] -% bounds[0];
+        let mut width = 0u32;
+        while span > 0 && width < 32
+            invariant width <= 32
+            decreases 32 - width
+        {
+            span = span >> 1;
+            width = width + 1;
+        }
+        let mut info = [0u32; 40];
+        info[0] = lo[d];
+        info[1] = hi[d];
+        info[2] = width;
+        info[5] = shape(count, n, cap);
+        info[6] = bounds[0];
+        info[7] = bounds[1];
+        state[d] = info;
+        d = d + 1;
+    }
+}
+
+// Population of a word, also used to locate the least set bit.
+fn pop(x: u64) -> u64 {
+    let a = x -% ((x >> 1) & 0x5555555555555555u64);
+    let b = (a & 0x3333333333333333u64) +% ((a >> 2) & 0x3333333333333333u64);
+    let c = (b +% (b >> 4)) & 0x0f0f0f0f0f0f0f0fu64;
+    (c *% 0x0101010101010101u64) >> 56
+}
+
+// A new, more significant bit overrides the suffix unless it ties the
+// bound. Each bit of "zeros" is 1 iff the corresponding bound bit is 0.
+fn step(suffix: u64, plane: u64, zeros: u64) -> u64 {
+    (plane & suffix) | ((plane | suffix) & zeros)
+}
+
+fn word(pool: &[[u64; 1563]], slot: usize, w: usize) -> u64
+    requires slot < pool.len() && w < 1563
+{
+    pool[slot][w]
+}
+
+fn compare(pool: &[[u64; 1563]], slot: usize, ge: &mut [u64], gt: &mut [u64], az: u64, bz: u64)
+    requires slot < pool.len() && ge.len() <= 1563 && gt.len() == ge.len()
+{
+    let mut w = 0usize;
+    while w < ge.len()
+        invariant w <= ge.len()
+        decreases ge.len() - w
+    {
+        let x = word(&pool, slot, w);
+        ge[w] = step(ge[w], x, az);
+        gt[w] = step(gt[w], x, bz);
+        w = w + 1;
+    }
+}
+
+// Evaluate lower <= x and x > upper together. For the unrecorded suffix,
+// optimistic and pessimistic comparisons differ only at partial edges.
+// Fold the stored planes from least to most significant, 64 IDs at once.
+fn filter(
+    field: &[u32],
+    pool: &[[u64; 1563]],
+    lo: u32,
+    hi: u32,
+    possible: &mut [u64],
+    sure: &mut [u64],
+    live: u64,
+) -> u64
+    requires field.len() == 40 && pool.len() <= 128
+    requires possible.len() == sure.len() && possible.len() <= 1563
+    requires field[3] <= field[2] && field[2] <= 32 && field[0] <= field[1]
+{
+    let all = 18446744073709551615u64;
+    let a = project(lo, field[6], field[7]);
+    let b = project(hi, field[6], field[7]);
+    let missing = field[2] - field[3];
+    let low = ((1u64 << missing) -% 1) as% u32;
+    // Clipping can leave a partial bin even when every stored bit agrees.
+    let lower_full = lo <= field[0] || (lo > field[6] && lo <= field[7] && (a & low) == 0);
+    let upper_full = hi >= field[1] || (hi >= field[6] && hi < field[7] && (b & low) == low);
+    let lower_inside = if lower_full { all } else { 0u64 };
+    let upper_inside = if upper_full { 0u64 } else { all };
+    let exact = lower_inside == all && upper_inside == 0;
+    let mut ge = [0u64; 1563];
+    let mut gt = [0u64; 1563];
+    let mut inner_ge = [0u64; 1563];
+    let mut inner_gt = [0u64; 1563];
+    let mut i = 0usize;
+    while i < possible.len()
+        invariant i <= possible.len()
+        decreases possible.len() - i
+    {
+        ge[i] = all;
+        inner_ge[i] = lower_inside;
+        inner_gt[i] = upper_inside;
+        i = i + 1;
+    }
+    let mut p = field[3];
+    while p > 0
+        invariant p <= field[3]
+        decreases p
+    {
+        let shift = field[2] - p;
+        p = p - 1;
+        let slot = field[8 + (p as usize)] as usize;
+        if slot >= pool.len() {
+            return all;
+        }
+        let az = 0u64 -% (1u64 ^ (((a >> shift) & 1) as u64));
+        let bz = 0u64 -% (1u64 ^ (((b >> shift) & 1) as u64));
+        let len = possible.len();
+        compare(&pool, slot, &mut ge[0..len], &mut gt[0..len], az, bz);
+        if !exact {
+            compare(&pool, slot, &mut inner_ge[0..len], &mut inner_gt[0..len], az, bz);
+        }
+    }
+    let mut unresolved = 0u64;
+    let mut j = 0usize;
+    while j < possible.len()
+        invariant j <= possible.len()
+        decreases possible.len() - j
+    {
+        let outer = ge[j] & (gt[j] ^ all);
+        let inner = if exact { outer } else { inner_ge[j] & (inner_gt[j] ^ all) };
+        possible[j] = possible[j] & outer;
+        sure[j] = sure[j] & inner;
+        let valid = if j + 1 == possible.len() { live } else { all };
+        unresolved = unresolved +% pop((outer ^ inner) & valid);
+        j = j + 1;
+    }
+    unresolved
+}
+
+// Claim one more bit of precision. When full, take only the least
+// significant plane of an axis unused for at least three queries.
+fn claim(state: &mut [[u32; 40]], n: usize, used: usize, cap: usize) -> usize
+    requires state.len() == 4 && n <= 4 && cap <= 128
+{
+    if used < cap {
+        return used;
+    }
+    let mut oldest = 2u32;
+    let mut victim = 4usize;
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        if state[d][3] > 0 && state[d][4] > oldest {
+            oldest = state[d][4];
+            victim = d;
+        }
+        d = d + 1;
+    }
+    if victim >= 4 {
+        return cap;
+    }
+    let depth = state[victim][3] as usize;
+    if depth < 1 || depth > 32 {
+        return cap;
+    }
+    let slot = state[victim][7 + depth] as usize;
+    state[victim][3] = (depth - 1) as u32;
+    slot
+}
+
+fn put(pool: &mut [[u64; 1563]], slot: usize, w: usize, bits: u64)
+    requires slot < pool.len() && w < 1563
+{
+    pool[slot][w] = bits;
+}
+
+// Transpose eight packed bytes. At each stage swap off-diagonal
+// submatrices of side 1, 2, then 4. Output byte k is bit k of eight IDs.
+fn transpose(x: u64) -> u64 {
+    let a = (x ^ (x >> 7)) & 0x00aa00aa00aa00aau64;
+    let y = x ^ a ^ (a <<% 7);
+    let b = (y ^ (y >> 14)) & 0x0000cccc0000ccccu64;
+    let z = y ^ b ^ (b <<% 14);
+    let c = (z ^ (z >> 28)) & 0x00000000f0f0f0f0u64;
+    z ^ c ^ (c <<% 28)
+}
+
+// Build up to sixteen planes with one pass over a field. Only the live
+// part of each output word is packed, even across a storage-bank seam.
+fn build(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    d: usize,
+    base: u32,
+    ceiling: u32,
+    shift: u32,
+    slots: [usize; 16],
+    count: usize,
+    pool: &mut [[u64; 1563]],
+) -> bool
+    requires rows.len() <= 50000 && tail.len() <= 50000 && d < 4
+    requires shift < 32 && count >= 1 && count <= 16
+{
+    let size = rows.len() + tail.len();
+    let mut w = 0usize;
+    while w < 1563 && w * 64 < size
+        invariant w <= 1563
+        decreases 1563 - w
+    {
+        let mut bits = [0u64; 16];
+        let mut group = 0usize;
+        while group < 8
+            invariant group <= 8
+            decreases 8 - group
+        {
+            let start = 64 * w + 8 * group;
+            let mut a = 0u64;
+            let mut b = 0u64;
+            let mut j = 0usize;
+            while j < 8 && start + j < size
+                invariant j <= 8
+                decreases 8 - j
+            {
+                let x = row(&rows, &tail, start + j);
+                let v = (project(x[d], base, ceiling) >> shift) as u64;
+                let pos = (j * 8) as u32;
+                a = a | ((v & 255) << pos);
+                b = b | (((v >> 8) & 255) << pos);
+                j = j + 1;
+            }
+            let first = transpose(a);
+            let second = transpose(b);
+            let offset = (8 * group) as u32;
+            let mut k = 0usize;
+            while k < 8
+                invariant k <= 8
+                decreases 8 - k
+            {
+                let pos = (8 * k) as u32;
+                bits[k] = bits[k] | (((first >> pos) & 255) << offset);
+                bits[8 + k] = bits[8 + k] | (((second >> pos) & 255) << offset);
+                k = k + 1;
+            }
+            group = group + 1;
+        }
+        let mut p = 0usize;
+        while p < count
+            invariant p <= count
+            decreases count - p
+        {
+            let slot = slots[p];
+            if slot >= pool.len() {
+                return false;
+            }
+            put(&mut pool, slot, w, bits[count - 1 - p]);
+            p = p + 1;
+        }
+        w = w + 1;
+    }
+    true
+}
+
+fn refine(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    n: usize,
+    d: usize,
+    active: usize,
+    state: &mut [[u32; 40]],
+    pool: &mut [[u64; 1563]],
+    work: &mut [u64],
+) -> bool
+    requires rows.len() <= 50000 && tail.len() <= 50000 && n <= 4 && d < 4
+    requires state.len() == 4 && pool.len() <= 128 && work.len() == 4
+{
+    if active == 0 || pool.len() == 0 {
+        return true;
+    }
+    let mut slots = [0usize; 16];
+    let mut info = state[d];
+    let width = info[2] as usize;
+    let depth = info[3] as usize;
+    if width > 32 || depth >= width {
+        return false;
+    }
+
+    // Share the available precision across the current restrictive axes.
+    // One pass may deepen just one field, by at most sixteen bits.
+    let fair = pool.len() / active;
+    let limit = if fair == 0 { 1usize } else if fair > 16 { 16usize } else { fair };
+    let mut count = 0usize;
+    while count < limit && depth + count < width
+        invariant count <= limit && depth + count <= width
+        decreases limit - count
+    {
+        let used = work[2] as% usize;
+        let slot = claim(&mut state, n, used, pool.len());
+        if slot >= pool.len() {
+            break;
+        }
+        if used == pool.len() {
+            work[3] = work[3] +% 1;
+        } else {
+            work[2] = work[2] +% 1;
+        }
+        slots[count] = slot;
+        info[8 + depth + count] = slot as u32;
+        count = count + 1;
+    }
+    if count == 0 {
+        return true;
+    }
+    let shift = (width - depth - count) as u32;
+    let ok = build(&rows, &tail, d, info[6], info[7], shift, slots, count, &mut pool);
+    if !ok {
+        return false;
+    }
+    info[3] = (depth + count) as u32;
+    state[d] = info;
+    work[1] = (rows.len() + tail.len()) as u64;
+    true
+}
+
+fn verify(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    n: usize,
+    q: [u32; 8],
+    possible: &[u64],
+    mask: &mut [u64],
+) -> u64
+    requires rows.len() <= 50000 && tail.len() <= 50000
+    requires possible.len() == mask.len() && mask.len() <= 1563
+{
+    let mut reads = 0u64;
+    let mut w = 0usize;
+    while w < mask.len()
+        invariant w <= mask.len()
+        decreases mask.len() - w
+    {
+        let mut bits = possible[w] ^ mask[w];
+        let mut k = 0usize;
+        while bits != 0 && k < 64
+            invariant k <= 64
+            decreases 64 - k
+        {
+            let bit = bits & (0u64 -% bits);
+            let offset = pop(bit -% 1) as% usize;
+            if offset < 64 && w * 64 + offset < rows.len() + tail.len() {
+                let v = row(&rows, &tail, w * 64 + offset);
+                if matches(v, n, q) {
+                    mask[w] = mask[w] | bit;
+                }
+                reads = reads +% 1;
+            }
+            bits = bits ^ bit;
+            k = k + 1;
+        }
+        w = w + 1;
+    }
+    reads
+}
+
+pub fn select(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    n: usize,
+    q: [u32; 8],
+    state: &mut [[u32; 40]],
+    pool: &mut [[u64; 1563]],
+    mask: &mut [u64],
+    work: &mut [u64],
+) -> bool {
+    if rows.len() > 50000
+        || tail.len() > 50000
+        || n < 1
+        || n > 4
+        || state.len() != 4
+        || pool.len() > 128
+        || work.len() != 4 {
+        return false;
+    }
+    let size = rows.len() + tail.len();
+    if size == 0
+        || mask.len() != (size + 63) / 64
+        || mask.len() == 0
+        || mask.len() > 1563
+        || size > mask.len() * 64 {
+        return false;
+    }
+    work[0] = 0;
+    work[1] = 0;
+    work[2] = 0;
+    work[3] = 0;
+    let mut w = 0usize;
+    while w < mask.len()
+        invariant w <= mask.len()
+        decreases mask.len() - w
+    {
+        mask[w] = 0;
+        w = w + 1;
+    }
+    if state[0][5] == 0 {
+        first(&rows, &tail, n, q, &mut state, pool.len(), &mut mask);
+        work[0] = size as u64;
+        return true;
+    }
+    let ok = reuse(&rows, &tail, n, q, &mut state, &mut pool, &mut mask, &mut work);
+    ok
+}
+
+fn reuse(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    n: usize,
+    q: [u32; 8],
+    state: &mut [[u32; 40]],
+    pool: &mut [[u64; 1563]],
+    mask: &mut [u64],
+    work: &mut [u64],
+) -> bool
+    requires rows.len() <= 50000 && tail.len() <= 50000 && rows.len() + tail.len() > 0
+    requires n >= 1 && n <= 4 && state.len() == 4 && pool.len() <= 128
+    requires mask.len() > 0 && mask.len() <= 1563 && work.len() == 4
+{
+    let size = rows.len() + tail.len();
+    let mut empty = false;
+    let mut active = 0usize;
+    let mut seed = 0usize;
+    let mut covered = false;
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n && active <= d && seed < 4
+        decreases n - d
+    {
+        let info = state[d];
+        if info[5] != shape(size, n, pool.len())
+            || info[0] > info[6]
+            || info[6] > info[7]
+            || info[7] > info[1]
+            || info[3] > info[2]
+            || info[2] > 32 {
+            return false;
+        }
+        work[2] = work[2] +% (info[3] as u64);
+        let decision = classify(info[0], info[1], q[2 * d], q[2 * d + 1]);
+        if decision == 0 {
+            empty = true;
+        } else if decision == 1 {
+            if active == 0 {
+                seed = d;
+            }
+            active = active + 1;
+            if info[3] > 0 {
+                covered = true;
+            }
+            state[d][4] = 0;
+        } else if info[4] < 4294967295 {
+            state[d][4] = info[4] + 1;
+        }
+        d = d + 1;
+    }
+    if work[2] > pool.len() as u64 {
+        return false;
+    }
+    if empty {
+        return true;
+    }
+
+    // If no prefix can help, use this query's build pass immediately.
+    // Otherwise charge refinement only when ambiguous rows survive.
+    if active > 0 && !covered {
+        let ok = refine(&rows, &tail, n, seed, active, &mut state, &mut pool, &mut work);
+        if !ok {
+            return false;
+        }
+    }
+
+    let all = 18446744073709551615u64;
+    let mut possible = [all; 1563];
+    let mut j = 0usize;
+    while j < mask.len()
+        invariant j <= mask.len()
+        decreases mask.len() - j
+    {
+        mask[j] = all;
+        j = j + 1;
+    }
+    let last = mask.len() - 1;
+    let live = all >> ((63 - ((size - 1) % 64)) as u32);
+    mask[last] = live;
+    possible[last] = live;
+
+    let mut best = 0usize;
+    let mut most = 0u64;
+    let mut ambiguous = false;
+    let mut f = 0usize;
+    while f < n
+        invariant f <= n && best < 4
+        decreases n - f
+    {
+        let lo = q[2 * f];
+        let hi = q[2 * f + 1];
+        let field = state[f];
+        if field[0] > field[1] || field[3] > field[2] || field[2] > 32 {
+            return false;
+        }
+        if classify(field[0], field[1], lo, hi) == 1 {
+            let cost = filter(&field, &pool, lo, hi, &mut possible[0..mask.len()], &mut mask, live);
+            if cost == all {
+                return false;
+            }
+            if cost > 0 {
+                ambiguous = true;
+            }
+            if cost > most && field[3] < field[2] {
+                best = f;
+                most = cost;
+            }
+        }
+        f = f + 1;
+    }
+    if ambiguous {
+        work[0] = verify(&rows, &tail, n, q, &possible[0..mask.len()], &mut mask);
+        if work[0] > 0 && most > 0 && work[1] == 0 {
+            let ok = refine(&rows, &tail, n, best, active, &mut state, &mut pool, &mut work);
+            if !ok {
+                return false;
+            }
+        }
+    }
+    true
+}

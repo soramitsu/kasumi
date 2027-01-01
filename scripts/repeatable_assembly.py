@@ -61,6 +61,18 @@ def read(path):
     return package._metadata_json(package._metadata_bytes(path))
 
 
+def script_hashes(source, files, scripts, label):
+    """Bind each required script on disk to its entry in the frozen inventory."""
+    require(isinstance(files, dict), "frozen source inventory is absent")
+    result = {}
+    for relative in sorted(scripts):
+        entry = files.get(relative)
+        require(isinstance(entry, dict) and entry.get("sha256") == sha256(Path(source) / relative),
+                label + " differs: " + relative)
+        result[relative] = entry["sha256"]
+    return result
+
+
 def ref(root, path):
     return package._metadata_ref(root, str(Path(path).relative_to(root)))
 
@@ -120,7 +132,7 @@ def run_owned(root, name, command, source, environment, timeout, *, before_clean
             "stdout": process["stdout"], "stderr": process["stderr"], "executable": retained}
 
 
-def check_owned(root, item, command, cwd, timeout):
+def check_owned(root, item, command, cwd, timeout, *, expected_exit=0):
     exact(item, {"id", "receipt", "stdout", "stderr", "executable"}, "assembly process")
     paths = {key: check_ref(root, item[key]) for key in ("receipt", "stdout", "stderr", "executable")}
     process = read(paths["receipt"])
@@ -130,11 +142,7 @@ def check_owned(root, item, command, cwd, timeout):
             "assembly process executable is unbound")
     require(process.get("stdout") == item["stdout"] and process.get("stderr") == item["stderr"],
             "assembly output is not the original process output")
-    gate = {"command": command, "process": item["receipt"]["path"],
-            "process_sha256": item["receipt"]["sha256"], "process_cleanup": process.get("cleanup"),
-            "timeout_seconds": timeout, "timed_out": process.get("timed_out"),
-            "received_signals": process.get("received_signals"), "process_error": process.get("error")}
-    package.verify_process_receipt(root, gate, timeout)
+    package.verify_recorded_process(root, item["receipt"], process, command, timeout, expected_exit)
     return process
 
 

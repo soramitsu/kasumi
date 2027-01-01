@@ -82,6 +82,14 @@ impl<'a> DocumentMeasurement<'a> {
         self.limits
     }
 
+    /// Compute the same proof and manifest identities as ordinary placement
+    /// without copying any objects into a staging table.
+    pub(crate) fn indexed_descriptor(&self) -> Result<StoredDocument> {
+        let (manifest, wire) =
+            document_encoding::encode_body(&self.document.body, self.limits, |_| Ok(()))?;
+        self.descriptor(&manifest, document_encoding::EncodedObject::new(&wire))
+    }
+
     pub(crate) fn workspace(&self) -> Result<u64> {
         self.document_work
             .checked_add(
@@ -576,6 +584,10 @@ pub(crate) fn compact_changed(
     compacted
 }
 
+/// At most this many paths can be copied while one temporary page root
+/// is pinned in compact_reopened. Also used by install admission.
+pub(crate) const COMPACTION_PAGE_ROWS: usize = 64;
+
 /// Compact a reopened generation whose primary covers this exact revision.
 /// Compare both complete descriptors before sharing a live change record.
 /// A historical record with different content keeps its own body reference.
@@ -639,7 +651,10 @@ pub(crate) fn compact_reopened(state: &mut kasumi_types::TenantState) -> usize {
             let before = collection.documents.clone();
             let lower = after.as_ref().map_or(Unbounded, Excluded);
             let mut last = None;
-            for (id, original) in before.range::<_, String>((lower, Unbounded)).take(64) {
+            for (id, original) in before
+                .range::<_, String>((lower, Unbounded))
+                .take(COMPACTION_PAGE_ROWS)
+            {
                 if let DocumentSlot::Stored(descriptor) = original.as_ref()
                     && let Some(located) = LocatedDocument::of(descriptor)
                     && let Some(slot) = collection.documents.get_mut(id)
@@ -710,6 +725,10 @@ pub(crate) struct SelectedDocuments {
     located: Option<Arc<LocatedRows>>,
 }
 impl SelectedDocuments {
+    pub(crate) fn belongs_to(&self, store: &Arc<kasumi_store::TenantStore>) -> bool {
+        Arc::ptr_eq(self.roots.primary_installation().0.application(), store)
+    }
+
     pub(crate) fn new(
         roots: SourceRootsRef,
         selected: SelectedApplication,
@@ -759,11 +778,23 @@ impl SelectedDocuments {
         checked_completion(result, reader.close())
     }
 
+    /// Indexed bootstraps need the exact reader itself to lend authenticated
+    /// immutable chunks. Always retire it, including on an access failure.
+    pub(crate) fn with_bootstrap_reader<T>(
+        &self,
+        read: impl FnOnce(&DocumentReader) -> Result<T>,
+    ) -> Result<T> {
+        let reader = self.selected.open_document_reader(&self.roots)?;
+        let result = reader.check_access().and_then(|()| read(&reader));
+        checked_completion(result, reader.close())
+    }
+
     pub(crate) fn shared_reader(&self) -> SelectedRead {
         SelectedRead {
             documents: self.clone(),
             reader: Mutex::new(None),
             pages: OnceLock::new(),
+            seek_rows: OnceLock::new(),
             primary: OnceLock::new(),
         }
     }
@@ -983,14 +1014,26 @@ pub(crate) struct SelectedRead {
     // A page of query results may visit adjacent descriptors through many
     // short-lived tree readers. These hints die with this selected read.
     pages: OnceLock<Arc<PageCache>>,
+    seek_rows: OnceLock<usize>,
     primary: OnceLock<(PrimaryManifest, kasumi_kv::CacheMemoryLease)>,
 }
 impl SelectedRead {
+    /// A seek walks index order, which can scatter adjacent results across
+    /// unrelated document leaves. Size the optional LRU for this page only.
+    pub(crate) fn prepare_seek(&self, rows: usize) {
+        self.seek_rows.get_or_init(|| rows);
+    }
+
     pub(crate) fn directory_pages(&self, memory: &Arc<dyn NodeDiskMemoryAdmission>) -> &PageCache {
-        // Keep a small ancestor path and its live and archive leaves. The LRU
-        // charges decoded bytes to the node and falls back to disk on refusal.
-        self.pages
-            .get_or_init(|| PageCache::new(memory.clone(), 8 * MAX_PAGE_BYTES as u64))
+        self.pages.get_or_init(|| {
+            // Keep the usual eight-page ceiling for point reads and short
+            // seeks. Allow one page per four results up to 4 MiB. Only actual
+            // pages admitted by the node consume credit. On refusal the
+            // reader can still use its bounded operation workspace.
+            let rows = self.seek_rows.get().copied().unwrap_or_default();
+            let pages = rows.div_ceil(4).clamp(8, 128);
+            PageCache::new(memory.clone(), (pages * MAX_PAGE_BYTES) as u64)
+        })
     }
 
     /// The paired source is immutable for the lifetime of this selection.
@@ -1046,6 +1089,16 @@ impl SelectedRead {
             "directory and body selected different native roots"
         );
         self.with_reader(|reader| read(reader))
+    }
+
+    pub(crate) fn with_bootstrap_reader<T>(
+        &self,
+        read: impl FnOnce(&DocumentReader) -> Result<T>,
+    ) -> Result<T> {
+        self.with_reader(|reader| {
+            reader.check_access()?;
+            checked_completion(read(reader), reader.check_access())
+        })
     }
 
     /// `SelectedDocuments::with_source` through the shared view.

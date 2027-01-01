@@ -505,11 +505,10 @@ struct CompletionFixture {
     completed: TargetCompletionFact,
     outcome: RecoveryDispatchOutcome,
 }
-async fn prepare_completion(
+async fn prepare_initial_starts(
     planned: bool,
-    inspect_completion: bool,
     epoch: Option<Arc<kasumi_clock::EpochClock>>,
-) -> CompletionFixture {
+) -> (RoutePublicationFixture, BTreeMap<u64, Ed25519KeyPair>) {
     let mut f = Fixture::configured_with_epoch_clock(Limits::default(), 8 << 20, epoch).await;
     let mut request = request(&f);
     let mut attestation = BTreeMap::new();
@@ -524,6 +523,7 @@ async fn prepare_completion(
             source_backup_destination: "source-backup".into(),
         };
     }
+    Box::pin(install_recovery_topology(&f, &request)).await;
     let id = request.operation_id;
     let db = f.leader().await;
     assert!(
@@ -1029,6 +1029,119 @@ async fn prepare_completion(
     .await
     .expect("premature initialization did not receive a definite rejection");
 
+    (
+        RoutePublicationFixture {
+            fixture: f,
+            database: db,
+            request,
+        },
+        attestation,
+    )
+}
+
+#[test]
+fn recovery_expired_marked_quorum_start_stays_unknown_without_redispatch() {
+    on_recovery_stack(|| async {
+        let (elapsed, epoch) = manual_epoch();
+        let (mut live, _) = Box::pin(prepare_initial_starts(false, Some(epoch))).await;
+        let f = &live.fixture;
+        let id = live.request.operation_id;
+        let (phase_id, input) = prepare_next(f, &live.database, id).await;
+        let RecoveryDispatch::Target { request, .. } = &input else {
+            panic!("initial target Start required")
+        };
+        assert!(matches!(
+            request.step,
+            TargetRuntimeStep::Start(TargetReplicaInput::Quorum(_))
+        ));
+        // Consume the only real ticket and withhold the outcome. No target
+        // reply is synthesized and the original deadline never moves.
+        let effect = RecoveryEffect::TargetCommand;
+        let attempt = consume_fixture_effect(f, id, phase_id, effect).await;
+        let original = read_recovery_phase(f, f.context("owner"), id, phase_id)
+            .await
+            .record()
+            .clone();
+        assert_eq!(original.effect_attempts[&effect].attempt_id, attempt);
+        assert!(original.outcome.is_none());
+        let before = read_recovery_status(f, f.context("owner"), id)
+            .await
+            .record()
+            .clone();
+        assert_eq!(before.pending_phase, Some(phase_id));
+        expire_fixture_deadline(f, Some(elapsed.as_ref()), request.not_after_ms).await;
+
+        let context = f.context("owner");
+        let next = Uuid::new_v4();
+        tokio::time::timeout(CONTROL_OBSERVATION_WINDOW, async {
+            'observe: loop {
+                let phase = read_recovery_phase(f, context.clone(), id, phase_id).await;
+                assert_eq!(phase.record(), &original);
+                let denied = [
+                    phase.admit_dispatch().await.unwrap_err(),
+                    phase.dispatch_remaining().await.unwrap_err(),
+                    phase
+                        .begin_effect(effect)
+                        .await
+                        .err()
+                        .expect("no second ticket"),
+                ];
+                for error in denied {
+                    if error.code == ErrorCode::Unavailable {
+                        continue 'observe;
+                    }
+                    assert_eq!(error.code, ErrorCode::UnknownOutcome, "{error:?}");
+                    assert_eq!(
+                        error.message,
+                        "original quorum Start expired with an unresolved target attempt"
+                    );
+                }
+                let error = f
+                    .leader()
+                    .await
+                    .next_recovery_dispatch(&context, id, next)
+                    .await
+                    .unwrap_err();
+                if error.code == ErrorCode::Unavailable {
+                    continue;
+                }
+                assert_eq!(error.code, ErrorCode::UnknownOutcome, "{error:?}");
+                assert_eq!(
+                    error.message,
+                    "resolve the exact begun recovery effect from positive retained evidence"
+                );
+                return;
+            }
+        })
+        .await
+        .expect("marked Start did not return a definite unresolved effect");
+        assert_eq!(
+            read_recovery_status(f, context.clone(), id).await.record(),
+            &before
+        );
+        assert_eq!(
+            read_recovery_phase(f, context, id, phase_id).await.record(),
+            &original
+        );
+        drop(live.database);
+        live.fixture.close().await;
+    });
+}
+
+async fn prepare_completion(
+    planned: bool,
+    inspect_completion: bool,
+    epoch: Option<Arc<kasumi_clock::EpochClock>>,
+) -> CompletionFixture {
+    let (
+        RoutePublicationFixture {
+            fixture: f,
+            database: db,
+            request,
+        },
+        attestation,
+    ) = Box::pin(prepare_initial_starts(planned, epoch)).await;
+    let id = request.operation_id;
     for node_id in 1..=3 {
         let (phase_id, input) = prepare_next(&f, &db, id).await;
         let RecoveryDispatch::Target {
@@ -2032,12 +2145,11 @@ async fn read_topology(f: &Fixture) -> kasumi_engine::control::VersionedTopology
     .await
     .expect("original topology read did not acquire its durable release fence")
 }
-async fn exercise_route_publication(
-    f: &mut Fixture,
-    db: Arc<Database>,
-    request: &RecoveryStart,
-    elapsed: Option<&kasumi_store::test_utils::ManualClock>,
-) {
+// Enroll the recovery targets before scheduling. The source must remain routed
+// to its own voters until Control atomically publishes the confirmed target.
+const SOURCE_VOTERS: [u64; 3] = [4, 5, 6];
+
+async fn install_recovery_topology(f: &Fixture, request: &RecoveryStart) {
     use kasumi_engine::control::{ControlNode, ControlPlane, DeploymentMode, TenantRoute};
     let initialization_context = f.context("owner");
     tokio::time::timeout(CONTROL_OBSERVATION_WINDOW, async {
@@ -2057,6 +2169,17 @@ async fn exercise_route_publication(
     let installed = read_topology(f).await;
     let plane = ControlPlane::new(f.leader().await).unwrap();
     let mut topology = installed.topology;
+    for node in SOURCE_VOTERS {
+        assert!(!request.target_nodes.contains_key(&node));
+        topology.nodes.insert(
+            node,
+            ControlNode {
+                endpoint: format!("https://source-{node}.example:8443"),
+                failure_domain: format!("zone-{node}"),
+                certificate_pins: BTreeSet::from([format!("{node:064x}")]),
+            },
+        );
+    }
     for (node, identity) in &request.target_nodes {
         topology.nodes.insert(
             *node,
@@ -2075,7 +2198,7 @@ async fn exercise_route_publication(
                 TenantRoute {
                     incarnation: request.source_incarnation.to_string(),
                     mode: DeploymentMode::Replicated,
-                    voters: request.target_nodes.keys().copied().collect(),
+                    voters: SOURCE_VOTERS.into(),
                 },
             )
             .is_none()
@@ -2083,16 +2206,32 @@ async fn exercise_route_publication(
     plane
         .replace_topology(
             f.context("owner"),
-            topology.clone(),
+            topology,
             Precondition::Version(installed.version),
             "recovery-source-topology".into(),
         )
         .await
         .unwrap();
+}
+
+async fn exercise_route_publication(
+    f: &mut Fixture,
+    db: Arc<Database>,
+    request: &RecoveryStart,
+    elapsed: Option<&kasumi_store::test_utils::ManualClock>,
+) {
+    use kasumi_engine::control::{ControlPlane, DeploymentMode, TenantRoute};
+    let installed = read_topology(f).await;
+    let mut topology = installed.topology;
+    let source = &topology.tenants[&request.tenant];
+    assert_eq!(source.incarnation, request.source_incarnation.to_string());
+    assert_eq!(source.voters, BTreeSet::from(SOURCE_VOTERS));
+    let plane = ControlPlane::new(f.leader().await).unwrap();
     let (phase, input) = prepare_next(f, &db, request.operation_id).await;
     let RecoveryDispatch::PublishRoute(original) = input else {
         panic!("exact route compare-and-set must be prepared first")
     };
+    assert_eq!(original.expected_topology_version, installed.version);
     assert_eq!(
         original.expected_source_incarnation,
         request.source_incarnation
@@ -2204,6 +2343,14 @@ async fn exercise_route_publication(
     assert_eq!(
         active.topology.tenants[&request.tenant].incarnation,
         request.target_incarnation.to_string()
+    );
+    assert_eq!(
+        active.topology.tenants[&request.tenant].voters,
+        request
+            .target_nodes
+            .keys()
+            .copied()
+            .collect::<BTreeSet<_>>()
     );
     assert_eq!(
         active.topology.tenants["unrelated"],

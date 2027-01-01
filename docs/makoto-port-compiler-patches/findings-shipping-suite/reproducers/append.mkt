@@ -1,0 +1,26 @@
+// Bytes written through an output cursor that can advance twice for one
+// input byte. The test `pos == out.len()` and the invariant `pos <= out.len()`
+// prove every store in range, yet release C stores to
+// `pos < len ? pos : pos % len`. With a cursor that advances once per input
+// byte the emitter already writes a second loop without the fallback.
+pub fn put(input: &[u8], out: &mut [u8]) -> usize {
+    let mut pos: usize = 0;
+    let mut i: usize = 0;
+    while i < input.len()
+        invariant i <= input.len() && i <= pos <= out.len()
+        decreases input.len() - i
+    {
+        if pos == out.len() { return 0; }
+        let byte = input[i];
+        out[pos] = byte;
+        pos += 1;
+        if byte == 0 {
+            if pos == out.len() { return 0; }
+            out[pos] = 255;
+            pos += 1;
+        }
+        i += 1;
+    }
+    pos
+}
+// Wanted: `out.data[pos] = in.data[i];` and `out.data[pos] = 255;`.

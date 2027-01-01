@@ -3,6 +3,7 @@
 import argparse
 import datetime as dt
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -178,6 +179,40 @@ def check_page(page, tenant, incarnation, start, through, index, cursor, links):
     return index, cursor
 
 
+def verified_chain(tenant, incarnation, before, fetch):
+    """Follow one fixed snapshot back to the head observed before the workload."""
+    links = []
+    seen = set()
+    continuation = None
+    for page_no in range(128):
+        page = fetch(page_no, continuation)
+        if page_no == 0:
+            through = index = page["through_index"]
+            head = cursor = page["snapshot_head"]
+            require(
+                through > before["archive_segments"],
+                "verified chain omits the new durable prefix",
+            )
+        require(page["snapshot_head"] == head, "continuation switched captured head")
+        index, cursor = check_page(
+            page, tenant, incarnation, before, through, index, cursor, links
+        )
+        if index == before["archive_segments"]:
+            require(
+                cursor == (before["archive_head"] or {}).get("object")
+                and len(links) == through - index,
+                "new durable prefix did not link to the original head",
+            )
+            return through, links
+        continuation = page["cursor"]
+        require(
+            continuation and continuation not in seen,
+            "archive cursor missing or repeated",
+        )
+        seen.add(continuation)
+    raise ValueError("archive chain exceeds one observation")
+
+
 def check_copies(ref, configs, rows, retained):
     require(
         len(configs) == 3 and set(rows) == set(retained) == set(configs),
@@ -204,6 +239,7 @@ def check_copies(ref, configs, rows, retained):
 
 
 def application(attempt, plan, profiles, nodes, configs, certs, custody):
+    data = [node for node in nodes if node["role"] == "data"]
     pins = {
         n["node_id"]: {
             k: topology.certificate(owned.check_ref(custody, certs[n["id"]][k]))[
@@ -211,8 +247,7 @@ def application(attempt, plan, profiles, nodes, configs, certs, custody):
             ]
             for k in ("native", "admin")
         }
-        for n in nodes
-        if n["role"] == "data"
+        for n in data
     }
     collection = "audit_" + uuid.uuid5(uuid.NAMESPACE_URL, attempt).hex
     aliases = {
@@ -225,7 +260,7 @@ def application(attempt, plan, profiles, nodes, configs, certs, custody):
         aliases, profiles, list(configs.values()), pins
     )
     ha.role_bindings(configs, nodes, certs, custody, tenant, incarnation, voters)
-    data_nodes = {n["id"]: configs[n["id"]] for n in nodes if n["role"] == "data"}
+    data_nodes = {n["id"]: configs[n["id"]] for n in data}
     return voters, tenant, incarnation, collection, data_nodes
 
 
@@ -245,12 +280,12 @@ def measure(
 ):
     voters, tenant, incarnation, collection, data_nodes = application_inputs
     server, client = binaries["kasumid"], binaries["kasumictl"]
-    operator, data = plan["operator_profile"], plan["data_profile"]
+    operator = plan["operator_profile"]
+    admin = [client, "--profile", operator]
+    data = [client, "--profile", plan["data_profile"]]
     status = [server, "tenant-audit", "status", operator]
-    membership = request("membership", {"operation": "status"})
-    actual = q(
-        "membership-before", [client, "--profile", operator, "manage", membership]
-    )
+    membership = [*admin, "manage", request("membership", {"operation": "status"})]
+    actual = q("membership-before", membership)
     work.raft_observation(actual, incarnation, voters)
     require(
         type(actual["raft_membership_index"]) is int,
@@ -259,58 +294,38 @@ def measure(
     before = identity(q("audit-before", status), tenant, incarnation)
     spec = ha.collection({"collection": collection})
     spec["strict_read_audit"] = True
-    made = q(
-        "collection",
-        [
-            client,
-            "--profile",
-            operator,
-            "create-collection",
-            request("collection-input", spec),
-        ],
-    )
+    create = [*admin, "create-collection", request("collection-input", spec)]
+    made = q("collection", create)
     require(made["revision"] > 0, "strict audit collection was not installed")
     body = {"step": 1, "sha256": hashlib.sha256(attempt.encode()).hexdigest()}
-    put = q(
-        "put",
-        [
-            client,
-            "--profile",
-            data,
-            "put",
-            collection,
-            "record",
-            json.dumps(body, separators=(",", ":")),
-            "--if",
-            "absent",
-        ],
-    )
+    encoded = json.dumps(body, separators=(",", ":"))
+    put = q("put", [*data, "put", collection, "record", encoded, "--if", "absent"])
     require(
         put["ok"] and put["result"]["receipt"]["revision"] >= made["revision"],
         "original native write failed",
     )
     # One command has its own receipt, duration and clean drain. The owner can
     # interrupt a long run without losing which strict reads actually completed.
+    read = [*data, "get", collection, "record"]
     for i in range(50000):
         reads = i + 1
-        got = q(
-            f"read-{i:05d}", [client, "--profile", data, "get", collection, "record"]
-        )
+        got = q(f"read-{i:05d}", read)
         require(
             got["ok"] and got["result"]["document"]["body"] == body,
             "strict read lost the written body",
         )
-        if (i + 1) % 32 == 0:
-            last = identity(q(f"position-{i:05d}", status), tenant, incarnation)
-            require(
-                last["stream_id"] == before["stream_id"],
-                "audit stream changed during workload",
-            )
-            if (
-                last["archive_segments"] > before["archive_segments"]
-                and last["pruned_before"] > before["pruned_before"]
-            ):
-                break
+        if reads % 32:
+            continue
+        last = identity(q(f"position-{i:05d}", status), tenant, incarnation)
+        require(
+            last["stream_id"] == before["stream_id"],
+            "audit stream changed during workload",
+        )
+        if (
+            last["archive_segments"] > before["archive_segments"]
+            and last["pruned_before"] > before["pruned_before"]
+        ):
+            break
     else:
         raise ValueError(
             "fifty thousand original strict reads did not produce a new pruned archive"
@@ -330,73 +345,32 @@ def measure(
         and c["max_segment_bytes"] == 8 << 20,
         "installed audit thresholds differ",
     )
-    links = []
-    continuation = None
-    seen = set()
-    index = None
-    head = None
-    for page_no in range(128):
+
+    def fetch(page_no, continuation):
         query = request(
             f"verify-{page_no:03d}", {"cursor": continuation, "limit": VERIFY_LIMIT}
         )
-        page = q(
+        return q(
             f"page-{page_no:03d}", [server, "tenant-audit", "verify", operator, query]
         )
-        if index is None:
-            through = index = page["through_index"]
-            head = page["snapshot_head"]
-            cursor = head
-            require(
-                through > before["archive_segments"],
-                "verified chain omits the new durable prefix",
-            )
-        require(page["snapshot_head"] == head, "continuation switched captured head")
-        index, cursor = check_page(
-            page, tenant, incarnation, before, through, index, cursor, links
-        )
-        if index == before["archive_segments"]:
-            break
-        continuation = page["cursor"]
-        require(
-            continuation and continuation not in seen,
-            "archive cursor missing or repeated",
-        )
-        seen.add(continuation)
-    else:
-        raise ValueError("archive chain exceeds one observation")
-    require(
-        cursor == (before["archive_head"] or {}).get("object")
-        and len(links) == through - before["archive_segments"],
-        "new durable prefix did not link to the original head",
-    )
+
+    through, links = verified_chain(tenant, incarnation, before, fetch)
+    config_paths = {node["id"]: node["config"] for node in nodes if node["id"] in data_nodes}
+    copy = [python, "-I", "-B", "-S", str(source / RUNNER), "copy"]
     captured = []
     for i, ref in enumerate(links):
         file = request(f"object-{i:04d}", ref)
         facts = {}
         objects = {}
-        for name, cfg in data_nodes.items():
+        for name in data_nodes:
             alive()
-            n = next(n for n in nodes if n["id"] == name)
             dst = original / f"data-{name}-{i:04d}.audit"
-            facts[name] = q(
-                f"copy-{name}-{i:04d}",
-                [
-                    python,
-                    "-I",
-                    "-B",
-                    "-S",
-                    str(source / RUNNER),
-                    "copy",
-                    n["config"],
-                    file,
-                    str(dst),
-                ],
-            )
+            facts[name] = q(f"copy-{name}-{i:04d}", [*copy, config_paths[name], file, str(dst)])
             objects[name] = owned.ref(custody, custody / dst.name)
         check_copies(ref, data_nodes, facts, objects)
         captured.append({"reference": ref, "voters": facts, "ciphertexts": objects})
 
-    after = q("membership-after", [client, "--profile", operator, "manage", membership])
+    after = q("membership-after", membership)
     work.raft_observation(after, incarnation, voters)
     require(
         after["raft_applied_index"] >= actual["raft_applied_index"]
@@ -455,8 +429,9 @@ def measure_installed(run, plan_path, topology_path):
         run.attempt_id, plan, profiles, nodes, configs, certs, run.output
     )
     _, tenant, incarnation, _, _ = inputs_for_measurement
-    parameter_paths = {role: plan[role + "_profile"] for role in profiles}
-    inputs.update({path: owned.sha256(path) for path in parameter_paths.values()})
+    for role in profiles:
+        path = plan[role + "_profile"]
+        inputs[path] = owned.sha256(path)
     for n in nodes:
         require(
             n["executable"]["sha256"]
@@ -560,17 +535,16 @@ def replay_members(custody, report, admission, topology_plan, configs, paths, ph
     original_source = Path(report["evidence_root"]) / "source"
     groups = set()
     roots = []
+    pins_by_role = {}
+    for node in nodes:
+        pins = pins_by_role.setdefault(node["role"], {})
+        pins[node["node_id"]] = node["certificate"]["leaf_sha256"]
     for n, member, proc in zip(nodes, roster, processes[:9], strict=True):
         name = n["id"]
         cfg = configs[name]
         certs = details["certificates"][name]
         replication = cfg["replication"]
-        members = sorted(v["node_id"] for v in nodes if v["role"] == n["role"])
-        expected_pins = {
-            v["node_id"]: v["certificate"]["leaf_sha256"]
-            for v in nodes
-            if v["role"] == n["role"]
-        }
+        expected_pins = pins_by_role[n["role"]]
         peers = replication["peers"]
         transports = topology.transport_roster(n["role"], peers, replication["initial_voters"])
         tls = replication["listener"]["tls"]["certificate"]
@@ -595,7 +569,7 @@ def replay_members(custody, report, admission, topology_plan, configs, paths, ph
             }
             and n["certificate"] == {**cert, "path": tls}
             and n["node_id"] == replication["node_id"]
-            and n["voters"] == sorted(replication["initial_voters"]) == members
+            and n["voters"] == sorted(replication["initial_voters"]) == sorted(expected_pins)
             and n["peers"] == peers
             and all(
                 transports[node]["certificate_pins"] == [pin] for node, pin in expected_pins.items()
@@ -656,7 +630,7 @@ def replay_operations(custody, report, plan, nodes, inputs, paths, python, pytho
     source = Path(report["evidence_root"]) / "source"
     original = Path(report["custody_root"])
     _, tenant, incarnation, _, _ = inputs
-    queue = iter(report["processes"][9:])
+    queue = islice(report["processes"], 9, None)
     require(set(details["polls"]) == {"startup"}, "unexpected audit readiness group")
     polls = details["polls"]["startup"]
     require(1 <= len(polls) <= 601, "missing or unbounded readiness history")

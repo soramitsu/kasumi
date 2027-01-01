@@ -1,0 +1,25 @@
+A1 comparison forced out of line again | cgen: ['guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: ['guarded_prefixes_have_the_interpreters_answer_for_every_length']
+A2 comparison always inlined | cgen: ['guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: ['guarded_prefixes_have_the_interpreters_answer_for_every_length']
+A3 no hint | cgen: ['guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: not run
+A4 comparison marked cold | cgen: ['guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: not run
+A5 hint before the entry too | cgen: ['guarded_prefix_is_lazy_and_matches_big_endian_words', 'guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: not run
+E1 little-endian key | cgen: ['guarded_prefix_is_lazy_and_matches_big_endian_words', 'guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: ['guarded_prefixes_have_the_interpreters_answer_for_every_length']
+E2 native-endian key | cgen: ['guarded_prefix_is_lazy_and_matches_big_endian_words', 'guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: ['guarded_prefixes_have_the_interpreters_answer_for_every_length']
+E3 last bytes compared | cgen: ['guarded_prefix_is_lazy_and_matches_big_endian_words', 'guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: ['guarded_prefixes_have_the_interpreters_answer_for_every_length']
+E4 short slices accepted | cgen: ['guarded_prefix_is_lazy_and_matches_big_endian_words', 'guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: not run
+E5 comparison inverted | cgen: ['guarded_prefix_is_lazy_and_matches_big_endian_words', 'guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: not run
+E6 slices must have the exact length | cgen: ['guarded_prefix_is_lazy_and_matches_big_endian_words', 'guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: ['guarded_prefixes_have_the_interpreters_answer_for_every_length']
+E7 slices must be longer | cgen: ['guarded_prefix_is_lazy_and_matches_big_endian_words', 'guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: not run
+E8 flag inverted | cgen: ['guarded_prefix_is_lazy_and_matches_big_endian_words', 'guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: not run
+E9 missing slice accepted | cgen: ['guarded_prefix_is_lazy_and_matches_big_endian_words', 'guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: not run
+E10 callback always called | cgen: ['guarded_prefix_is_lazy_and_matches_big_endian_words', 'guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: ['guarded_prefixes_have_the_interpreters_answer_for_every_length']
+E11 flag ignored | cgen: ['guarded_prefix_is_lazy_and_matches_big_endian_words', 'guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: not run
+E12 first byte not compared | cgen: ['guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: not run
+R1 zero key accepted | cgen: ['guarded_predicates_check_both_short_circuit_arms_and_byte_results', 'guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word'] | word_prefix: not run
+R2 any flag literal | cgen: ['guarded_predicates_check_both_short_circuit_arms_and_byte_results', 'guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word'] | word_prefix: not run
+R3 taken arm unchecked | cgen: pass | word_prefix: not run
+R4 results unchecked | cgen: ['guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word'] | word_prefix: not run
+R5 word compared by an inequality | cgen: ['guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word'] | word_prefix: not run
+R6 any flag type | cgen: pass | word_prefix: not run
+E12 first byte not compared | cgen: ['guarded_prefix_only_hints_at_inlining_its_comparison'] | word_prefix: ['guarded_prefixes_have_the_interpreters_answer_for_every_length']
+R3 taken arm unchecked | cgen: pass | word_prefix: not run

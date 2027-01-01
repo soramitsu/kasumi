@@ -1,0 +1,13 @@
+Raw comparison of the logs of the feature-off and the feature-on library (measured, 2026-12-25, 02:37 to 02:52).
+7fd34bf0112d9cb2b0df7aa24a2bdd6a4daa4d72f4f9f9dbd6d5e0a0aeae3b3d  log-off.txt
+c16b76fe3bde3992cfc0fb3570ebcc892c56632cbb6dd293e62e8ceed86148ec  log-on.txt
+lines 23396657 {'same': 23110959, 'site': 223982, 'order': 61716}
+by first word {'poll': 21312244, 'reserve': 669882, 'peak': 583519, 'read': 243341, 'C': 159835, 'operand': 150622, 'release': 72464, '=': 57468, 'row': 56164, 'Q': 55052, 'R': 10296, 'charge': 9775, 'class': 7434, 'table': 6131, 'W': 2416, 'B': 14}
+folds 3792 visited in another order 2840
+flag reads from another source line:
+  crates/kasumi-query/src/joint_counts.rs:360 -> crates/kasumi-query/src/joint_counts/makoto.rs:393: 157323
+  crates/kasumi-query/src/joint_counts.rs:399 -> crates/kasumi-query/src/joint_counts/makoto.rs:431: 58874
+  crates/kasumi-query/src/joint_counts.rs:399 -> crates/kasumi-query/src/joint_counts/makoto.rs:448: 7785
+NOT one to one [('crates/kasumi-query/src/joint_counts.rs:399', 2), ('crates/kasumi-query/src/joint_counts.rs:360', 1)] [('crates/kasumi-query/src/joint_counts/makoto.rs:393', 1), ('crates/kasumi-query/src/joint_counts/makoto.rs:431', 1), ('crates/kasumi-query/src/joint_counts/makoto.rs:448', 1)]
+other differences 0
+exit 0

@@ -1,5 +1,5 @@
 //! Native protocol and typed data client, independent of server/storage internals.
-//! Connection requires TLS 1.3, mTLS, an approved CA and server leaf pins. The
+//! Connection requires hybrid TLS 1.3, mTLS, an approved CA and server leaf pins. The
 //! caller supplies current credentials for every request. Low-level clients do
 //! not retry; installed endpoint pools retain exact operation identities and
 //! pin historical reads to their originating member.
@@ -98,6 +98,14 @@ pub mod prelude {
     };
 }
 
+/// Generated protocol types. Use [`KasumiClient::connect`] or supply a channel
+/// from [`kasumi_transport::grpc_channel`] to a generated client's `new`.
+/// A URL alone cannot specify the required TLS identity, trust roots and pins.
+///
+/// ```compile_fail,E0599
+/// use kasumi_client::proto::kasumi_data_client::KasumiDataClient;
+/// let _connection = KasumiDataClient::connect("https://localhost:443");
+/// ```
 pub mod proto {
     tonic::include_proto!("kasumi.v1");
 }
@@ -385,6 +393,18 @@ pub struct KasumiClientConfig {
     pub server_certificate_pins: BTreeSet<CertificatePin>,
 }
 
+impl KasumiClientConfig {
+    async fn channel(&self) -> anyhow::Result<Channel> {
+        kasumi_transport::grpc_channel(
+            &self.endpoint,
+            &self.identity,
+            &self.trusted_ca_pem,
+            self.server_certificate_pins.clone(),
+        )
+        .await
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct KasumiClient {
     inner: proto::kasumi_data_client::KasumiDataClient<Channel>,
@@ -398,17 +418,7 @@ impl KasumiClient {
     }
 
     fn authorized<T>(&self, bearer: &str, value: T) -> Result<Request<T>, ClientError> {
-        let mut request = authorized(bearer, value)?;
-        if let Some(deadline) = self.deadline {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return Err(
-                    tonic::Status::deadline_exceeded("native operation deadline elapsed").into(),
-                );
-            }
-            request.set_timeout(remaining);
-        }
-        Ok(request)
+        authorized_until(bearer, value, self.deadline)
     }
 
     /// Current data authority observes immutable historical commitments. This
@@ -444,15 +454,7 @@ impl KasumiClient {
     pub async fn connect(config: &KasumiClientConfig) -> Result<Self, ClientError> {
         // HTTP/2 stream admission is per connection. Keep reads independent of
         // queued mutations, while clones share this bounded connection pair.
-        let connect = || {
-            kasumi_transport::grpc_channel(
-                &config.endpoint,
-                &config.identity,
-                &config.trusted_ca_pem,
-                config.server_certificate_pins.clone(),
-            )
-        };
-        let (channel, read_channel) = tokio::try_join!(connect(), connect())?;
+        let (channel, read_channel) = tokio::try_join!(config.channel(), config.channel())?;
         Ok(Self {
             deadline: None,
             read_channel,
@@ -659,148 +661,6 @@ impl KasumiAdminClient {
     fn authorized<T>(&self, bearer: &str, value: T) -> Result<tonic::Request<T>, ClientError> {
         crate::authorized_until(bearer, value, self.deadline)
     }
-    pub async fn backup_session_status(
-        &mut self,
-        bearer: &str,
-        request: &kasumi_types::BackupSessionRequest,
-    ) -> Result<kasumi_types::BackupSessionStatus, ClientError> {
-        let mut wire = authorized(
-            bearer,
-            proto::BackupSessionJsonRequest {
-                request_json: encode(request)?,
-            },
-        )?;
-        wire.set_timeout(std::time::Duration::from_secs(300));
-        let response = self.inner.backup_session_status(wire).await?.into_inner();
-        let status: kasumi_types::BackupSessionStatus =
-            serde_json::from_slice(&response.response_json)?;
-        if status.intent.session_id != request.session_id {
-            return Err(ClientError::Json(
-                <serde_json::Error as serde::de::Error>::custom(
-                    "backup session identity differs from original request",
-                ),
-            ));
-        }
-        Ok(status)
-    }
-    pub async fn abort_backup_session(
-        &mut self,
-        bearer: &str,
-        request: &kasumi_types::AbortBackupSession,
-    ) -> Result<kasumi_types::BackupSessionStatus, ClientError> {
-        let mut wire = authorized(
-            bearer,
-            proto::BackupSessionJsonRequest {
-                request_json: encode(request)?,
-            },
-        )?;
-        wire.set_timeout(std::time::Duration::from_secs(300));
-        let response = self.inner.abort_backup_session(wire).await?.into_inner();
-        let status: kasumi_types::BackupSessionStatus =
-            serde_json::from_slice(&response.response_json)?;
-        if status.intent.session_id != request.session_id {
-            return Err(ClientError::Json(
-                <serde_json::Error as serde::de::Error>::custom(
-                    "backup session identity differs from original request",
-                ),
-            ));
-        }
-        Ok(status)
-    }
-    pub async fn cleanup_backup_session(
-        &mut self,
-        bearer: &str,
-        request: &kasumi_types::CleanupBackupSession,
-    ) -> Result<kasumi_types::BackupCleanupResult, ClientError> {
-        let mut wire = authorized(
-            bearer,
-            proto::BackupSessionJsonRequest {
-                request_json: encode(request)?,
-            },
-        )?;
-        wire.set_timeout(std::time::Duration::from_secs(300));
-        let response = self.inner.cleanup_backup_session(wire).await?.into_inner();
-        let result: kasumi_types::BackupCleanupResult =
-            serde_json::from_slice(&response.response_json)?;
-        if result.session_id != request.session_id
-            || result.deleted_objects > request.max_objects as u64
-        {
-            return Err(ClientError::Json(
-                <serde_json::Error as serde::de::Error>::custom(
-                    "backup cleanup result differs from original request",
-                ),
-            ));
-        }
-        Ok(result)
-    }
-    /// Returns a proof only from this authenticated, pinned-mTLS administrative channel.
-    pub async fn create_backup_checkpoint(
-        &mut self,
-        bearer: &str,
-        request: &kasumi_types::CreateBackupCheckpoint,
-    ) -> Result<VerifiedBackupCheckpoint, ClientError> {
-        let expected_id = request.session_id;
-        let mut request = authorized(
-            bearer,
-            proto::CreateBackupCheckpointRequest {
-                request_json: encode(request)?,
-            },
-        )?;
-        request.set_timeout(std::time::Duration::from_secs(300));
-        let response = self
-            .inner
-            .create_backup_checkpoint(request)
-            .await?
-            .into_inner();
-        let checkpoint: kasumi_types::FullBackupCheckpoint =
-            serde_json::from_slice(&response.response_json)?;
-        checkpoint.validate().map_err(|error| {
-            ClientError::Json(<serde_json::Error as serde::de::Error>::custom(error))
-        })?;
-        if checkpoint.backup_id != expected_id {
-            return Err(ClientError::Json(
-                <serde_json::Error as serde::de::Error>::custom(
-                    "backup checkpoint identity differs from original request",
-                ),
-            ));
-        }
-        Ok(VerifiedBackupCheckpoint::verified(checkpoint))
-    }
-
-    /// Returns a proof only from this authenticated, pinned-mTLS administrative channel.
-    pub async fn verify_backup_checkpoint(
-        &mut self,
-        bearer: &str,
-        request: &kasumi_types::VerifyBackupCheckpoint,
-    ) -> Result<VerifiedBackupCheckpoint, ClientError> {
-        let expected_id = request.backup_id;
-        let mut request = authorized(
-            bearer,
-            proto::VerifyBackupCheckpointRequest {
-                request_json: encode(request)?,
-            },
-        )?;
-        request.set_timeout(std::time::Duration::from_secs(300));
-        let response = self
-            .inner
-            .verify_backup_checkpoint(request)
-            .await?
-            .into_inner();
-        let checkpoint: kasumi_types::FullBackupCheckpoint =
-            serde_json::from_slice(&response.response_json)?;
-        checkpoint.validate().map_err(|error| {
-            ClientError::Json(<serde_json::Error as serde::de::Error>::custom(error))
-        })?;
-        if checkpoint.backup_id != expected_id {
-            return Err(ClientError::Json(
-                <serde_json::Error as serde::de::Error>::custom(
-                    "backup checkpoint identity differs from original request",
-                ),
-            ));
-        }
-        Ok(VerifiedBackupCheckpoint::verified(checkpoint))
-    }
-
     pub async fn activate_schema(
         &mut self,
         bearer: &str,
@@ -838,13 +698,7 @@ impl KasumiAdminClient {
     }
 
     pub async fn connect(config: &KasumiClientConfig) -> Result<Self, ClientError> {
-        let channel = kasumi_transport::grpc_channel(
-            &config.endpoint,
-            &config.identity,
-            &config.trusted_ca_pem,
-            config.server_certificate_pins.clone(),
-        )
-        .await?;
+        let channel = config.channel().await?;
         Ok(Self {
             deadline: None,
             bounded_channel: channel.clone(),
@@ -878,6 +732,17 @@ fn encode(value: &impl Serialize) -> Result<Vec<u8>, ClientError> {
         return Err(ClientError::RequestTooLarge);
     }
     Ok(bytes)
+}
+
+fn control_request(
+    bearer: &str,
+    value: &impl Serialize,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<Request<proto::ControlJsonRequest>, ClientError> {
+    let request = proto::ControlJsonRequest {
+        request_json: encode(value)?,
+    };
+    authorized_until(bearer, request, deadline)
 }
 
 fn authorized_until<T>(
@@ -927,6 +792,37 @@ pub use target::{KasumiTargetClient, TargetAcknowledgement, read_target_deletion
 #[cfg(test)]
 mod authorization_tests {
     use super::*;
+
+    #[test]
+    fn control_requests_keep_the_wire_body_and_optional_deadline() {
+        let input = kasumi_types::RecoveryStatusRequest {
+            operation_id: uuid::Uuid::new_v4(),
+        };
+        let direct = control_request("test", &input, None).unwrap();
+        assert_eq!(
+            direct.get_ref().request_json,
+            serde_json::to_vec(&input).unwrap()
+        );
+        assert!(!direct.metadata().contains_key("grpc-timeout"));
+
+        let now = tokio::time::Instant::now();
+        let end = now + std::time::Duration::from_secs(30);
+        let routed = control_request("test", &input, Some(end)).unwrap();
+        assert_eq!(routed.get_ref(), direct.get_ref());
+        assert!(routed.metadata().contains_key("grpc-timeout"));
+        assert!(
+            routed
+                .metadata()
+                .get("authorization")
+                .unwrap()
+                .is_sensitive()
+        );
+        assert!(matches!(
+            control_request("test", &input, Some(now)),
+            Err(ClientError::Transport(status)) if status.code() == tonic::Code::DeadlineExceeded
+        ));
+    }
+
     #[test]
     fn bearer_wire_value_is_unchanged_while_debug_is_redacted() {
         let bearer = "synthetic-private-bearer-for-redaction-test";

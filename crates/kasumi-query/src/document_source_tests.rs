@@ -1083,6 +1083,29 @@ impl CollectionRecords for LoanSource {
     }
 }
 impl DocumentSource for LoanSource {
+    #[cfg(feature = "learned-scan")]
+    fn visit_primary_window(
+        &self,
+        after: Option<&str>,
+        through: &str,
+        cancel: &QueryCancellation,
+        mut lend: impl FnMut(&str, u64) -> ReadResult<(), Marker>,
+    ) -> ReadResult<bool, Marker> {
+        let Some(ids) = &self.primary_ids else {
+            return Ok(false);
+        };
+        for id in ids {
+            cancel.check()?;
+            if id.as_str() <= through && after.is_none_or(|previous| id.as_str() > previous) {
+                lend(id, 7)?;
+                if self.fail_primary {
+                    return Err(ReadFailure::Source(Marker(self.failure.clone())));
+                }
+            }
+        }
+        Ok(true)
+    }
+
     fn visit_primary_ids(
         &self,
         cancellation: &QueryCancellation,
@@ -1201,6 +1224,53 @@ impl DocumentSource for LoanSource {
         cancellation.check()?;
         Ok(result)
     }
+}
+
+#[test]
+fn indexed_sort_reads_only_the_page_and_keeps_ties_in_id_order() {
+    let (source, _) = grouped_count_fixture();
+    let limits = Limits::default();
+    let page = |request: &QueryRequest, cancellation: &QueryCancellation| {
+        source.calls.set(0);
+        source.indexes.execute_page(
+            &source,
+            request,
+            &limits,
+            PageBound {
+                rows: 3,
+                bytes: usize::MAX,
+            },
+            cancellation,
+            &mut query_memory(),
+            |remaining, _| {
+                let len = remaining.len();
+                let ids: Vec<_> = remaining.map(|(id, _)| id.to_owned()).collect();
+                assert_eq!(len, ids.len());
+                Ok((ids, 0))
+            },
+        )
+    };
+    let all = QueryRequest::new("docs").sort_asc("/group");
+    let subset = QueryRequest::new("docs")
+        .filter(Filter::new().lt("/bucket", 16))
+        .sort_desc("/group");
+    for (request, candidates) in [(&all, 256), (&subset, 64)] {
+        // Repeating the sort key preserves order while forcing a multi-key
+        // sort on the documents. Both queries include missing, null and ties.
+        let reference = request.clone().sort_asc("/group");
+        let expected = page(&reference, &QueryCancellation::default()).unwrap();
+        assert_eq!(source.calls.get(), candidates + 3);
+        let actual = page(request, &QueryCancellation::default()).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(source.calls.get(), 3);
+    }
+    let token = QueryCancellation::after_checks(50);
+    assert!(matches!(
+        page(&all, &token),
+        Err(ReadFailure::Query(error)) if error.code == ErrorCode::ResourceExhausted
+    ));
+    assert!(token.is_cancelled());
+    assert_eq!(source.calls.get(), 0);
 }
 
 #[test]
@@ -1776,4 +1846,86 @@ fn no_field_source_keeps_context_free_pages_and_the_original_native_error() {
         )
         .unwrap();
     assert_eq!(selected.rows[0].id, "d2");
+}
+
+#[cfg(feature = "learned-scan")]
+#[test]
+fn learned_windows_obey_primary_selection_version_and_native_failure() {
+    let mut source = LoanSource::new();
+    let mut rows = CollectionState {
+        definition: source.definition.clone().into(),
+        documents: Default::default(),
+        archived_documents: Default::default(),
+        archived_document_bytes: 0,
+        data_epoch: 7,
+    };
+    source.encoded.clear();
+    for n in 0..512 {
+        let id = format!("d{n:04}");
+        let doc = Document {
+            id: id.clone(),
+            version: 7,
+            body: serde_json::json!({"day":n/10}),
+        };
+        source
+            .encoded
+            .insert(id.clone(), serde_json::to_string(&doc).unwrap());
+        rows.documents.insert(id, pending(doc));
+    }
+    source.indexes = QueryIndexes::build_installed_with_residency(
+        [crate::source_test_utils::FixtureRecords { collection: &rows }],
+        TextResidency::Directory,
+    )
+    .unwrap();
+    let req = source.query().filter(Filter::new().eq("/day", 1));
+    let run = |s: &LoanSource| {
+        s.indexes
+            .execute(s, &req, &Limits::default(), &mut query_memory())
+    };
+    source.primary_ids = Some(vec![
+        "d0001".into(),
+        "d0011".into(),
+        "d0014".into(),
+        "d0120".into(),
+    ]);
+    let response = run(&source).unwrap();
+    assert_eq!(
+        response
+            .rows
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        ["d0011", "d0014"]
+    );
+    assert_eq!(&source.expected.borrow()[..2], &[Some(7), Some(7)]);
+    source.fail_primary = true;
+    assert!(
+        matches!(run(&source),Err(ReadFailure::Source(Marker(x))) if Arc::ptr_eq(&x,&source.failure))
+    );
+    source.fail_primary = false;
+    source.primary_ids = Some(vec!["d0011".into(), "d0011".into()]);
+    assert!(matches!(
+        run(&source),
+        Err(ReadFailure::Query(Error {
+            code: ErrorCode::Corruption,
+            ..
+        }))
+    ));
+    source.primary_ids = Some(vec!["d0011".into()]);
+    source.encoded.insert(
+        "d0011".into(),
+        serde_json::to_string(&Document {
+            id: "d0011".into(),
+            version: 8,
+            body: serde_json::json!({"day":1}),
+        })
+        .unwrap(),
+    );
+    assert!(matches!(
+        run(&source),
+        Err(ReadFailure::Query(Error {
+            code: ErrorCode::Corruption,
+            ..
+        }))
+    ));
 }

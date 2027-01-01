@@ -1,0 +1,4 @@
+        // (first, last) in lexicographic order is one 128-bit order. An eight-byte ID
+        // has the same word twice on both sides, so it needs no case of its own.
+        let wide = |first: u64, last: u64| (u128::from(first) << 64) | u128::from(last);
+        return wide(left, tail).cmp(&wide(right, end()));

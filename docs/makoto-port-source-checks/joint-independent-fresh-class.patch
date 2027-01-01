@@ -1,0 +1,42 @@
+--- /private/tmp/claude-501/s/929253801893/scratchpad/m61check/src/crates/kasumi-query/src/joint_counts/makoto/bench.rs	2026-12-24 16:47:39
++++ /private/tmp/claude-501/s/929253801893/scratchpad/m61check/mut/crates/kasumi-query/src/joint_counts/makoto/bench.rs	2026-12-24 17:53:26
+@@ -225,7 +225,7 @@
+ #[test]
+ #[ignore = "paired release-mode changes of a joint table"]
+ fn bench_makoto_joint_updates() {
+-    for (rows, classes) in [(3, 2), (8, 3), (32, 7), (63, 7)] {
++    for (rows, classes) in [(32, 7), (63, 7)] {
+         let data = super::tests::documents(rows, classes);
+         let indexes = QueryIndexes::build_fixture(&data).unwrap();
+         let index = &indexes.collections["docs"].structured;
+@@ -235,9 +235,29 @@
+         let (first, last, middle) = (row(0), row(rows - 1), row(rows / 2));
+         let (one, two, new_class) = (class(0), class(1), class(classes));
+         let (new_first, new_last) = (json!("a"), json!("z"));
++        // With seven classes in use, one place is free. Each of two keys in turn takes it from the other.
++        let other_class = class(classes + 1);
+         let at = |r, c| Some((Some(r), Some(c)));
+-        let changes: [(&str, Vec<(Pair<'_>, Pair<'_>)>); 7] = [
++        let changes: [(&str, Vec<(Pair<'_>, Pair<'_>)>); 9] = [
++            (
++                "fresh_class",
++                vec![
++                    (None, at(&middle, &new_class)),
++                    (at(&middle, &new_class), None),
++                    (None, at(&middle, &other_class)),
++                    (at(&middle, &other_class), None),
++                ],
++            ),
+             (
++                "class_to_fresh",
++                vec![
++                    (at(&middle, &one), at(&middle, &new_class)),
++                    (at(&middle, &new_class), at(&middle, &one)),
++                    (at(&middle, &one), at(&middle, &other_class)),
++                    (at(&middle, &other_class), at(&middle, &one)),
++                ],
++            ),
++            (
+                 "class",
+                 vec![
+                     (at(&middle, &one), at(&middle, &two)),

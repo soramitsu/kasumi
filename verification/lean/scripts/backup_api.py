@@ -1,5 +1,6 @@
 """Read the checkpoint comparison and session wire types; fence their five RPCs."""
 from native import position
+from publication import sequence
 from rust_source import Cursor, body, read, reviewed_body, write_or_check
 
 FENCES = {
@@ -12,7 +13,7 @@ FENCES = {
         'fn finish_backup_session(': '2703217c535a7a3ad3d4a61d95d1a587c61eef19f050fb3de83e314601859523',
     },
     'engine/src/backup_checkpoints.rs': {
-        'fn backup_checkpoint_at(': '2621d70336bcda949fbd50add00133bb52311478bfff77dbd178b06c59554ce4',
+        'fn backup_checkpoint_at(': 'a926c39f378f35ec56635905353352c903b45e1490c9904d98144492c0b7542d',
         'fn backup_checkpoint_named(': 'c5dc3252c63fbc6477251590c0177d270ebef802eaaf64d05142ec13826181b3',
         'fn verify_backup_checkpoint_named(': 'a1cf8dbca3c1d58b7a6a887d3d318e176009ecc6868f64cecf759f29f9619d0b',
         'fn verify_backup_checkpoint_inner(': 'ffc6e98209825a42dd7a5c8873e808703227b4ec71929c6567b23b2f342b4e12',
@@ -37,6 +38,18 @@ def generate():
         source = read('crates/kasumi-' + path)
         for method, digest in methods.items():
             reviewed_body(source, method, digest)
+    # Completed sessions leave the publishing workspace before fresh
+    # verification. Only the verified proof can reach the existing audit.
+    checkpoint = read('crates/kasumi-engine/src/backup_checkpoints.rs')
+    sequence(body(checkpoint, 'fn backup_checkpoint_at('),
+             'tokio::time::timeout(timeout, async {', 'let published = self.session_work',
+             'Some(BackupSessionOutcome::Complete { .. }) => { return Ok(None); }',
+             'fence.check()?; return Ok(Some(proof))',
+             'self.publish_full_backup', 'if !expected.matches(proof.checkpoint())',
+             'fence.check()?; Ok(Some(proof))', '}).await?; match published',
+             'Some(proof) => Ok(proof)',
+             'None => { self.verify_backup_checkpoint_inner(&context, destination, session_id).await }',
+             'self.audit_snapshot_result(&context, result).await', 'if publication_admitted')
     types = read('crates/kasumi-types/src/backup.rs')
     root = read('crates/kasumi-engine/src/full_backup.rs')
     store = read('crates/kasumi-store/src/backup_sessions.rs')

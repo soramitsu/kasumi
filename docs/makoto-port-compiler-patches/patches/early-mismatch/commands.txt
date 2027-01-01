@@ -1,0 +1,60 @@
+# Base: bcaa7ddcf37dcb385549ae2c2e863ea3e32c6ff3070ecb477216578da02a845a with /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/soundness/0001-release-big-integers-in-grouped-comparisons.patch and /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/soundness/0002-follow-only-64-bit-values-in-the-prefix-skip.patch.
+# SHA-256 of the patch:
+72b02d5d1ab9928f18cf7ec0d80c35141fdfcc4bd60122a29e4226b36de5a825  0003-run-one-iteration-before-the-prefix-skip.patch
+
+# SHA-256 of each target file before and after the patch (- where it does not exist):
+crates/kamotsu/tests/byte_loops.rs
+  before  807d4d77c40bbe7cb31e2d2e308e6fb790faaf0cfc153a7601825c6accec85f0
+  after   4d9ca75c4203826a9a80c36ce5b703099ba026e1fca6a75fb066804a5f40551d
+crates/makoto-cgen/src/emission_tests/plain_loops.rs
+  before  3fb54564addee05702dd2e5310b7a2924754016975f36c651122ce91510ba434
+  after   bda9bcef04fee9eada026d86cefc2e3bb1dbe5f7d86a4e6e3a07c8644019924b
+crates/makoto-cgen/src/emission_tests/stream_prefix.rs
+  before  c204225456fb06fc5040925c324cac0d5746d10643137f6373ac4baae5bf46b0
+  after   872281a3d5d026519152ddbe027191576d58c3f80ff4d705726e4a18e5685a42
+crates/makoto-cgen/src/emit.rs
+  before  9e3d6027bc9bf29c2f7baab1c28e07eb9d72d568ba89c945a7e68187c47e43da
+  after   bebefece8fd4da7840187efe0bf2f5c955d68452904ff4e38e6f12336de837f5
+crates/makoto-cgen/src/emit_02.rs
+  before  dadec095583ca251da2e39d9a0cd9f9f2dfe0954f0732666fb85dff92f2f60e0
+  after   457a109d8302aa9859f9e00ca4711b463f862bffc663864af280d264be71813f
+crates/makoto-cgen/src/rust_inline.rs
+  before  38dfcf66e4e2777af3fcb6541d887905237141956cd16edaac545e0c3717bf86
+  after   103460f1f3aad41e61fbd560f180ca93f289f24b7075aee5b1f3119352072417
+crates/makoto-cgen/src/slice_compare.rs
+  before  a4d389b315bfb4525a74b470bb68d3187562b3b5611747aa664e665835b7e2a9
+  after   c5f92e939fd7320a2a684c195a61d7adf6f745a601878a66204ab81c92eb42c1
+crates/makoto-cgen/src/stream_order.rs.txt
+  before  ba6c5dbf475fa5f5133b1e5557a5f49594fb78dfce1f61c45533039cb0405d82
+  after   -
+crates/makoto-cgen/src/stream_prefix.h
+  before  5aa528853336627b95e840c25dc8d9831afb9c8a17a6f62904ad9539572ebece
+  after   4689de2c2b24a43cf1e2bf54d0b57bf6e6f688abaf941a29be48c27231f9396b
+crates/makoto-cgen/src/stream_prefix.rs
+  before  458ffbc3c1a50c69f13fb4d08c7f3ea93d79c176757f2ef54f940c29347bcdc6
+  after   70752b39d140e75a54b9d8b3c5bbd2dc7f9898b94542ad8dbd7c0028d93f2e93
+crates/makoto-cgen/src/stream_prefix_tests.rs
+  before  7cbf42d8216f91947cada05a52237a4e280ef8d2d2b55010b0900535b2dd4480
+  after   408d1a73fa97f810fe3b88b1a91f16f7c1bf84b36837a81b8cfb39ae75747fb5
+crates/makoto-cgen/src/stream_same.rs.txt
+  before  09538d24219ca331ddb17307745d924e19cea00777df85331ea3f73b4ef2c3fb
+  after   -
+crates/makoto-cgen/src/stream_shared.rs.txt
+  before  492c431fe4b0f5e02a09d850b5eb8712f50a237f7056a813c9a668b9666e5f7b
+  after   202ecaa0ddcf48534cd97c4bd80a11af28adb0e6565a4a695d027d16415909a4
+crates/makoto-cgen/tests/fixed_names.rs
+  before  ec9be2927fe4f52192eb35b734f65baedb934deafd2dec93fc696e308ae360b1
+  after   26a226df99cb9b5742cca1d0a52c2196a37e43c9216a15d6dd85148923ecdc9b
+kotowari/05-toolchain.md
+  before  926f263cb4fee9db8786b59e57eb67d5aab910fcf5762476997a73ddfa3cf86b
+  after   43aba0b3050a1dff6556e72377e2f56a0e6d74dde31b1b3257f5803b496de4bf
+
+# Check, apply and reverse from the root of the checkout. Nothing is committed.
+git apply --check /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/early-mismatch/0003-run-one-iteration-before-the-prefix-skip.patch
+git apply /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/early-mismatch/0003-run-one-iteration-before-the-prefix-skip.patch
+git apply -R /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/early-mismatch/0003-run-one-iteration-before-the-prefix-skip.patch
+
+# Tests of the changed code:
+cargo test --locked --offline -p makoto-cgen
+cargo test --locked --offline -p kamotsu --test byte_loops
+python3 -B /private/tmp/claude-501/s/487294313792/scratchpad/cgen/patches/soundness/repro/run.py MAKOTOC

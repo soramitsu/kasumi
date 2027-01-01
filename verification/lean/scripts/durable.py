@@ -17,20 +17,39 @@ REVIEWS = {
     ('tables', 'fn publish( &mut self, created:', None): "0a6d47fdeddaf7e4a4afdf1bb581a36ccfc8c65957a415eb2e23d1916e123ef7",
     ('tables', 'fn commit_inner_with_writer(', None): "061a8d767a0a90393213fbc4c8951191240682957e75c526a097bb191bd51028",
     ('tables', 'pub fn commit(mut self)', None): "722255ff50cd0c8c1b139654da9ba7245ce0fc309ac0f19f7890e61dd229be86",
+<<<<<<< HEAD
     ('core', 'pub fn commit(', None): "ab1c783c908b25e3a43ab5fb0c7d284babf4c1c05f36da011ecd13e79b880707",
-    ('disk_state', 'fn prepare_staged(', None): "b9b4ae885b7ecea113bbaeaa7bfc0e7ce3300c4893d28fe31fedac8541eff6ce",
+    ('disk_state', 'fn prepare_staged(', None): "397a9bbaca1ab519af0de2cb45b87c9e3dc8a7f10bf008f4ffcd36dbe33d0184",
+=======
+    ('core', 'pub fn commit(', None): "a2c84b8ca7905fb2f7b377d27323bd2b0149401ee28c9cfd4399f6f00c37076a",
+    ('core', 'fn run_admission<T>(', 'impl Shared'): "5959d56fcc41e7e902ac3faf19c5f18ca69e2a0cd8cf9dd9099fa266eea6abf6",
+    ('core', 'fn check_owner(', 'impl Shared'): "0b64dbf2069d3535019a40b12550436a8648b5d5a1206faad503aba9f1a0c173",
+    ('disk_state', "pub(crate) fn plan_commit<'a>(", None): "c6cbd19b4e562648527862403f0e34afaf838f214544f6fcb7144e5f0d73161f",
+    ('disk_state', "fn preflight_commit<'a>(", None): "d89828f22d7523ff10dc3066cac53bacb134384339461849117899072fc35add",
+    ('disk_state', 'pub(crate) fn stage(', None): "d07d4cfae8248c69e673eebc2b4119b0760ed479b79ad2f5253645cb61c7bc55",
+    ('disk_state', 'pub(crate) fn restore_writer(', None): "d833209b70aecbfb19083217f2426dfea7ec14e52f068f38e7174f157846b324",
+    ('disk_state', 'fn finish_operation<T>(', None): "fbe38fd4acaafe7ea9212ea30e2d6c9c7e780592fcf98ab6927958eee5076881",
+    ('disk_state', 'fn prepare_staged(', None): "9396bc919e21d7a84204d597d7ed046d939b74d0d6da2cb4c93b928e711413dc",
+    ('directory_paths', 'pub(crate) fn try_set_paths(', None): "f80dd97c0d7565f5bf271ea7e64d0597bba88aa77fba0aceff82aefd9caa9a35",
+    ('directory_paths', 'fn apply(', None): "6d90459631d3b4b0adf12fc66de1a87b588d69cd60858f9453b7440f82691d27",
+    ('directory_paths', 'fn plan(', None): "493b183c73bbc414fbf2b019ffa5d981752b3a33ae2839b74478a1c18c2e77d5",
+    ('directory_paths', 'fn plan_leaf(', None): "1fe8eb9b63a0cd627a53a4469e98a93f5430cf78241f04f4e83e1d8ac39f2701",
+    ('directory_paths', 'fn copy(', None): "eef11d2b5d2dfb0fadc260e745cf6955082ee6ece5a1aaf87073449966c5f149",
+    ('directory_paths', 'fn edit_leaf(', None): "fc2e26c8bb7ee9cf92c9fc8540f96d7ca37caa82b4f85e5009a0e7b9da970a1d",
+>>>>>>> origin/master
     ('segment', 'fn write_operations(', None): "95b5dd2f5ffdc75d10eb5321f028e200775be8e31061a03d4ad6ff24f499fab4",
     ('segment', 'fn write_commit(', None): "0f40b58161e8001d1183d7f26157b092dd79d6ab7df1ff2ad2e403cbc46282f9",
     ('directory_update', 'pub(crate) fn finish(&mut self, root:', None): "2d5b9cc3553f3dc17a9dc7226024b51d9353cc8dcc65c47f9688bddcc9096f32",
     ('root', 'fn publish(', None): "a425dd025c59ed8d8ea544bf93ecf96daa7f373bf8a6fd91ffb87aeedaf33c8a",
-    ('disk_state', 'pub(crate) fn prepare_commit(', None): "2842bb2d5aacb716be2d28954f8d3d02aa2d8205f5286750f172959e2d9f7566",
     ('segment', 'pub(crate) fn prepare_batch(', None): "970a000df582c16c92f1e821c9f1371f95873a720adbd5171378cb5645042f73",
     ('segment', 'pub(crate) fn finish_batch(', None): "c7fbba9f33ad0b77f95fc0041da544bad98477ca41c77d37e9058a41e27023ed",
     ('disk_state', 'pub(crate) fn publish_root(', None): "3f68f29feec99c6b0e652d4df1499b19a1c44fc6868a2439420eece57c753a1c",
     ('disk_state', 'fn publish_staged(', None): "8ee7efa40ff5c12ded65d0ad9ea407ac83905ff9aa88e02cbac9216cba0c056a",
     ('root', 'pub(crate) fn publish_root(', None): "3c6c01e7e91daf5db5ec093a09451126134ebcc41189dfbc7f8d9e6dfd1d34f9",
     ('arena', 'fn sync_pages_ordered(', None): "685e695637ed897cae1d5f37549f930fa1e4cd43315c90b258aa6f5a64e65260",
-    ('arena', 'fn sync_active(', None): "0735f258b39fca9a57522c96a999474852b6ca2ef74ea89aa78fbcdf70e8d73d",
+    ('arena', 'fn sync_active(', None): "c167af77879c950cf1ae8854fc756175e97dbb4e27d01b009186a94c2bcddbd0",
+    ('arena', 'fn flush(', None): "54becc39d2c6ebe944d8e0036036f34606fb0dab819a060a8c7224fb94c04d2c",
+    ('arena', 'pub(crate) fn with_write_batch<T>(', None): "5e4e87bb619195fb40c3cae12b74284983b4350c47912b21ae8f32fd7966406e",
     ('disk_opening', 'pub(crate) fn open(', None): "527dd0e2fad292ef96f8b3e5bbefe36dfaba494cc7565f0a8304137d19a22755",
     ('root', 'pub(crate) fn select_root(', None): "039f46ac190b57dbd248bae07eded5e621f2d01a835c0cb114b99fdb6618cc4c",
     ('root', 'fn read_selection(', None): "b09a1fed88974186be77c9dda3a83d69332a70ed23906e192a29dfb70bda6330",
@@ -58,7 +77,52 @@ def generate():
                 for event in block]
 
     core = load("core", "pub fn commit(")
+    # The gate spans planning, detached private I/O, cursor return, root
+    # publication and adoption. Only the detached step emits batch effects.
+    sequence(core, "let _gate = self.gate()?", ".plan_commit(operations)",
+             "planned.stage()", "self.shared.lock_state()", "disk.restore_writer(staged)",
+             "self.check_owner()", "return Err(unknown(error))", "prepared.publish_root()",
+             ".complete_commit(prepared, operations)")
+    # The prepublication check fences an admission unwind before returning
+    # an unknown outcome. It introduces no new storage effects.
+    exactly(body(cached_read("crates/kasumi-kv/src/core.rs"), "pub(crate) fn check_owner("),
+            "self.shared.run_admission(|| self.shared.check_owner())")
+    sequence(load("core", "fn run_admission<T>(", "impl Shared"),
+             "catch_unwind(", "work()?", "CoreError::panicked(", "self.fence()")
+    sequence(load("core", "fn check_owner(", "impl Shared"),
+             "self.fenced.load(", "self.admission.check_owner()", "self.fence()")
+    sequence(load("disk_state", "pub(crate) fn plan_commit<'a>("),
+             ".preflight_commit(operations, &mut stage)", "std::mem::replace(&mut self.writer",
+             "Ok(PrivateCommit { writer, plan })")
+    sequence(load("disk_state", "fn preflight_commit<'a>("),
+             "DirectoryWriteWorkspace::for_tree_edits(", "let witness = self.selection_witness()", "self.prepare_cache_publication(operations.len())",
+             "self.writer.transaction_space(", "Ok(CommitPlan {")
+    sequence(load("disk_state", "pub(crate) fn stage("), "owner.check()?",
+             ".prepare_staged(&mut self.writer, &mut stage)", "owner.check().map_err(CoreError::into_unknown_commit)",
+             "owner.finish_operation(self.writer.is_fenced(), result)")
+    sequence(load("disk_state", "fn finish_operation<T>("), "if writer_fenced ||",
+             "self.failed.store(true, Ordering::Release)")
+    exactly(load("disk_state", "pub(crate) fn restore_writer("),
+            "self.writer = staged.writer; staged.result")
     prep = load("disk_state", "fn prepare_staged(")
+    sequence(prep, "reserve_transaction(", "writer.prepare_batch(", "mutator.finish(root)",
+             "writer.finish_batch(", ".stage_install(witness.source, commit)")
+    # Plan the entire run before appending. A verified delete miss can
+    # share a changed leaf, but cannot make a leaf count as superseded.
+    sequence(prep, "mutator.try_set_paths(", "end_step(true)?", "mutator.finish(root)", ".finish_batch(")
+    sequence(load("directory_paths", "pub(crate) fn try_set_paths("),
+             "self.validate_edit_batch(", "paths.apply(reference, self.buffers, previous)")
+    sequence(load("directory_paths", "fn apply("), "if !self.plan(", "return Ok(None)", "self.copy(")
+    sequence(load("directory_paths", "fn plan("), "self.load(", "return self.plan_leaf(")
+    sequence(load("directory_paths", "fn plan_leaf("),
+             "if old.is_none() && edit.value.is_none() && self.allow_missed_deletes",
+             "previous[index] = None", "continue", "changed = true", "Ok(changed)")
+    # The leaf edit skips misses. Recursive copies append children before
+    # their parent, and the outer finish supplies the page barrier.
+    sequence(load("directory_paths", "fn edit_leaf("),
+             "if let Some(value) = edit.value", "else if start != end", "info.count -= 1")
+    sequence(load("directory_paths", "fn copy("), "self.edit_leaf(", "self.copy(",
+             "self.editor.append_rewritten_page(page)?")
     operations = load("segment", "fn write_operations(")
     finish = load("segment", "fn write_commit(")
     directory = load("directory_update", "pub(crate) fn finish(&mut self, root:")
@@ -84,6 +148,13 @@ def generate():
     sequence(operations, "ops.update(header)", "ops.update(&record.inline)", "ops.update(record.value)",
              "self.stage(backend, &header)?", "self.stage(backend, &record.inline)?", "self.stage(backend, record.value)?")
     at(directory, "self.backend.sync_pages_ordered()")
+    # A page write can cover a contiguous run of private pages. The arena
+    # must drain the last run before the existing no-roll pages barrier.
+    sequence(prep, "self.arena.with_write_batch(page_batch", "mutator.finish(root)", ".finish_batch(")
+    sequence(load("arena", "pub(crate) fn with_write_batch<T>("),
+             "writer.pending = pending", "let result = edit()", "drop(scope)")
+    sequence(load("arena", "fn flush("), "arena.backend.write(", "self.bytes.clear()")
+    sequence(load("arena", "fn sync_active("), "pending.flush(self, active)?", "self.backend.sync_ordered(file)?")
     log_program = ordered(finish, [
         ("backend.write(file, self.end, &record)?", [".write .directory"]),
         ("backend.sync_ordered(file)?", [".barrier .directory"]),
@@ -92,7 +163,7 @@ def generate():
     ])
     prepare_program = ordered(prep, [
         (".prepare_batch(self.owner.backend.as_ref(), operations, &mut roll)", ops_program),
-        ("let mut root = self.selected;", [".write .pages"]),
+        ("let mut root = witness.source;", [".write .pages"]),
         ("mutator.finish(root)", [".barrier .pages"]),
         (".finish_batch(self.owner.backend.as_ref(), prepared, root, &mut roll)?", log_program),
     ])
@@ -102,11 +173,10 @@ def generate():
         (".write_root(first.other(), &bytes)", [".write .mirror"]),
         ("backend.sync_root().map_err", [".fullSync"]),
     ])
-    program = ordered(core, [("prepare_commit(operations)", prepare_program),
+    program = ordered(core, [("planned.stage()", prepare_program),
                              ("prepared.publish_root()", root_program)])
     # Connect each call edge to the method whose effects were expanded.
     for file, decl, expr in [
-        ("disk_state", "pub(crate) fn prepare_commit(", ".prepare_staged(operations, &mut stage)"),
         ("segment", "pub(crate) fn prepare_batch(", "self.write_operations(backend, operations, roll, values, start)"),
         ("segment", "pub(crate) fn finish_batch(", "self.write_commit("),
         ("disk_state", "pub(crate) fn publish_root(", "self.owner.publish_staged(&self.root)"),

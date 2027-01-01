@@ -145,25 +145,14 @@ def verify_domain(root, domain, files, configs, _, candidates):
     cases = load_cases(acceptance.reference(custody, configuration[0]["file"]))
     selected = artifacts(primary_path.parent, owned.read(primary_path), cases)
     original = Path(report["evidence_root"])
-    processes = iter(report["processes"])
+    processes = domain_run.ProcessReplay(facts, TIMEOUT)
 
     def perform(step, command, digest, _scenario):
-        item = next(processes, None)
-        require(item and item["id"] == step and item["executable"]["sha256"] == digest
-                and item["receipt"]["path"] == step + "/process.json"
-                and item["log"]["path"] == step + "/stdout.log", "correctness process changed: " + step)
-        record = facts["receipts"][step]["record"]
-        owned.check_owned(custody, {"id": step, "receipt": item["receipt"], "stdout": item["log"],
-                                   "stderr": record["stderr"], "executable": item["executable"]},
-                          command, str(original / "source"), TIMEOUT)
-        return acceptance.reference(custody, item["log"]).read_bytes()
+        return processes.command(step, command, digest)
 
     expected = replay(cases, selected, original, perform)
-    require(next(processes, None) is None and all(
-        row["expected_exit"] == 0 for rows in facts["scenarios"].values() for row in rows
-    ) and expected == {scenario: [row["step"] for row in rows]
-                       for scenario, rows in facts["scenarios"].items()},
-            "correctness scenarios or process roster differs")
+    processes.finish()
+    domain_run.check_successful_scenarios(facts, expected)
     return facts["evidence"]
 
 

@@ -1,0 +1,78 @@
+# share_of_document_sort: complete queries in the release profile, 41 runs of each
+ 4:33  up 6 days, 18:25, 5 users, load averages: 140.29 172.17 187.57
+SHARE n=100 unique sort=["/a"] limit=10 query_ns=69459 sort_ns=10375 share=0.149
+SHARE n=100 unique sort=["/a"] limit=100 query_ns=69000 sort_ns=10416 share=0.151
+SHARE n=100 unique sort=["-/b"] limit=10 query_ns=151666 sort_ns=15333 share=0.101
+SHARE n=100 unique sort=["-/b"] limit=100 query_ns=68125 sort_ns=8625 share=0.127
+SHARE n=100 unique sort=["/b", "/a"] limit=10 query_ns=74333 sort_ns=8917 share=0.120
+SHARE n=100 unique sort=["/b", "/a"] limit=100 query_ns=74500 sort_ns=8959 share=0.120
+SHARE n=100 tens sort=["/a"] limit=10 query_ns=65542 sort_ns=9500 share=0.145
+SHARE n=100 tens sort=["/a"] limit=100 query_ns=66292 sort_ns=9541 share=0.144
+SHARE n=100 tens sort=["-/b"] limit=10 query_ns=65041 sort_ns=9958 share=0.153
+SHARE n=100 tens sort=["-/b"] limit=100 query_ns=64833 sort_ns=9917 share=0.153
+SHARE n=100 tens sort=["/b", "/a"] limit=10 query_ns=72459 sort_ns=11000 share=0.152
+SHARE n=100 tens sort=["/b", "/a"] limit=100 query_ns=72834 sort_ns=10875 share=0.149
+SHARE n=1000 unique sort=["/a"] limit=10 query_ns=799792 sort_ns=173208 share=0.217
+SHARE n=1000 unique sort=["/a"] limit=100 query_ns=810959 sort_ns=176709 share=0.218
+SHARE n=1000 unique sort=["-/b"] limit=10 query_ns=780375 sort_ns=160709 share=0.206
+SHARE n=1000 unique sort=["-/b"] limit=100 query_ns=787375 sort_ns=163125 share=0.207
+SHARE n=1000 unique sort=["/b", "/a"] limit=10 query_ns=843875 sort_ns=156708 share=0.186
+SHARE n=1000 unique sort=["/b", "/a"] limit=100 query_ns=872709 sort_ns=159417 share=0.183
+SHARE n=1000 tens sort=["/a"] limit=10 query_ns=733250 sort_ns=154333 share=0.210
+SHARE n=1000 tens sort=["/a"] limit=100 query_ns=735208 sort_ns=151542 share=0.206
+SHARE n=1000 tens sort=["-/b"] limit=10 query_ns=733958 sort_ns=159292 share=0.217
+SHARE n=1000 tens sort=["-/b"] limit=100 query_ns=783375 sort_ns=161125 share=0.206
+SHARE n=1000 tens sort=["/b", "/a"] limit=10 query_ns=848083 sort_ns=199875 share=0.236
+SHARE n=1000 tens sort=["/b", "/a"] limit=100 query_ns=848667 sort_ns=200375 share=0.236
+SHARE n=5000 unique sort=["/a"] limit=10 query_ns=5452209 sort_ns=1379709 share=0.253
+SHARE n=5000 unique sort=["/a"] limit=100 query_ns=6061541 sort_ns=1397459 share=0.231
+SHARE n=5000 unique sort=["-/b"] limit=10 query_ns=5340333 sort_ns=1165833 share=0.218
+SHARE n=5000 unique sort=["-/b"] limit=100 query_ns=5361750 sort_ns=1155250 share=0.215
+SHARE n=5000 unique sort=["/b", "/a"] limit=10 query_ns=5254042 sort_ns=1134584 share=0.216
+SHARE n=5000 unique sort=["/b", "/a"] limit=100 query_ns=5945000 sort_ns=1149292 share=0.193
+SHARE n=5000 tens sort=["/a"] limit=10 query_ns=4498833 sort_ns=1075750 share=0.239
+SHARE n=5000 tens sort=["/a"] limit=100 query_ns=4474583 sort_ns=1067333 share=0.239
+SHARE n=5000 tens sort=["-/b"] limit=10 query_ns=6644333 sort_ns=1117333 share=0.168
+SHARE n=5000 tens sort=["-/b"] limit=100 query_ns=5080125 sort_ns=1104750 share=0.217
+SHARE n=5000 tens sort=["/b", "/a"] limit=10 query_ns=6108666 sort_ns=1425167 share=0.233
+SHARE n=5000 tens sort=["/b", "/a"] limit=100 query_ns=5858625 sort_ns=1468583 share=0.251
+# topk-document-sort.rs with topk-document-sort.c
+# run 1 04:38:26 load averages: 258.79 217.72 203.22
+n=100 random8: rust 10.0 us, encode 1.9, arena 8.3, with prefixes 4.8; ratio 0.98 / 1.49, sort only 1.21 / 2.08
+n=100 prefixed: rust 3.3 us, encode 2.6, arena 6.7, with prefixes 7.1; ratio 0.35 / 0.34, sort only 0.49 / 0.46
+n=100 tens: rust 5.0 us, encode 0.9, arena 4.9, with prefixes 5.5; ratio 0.87 / 0.79, sort only 1.03 / 0.91
+n=1000 random8: rust 201.2 us, encode 10.8, arena 130.3, with prefixes 73.8; ratio 1.43 / 2.38, sort only 1.54 / 2.72
+n=1000 prefixed: rust 129.6 us, encode 26.8, arena 142.6, with prefixes 149.6; ratio 0.76 / 0.73, sort only 0.91 / 0.87
+n=1000 tens: rust 117.9 us, encode 8.5, arena 99.2, with prefixes 91.0; ratio 1.09 / 1.18, sort only 1.19 / 1.30
+n=5000 random8: rust 838.0 us, encode 43.6, arena 573.4, with prefixes 329.6; ratio 1.36 / 2.25, sort only 1.46 / 2.54
+n=5000 prefixed: rust 1060.9 us, encode 131.7, arena 987.9, with prefixes 1079.0; ratio 0.95 / 0.88, sort only 1.07 / 0.98
+n=5000 tens: rust 908.1 us, encode 43.5, arena 635.2, with prefixes 580.2; ratio 1.34 / 1.46, sort only 1.43 / 1.57
+n=50000 random8: rust 131570.8 us, encode 469.5, arena 42170.5, with prefixes 17586.8; ratio 3.09 / 7.29, sort only 3.12 / 7.48
+n=50000 prefixed: rust 115269.2 us, encode 1412.9, arena 118034.5, with prefixes 45770.8; ratio 0.97 / 2.44, sort only 0.98 / 2.52
+n=50000 tens: rust 59917.4 us, encode 515.7, arena 37178.8, with prefixes 38068.7; ratio 1.59 / 1.55, sort only 1.61 / 1.57
+# run 2 04:38:32 load averages: 256.41 217.91 203.37
+n=100 random8: rust 10.3 us, encode 1.9, arena 8.4, with prefixes 4.8; ratio 1.00 / 1.54, sort only 1.22 / 2.17
+n=100 prefixed: rust 4.4 us, encode 2.8, arena 7.2, with prefixes 7.8; ratio 0.44 / 0.41, sort only 0.60 / 0.56
+n=100 tens: rust 5.2 us, encode 0.9, arena 5.0, with prefixes 5.5; ratio 0.87 / 0.80, sort only 1.02 / 0.93
+n=1000 random8: rust 99.9 us, encode 8.6, arena 89.6, with prefixes 51.4; ratio 1.02 / 1.67, sort only 1.12 / 1.94
+n=1000 prefixed: rust 127.3 us, encode 26.5, arena 139.0, with prefixes 147.1; ratio 0.77 / 0.73, sort only 0.92 / 0.87
+n=1000 tens: rust 111.9 us, encode 8.7, arena 100.6, with prefixes 92.2; ratio 1.02 / 1.11, sort only 1.11 / 1.21
+n=5000 random8: rust 821.8 us, encode 43.5, arena 567.8, with prefixes 327.9; ratio 1.34 / 2.21, sort only 1.45 / 2.51
+n=5000 prefixed: rust 1108.7 us, encode 133.4, arena 996.8, with prefixes 1083.3; ratio 0.98 / 0.91, sort only 1.11 / 1.02
+n=5000 tens: rust 903.0 us, encode 43.2, arena 627.6, with prefixes 560.0; ratio 1.35 / 1.50, sort only 1.44 / 1.61
+n=50000 random8: rust 15955.3 us, encode 449.8, arena 73126.1, with prefixes 8307.8; ratio 0.22 / 1.82, sort only 0.22 / 1.92
+n=50000 prefixed: rust 78047.0 us, encode 1358.3, arena 81797.0, with prefixes 85814.3; ratio 0.94 / 0.90, sort only 0.95 / 0.91
+n=50000 tens: rust 124445.0 us, encode 434.6, arena 12297.5, with prefixes 22122.2; ratio 9.77 / 5.52, sort only 10.12 / 5.63
+# run 3 04:38:37 load averages: 254.21 218.09 203.52
+n=100 random8: rust 3.5 us, encode 0.9, arena 5.3, with prefixes 3.1; ratio 0.56 / 0.86, sort only 0.65 / 1.11
+n=100 prefixed: rust 3.7 us, encode 2.7, arena 7.1, with prefixes 7.1; ratio 0.37 / 0.38, sort only 0.51 / 0.52
+n=100 tens: rust 5.5 us, encode 0.9, arena 5.2, with prefixes 5.7; ratio 0.92 / 0.84, sort only 1.07 / 0.97
+n=1000 random8: rust 95.3 us, encode 8.8, arena 90.3, with prefixes 52.2; ratio 0.96 / 1.56, sort only 1.05 / 1.83
+n=1000 prefixed: rust 141.8 us, encode 26.8, arena 148.9, with prefixes 156.1; ratio 0.81 / 0.77, sort only 0.95 / 0.91
+n=1000 tens: rust 112.7 us, encode 8.6, arena 100.5, with prefixes 92.1; ratio 1.03 / 1.12, sort only 1.12 / 1.22
+n=5000 random8: rust 807.3 us, encode 43.3, arena 569.9, with prefixes 378.2; ratio 1.32 / 1.92, sort only 1.42 / 2.13
+n=5000 prefixed: rust 1053.0 us, encode 131.4, arena 969.5, with prefixes 1066.8; ratio 0.96 / 0.88, sort only 1.09 / 0.99
+n=5000 tens: rust 888.6 us, encode 43.8, arena 629.1, with prefixes 552.1; ratio 1.32 / 1.49, sort only 1.41 / 1.61
+n=50000 random8: rust 99105.6 us, encode 490.3, arena 11621.8, with prefixes 6134.0; ratio 8.18 / 14.96, sort only 8.53 / 16.16
+n=50000 prefixed: rust 92643.7 us, encode 1458.1, arena 136482.1, with prefixes 47982.7; ratio 0.67 / 1.87, sort only 0.68 / 1.93
+n=50000 tens: rust 19204.4 us, encode 461.5, arena 17141.2, with prefixes 63012.4; ratio 1.09 / 0.30, sort only 1.12 / 0.30

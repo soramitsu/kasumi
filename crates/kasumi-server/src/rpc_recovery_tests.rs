@@ -42,7 +42,7 @@ pub(super) async fn exercise(f: Fixture<'_>) {
         KeyUsagePurpose::KeyCertSign,
         KeyUsagePurpose::DigitalSignature,
     ];
-    let key = KeyPair::generate().unwrap();
+    let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
     let ca = parameters.self_signed(&key).unwrap();
     let issuer = Issuer::new(parameters, key);
     let issue = |name: &str| {
@@ -52,7 +52,7 @@ pub(super) async fn exercise(f: Fixture<'_>) {
             ExtendedKeyUsagePurpose::ClientAuth,
         ];
         parameters.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = parameters.signed_by(&key, &issuer).unwrap();
         (certificate.pem(), key.serialize_pem())
     };
@@ -937,6 +937,24 @@ async fn exercise_original_dispatch_after_election(f: OriginalDispatch<'_>) {
         .await
         .unwrap_err();
     assert!(closed.is_inactive_target_callback(), "{closed:?}");
+
+    let bearer = zeroize::Zeroizing::new(f.readonly.to_owned());
+    let installed = kasumi_client::KasumiLifecyclePool::new(
+        BTreeMap::from([(original_id, f.config.clone())]),
+        kasumi_serving::ControlTrust::install(f.root.clone()).unwrap(),
+        Arc::new(move || Ok(bearer.clone())),
+    )
+    .unwrap();
+    let bearer = zeroize::Zeroizing::new(f.readonly.to_owned());
+    let phases = kasumi_client::KasumiRecoveryPool::new(
+        BTreeMap::from([(original_id, f.config.clone())]),
+        Arc::new(move || Ok(bearer.clone())),
+    )
+    .unwrap();
+    crate::target_runtime::TargetCallFailure::assert_closed_callback_custody(
+        installed, phases, query, before, closed,
+    )
+    .await;
 
     // The rest of this fixture addresses the original member as the leader.
     tokio::time::timeout(Duration::from_secs(120), async {

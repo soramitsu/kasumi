@@ -1,0 +1,1 @@
+Passed 1280 raw scans and 1280 byte tag lookups against the complete bitmap and counter oracle.

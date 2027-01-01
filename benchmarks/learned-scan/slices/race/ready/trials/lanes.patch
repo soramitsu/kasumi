@@ -1,0 +1,106 @@
+--- a/column/src/keycolumn.mkt
++++ b/column/src/keycolumn.mkt
+@@ -100,6 +100,80 @@
+     best == 0
+ }
+ 
++// The first reduction finds candidate blocks. A second, short
++// reduction identifies the matching lanes before reading full keys.
++#[inline(always)]
++fn marked_lanes(data: &[u16], tag: u16) -> u16
++    requires data.len() == 16
++{
++    if data.len() != 16 {
++        return 0;
++    }
++    let mut bits = 0u16;
++    let mut i = 0usize;
++    while i < 16
++        invariant i <= 16
++        decreases 16 - i
++    {
++        bits = bits | (if data[i] == tag { 1u16 <<% (i as u32) } else { 0u16 });
++        i = i + 1;
++    }
++    bits
++}
++
++fn find_tags(data: &[u32], base: usize, key: u32, tags: &[u16], mask: &mut [u64]) -> u64
++    requires data.len() <= 50000 && base <= 50000 && tags.len() >= 50000
++{
++    if tags.len() < 50000 || data.len() > 50000 {
++        return 0;
++    }
++    let target = key as% u16;
++    let mut reads = 0u64;
++    let mut start = 0usize;
++    while start + 256 <= data.len() && start <= 49744
++        invariant start <= data.len()
++        decreases data.len() - start
++    {
++        if possible(&tags[start..start + 256], target) {
++            let mut off = 0usize;
++            while off <= 240
++                invariant off <= 256
++                decreases 256 - off
++            {
++                let p = start + off;
++                let mut bits = marked_lanes(&tags[p..p + 16], target) as u64;
++                let mut n = 0usize;
++                while n < 16 && bits != 0
++                    invariant n <= 16
++                    decreases 16 - n
++                {
++                    let i = p + (skip_zeros(bits) % 16);
++                    reads = reads +% 1;
++                    if data[i] == key {
++                        set_bit(base + i, &mut mask);
++                    }
++                    bits = bits & (bits -% 1);
++                    n = n + 1;
++                }
++                off = off + 16;
++            }
++        }
++        start = start + 256;
++    }
++    while start < data.len()
++        invariant start <= data.len()
++        decreases data.len() - start
++    {
++        if tags[start] == target {
++            reads = reads +% 1;
++            if data[start] == key {
++                set_bit(base + start, &mut mask);
++            }
++        }
++        start = start + 1;
++    }
++    reads
++}
+ // A fresh positive block needs exact positions. On later calls only a
+ // matching tag needs an exact check. Count raw reads after construction.
+ fn filtered(
+@@ -112,6 +186,9 @@
+ ) -> u64
+     requires data.len() <= 50000 && base <= 50000 && tags.len() >= 50000
+ {
++    if !first {
++        return find_tags(&data, base, key, &tags, &mut mask);
++    }
+     let mut reads = 0u64;
+     let tag = key as% u16;
+     let mut i = 0usize;
+@@ -119,11 +196,7 @@
+         invariant i <= data.len()
+         decreases data.len() - i
+     {
+-        let hit = if first {
+-            remember(&data[i..i + 256], &mut tags[i..i + 256], key)
+-        } else {
+-            possible(&tags[i..i + 256], tag)
+-        };
++        let hit = remember(&data[i..i + 256], &mut tags[i..i + 256], key);
+         if hit {
+             let mut j = i;
+             while j < i + 256

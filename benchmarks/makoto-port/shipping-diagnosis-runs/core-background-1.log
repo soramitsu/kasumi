@@ -1,0 +1,23 @@
+
+running 1 test
+test group_counts::classify::word_queries::bench_makoto_word_queries ... KERNEL word_lookup_tiny3 pairs=30 ops_per_batch=4096 cpu_makoto_ns=154.287 cpu_rust_ns=145.172 cpu_ratio=1.020 wall_makoto_ns=526.286 wall_rust_ns=318.013 wall_ratio=1.250
+KERNEL word_classify_tiny3 pairs=30 ops_per_batch=4 cpu_makoto_ns=34687.500 cpu_rust_ns=34296.875 cpu_ratio=1.001 wall_makoto_ns=45526.000 wall_rust_ns=92109.250 wall_ratio=1.003
+KERNEL word_query_tiny3 pairs=30 ops_per_batch=4 cpu_makoto_ns=43968.750 cpu_rust_ns=41406.250 cpu_ratio=0.990 wall_makoto_ns=65380.250 wall_rust_ns=42791.625 wall_ratio=0.970
+KERNEL word_lookup_fixed7 pairs=30 ops_per_batch=4096 cpu_makoto_ns=138.575 cpu_rust_ns=130.671 cpu_ratio=0.952 wall_makoto_ns=463.475 wall_rust_ns=183.914 wall_ratio=0.935
+KERNEL word_classify_fixed7 pairs=30 ops_per_batch=4 cpu_makoto_ns=32656.250 cpu_rust_ns=29130.250 cpu_ratio=1.005 wall_makoto_ns=56448.000 wall_rust_ns=29218.875 wall_ratio=1.023
+KERNEL word_query_fixed7 pairs=30 ops_per_batch=4 cpu_makoto_ns=48067.750 cpu_rust_ns=46375.000 cpu_ratio=1.007 wall_makoto_ns=114244.875 wall_rust_ns=93890.500 wall_ratio=1.020
+KERNEL word_lookup_short8 pairs=30 ops_per_batch=4096 cpu_makoto_ns=141.586 cpu_rust_ns=131.795 cpu_ratio=0.953 wall_makoto_ns=7313.761 wall_rust_ns=1166.117 wall_ratio=0.981
+KERNEL word_classify_short8 pairs=30 ops_per_batch=4 cpu_makoto_ns=9593.750 cpu_rust_ns=9848.875 cpu_ratio=1.056 wall_makoto_ns=9677.125 wall_rust_ns=9932.250 wall_ratio=1.056
+KERNEL word_query_short8 pairs=30 ops_per_batch=4 cpu_makoto_ns=15203.125 cpu_rust_ns=15197.750 cpu_ratio=1.004 wall_makoto_ns=15281.125 wall_rust_ns=15270.875 wall_ratio=1.006
+KERNEL word_lookup_overlap9 pairs=30 ops_per_batch=4096 cpu_makoto_ns=135.661 cpu_rust_ns=122.960 cpu_ratio=0.895 wall_makoto_ns=385.025 wall_rust_ns=236.837 wall_ratio=0.816
+KERNEL word_classify_overlap9 pairs=30 ops_per_batch=4 cpu_makoto_ns=31963.500 cpu_rust_ns=28369.750 cpu_ratio=0.881 wall_makoto_ns=32052.125 wall_rust_ns=28453.125 wall_ratio=0.885
+KERNEL word_query_overlap9 pairs=30 ops_per_batch=4 cpu_makoto_ns=42895.875 cpu_rust_ns=37364.500 cpu_ratio=0.895 wall_makoto_ns=43458.375 wall_rust_ns=37447.875 wall_ratio=0.892
+KERNEL word_lookup_overlap15 pairs=30 ops_per_batch=4096 cpu_makoto_ns=145.101 cpu_rust_ns=133.438 cpu_ratio=0.878 wall_makoto_ns=991.837 wall_rust_ns=849.711 wall_ratio=0.762
+KERNEL word_classify_overlap15 pairs=30 ops_per_batch=4 cpu_makoto_ns=32791.625 cpu_rust_ns=29104.125 cpu_ratio=0.903 wall_makoto_ns=32875.125 wall_rust_ns=29192.625 wall_ratio=0.906
+KERNEL word_query_overlap15 pairs=30 ops_per_batch=4 cpu_makoto_ns=40286.375 cpu_rust_ns=41687.500 cpu_ratio=0.920 wall_makoto_ns=40552.125 wall_rust_ns=79536.500 wall_ratio=1.028
+KERNEL word_lookup_pair16 pairs=30 ops_per_batch=4096 cpu_makoto_ns=143.687 cpu_rust_ns=138.977 cpu_ratio=0.902 wall_makoto_ns=1479.558 wall_rust_ns=1157.242 wall_ratio=0.893
+KERNEL word_classify_pair16 pairs=30 ops_per_batch=4 cpu_makoto_ns=36973.875 cpu_rust_ns=32375.000 cpu_ratio=0.896 wall_makoto_ns=37932.250 wall_rust_ns=33343.625 wall_ratio=0.896
+KERNEL word_query_pair16 pairs=30 ops_per_batch=4 cpu_makoto_ns=43291.625 cpu_rust_ns=42656.125 cpu_ratio=0.906 wall_makoto_ns=58182.375 wall_rust_ns=94677.125 wall_ratio=0.899
+KERNEL word_lookup_mixed15 pairs=30 ops_per_batch=4096 cpu_makoto_ns=157.888 cpu_rust_ns=141.464 cpu_ratio=0.948 wall_makoto_ns=427.989 wall_rust_ns=220.362 wall_ratio=0.757
+KERNEL word_classify_mixed15 pairs=30 ops_per_batch=4 cpu_makoto_ns=35390.625 cpu_rust_ns=33479.125 cpu_ratio=0.917 wall_makoto_ns=35463.500 wall_rust_ns=33578.125 wall_ratio=0.918
+KERNEL word_query_mixed15 pairs=30 ops_per_batch=4 cpu_makoto_ns=49057.250 cpu_rust_ns=42979.125 cpu_ratio=0.897 wall_makoto_ns=55625.000 wall_rust_ns=43067.625 wall_ratio=0.899

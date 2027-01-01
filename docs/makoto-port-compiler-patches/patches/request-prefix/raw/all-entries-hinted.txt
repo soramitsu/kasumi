@@ -1,0 +1,39 @@
+3415 inline cases with P-core pairs in both; processes 2 2
+ratio hinted/forced: median 1.000, 1% 0.916, 99% 1.063
+  0-0.8: 9
+  0.8-0.9: 17
+  0.9-0.95: 26
+  0.95-1.05: 3324
+  1.05-1.1: 16
+  1.1-1.25: 15
+  1.25-99: 8
+largest gains from forcing removed (hint better), time moves too:
+  residual_probes_mixed                        ratio 0.701->1.700 (ctl 1.07 1.13) makoto 1.10->0.46 ns
+  cutoff_eligible                              ratio 0.557->0.792 (ctl 0.88 0.99) makoto 0.91->0.68 ns
+  residual_resolve_mixed                       ratio 1.121->1.576 (ctl 0.82 0.87) makoto 0.83->0.54 ns
+  admission_grow_double                        ratio 0.840->1.067 (ctl 1.00 1.00) makoto 0.87->0.64 ns
+  tally_step_last                              ratio 1.280->1.621 (ctl 0.96 0.82) makoto 0.65->0.54 ns
+  residual_resolve_missing                     ratio 1.005->1.258 (ctl 0.98 1.98) makoto 1.18->0.81 ns
+  learned_plan_random                          ratio 1.532->1.841 (ctl 0.97 1.02) makoto 59.07->48.41 ns
+  request_complete_whole                       ratio 0.899->1.077 (ctl 1.13 1.00) makoto 0.53->0.47 ns
+  medium_last_49                               ratio 2.823->3.266 (ctl 1.00 1.00) makoto 6.44->5.55 ns
+  range_visit_equal                            ratio 0.924->1.048 (ctl 0.86 0.98) makoto 0.47->0.41 ns
+  winner_hit                                   ratio 0.567->0.641 (ctl 1.01 0.99) makoto 1.26->1.13 ns
+  word_pair                                    ratio 1.032->1.148 (ctl 1.00 1.00) makoto 0.91->0.81 ns
+  winner_stop                                  ratio 0.625->0.678 (ctl 0.98 0.99) makoto 1.16->1.09 ns
+  cost_lookup                                  ratio 1.110->1.194 (ctl 0.98 0.97) makoto 0.74->0.70 ns
+largest losses (hint worse), time moves too:
+  residual_prefer_present                      ratio 1.878->0.682 (ctl 1.41 1.00) makoto 0.76->1.27 ns
+  window_endpoints_short                       ratio 1.013->0.731 (ctl 1.00 1.00) makoto 205.83->323.00 ns
+  refill_full_first                            ratio 1.059->0.774 (ctl 1.00 1.00) makoto 0.48->0.56 ns
+  remaining_consume_partial                    ratio 1.235->0.915 (ctl 1.28 1.00) makoto 0.40->0.43 ns
+  range_visit_wide                             ratio 1.193->0.909 (ctl 0.90 1.00) makoto 0.40->0.50 ns
+  remaining_consume_invalid                    ratio 1.075->0.823 (ctl 1.03 1.21) makoto 0.39->0.51 ns
+  request_ranks_group                          ratio 1.324->1.083 (ctl 1.36 1.00) makoto 0.46->0.73 ns
+  window_control_short                         ratio 0.967->0.794 (ctl 1.00 1.00) makoto 200.26->324.04 ns
+  refill_full_one                              ratio 0.929->0.788 (ctl 0.89 0.88) makoto 0.49->0.54 ns
+  posting_scalar_string_array                  ratio 0.974->0.841 (ctl 1.04 0.99) makoto 0.42->0.52 ns
+  range_visit_below                            ratio 1.071->0.934 (ctl 1.40 0.86) makoto 0.40->0.47 ns
+  tally_step_mixed                             ratio 1.475->1.289 (ctl 0.94 1.13) makoto 0.53->0.65 ns
+  range_visit_mixed                            ratio 1.083->0.954 (ctl 1.27 1.00) makoto 0.40->0.45 ns
+  tiny_fixed_hit                               ratio 0.988->0.888 (ctl 1.00 1.00) makoto 0.85->0.91 ns

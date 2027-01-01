@@ -332,15 +332,6 @@ impl Database {
 }
 
 impl Database {
-    fn require_backup_leader(&self) -> Result<()> {
-        if self.group.metrics().current_leader != Some(self.group.node_id()) {
-            return Err(Error::new(
-                ErrorCode::Unavailable,
-                "backup binding requires the current Control leader",
-            ));
-        }
-        Ok(())
-    }
     async fn confirm_backup_reference(
         &self,
         verifier: &dyn RemoteBackupSourceVerifier,

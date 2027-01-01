@@ -1,0 +1,23 @@
+fn main() {}
+// 1. Marked public functions, one of each inline shape.
+#[clear_registers]
+pub fn m_scalar(x: u64, k: u64) -> u64 { (x ^ k) *% 6364136223846793005 }
+#[clear_registers]
+pub fn m_test(x: u64, y: u64) -> bool { x < y }
+#[clear_registers]
+pub fn m_order(x: u64, y: u64) -> u8 { if x < y { 0 } else if x == y { 1 } else { 2 } }
+fn rank(x: u64, y: u64) -> u8 { if x < y { 0 } else if x == y { 1 } else { 2 } }
+#[clear_registers]
+pub fn m_pair(a: u64, b: u64, c: u64, d: u64) -> u8 { if a == c { rank(b, d) } else { rank(a, c) } }
+// 2. An unmarked public function that calls marked ones.
+#[clear_registers]
+fn secret(x: u64) -> u64 { (x ^ 81985529216486895) *% 6364136223846793005 }
+pub fn u_calls(x: u64) -> u64 { let y = secret(x); y +% 1 }
+fn middle(x: u64) -> u64 { let y = secret(x); y ^ 5 }
+pub fn u_calls_deep(x: u64) -> u64 { let y = middle(x); y +% 1 }
+#[clear_registers]
+fn marked_rank(x: u64, y: u64) -> u8 { if x < y { 0 } else if x == y { 1 } else { 2 } }
+pub fn u_pair_marked_rank(a: u64, b: u64, c: u64, d: u64) -> u8 { if a == c { marked_rank(b, d) } else { marked_rank(a, c) } }
+// 3. Unmarked controls.
+pub fn u_scalar(x: u64, k: u64) -> u64 { (x ^ k) *% 6364136223846793005 }
+pub fn u_pair(a: u64, b: u64, c: u64, d: u64) -> u8 { if a == c { rank(b, d) } else { rank(a, c) } }

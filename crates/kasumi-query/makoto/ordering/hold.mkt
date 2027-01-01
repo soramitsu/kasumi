@@ -1,0 +1,135 @@
+// F147 matched orders. Each odd layout permutes its even neighbor.
+fn hold_dimensions(s: usize) -> usize {
+    if s == 12 || s == 13 || s == 16 || s == 17 { 3 } else { 4 }
+}
+
+// Four reversible shifts on two digits with radices 100 and 1000.
+fn hold_shuffle(i: u32, family: u32) -> u32
+    ensures result < 100000
+{
+    let seed = 33000000 + (family % 4) * 100000;
+    let mut a = i % 100;
+    let mut b = (i / 100) % 1000;
+    b = (b + other_draw(seed + a)) % 1000;
+    a = (a + other_draw(seed + 10000 + b)) % 100;
+    b = (b + other_draw(seed + 20000 + a)) % 1000;
+    a = (a + other_draw(seed + 30000 + b)) % 100;
+    100 * b + a
+}
+
+fn hold_record(id: usize, s: usize) -> [u32; 4] {
+    let i = (id % 100000) as u32;
+    let family = ((s / 2) % 4) as u32;
+    let k = if s % 2 == 0 { i } else { hold_shuffle(i, family) };
+    let base = 22000000 + ((s % 20) as u32) * 100000;
+    if s == 12 || s == 13 {
+        // Rasters, reversing direction on each new strip.
+        let strip = k / 500;
+        let x = if strip % 2 == 0 { k % 500 } else { 499 - k % 500 };
+        let intensity = (20 * x + 50 * strip + other_draw(34000000 + k)) / 3;
+        return [base + 20 * x, base + 50 * strip, base + intensity, 0];
+    }
+    if s == 14 || s == 15 {
+        // Eight interleaved devices with staggered counter wraps.
+        let lane = k % 8;
+        let t = (k / 8) * 4 / 5;
+        let p = (t + 1237 * lane) % 10000;
+        let reading = (2 * p + other_draw(34100000 + k)) / 3;
+        let age = (3 * t + other_draw(34200000 + k)) / 4;
+        return [base + t, base + reading, base + age, base + other_draw(34300000 + k)];
+    }
+    if s == 16 || s == 17 {
+        // Uneven change points across three piecewise constant streams.
+        let a = other_draw(34400000 + k / 221);
+        let b = other_draw(34500000 + k / 517);
+        let c = other_draw(34600000 + k / 73);
+        return [base + a, base + b, base + c, 0];
+    }
+    // Twenty lanes are emitted in packets of 25 records, each field
+    // following a different ordering of lanes or within-lane times.
+    let lane = (k / 25) % 20;
+    let t = 50 * (k / 500) + 2 * (k % 25);
+    let tag = 500 * lane + other_draw(34700000 + k) % 500;
+    let counter = (t + 3253 * lane) % 10000;
+    let score = (counter + 2 * other_draw(34800000 + k)) / 3;
+    [base + tag, base + t, base + counter, base + score]
+}
+
+fn hold_query(j: usize, s: usize) -> [u32; 8] {
+    let r = j % 16;
+    let base = 22000000 + ((s % 20) as u32) * 100000;
+    let n = hold_dimensions(s);
+    let lower = [
+        2500u32,
+        3200,
+        10200,
+        715,
+        3100,
+        5110,
+        2240,
+        3981,
+        2670,
+        780,
+        3010,
+        1814,
+        2010,
+        1040,
+        371,
+        0,
+    ];
+    let upper = [
+        2500u32,
+        3249,
+        10400,
+        1134,
+        4580,
+        7199,
+        4899,
+        6990,
+        5999,
+        4589,
+        7259,
+        6399,
+        7370,
+        7790,
+        9390,
+        9999,
+    ];
+    let mut out = [0u32; 8];
+    let mut d = 0usize;
+    while d < n && d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let mut lo = lower[r];
+        let mut hi = upper[r];
+        if (r == 0 || r == 4 || r == 8) && d > 0 {
+            lo = 0;
+            hi = 9999;
+        }
+        if (r == 3 || r == 6) && d + 1 < n {
+            lo = 0;
+            hi = 9999;
+        }
+        if (r == 5 || r == 9) && d % 2 == 1 {
+            lo = 2250;
+            hi = 7539;
+        }
+        if (r == 7 || r == 10 || r == 11) && d == 1 {
+            lo = 2780;
+            hi = 5999;
+        }
+        if r == 11 && d >= 2 {
+            lo = 4120;
+            hi = 9219;
+        }
+        if r == 12 && d == 2 {
+            lo = 4131;
+            hi = 7920;
+        }
+        out[2 * d] = base +% lo;
+        out[2 * d + 1] = base +% hi;
+        d = d + 1;
+    }
+    out
+}

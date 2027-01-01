@@ -1,0 +1,2055 @@
+From eeeecd6fe201ce2e3abfb0cc57d47d7188c70d6f Mon Sep 17 00:00:00 2001
+From: scratch <scratch@invalid>
+Date: Tue, 22 Dec 2026 22:46:58 +0900
+Subject: [PATCH 1/4] Skip the common prefix of two byte streams in release
+ loops
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ crates/kamotsu/tests/byte_loops.rs            | 350 +++++++++
+ crates/makoto-cgen/src/emission_tests.rs      |   1 +
+ .../src/emission_tests/rust_inline.rs         |   3 +-
+ .../src/emission_tests/stream_prefix.rs       | 501 ++++++++++++
+ crates/makoto-cgen/src/emit.rs                |  23 +
+ crates/makoto-cgen/src/rust_inline.rs         |  98 ++-
+ crates/makoto-cgen/src/stream_order.rs.txt    |  23 +
+ crates/makoto-cgen/src/stream_prefix.h        |  82 ++
+ crates/makoto-cgen/src/stream_prefix.rs       | 726 ++++++++++++++++++
+ crates/makoto-cgen/src/stream_same.rs.txt     |  12 +
+ crates/makoto-cgen/src/stream_shared.rs.txt   |  10 +
+ kotowari/05-toolchain.md                      |  21 +
+ 12 files changed, 1845 insertions(+), 5 deletions(-)
+ create mode 100644 crates/kamotsu/tests/byte_loops.rs
+ create mode 100644 crates/makoto-cgen/src/emission_tests/stream_prefix.rs
+ create mode 100644 crates/makoto-cgen/src/stream_order.rs.txt
+ create mode 100644 crates/makoto-cgen/src/stream_prefix.h
+ create mode 100644 crates/makoto-cgen/src/stream_prefix.rs
+ create mode 100644 crates/makoto-cgen/src/stream_same.rs.txt
+ create mode 100644 crates/makoto-cgen/src/stream_shared.rs.txt
+
+diff --git a/crates/kamotsu/tests/byte_loops.rs b/crates/kamotsu/tests/byte_loops.rs
+new file mode 100644
+index 00000000..e9982581
+--- /dev/null
++++ b/crates/kamotsu/tests/byte_loops.rs
+@@ -0,0 +1,350 @@
++//! Loops over flat buffers give the interpreter's results after the release rewrites.
++//!
++//! The interpreter runs the checked program and is the reference. Every input stays
++//! within the slices, since the interpreter faults where a release build has no result.
++mod common;
++use makoto_cgen::{Mode, emit_library_bundle, target::Target};
++use makoto_core::{FnId, IntTy, Program};
++use makoto_front::{LanguageProfile, Options, check_linked_package_as};
++use makoto_interp::{Interpreter, Outcome, Value};
++use std::{fmt::Write, fs, process::Command};
++
++const SOURCE: &str = "
++pub fn order(p: &[u8], a: usize, m: usize, b: usize, n: usize) -> usize {
++    let mut i = 0usize;
++    while i < m && i < n decreases m - i {
++        if p[a + i] < p[b + i] { return 0; }
++        if p[a + i] > p[b + i] { return 2; }
++        i += 1;
++    }
++    if i < m { return 2; }
++    if i < n { return 0; }
++    1
++}
++pub fn equal(p: &[u8], a: usize, m: usize, b: usize, n: usize) -> usize {
++    if m != n { return 0; }
++    let mut i = 0usize;
++    while i < n decreases n - i {
++        if p[a + i] != p[b + i] { return 0; }
++        i += 1;
++    }
++    1
++}
++pub fn shared(p: &[u8], a: usize, m: usize, b: usize, n: usize) -> usize {
++    let mut i = 0usize;
++    while i < m && i < n && p[a + i] == p[b + i] decreases m - i { i += 1; }
++    i
++}
++pub fn filter(out: &mut [u32], x: &[u32], y: &[u32], limit: u32) -> usize {
++    let mut i = 0usize;
++    let mut k = 0usize;
++    while i < x.len() decreases x.len() - i {
++        let v = x[i];
++        if v < limit { out[k] = v; k += 1; }
++        i += 1;
++    }
++    k
++}
++pub fn intersect(out: &mut [u32], x: &[u32], y: &[u32], limit: u32) -> usize {
++    let mut i = 0usize;
++    let mut j = 0usize;
++    let mut k = 0usize;
++    while i < x.len() && j < y.len() decreases (x.len() - i) + (y.len() - j) {
++        let v = x[i];
++        let w = y[j];
++        if v == w { out[k] = v; k += 1; }
++        if v <= w { i += 1; }
++        if w <= v { j += 1; }
++    }
++    k
++}
++pub fn merge(out: &mut [u32], x: &[u32], y: &[u32], limit: u32) -> usize {
++    let mut i = 0usize;
++    let mut j = 0usize;
++    let mut k = 0usize;
++    while i < x.len() && j < y.len() decreases (x.len() - i) + (y.len() - j) {
++        if x[i] <= y[j] { out[k] = x[i]; i += 1; } else { out[k] = y[j]; j += 1; }
++        k += 1;
++    }
++    while i < x.len() decreases x.len() - i { out[k] = x[i]; k += 1; i += 1; }
++    while j < y.len() decreases y.len() - j { out[k] = y[j]; k += 1; j += 1; }
++    k
++}
++pub fn search(out: &mut [u32], x: &[u32], y: &[u32], limit: u32) -> usize {
++    let mut lo = 0usize;
++    let mut hi = x.len() / 2;
++    while lo < hi decreases hi - lo {
++        let mid = lo + (hi - lo) / 2;
++        if x[mid * 2 + 1] < limit { lo = mid + 1; } else { hi = mid; }
++    }
++    lo
++}
++";
++
++/// This construct selects the 0.2 conventions for the whole program.
++const WIDE: &str = "pub fn wide(x: u64) -> u64 { (((x as u128) *% (x as u128)) >> 64) as u64 }";
++
++fn program(source: &str) -> Program {
++    check_linked_package_as(
++        LanguageProfile::V0_2,
++        &[("src/main.mkt", source.as_bytes())],
++        &Options {
++            package: "loops".into(),
++            granted: None,
++        },
++        &[],
++    )
++    .unwrap()
++    .program
++}
++
++struct Random(u64);
++
++impl Random {
++    fn next(&mut self, n: usize) -> usize {
++        self.0 ^= self.0 << 13;
++        self.0 ^= self.0 >> 7;
++        self.0 ^= self.0 << 17;
++        (self.0 % n as u64) as usize
++    }
++}
++
++fn ints<T: Copy + Into<i128>>(values: &[T], ty: IntTy) -> Value {
++    Value::Array(values.iter().map(|v| Value::Int((*v).into(), ty)).collect())
++}
++
++/// Two ranges of one buffer. The second often repeats the first with one changed byte.
++fn ranges(random: &mut Random, round: usize) -> (Vec<u8>, [usize; 4]) {
++    let half = [
++        0, 1, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 40, 63, 64, 65, 70,
++    ][round % 18];
++    let mut p: Vec<u8> = (0..half)
++        .map(|_| [0, 1, 127, 128, 255][random.next(5)])
++        .collect();
++    p.extend_from_within(..);
++    if half != 0 && round % 3 != 0 {
++        let at = half + random.next(half);
++        p[at] = random.next(256) as u8;
++    }
++    let short = random.next(half + 1);
++    let [a, m, b, n] = match round % 7 {
++        0 => [0, half, half, short],
++        1 => [0, short, half, half],
++        // Overlapping and identical ranges, and empty ranges at the end.
++        2 => [short, p.len() - short, 0, p.len()],
++        3 => [short, half, short, half],
++        4 => [p.len(), 0, 0, half],
++        5 => [usize::MAX, 0, half, 0],
++        _ => [0, half, half, half],
++    };
++    (p, [a, m, b, n])
++}
++
++fn sorted(random: &mut Random, n: usize) -> Vec<u32> {
++    let mut last = 0u32;
++    (0..n)
++        .map(|_| {
++            last = last.saturating_add([0, 1, 2, u32::MAX / 16][random.next(4)]);
++            last
++        })
++        .collect()
++}
++
++/// Reads each case from the input and gives every slice exactly its own storage. An empty
++/// slice borrows one live element, as the generated code requires.
++const DRIVER: &str = r#"
++#include <stdio.h>
++static unsigned long long number(void) {
++    unsigned long long n;
++    if (scanf("%llu", &n) != 1) exit(3);
++    return n;
++}
++int main(void) {
++    for (unsigned long long id; scanf("%llu", &id) == 1;) {
++        if (id < 3) {
++            mk_slice_uint8_t p = {NULL, number()};
++            p.data = calloc(p.len + !p.len, 1);
++            for (uint64_t i = 0; i < p.len; i++) p.data[i] = (uint8_t)number();
++            uint64_t a = number(), m = number(), b = number(), n = number();
++            uint64_t (*const f[])(mk_slice_uint8_t *, uint64_t, uint64_t, uint64_t, uint64_t) = {BYTES};
++            printf("%llu\n", (unsigned long long)f[id](&p, a, m, b, n));
++            free(p.data);
++        } else {
++            mk_slice_uint32_t s[3];
++            for (int k = 0; k < 3; k++) {
++                s[k].len = number();
++                s[k].data = calloc(s[k].len + !s[k].len, sizeof *s[k].data);
++                for (uint64_t i = 0; i < s[k].len; i++) s[k].data[i] = (uint32_t)number();
++            }
++            uint32_t limit = (uint32_t)number();
++            uint64_t (*const f[])(mk_slice_uint32_t *, mk_slice_uint32_t *, mk_slice_uint32_t *, uint32_t) = {WORDS};
++            printf("%llu", (unsigned long long)f[id - 3](&s[0], &s[1], &s[2], limit));
++            for (uint64_t i = 0; i < s[0].len; i++) printf(" %u", s[0].data[i]);
++            puts("");
++            for (int k = 0; k < 3; k++) free(s[k].data);
++        }
++    }
++    return 0;
++}
++"#;
++
++const BYTES: [&str; 3] = ["order", "equal", "shared"];
++const WORDS: [&str; 4] = ["filter", "intersect", "merge", "search"];
++
++/// The words of the driver's input for some integers, after their number.
++fn list<T: ToString>(values: &[T]) -> String {
++    let words: Vec<_> = [values.len().to_string()]
++        .into_iter()
++        .chain(values.iter().map(T::to_string))
++        .collect();
++    words.join(" ")
++}
++
++#[test]
++fn release_loops_return_what_the_interpreter_returns() {
++    let dir = common::Dir::new("byte-loops");
++    for source in [SOURCE.to_owned(), format!("{SOURCE}{WIDE}")] {
++        let p = program(&format!("{source}\nfn main() {{}}"));
++        let find =
++            |name: &str| FnId(p.fns.iter().position(|f| f.name.name == name).unwrap() as u32);
++        let names = [&BYTES[..], &WORDS[..]].concat();
++        let mut random = Random(88172645463325252);
++        let mut runs: Vec<Vec<(Vec<Value>, Vec<_>)>> = vec![Vec::new(); names.len()];
++        let mut cases = Vec::new();
++        for round in 0..756 {
++            let (bytes, bounds) = ranges(&mut random, round);
++            for id in 0..BYTES.len() {
++                let args = bounds.map(|n| Value::Int(n as i128, IntTy::Usize));
++                runs[id].push((
++                    [ints(&bytes, IntTy::U8)].into_iter().chain(args).collect(),
++                    Vec::new(),
++                ));
++                cases.push((
++                    id,
++                    format!(
++                        "{} {}",
++                        list(&bytes),
++                        bounds.map(|n| n.to_string()).join(" ")
++                    ),
++                ));
++            }
++            let lens = [round % 19, random.next(19)];
++            let (x, y) = (sorted(&mut random, lens[0]), sorted(&mut random, lens[1]));
++            let limit = x.get(random.next(19)).copied().unwrap_or(u32::MAX);
++            for (i, room) in [x.len(), x.len().min(y.len()), x.len() + y.len(), 0]
++                .into_iter()
++                .enumerate()
++            {
++                // The exact room is the smallest that the entry test can accept.
++                for spare in [0, 3] {
++                    let out = vec![7u32; room + spare];
++                    let id = BYTES.len() + i;
++                    let args = [&out, &x, &y].map(|v| ints(v, IntTy::U32));
++                    let args = args
++                        .into_iter()
++                        .chain([Value::Int(limit.into(), IntTy::U32)])
++                        .collect();
++                    runs[id].push((args, Vec::new()));
++                    cases.push((
++                        id,
++                        format!("{} {} {} {limit}", list(&out), list(&x), list(&y)),
++                    ));
++                }
++            }
++        }
++        let interpreter = Interpreter::new(&p).unwrap();
++        let mut results: Vec<_> = names
++            .iter()
++            .zip(&runs)
++            .map(|(name, inputs)| {
++                interpreter
++                    .run_function_batch(find(name), inputs)
++                    .unwrap()
++                    .into_iter()
++            })
++            .collect();
++        let expected: Vec<String> = cases
++            .iter()
++            .map(|(id, input)| {
++                let run = results[*id].next().unwrap();
++                let Outcome::Returned(Value::Int(result, _)) = run.outcome else {
++                    panic!("{} {input}: {:?}", names[*id], run.outcome)
++                };
++                assert!(
++                    run.violations.is_empty() && run.conformance.is_empty(),
++                    "{} {input}",
++                    names[*id]
++                );
++                let mut line = result.to_string();
++                if let Some(Some(Value::Array(out))) = run.referents.first() {
++                    for value in out {
++                        let Value::Int(value, _) = value else {
++                            panic!("{value:?}")
++                        };
++                        write!(line, " {value}").unwrap();
++                    }
++                }
++                line
++            })
++            .collect();
++
++        let c = emit_library_bundle(&p, Mode::Release, &["main".into()].into(), Target::Portable)
++            .unwrap()
++            .source;
++        for helper in ["mk_order_bytes(", "mk_same_bytes(", "mk_shared_bytes("] {
++            // One definition and at least one use.
++            assert!(c.matches(helper).count() > 1, "{helper}");
++        }
++        let table = |names: &[&str]| {
++            names
++                .iter()
++                .map(|n| format!("mk_fn{}", find(n).0))
++                .collect::<Vec<_>>()
++                .join(", ")
++        };
++        let driver = DRIVER
++            .replace("BYTES", &table(&BYTES))
++            .replace("WORDS", &table(&WORDS));
++        let path = dir.path().join("case.c");
++        fs::write(&path, format!("{c}\n{driver}")).unwrap();
++        let input = dir.path().join("cases.txt");
++        fs::write(
++            &input,
++            cases
++                .iter()
++                .map(|(id, text)| format!("{id} {text}\n"))
++                .collect::<String>(),
++        )
++        .unwrap();
++        for flags in [["-O2", "-fwrapv"], ["-O1", "-fsanitize=address,undefined"]] {
++            let exe = dir.path().join("case");
++            let build = Command::new("cc")
++                .args(["-std=c11", "-fno-strict-aliasing"])
++                .args(flags)
++                .arg(&path)
++                .arg("-o")
++                .arg(&exe)
++                .output()
++                .unwrap();
++            assert!(
++                build.status.success(),
++                "{}",
++                String::from_utf8_lossy(&build.stderr)
++            );
++            let out = Command::new(&exe)
++                .stdin(fs::File::open(&input).unwrap())
++                .output()
++                .unwrap();
++            assert!(
++                out.status.success(),
++                "{}",
++                String::from_utf8_lossy(&out.stderr)
++            );
++            let actual = String::from_utf8(out.stdout).unwrap();
++            assert_eq!(actual.lines().count(), expected.len());
++            for ((actual, expected), (id, input)) in actual.lines().zip(&expected).zip(&cases) {
++                assert_eq!(actual, expected, "{} {input}", names[*id]);
++            }
++        }
++    }
++}
+diff --git a/crates/makoto-cgen/src/emission_tests.rs b/crates/makoto-cgen/src/emission_tests.rs
+index 3b7b9116..0a146f37 100644
+--- a/crates/makoto-cgen/src/emission_tests.rs
++++ b/crates/makoto-cgen/src/emission_tests.rs
+@@ -20,6 +20,7 @@ mod rust_inline;
+ mod saturating;
+ mod scalar_order;
+ mod scalar_select;
++mod stream_prefix;
+ mod window_guards;
+ mod zero_product;
+ 
+diff --git a/crates/makoto-cgen/src/emission_tests/rust_inline.rs b/crates/makoto-cgen/src/emission_tests/rust_inline.rs
+index fba04000..c17ef7c9 100644
+--- a/crates/makoto-cgen/src/emission_tests/rust_inline.rs
++++ b/crates/makoto-cgen/src/emission_tests/rust_inline.rs
+@@ -154,7 +154,8 @@ fn optimized_inline_rust_matches_scalar_and_slice_oracles() {
+     for name in ["decimal", "mix", "rank", "near"] {
+         let symbol = format!("{PREFIX}{name}");
+         let definition = &bundle.rust_inline[&symbol];
+-        assert_eq!(definition.contains(".cmp("), name == "rank", "{definition}");
++        // Other results only skip the common prefix, which orders two ranges.
++        assert_eq!(definition.contains("v0.cmp(v1)"), name == "rank", "{definition}");
+         source.push_str(definition);
+         source.push_str(&format!("\nuse {symbol} as {name};\n"));
+     }
+diff --git a/crates/makoto-cgen/src/emission_tests/stream_prefix.rs b/crates/makoto-cgen/src/emission_tests/stream_prefix.rs
+new file mode 100644
+index 00000000..6f956afe
+--- /dev/null
++++ b/crates/makoto-cgen/src/emission_tests/stream_prefix.rs
+@@ -0,0 +1,501 @@
++//! Loops over two byte streams that skip their common prefix in release libraries.
++use super::{core02::native, function, implementation};
++use crate::{LibraryBundle, Mode, emit_library_bundle, target::Target};
++use makoto_core::Program;
++
++const PREFIX: &str = "makoto_x10_6367656e2d7465737473_4main_shape";
++const HELPERS: [&str; 3] = ["mk_order_bytes(", "mk_same_bytes(", "mk_shared_bytes("];
++
++/// Every shape has one signature so that a single driver covers all of them.
++fn shape(body: &str) -> String {
++    format!(
++        "pub fn shape(p: &[u8], a: usize, m: usize, b: usize, n: usize) -> usize {{\n{body}\n}}\nfn main() {{}}\n"
++    )
++}
++
++fn program(source: &str) -> Program {
++    makoto_front::check_linked_package_as(
++        makoto_front::LanguageProfile::V0_2,
++        &[("src/main.mkt", source.as_bytes())],
++        &makoto_front::Options {
++            package: "cgen-tests".into(),
++            granted: None,
++        },
++        &[],
++    )
++    .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}\n{source}"))
++    .program
++}
++
++fn library(p: &Program, mode: Mode) -> LibraryBundle {
++    emit_library_bundle(p, mode, &["main".into()].into(), Target::Portable).unwrap()
++}
++
++const ORDER: &str = "
++    let mut i = 0usize;
++    while i < m && i < n decreases m - i {
++        if p[a + i] < p[b + i] { return 0; }
++        if p[a + i] > p[b + i] { return 2; }
++        i += 1;
++    }
++    if i < m { return 2; }
++    if i < n { return 0; }
++    1";
++
++const SHARED: &str = "
++    let mut i = 0usize;
++    while i < m && i < n decreases m - i {
++        if p[a + i] != p[b + i] { return i; }
++        i += 1;
++    }
++    i";
++
++const POSITIVE: [(&str, &str, &str); 13] = [
++    ("order", "mk_order_bytes(", ORDER),
++    ("position", "mk_shared_bytes(", SHARED),
++    (
++        "equality",
++        "mk_same_bytes(",
++        "if m != n { return 0; }
++        let mut i = 0usize;
++        while i < n decreases n - i {
++            if p[b + i] != p[a + i] { return 0; }
++            i += 1;
++        }
++        1",
++    ),
++    (
++        "bytes in the head",
++        "mk_shared_bytes(",
++        "let mut i = 0usize;
++        while i < n && i < m && p[a + i] == p[b + i] decreases n - i { i += 1; }
++        i",
++    ),
++    (
++        "one cursor per stream",
++        "mk_order_bytes(",
++        "let mut x = a;
++        let mut y = b;
++        let x_end = a +% m;
++        let y_end = b +% n;
++        while x < x_end && y_end > y decreases x_end - x {
++            if p[x] == p[y] { x += 1; y += 1; } else {
++                if p[y] > p[x] { return 0; }
++                return 2;
++            }
++        }
++        x +% y",
++    ),
++    (
++        "remaining count",
++        "mk_shared_bytes(",
++        "let mut x = a;
++        let mut y = b;
++        let mut left = n;
++        while left > 0 decreases left {
++            if p[x] != p[y] { return left; }
++            x += 1;
++            y += 1;
++            left -= 1;
++        }
++        x -% y",
++    ),
++    (
++        "offsets computed in the loop",
++        "mk_order_bytes(",
++        "let mut i = 0usize;
++        while i < n decreases n - i {
++            let row = a + 3;
++            let x = p[row + i];
++            let y = p[i + b * 1 + 2];
++            if x >= y { if x != y { return 7; } } else { return 3; }
++            i += 1;
++        }
++        i + 100",
++    ),
++    (
++        "widened bytes and offsets",
++        "mk_order_bytes(",
++        "let start = (a % 65536) as u16;
++        let mut i = 0usize;
++        while i < n decreases n - i {
++            let x = p[(start as usize) + i] as i32;
++            let y = p[b + i] as i32;
++            if x < y { return 0; }
++            if y < x { return 2; }
++            i += 1;
++        }
++        1",
++    ),
++    (
++        "a returned comparison",
++        "mk_shared_bytes(",
++        "let mut i = 0usize;
++        while i < n decreases n - i {
++            let x = p[a + i];
++            let y = p[b + i];
++            if x != y { if x < 128 { return 5 + (x as usize); } return i; }
++            i += 1;
++        }
++        1",
++    ),
++    (
++        "a limit beside the streams",
++        "mk_shared_bytes(",
++        "let mut i = 0usize;
++        while a + i < p.len() && b + i < p.len() && i < n decreases n - i {
++            if p[a + i] != p[b + i] { return i; }
++            i += 1;
++        }
++        i + 1000",
++    ),
++    (
++        "break with a result",
++        "mk_shared_bytes(",
++        "let mut r = 1usize;
++        let mut i = 0usize;
++        while i < m && i < n decreases m - i {
++            if p[a + i] != p[b + i] {
++                if p[a + i] < p[b + i] { r = 0; } else { r = 2; }
++                break;
++            }
++            i += 1;
++        }
++        r * 1000 + i",
++    ),
++    (
++        "limits tested in the body",
++        "mk_order_bytes(",
++        "let mut i = 0usize;
++        while i < m decreases m - i {
++            if i >= n { break; }
++            if p[a + i] < p[b + i] { return 0; }
++            if p[a + i] > p[b + i] { return 2; }
++            i += 1;
++        }
++        i + 10",
++    ),
++    (
++        "continue on equality",
++        "mk_order_bytes(",
++        "let mut i = 0usize;
++        while i < n decreases n - i {
++            let x = p[a + i];
++            let y = p[b + i];
++            i += 1;
++            if x == y { continue; }
++            if x < y { return 0; }
++            return 2;
++        }
++        1",
++    ),
++];
++
++#[test]
++fn equal_iterations_that_only_advance_become_word_comparisons() {
++    for (name, helper, body) in POSITIVE {
++        let p = program(&shape(body));
++        let release = library(&p, Mode::Release);
++        let c = implementation(&release.source, &p, "shape");
++        assert!(c.contains(helper), "{name}\n{c}");
++        assert!(
++            c.contains("for (;;)"),
++            "{name}: the original loop must follow\n{c}"
++        );
++        assert!(
++            release
++                .rust_inline
++                .get(PREFIX)
++                .is_none_or(|r| r.contains("let shared = ")),
++            "{name}"
++        );
++        // Checked builds keep every fault. Executables keep their fixed preludes.
++        for other in [
++            library(&p, Mode::Checked).source,
++            crate::emit_c(&p, Mode::Release).unwrap(),
++            crate::emit_c(&p, Mode::Checked).unwrap(),
++        ] {
++            assert!(HELPERS.iter().all(|h| !other.contains(h)), "{name}");
++        }
++    }
++}
++
++#[test]
++fn a_loop_that_differs_in_meaning_is_not_skipped() {
++    // Each change replaces text of the byte order or of the shared length.
++    let edits: [(&str, &str, &str, &str); 14] = [
++        ("a wider stride", ORDER, "i += 1", "i += 2"),
++        ("a fixed right byte", ORDER, "p[b + i]", "p[b]"),
++        ("a descending right stream", ORDER, "p[b + i]", "p[b - i]"),
++        ("one stream", ORDER, "p[b + i]", "p[a + i]"),
++        (
++            "a greater byte continues",
++            ORDER,
++            "if p[a + i] > p[b + i] { return 2; }",
++            "",
++        ),
++        (
++            "a tested byte value",
++            ORDER,
++            "i += 1",
++            "if p[a + i] == 0 { return 1; } i += 1",
++        ),
++        (
++            "a third stream",
++            ORDER,
++            "i += 1",
++            "if p[a + i] != p[m + i] { return 1; } i += 1",
++        ),
++        ("an inclusive limit", ORDER, "i < m && i < n", "i <= n"),
++        (
++            "a limit that also moves",
++            SHARED,
++            "i += 1",
++            "i += 1; end -= 1",
++        ),
++        (
++            "an unequal byte that continues",
++            SHARED,
++            "return i;",
++            "c += 1;",
++        ),
++        (
++            "a carried accumulator",
++            SHARED,
++            "i += 1",
++            "c = c +% (p[a + i] as usize); i += 1",
++        ),
++        (
++            "a carried byte",
++            SHARED,
++            "i += 1",
++            "last = p[a + i]; i += 1",
++        ),
++        (
++            "a call that sees the cursor",
++            SHARED,
++            "i += 1",
++            "seen(&mut c); i += 1",
++        ),
++        (
++            "no limit on the equal bytes",
++            SHARED,
++            "i < m && i < n",
++            "p[a + i] == p[b + i]",
++        ),
++    ];
++    let mut cases: Vec<(&str, String)> = edits
++        .iter()
++        .map(|(name, body, from, to)| {
++            assert!(body.contains(from), "{name}");
++            let state = "let mut c = 0usize; let mut last = 0u8; let mut end = m;";
++            let body = format!(
++                "{state}{}\n+% c +% (last as usize) +% end",
++                body.replace(from, to)
++            );
++            (*name, body.replace("i < m && i < n", "i < end && i < n"))
++        })
++        .collect();
++    cases.push((
++        "a 32-bit cursor",
++        "let mut i = 0u32; let end = (n % 4096) as u32;
++        while i < end decreases end - i {
++            if p[a + (i as usize)] != p[b + (i as usize)] { return 0; }
++            i += 1;
++        }
++        1"
++        .into(),
++    ));
++    for (name, body) in &cases {
++        let source = format!("fn seen(x: &mut usize) {{ x = 3; }}\n{}", shape(body));
++        let p = program(&source);
++        let release = library(&p, Mode::Release);
++        assert!(
++            HELPERS.iter().all(|h| !release.source.contains(h)),
++            "{name}\n{}",
++            release.source
++        );
++        assert!(
++            release
++                .rust_inline
++                .values()
++                .all(|r| !r.contains("let shared = ")),
++            "{name}"
++        );
++    }
++    // Signed bytes have another order, and wider elements another stride.
++    for element in ["i8", "u16", "bool"] {
++        let body = SHARED.replace("p[a + i] != p[b + i]", "!(p[a + i] == p[b + i])");
++        let p = program(&shape(&body).replace("[u8]", &format!("[{element}]")));
++        let release = library(&p, Mode::Release).source;
++        assert!(HELPERS.iter().all(|h| !release.contains(h)), "{element}");
++    }
++}
++
++/// Lengths around each helper's word boundaries, few distinct bytes so that prefixes match,
++/// zero and high bytes, overlapping and identical ranges, and offsets that wrap or leave
++/// the slice. A stream length stays small enough for the original out-of-range loop.
++const DRIVER: &str = r#"
++static uint64_t state = 88172645463325252u;
++static uint64_t next(uint64_t n) {
++    state ^= state << 13; state ^= state >> 7; state ^= state << 17;
++    return state % n;
++}
++int main(void) {
++    static const uint8_t bytes[] = {0, 1, 127, 128, 255};
++    uint64_t hash = 1469598103934665603u;
++    for (unsigned round = 0; round < 60000; round++) {
++        const uint64_t len = next(round % 8 ? 80 : 400);
++        // An empty slice still has one readable byte, which the original loop loads
++        // when a caller breaks its contract.
++        uint8_t *data = calloc(len ? len : 1, 1);
++        const unsigned change = round % 5 ? 64 : 3, half = (unsigned)next(len / 2 + 1);
++        for (uint64_t i = 0; i < len; i++)
++            data[i] = i >= half && half && next(change) ? data[i - half] : bytes[next(5)];
++        mk_slice_uint8_t page = {data, len};
++        uint64_t a = next(len + 1), b = round % 3 ? a + half : next(len + 1);
++        uint64_t m = next(len - a + 1), n = round % 4 ? m : next(len + 1);
++        if (b <= len && n > len - b) n = len - b;
++        switch (round % 32) {
++            case 1: a = len; break;
++            case 2: b = len + next(3); break;
++            case 3: a = UINT64_MAX - next(4); break;
++            case 4: b = UINT64_MAX - next(40); break;
++            case 5: m += next(9); n += next(9); break;
++            case 6: b = a; break;
++        }
++        hash = (hash ^ SHAPE(&page, a, m, b, n)) * 1099511628211u;
++        if (round % 97 == 0) printf("%u %llu\n", round, (unsigned long long)hash);
++        free(data);
++    }
++    printf("%llu\n", (unsigned long long)hash);
++    return 0;
++}
++"#;
++
++/// The function owns a big integer, which each return has to release.
++const MANAGED: &str = "
++    let big = (m as BigUint) * 340282366920938463463374607431768211457BigUint;
++    let mut i = 0usize;
++    while i < m && i < n decreases m - i {
++        if p[a + i] < p[b + i] { return 3; }
++        if p[a + i] > p[b + i] { return 5; }
++        i += 1;
++    }
++    (big % 1000003BigUint) as usize";
++
++#[test]
++fn a_skip_does_not_bypass_the_release_of_big_integers() {
++    let p = program(&shape(MANAGED));
++    let source = library(&p, Mode::Release).source;
++    let c = implementation(&source, &p, "shape");
++    assert!(c.contains("mk_shared_bytes("), "{c}");
++    assert!(c.contains("mk_big_release("), "{c}");
++    // The one exit that releases the local is the only way out.
++    let returns: Vec<_> = c.lines().filter(|l| l.contains("return")).collect();
++    assert_eq!(returns, ["    return mk_result;"], "{c}");
++    matches_the_original_loop("big integer", MANAGED);
++}
++
++#[test]
++fn native_results_match_the_original_loop_inside_and_outside_the_slice() {
++    for (name, _, body) in POSITIVE {
++        matches_the_original_loop(name, body);
++    }
++}
++
++fn matches_the_original_loop(name: &str, body: &str) {
++    let p = program(&shape(body));
++    let c = library(&p, Mode::Release).source;
++    let id = function(&p, "shape").0;
++    let guarded = c.matches("if (shared").count();
++    assert_eq!(guarded, 1, "{name}");
++    let original = c.replace("if (shared", "if (0 && shared");
++    let driver = DRIVER.replace("SHAPE", &format!("mk_fn{id}"));
++    let run = |c: &str, sanitize| {
++        let out = native(&format!("{c}{driver}"), &[], sanitize);
++        assert!(
++            out.status.success(),
++            "{name}: {}",
++            String::from_utf8_lossy(&out.stderr)
++        );
++        out.stdout
++    };
++    let expected = run(&original, false);
++    assert!(!expected.is_empty());
++    for sanitize in [false, cfg!(unix)] {
++        assert!(
++            run(&c, sanitize) == expected,
++            "{name}, sanitized: {sanitize}"
++        );
++    }
++}
++
++#[test]
++fn inline_rust_results_and_panics_match_the_original_loop() {
++    let mut modules = String::new();
++    let mut table = String::new();
++    for (i, (name, _, body)) in POSITIVE.iter().enumerate() {
++        let release = library(&program(&shape(body)), Mode::Release);
++        let Some(rust) = release.rust_inline.get(PREFIX) else {
++            continue;
++        };
++        assert_eq!(rust.matches("if shared != 0").count(), 1, "{name}\n{rust}");
++        let original = rust.replace("if shared != 0", "if usize::MAX == 0 && shared != 0");
++        modules.push_str(&format!(
++            "mod fast{i} {{\n{rust}\n}}\nmod slow{i} {{\n{original}\n}}\n"
++        ));
++        table.push_str(&format!(
++            "({name:?}, fast{i}::{PREFIX}, slow{i}::{PREFIX}),\n"
++        ));
++    }
++    assert!(table.lines().count() >= 10, "{table}");
++    super::rust_inline::run(
++        "stream-prefix",
++        &format!(
++            r#"{modules}
++type Shape = fn(&[u8], usize, usize, usize, usize) -> usize;
++fn main() {{
++    std::panic::set_hook(Box::new(|_| {{}}));
++    let shapes: &[(&str, Shape, Shape)] = &[{table}];
++    let mut state = 88172645463325252u64;
++    let mut next = |n: usize| {{
++        state ^= state << 13; state ^= state >> 7; state ^= state << 17;
++        (state % n as u64) as usize
++    }};
++    let mut panics = 0;
++    for round in 0..40_000usize {{
++        let len = next(if round % 8 != 0 {{ 80 }} else {{ 400 }});
++        let half = next(len / 2 + 1);
++        let change = if round % 5 != 0 {{ 64 }} else {{ 3 }};
++        let mut data = Vec::new();
++        for i in 0..len {{
++            let byte = if i >= half && half != 0 && next(change) != 0 {{ data[i - half] }} else {{ [0, 1, 127, 128, 255][next(5)] }};
++            data.push(byte);
++        }}
++        let (mut a, m) = (next(len + 1), next(len + 1));
++        let mut b = if round % 3 != 0 {{ a + half }} else {{ next(len + 1) }};
++        let (mut m, mut n) = (m.min(len - a), if round % 4 != 0 {{ m }} else {{ next(len + 1) }});
++        if b <= len {{ n = n.min(len - b); }}
++        match round % 32 {{
++            1 => a = len,
++            2 => b = len + next(3),
++            3 => a = usize::MAX - next(4),
++            4 => b = usize::MAX - next(40),
++            5 => {{ m += next(9); n += next(9); }}
++            6 => b = a,
++            _ => {{}}
++        }}
++        for (name, fast, slow) in shapes {{
++            let call = |f: &Shape| std::panic::catch_unwind(|| f(&data, a, m, b, n)).ok();
++            let expected = call(slow);
++            panics += usize::from(expected.is_none());
++            assert_eq!(call(fast), expected, "{{name}} {{data:?}} {{a}} {{m}} {{b}} {{n}}");
++        }}
++    }}
++    assert!(panics > 100);
++}}
++"#
++        ),
++    );
++}
+diff --git a/crates/makoto-cgen/src/emit.rs b/crates/makoto-cgen/src/emit.rs
+index 1cfff365..86209d94 100644
+--- a/crates/makoto-cgen/src/emit.rs
++++ b/crates/makoto-cgen/src/emit.rs
+@@ -16,6 +16,8 @@ mod slice_sum;
+ mod slice_compare;
+ #[path = "lexicographic.rs"]
+ mod lexicographic;
++#[path = "stream_prefix.rs"]
++mod stream_prefix;
+ #[path = "rust_inline.rs"]
+ pub(crate) mod rust_inline;
+ #[path = "emit_02.rs"]
+@@ -175,6 +177,14 @@ impl Code {
+         self.line(format!("{prefix} {{"));
+         self.depth += 1;
+     }
++    /// Begin a block that only limits the scope of its names.
++    fn open(&mut self) {
++        self.line("{");
++        self.depth += 1;
++    }
++    fn lines(&mut self, text: &str) {
++        text.lines().for_each(|line| self.line(line));
++    }
+     fn end(&mut self) {
+         self.depth -= 1;
+         self.line("}");
+@@ -531,6 +541,7 @@ pub(super) fn translation_unit_inner(
+             extra: &mut extra,
+             loops: Vec::new(),
+             owned: Vec::new(),
++            library: library.is_some(),
+         };
+         emitter.enter(body)?;
+         emitter.block(body)?;
+@@ -732,6 +743,9 @@ pub(super) fn translation_unit_inner(
+             algorithms.push_str(include_str!("sha256/byte_pair.c"));
+         }
+     }
++    if ["mk_order_bytes(", "mk_same_bytes(", "mk_shared_bytes("].iter().any(|name| code.text.contains(name)) {
++        algorithms.push_str(stream_prefix::PRELUDE);
++    }
+     if needs_unroll {
+         algorithms.push_str(include_str!("unroll.h"));
+     }
+@@ -1150,6 +1164,7 @@ struct Function<'p, 'e> {
+     loops: Vec<emit_02::LoopFrame>,
+     /// The slots of managed types that this function releases at its exit.
+     owned: Vec<LocalId>,
++    library: bool,
+ }
+ 
+ impl Function<'_, '_> {
+@@ -1624,6 +1639,14 @@ impl Function<'_, '_> {
+             StmtKind::While {
+                 head, cond, body, unroll, ..
+             } => {
++                // The recipes for executables admit only their fixed preludes.
++                if self.library && self.mode == Mode::Release && self.route.is_none() && self.fold.is_none() {
++                    if let Some(plan) = stream_prefix::analyze(self.program, self.func, head, cond, body) {
++                        self.skip_common_prefix(&plan, span)?;
++                        // Only a first difference or an out-of-range stream is left.
++                        return self.loop_02(stmt.site, head, cond, body, span);
++                    }
++                }
+                 let unroll = *unroll || self.inferred_loop == Some(stmt.site);
+                 let scalar = |this: &mut Self| {
+                     if this.profile_02 {
+diff --git a/crates/makoto-cgen/src/rust_inline.rs b/crates/makoto-cgen/src/rust_inline.rs
+index 1cf2fd15..2cb8fa99 100644
+--- a/crates/makoto-cgen/src/rust_inline.rs
++++ b/crates/makoto-cgen/src/rust_inline.rs
+@@ -1,6 +1,6 @@
+ //! Inlinable release definitions from the same verified Core as the C library.
+ //! Unsupported definitions have no entry. Consumers retain the C exports.
+-use super::{bit_width, checked_add, lexicographic, public_functions, public_symbol, Code};
++use super::{bit_width, checked_add, lexicographic, public_functions, public_symbol, stream_prefix, Code};
+ use crate::Mode;
+ use makoto_core::*;
+ use std::collections::{BTreeMap, BTreeSet};
+@@ -216,7 +216,7 @@ fn function(
+             decrement.emit(code, name);
+         }
+         if let Some(test) = predicate::comparison(f, body) {
+-            let expr = Body(f, pending).expr(test)?;
++            let expr = Body(f, pending, program).expr(test)?;
+             code.line("#[inline(always)]");
+             code.line("#[allow(dead_code, unused_variables)]");
+             code.begin(&format!(
+@@ -351,7 +351,7 @@ fn function(
+         for (i, local) in f.locals.iter().enumerate().skip(f.params.len()) {
+             output.line(format!("let mut v{i}: {};", local_type(&local.ty)?));
+         }
+-        let mut emitter = Body(f, pending);
++        let mut emitter = Body(f, pending, program);
+         if let Some((prefix, minimum)) = scalar_order::minimum(f, body) {
+             emitter.block(output, prefix)?;
+             minimum.emit(output);
+@@ -361,7 +361,7 @@ fn function(
+     }
+     Some(())
+ }
+-struct Body<'a>(&'a Func, &'a mut BTreeSet<usize>);
++struct Body<'a>(&'a Func, &'a mut BTreeSet<usize>, &'a Program);
+ impl Body<'_> {
+     fn local(&self, id: LocalId) -> String {
+         if self
+@@ -448,6 +448,93 @@ impl Body<'_> {
+             _ => None,
+         }
+     }
++    fn sum(&self, sum: &stream_prefix::Sum) -> Option<String> {
++        use stream_prefix::Term;
++        let mut text: Option<String> = None;
++        for (term, k) in &sum.terms {
++            let value = match term {
++                Term::Local(id) => match self.0.locals[id.index()].ty {
++                    Ty::Int(IntTy::Usize) => self.local(*id),
++                    _ => format!("({} as usize)", self.local(*id)),
++                },
++                Term::Length(p) => format!("{}.len()", self.sequence(p)?),
++                Term::Field(_) => return None,
++            };
++            text = Some(match (*k, text) {
++                (1, None) => value,
++                (1, Some(sum)) => format!("{sum}.wrapping_add({value})"),
++                (u64::MAX, Some(sum)) => format!("{sum}.wrapping_sub({value})"),
++                (k, None) => format!("{value}.wrapping_mul({k})"),
++                (k, Some(sum)) => format!("{sum}.wrapping_add({value}.wrapping_mul({k}))"),
++            });
++        }
++        Some(match (sum.constant, text) {
++            (n, None) => format!("{n}usize"),
++            (0, Some(sum)) => sum,
++            (n, Some(sum)) => format!("{sum}.wrapping_add({n})"),
++        })
++    }
++
++    /// Advance the cursors over equal bytes, or return at the first difference.
++    /// A stream that would leave its slice skips nothing and panics where it did before.
++    fn skip_common_prefix(&self, out: &mut Code, plan: &stream_prefix::Plan) -> Option<()> {
++        use stream_prefix::Exit;
++        out.open();
++        for (i, limit) in plan.limits.iter().enumerate() {
++            let (low, high) = (self.sum(&limit.low)?, self.sum(&limit.high)?);
++            let distance = if limit.ordered { "saturating_sub" } else { "wrapping_sub" };
++            let least = if i == 0 { String::new() } else { ".min(shared)".into() };
++            out.line(format!("let shared = {high}.{distance}({low}){least};"));
++        }
++        let mut guards = vec!["shared != 0".to_owned()];
++        let mut data = Vec::new();
++        for (name, stream) in ["left", "right"].into_iter().zip(&plan.streams) {
++            out.line(format!("let {name} = {};", self.sum(&stream.index)?));
++            let bytes = self.sequence(&stream.place)?;
++            if !plan.within(stream) {
++                guards.push(format!("{name} <= {bytes}.len() && shared <= {bytes}.len() - {name}"));
++            }
++            data.push(format!("&{bytes}[{name}..{name} + shared]"));
++        }
++        out.begin(&format!("if {}", guards.join(" && ")));
++        out.line(format!("let (a, b) = ({});", data.join(", ")));
++        let mut skipped = "shared";
++        match &plan.exit {
++            Exit::Constants([less, greater]) => {
++                let less = self.operand(&Operand::Const(less.clone()))?;
++                let greater = self.operand(&Operand::Const(greater.clone()))?;
++                if less == greater {
++                    out.lines(include_str!("stream_same.rs.txt"));
++                    out.line(format!("if !same(a, b) {{ return {less}; }}"));
++                } else {
++                    out.lines(include_str!("stream_order.rs.txt"));
++                    out.line("let order = order(a, b);");
++                    out.line(format!("if order.is_ne() {{ return if order.is_lt() {{ {less} }} else {{ {greater} }}; }}"));
++                }
++            }
++            Exit::Position(_) | Exit::Resume => {
++                skipped = "skipped";
++                out.lines(include_str!("stream_shared.rs.txt"));
++                out.line("let skipped = shared_prefix(a, b);");
++            }
++        }
++        for (cursor, step) in &plan.cursors {
++            let method = if *step == 1 { "wrapping_add" } else { "wrapping_sub" };
++            let cast = match self.0.locals[cursor.index()].ty {
++                Ty::Int(IntTy::Usize) => "",
++                _ => " as u64",
++            };
++            let cursor = self.local(*cursor);
++            out.line(format!("{cursor} = {cursor}.{method}({skipped}{cast});"));
++        }
++        if let Exit::Position(sum) = &plan.exit {
++            out.line(format!("if skipped < shared {{ return {}; }}", self.sum(sum)?));
++        }
++        out.end();
++        out.end();
++        Some(())
++    }
++
+     fn block(&mut self, out: &mut Code, block: &[Stmt]) -> Option<()> {
+         use StmtKind::*;
+         for stmt in block {
+@@ -510,6 +597,9 @@ impl Body<'_> {
+                 While {
+                     head, cond, body, ..
+                 } => {
++                    if let Some(plan) = stream_prefix::analyze(self.2, self.0, head, cond, body) {
++                        self.skip_common_prefix(out, &plan)?;
++                    }
+                     out.begin("loop");
+                     self.block(out, head)?;
+                     out.line(format!("if !{} {{ break; }}", self.operand(cond)?));
+diff --git a/crates/makoto-cgen/src/stream_order.rs.txt b/crates/makoto-cgen/src/stream_order.rs.txt
+new file mode 100644
+index 00000000..358112e0
+--- /dev/null
++++ b/crates/makoto-cgen/src/stream_order.rs.txt
+@@ -0,0 +1,23 @@
++// All bytes of a short stream, with the first byte most significant.
++#[inline(always)]
++fn tail(s: &[u8]) -> u64 {
++    let n = s.len();
++    if let (Some(x), Some(y)) = (s.first_chunk(), s.last_chunk()) {
++        return u64::from(u32::from_be_bytes(*x)) << 32 | u64::from(u32::from_be_bytes(*y));
++    }
++    if n == 0 { return 0; }
++    u64::from(s[0]) << 16 | u64::from(s[n / 2]) << 8 | u64::from(s[n - 1])
++}
++// Both streams have the same length. The last word can overlap equal bytes.
++#[inline(always)]
++fn order(a: &[u8], b: &[u8]) -> ::core::cmp::Ordering {
++    if a.len() > 32 { return a.cmp(b); }
++    let (Some(x), Some(y)) = (a.last_chunk(), b.last_chunk()) else {
++        return tail(a).cmp(&tail(b));
++    };
++    for (l, r) in a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0) {
++        let (l, r) = (u64::from_be_bytes(*l), u64::from_be_bytes(*r));
++        if l != r { return l.cmp(&r); }
++    }
++    u64::from_be_bytes(*x).cmp(&u64::from_be_bytes(*y))
++}
+diff --git a/crates/makoto-cgen/src/stream_prefix.h b/crates/makoto-cgen/src/stream_prefix.h
+new file mode 100644
+index 00000000..d41d97a3
+--- /dev/null
++++ b/crates/makoto-cgen/src/stream_prefix.h
+@@ -0,0 +1,82 @@
++/* Bytes of two streams compared a word at a time. Every caller has checked that both
++ * streams hold n bytes. A final word can overlap bytes that already compared equal. */
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++#define MK_BIG_WORD(word) (word)
++#define MK_LITTLE_WORD(word) __builtin_bswap64(word)
++#define MK_LITTLE_HALF(word) __builtin_bswap32(word)
++#else
++#define MK_BIG_WORD(word) __builtin_bswap64(word)
++#define MK_LITTLE_WORD(word) (word)
++#define MK_LITTLE_HALF(word) (word)
++#endif
++static inline __attribute__((unused)) uint64_t mk_stream_word(const uint8_t *p) {
++    uint64_t word;
++    __builtin_memcpy(&word, p, sizeof word);
++    return word;
++}
++/* All n < 8 bytes of a short stream, with the first byte least significant. */
++static inline __attribute__((unused)) uint64_t mk_stream_tail(const uint8_t *p, uint64_t n) {
++    if (n >= 4) {
++        uint32_t first, last;
++        __builtin_memcpy(&first, p, sizeof first);
++        __builtin_memcpy(&last, p + (n - 4), sizeof last);
++        return (uint64_t)MK_LITTLE_HALF(first) | (uint64_t)MK_LITTLE_HALF(last) << (8 * (n - 4));
++    }
++    if (!n) return 0;
++    return (uint64_t)p[0] | (uint64_t)p[n / 2] << (8 * (n / 2)) | (uint64_t)p[n - 1] << (8 * (n - 1));
++}
++/* Nonzero if one of four words at p and q differs. */
++static inline __attribute__((unused)) uint64_t mk_stream_block(const uint8_t *p, const uint8_t *q) {
++    uint64_t different = 0;
++    for (unsigned k = 0; k < 32; k += 8) different |= mk_stream_word(p + k) ^ mk_stream_word(q + k);
++    return different;
++}
++/* Negative, zero or positive, as the first different bytes are ordered. */
++static inline __attribute__((unused)) int mk_order_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
++    uint64_t x, y;
++    if (n < 8) {
++        x = __builtin_bswap64(mk_stream_tail(a, n));
++        y = __builtin_bswap64(mk_stream_tail(b, n));
++    } else {
++        if (n > 32) return memcmp(a, b, n);
++        for (uint64_t i = 0;; i = n - i > 16 ? i + 8 : n - 8) {
++            x = mk_stream_word(a + i);
++            y = mk_stream_word(b + i);
++            if (x != y || i == n - 8) break;
++        }
++        x = MK_BIG_WORD(x);
++        y = MK_BIG_WORD(y);
++    }
++    return (x > y) - (x < y);
++}
++static inline __attribute__((unused)) int mk_same_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
++    if (n < 8) return mk_stream_tail(a, n) == mk_stream_tail(b, n);
++    if (mk_stream_word(a) != mk_stream_word(b)) return 0;
++    if (n >= 32) {
++        for (uint64_t i = 0; i < n - 32; i += 32)
++            if (mk_stream_block(a + i, b + i)) return 0;
++        return !mk_stream_block(a + (n - 32), b + (n - 32));
++    }
++    uint64_t different = mk_stream_word(a + (n - 8)) ^ mk_stream_word(b + (n - 8));
++    if (n > 16) {
++        different |= mk_stream_word(a + 8) ^ mk_stream_word(b + 8);
++        different |= mk_stream_word(a + (n - 16)) ^ mk_stream_word(b + (n - 16));
++    }
++    return !different;
++}
++/* The number of equal bytes before the first difference, at most n. */
++static inline __attribute__((unused)) uint64_t mk_shared_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
++    uint64_t i = 0, different;
++    if (n < 8) {
++        different = mk_stream_tail(a, n) ^ mk_stream_tail(b, n);
++        return different ? (uint64_t)__builtin_ctzll(different) / 8 : n;
++    }
++    while (n - i > 32 && !mk_stream_block(a + i, b + i)) i += 32;
++    /* The blocks can leave less than a word. Step back over equal bytes. */
++    if (n - i < 8) i = n - 8;
++    for (;; i = n - i > 16 ? i + 8 : n - 8) {
++        different = MK_LITTLE_WORD(mk_stream_word(a + i) ^ mk_stream_word(b + i));
++        if (different) return i + (uint64_t)__builtin_ctzll(different) / 8;
++        if (i == n - 8) return n;
++    }
++}
+diff --git a/crates/makoto-cgen/src/stream_prefix.rs b/crates/makoto-cgen/src/stream_prefix.rs
+new file mode 100644
+index 00000000..3c96feb3
+--- /dev/null
++++ b/crates/makoto-cgen/src/stream_prefix.rs
+@@ -0,0 +1,726 @@
++//! Skip the common prefix of two byte streams before the loop that compares them.
++//!
++//! A loop qualifies when an iteration that reads two equal bytes only advances its
++//! cursors. The analysis evaluates one iteration symbolically for equal bytes, then for a
++//! smaller and a larger left byte. Every limit tested by the equal iteration and both
++//! accesses bound the skip, which reads whole words. The original loop follows the skip
++//! and still runs every iteration that the skip did not prove.
++use super::Function;
++use crate::GenResult;
++use makoto_base::Span;
++use makoto_core::*;
++use std::cmp::Ordering;
++use std::collections::{BTreeMap, BTreeSet};
++
++/// A value that an iteration reads and never changes, except through a cursor step.
++#[derive(Clone, Debug, PartialEq)]
++pub(super) enum Term {
++    Local(LocalId),
++    Field(Place),
++    Length(Place),
++}
++
++/// A sum modulo 2^64 in terms of the values at the start of an iteration.
++#[derive(Clone, Debug, Default)]
++pub(super) struct Sum {
++    pub(super) terms: Vec<(Term, u64)>,
++    pub(super) constant: u64,
++}
++
++impl Sum {
++    fn term(term: Term) -> Self {
++        Self {
++            terms: vec![(term, 1)],
++            constant: 0,
++        }
++    }
++
++    fn scaled(&self, by: u64) -> Self {
++        let terms = self
++            .terms
++            .iter()
++            .map(|(t, k)| (t.clone(), k.wrapping_mul(by)))
++            .filter(|(_, k)| *k != 0)
++            .collect();
++        Self {
++            terms,
++            constant: self.constant.wrapping_mul(by),
++        }
++    }
++
++    fn plus(&self, other: &Self) -> Self {
++        let mut sum = self.clone();
++        sum.constant = sum.constant.wrapping_add(other.constant);
++        for (term, k) in &other.terms {
++            match sum.terms.iter_mut().find(|(t, _)| t == term) {
++                Some((_, total)) => *total = total.wrapping_add(*k),
++                None => sum.terms.push((term.clone(), *k)),
++            }
++        }
++        sum.terms.retain(|(_, k)| *k != 0);
++        sum
++    }
++
++    fn minus(&self, other: &Self) -> Self {
++        self.plus(&other.scaled(u64::MAX))
++    }
++
++    /// The change of this sum when every cursor advances by its own step.
++    fn step(&self, cursors: &[(LocalId, u64)]) -> u64 {
++        let moved = |term: &Term| match term {
++            Term::Local(id) => cursors
++                .iter()
++                .find(|(c, _)| c == id)
++                .map_or(0, |(_, step)| *step),
++            _ => 0,
++        };
++        self.terms
++            .iter()
++            .fold(0, |n, (t, k)| n.wrapping_add(k.wrapping_mul(moved(t))))
++    }
++}
++
++impl PartialEq for Sum {
++    fn eq(&self, other: &Self) -> bool {
++        let difference = self.minus(other);
++        difference.terms.is_empty() && difference.constant == 0
++    }
++}
++
++/// The byte `place[index]`.
++#[derive(Clone, Debug, PartialEq)]
++pub(super) struct Access {
++    pub(super) place: Place,
++    pub(super) index: Sum,
++}
++
++/// Every skipped iteration needs `low < high`, or only `low != high`.
++#[derive(Clone, Debug, PartialEq)]
++pub(super) struct Limit {
++    pub(super) low: Sum,
++    pub(super) high: Sum,
++    pub(super) ordered: bool,
++}
++
++#[derive(Debug)]
++pub(super) struct Plan {
++    /// Step `1` or, modulo 2^64, `-1` for each cursor.
++    pub(super) cursors: Vec<(LocalId, u64)>,
++    pub(super) limits: Vec<Limit>,
++    pub(super) streams: [Access; 2],
++    pub(super) exit: Exit,
++}
++
++/// What a first difference does.
++#[derive(Debug)]
++pub(super) enum Exit {
++    /// Return a constant for a smaller, and one for a larger, left byte.
++    Constants([ConstVal; 2]),
++    /// Return a sum of the values that start the differing iteration.
++    Position(Sum),
++    /// Run the original iteration.
++    Resume,
++}
++
++impl Plan {
++    /// Whether one of the limits already keeps every access of this stream in bounds.
++    pub(super) fn within(&self, stream: &Access) -> bool {
++        let end = Sum::term(Term::Length(stream.place.clone()));
++        self.limits
++            .iter()
++            .any(|l| l.ordered && l.low == stream.index && l.high == end)
++    }
++}
++
++#[derive(Clone, PartialEq)]
++enum Value {
++    Sum(Sum),
++    /// An unsigned integer below 64 bits, whose own arithmetic wraps earlier.
++    Narrow(Term),
++    Index(Access),
++    Byte(Access),
++    Known(ConstVal),
++    Other,
++}
++
++enum Flow {
++    Next,
++    Again,
++    Leave(Option<Value>),
++}
++
++/// One iteration in terms of the values that start it.
++#[derive(Clone)]
++struct Iteration<'a> {
++    program: &'a Program,
++    func: &'a Func,
++    /// The order of the two bytes of `streams`.
++    order: Ordering,
++    values: BTreeMap<LocalId, Value>,
++    /// Locals read before this iteration wrote them.
++    entry: BTreeSet<LocalId>,
++    bound: BTreeSet<LocalId>,
++    carried: BTreeSet<LocalId>,
++    limits: Vec<Limit>,
++    streams: Option<[Access; 2]>,
++    pure: bool,
++}
++
++fn word(ty: &Ty) -> Option<IntTy> {
++    match ty {
++        Ty::Int(t) if !t.signed() && t.bits() <= 64 => Some(*t),
++        _ => None,
++    }
++}
++
++impl<'a> Iteration<'a> {
++    fn new(program: &'a Program, func: &'a Func) -> Self {
++        Self {
++            program,
++            func,
++            order: Ordering::Equal,
++            values: BTreeMap::new(),
++            entry: BTreeSet::new(),
++            bound: BTreeSet::new(),
++            carried: BTreeSet::new(),
++            limits: Vec::new(),
++            streams: None,
++            pure: true,
++        }
++    }
++
++    fn exact(&self) -> bool {
++        self.order == Ordering::Equal
++    }
++
++    /// The type of a local or of a chain of struct fields.
++    fn field_type(&self, place: &Place) -> Option<&Ty> {
++        let mut ty = &self.func.locals.get(place.local.index())?.ty;
++        for proj in &place.proj {
++            let (Proj::Field(i), Ty::Struct(id)) = (proj, ty) else {
++                return None;
++            };
++            let TypeDef::Struct(s) = self.program.types.get(id.index())? else {
++                return None;
++            };
++            ty = &s.fields.get(*i as usize)?.ty;
++        }
++        Some(ty)
++    }
++
++    /// Read a place that keeps its value from the start of the iteration.
++    fn entry(&mut self, place: &Place, term: Term) -> Value {
++        if self.values.contains_key(&place.local) {
++            return Value::Other;
++        }
++        self.entry.insert(place.local);
++        match self.field_type(place).and_then(word) {
++            Some(t) if t.bits() == 64 => Value::Sum(Sum::term(term)),
++            Some(_) => Value::Narrow(term),
++            None => Value::Other,
++        }
++    }
++
++    fn local(&mut self, id: LocalId) -> Value {
++        match self.values.get(&id) {
++            // A checked index is only a subscript of the place it was checked against.
++            Some(Value::Index(_)) => Value::Other,
++            Some(value) => value.clone(),
++            None => self.entry(&Place::local(id), Term::Local(id)),
++        }
++    }
++
++    fn operand(&mut self, op: &Operand) -> Option<Value> {
++        match op {
++            Operand::Copy(id) => Some(self.local(*id)),
++            Operand::Move(_) => None,
++            Operand::Const(c) => Some(match c.as_int() {
++                Some((n, t)) if !t.signed() && t.bits() == 64 => Value::Sum(Sum {
++                    terms: Vec::new(),
++                    constant: n as u64,
++                }),
++                _ => Value::Known(c.clone()),
++            }),
++        }
++    }
++
++    fn load(&mut self, place: &Place) -> Value {
++        let Some((Proj::Index(index), fields)) = place.proj.split_last() else {
++            return match place.proj.as_slice() {
++                [] => self.local(place.local),
++                _ => self.entry(place, Term::Field(place.clone())),
++            };
++        };
++        match self.values.get(index) {
++            Some(Value::Index(access))
++                if access.place.local == place.local && access.place.proj == fields =>
++            {
++                Value::Byte(access.clone())
++            }
++            _ => Value::Other,
++        }
++    }
++
++    /// A subscript of bytes whose storage and length cannot change in the iteration.
++    fn index(&mut self, place: &Place, index: Value) -> Value {
++        let bytes = matches!(self.field_type(place),
++            Some(Ty::Slice(t) | Ty::Vec(t) | Ty::Array(t, 1..)) if **t == Ty::Int(IntTy::U8));
++        match index {
++            Value::Sum(index) if bytes && !self.values.contains_key(&place.local) => {
++                self.entry.insert(place.local);
++                Value::Index(Access {
++                    place: place.clone(),
++                    index,
++                })
++            }
++            _ => Value::Other,
++        }
++    }
++
++    fn rvalue(&mut self, rv: &Rvalue) -> Option<Value> {
++        Some(match rv {
++            Rvalue::Use(op) | Rvalue::Coerce(op) => self.operand(op)?,
++            Rvalue::Load(place) => self.load(place),
++            Rvalue::Len(place) => {
++                let sequence = matches!(
++                    self.field_type(place),
++                    Some(Ty::Slice(_) | Ty::Vec(_) | Ty::Array(..))
++                );
++                if !sequence || self.values.contains_key(&place.local) {
++                    return Some(Value::Other);
++                }
++                self.entry.insert(place.local);
++                Value::Sum(Sum::term(Term::Length(place.clone())))
++            }
++            Rvalue::Unary { op, arg } => match (op, self.operand(arg)?) {
++                (UnOp::Not, Value::Known(ConstVal::Bool(b))) => Value::Known(ConstVal::Bool(!b)),
++                _ => Value::Other,
++            },
++            Rvalue::Cast { arg, to, .. } => match self.operand(arg)? {
++                Value::Sum(sum) if !to.signed() && to.bits() == 64 => Value::Sum(sum),
++                Value::Narrow(term) if !to.signed() && to.bits() == 64 => {
++                    Value::Sum(Sum::term(term))
++                }
++                // Every byte keeps its value, and so its order, in these types.
++                Value::Byte(byte) if *to == IntTy::U8 || to.bits() > 8 => Value::Byte(byte),
++                _ => Value::Other,
++            },
++            Rvalue::Binary { op, lhs, rhs } => {
++                let (x, y) = (self.operand(lhs)?, self.operand(rhs)?);
++                self.binary(*op, x, y)
++            }
++            // Other values can consume an operand or allocate.
++            _ => return None,
++        })
++    }
++
++    fn binary(&mut self, op: BinOp, x: Value, y: Value) -> Value {
++        use BinOp::*;
++        match (op, x, y) {
++            (Add | AddWrap, Value::Sum(x), Value::Sum(y)) => Value::Sum(x.plus(&y)),
++            (Sub | SubWrap, Value::Sum(x), Value::Sum(y)) => Value::Sum(x.minus(&y)),
++            (Mul | MulWrap, Value::Sum(x), Value::Sum(k))
++            | (Mul | MulWrap, Value::Sum(k), Value::Sum(x))
++                if k.terms.is_empty() =>
++            {
++                Value::Sum(x.scaled(k.constant))
++            }
++            (Lt | Le | Gt | Ge | Eq | Ne, Value::Sum(x), Value::Sum(y)) => self.limit(op, x, y),
++            (Lt | Le | Gt | Ge | Eq | Ne, Value::Byte(x), Value::Byte(y)) => self.compare(op, x, y),
++            _ => Value::Other,
++        }
++    }
++
++    /// Skipped iterations stay strictly inside each tested limit.
++    fn limit(&mut self, op: BinOp, x: Sum, y: Sum) -> Value {
++        let (low, high, ordered, value) = match op {
++            BinOp::Lt => (x, y, true, true),
++            BinOp::Ge => (x, y, true, false),
++            BinOp::Gt => (y, x, true, true),
++            BinOp::Le => (y, x, true, false),
++            BinOp::Ne => (x, y, false, true),
++            _ => (x, y, false, false),
++        };
++        let limit = Limit { low, high, ordered };
++        if !self.limits.contains(&limit) {
++            self.limits.push(limit);
++        }
++        Value::Known(ConstVal::Bool(value))
++    }
++
++    fn compare(&mut self, op: BinOp, x: Access, y: Access) -> Value {
++        if x == y {
++            return Value::Other;
++        }
++        let order = match &self.streams {
++            None => {
++                self.streams = Some([x, y]);
++                self.order
++            }
++            Some([a, b]) if *a == x && *b == y => self.order,
++            Some([a, b]) if *a == y && *b == x => self.order.reverse(),
++            Some(_) => return Value::Other,
++        };
++        Value::Known(ConstVal::Bool(match op {
++            BinOp::Lt => order.is_lt(),
++            BinOp::Le => order.is_le(),
++            BinOp::Gt => order.is_gt(),
++            BinOp::Ge => order.is_ge(),
++            BinOp::Eq => order.is_eq(),
++            _ => order.is_ne(),
++        }))
++    }
++
++    fn bind(&mut self, dst: LocalId, value: Value) {
++        self.bound.insert(dst);
++        self.values.insert(dst, value);
++    }
++
++    /// Write a whole local that can hold its value into the next iteration.
++    fn assign(&mut self, dst: LocalId, value: Value) {
++        if !self.bound.contains(&dst) {
++            self.carried.insert(dst);
++        }
++        self.values.insert(dst, value);
++    }
++
++    /// A binding, a bounds check or an assignment of a whole local.
++    fn step(&mut self, stmt: &Stmt) -> Option<()> {
++        match &stmt.kind {
++            StmtKind::Let { dst, rv } => {
++                let value = match self.rvalue(rv) {
++                    Some(value) => value,
++                    None if self.exact() => return None,
++                    None => self.effect(),
++                };
++                self.bind(*dst, value);
++            }
++            StmtKind::BoundsCheck { dst, index, place } => {
++                let index = self.operand(index)?;
++                let value = self.index(place, index);
++                self.bind(*dst, value);
++            }
++            StmtKind::Assign { place, src } if place.proj.is_empty() => {
++                let value = self.operand(src)?;
++                let caller = |p: &Param| p.local == place.local && p.mode != ParamMode::Value;
++                if self.func.params.iter().any(caller) {
++                    if self.exact() {
++                        return None;
++                    }
++                    self.pure = false;
++                }
++                self.assign(place.local, value);
++            }
++            _ => return None,
++        }
++        Some(())
++    }
++
++    fn block(&mut self, stmts: &[Stmt]) -> Option<Flow> {
++        for stmt in stmts {
++            match &stmt.kind {
++                StmtKind::Let { .. } | StmtKind::BoundsCheck { .. } => self.step(stmt)?,
++                StmtKind::Assign { place, .. } if place.proj.is_empty() => self.step(stmt)?,
++                StmtKind::If {
++                    cond,
++                    then_block,
++                    else_block,
++                } => {
++                    let flow = match self.operand(cond)? {
++                        Value::Known(ConstVal::Bool(true)) => self.block(then_block)?,
++                        Value::Known(ConstVal::Bool(false)) => self.block(else_block)?,
++                        _ if self.exact() => return None,
++                        // The skip only pays off if no path resumes the traversal.
++                        _ => {
++                            let mut other = self.clone();
++                            match (self.block(then_block)?, other.block(else_block)?) {
++                                (Flow::Leave(_), Flow::Leave(_)) => return Some(Flow::Leave(None)),
++                                (Flow::Next, Flow::Leave(_)) => {}
++                                (Flow::Leave(_), Flow::Next) => *self = other,
++                                (Flow::Next, Flow::Next) => self.join(&other),
++                                _ => return None,
++                            }
++                            // The result now depends on a value that is not known here.
++                            self.effect();
++                            Flow::Next
++                        }
++                    };
++                    let Flow::Next = flow else { return Some(flow) };
++                }
++                StmtKind::Return { value } => {
++                    let result = match value {
++                        // Keep the type of a literal, which a sum does not record.
++                        Some(Operand::Const(c)) => Some(Value::Known(c.clone())),
++                        Some(op) => Some(self.operand(op)?),
++                        None => None,
++                    };
++                    return Some(Flow::Leave(result.filter(|_| self.pure)));
++                }
++                StmtKind::Break { .. } | StmtKind::Unreachable => return Some(Flow::Leave(None)),
++                StmtKind::Continue { depth: 0 } => return Some(Flow::Again),
++                StmtKind::Continue { .. } => return Some(Flow::Leave(None)),
++                StmtKind::Ghost(_) => {}
++                _ if self.exact() => return None,
++                StmtKind::Assign { .. } | StmtKind::Drop { .. } => {
++                    self.effect();
++                }
++                StmtKind::Call { dst, .. } => {
++                    let value = self.effect();
++                    if let Some(dst) = dst {
++                        self.bind(*dst, value);
++                    }
++                }
++                _ => return None,
++            }
++        }
++        Some(Flow::Next)
++    }
++
++    /// Keep the values on which two paths agree.
++    fn join(&mut self, other: &Self) {
++        let ids: BTreeSet<_> = self
++            .values
++            .keys()
++            .chain(other.values.keys())
++            .copied()
++            .collect();
++        for id in ids {
++            if self.values.get(&id) != other.values.get(&id) {
++                self.values.insert(id, Value::Other);
++            }
++        }
++    }
++
++    fn effect(&mut self) -> Value {
++        self.pure = false;
++        Value::Other
++    }
++
++    /// One complete iteration from the test in the head.
++    fn run(&mut self, head: &[Stmt], cond: &Operand, body: &[Stmt]) -> Option<Flow> {
++        let Flow::Next = self.block(head)? else {
++            return None;
++        };
++        match self.operand(cond)? {
++            Value::Known(ConstVal::Bool(true)) => self.block(body),
++            Value::Known(ConstVal::Bool(false)) => Some(Flow::Leave(None)),
++            _ if self.exact() => None,
++            _ => match self.block(body)? {
++                Flow::Leave(_) => Some(Flow::Leave(None)),
++                _ => None,
++            },
++        }
++    }
++}
++
++pub(super) fn analyze(
++    program: &Program,
++    func: &Func,
++    head: &[Stmt],
++    cond: &Operand,
++    body: &[Stmt],
++) -> Option<Plan> {
++    let start = Iteration::new(program, func);
++    let mut equal = start.clone();
++    let (Flow::Next | Flow::Again) = equal.run(head, cond, body)? else {
++        return None;
++    };
++    let streams = equal.streams.clone()?;
++
++    // The next iteration starts from the same values except for the cursors.
++    let mut cursors = Vec::new();
++    for id in &equal.carried {
++        let Some(Value::Sum(next)) = equal.values.get(id) else {
++            return None;
++        };
++        let step = next.minus(&Sum::term(Term::Local(*id)));
++        if !step.terms.is_empty() || !matches!(step.constant, 1 | u64::MAX) {
++            return None;
++        }
++        cursors.push((*id, step.constant));
++    }
++    let moves = |id: &LocalId| cursors.iter().any(|(c, _)| c == id);
++    if equal
++        .entry
++        .iter()
++        .any(|id| equal.bound.contains(id) && !moves(id))
++        || cursors.iter().any(|(id, _)| equal.bound.contains(id))
++        || streams.iter().any(|s| s.index.step(&cursors) != 1)
++    {
++        return None;
++    }
++    // Each distance shrinks by exactly one, so its entry value counts the iterations.
++    let shrinks = |l: &Limit| {
++        matches!(
++            (l.low.step(&cursors), l.high.step(&cursors)),
++            (1, 0) | (0, u64::MAX)
++        )
++    };
++    if equal.limits.is_empty() || !equal.limits.iter().all(shrinks) {
++        return None;
++    }
++
++    let mut results = Vec::new();
++    for order in [Ordering::Less, Ordering::Greater] {
++        let mut unequal = Iteration {
++            order,
++            limits: equal.limits.clone(),
++            streams: Some(streams.clone()),
++            ..start.clone()
++        };
++        let Flow::Leave(result) = unequal.run(head, cond, body)? else {
++            return None;
++        };
++        // A limit that no equal iteration tests has not been established.
++        results.push(result.filter(|_| unequal.limits.len() == equal.limits.len()));
++    }
++    let scalar = |c: &ConstVal| matches!(c, ConstVal::Bool(_) | ConstVal::Int { .. });
++    let exit = match <[_; 2]>::try_from(results) {
++        Ok([Some(Value::Known(less)), Some(Value::Known(greater))])
++            if scalar(&less) && scalar(&greater) =>
++        {
++            Exit::Constants([less, greater])
++        }
++        Ok([Some(Value::Sum(less)), Some(Value::Sum(greater))])
++            if less == greater && func.ret == Ty::Int(IntTy::Usize) =>
++        {
++            Exit::Position(less)
++        }
++        _ => Exit::Resume,
++    };
++    Some(Plan {
++        cursors,
++        limits: equal.limits,
++        streams,
++        exit,
++    })
++}
++
++/// Included in a library unit that skips a common prefix.
++pub(super) const PRELUDE: &str = include_str!("stream_prefix.h");
++
++impl Function<'_, '_> {
++    fn sum(&mut self, sum: &Sum, span: Span) -> GenResult<String> {
++        let mut text = String::new();
++        for (term, k) in &sum.terms {
++            let (narrow, value) = match term {
++                Term::Local(id) => {
++                    let (ty, value) = self.slot(*id, span)?;
++                    (word(ty).is_none_or(|t| t.bits() < 64), value)
++                }
++                Term::Field(place) => {
++                    let (ty, value) = self.place(place, span)?;
++                    (word(&ty).is_none_or(|t| t.bits() < 64), value)
++                }
++                Term::Length(place) => (false, self.length(place, span)?.0),
++            };
++            let value = if narrow {
++                format!("(uint64_t){value}")
++            } else {
++                value
++            };
++            text.push_str(&match (*k, text.is_empty()) {
++                (1, true) => value,
++                (1, false) => format!(" + {value}"),
++                (u64::MAX, false) => format!(" - {value}"),
++                (k, true) => format!("UINT64_C({k}) * {value}"),
++                (k, false) => format!(" + UINT64_C({k}) * {value}"),
++            });
++        }
++        if sum.constant != 0 || text.is_empty() {
++            if !text.is_empty() {
++                text.push_str(" + ");
++            }
++            text.push_str(&format!("UINT64_C({})", sum.constant));
++        }
++        Ok(if text.contains(' ') {
++            format!("({text})")
++        } else {
++            text
++        })
++    }
++
++    /// Advance the cursors over equal bytes, or return at the first difference.
++    /// A stream that would leave its slice skips nothing.
++    pub(super) fn skip_common_prefix(&mut self, plan: &Plan, span: Span) -> GenResult<()> {
++        self.out.open();
++        for (i, limit) in plan.limits.iter().enumerate() {
++            let (low, high) = (self.sum(&limit.low, span)?, self.sum(&limit.high, span)?);
++            let distance = if limit.ordered {
++                format!("{low} < {high} ? {high} - {low} : 0")
++            } else {
++                format!("{high} - {low}")
++            };
++            if i == 0 {
++                self.out.line(format!("uint64_t shared = {distance};"));
++            } else {
++                self.out
++                    .line(format!("const uint64_t limit{i} = {distance};"));
++                self.out
++                    .line(format!("if (limit{i} < shared) shared = limit{i};"));
++            }
++        }
++        let mut guards = vec!["shared".to_owned()];
++        let mut data = Vec::new();
++        for (name, stream) in ["left", "right"].into_iter().zip(&plan.streams) {
++            let start = self.sum(&stream.index, span)?;
++            self.out.line(format!("const uint64_t {name} = {start};"));
++            let len = self.length(&stream.place, span)?.0;
++            if !plan.within(stream) {
++                guards.push(format!("{name} <= {len} && shared <= {len} - {name}"));
++            }
++            let (ty, base) = self.place(&stream.place, span)?;
++            let member = if matches!(ty, Ty::Vec(_)) {
++                "ptr"
++            } else {
++                "data"
++            };
++            data.push(format!("{base}.{member} + {name}"));
++        }
++        let streams = data.join(", ");
++        self.out.begin(&format!("if ({})", guards.join(" && ")));
++        // A function that releases values at its exit leaves the return to the loop.
++        let exit = if self.owned.is_empty() {
++            &plan.exit
++        } else {
++            &Exit::Resume
++        };
++        let mut skipped = "shared";
++        match exit {
++            Exit::Constants([less, greater]) => {
++                let less = self.operand(&Operand::Const(less.clone()), span)?.1;
++                let greater = self.operand(&Operand::Const(greater.clone()), span)?.1;
++                if less == greater {
++                    self.out.line(format!(
++                        "if (!mk_same_bytes({streams}, shared)) return {less};"
++                    ));
++                } else {
++                    self.out.line(format!(
++                        "const int order = mk_order_bytes({streams}, shared);"
++                    ));
++                    self.out
++                        .line(format!("if (order) return order < 0 ? {less} : {greater};"));
++                }
++            }
++            Exit::Position(_) | Exit::Resume => {
++                skipped = "skipped";
++                self.out.line(format!(
++                    "const uint64_t skipped = mk_shared_bytes({streams}, shared);"
++                ));
++            }
++        }
++        for (cursor, step) in &plan.cursors {
++            let sign = if *step == 1 { '+' } else { '-' };
++            let cursor = self.slot(*cursor, span)?.1;
++            self.out.line(format!("{cursor} {sign}= {skipped};"));
++        }
++        if let Exit::Position(sum) = exit {
++            let position = self.sum(sum, span)?;
++            self.out
++                .line(format!("if (skipped < shared) return {position};"));
++        }
++        self.out.end();
++        self.out.end();
++        Ok(())
++    }
++}
+diff --git a/crates/makoto-cgen/src/stream_same.rs.txt b/crates/makoto-cgen/src/stream_same.rs.txt
+new file mode 100644
+index 00000000..295241e8
+--- /dev/null
++++ b/crates/makoto-cgen/src/stream_same.rs.txt
+@@ -0,0 +1,12 @@
++// Both streams have the same length. The last word can overlap equal bytes.
++#[inline(always)]
++fn same(a: &[u8], b: &[u8]) -> bool {
++    if a.len() > 32 { return a == b; }
++    if let (Some(x), Some(y)) = (a.last_chunk::<8>(), b.last_chunk::<8>()) {
++        return a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0).all(|(l, r)| l == r) && x == y;
++    }
++    if let (Some(x), Some(y)) = (a.last_chunk::<4>(), b.last_chunk::<4>()) {
++        return a.first_chunk::<4>() == b.first_chunk::<4>() && x == y;
++    }
++    a.iter().zip(b).all(|(l, r)| l == r)
++}
+diff --git a/crates/makoto-cgen/src/stream_shared.rs.txt b/crates/makoto-cgen/src/stream_shared.rs.txt
+new file mode 100644
+index 00000000..10c89b41
+--- /dev/null
++++ b/crates/makoto-cgen/src/stream_shared.rs.txt
+@@ -0,0 +1,10 @@
++// Both streams have the same length.
++#[inline(always)]
++fn shared_prefix(a: &[u8], b: &[u8]) -> usize {
++    let ((x, s), (y, t)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
++    for (i, (l, r)) in x.iter().zip(y).enumerate() {
++        let different = u64::from_le_bytes(*l) ^ u64::from_le_bytes(*r);
++        if different != 0 { return i * 8 + different.trailing_zeros() as usize / 8; }
++    }
++    x.len() * 8 + s.iter().zip(t).take_while(|(l, r)| l == r).count()
++}
+diff --git a/kotowari/05-toolchain.md b/kotowari/05-toolchain.md
+index 335f869c..c11a2a3e 100644
+--- a/kotowari/05-toolchain.md
++++ b/kotowari/05-toolchain.md
+@@ -855,6 +855,11 @@ byte comparison also provides `ordering_SYMBOL`, which returns Rust's
+ `core::cmp::Ordering` directly. The original entry returns its usual rank
+ in 0 through 2. Checked mode has no inline output.
+ 
++A loop that compares two byte streams inside the borrowed slices can skip
++their common prefix, as in a release C library (§7.1). The skip uses slice
++ranges that it has checked against the lengths. A stream that would leave
++its slice skips nothing, so the original loop panics at the same subscript.
++
+ The inline emitter also recognizes the length of a common byte prefix.
+ Both shared slices must be scanned from zero with the same unit-step
+ cursor, guarded by both lengths. The first unequal pair and the end
+@@ -2105,6 +2110,22 @@ The emitter is kept small enough to inspect, and obeys:
+   the first and last bytes cover that span. Any overlap has already compared equal before
+   the second read. An empty span needs no data pointer. Checked builds and
+   standalone executables retain the source loop.
++- **Byte ranges.** A release library can skip the common prefix of two byte
++  streams before the loop that compares them. The streams can be ranges of one
++  buffer, or of slices, arrays and vectors in local values and struct fields.
++  The [analysis](../crates/makoto-cgen/src/stream_prefix.rs) evaluates one
++  iteration for two equal bytes. That iteration may only move each cursor by one
++  and must end closer to every limit that it tests. Both subscripts must advance
++  by one. The analysis then evaluates a smaller and a larger left byte. Neither
++  may continue the loop. The smallest distance to a limit at the entry gives
++  the number of bytes to compare. The comparison runs only if both ranges lie
++  within their sequences. It reads whole words inside those ranges and uses
++  `memcmp` to order more than 32 bytes. If a difference returns constants or the
++  position without other effects, the function returns immediately. Otherwise
++  the cursors move to the first difference. They also do so in a function that
++  releases big integers at its exit. The original loop always follows. It
++  runs the remaining iterations, including those of a range that leaves its
++  sequence. Checked builds and standalone executables retain the source loop.
+ - **Checked signed addition.** Release libraries recognize a complete Core
+   helper taking two same-width signed values and a mutable output. For a
+   positive second operand `b`, the helper rejects `a > MAX - b`. For a
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,7 @@
+/private/tmp/claude-501/s/487294313792/scratchpad/compiler-0003-defective/makotoc
+  C -O2: 3, C -O0: 3, inline Rust: 3 (proved: 2)
+/private/tmp/claude-501/s/487294313792/scratchpad/cgen/frozen/landed/makotoc
+  bigint_sub      3 (proved: 0)
+  bigint_sum      21 (proved: 2)
+  big_leak        100000 blocks kept (proved: 0 blocks kept)
+  rust_ref_limit  error[E0614]: type `usize` cannot be dereferenced (proved: 1 2)

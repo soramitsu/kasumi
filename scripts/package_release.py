@@ -38,48 +38,41 @@ if __name__ == "__main__":
 import gate_process
 import assembly_inputs
 
-from release_gate import (FORBIDDEN_FIXTURE_FEATURES, GENERATED_OUTPUTS, TOOLCHAIN, compiler_artifact_messages,
-                          compiler_executable_identity, functional_gates, generated_output_paths, inventory,
-                          record_compiled_package, sha256, write_json)
+from release_gate import (GENERATED_OUTPUTS, PRODUCTION_BINARIES, TOOLCHAIN, compiler_inventory,
+                          functional_gates, generated_output_paths, has_fixture_features, inventory,
+                          sha256, write_json)
 
 TARGETS = {"aarch64-unknown-linux-gnu": ("elf", 183),
            "x86_64-unknown-linux-gnu": ("elf", 62),
            "aarch64-apple-darwin": ("macho", 0x100000C)}
-BINARIES = {"kasumid", "kasumictl", "kasumi-authority"}
+BINARIES = set(PRODUCTION_BINARIES)
 NOTICE_NAME = re.compile(r"^(licen[cs]e|copying|copyright|notice)([-_.]|$)", re.I)
 ATTRIBUTION_NAME = re.compile(r"^(authors|contributors)([-_.]|$)", re.I)
 
 
-def owned_file(root, relative):
+def _owned_path(root, relative, *, directory):
     root = Path(root).resolve(strict=True)
     relative = Path(relative)
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError("artifact path escapes its owned directory")
-    path = root / relative
-    for parent in (path, *path.parents):
-        if parent == root:
-            break
-        if parent.is_symlink():
+    path = root
+    for part in relative.parts:
+        path = path / part
+        if path.is_symlink():
             raise ValueError("artifact path contains a symbolic link")
-    if not path.is_file() or not path.resolve(strict=True).is_relative_to(root):
-        raise ValueError("artifact is not an owned regular file")
+    correct_type = path.is_dir() if directory else path.is_file()
+    if not correct_type or not path.resolve(strict=True).is_relative_to(root):
+        kind = "directory" if directory else "regular file"
+        raise ValueError("artifact is not an owned " + kind)
     return path
+
+
+def owned_file(root, relative):
+    return _owned_path(root, relative, directory=False)
 
 
 def owned_directory(root, relative):
-    root = Path(root).resolve(strict=True)
-    relative = Path(relative)
-    if relative.is_absolute() or ".." in relative.parts:
-        raise ValueError("artifact path escapes its owned directory")
-    path = root / relative
-    for parent in (path, *path.parents):
-        if parent == root:
-            break
-        if parent.is_symlink():
-            raise ValueError("artifact path contains a symbolic link")
-    if not path.is_dir() or not path.resolve(strict=True).is_relative_to(root):
-        raise ValueError("artifact is not an owned directory")
-    return path
+    return _owned_path(root, relative, directory=True)
 
 
 def verify_file(root, relative, digest):
@@ -104,28 +97,11 @@ def verify_compiler_executables(directory, gate, process):
             or os.path.normpath(working_directory) != working_directory):
         raise ValueError("functional compiler-artifact custody is malformed")
     original_target = Path(working_directory).parent / "target"
-    emitted = {}
-    compiled_packages = {}
-    for message in compiler_artifact_messages(owned_file(directory, gate["log"]), gate["command"]):
-        record_compiled_package(compiled_packages, message)
-        raw = message.get("executable")
-        if raw is None:
-            continue
-        if not isinstance(raw, str) or not Path(raw).is_absolute() or os.path.normpath(raw) != raw:
-            raise ValueError("compiler-artifact executable path is malformed")
-        path = Path(raw)
-        if not path.is_relative_to(original_target) or path == original_target:
-            raise ValueError("compiler-artifact executable is outside the owned target")
-        relative = path.relative_to(original_target).as_posix()
-        identity = compiler_executable_identity(message)
-        if relative in emitted:
-            raise ValueError("duplicate compiler-artifact executable identity")
-        emitted[relative] = identity
+    emitted, compiled_packages = compiler_inventory(
+        owned_file(directory, gate["log"]), gate["command"], original_target, replay=True)
     if gate.get("compiled_packages") != compiled_packages:
         raise ValueError("compiler-artifact package inventory differs from its log")
-    if gate["name"] in {"production", "network-driver"} and any(
-            set(package["features"]) & FORBIDDEN_FIXTURE_FEATURES
-            for package in compiled_packages.values()):
+    if gate["name"] in {"production", "network-driver"} and has_fixture_features(compiled_packages):
         raise ValueError("fixture feature was compiled into a release executable")
     if set(recorded) != set(emitted):
         raise ValueError("compiler-artifact executable set differs from its receipt")
@@ -265,6 +241,15 @@ def verify_process_receipt(directory, gate, timeout, expected_exit=0):
     return process
 
 
+def verify_recorded_process(directory, receipt, process, command, timeout, expected_exit=0):
+    """Apply the functional gate checks to a retained process and its expected invocation."""
+    gate = {"command": command, "process": receipt["path"], "process_sha256": receipt["sha256"],
+            "process_cleanup": process.get("cleanup"), "timeout_seconds": timeout,
+            "timed_out": process.get("timed_out"), "received_signals": process.get("received_signals"),
+            "process_error": process.get("error")}
+    return verify_process_receipt(directory, gate, timeout, expected_exit)
+
+
 def verify_architecture(path, target):
     with Path(path).open("rb") as source:
         header = source.read(20)
@@ -300,16 +285,21 @@ def license_files(package, source, supplements):
     package_root = Path(package["manifest_path"]).parent.resolve(strict=True)
     if package["id"] in supplements["workspace_members"]:
         return [(owned_file(source, name), name, None) for name in ("LICENSE", "NOTICE")]
-    files = {}
-    for path in sorted(package_root.rglob("*")):
-        if path.is_file() and NOTICE_NAME.match(path.name):
-            relative = path.relative_to(package_root).as_posix()
-            files[relative] = (owned_file(package_root, relative), relative, None)
+    notices, attributions = [], []
+    for path in package_root.rglob("*"):
+        if NOTICE_NAME.match(path.name) and path.is_file():
+            notices.append(path.relative_to(package_root))
+        elif ATTRIBUTION_NAME.match(path.name) and path.is_file():
+            attributions.append(path.relative_to(package_root))
+    notices.sort()
     if package.get("license_file"):
         declared = Path(package["license_file"])
-        relative = declared.relative_to(package_root) if declared.is_absolute() else declared
-        path = owned_file(package_root, relative)
-        files[str(relative)] = (path, str(relative), None)
+        notices.append(declared.relative_to(package_root) if declared.is_absolute() else declared)
+
+    def local_files(paths):
+        return {name: (owned_file(package_root, name), name, None) for name in map(str, paths)}
+
+    files = local_files(notices)
     extra = supplements["packages"].get((package["name"], package["version"]))
     if extra:
         vendored = package["source"] is None and "vendored_manifest" in extra
@@ -330,10 +320,7 @@ def license_files(package, source, supplements):
         raise ValueError("missing upstream license text: " + package["name"] + " " + package["version"])
     # Notices may identify copyright holders through a separate author list.
     # Retain such lists, but never treat an author list alone as a license grant.
-    for path in sorted(package_root.rglob("*")):
-        if path.is_file() and ATTRIBUTION_NAME.match(path.name):
-            relative = path.relative_to(package_root).as_posix()
-            files[relative] = (owned_file(package_root, relative), relative, None)
+    files.update(local_files(sorted(attributions)))
     return list(files.values())
 
 
@@ -460,12 +447,7 @@ def verify_metadata_capture(directory, target, expected_source_files):
         raise ValueError("metadata command differs from frozen contract")
     if process.get("working_directory") != record["source_root"]:
         raise ValueError("metadata process working directory differs from frozen source")
-    gate = {"command": command, "process": refs["process"]["path"],
-            "process_sha256": refs["process"]["sha256"],
-            "process_cleanup": process.get("cleanup"), "timeout_seconds": METADATA_TIMEOUT_SECONDS,
-            "timed_out": process.get("timed_out"), "received_signals": process.get("received_signals"),
-            "process_error": process.get("error")}
-    verify_process_receipt(directory, gate, METADATA_TIMEOUT_SECONDS)
+    verify_recorded_process(directory, refs["process"], process, command, METADATA_TIMEOUT_SECONDS)
     if process.get("stdout") != refs["stdout"] or process.get("stderr") != refs["stderr"]:
         raise ValueError("metadata outputs do not belong to the drained process")
     raw = _metadata_bytes(paths["stdout"])

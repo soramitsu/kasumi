@@ -194,18 +194,80 @@ impl std::fmt::Debug for PinnedRows {
             .finish()
     }
 }
+// A short unscored ID fits in the space otherwise needed for a boxed
+// string and its optional score. Length is in bytes and includes any NULs.
+const INLINE_CURSOR_ID_BYTES: usize = 22;
+
+#[derive(Debug)]
+enum PinnedKey {
+    Inline {
+        len: u8,
+        bytes: [u8; INLINE_CURSOR_ID_BYTES],
+    },
+    Long(Box<str>),
+    Scored {
+        id: Box<str>,
+        score: f32,
+    },
+}
+
 #[derive(Debug)]
 struct PinnedRow {
-    id: Box<str>,
+    key: PinnedKey,
     version: u64,
-    score: Option<f32>,
+}
+
+impl PinnedRow {
+    /// The row vector already covers inline data. Admit any separately
+    /// owned backing (and the caller's document slot) before cloning the ID.
+    fn new(
+        id: &str,
+        score: Option<f32>,
+        version: u64,
+        admit: impl FnOnce(u64) -> Result<()>,
+    ) -> Result<Self> {
+        let key = if score.is_none() && id.len() <= INLINE_CURSOR_ID_BYTES {
+            admit(0)?;
+            let mut bytes = [0; INLINE_CURSOR_ID_BYTES];
+            bytes[..id.len()].copy_from_slice(id.as_bytes());
+            PinnedKey::Inline {
+                len: id.len() as u8,
+                bytes,
+            }
+        } else {
+            admit(id.len() as u64 + 32)?;
+            match score {
+                None => PinnedKey::Long(id.into()),
+                Some(score) => PinnedKey::Scored {
+                    id: id.into(),
+                    score,
+                },
+            }
+        };
+        Ok(Self { key, version })
+    }
+
+    fn id(&self) -> &str {
+        match &self.key {
+            PinnedKey::Inline { len, bytes } => std::str::from_utf8(&bytes[..usize::from(*len)])
+                .expect("inline ID copies a complete str"),
+            PinnedKey::Long(id) | PinnedKey::Scored { id, .. } => id,
+        }
+    }
+
+    fn score(&self) -> Option<f32> {
+        match &self.key {
+            PinnedKey::Scored { score, .. } => Some(*score),
+            _ => None,
+        }
+    }
 }
 
 /// Pin the rows after a query's first page for its cursor, in result order.
 fn pin_rows(
     remaining: kasumi_query::RemainingRows<'_>,
     generation: &Arc<crate::Generation>,
-    collection: &str,
+    request: &QueryRequest,
     reads: &DocumentReads,
     max_cursor_bytes: usize,
     cancellation: &QueryCancellation,
@@ -221,34 +283,38 @@ fn pin_rows(
     memory.reserve(charged)?;
     let (source, source_bytes) = CursorDocuments::capture(
         generation,
-        collection,
+        &request.collection,
         (max_cursor_bytes as u64).saturating_sub(charged),
         memory,
     )?;
     charged += source_bytes;
     let mut rows = Vec::with_capacity(remaining.len());
-    source.visit_versions(
-        collection,
-        remaining,
-        reads,
-        cancellation,
-        |id, score, version, slot_bytes| {
-            let bytes = (id.len() as u64 + 32)
+    let mut pin = |id: &str, score, version, slot_bytes| -> Result<()> {
+        let row = PinnedRow::new(id, score, version, |id_bytes| {
+            let bytes = id_bytes
                 .checked_add(slot_bytes)
                 .ok_or_else(query_workspace_overflow)?;
             charged = charged
                 .checked_add(bytes)
                 .filter(|charged| *charged <= max_cursor_bytes as u64)
                 .ok_or_else(cursor_budget_exceeded)?;
-            memory.reserve(bytes)?;
-            rows.push(PinnedRow {
-                id: id.into(),
-                version,
-                score,
-            });
-            Ok(())
-        },
-    )?;
+            memory.reserve(bytes)
+        })?;
+        rows.push(row);
+        Ok(())
+    };
+    if let Some(disk) = source.sorted_tail(generation, request, remaining.len()) {
+        // Charge the persistent rows before attempting optional merge scratch.
+        // The private rows can escape only after every version has been filled.
+        for (id, score) in remaining {
+            cancellation.check()?;
+            reads.check_deadline()?;
+            pin(id, score, 0, 0)?;
+        }
+        disk.fill_versions(&mut rows, request.page_size(), reads, cancellation, memory)?;
+    } else {
+        source.visit_versions(request, remaining, reads, cancellation, pin)?;
+    }
     let bytes = usize::try_from(charged).map_err(|_| query_workspace_overflow())?;
     Ok((
         PinnedRows {
@@ -380,9 +446,8 @@ struct ProposalWork {
     _reservation: ProposalBudget,
 }
 
-// Concrete Command fields are immutable across these two serialization passes.
-// The first pass allocates no bytes. Exactly counted capacity is then allocated
-// under the prospective original proposal grant, before consensus submission.
+// Count without allocating. The grant covers the exact eventual input plus
+// the existing envelope allowance, before consensus submission.
 fn proposal_input_len(command: &Command) -> anyhow::Result<usize> {
     encoded_len(command)
 }
@@ -403,19 +468,28 @@ fn preflight_command_len(context: &RequestContext, operation: &Operation) -> any
         operation,
     })
 }
+struct CommandQuote {
+    payload_bytes: usize,
+    // Preserve the full count even when the payload allowance was capped.
+    preflight_bytes: Option<usize>,
+}
+
 /// The command payload a proposal's admission quote covers, three times over
 /// with its framing, before the command exists.
 fn command_payload_quote(
     context: &RequestContext,
     operation: &Operation,
     limits: &Limits,
-) -> Result<usize> {
-    let exact = || {
-        preflight_command_len(context, operation)
-            .map_err(|_| Error::new(ErrorCode::InvalidArgument, "command encoding failed"))
+) -> Result<CommandQuote> {
+    let exact = |limit| {
+        let len = preflight_command_len(context, operation)
+            .map_err(|_| Error::new(ErrorCode::InvalidArgument, "command encoding failed"))?;
+        Ok(CommandQuote {
+            payload_bytes: len.min(limit),
+            preflight_bytes: Some(len),
+        })
     };
-    Ok(match operation {
-        Operation::ActivateSchema(_) => MAX_SCHEMA_CHANGESET_BYTES,
+    match operation {
         // Permanent receipt replay is ordered before today's tenant batch
         // admission, so the quote must not follow the tenant's budget: lowering
         // it cannot hide an already committed outcome. The batch is complete
@@ -424,14 +498,21 @@ fn command_payload_quote(
         // new identity still meets the configured limit in apply_batch. The
         // envelope itself (about 33 MiB with its copies) limited how many
         // writes could wait for the proposal gate at once.
-        Operation::Mutate(_) => exact()?.min(8 << 20),
+        Operation::Mutate(_) => exact(8 << 20),
         // A read audit is complete before admission: quote its own encoded
         // command, not the tenant's maximum batch. Every strict read
         // submits one, and the maximum quote (about 40 MiB) limited how
         // many strict reads could be in flight at once.
-        Operation::Audit(_) | Operation::AuditBatch(_) => exact()?.min(limits.max_batch_bytes),
-        _ => limits.max_batch_bytes,
-    })
+        Operation::Audit(_) | Operation::AuditBatch(_) => exact(limits.max_batch_bytes),
+        _ => Ok(CommandQuote {
+            payload_bytes: if matches!(operation, Operation::ActivateSchema(_)) {
+                MAX_SCHEMA_CHANGESET_BYTES
+            } else {
+                limits.max_batch_bytes
+            },
+            preflight_bytes: None,
+        }),
+    }
 }
 fn encoded_len(value: &impl serde::Serialize) -> anyhow::Result<usize> {
     struct Count(usize);
@@ -452,12 +533,26 @@ fn encoded_len(value: &impl serde::Serialize) -> anyhow::Result<usize> {
     Ok(count.0)
 }
 fn encode_proposal_input(command: &Command, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
-    let count = proposal_input_len(command)?;
+    let count = if matches!(command.operation, Operation::Mutate(_)) {
+        // The queued mutation carries the full wire count at u64::MAX.
+        // Restamping, even on a group fallback, changes only this decimal.
+        // Zero and 1..=9 all have one digit.
+        let shrink = u64::MAX.ilog10() - command.timestamp_ms.checked_ilog10().unwrap_or(0);
+        max_bytes
+            .checked_sub(shrink as usize)
+            .ok_or_else(|| anyhow::anyhow!("invalid mutation preflight length"))?
+    } else {
+        // Ordered admission may have added data, e.g. a retirement observation.
+        proposal_input_len(command)?
+    };
     anyhow::ensure!(count <= max_bytes, "command exceeds proposal byte budget");
-    let mut bytes = Vec::with_capacity(count);
-    serde_json::to_writer(&mut bytes, command)?;
+    // A stale count must fail closed, including if the encoder writes more
+    // than predicted. A fixed slice cannot grow outside the original grant.
+    let mut bytes = vec![0; count];
+    let mut remaining = bytes.as_mut_slice();
+    serde_json::to_writer(&mut remaining, command)?;
     anyhow::ensure!(
-        bytes.len() == count && bytes.capacity() == count,
+        remaining.is_empty() && bytes.capacity() == count,
         "concrete command encoding differs from its prospective input quote"
     );
     Ok(bytes)
@@ -650,10 +745,13 @@ impl ProposalWork {
             return Ok(serde_json::to_vec(&Err::<WriteReceipt, _>(error))?);
         }
         phase!("publication_admission");
-        let joined = match self
-            .source_engine
-            .admit_command_publication(command, Some(bytes.len()))
-        {
+        // Replicated writers append through Raft and never join a local
+        // journal record to the application transaction.
+        let joined = match self.source_engine.admit_command_publication(
+            command,
+            bytes.len(),
+            self.group.is_local(),
+        ) {
             Ok(joined) => joined,
             // Nothing was proposed. The committed entry's own source capacity is
             // admitted here, so local pressure can only reject this request.
@@ -853,7 +951,7 @@ impl QueryWork {
                                 pin_rows(
                                     remaining,
                                     generation,
-                                    &self.request.collection,
+                                    &self.request,
                                     reads,
                                     limits.max_cursor_bytes,
                                     cancellation,
@@ -955,20 +1053,31 @@ impl QueryResultOwner {
         })
     }
 
+    fn retain_page_workspace(&mut self) -> Result<Arc<Reservation>> {
+        // Keep the ledger in this owner through the last fallible admission.
+        self.memory
+            .as_mut()
+            .expect("completed page keeps its operation ledger")
+            .reserve(OUTPUT_CHARGE_BYTES)?;
+        let memory = self.memory.take().expect("admitted page ledger");
+        let live = memory.live_bytes();
+        let mut reservation = memory.into_workspace();
+        if self.request.paging.is_snapshot() && !self.request.is_aggregate() {
+            // The worker has dropped its scratch. Both snapshot row paths
+            // retain the request and PageWriter's admitted vector and clones.
+            // A fresh page also holds the pins charged by pin_rows, while a
+            // continuation shares the original cursor's separate reservation.
+            reservation.retain(live);
+        } else {
+            // Aggregate and seek outputs keep their provisional allowances.
+            reservation.retain_workspace();
+        }
+        Ok(Arc::new(reservation))
+    }
+
     fn cursor_reservation(&mut self) -> Result<Arc<Reservation>> {
         if self.reservation.is_none() {
-            let memory = self
-                .memory
-                .as_mut()
-                .expect("fresh cursor keeps its operation ledger");
-            memory.reserve(OUTPUT_CHARGE_BYTES)?;
-            let mut reservation = self
-                .memory
-                .take()
-                .expect("fresh cursor keeps its operation ledger")
-                .into_workspace();
-            reservation.retain_workspace();
-            self.reservation = Some(Arc::new(reservation));
+            self.reservation = Some(self.retain_page_workspace()?);
         }
         Ok(self
             .reservation
@@ -981,17 +1090,7 @@ impl QueryResultOwner {
         if self.reservation.is_some() && self.memory.is_some() {
             // A completed continuation releases its operation slot before the
             // strict audit, while its page and request retain their own bytes.
-            self.memory
-                .as_mut()
-                .expect("continuation keeps its page ledger")
-                .reserve(OUTPUT_CHARGE_BYTES)?;
-            let mut reservation = self
-                .memory
-                .take()
-                .expect("continuation keeps its page ledger")
-                .into_workspace();
-            reservation.retain_workspace();
-            self.page_charge = Some(Arc::new(reservation));
+            self.page_charge = Some(self.retain_page_workspace()?);
         }
         drop(self.cursor_reservation()?);
         Ok(())
@@ -1057,6 +1156,15 @@ impl SnapshotWork {
     }
 
     fn evaluate(&mut self, reads: &DocumentReads) -> Result<SnapshotReadResponse> {
+        use crate::accounting::encoded_len;
+
+        // Measure a complete SnapshotDocument before admitting its owned copy.
+        #[derive(serde::Serialize)]
+        struct Point<'a> {
+            key: &'a DocumentKey,
+            document: Option<&'a Document>,
+        }
+
         let state = &self.generation.state;
         let generation = &self.generation;
         let request = &self.request;
@@ -1087,6 +1195,19 @@ impl SnapshotWork {
                 documents: Vec::new(),
                 queries: Vec::new(),
             };
+            // The empty response already includes the array and map delimiters.
+            // Count each new item and its punctuation once, without walking all
+            // previously returned bodies on every iteration.
+            let too_large = || Error::new(
+                ErrorCode::ResourceExhausted,
+                "snapshot result exceeds byte limit",
+            );
+            let mut remaining = state.limits.max_result_bytes;
+            let mut charge = |bytes: usize| -> Result<()> {
+                remaining = remaining.checked_sub(bytes).ok_or_else(too_large)?;
+                Ok(())
+            };
+            charge(encoded_len(&result)?)?;
             for key in &request.documents {
                 cancellation.check()?;
                 let source = reads.source(&key.collection)?;
@@ -1102,16 +1223,8 @@ impl SnapshotWork {
                             }
                             None => None,
                         };
-                        // Check output capacity before cloning a potentially large body.
-                        if crate::accounting::encoded_len(&result)?
-                            .saturating_add(document.map_or(Ok(0), crate::accounting::encoded_len)?)
-                            > state.limits.max_result_bytes
-                        {
-                            return Err(Error::new(
-                                ErrorCode::ResourceExhausted,
-                                "snapshot result exceeds byte limit",
-                            ));
-                        }
+                        charge(usize::from(!result.documents.is_empty()))?;
+                        charge(encoded_len(&Point { key, document })?)?;
                         memory.reserve(snapshot_point_workspace(key, document)?)?;
                         result.documents.push(SnapshotDocument {
                             key: key.clone(),
@@ -1150,24 +1263,24 @@ impl SnapshotWork {
                     )
                     .map_err(source_read_error)?;
                 response.revision = state.revision;
-                result.collection_epochs.insert(
-                    query.collection.clone(),
-                    state.collections[&query.collection].data_epoch,
-                );
-                result.queries.push(response);
-                if crate::accounting::encoded_len(&result)? > state.limits.max_result_bytes {
-                    return Err(Error::new(
-                        ErrorCode::ResourceExhausted,
-                        "snapshot result exceeds byte limit",
-                    ));
+                if !result.collection_epochs.contains_key(&query.collection) {
+                    let epoch = state.collections[&query.collection].data_epoch;
+                    charge(usize::from(!result.collection_epochs.is_empty()) + 1)?; // comma and colon
+                    charge(encoded_len(&query.collection)?)?;
+                    charge(encoded_len(&epoch)?)?;
+                    result.collection_epochs.insert(query.collection.clone(), epoch);
                 }
+                charge(usize::from(!result.queries.is_empty()))?;
+                charge(encoded_len(&response)?)?;
+                result.queries.push(response);
             }
-            if crate::accounting::encoded_len(&result)? > state.limits.max_result_bytes {
-                return Err(Error::new(
-                    ErrorCode::ResourceExhausted,
-                    "snapshot result exceeds byte limit",
-                ));
+            // Keep the actual wire type authoritative if its encoding changes.
+            cancellation.check()?;
+            let actual = encoded_len(&result)?;
+            if actual > state.limits.max_result_bytes {
+                return Err(too_large());
             }
+            debug_assert_eq!(actual, state.limits.max_result_bytes - remaining);
             cancellation.check()?;
             let retained = memory.live_bytes() - baseline;
             Ok((result, retained))
@@ -1271,6 +1384,8 @@ pub struct Database {
     audit_worker_pause: Mutex<Option<Arc<audit_maintenance_service::WorkerPause>>>,
     #[cfg(test)]
     bounded_read_pause: Mutex<Option<Arc<BoundedReadPause>>>,
+    #[cfg(any(test, feature = "test-utils"))]
+    monitor_iteration: tokio::sync::Mutex<()>,
     #[cfg(test)]
     worker_test_hooks: database_worker_outcome_tests::BlockingHooks,
     audit_worker_started: AtomicBool,
@@ -1692,6 +1807,8 @@ impl Database {
             audit_worker_pause: Mutex::new(None),
             #[cfg(test)]
             bounded_read_pause: Mutex::new(None),
+            #[cfg(any(test, feature = "test-utils"))]
+            monitor_iteration: Default::default(),
             #[cfg(test)]
             worker_test_hooks: Default::default(),
             audit_worker_started: AtomicBool::new(false),
@@ -2003,6 +2120,13 @@ impl Database {
             .unwrap_or_else(|p| p.into_inner()) = sampled;
     }
 
+    /// Wait for the current retention pass and exclude idle index maintenance
+    /// during a fixture's exact admission measurements. Release before shutdown.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub async fn quiescent_monitor_for_test(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.monitor_iteration.lock().await
+    }
+
     /// TenantStore refreshes keys. Its watch signal plus independent expiry checks
     /// evict idle resident state even if no client makes another request.
     fn spawn_seal_monitor(self: &Arc<Self>) {
@@ -2027,8 +2151,8 @@ impl Database {
                         _ = tokio::time::sleep(Duration::from_secs(1)) => {},
                     }
                     let Some(db) = weak.upgrade() else { break };
-                    #[cfg(test)]
-                    let _iteration = db.worker_test_hooks.monitor_iteration.lock().await;
+                    #[cfg(any(test, feature = "test-utils"))]
+                    let _iteration = db.monitor_iteration.lock().await;
                     // Explicit shutdown stops the idle loop and joins this actual
                     // blocking child before discarding the monitor handle. The work
                     // registration also retains roots if an external actor aborts it.
@@ -2702,8 +2826,10 @@ impl Database {
         };
         let patch_workspace =
             merge_patch_proposal_workspace(operation, stage_state, &generation.state, &context)?;
-        let max_command_payload =
-            command_payload_quote(&context, operation, &generation.state.limits)?;
+        let CommandQuote {
+            payload_bytes: max_command_payload,
+            preflight_bytes,
+        } = command_payload_quote(&context, operation, &generation.state.limits)?;
         let command_budget = max_command_payload
             .saturating_add(64 << 10)
             .saturating_mul(3)
@@ -2796,9 +2922,11 @@ impl Database {
         // Transfer the actual input and its exact optional grant together;
         // even an unpolled/refused proposal future has one ordered owner.
         let command = input.into_command(context);
-        let encoded_len = proposal_input_len(&command.command)
-            .map_err(|_| Error::new(ErrorCode::InvalidArgument, "command encoding failed"))?;
-        let max_bytes = max_command_payload.saturating_add(64 << 10);
+        let encoded_len = match preflight_bytes {
+            Some(len) => len,
+            None => proposal_input_len(&command.command)
+                .map_err(|_| Error::new(ErrorCode::InvalidArgument, "command encoding failed"))?,
+        };
         if encoded_len > max_bytes {
             return Err(Error::new(
                 ErrorCode::ResourceExhausted,
@@ -2806,6 +2934,14 @@ impl Database {
             ));
         }
         let registration = self.work.begin(QueryCancellation::default())?;
+        // Only the timestamp can change for a mutation. The preflight stamp
+        // is u64::MAX, so the exact length here also bounds the final input.
+        // Other operations can grow during ordered admission (e.g. retirement).
+        let proposal_limit = if matches!(command.command.operation, Operation::Mutate(_)) {
+            encoded_len
+        } else {
+            max_bytes
+        };
         let proposal = self.proposals.start(
             ProposalWork {
                 source_engine: self.engine.clone(),
@@ -2821,7 +2957,7 @@ impl Database {
                 _registration: Arc::new(registration),
             },
             command,
-            max_bytes,
+            proposal_limit,
             entry,
         )?;
         admitted(proposal.admitted());
@@ -3756,7 +3892,7 @@ impl Database {
             }
         }
         // Each completed page releases its operation slot before a strict
-        // read needs to submit its audit, while retaining every admitted byte.
+        // read needs to submit its audit, retaining all live allocations.
         // Continuations retain a page charge independent of the full cursor.
         full.prepare_page_handoff()?;
         let request = &full.request;
@@ -4016,8 +4152,10 @@ mod tests {
     include!("service_topology_input_tests.rs");
     include!("service_mutation_receipt_tests.rs");
     include!("service_serving_tests.rs");
+    include!("service_backup_leader_tests.rs");
     include!("service_query_workspace_tests.rs");
     include!("service_query_pagination_memory_tests.rs");
+    include!("query_cursor_source_tests.rs");
     include!("service_change_feed_memory_tests.rs");
     include!("service_point_memory_tests.rs");
     include!("service_archive_flight_tests.rs");

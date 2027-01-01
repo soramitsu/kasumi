@@ -1,0 +1,1044 @@
+/// Four more bytes of a copy.
+pub lemma joined(before: Seq<u8>, after: Seq<u8>, from: Seq<u8>, p: int, q: int, d: int)
+    requires 0 <= p && 0 <= q && 0 <= d
+    requires before.len() == after.len()
+    requires p + d + 4 <= after.len() && q + d + 4 <= from.len()
+    requires forall |k in p..p + d| before[k] == from[k - p + q]
+    requires forall |k in 0..p + d| after[k] == before[k]
+    requires after[p + d] == from[q + d]
+    requires after[p + d + 1] == from[q + d + 1]
+    requires after[p + d + 2] == from[q + d + 2]
+    requires after[p + d + 3] == from[q + d + 3]
+    ensures forall |k in p..p + d + 4| after[k] == from[k - p + q]
+{
+    assert forall |k in p..p + d + 4| after[k] == from[k - p + q] by {
+        if k < p + d {
+            assert after[k] == before[k];
+            assert before[k] == from[k - p + q];
+        } else if k == p + d {
+            assert after[k] == from[k - p + q];
+        } else if k == p + d + 1 {
+            assert after[k] == from[k - p + q];
+        } else if k == p + d + 2 {
+            assert after[k] == from[k - p + q];
+        } else {
+            assert k == p + d + 3;
+            assert after[k] == from[k - p + q];
+        }
+    };
+}
+
+/// The first `e` bytes of a copy after 16 more bytes. The source may overlap the
+/// target only after the first `n` bytes.
+pub lemma longer(first: Seq<u8>, before: Seq<u8>, after: Seq<u8>, p: int, q: int, d: int, e: int)
+    requires 0 <= p && 0 <= q && 0 <= d && d <= e && e <= d + 16
+    requires before.len() == after.len()
+    requires p + e <= after.len() && q + e <= first.len()
+    requires forall |k in p..p + d| before[k] == first[k - p + q]
+    requires forall |k in 0..p + d| after[k] == before[k]
+    requires forall |k in p + d..p + e| after[k] == first[k - p + q]
+    ensures forall |k in p..p + e| after[k] == first[k - p + q]
+{
+    assert forall |k in p..p + e| after[k] == first[k - p + q] by {
+        if k < p + d {
+            assert after[k] == before[k];
+            assert before[k] == first[k - p + q];
+        } else {
+            assert after[k] == first[k - p + q];
+        }
+    };
+}
+
+/// The same for a copy from the bytes before `p` in the target itself.
+pub lemma further(first: Seq<u8>, before: Seq<u8>, after: Seq<u8>, p: int, q: int, d: int, e: int)
+    requires 0 <= p && 0 <= q && 0 <= d && d <= e && e <= d + 16 && q + e <= p
+    requires first.len() == before.len() && before.len() == after.len()
+    requires p + d + 16 <= after.len()
+    requires forall |k in 0..p| before[k] == first[k]
+    requires forall |k in p..p + d| before[k] == first[k - p + q]
+    requires forall |k in 0..p + d| after[k] == before[k]
+    requires forall |k in p + d..p + d + 16| after[k] == before[k - (p + d) + (q + d)]
+    ensures forall |k in p..p + e| after[k] == first[k - p + q]
+{
+    assert forall |k in p..p + e| after[k] == first[k - p + q] by {
+        if k < p + d {
+            assert after[k] == before[k];
+            assert before[k] == first[k - p + q];
+        } else {
+            assert after[k] == before[k - (p + d) + (q + d)];
+            assert before[k - p + q] == first[k - p + q];
+        }
+    };
+}
+
+/// A copy from unchanged bytes repeats the bytes that are there now.
+pub lemma repeated(first: Seq<u8>, after: Seq<u8>, p: int, q: int, n: int)
+    requires 0 <= p && 0 <= q && 0 <= n && q + n <= p && p + n <= after.len()
+    requires first.len() == after.len()
+    requires forall |k in 0..p| after[k] == first[k]
+    requires forall |k in p..p + n| after[k] == first[k - p + q]
+    ensures forall |k in p..p + n| after[k] == after[k - p + q]
+{
+    assert forall |k in p..p + n| after[k] == after[k - p + q] by {
+        assert after[k] == first[k - p + q];
+        assert after[k - p + q] == first[k - p + q];
+    };
+}
+
+pub lemma common_next(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int)
+    requires left > 0
+    requires byte(s, a) == byte(t, b)
+    ensures common(s, a, t, b, left) == 1 + common(s, a + 1, t, b + 1, left - 1)
+{}
+
+pub lemma common_stop(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int)
+    requires left > 0
+    requires byte(s, a) != byte(t, b)
+    ensures common(s, a, t, b, left) == 0
+{}
+
+pub lemma common_none(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int)
+    requires left <= 0
+    ensures common(s, a, t, b, left) == 0
+{}
+
+pub lemma common_least(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int)
+    ensures 0 <= common(s, a, t, b, left)
+    decreases left
+{
+    if left > 0 {
+        if byte(s, a) == byte(t, b) {
+            common_least(s, a + 1, t, b + 1, left - 1);
+        }
+    }
+}
+
+/// The common prefix of `left` pairs from that of `k` pairs.
+pub lemma clipped(s: Seq<u8>, a: int, t: Seq<u8>, b: int, k: int, left: int)
+    requires 0 <= k && 0 <= left
+    ensures common(s, a, t, b, k) < k
+        ==> common(s, a, t, b, left) == least(common(s, a, t, b, k), left)
+    ensures common(s, a, t, b, k) >= k && left >= k
+        ==> common(s, a, t, b, left) == k + common(s, a + k, t, b + k, left - k)
+    ensures common(s, a, t, b, k) >= k && left < k ==> common(s, a, t, b, left) == left
+    decreases k
+{
+    common_least(s, a, t, b, k);
+    if left == 0 {
+        common_none(s, a, t, b, left);
+    } else if k > 0 {
+        if byte(s, a) == byte(t, b) {
+            common_next(s, a, t, b, k);
+            common_next(s, a, t, b, left);
+            clipped(s, a + 1, t, b + 1, k - 1, left - 1);
+        } else {
+            common_stop(s, a, t, b, k);
+            common_stop(s, a, t, b, left);
+        }
+    }
+}
+
+pub lemma order_next(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int, tie: int)
+    requires left > 0
+    requires byte(s, a) == byte(t, b)
+    ensures order(s, a, t, b, left, tie) == order(s, a + 1, t, b + 1, left - 1, tie)
+{}
+
+pub lemma order_smaller(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int, tie: int)
+    requires left > 0
+    requires byte(s, a) < byte(t, b)
+    ensures order(s, a, t, b, left, tie) == 0
+{}
+
+pub lemma order_greater(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int, tie: int)
+    requires left > 0
+    requires byte(s, a) > byte(t, b)
+    ensures order(s, a, t, b, left, tie) == 2
+{}
+
+/// The byte after the common prefix decides the order.
+pub lemma decided(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int, tie: int)
+    requires 0 <= left
+    ensures common(s, a, t, b, left) >= left ==> order(s, a, t, b, left, tie) == tie
+    ensures common(s, a, t, b, left) < left
+        && byte(s, a + common(s, a, t, b, left)) > byte(t, b + common(s, a, t, b, left))
+        ==> order(s, a, t, b, left, tie) == 2
+    ensures common(s, a, t, b, left) < left
+        && byte(s, a + common(s, a, t, b, left)) <= byte(t, b + common(s, a, t, b, left))
+        ==> order(s, a, t, b, left, tie) == 0
+    decreases left
+{
+    if left > 0 {
+        if byte(s, a) == byte(t, b) {
+            common_next(s, a, t, b, left);
+            order_next(s, a, t, b, left, tie);
+            decided(s, a + 1, t, b + 1, left - 1, tie);
+        } else {
+            common_stop(s, a, t, b, left);
+            if byte(s, a) < byte(t, b) {
+                order_smaller(s, a, t, b, left, tie);
+            } else {
+                order_greater(s, a, t, b, left, tie);
+            }
+        }
+    }
+}
+
+/// Only equal ranges of equal length are equal.
+pub lemma unequal(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int, tie: int)
+    requires tie != 1
+    ensures order(s, a, t, b, left, tie) != 1
+    decreases left
+{
+    if left > 0 {
+        if byte(s, a) == byte(t, b) {
+            order_next(s, a, t, b, left, tie);
+            unequal(s, a + 1, t, b + 1, left - 1, tie);
+        } else if byte(s, a) < byte(t, b) {
+            order_smaller(s, a, t, b, left, tie);
+        } else {
+            order_greater(s, a, t, b, left, tie);
+        }
+    }
+}
+
+pub lemma row_long(s: Seq<u8>, at: int)
+    ensures row_len(s, at) >= 6
+{}
+
+pub lemma row_fits(s: Seq<u8>, at: int)
+    requires row_status(s, at) == 0
+    ensures at + 6 <= s.len()
+    ensures half_at(s, at) <= 4096
+    ensures quad_at(s, at + 2) <= 33554432
+    ensures at + row_len(s, at) <= s.len()
+{}
+
+pub lemma row_next(s: Seq<u8>, j: int)
+    requires 0 <= j
+    ensures row_at(s, j + 1) == row_at(s, j) + row_len(s, row_at(s, j))
+{}
+
+pub lemma rows_next(s: Seq<u8>, at: int, end: int)
+    requires at < end
+    ensures rows_from(s, at, end) == 1 + rows_from(s, at + row_len(s, at), end)
+{
+    row_long(s, at);
+}
+
+pub lemma index_lengths(
+    s: Seq<u8>,
+    first: Seq<u8>,
+    last: Seq<u8>,
+    at: int,
+    prior: int,
+    width: int,
+    end: int,
+)
+    requires at < end
+    requires row_status(s, at) != 0
+    ensures index_status(s, first, last, at, prior, width, end) == row_status(s, at)
+{}
+
+pub lemma index_order(
+    s: Seq<u8>,
+    first: Seq<u8>,
+    last: Seq<u8>,
+    at: int,
+    prior: int,
+    width: int,
+    end: int,
+)
+    requires at < end
+    requires row_status(s, at) == 0
+    requires !continues(s, first, at, prior, width)
+    ensures index_status(s, first, last, at, prior, width, end) == 4
+{}
+
+pub lemma index_second(
+    s: Seq<u8>,
+    first: Seq<u8>,
+    last: Seq<u8>,
+    at: int,
+    prior: int,
+    width: int,
+    end: int,
+)
+    requires at < end
+    requires row_status(s, at) == 0
+    requires continues(s, first, at, prior, width)
+    requires s.len() > 32768 && at + row_len(s, at) < s.len()
+    ensures index_status(s, first, last, at, prior, width, end) == 5
+{}
+
+pub lemma index_next(
+    s: Seq<u8>,
+    first: Seq<u8>,
+    last: Seq<u8>,
+    at: int,
+    prior: int,
+    width: int,
+    end: int,
+)
+    requires at < end
+    requires row_status(s, at) == 0
+    requires continues(s, first, at, prior, width)
+    requires s.len() <= 32768 || at + row_len(s, at) >= s.len()
+    ensures index_status(s, first, last, at, prior, width, end)
+        == index_status(s, first, last, at + row_len(s, at), at + 6, half_at(s, at), end)
+{
+    row_long(s, at);
+}
+
+pub lemma index_end(
+    s: Seq<u8>,
+    first: Seq<u8>,
+    last: Seq<u8>,
+    at: int,
+    prior: int,
+    width: int,
+    end: int,
+)
+    requires at >= end
+    ensures at > 0 && rank(s, prior, width, last, 0, last.len()) == 1
+        ==> index_status(s, first, last, at, prior, width, end) == 0
+    ensures at <= 0 || rank(s, prior, width, last, 0, last.len()) != 1
+        ==> index_status(s, first, last, at, prior, width, end) == 6
+{}
+
+/// One more recorded start.
+pub lemma recorded(s: Seq<u8>, before: Seq<u16>, after: Seq<u16>, j: int)
+    requires 0 <= j && j < after.len() && before.len() == after.len()
+    requires forall |k in 0..j| item(before, k) == row_at(s, k)
+    requires forall |k in 0..j| after[k] == before[k]
+    requires after[j] as int == row_at(s, j)
+    ensures forall |k in 0..j + 1| item(after, k) == row_at(s, k)
+{
+    assert forall |k in 0..j + 1| item(after, k) == row_at(s, k) by {
+        if k < j {
+            assert item(before, k) == row_at(s, k);
+            assert after[k] == before[k];
+        } else {
+            assert k == j;
+        }
+    };
+}
+
+pub lemma rows_none(s: Seq<u8>, at: int, end: int)
+    requires at >= end
+    ensures rows_from(s, at, end) == 0
+{}
+
+/// A row takes at least 6 bytes.
+pub lemma roomy(size: int, room: int, count: int, at: int)
+    requires 0 <= count && 6 * count <= at && at + 6 <= size
+    requires size > 32768 ==> 1 <= room && at == 0
+    requires size <= 32768 ==> size / 6 <= room
+    ensures count < room
+{}
+
+pub lemma half_range(s: Seq<u8>, i: int)
+    ensures 0 <= half_at(s, i) && half_at(s, i) <= 65535
+{}
+
+pub lemma quad_range(s: Seq<u8>, i: int)
+    ensures 0 <= quad_at(s, i) && quad_at(s, i) <= 4294967295
+{
+    half_range(s, i);
+    half_range(s, i + 2);
+}
+
+pub lemma split(head: int, low: int, high: int)
+    requires 0 <= low && low < 65536
+    requires head == low + 65536 * high
+    ensures head % 65536 == low
+    ensures head / 65536 == high
+{}
+
+pub lemma encode_lengths(s: Seq<u8>, at: int, end: int)
+    requires at < end
+    requires row_status(s, at) != 0
+    ensures encode_status(s, at, end) == row_status(s, at)
+{}
+
+pub lemma encode_next(s: Seq<u8>, at: int, end: int)
+    requires at < end
+    requires row_status(s, at) == 0
+    ensures encode_status(s, at, end) == encode_status(s, at + row_len(s, at), end)
+{
+    row_long(s, at);
+}
+
+pub lemma encode_end(s: Seq<u8>, at: int, end: int)
+    requires at >= end
+    ensures encode_status(s, at, end) == 0
+{}
+
+pub lemma kept_first(s: Seq<u8>, a: int, b: int, n: int)
+    requires 0 <= n
+    ensures kept(s, 0) == common(s, a, s, b, least(n, 0))
+{
+    common_none(s, a, s, b, least(n, 0));
+}
+
+pub lemma kept_later(s: Seq<u8>, j: int)
+    requires j > 0
+    ensures kept(s, j)
+        == common(
+            s,
+            row_at(s, j) + 6,
+            s,
+            row_at(s, j - 1) + 6,
+            least(half_at(s, row_at(s, j)), half_at(s, row_at(s, j - 1))),
+        )
+{}
+
+pub lemma code_next(s: Seq<u8>, j: int)
+    requires 0 <= j
+    ensures code_at(s, j + 1)
+        == code_at(s, j) + 8 + half_at(s, row_at(s, j)) - kept(s, j) + quad_at(s, row_at(s, j) + 2)
+{}
+
+pub lemma code_old(s: Seq<u8>, j: int, p: int)
+    requires 0 <= j
+    requires p < code_at(s, j)
+    ensures code(s, j + 1, p) == code(s, j, p)
+{}
+
+pub lemma code_new(s: Seq<u8>, j: int, p: int)
+    requires 0 <= j
+    requires p >= code_at(s, j)
+    ensures code(s, j + 1, p) == code_byte(s, j, p - code_at(s, j))
+{}
+
+/// Two more bytes per row fit into the output.
+pub lemma coded_room(size: int, room: int, count: int, next: int, pos: int)
+    requires 0 <= count && 6 * count <= next && next <= size
+    requires pos <= next + 2 * count
+    requires size + 2 * (size / 6) <= room
+    ensures pos <= room
+{
+    assert count <= size / 6;
+}
+
+pub lemma byte_same(s: Seq<u8>, a: int, t: Seq<u8>, b: int)
+    requires 0 <= a && a < s.len()
+    requires 0 <= b && b < t.len()
+    requires s[a] == t[b]
+    ensures byte(s, a) == byte(t, b)
+{}
+
+/// The output after the header and the bytes of one more coded row.
+pub lemma coded(
+    s: Seq<u8>,
+    before: Seq<u8>,
+    headed: Seq<u8>,
+    after: Seq<u8>,
+    j: int,
+    at: int,
+    pos: int,
+    shared: int,
+    rest: int,
+    m: int,
+)
+    requires 0 <= j && 0 <= at && 0 <= pos && 0 <= shared && 0 <= rest && rest <= m
+    requires before.len() == headed.len() && headed.len() == after.len()
+    requires pos + 8 + m <= after.len() && at + 6 + shared + m <= s.len()
+    requires at == row_at(s, j) && pos == code_at(s, j)
+    requires shared == kept(s, j) && rest == half_at(s, at) - shared
+    requires forall |p in 0..pos| byte(before, p) == code(s, j, p)
+    requires forall |k in 0..pos| headed[k] == before[k]
+    requires headed[pos] as int == shared % 256 && headed[pos + 1] as int == shared / 256
+    requires headed[pos + 2] as int == rest % 256 && headed[pos + 3] as int == rest / 256
+    requires headed[pos + 4] == s[at + 2] && headed[pos + 5] == s[at + 3]
+    requires headed[pos + 6] == s[at + 4] && headed[pos + 7] == s[at + 5]
+    requires forall |k in 0..pos + 8| after[k] == headed[k]
+    requires forall |k in pos + 8..pos + 8 + m| after[k] == s[k - (pos + 8) + (at + 6 + shared)]
+    ensures forall |p in 0..pos + 8 + m| byte(after, p) == code(s, j + 1, p)
+{
+    assert forall |p in 0..pos + 8 + m| byte(after, p) == code(s, j + 1, p) by {
+        if p < pos {
+            code_old(s, j, p);
+            assert byte(before, p) == code(s, j, p);
+            assert headed[p] == before[p];
+            assert after[p] == headed[p];
+            assert byte(after, p) == code(s, j + 1, p);
+        } else {
+            code_new(s, j, p);
+            assert code(s, j + 1, p) == code_byte(s, j, p - pos);
+            if p >= pos + 8 {
+                assert after[p] == s[p - (pos + 8) + (at + 6 + shared)];
+                assert code_byte(s, j, p - pos) == byte(s, at + shared + (p - pos) - 2);
+                byte_same(after, p, s, at + shared + (p - pos) - 2);
+                assert byte(after, p) == code(s, j + 1, p);
+            } else {
+                assert after[p] == headed[p];
+                if p == pos {
+                    assert code_byte(s, j, 0) == shared % 256;
+                    assert byte(after, p) == code(s, j + 1, p);
+                } else if p == pos + 1 {
+                    assert code_byte(s, j, 1) == shared / 256;
+                    assert byte(after, p) == code(s, j + 1, p);
+                } else if p == pos + 2 {
+                    assert code_byte(s, j, 2) == rest % 256;
+                    assert byte(after, p) == code(s, j + 1, p);
+                } else if p == pos + 3 {
+                    assert code_byte(s, j, 3) == rest / 256;
+                    assert byte(after, p) == code(s, j + 1, p);
+                } else {
+                    assert code_byte(s, j, p - pos) == byte(s, at + (p - pos) - 2);
+                    if p == pos + 4 {
+                        byte_same(after, p, s, at + 2);
+                        assert byte(after, p) == code(s, j + 1, p);
+                    } else if p == pos + 5 {
+                        byte_same(after, p, s, at + 3);
+                        assert byte(after, p) == code(s, j + 1, p);
+                    } else if p == pos + 6 {
+                        byte_same(after, p, s, at + 4);
+                        assert byte(after, p) == code(s, j + 1, p);
+                    } else {
+                        assert p == pos + 7;
+                        byte_same(after, p, s, at + 5);
+                        assert byte(after, p) == code(s, j + 1, p);
+                    }
+                }
+            }
+        }
+    };
+}
+
+pub lemma split_code(head: int, low: int, middle: int, high: int)
+    requires 0 <= low && low < 65536
+    requires 0 <= middle && middle < 65536
+    requires head == low + 65536 * middle + 4294967296 * high
+    ensures head % 65536 == low
+    ensures head / 65536 % 65536 == middle
+    ensures head / 4294967296 == high
+{
+    split(head, low, middle + 65536 * high);
+    split(middle + 65536 * high, middle, high);
+}
+
+pub lemma code_long(c: Seq<u8>, at: int)
+    ensures code_len(c, at) >= 8
+    ensures plain_len(c, at) >= 6
+{}
+
+pub lemma start_next(c: Seq<u8>, j: int)
+    requires 0 <= j
+    ensures start(c, j + 1) == start(c, j) + code_len(c, start(c, j))
+{}
+
+pub lemma place_next(c: Seq<u8>, j: int)
+    requires 0 <= j
+    ensures place(c, j + 1) == place(c, j) + plain_len(c, start(c, j))
+{}
+
+pub lemma codes_next(c: Seq<u8>, at: int, end: int)
+    requires at < end
+    ensures codes_from(c, at, end) == 1 + codes_from(c, at + code_len(c, at), end)
+{
+    code_long(c, at);
+}
+
+pub lemma codes_none(c: Seq<u8>, at: int, end: int)
+    requires at >= end
+    ensures codes_from(c, at, end) == 0
+{}
+
+pub lemma decode_lengths(
+    c: Seq<u8>,
+    first: Seq<u8>,
+    last: Seq<u8>,
+    raw: int,
+    j: int,
+    at: int,
+    pos: int,
+    width: int,
+    end: int,
+)
+    requires at < end
+    requires code_status(c, at, width) != 0
+    ensures decode_status(c, first, last, raw, j, at, pos, width, end) == code_status(c, at, width)
+{}
+
+pub lemma decode_past(
+    c: Seq<u8>,
+    first: Seq<u8>,
+    last: Seq<u8>,
+    raw: int,
+    j: int,
+    at: int,
+    pos: int,
+    width: int,
+    end: int,
+)
+    requires at < end
+    requires code_status(c, at, width) == 0
+    requires pos + plain_len(c, at) > raw
+    ensures decode_status(c, first, last, raw, j, at, pos, width, end) == 3
+{}
+
+pub lemma decode_order(
+    c: Seq<u8>,
+    first: Seq<u8>,
+    last: Seq<u8>,
+    raw: int,
+    j: int,
+    at: int,
+    pos: int,
+    width: int,
+    end: int,
+)
+    requires at < end
+    requires code_status(c, at, width) == 0
+    requires pos + plain_len(c, at) <= raw
+    requires !rises(c, first, j, at, width)
+    ensures decode_status(c, first, last, raw, j, at, pos, width, end) == 4
+{}
+
+pub lemma decode_next(
+    c: Seq<u8>,
+    first: Seq<u8>,
+    last: Seq<u8>,
+    raw: int,
+    j: int,
+    at: int,
+    pos: int,
+    width: int,
+    end: int,
+)
+    requires at < end
+    requires code_status(c, at, width) == 0
+    requires pos + plain_len(c, at) <= raw
+    requires rises(c, first, j, at, width)
+    ensures decode_status(c, first, last, raw, j, at, pos, width, end)
+        == decode_status(
+            c,
+            first,
+            last,
+            raw,
+            j + 1,
+            at + code_len(c, at),
+            pos + plain_len(c, at),
+            width_at(c, at),
+            end,
+        )
+{
+    code_long(c, at);
+}
+
+pub lemma decode_end(
+    c: Seq<u8>,
+    first: Seq<u8>,
+    last: Seq<u8>,
+    raw: int,
+    j: int,
+    at: int,
+    pos: int,
+    width: int,
+    end: int,
+)
+    requires at >= end
+    ensures pos != raw ==> decode_status(c, first, last, raw, j, at, pos, width, end) == 5
+    ensures pos == raw && (j <= 0 || rank_key(last, 0, last.len(), c, j - 1, 0, width) != 1)
+        ==> decode_status(c, first, last, raw, j, at, pos, width, end) == 6
+    ensures pos == raw && j > 0 && rank_key(last, 0, last.len(), c, j - 1, 0, width) == 1
+        ==> decode_status(c, first, last, raw, j, at, pos, width, end) == 0
+{}
+
+pub lemma plain_old(c: Seq<u8>, j: int, p: int)
+    requires 0 <= j
+    requires p < place(c, j)
+    ensures plain(c, j + 1, p) == plain(c, j, p)
+{}
+
+pub lemma plain_new(c: Seq<u8>, j: int, p: int)
+    requires 0 <= j
+    requires p >= place(c, j)
+    ensures plain(c, j + 1, p) == plain_byte(c, j, p - place(c, j))
+{}
+
+pub lemma letter_shared(c: Seq<u8>, j: int, i: int)
+    requires 0 <= j
+    requires i < half_at(c, start(c, j))
+    ensures letter(c, j, i) == letter(c, j - 1, i)
+{}
+
+pub lemma letter_own(c: Seq<u8>, j: int, i: int)
+    requires 0 <= j
+    requires i >= half_at(c, start(c, j))
+    ensures letter(c, j, i) == byte(c, start(c, j) + 8 + i - half_at(c, start(c, j)))
+{}
+
+/// One byte of the expanded rows.
+pub lemma known(c: Seq<u8>, r: Seq<u8>, j: int, pos: int, p: int)
+    requires 0 <= p && p < pos
+    requires forall |k in 0..pos| byte(r, k) == plain(c, j, k)
+    ensures byte(r, p) == plain(c, j, p)
+{}
+
+/// One byte of the last key.
+pub lemma spelled(c: Seq<u8>, r: Seq<u8>, j: int, prior: int, width: int, i: int)
+    requires 0 <= i && i < width
+    requires forall |k in 0..width| byte(r, prior + k) == letter(c, j, k)
+    ensures byte(r, prior + i) == letter(c, j, i)
+{}
+
+/// The key of the last expanded row.
+pub lemma letters(c: Seq<u8>, r: Seq<u8>, j: int, prior: int, width: int, pos: int)
+    requires j > 0
+    requires prior == place(c, j - 1) + 6 && prior + width <= pos
+    requires forall |p in 0..pos| byte(r, p) == plain(c, j, p)
+    requires 0 <= place(c, j - 1)
+    ensures forall |i in 0..width| byte(r, prior + i) == letter(c, j - 1, i)
+{
+    assert forall |i in 0..width| byte(r, prior + i) == letter(c, j - 1, i) by {
+        known(c, r, j, pos, prior + i);
+        plain_new(c, j - 1, prior + i);
+        assert plain_byte(c, j - 1, 6 + i) == letter(c, j - 1, i);
+    };
+}
+
+pub lemma order_letters(
+    s: Seq<u8>,
+    a: int,
+    r: Seq<u8>,
+    prior: int,
+    c: Seq<u8>,
+    j: int,
+    width: int,
+    b: int,
+    left: int,
+    tie: int,
+)
+    requires 0 <= b && b + left <= width
+    requires forall |i in 0..width| byte(r, prior + i) == letter(c, j, i)
+    ensures order(s, a, r, prior + b, left, tie) == order_key(s, a, c, j, b, left, tie)
+    decreases left
+{
+    if left > 0 {
+        assert byte(r, prior + b) == letter(c, j, b);
+        if byte(s, a) == byte(r, prior + b) {
+            order_letters(s, a + 1, r, prior, c, j, width, b + 1, left - 1, tie);
+        }
+    }
+}
+
+pub lemma rank_letters(
+    s: Seq<u8>,
+    a: int,
+    an: int,
+    r: Seq<u8>,
+    prior: int,
+    c: Seq<u8>,
+    j: int,
+    width: int,
+    b: int,
+)
+    requires 0 <= b && b <= width
+    requires forall |i in 0..width| byte(r, prior + i) == letter(c, j, i)
+    ensures rank(s, a, an, r, prior + b, width - b) == rank_key(s, a, an, c, j, b, width - b)
+{
+    if an < width - b {
+        order_letters(s, a, r, prior, c, j, width, b, an, 0);
+    } else if an == width - b {
+        order_letters(s, a, r, prior, c, j, width, b, an, 1);
+    } else {
+        order_letters(s, a, r, prior, c, j, width, b, width - b, 2);
+    }
+}
+
+pub lemma order_mirrored(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int)
+    ensures (order(s, a, t, b, left, 1) == 1) == (order(t, b, s, a, left, 1) == 1)
+    decreases left
+{
+    if left > 0 {
+        if byte(s, a) == byte(t, b) {
+            order_next(s, a, t, b, left, 1);
+            order_next(t, b, s, a, left, 1);
+            order_mirrored(s, a + 1, t, b + 1, left - 1);
+        } else if byte(s, a) < byte(t, b) {
+            order_smaller(s, a, t, b, left, 1);
+            order_greater(t, b, s, a, left, 1);
+        } else {
+            order_greater(s, a, t, b, left, 1);
+            order_smaller(t, b, s, a, left, 1);
+        }
+    }
+}
+
+pub lemma mirrored(s: Seq<u8>, a: int, an: int, t: Seq<u8>, b: int, bn: int)
+    ensures (rank(s, a, an, t, b, bn) == 1) == (rank(t, b, bn, s, a, an) == 1)
+{
+    if an == bn {
+        order_mirrored(s, a, t, b, an);
+    } else if an < bn {
+        unequal(s, a, t, b, an, 0);
+        unequal(t, b, s, a, an, 2);
+    } else {
+        unequal(s, a, t, b, bn, 2);
+        unequal(t, b, s, a, bn, 0);
+    }
+}
+
+/// One more recorded place.
+pub lemma placed(c: Seq<u8>, before: Seq<u16>, after: Seq<u16>, j: int)
+    requires 0 <= j && j < after.len() && before.len() == after.len()
+    requires forall |k in 0..j| item(before, k) == place(c, k)
+    requires forall |k in 0..j| after[k] == before[k]
+    requires after[j] as int == place(c, j)
+    ensures forall |k in 0..j + 1| item(after, k) == place(c, k)
+{
+    assert forall |k in 0..j + 1| item(after, k) == place(c, k) by {
+        if k < j {
+            assert item(before, k) == place(c, k);
+            assert after[k] == before[k];
+        } else {
+            assert k == j;
+        }
+    };
+}
+
+pub lemma enough(size: int, room: int, count: int, at: int)
+    requires 0 <= count && 6 * count <= at && at + 6 <= size
+    requires size / 6 <= room
+    ensures count < room
+{}
+
+/// The output after one more plain row: `headed` has the lengths, `keyed` also the
+/// shared key bytes.
+pub lemma expanded(
+    c: Seq<u8>,
+    before: Seq<u8>,
+    headed: Seq<u8>,
+    keyed: Seq<u8>,
+    after: Seq<u8>,
+    j: int,
+    at: int,
+    pos: int,
+    prior: int,
+    width: int,
+    shared: int,
+    m: int,
+)
+    requires 0 <= j && 0 <= at && 0 <= pos && 0 <= prior && 0 <= shared && 0 <= m
+    requires before.len() == headed.len() && headed.len() == keyed.len()
+    requires keyed.len() == after.len()
+    requires pos + 6 + shared + m <= after.len() && at + 8 + m <= c.len()
+    requires at == start(c, j) && pos == place(c, j)
+    requires shared == half_at(c, at) && shared <= width && prior + width <= pos
+    requires shared > 0 ==> j > 0
+    requires j > 0 ==> forall |i in 0..width| byte(before, prior + i) == letter(c, j - 1, i)
+    requires forall |p in 0..pos| byte(before, p) == plain(c, j, p)
+    requires forall |k in 0..pos| headed[k] == before[k]
+    requires headed[pos] as int == width_at(c, at) % 256
+    requires headed[pos + 1] as int == width_at(c, at) / 256
+    requires headed[pos + 2] == c[at + 4] && headed[pos + 3] == c[at + 5]
+    requires headed[pos + 4] == c[at + 6] && headed[pos + 5] == c[at + 7]
+    requires forall |k in 0..pos + 6| keyed[k] == headed[k]
+    requires forall |k in pos + 6..pos + 6 + shared| keyed[k] == keyed[k - (pos + 6) + prior]
+    requires forall |k in 0..pos + 6 + shared| after[k] == keyed[k]
+    requires forall |k in pos + 6 + shared..pos + 6 + shared + m|
+        after[k] == c[k - (pos + 6 + shared) + (at + 8)]
+    ensures forall |p in 0..pos + 6 + shared + m| byte(after, p) == plain(c, j + 1, p)
+{
+    assert forall |p in 0..pos + 6 + shared + m| byte(after, p) == plain(c, j + 1, p) by {
+        if p < pos {
+            plain_old(c, j, p);
+            assert byte(before, p) == plain(c, j, p);
+            assert headed[p] == before[p];
+            assert keyed[p] == headed[p];
+            assert after[p] == keyed[p];
+            byte_same(after, p, before, p);
+            assert byte(after, p) == plain(c, j + 1, p);
+        } else {
+            plain_new(c, j, p);
+            assert plain(c, j + 1, p) == plain_byte(c, j, p - pos);
+            if p >= pos + 6 + shared {
+                assert after[p] == c[p - (pos + 6 + shared) + (at + 8)];
+                byte_same(after, p, c, p - (pos + 6 + shared) + (at + 8));
+                letter_own(c, j, p - pos - 6);
+                assert plain_byte(c, j, p - pos) == letter(c, j, p - pos - 6);
+                assert byte(after, p) == plain(c, j + 1, p);
+            } else if p >= pos + 6 {
+                assert after[p] == keyed[p];
+                assert keyed[p] == keyed[p - (pos + 6) + prior];
+                assert keyed[p - (pos + 6) + prior] == headed[p - (pos + 6) + prior];
+                assert headed[p - (pos + 6) + prior] == before[p - (pos + 6) + prior];
+                byte_same(after, p, before, p - (pos + 6) + prior);
+                spelled(c, before, j - 1, prior, width, p - pos - 6);
+                letter_shared(c, j, p - pos - 6);
+                assert plain_byte(c, j, p - pos) == letter(c, j, p - pos - 6);
+                assert byte(after, p) == plain(c, j + 1, p);
+            } else {
+                assert after[p] == keyed[p];
+                assert keyed[p] == headed[p];
+                if p == pos {
+                    assert plain_byte(c, j, 0) == width_at(c, at) % 256;
+                    assert byte(after, p) == plain(c, j + 1, p);
+                } else if p == pos + 1 {
+                    assert plain_byte(c, j, 1) == width_at(c, at) / 256;
+                    assert byte(after, p) == plain(c, j + 1, p);
+                } else {
+                    assert plain_byte(c, j, p - pos) == byte(c, at + 2 + (p - pos));
+                    if p == pos + 2 {
+                        byte_same(after, p, c, at + 4);
+                        assert byte(after, p) == plain(c, j + 1, p);
+                    } else if p == pos + 3 {
+                        byte_same(after, p, c, at + 5);
+                        assert byte(after, p) == plain(c, j + 1, p);
+                    } else if p == pos + 4 {
+                        byte_same(after, p, c, at + 6);
+                        assert byte(after, p) == plain(c, j + 1, p);
+                    } else {
+                        assert p == pos + 5;
+                        byte_same(after, p, c, at + 7);
+                        assert byte(after, p) == plain(c, j + 1, p);
+                    }
+                }
+            }
+        }
+    };
+}
+
+pub lemma sampled_next(s: Seq<u8>, o: Seq<u16>, shared: int, g: int, groups: int)
+    requires g < groups
+    requires fits(s, item(o, 8 * g + 7))
+    requires half_at(s, item(o, 8 * g + 7)) >= shared
+    ensures sampled(s, o, shared, g, groups) == sampled(s, o, shared, g + 1, groups)
+{}
+
+pub lemma sampled_damaged(s: Seq<u8>, o: Seq<u16>, shared: int, g: int, groups: int)
+    requires g < groups
+    requires !fits(s, item(o, 8 * g + 7)) || half_at(s, item(o, 8 * g + 7)) < shared
+    ensures !sampled(s, o, shared, g, groups)
+{}
+
+pub lemma sampled_all(s: Seq<u8>, o: Seq<u16>, shared: int, g: int, groups: int)
+    requires g >= groups
+    ensures sampled(s, o, shared, g, groups)
+{}
+
+/// One more head.
+pub lemma topped(s: Seq<u8>, o: Seq<u16>, shared: int, before: Seq<u32>, after: Seq<u32>, j: int)
+    requires 0 <= j && j < after.len() && before.len() == after.len()
+    requires forall |g in 0..j| entry(before, g) == key_head(s, item(o, 8 * g + 7), shared)
+    requires forall |k in 0..j| after[k] == before[k]
+    requires after[j] as int == key_head(s, item(o, 8 * j + 7), shared)
+    ensures forall |g in 0..j + 1| entry(after, g) == key_head(s, item(o, 8 * g + 7), shared)
+{
+    assert forall |g in 0..j + 1| entry(after, g) == key_head(s, item(o, 8 * g + 7), shared) by {
+        if g < j {
+            assert entry(before, g) == key_head(s, item(o, 8 * g + 7), shared);
+            assert after[g] == before[g];
+        } else {
+            assert g == j;
+        }
+    };
+}
+
+pub lemma halves(low: int, high: int)
+    requires low < high
+    ensures below(low, high) == (high - low) / 2
+    ensures 0 <= below(low, high) && 1 <= above(low, high)
+    ensures low + below(low, high) == high - above(low, high)
+{}
+
+pub lemma cut_low(h: Seq<u32>, head: int, a: int, b: int)
+    requires a < b
+    requires entry(h, a + (b - a) / 2) < head
+    ensures cut(h, head, a, b) == cut(h, head, a + (b - a) / 2 + 1, b)
+{
+    halves(a, b);
+}
+
+pub lemma cut_high(h: Seq<u32>, head: int, a: int, b: int)
+    requires a < b
+    requires entry(h, a + (b - a) / 2) >= head
+    ensures cut(h, head, a, b) == cut(h, head, a, a + (b - a) / 2)
+{
+    halves(a, b);
+}
+
+pub lemma probe_none(s: Seq<u8>, o: Seq<u16>, key: Seq<u8>, skip: int, low: int, high: int)
+    requires low >= high
+    ensures probe(s, o, key, skip, low, high) == 65536
+{}
+
+pub lemma probe_damaged(
+    s: Seq<u8>,
+    o: Seq<u16>,
+    key: Seq<u8>,
+    skip: int,
+    low: int,
+    high: int,
+    m: int,
+)
+    requires low < high && m == low + (high - low) / 2
+    requires !fits(s, item(o, m)) || half_at(s, item(o, m)) < skip
+    ensures probe(s, o, key, skip, low, high) == 65537
+{
+    halves(low, high);
+}
+
+pub lemma probe_here(s: Seq<u8>, o: Seq<u16>, key: Seq<u8>, skip: int, low: int, high: int, m: int)
+    requires low < high && m == low + (high - low) / 2
+    requires fits(s, item(o, m)) && half_at(s, item(o, m)) >= skip
+    requires sought(s, item(o, m), key, skip) == 1
+    ensures probe(s, o, key, skip, low, high) == item(o, m)
+{
+    halves(low, high);
+}
+
+pub lemma probe_later(s: Seq<u8>, o: Seq<u16>, key: Seq<u8>, skip: int, low: int, high: int, m: int)
+    requires low < high && m == low + (high - low) / 2
+    requires fits(s, item(o, m)) && half_at(s, item(o, m)) >= skip
+    requires sought(s, item(o, m), key, skip) == 0
+    ensures probe(s, o, key, skip, low, high) == probe(s, o, key, skip, m + 1, high)
+{
+    halves(low, high);
+}
+
+pub lemma probe_earlier(
+    s: Seq<u8>,
+    o: Seq<u16>,
+    key: Seq<u8>,
+    skip: int,
+    low: int,
+    high: int,
+    m: int,
+)
+    requires low < high && m == low + (high - low) / 2
+    requires fits(s, item(o, m)) && half_at(s, item(o, m)) >= skip
+    requires sought(s, item(o, m), key, skip) != 0 && sought(s, item(o, m), key, skip) != 1
+    ensures probe(s, o, key, skip, low, high) == probe(s, o, key, skip, low, m)
+{
+    halves(low, high);
+}
+
+pub lemma head_sum(s: Seq<u8>, at: int, end: int, a: int, b: int, c: int, d: int)
+    requires a == peek(s, at, end) && b == peek(s, at + 1, end)
+    requires c == peek(s, at + 2, end) && d == peek(s, at + 3, end)
+    ensures head_at(s, at, end) == 16777216 * a + 65536 * b + 256 * c + d
+{}
+
+pub lemma all_marked(s: Seq<u8>, o: Seq<u16>, h: Seq<u32>, shared: int, value: int)
+    requires shared == outer(s, o) && shared <= 65535
+    requires headable(s, o, h.len()) ==> sampled(s, o, shared, 0, h.len())
+    requires sampled(s, o, shared, 0, h.len()) ==> value == shared
+    requires sampled(s, o, shared, 0, h.len())
+        ==> forall |g in 0..h.len()| entry(h, g) == key_head(s, item(o, 8 * g + 7), shared)
+    ensures headable(s, o, h.len()) ==> value == outer(s, o) && value <= 65535
+    ensures headable(s, o, h.len())
+        ==> forall |g in 0..h.len()| entry(h, g) == key_head(s, item(o, 8 * g + 7), outer(s, o))
+{
+    if headable(s, o, h.len()) {
+        assert sampled(s, o, shared, 0, h.len());
+        assert value == shared;
+        assert forall |g in 0..h.len()|
+            entry(h, g) == key_head(s, item(o, 8 * g + 7), outer(s, o)) by {
+            assert entry(h, g) == key_head(s, item(o, 8 * g + 7), shared);
+        };
+    }
+}

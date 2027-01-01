@@ -20,7 +20,7 @@ pub(super) fn certificates() -> (String, TlsIdentity, Vec<TlsIdentity>) {
         KeyUsagePurpose::KeyCertSign,
         KeyUsagePurpose::DigitalSignature,
     ];
-    let key = KeyPair::generate().unwrap();
+    let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
     let certificate = params.self_signed(&key).unwrap();
     let issuer = Issuer::new(params, key);
     let issue = |name: &str| {
@@ -30,7 +30,7 @@ pub(super) fn certificates() -> (String, TlsIdentity, Vec<TlsIdentity>) {
             ExtendedKeyUsagePurpose::ClientAuth,
         ];
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = params.signed_by(&key, &issuer).unwrap();
         TlsIdentity::from_pem(certificate.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap()
     };

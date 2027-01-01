@@ -1,0 +1,29 @@
+# kasumi-bench database workload; Rust (kb-rust, kbi-rust) and Makoto page decoder (kb-makoto, kbi-makoto); cache 0 bytes, 8 files; host LOADED by other sessions, three builds of this project beside every run; deliberate load: 64 processes writing 256 KiB and synchronizing
+# campaign log
+# 2026-12-25 09:57:27 sync64 kb-rust+kb-makoto+kb-makoto+kb-rust+kb-makoto+kb-rust+kbi-rust+kbi-makoto --sync 64 --budget 300 load (285.548828125, 272.05810546875, 265.77099609375)
+2026-12-25 09:59:20 001-kb-makoto-3  exit 1 91.8s load 265->178 mean 220 our builds 3.0
+2026-12-25 09:59:25 001-kb-rust-6  exit 1 96.6s load 265->182 mean 217 our builds 3.0
+2026-12-25 09:59:26 001-kb-rust-1  exit 1 97.3s load 265->182 mean 218 our builds 3.0
+2026-12-25 09:59:48 001-kb-makoto-5  exit 1 118.9s load 265->165 mean 209 our builds 3.0
+2026-12-25 10:00:26 001-kbi-rust-7  exit 1 157.6s load 265->139 mean 195 our builds 3.0
+2026-12-25 10:01:12 001-kbi-makoto-8  exit 1 203.4s load 265->135 mean 182 our builds 3.0
+2026-12-25 10:01:26 001-kb-rust-4  exit 1 217.2s load 265->134 mean 179 our builds 3.0
+2026-12-25 10:02:49 001-kb-makoto-2  exit 1 298.5s load 265->140 mean 167 our builds 3.0
+# 2026-12-25 10:02:50 end load (142.451171875, 187.1005859375, 227.94384765625)
+# per run
+sync64 001-kb-makoto-3 cache 0/8 FAIL@loading deadline el 92 cpu 1.6 Gi 2.7 Gc 4.7 load 265/220/265 | write - (syncs in it -, decode -ms) wl 0.00 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+sync64 001-kb-rust-6 cache 0/8 FAIL@loading deadline el 97 cpu 1.7 Gi 3.0 Gc 5.0 load 265/217/265 | write - (syncs in it -, decode -ms) wl 0.00 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+sync64 001-kb-rust-1 cache 0/8 FAIL@loading deadline el 97 cpu 1.6 Gi 2.7 Gc 4.7 load 265/218/265 | write - (syncs in it -, decode -ms) wl 0.00 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+sync64 001-kb-makoto-5 cache 0/8 FAIL@loading deadline el 119 cpu 2.0 Gi 3.9 Gc 5.9 load 265/209/265 | write - (syncs in it -, decode -ms) wl 0.00 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+sync64 001-kbi-rust-7 cache 0/8 FAIL@loading deadline el 158 cpu 2.1 Gi 3.4 Gc 6.4 load 265/195/265 | write 26.50 (syncs in it 3.61, decode 0.1ms) wl 0.00 commit 12.11 sync 4.22 n 54/125 sum 38 | pages 11 dec 0ms parse 0.0ms | docs None 
+     1798160319933081000 failure n=0 what=core_error detail=Corrupt("root slot has an unsupported layout")
+     1798160320001751000 failure n=1 what=core_error detail=Corrupt("root directory has an unsupported layout")
+     1798160320122336000 failure n=2 what=core_error detail=Corrupt("root compaction has an unsupported layout")
+     1798160320379298000 failure n=3 what=core_error detail=Corrupt("root compaction record is invalid")
+sync64 001-kbi-makoto-8 cache 0/8 FAIL@loading deadline el 203 cpu 2.1 Gi 3.7 Gc 6.2 load 265/182/265 | write 10.07 (syncs in it 2.46, decode 0.1ms) wl 0.00 commit 8.52 sync 2.46 n 53/121 sum 32 | pages 11 dec 0ms parse 0.0ms | docs None 
+     1798160297329756000 failure n=0 what=core_error detail=Corrupt("root slot has an unsupported layout")
+     1798160297454936000 failure n=1 what=core_error detail=Corrupt("root directory has an unsupported layout")
+     1798160297480124000 failure n=2 what=core_error detail=Corrupt("root compaction has an unsupported layout")
+     1798160297518568000 failure n=3 what=core_error detail=Corrupt("root compaction record is invalid")
+sync64 001-kb-rust-4 cache 0/8 FAIL@loading deadline el 217 cpu 2.1 Gi 3.1 Gc 6.1 load 265/179/265 | write - (syncs in it -, decode -ms) wl 0.00 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+sync64 001-kb-makoto-2 cache 0/8 FAIL@loading deadline el 298 cpu 2.0 Gi 3.5 Gc 5.8 load 265/167/265 | write - (syncs in it -, decode -ms) wl 0.00 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 

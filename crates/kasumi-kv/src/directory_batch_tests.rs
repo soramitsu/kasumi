@@ -849,7 +849,7 @@ fn append_and_sync_failures_poison_only_the_private_batch_and_preserve_old_root(
 }
 
 #[test]
-fn branch_puts_refuse_a_late_split_before_writing_and_fence_partial_appends() {
+fn path_runs_refuse_a_late_split_before_writing_and_fence_partial_appends() {
     let backend = FaultPages::default();
     let admission = Admission::new(256 << 10);
     let model = long_model(6);
@@ -860,21 +860,23 @@ fn branch_puts_refuse_a_late_split_before_writing_and_fence_partial_appends() {
         key: DirectoryKey::row("t", key),
         value: Some(value(2, 90)),
     });
+    let mut previous = [None; 3];
     let mut ws = DirectoryWriteWorkspace::for_edits(admission.clone()).unwrap();
     let mut writer = DirectoryMutator::new(&backend, &mut ws).unwrap();
     let before = backend.inner.pages.lock().unwrap().len();
     // The first two puts replace rows in separate leaves. The final insert
-    // would overflow the second leaf after the first was found to fit.
-    assert!(
+    // would overflow the second leaf even though the first fits.
+    assert_eq!(
         writer
-            .try_set_branch_puts(root, 2, &edits)
+            .try_set_paths(root, 2, &edits, &mut previous)
             .unwrap()
-            .is_none()
+            .break_value(),
+        Some(1..3)
     );
     assert_eq!(backend.inner.pages.lock().unwrap().len(), before);
     backend.append.store(2, AtomicOrdering::Relaxed);
     let error = writer
-        .try_set_branch_puts(root, 2, &edits[..2])
+        .try_set_paths(root, 2, &edits[..2], &mut previous[..2])
         .unwrap_err();
     assert!(matches!(
         error.rejected_cause(),
@@ -888,4 +890,271 @@ fn branch_puts_refuse_a_late_split_before_writing_and_fence_partial_appends() {
     backend.append.store(0, AtomicOrdering::Relaxed);
     drop(ws);
     assert_directory_model(&backend, admission.clone(), root, &model);
+}
+
+fn row_key(id: u64) -> Vec<u8> {
+    let mut key = vec![0; 700];
+    key[..8].copy_from_slice(&id.to_be_bytes());
+    key
+}
+
+/// Rows with even identifiers from 2 on, so that odd ones insert between two
+/// of them; 700-byte keys give small pages and a tall tree.
+fn even_rows(count: u64) -> BTreeMap<ModelKey, DirectoryValue> {
+    (1..=count)
+        .map(|id| (("t".into(), Some(row_key(2 * id))), value(1, id)))
+        .collect()
+}
+
+#[test]
+fn path_runs_match_a_model_and_copy_each_touched_page_once_at_every_height() {
+    for (rows, height) in [(12, 1), (150, 2), (2000, 3)] {
+        let backend = MemoryPages::default();
+        let admission = Admission::new(256 << 10);
+        let mut model = even_rows(rows);
+        let mut root = build_model(&backend, &model);
+        assert_eq!(root.height, height, "{rows} rows");
+        let mut ws = DirectoryWriteWorkspace::for_tree_edits(admission.clone(), height).unwrap();
+        let mut random = 0x9e37_79b9_7f4a_7c15u64;
+        let (mut applied, mut refused) = (0, 0);
+        for round in 0..120u64 {
+            let generation = root.generation + 1;
+            let mut changes = BTreeMap::new();
+            for _ in 0..1 + round % MAX_DIRECTORY_BATCH_EDITS as u64 {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                let id = random % (2 * rows + 4);
+                let put = random >> 60 != 0;
+                changes.insert(
+                    row_key(id),
+                    put.then(|| value(generation, round * 100 + id)),
+                );
+            }
+            let edits: Vec<_> = changes
+                .iter()
+                .map(|(key, &value)| DirectoryEdit {
+                    key: DirectoryKey::row("t", key),
+                    value,
+                })
+                .collect();
+            let old = (root, model.clone());
+            let mut previous = vec![None; edits.len()];
+            // The union of the original paths, found with single-row reads.
+            let touched: std::collections::BTreeSet<_> = edits
+                .iter()
+                .flat_map(|edit| path_of(&backend, root, edit.key))
+                .collect();
+            let before = backend.pages.lock().unwrap().len();
+            let mut writer = DirectoryMutator::new(&backend, &mut ws).unwrap();
+            let result = writer
+                .try_set_paths(root, generation, &edits, &mut previous)
+                .unwrap();
+            let appended = backend.pages.lock().unwrap().len() - before;
+            let next = if let std::ops::ControlFlow::Continue(next) = result {
+                applied += 1;
+                assert_eq!(appended, touched.len());
+                assert_eq!(next.height, root.height);
+                for (edit, previous) in edits.iter().zip(&previous) {
+                    let key = ("t".to_owned(), Some(edit.key.row.unwrap().to_vec()));
+                    assert_eq!(previous.as_ref(), old.1.get(&key));
+                }
+                next
+            } else {
+                refused += 1;
+                assert_eq!(appended, 0, "a refused run appended a page");
+                let mut next = root;
+                for edit in &edits {
+                    next = writer.set(next, generation, edit.key, edit.value).unwrap();
+                }
+                next
+            };
+            root = writer.finish(next).unwrap();
+            for (key, change) in changes {
+                let key = ("t".to_owned(), Some(key));
+                match change {
+                    Some(value) => model.insert(key, value),
+                    None => model.remove(&key),
+                };
+            }
+            assert_directory_model(&backend, admission.clone(), root, &model);
+            // Appended pages never change what an older root reaches.
+            assert_directory_model(&backend, admission.clone(), old.0, &old.1);
+        }
+        assert!(
+            applied > 20 && refused > 0,
+            "{rows} rows: {applied} applied, {refused} refused"
+        );
+        drop(ws);
+        assert_eq!(admission.0.used.load(AtomicOrdering::Relaxed), 0);
+    }
+}
+
+/// The page indexes from the root to the leaf that a row belongs to.
+fn path_of(backend: &MemoryPages, root: DirectoryRoot, key: DirectoryKey<'_>) -> Vec<u64> {
+    let mut path = Vec::new();
+    let mut reference = root.page.unwrap();
+    loop {
+        path.push(reference.page_index);
+        let mut page = vec![0; DIRECTORY_PAGE_BYTES];
+        backend.read_page(reference, &mut page).unwrap();
+        let info = validate_page(&page, root, reference).unwrap();
+        if info.level == 0 {
+            return path;
+        }
+        let mut next = 0;
+        for index in 0..info.count {
+            if nth_entry(&page, info, index).unwrap().key > key {
+                break;
+            }
+            next = index;
+        }
+        let entry = nth_entry(&page, info, next).unwrap();
+        reference = DirectoryPageRef::decode(&entry.value[..PAGE_REF_BYTES]).unwrap();
+    }
+}
+
+#[test]
+fn path_runs_decline_every_topology_change_and_no_op_without_effects() {
+    let backend = MemoryPages::default();
+    let admission = Admission::new(256 << 10);
+    let model = even_rows(150);
+    let root = build_model(&backend, &model);
+    assert_eq!(root.height, 2);
+    let mut ws = DirectoryWriteWorkspace::for_tree_edits(admission.clone(), root.height).unwrap();
+    let mut writer = DirectoryMutator::new(&backend, &mut ws).unwrap();
+    let ordinary = row_key(21);
+    let update = value(2, 7);
+    let mut declines = |edit: DirectoryEdit<'_>| {
+        // Another edit of the run that alone would be applied.
+        let other = DirectoryEdit {
+            key: DirectoryKey::row("t", &ordinary),
+            value: Some(update),
+        };
+        let mut edits = [edit, other];
+        edits.sort_by_key(|edit| edit.key);
+        let before = backend.pages.lock().unwrap().len();
+        let mut previous = [None; 2];
+        assert!(
+            writer
+                .try_set_paths(root, 2, &edits, &mut previous)
+                .unwrap()
+                .is_break()
+        );
+        assert_eq!(backend.pages.lock().unwrap().len(), before);
+    };
+    fn edit(key: &[u8], value: Option<DirectoryValue>) -> DirectoryEdit<'_> {
+        DirectoryEdit {
+            key: DirectoryKey::row("t", key),
+            value,
+        }
+    }
+    // A new first key of the tree, the removal of a leaf's first key, an
+    // absent key, an unchanged value and a table.
+    declines(edit(&row_key(1), Some(update)));
+    declines(edit(&row_key(2), None));
+    declines(edit(&row_key(5), None));
+    declines(edit(&row_key(6), Some(value(1, 3))));
+    declines(DirectoryEdit {
+        key: DirectoryKey::table("u"),
+        value: Some(DirectoryValue::Table { birth_seq: 2 }),
+    });
+    assert_eq!(writer.finish(root).unwrap(), root);
+    drop(ws);
+    // Fewer buffers than levels leave the run to the ordinary editor.
+    let tall = build_model(&backend, &even_rows(2000));
+    assert_eq!(tall.height, 3);
+    let mut ws = DirectoryWriteWorkspace::for_edits(admission.clone()).unwrap();
+    let mut writer = DirectoryMutator::new(&backend, &mut ws).unwrap();
+    assert!(
+        writer
+            .try_set_paths(tall, 2, &[edit(&ordinary, Some(update))], &mut [None])
+            .unwrap()
+            .is_break()
+    );
+    drop(ws);
+    assert_directory_model(&backend, admission.clone(), root, &model);
+    assert_eq!(admission.0.used.load(AtomicOrdering::Relaxed), 0);
+}
+
+#[test]
+fn path_runs_decline_separator_deletes_and_unchanged_leaves_before_appending() {
+    let backend = MemoryPages::default();
+    let admission = Admission::new(256 << 10);
+    let model = long_model(6);
+    let root = build_model(&backend, &model);
+    assert_eq!(root.height, 2);
+    let mut ws = DirectoryWriteWorkspace::for_edits(admission.clone()).unwrap();
+    let mut writer = DirectoryMutator::new(&backend, &mut ws).unwrap();
+    let before = backend.pages.lock().unwrap().len();
+    // Two full leaves hold rows 10..=12 and 13..=15.
+    for (ids, delete) in [
+        ([10, 13, 15], 13), // second leaf's separator
+        ([10, 11, 16], 16), // only a delete miss in the second leaf
+        ([10, 16, 17], 17), // inserting 16 would split the last leaf
+    ] {
+        let keys = ids.map(long_key);
+        let edits = std::array::from_fn::<_, 3, _>(|i| DirectoryEdit {
+            key: DirectoryKey::row("t", &keys[i]),
+            value: (ids[i] != delete).then(|| value(2, 90)),
+        });
+        assert!(
+            writer
+                .try_set_paths(root, 2, &edits, &mut [None; 3])
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(backend.pages.lock().unwrap().len(), before);
+    }
+    // A present non-minimum can be removed without changing any separator.
+    let keys = [10, 14, 15].map(long_key);
+    let edits = std::array::from_fn::<_, 3, _>(|i| DirectoryEdit {
+        key: DirectoryKey::row("t", &keys[i]),
+        value: (i != 1).then(|| value(2, 90)),
+    });
+    let mut previous = [None; 3];
+    let next = writer
+        .try_set_paths(root, 2, &edits, &mut previous)
+        .unwrap()
+        .unwrap();
+    assert_eq!(previous, [10, 14, 15].map(|id| Some(value(1, id))));
+    writer.finish(next).unwrap();
+    drop(ws);
+    assert_directory_model(&backend, admission.clone(), root, &model);
+    let mut new = model;
+    new.remove(&("t".into(), Some(keys[1].to_vec())));
+    for i in [0, 2] {
+        new.insert(("t".into(), Some(keys[i].to_vec())), value(2, 90));
+    }
+    assert_directory_model(&backend, admission, next, &new);
+}
+
+#[test]
+fn branch_rewrite_consumes_the_first_preflighted_leaf_without_a_second_read() {
+    let backend = MemoryPages::default();
+    let admission = Admission::new(256 << 10);
+    let model = long_model(6);
+    let root = build_model(&backend, &model);
+    let mut workspace = DirectoryWriteWorkspace::for_edits(admission.clone()).unwrap();
+    let mut writer = DirectoryMutator::new(&backend, &mut workspace).unwrap();
+    let keys = [long_key(10), long_key(13)];
+    let edits = keys.each_ref().map(|key| DirectoryEdit {
+        key: DirectoryKey::row("t", key),
+        value: Some(value(2, 90)),
+    });
+    let before = backend.reads.load(AtomicOrdering::Relaxed);
+    let next = writer
+        .try_set_paths(root, 2, &edits, &mut [None; 2])
+        .unwrap()
+        .unwrap();
+    // Root, both input leaves, and only the second leaf again.
+    assert_eq!(backend.reads.load(AtomicOrdering::Relaxed) - before, 4);
+    writer.finish(next).unwrap();
+    drop(workspace);
+    assert_directory_model(&backend, admission.clone(), root, &model);
+    let mut new = model;
+    for key in keys {
+        new.insert(("t".into(), Some(key.to_vec())), value(2, 90));
+    }
+    assert_directory_model(&backend, admission, next, &new);
 }

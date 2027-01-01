@@ -193,19 +193,23 @@ fn absolute(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn origin(value: &str) -> Result<()> {
+pub(crate) fn is_https_origin(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.path() == "/"
+}
+
+fn origin(value: &str) -> Result<url::Url> {
     let url = url::Url::parse(value)?;
     ensure!(
-        url.scheme() == "https"
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && url.path() == "/",
+        is_https_origin(&url),
         "endpoint must be an HTTPS origin without credentials, path, query, or fragment"
     );
-    Ok(())
+    Ok(url)
 }
 
 fn parse_pin(value: &str) -> Result<CertificatePin> {
@@ -226,9 +230,8 @@ fn validate_members(members: &BTreeMap<u64, ProfileAuthorityEndpoint>) -> Result
     );
     let mut origins = BTreeSet::new();
     for member in members.values() {
-        origin(&member.endpoint)?;
         ensure!(
-            origins.insert(url::Url::parse(&member.endpoint)?.to_string())
+            origins.insert(origin(&member.endpoint)?)
                 && (1..=8).contains(&member.certificate_pins.len()),
             "installed service needs unique origins and bounded explicit pins"
         );

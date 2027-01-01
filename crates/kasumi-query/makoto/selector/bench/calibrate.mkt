@@ -1,0 +1,61 @@
+fn scenario(s: usize) -> bool
+    uses io, time
+    requires s < 20
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let n = dimensions(s);
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, s, n);
+    let base = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let trained = regions::fit(&rows, &tail, n, true, &mut tree);
+    if base != 128 || trained != 128 {
+        return false;
+    }
+    if !validate(&rows, &tail, &fixed) || !validate(&rows, &tail, &tree) {
+        return false;
+    }
+    let mut j = 0usize;
+    let count = if s < 12 { 8usize } else { 16usize };
+    let arms = if s < 12 { 8usize } else { 11usize };
+    while j < count
+        invariant j <= count
+        decreases count - j
+    {
+        let q = if s < 12 { training_query(s, j) } else { other_query(j, s) };
+        let ok = one(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, s, j, arms);
+        if !ok {
+            return false;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+fn main() -> u8
+    uses io, time
+{
+    print_str(
+        "s,q,arm,pick,heuristic,hits,rows,postings_or_accepted,fallbacks,windows,q1_ns,median_ns,digest,ms0,n0,ms1,n1,ms2,n2,ms3,n3,ms4,n4,ms5,n5,ms6,n6,ms7,n7,ms8,n8",
+    );
+    println();
+    let mut s = 0usize;
+    while s < 12
+        invariant s <= 12
+        decreases 12 - s
+    {
+        let ok = scenario(s);
+        if !ok {
+            return 10 + (s as u8);
+        }
+        s = s + 1;
+    }
+    0
+}

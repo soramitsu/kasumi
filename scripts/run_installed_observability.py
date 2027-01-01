@@ -22,7 +22,6 @@ import installed_observation as io
 import process_ha_topology as topology
 import repeatable_assembly as owned
 import run_concurrency as ha
-import run_correctness as libtest
 import run_observability_probes as probes
 import verify_release_acceptance as acceptance
 
@@ -38,17 +37,11 @@ NATIVE = {"readiness": "more-than-128-groups", "protection": "protected-health",
 
 
 def native(evidence, functional, original, command):
-    targets = libtest.artifacts(evidence, functional, {k: [("kasumi-server", "kasumi_server", leaf)]
-                                                       for k, leaf in probes.CASES.items()})
-    relative, digest = targets["kasumi-server", "kasumi_server"]
-    binary = str(original / "target" / relative)
-    listing = libtest.test_list(command("native-list", [binary, "--list", "--format", "terse"], digest, ()))
-    for name, leaf in probes.CASES.items():
-        case = libtest.resolve(listing, leaf)
-        raw = command("native-" + name, [binary, "--exact", case, "--test-threads=1", "--format", "pretty",
-                                         "--show-output"], digest, (NATIVE[name],))
-        libtest.check_pass(raw, case, len(listing))
-        probes.verified(name, raw)
+    def run(step, args, digest):
+        scenarios = () if step == "list" else (NATIVE[step],)
+        return command("native-" + step, args, digest, scenarios)
+
+    probes.native_cases(evidence, functional, original, run)
 
 
 def check_inputs(nodes, configs, certificates, custody, profiles, plan, request):
@@ -76,7 +69,7 @@ def check_inputs(nodes, configs, certificates, custody, profiles, plan, request)
 
 
 def live(paths, plan, request, original, custody, inputs, command, settled):
-    tenant, voters, count, controls = inputs
+    tenant, voters, group_count, controls = inputs
     ctl = [paths["kasumictl"], "--profile"]
     observer, operator, control = (plan[role + "_profile"] for role in ROLES)
     server = paths["kasumid"]
@@ -92,7 +85,7 @@ def live(paths, plan, request, original, custody, inputs, command, settled):
     require(denied == {"error":"protected node observation unavailable", "reason":"forbidden"},
             "non-Control observation did not fail with a protected denial")
     health = query("installed-before", [*ctl, observer, "ready"], "protected-readiness")
-    prior = io.coverage(health, count, tenant)
+    prior = io.coverage(health, group_count, tenant)
     first = query("data-leader", [*ctl, operator, "manage", str(original / "status.json")], "authority-health")
     require(first["node_id"] == first["leader"] and first["leader"] in voters and first["control_leader"] in controls
             and first["raft_voters"] == voters, "live data does not use its own three voters and separate Control quorum")
@@ -100,12 +93,12 @@ def live(paths, plan, request, original, custody, inputs, command, settled):
                      "membership-maintenance")
     require(response == {"changed": True, "publish_control_route_required": True}, "membership change not committed")
     actual = settled("membership-ready", [*ctl, observer, "ready"],
-                     lambda value: (value["readiness_coverage"]["healthy_groups"] == count and
-                                    io.coverage(value, count, tenant)["actual_membership"] > prior["actual_membership"]))
+                     lambda value: (value["readiness_coverage"]["healthy_groups"] == group_count and
+                                    io.coverage(value, group_count, tenant)["actual_membership"] > prior["actual_membership"]))
     latest = query("installed-after", [*ctl, observer, "ready"], "membership-epoch-coverage", "more-than-128-groups")
     metrics = run("installed-metrics", [*ctl, observer, "metrics"], "protected-metrics", "physical-capacity").decode()
-    epoch = io.measurements(latest, metrics, count, tenant)
-    require(io.coverage(actual, count, tenant) == epoch, "measured protected epoch changed")
+    epoch = io.measurements(latest, metrics, group_count, tenant)
+    require(io.coverage(actual, group_count, tenant) == epoch, "measured protected epoch changed")
     current = query("committed-membership", [*ctl, operator, "manage", str(original / "status.json")],
                     "membership-maintenance")
     require(current["raft_voters"] == voters and current["node_id"] == first["node_id"] == current["leader"]
@@ -116,8 +109,10 @@ def live(paths, plan, request, original, custody, inputs, command, settled):
     require(group["audit_maintenance"] is not None and probes.gauge(metrics, "service_audit_archive_backlog_bytes") >= 0,
             "the protected release omits audit retention observations")
     before = query("control-backup-before", [*ctl, control, "health"], "backup-outcomes")["backup_sessions"]
-    for field in ("claimed_without_terminal", "completed", "aborted", "last_binding_revision"):
+    expected = {state: before[state] for state in ("claimed_without_terminal", "completed", "aborted")}
+    for field in (*expected, "last_binding_revision"):
         acceptance.uint(before[field], "pre-backup Control ledger " + field)
+    expected["completed"] += 1
     created = query("backup-create", [server, "backup", "create", operator, plan["destination"],
                                      str(original / "checkpoint.json")])
     session = io.uuid_string(created["session_id"])
@@ -133,17 +128,16 @@ def live(paths, plan, request, original, custody, inputs, command, settled):
         acceptance.checksum(checkpoint[digest])
     acceptance.checksum(result["outcome"]["intent_ciphertext_sha256"])
     acceptance.checksum(result["source_purpose_sha256"])
+
     def committed_backup(value):
         sessions = value["backup_sessions"]
-        return (sessions is not None and sessions["completed"] == before["completed"] + 1
-                and sessions["aborted"] == before["aborted"]
-                and sessions["claimed_without_terminal"] == before["claimed_without_terminal"]
+        return (sessions is not None and all(sessions[state] == n for state, n in expected.items())
                 and sessions["last_binding_revision"] > before["last_binding_revision"])
+
     settled("control-backup-after", [*ctl, control, "health"], committed_backup)
     counters = run("control-backup-metrics", [*ctl, control, "metrics"], "backup-outcomes").decode().splitlines()
-    for state in ("claimed_without_terminal", "completed", "aborted"):
-        count = before[state] + int(state == "completed")
-        require(counters.count(f'kasumi_control_backup_sessions{{state="{state}"}} {count}') == 1,
+    for state, n in expected.items():
+        require(counters.count(f'kasumi_control_backup_sessions{{state="{state}"}} {n}') == 1,
                 "protected metric differs from the selected Control backup ledger")
 
     identifier = io.uuid_string(request["operation_id"])
@@ -173,7 +167,7 @@ def live(paths, plan, request, original, custody, inputs, command, settled):
                 "recovery resume returned a different committed operation")
     require(phases[0] == "prepare" and phases[-1] == "finished" and "activate" in phases,
             "protected observations did not cover preparation, activation and terminal recovery")
-    return {"groups":count, "membership_epoch":epoch, "covered_epoch":epoch, "coverage_complete":True,
+    return {"groups":group_count, "membership_epoch":epoch, "covered_epoch":epoch, "coverage_complete":True,
             "backup_session":session, "recovery_operation":identifier, "recovery_phases":phases, "archive_backlog_bytes":due}
 
 
@@ -328,8 +322,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
                 and (node["role"] != "control" or (not cfg["tenants"] and not cfg.get("target_recovery"))),
                 "native HA daemon or its original storage, identity, placement or lifetime differs")
         used.add(identifier)
-        members.append({"id":key,"role":node["role"],"group":node["group"],"process_id":identifier,
-                        "certificate_sha256":cert["leaf_sha256"]})
+        members.append(topology.member(node, identifier))
     require(members == domain["topology"] == report["topology"], "observations use another topology")
     acceptance.check_topology(members, domain["processes"], domain["binaries"], "required")
     inputs = check_inputs(nodes, configs_by_node, details["certificates"], custody, profiles, plan, request)
@@ -354,9 +347,12 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
         for i,item in enumerate(items):
             step = f"{name}-{i:04d}"
             rc, raw = original_command(custody,item,step,cmd,evidence/"source",domain["binaries"]["kasumictl"],60)
-            if rc == 0 and predicate(io.document(raw)):
+            if rc != 0:
+                continue
+            value = io.document(raw)
+            if predicate(value):
                 require(i + 1 == len(items), "successful readiness poll was ignored")
-                return io.document(raw)
+                return value
         raise ValueError("no successful original readiness sample")
     native(primary_path.parent, owned.read(primary_path), evidence, command)
     wait("startup", [paths["kasumictl"],"--profile",plan["observer_profile"],"ready"],

@@ -178,8 +178,7 @@ def start_cluster(run, path, nodes):
         require(exe["path"] == path["kasumi-authority" if node["role"] == "authority" else "kasumid"],
                 "HA node selects another executable")
         identifier = run.service(node["id"], [exe["path"], "serve", node["config"]], exe)
-        run.report["topology"].append({"id": node["id"], "role": node["role"], "group": node["group"],
-            "certificate_sha256": node["certificate"]["leaf_sha256"], "process_id": identifier})
+        run.report["topology"].append(topology.member(node, identifier))
     return services
 
 
@@ -280,8 +279,8 @@ def checks(name, before, after, voters, incarnation, result=None, checkpoint=Non
                 "backup does not resolve the original installed checkpoint")
 
 
-def command_ref(run, step, command, *, scenario=None):
-    return owned.read(run.command(step, command, 1800, scenario=scenario))
+def command_ref(run, step, command):
+    return owned.read(run.command(step, command, 1800))
 
 
 def execute(run, ha, plan_path):
@@ -349,7 +348,7 @@ def execute(run, ha, plan_path):
         services.end_input(seed.name)
         before = command_ref(run, name + "-before", status)
         writer = session("write")
-        role = {"reads-writes": "read", "snapshot-writes": "snapshot"}.get(name)
+        role = work.READERS.get(name)
         reader = session(role) if role else None
         started = threading.Event()
         result = proof = checkpoint = original_maintenance = None
@@ -365,8 +364,9 @@ def execute(run, ha, plan_path):
                 cmd = bind_command(run.binary_paths, plan, name, directory if name == "backup-writes" else root)
                 result, original_maintenance = measure_command(run, name, cmd, started, directory, writer.witness)
             job.result()
-        for client in [writer] + ([reader] if reader else []):
-            services.end_input(client.name)
+        services.end_input(writer.name)
+        if reader:
+            services.end_input(reader.name)
         if name == "backup-writes":
             checkpoint = owned.read(directory / "checkpoint.json")
             proof = command_ref(run, "verify-backup", bind_command(run.binary_paths, plan, "verify-backup", root, result["session_id"]))
@@ -468,8 +468,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
                                      for role, f in details["certificates"][node["id"]].items()}
         if node["role"] == "control":
             require(not cfg["tenants"] and not cfg.get("target_recovery"), "dedicated Control process hosts data")
-        members.append({"id": node["id"], "role": node["role"], "group": node["group"],
-                        "certificate_sha256": node["certificate"]["leaf_sha256"], "process_id": entry["process_id"]})
+        members.append(topology.member(node, entry["process_id"]))
         used.add(entry["process_id"])
         paths[base] = path
     require(members == domain["topology"] == report["topology"] and len(used) == 9,
@@ -492,8 +491,9 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
         case = details["workloads"][name]
         directory = custody / ("case-" + name)
         original_case = original / directory.name
-        roles = {"seed", "write"} | ({"read"} if name == "reads-writes" else {"snapshot"} if name == "snapshot-writes" else set())
-        require(set(case["sessions"]) == roles and set(case["timings"]) == (roles if len(roles) == 3 else roles | {"maintenance"}),
+        workers = {"seed", "write", work.READERS.get(name, "maintenance")}
+        roles = workers - {"maintenance"}
+        require(set(case["sessions"]) == roles and set(case["timings"]) == workers,
                 "wrong original worker roster")
         rows, replies = {}, {}
         for role in roles:
@@ -531,7 +531,7 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
         require(rows["seed"][0]["finished_ns"] <= min(r[0]["sent_ns"] for k, r in rows.items() if k != "seed"),
                 "workers began before the original atomic seed")
         result = checkpoint = proof = None
-        if len(roles) == 2:
+        if "maintenance" in workers:
             result = command(name, bind_command(paths, plan, name, original_case if name == "backup-writes" else original))
             t = owned.check_ref(custody, case["timings"]["maintenance"])
             require(t == directory / "maintenance-timing.json", "maintenance timer substituted")

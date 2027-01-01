@@ -1,0 +1,221 @@
+// Both banks are immutable and the split is fixed across calls. Start
+// with an all-zero shape, kept together with the same two tables.
+pub fn lookup(
+    left: &[u32],
+    right: &[u32],
+    key: u32,
+    shape: &mut [u32],
+    first: &mut [u16],
+    second: &mut [u16],
+    mask: &mut [u64],
+    work: &mut [u64],
+) -> bool
+    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+    ensures result ==> shape.len() == 2 && work.len() == 2
+    ensures result ==> first.len() == second.len();
+
+example lookup([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
+example lookup(
+    [9],
+    [],
+    9,
+    [0, 0] => [0, 0],
+    [] => [],
+    [] => [],
+    [0] => [1],
+    [0, 0] => [1, 0],
+) == true;
+example lookup(
+    [1],
+    [],
+    1,
+    [0, 0] => [0, 0],
+    [] => [],
+    [] => [],
+    [] => [],
+    [0, 0] => [0, 0],
+) != true;
+
+// Direct buckets for keys with varied low bits. Four 16-bit entries
+// share one word. Keep this state separate from lookup.
+pub fn packed(
+    left: &[u32],
+    right: &[u32],
+    key: u32,
+    shape: &mut [u32],
+    first: &mut [u64],
+    second: &mut [u64],
+    mask: &mut [u64],
+    work: &mut [u64],
+) -> bool
+    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+    ensures result ==> shape.len() == 2 && work.len() == 2
+    ensures result ==> first.len() == second.len();
+
+example packed([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
+example packed(
+    [9],
+    [],
+    9,
+    [0, 0] => [0, 0],
+    [] => [],
+    [] => [],
+    [0] => [1],
+    [0, 0] => [1, 0],
+) == true;
+example packed(
+    [1],
+    [],
+    1,
+    [0, 0] => [0, 0],
+    [] => [],
+    [] => [],
+    [] => [],
+    [0, 0] => [0, 0],
+) != true;
+
+// Both tables must have room for tags followed by 8,192 heads.
+pub fn adaptive(
+    left: &[u32],
+    right: &[u32],
+    key: u32,
+    shape: &mut [u32],
+    first: &mut [u16],
+    second: &mut [u16],
+    mask: &mut [u64],
+    work: &mut [u64],
+) -> bool
+    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+    ensures result ==> shape.len() == 2 && work.len() == 2
+    ensures result ==> first.len() == second.len();
+
+example adaptive([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
+example adaptive(
+    [9],
+    [],
+    9,
+    [0, 0] => [0, 0],
+    [] => [],
+    [] => [],
+    [0] => [0],
+    [0, 0] => [0, 0],
+) == false;
+example adaptive(
+    [1],
+    [],
+    1,
+    [0, 0] => [0, 0],
+    [] => [],
+    [] => [],
+    [] => [],
+    [0, 0] => [0, 0],
+) != true;
+
+// With packed tables, the first request compares during insertion.
+pub fn fused(
+    left: &[u32],
+    right: &[u32],
+    key: u32,
+    shape: &mut [u32],
+    first: &mut [u64],
+    second: &mut [u64],
+    mask: &mut [u64],
+    work: &mut [u64],
+) -> bool
+    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+    ensures result ==> shape.len() == 2 && work.len() == 2
+    ensures result ==> first.len() == second.len();
+
+example fused([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
+example fused(
+    [9],
+    [],
+    9,
+    [0, 0] => [0, 0],
+    [] => [],
+    [] => [],
+    [0] => [1],
+    [0, 0] => [1, 0],
+) == true;
+example fused([1], [], 1, [0, 0] => [0, 0], [] => [], [] => [], [] => [], [0, 0] => [0, 0]) != true;
+
+// Sequential tags followed by block membership masks.
+pub fn tiles(
+    left: &[u32],
+    right: &[u32],
+    key: u32,
+    shape: &mut [u32],
+    first: &mut [u16],
+    second: &mut [u16],
+    mask: &mut [u64],
+    work: &mut [u64],
+) -> bool
+    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+    ensures result ==> shape.len() == 2 && work.len() == 2
+    ensures result ==> first.len() == second.len();
+
+example tiles([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
+example tiles(
+    [9],
+    [],
+    9,
+    [0, 0] => [0, 0],
+    [] => [],
+    [] => [],
+    [0] => [0],
+    [0, 0] => [0, 0],
+) == false;
+example tiles([1], [], 1, [0, 0] => [0, 0], [] => [], [] => [], [] => [], [0, 0] => [0, 0]) != true;
+
+// The retained fingerprint index is immutable after capture.
+pub fn capture(
+    left: &[u32],
+    right: &[u32],
+    key: u32,
+    shape: &mut [u32],
+    first: &mut [u16],
+    second: &mut [u16],
+    mask: &mut [u64],
+    work: &mut [u64],
+) -> bool
+    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+    ensures result ==> shape.len() == 2 && work.len() == 2
+    ensures result ==> first.len() == 50000 && second.len() == 50000;
+
+example capture([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
+
+example capture(
+    [1],
+    [],
+    1,
+    [0, 0] => [0, 0],
+    [] => [],
+    [] => [],
+    [0] => [0],
+    [0, 0] => [0, 0],
+) != true;
+
+pub fn probe(
+    left: &[u32],
+    right: &[u32],
+    key: u32,
+    shape: &[u32],
+    first: &[u16],
+    second: &[u16],
+    mask: &mut [u64],
+    work: &mut [u64],
+) -> bool
+    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+    ensures result ==> shape.len() == 2 && work.len() == 2
+    ensures result ==> first.len() == 50000 && second.len() == 50000;
+
+example probe([], [], 0, [], [], [], [] => [], [] => []) == false;
+example probe([5], [], 5, [0, 0], [], [], [0] => [0], [0, 0] => [0, 0]) == false;
+example probe([7], [], 7, [458753, 458752], [], [], [] => [], [0, 0] => [0, 0]) != true;

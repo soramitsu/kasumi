@@ -56,12 +56,15 @@ impl std::ops::Deref for PhysicalFixture {
 }
 impl PhysicalFixture {
     fn new() -> anyhow::Result<Self> {
+        Self::with_scratch_limit(256 << 30)
+    }
+    fn with_scratch_limit(max_bytes: u64) -> anyhow::Result<Self> {
         let directory = kasumi_store::test_utils::private_tempdir()?;
         let scratch_directory = kasumi_store::test_utils::private_tempdir()?;
         let persistent = kasumi_store::NodeDisk::fixture_config(directory.path().join("node.kv"))?;
         let scratch = kasumi_store::ScratchDiskConfig {
             directory: scratch_directory.path().to_owned(),
-            max_bytes: 256 << 30,
+            max_bytes,
             min_free_bytes: 0,
             file_allocation_policy: kasumi_store::FileAllocationPolicy::new(0).unwrap(),
             native_cache_bytes: 8 << 20,

@@ -1,0 +1,35 @@
+pub fn plan(grid: &[u16], meta: [u32; 8], n: usize, cuts: [usize; 8], info: [u32; 8]) -> usize
+    ensures result < 8
+    ensures info[0] >= 8 ==> result == 0
+    ensures info[0] < 8 ==> result == 3 || result == info[0] as usize
+    ensures info[0] < 8 && (grid.len() != 6144 || n < 2 || n > 4) ==> result == info[0] as usize;
+example plan(
+    [0u16; 6144],
+    [0, 99999, 0, 99999, 0, 0, 0, 0],
+    2,
+    [0, 25000, 0, 100000, 0, 0, 0, 0],
+    [4, 0, 25000, 125000, 25000, 50000, 0, 100000],
+) == 3;
+example plan(
+    [0u16; 1],
+    [0, 99999, 0, 99999, 0, 0, 0, 0],
+    2,
+    [0, 25000, 0, 100000, 0, 0, 0, 0],
+    [4, 0, 25000, 125000, 25000, 50000, 0, 100000],
+) != 3;
+pub fn prepare(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    n: usize,
+    grid: &mut [u16],
+    meta: &mut [u32],
+) -> bool
+    ensures result
+        ==> a.len() == 4
+            && b.len() == 4
+            && n >= 1
+            && n <= 4
+            && grid.len() == 6144
+            && meta.len() == 8;
+example prepare([], [], 2, [] => [], [0u32; 8] => [0u32; 8]) == false;
+example prepare([], [], 0, [] => [], [] => []) != true;

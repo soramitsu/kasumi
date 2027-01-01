@@ -1,6 +1,8 @@
 """Fixed two-worker HA workloads and replay of original installed client replies."""
 import hashlib
+from heapq import merge
 import json
+from operator import itemgetter
 import re
 
 from domain_run import require
@@ -11,12 +13,14 @@ import repeatable_assembly as owned
 # The snapshot workload also crosses OpenRaft's 5,000-entry production policy.
 COUNTS = {"reads-writes": (500, 500), "backup-writes": (1000, 1),
           "snapshot-writes": (5500, 500), "membership-writes": (1000, 1)}
+READERS = {"reads-writes": "read", "snapshot-writes": "snapshot"}
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 
 
 def payload(attempt, scenario, index):
     value = f"{attempt}/{scenario}/{index}"
-    return {"step": index, "sha256": hashlib.sha256(value.encode()).hexdigest()}
+    # Keep the document fields in canonical order for the committed batch digest.
+    return {"sha256": hashlib.sha256(value.encode()).hexdigest(), "step": index}
 
 
 def documents(attempt, scenario):
@@ -28,22 +32,21 @@ def batch(attempt, scenario, index, collection):
     keys = documents(attempt, scenario)
     # Rust serializes MutationBatch and the tagged Put fields in declaration
     # order, and canonicalizes fields of each untyped document body.
-    body = dict(sorted(payload(attempt, scenario, index).items()))
+    body = payload(attempt, scenario, index)
     return {"idempotency_key": f"conc/{keys[0]}/{index}", "operations": [
         {"op": "put", "collection": collection, "id": key, "body": body,
          **({"expected": "absent"} if index == 0 else {})} for key in keys]}
 
 
 def request(attempt, scenario, worker, index, collection):
-    keys = documents(attempt, scenario)
     if worker in ("seed", "write"):
         value = batch(attempt, scenario, index, collection)
         args = ["mutate", json.dumps(value, sort_keys=True, separators=(",", ":"))]
     elif worker == "read":
-        args = ["get", collection, keys[index % 2]]
+        args = ["get", collection, documents(attempt, scenario)[index % 2]]
     else:
         require(worker == "snapshot", "unexpected data worker")
-        read = {"documents": [{"collection": collection, "id": key} for key in keys],
+        read = {"documents": [{"collection": collection, "id": key} for key in documents(attempt, scenario)],
                 "queries": [], "time_bounds": None}
         args = ["read-snapshot", json.dumps(read, sort_keys=True, separators=(",", ":"))]
     return {"id": index, "argv": args, "timeout_ms": 30000}
@@ -61,9 +64,10 @@ def replay_data(attempt, name, collection, incarnation, counts, rows, replies):
     keys = documents(attempt, name)
     writes = {}
     observed = []
-    for worker, count in {"seed": 1, "write": counts[0],
-                          **({"read": counts[1]} if name == "reads-writes" else {}),
-                          **({"snapshot": counts[1]} if name == "snapshot-writes" else {})}.items():
+    clients = {"seed": 1, "write": counts[0]}
+    if name in READERS:
+        clients[READERS[name]] = counts[1]
+    for worker, count in clients.items():
         intervals = rows[worker]
         require(len(intervals) == len(replies[worker]) == count,
                 "shortened, extra or missing native client operations")
@@ -80,8 +84,9 @@ def replay_data(attempt, name, collection, incarnation, counts, rows, replies):
             if worker in {"seed", "write"}:
                 receipt = result["receipt"]
                 revision = receipt["revision"]
-                encoded = json.dumps(batch(attempt, name, i, collection), ensure_ascii=False, separators=(",", ":")).encode()
-                require(result["idempotency_key"] == f"conc/{keys[0]}/{i}"
+                expected = batch(attempt, name, i, collection)
+                encoded = json.dumps(expected, ensure_ascii=False, separators=(",", ":")).encode()
+                require(result["idempotency_key"] == expected["idempotency_key"]
                         and result["request_digest"] == hashlib.sha256(encoded).hexdigest()
                         and type(revision) is int and revision > last_revision and revision > 0
                         and receipt["versions"] == {f"/{collection}/{key}": revision for key in keys},
@@ -132,16 +137,19 @@ def raft_observation(status, incarnation, voters):
     return status
 
 
-def overlap(a, b):
-    return max(a["sent_ns"], b["sent_ns"]) < min(a["finished_ns"], b["finished_ns"])
-
-
 def samples(name, rows):
-    writes = rows["write"]
-    role = {"reads-writes": "read", "snapshot-writes": "snapshot"}.get(name, "maintenance")
-    others = rows[role]
-    require(writes and others and any(overlap(write, item) for write in writes for item in others),
-            "the two original workers never had operations in flight together")
-    ordered = sorted([*writes, *others], key=lambda row: (row["sent_ns"], row["finished_ns"], row["id"]))
-    return [{"sequence": n, "elapsed_ns": row["finished_ns"] - row["sent_ns"], "status": "passed"}
-            for n, row in enumerate(ordered)]
+    # Each worker's validated requests are serial. In start order the first
+    # overlap must involve adjacent requests from different workers.
+    others = rows[READERS.get(name, "maintenance")]
+    ordered = merge(rows["write"], others, key=itemgetter("sent_ns", "finished_ns", "id"))
+    result = []
+    previous_end = None
+    overlap = False
+    for n, row in enumerate(ordered):
+        start, end = row["sent_ns"], row["finished_ns"]
+        if previous_end is not None and start < previous_end:
+            overlap = True
+        previous_end = end
+        result.append({"sequence": n, "elapsed_ns": end - start, "status": "passed"})
+    require(overlap, "the two original workers never had operations in flight together")
+    return result

@@ -389,7 +389,7 @@ async fn feed_memory_cancelled_public_read_retains_admitted_audit_until_completi
     fixture.db.proposals.prepare(&node).unwrap();
     // Background reclamation reads the same store and holds real workspace.
     // Keep its next iteration outside the two exact ownership measurements.
-    let monitor = fixture.db.worker_test_hooks.monitor_iteration.lock().await;
+    let monitor = fixture.db.quiescent_monitor_for_test().await;
     let quiescent = fixture.audit.quiescent_jobs_for_test().await;
     let baseline = node.snapshot();
     let baseline_bytes = without_cache(&fixture);

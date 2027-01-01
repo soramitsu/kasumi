@@ -88,8 +88,15 @@ impl Expected {
             time_bounds: request.time_bounds.clone(),
         })
     }
+    #[cfg(test)]
     pub(super) fn validate(&self, bytes: &[u8], call: &Call) -> Result<(), ClientError> {
-        match self {
+        self.inspect(bytes, call).map(drop)
+    }
+
+    // The token pass has already admitted these immutable bytes. Retain the
+    // checked headers and borrow their bodies until *every* header passes.
+    fn inspect<'a>(&self, bytes: &'a [u8], call: &Call) -> Result<Checked<'a>, ClientError> {
+        let checked = match self {
             Self::Open { ttl_ms } => {
                 let lease: SnapshotLease = serde_json::from_slice(bytes)?;
                 if lease.ttl_ms == 0
@@ -99,6 +106,7 @@ impl Expected {
                 {
                     return Err(invalid("invalid snapshot lease response"));
                 }
+                Checked::Lease(lease)
             }
             Self::Read {
                 points,
@@ -135,21 +143,21 @@ impl Expected {
                     return Err(invalid("snapshot response point count differs"));
                 }
                 // All point headers are checked before any document Value exists.
-                for (raw, expected) in documents.iter().zip(points) {
+                let mut checked_points = Vec::with_capacity(documents.len());
+                for (raw, expected) in documents.into_iter().zip(points) {
                     call.check()?;
                     let point: Point<'_> = serde_json::from_str(raw.get())?;
                     if &point.key != expected {
                         return Err(invalid("snapshot response contains a different point"));
                     }
-                    if let Some(document) = point.document {
-                        let document: Document<'_> = serde_json::from_str(document.get())?;
-                        if document.id != expected.id
+                    if let Some(document) = &point.document
+                        && (document.id != expected.id
                             || document.version == 0
-                            || document.version > outer.revision
-                        {
-                            return Err(invalid("snapshot point body identity differs"));
-                        }
+                            || document.version > outer.revision)
+                    {
+                        return Err(invalid("snapshot point body identity differs"));
                     }
+                    checked_points.push(point);
                 }
                 let results = array(outer.queries, queries.len())?;
                 if results.len() != queries.len() {
@@ -164,7 +172,8 @@ impl Expected {
                 {
                     return Err(invalid("snapshot collection epochs differ"));
                 }
-                for (raw, expected) in results.iter().zip(queries) {
+                let mut checked_queries = Vec::with_capacity(results.len());
+                for (raw, expected) in results.into_iter().zip(queries) {
                     call.check()?;
                     let query: Query<'_> = serde_json::from_str(raw.get())?;
                     if query.revision != outer.revision || query.cursor.is_some() {
@@ -188,18 +197,32 @@ impl Expected {
                     if expected.group_limit.is_none() && !aggregates.is_empty() {
                         return Err(invalid("unexpected snapshot aggregates"));
                     }
-                    let mut ids = BTreeSet::new();
+                    let mut checked_rows = Vec::with_capacity(rows.len());
                     for raw in rows {
-                        let row: Row<'_> = serde_json::from_str(raw.get())?;
+                        call.check()?;
+                        checked_rows.push(serde_json::from_str::<Row<'_>>(raw.get())?);
+                    }
+                    let mut ids = BTreeSet::new();
+                    for row in &checked_rows {
                         if row.id.is_empty()
                             || row.version == 0
                             || row.version > outer.revision
                             || row.version > data_epoch
-                            || !ids.insert(row.id)
+                            || !ids.insert(&row.id)
                         {
                             return Err(invalid("invalid or duplicate snapshot query row"));
                         }
                     }
+                    checked_queries.push(CheckedQuery {
+                        rows: checked_rows,
+                        aggregates,
+                    });
+                }
+                Checked::Read {
+                    outer,
+                    epochs,
+                    points: checked_points,
+                    queries: checked_queries,
                 }
             }
             Self::Scan {
@@ -217,30 +240,57 @@ impl Expected {
                     return Err(invalid("snapshot scan changed its original scope"));
                 }
                 let rows = array(outer.documents, *limit)?;
-                let mut previous = after.as_deref().unwrap_or("").to_owned();
-                for raw in &rows {
+                let mut documents = Vec::with_capacity(rows.len());
+                for raw in rows {
                     call.check()?;
                     let document: Document<'_> = serde_json::from_str(raw.get())?;
+                    let previous = documents
+                        .last()
+                        .map(|doc: &Document<'_>| doc.id.as_str())
+                        .or(after.as_deref())
+                        .unwrap_or("");
                     if document.version == 0
                         || document.version > outer.data_epoch
-                        || document.id <= previous
+                        || document.id.as_str() <= previous
                     {
                         return Err(invalid("snapshot scan IDs are not strictly increasing"));
                     }
-                    previous = document.id;
+                    documents.push(document);
                 }
-                if let Some(next) = outer.next_after_id
-                    && (rows.is_empty() || next != previous)
+                if let Some(next) = &outer.next_after_id
+                    && documents.last().map(|doc| &doc.id) != Some(next)
                 {
                     return Err(invalid(
                         "snapshot scan continuation is not its last returned ID",
                     ));
                 }
+                Checked::Scan { outer, documents }
             }
-        }
-        call.check()
+        };
+        call.check()?;
+        Ok(checked)
     }
 }
+
+struct CheckedQuery<'a> {
+    rows: Vec<Row<'a>>,
+    aggregates: Vec<&'a RawValue>,
+}
+
+enum Checked<'a> {
+    Lease(SnapshotLease),
+    Read {
+        outer: ReadOuter<'a>,
+        epochs: BTreeMap<String, u64>,
+        points: Vec<Point<'a>>,
+        queries: Vec<CheckedQuery<'a>>,
+    },
+    Scan {
+        outer: ScanOuter<'a>,
+        documents: Vec<Document<'a>>,
+    },
+}
+
 pub(crate) enum Decoded {
     Lease(SnapshotLease),
     Read(kasumi_types::SnapshotReadResponse),
@@ -248,37 +298,30 @@ pub(crate) enum Decoded {
 }
 impl Expected {
     pub(super) fn decode(&self, bytes: &[u8], call: &Call) -> Result<Decoded, ClientError> {
-        // Inspect all identities, counts and revisions before constructing any
-        // document or aggregate Value. The underlying admitted bytes are immutable.
-        self.validate(bytes, call)?;
-        match self {
-            Self::Open { .. } => Ok(Decoded::Lease(serde_json::from_slice(bytes)?)),
-            Self::Read {
-                points, queries, ..
+        match self.inspect(bytes, call)? {
+            Checked::Lease(lease) => Ok(Decoded::Lease(lease)),
+            Checked::Read {
+                outer,
+                epochs,
+                points,
+                queries,
             } => {
-                let outer: ReadOuter<'_> = serde_json::from_slice(bytes)?;
-                let mut documents = Vec::new();
-                for raw in array(outer.documents, points.len())? {
+                let mut documents = Vec::with_capacity(points.len());
+                for point in points {
                     call.check()?;
-                    let point: Point<'_> = serde_json::from_str(raw.get())?;
                     documents.push(kasumi_types::SnapshotDocument {
                         key: point.key,
                         document: point
                             .document
-                            .map(|raw| decode_document(raw, call))
+                            .map(|doc| decode_document(doc, call))
                             .transpose()?,
                     });
                 }
-                let mut results = Vec::new();
-                for (raw, bound) in array(outer.queries, queries.len())?
-                    .into_iter()
-                    .zip(queries)
-                {
-                    let query: Query<'_> = serde_json::from_str(raw.get())?;
-                    let mut rows = Vec::new();
-                    for raw in array(query.rows, bound.row_limit)? {
+                let mut results = Vec::with_capacity(queries.len());
+                for query in queries {
+                    let mut rows = Vec::with_capacity(query.rows.len());
+                    for row in query.rows {
                         call.check()?;
-                        let row: Row<'_> = serde_json::from_str(raw.get())?;
                         rows.push(kasumi_types::QueryRow {
                             id: row.id,
                             version: row.version,
@@ -286,15 +329,15 @@ impl Expected {
                             score: row.score,
                         });
                     }
-                    let mut aggregates = Vec::new();
-                    for raw in array(query.aggregates, bound.group_limit.unwrap_or(0))? {
+                    let mut aggregates = Vec::with_capacity(query.aggregates.len());
+                    for raw in query.aggregates {
                         aggregates.push(super::tokens::literal(raw.get().as_bytes(), call)?);
                     }
                     results.push(kasumi_types::QueryResponse {
-                        revision: query.revision,
+                        revision: outer.revision,
                         rows,
                         aggregates,
-                        cursor: query.cursor,
+                        cursor: None,
                     });
                 }
                 Ok(Decoded::Read(kasumi_types::SnapshotReadResponse {
@@ -302,18 +345,20 @@ impl Expected {
                     incarnation: outer.incarnation,
                     policy_epoch: outer.policy_epoch,
                     schema_epoch: outer.schema_epoch,
-                    collection_epochs: serde_json::from_str(outer.collection_epochs.get())?,
+                    collection_epochs: epochs,
                     trusted_leader_time_ms: outer.trusted_leader_time_ms,
                     documents,
                     queries: results,
                 }))
             }
-            Self::Scan { limit, .. } => {
-                let outer: ScanOuter<'_> = serde_json::from_slice(bytes)?;
-                let mut documents = Vec::new();
-                for raw in array(outer.documents, *limit)? {
+            Checked::Scan {
+                outer,
+                documents: checked,
+            } => {
+                let mut documents = Vec::with_capacity(checked.len());
+                for document in checked {
                     call.check()?;
-                    documents.push(decode_document(raw, call)?);
+                    documents.push(decode_document(document, call)?);
                 }
                 Ok(Decoded::Scan(kasumi_types::SnapshotScanPage {
                     snapshot: outer.snapshot,
@@ -326,8 +371,10 @@ impl Expected {
         }
     }
 }
-fn decode_document(raw: &RawValue, call: &Call) -> Result<kasumi_types::Document, ClientError> {
-    let document: Document<'_> = serde_json::from_str(raw.get())?;
+fn decode_document(
+    document: Document<'_>,
+    call: &Call,
+) -> Result<kasumi_types::Document, ClientError> {
     Ok(kasumi_types::Document {
         id: document.id,
         version: document.version,
@@ -370,7 +417,7 @@ struct ReadOuter<'a> {
 struct Point<'a> {
     key: DocumentKey,
     #[serde(borrow)]
-    document: Option<&'a RawValue>,
+    document: Option<Document<'a>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1,0 +1,395 @@
+fn width(x: u64) -> u64
+    ensures result == digits(x as int, 64)
+    ensures result <= 64
+{
+    let mut n = x;
+    let mut count: u64 = 0;
+    while n > 0
+        invariant count <= 64
+        invariant count + digits(n as int, 64 - count) == digits(x as int, 64)
+        decreases n
+    {
+        if count == 64 {
+            return 64;
+        }
+        n = n / 2;
+        count += 1;
+    }
+    count
+}
+
+pub fn rebuild(before: u64, after: u64, changes: u64) -> bool {
+    after >= 128 && (before < 128 || changes >= after / 4 + (if after % 4 == 0 { 0 } else { 1 }))
+}
+
+pub fn others(mask: u64, size: u64) -> u64 {
+    if size >= 64 { mask ^ 18446744073709551615 } else { mask ^ ((1u64 <<% (size as u32)) -% 1) }
+}
+
+pub fn place(totals: &[u64; 8], known: u64) -> u64 {
+    if known < 8 {
+        return known;
+    }
+    let mut i: u64 = 0;
+    while i < 8
+        invariant i <= 8
+        invariant forall |k in 0..i| totals[k] != 0
+        decreases 8 - i
+    {
+        if totals[i as usize] == 0 {
+            return i;
+        }
+        i = i + 1;
+    }
+    8
+}
+
+// Copies one row and adds its total.
+fn copy(counts: &[u64], table: &mut [u64], row: usize)
+    requires row < 64 && 8 * row + 8 <= counts.len() && 9 * row + 9 <= table.len()
+    ensures forall |k in 0..8| table[9 * row + k] == counts[8 * row + k]
+    ensures forall |k in 0..9 * row| table[k] == old(table)[k]
+    ensures table[9 * row + 8] as int == sum(counts@, 8 * row, 8)
+{
+    let from = (8 * (row as u32)) as usize;
+    let to = (9 * (row as u32)) as usize;
+    if from + 8 > counts.len() || to + 9 > table.len() {
+        return;
+    }
+    let mut c: usize = 0;
+    let mut total: u64 = 0;
+    while c < 8
+        invariant c <= 8 && from == 8 * row && to == 9 * row
+        invariant from + 8 <= counts.len() && to + 9 <= table.len()
+        invariant forall |k in 0..c| table[to + k] == counts[from + k]
+        invariant forall |k in 0..to| table[k] == old(table)[k]
+        invariant total as int == sum(counts@, 8 * row, c as int)
+        decreases 8 - c
+    {
+        let n = counts[from + c];
+        table[to + c] = n;
+        total = total +% n;
+        c = c + 1;
+    }
+    table[to + 8] = total;
+}
+
+pub fn load(counts: &[u64], table: &mut [u64]) -> bool {
+    if counts.len() > 512 || counts.len() % 8 != 0 {
+        return false;
+    }
+    let rows = counts.len() / 8;
+    if table.len() != 9 * rows {
+        return false;
+    }
+    let mut r: usize = 0;
+    while r < rows
+        invariant r <= rows && rows <= 64 && 8 * rows == counts.len() && table.len() == 9 * rows
+        invariant forall |k in 0..8 * r| table[k + k / 8] == counts[k]
+        invariant forall |i in 0..r| table[9 * i + 8] as int == sum(counts@, 8 * i, 8)
+        decreases rows - r
+    {
+        ghost let was = table@;
+        copy(&counts, &mut table, r);
+        proof {
+            kept(was, table@, counts@, r as int);
+            added(table@, counts@, r as int);
+            joined(table@, counts@, r as int);
+            totals(was, table@, counts@, r as int);
+        }
+        r = r + 1;
+    }
+    true
+}
+
+pub fn open(table: &mut [u64], row: u64) -> bool {
+    if row > 63 || table.len() > 576 || 9 * row + 9 > table.len() as u64 {
+        return false;
+    }
+    let base = (9 * (row as u32)) as usize;
+    let mut i = table.len() - 9;
+    while i > base
+        invariant base <= i && i <= table.len() - 9 && base == 9 * row
+        invariant forall |k in 0..i + 9| table[k] == old(table)[k]
+        invariant forall |k in i + 9..table.len()| table[k] == old(table)[k - 9]
+        decreases i
+    {
+        i = i - 1;
+        table[i + 9] = table[i];
+    }
+    let mut c: usize = 0;
+    while c < 9
+        invariant c <= 9 && base == 9 * row && base + 9 <= table.len()
+        invariant forall |k in 0..base| table[k] == old(table)[k]
+        invariant forall |k in 0..c| table[base + k] == 0
+        invariant forall |k in base + 9..table.len()| table[k] == old(table)[k - 9]
+        decreases 9 - c
+    {
+        table[base + c] = 0;
+        c = c + 1;
+    }
+    true
+}
+
+pub fn close(table: &mut [u64], row: u64) -> bool {
+    if row >= 64 || 9 * row + 9 > table.len() as u64 {
+        return false;
+    }
+    let mut i = 9 * row as usize;
+    let end = table.len() - 9;
+    while i < end
+        invariant 9 * row <= i && i <= end && end == table.len() - 9
+        invariant forall |k in 0..9 * row| table[k] == old(table)[k]
+        invariant forall |k in 9 * row..i| table[k] == old(table)[k + 9]
+        invariant forall |k in i..table.len()| table[k] == old(table)[k]
+        decreases end - i
+    {
+        table[i] = table[i + 9];
+        i = i + 1;
+    }
+    true
+}
+
+pub fn add(
+    table: &mut [u64],
+    totals: &mut [u64; 8],
+    ranks: &mut [u8; 8],
+    row: u64,
+    class: u64,
+    rank: u64,
+) -> u8 {
+    if row >= 64 || 9 * row + 9 > table.len() as u64 || class >= 8 {
+        return 0;
+    }
+    let base = 9 * row as usize;
+    let c = class as usize;
+    let total = totals[c];
+    let mut done: u8 = 1;
+    if total == 0 {
+        if rank >= 8 || ranks[7] != 8 {
+            return 0;
+        }
+        seat(&mut ranks, class as u8, rank as usize);
+        done = 3;
+    }
+    let count = table[base + c];
+    let sum = table[base + 8];
+    totals[c] = total +% 1;
+    table[base + c] = count +% 1;
+    table[base + 8] = sum +% 1;
+    done
+}
+
+// Puts a class at its rank. Those from there on move back by one.
+fn seat(ranks: &mut [u8; 8], class: u8, rank: usize)
+    requires rank < 8
+    ensures forall |k in 0..rank| ranks[k] == old(ranks)[k]
+    ensures ranks[rank as int] == class
+    ensures forall |k in rank + 1..8| ranks[k] == old(ranks)[k - 1]
+{
+    let mut i: usize = 7;
+    while i > rank
+        invariant rank <= i && i < 8
+        invariant forall |k in 0..i + 1| ranks[k] == old(ranks)[k]
+        invariant forall |k in i + 1..8| ranks[k] == old(ranks)[k - 1]
+        decreases i
+    {
+        ranks[i] = ranks[i - 1];
+        i = i - 1;
+    }
+    ranks[rank] = class;
+}
+
+// Takes a class from the ranks. Those behind it move up by one.
+fn leave(ranks: &mut [u8; 8], class: u8)
+    requires class < 8
+    ensures forall |k in 0..seated(old(ranks)@, class as int, 8)| ranks[k] == old(ranks)[k]
+    ensures forall |k in 0..7|
+        seated(old(ranks)@, class as int, 8) <= k ==> ranks[k] == old(ranks)[k + 1]
+    ensures seated(old(ranks)@, class as int, 8) < 8 ==> ranks[7] == 8
+{
+    let mut at: usize = 0;
+    while at < 8 && ranks[at] != class
+        invariant at <= 8 && ranks@ == old(ranks)@
+        invariant seated(ranks@, class as int, at as int) == at
+        decreases 8 - at
+    {
+        at = at + 1;
+    }
+    if at >= 8 {
+        return;
+    }
+    proof {
+        found(ranks@, class as int, at as int, 8);
+    }
+    let mut i = at;
+    while i < 7
+        invariant at <= i && i <= 7 && at == seated(old(ranks)@, class as int, 8)
+        invariant forall |k in 0..at| ranks[k] == old(ranks)[k]
+        invariant forall |k in at..i| ranks[k] == old(ranks)[k + 1]
+        invariant forall |k in i..8| ranks[k] == old(ranks)[k]
+        decreases 7 - i
+    {
+        ranks[i] = ranks[i + 1];
+        i = i + 1;
+    }
+    ranks[7] = 8;
+}
+
+pub fn remove(
+    table: &mut [u64],
+    totals: &mut [u64; 8],
+    ranks: &mut [u8; 8],
+    row: u64,
+    class: u64,
+) -> u8 {
+    if row >= 64 || 9 * row + 9 > table.len() as u64 || class >= 8 {
+        return 0;
+    }
+    let base = 9 * row as usize;
+    let c = class as usize;
+    let count = table[base + c];
+    let sum = table[base + 8];
+    let total = totals[c];
+    if count == 0 || sum == 0 || total == 0 {
+        return 0;
+    }
+    table[base + c] = count - 1;
+    table[base + 8] = sum - 1;
+    totals[c] = total - 1;
+    let mut done: u8 = if sum == 1 { 5 } else { 1 };
+    if total == 1 {
+        leave(&mut ranks, class as u8);
+        done = done + 2;
+    }
+    done
+}
+
+pub fn shift(table: &mut [u64], totals: &mut [u64; 8], row: u64, from: u64, to: u64) -> bool {
+    if row >= 64 || 9 * row + 9 > table.len() as u64 || from >= 8 {
+        return false;
+    }
+    let base = 9 * row as usize;
+    let a = from as usize;
+    let count = table[base + a];
+    let total = totals[a];
+    if count == 0 || total < 2 || to >= 8 {
+        return false;
+    }
+    let b = to as usize;
+    let other = table[base + b];
+    let others = totals[b];
+    if others == 0 {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    table[base + a] = count - 1;
+    table[base + b] = other +% 1;
+    totals[a] = total - 1;
+    totals[b] = others +% 1;
+    true
+}
+
+fn both(a: u64, b: u64) -> u64
+    ensures result as int == plus(a as int, b as int)
+{
+    a +% b
+}
+
+pub fn highest(mask: u64) -> u64 {
+    let size = width(mask);
+    if size == 0 { 64 } else { size - 1 }
+}
+
+pub fn fold_row(
+    mask: u64,
+    c0: u64,
+    c1: u64,
+    c2: u64,
+    c3: u64,
+    c4: u64,
+    c5: u64,
+    c6: u64,
+    c7: u64,
+    c8: u64,
+    s0: &mut u64,
+    s1: &mut u64,
+    s2: &mut u64,
+    s3: &mut u64,
+    s4: &mut u64,
+    s5: &mut u64,
+    s6: &mut u64,
+    s7: &mut u64,
+    s8: &mut u64,
+) -> u64 {
+    s0 = s0 +% c0;
+    s1 = s1 +% c1;
+    s2 = s2 +% c2;
+    s3 = s3 +% c3;
+    s4 = s4 +% c4;
+    s5 = s5 +% c5;
+    s6 = s6 +% c6;
+    s7 = s7 +% c7;
+    s8 = s8 +% c8;
+    rest(mask)
+}
+
+// Takes the highest member from a mask.
+fn rest(mask: u64) -> u64
+    ensures result == without(mask)
+{
+    let size = width(mask);
+    if size == 0 { 0 } else { mask ^ (1u64 <<% ((size - 1) as u32)) }
+}
+
+pub fn settle(sums: &[u64; 9], ranks: &[u8; 8], used: u64, bins: &mut [u64; 64]) -> u64 {
+    let end: usize = if used < 8 { used as usize } else { 8 };
+    let mut k: usize = 0;
+    while k < end
+        invariant k <= end && end <= 8
+        invariant forall |i in 0..k| ranks[i] < 8 ==> bins[i] == sums[ranks[i] as int]
+        invariant forall |i in 0..64| i >= k || ranks[i] >= 8 ==> bins[i] == old(bins)[i]
+        decreases end - k
+    {
+        let c = ranks[k] as usize;
+        if c < 8 {
+            bins[k] = sums[c];
+        }
+        k = k + 1;
+    }
+    sums[8]
+}
+
+pub fn fold_class(
+    table: &[[u64; 9]],
+    totals: &[u64; 8],
+    mask: u64,
+    bins: &mut [u64; 64],
+    matched: &mut u64,
+) -> u64 {
+    let size = width(mask);
+    if size == 0 || size > 8 || table.len() > 64 {
+        return 0;
+    }
+    let class = (size - 1) as usize;
+    let mut r: usize = 0;
+    while r < table.len()
+        invariant r <= table.len() && table.len() <= 64 && class < 8
+        invariant forall |i in 0..table.len()| table[i].len() == 9
+        invariant forall |i in 0..r|
+            bins[i] as int == plus(old(bins)[i] as int, table[i][class as int] as int)
+        invariant forall |i in r..64| bins[i] == old(bins)[i]
+        decreases table.len() - r
+    {
+        ghost let was = bins@;
+        bins[r] = both(bins[r], table[r][class]);
+        proof {
+            column(old(bins)@, was, bins@, table@, r as int, class as int);
+        }
+        r = r + 1;
+    }
+    matched = both(matched, totals[class]);
+    mask ^ (1u64 <<% (class as u32))
+}

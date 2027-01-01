@@ -308,6 +308,8 @@ pub fn failure_classes(error: &anyhow::Error) -> Vec<&'static str> {
                 serde_json::error::Category::Data => "json_data",
                 serde_json::error::Category::Eof => "json_eof",
             })
+        } else if cause.is::<kasumi_serving::ThreadPanic>() {
+            Some("task_panicked")
         } else if let Some(error) = cause.downcast_ref::<tokio::task::JoinError>() {
             Some(if error.is_panic() {
                 "task_panicked"
@@ -421,6 +423,12 @@ pub(crate) fn snapshot_failure_class(original: &kasumi_engine::SnapshotFailure) 
             }
             if let Some(error) = error.downcast_ref::<std::io::Error>() {
                 return io_failure_class(error.kind());
+            }
+            if error
+                .chain()
+                .any(|cause| cause.is::<kasumi_serving::ThreadPanic>())
+            {
+                return "task_panicked";
             }
             if let Some(error) = error.downcast_ref::<tokio::task::JoinError>() {
                 return if error.is_panic() {
@@ -736,6 +744,21 @@ mod tests {
             ["json_eof"]
         );
         assert!(failure_classes(&anyhow::Error::new(Opaque)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn independent_worker_panic_stays_classified_through_the_drain() {
+        let jobs = kasumi_serving::BlockingChildren::new("test", 1).unwrap();
+        let job = jobs
+            .start_thread::<(), anyhow::Error>(|| panic!("private"))
+            .unwrap();
+        assert!(job.wait().await.is_err());
+        let error = anyhow::Error::new(jobs.drain().await.unwrap_err());
+        assert_eq!(failure_classes(&error), ["task_panicked"]);
+        assert_eq!(
+            snapshot_failure_class(&kasumi_engine::SnapshotFailure::Source(error)),
+            "task_panicked"
+        );
     }
 
     #[test]

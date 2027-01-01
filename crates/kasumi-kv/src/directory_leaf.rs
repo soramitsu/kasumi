@@ -161,9 +161,14 @@ impl DirectoryReader<'_> {
         let mut depth = 0;
         loop {
             let info = self.load(&mut buffer, root, reference, &bounds)?;
-            let mut at = HEADER_BYTES;
-            let mut selected = 0;
-            for index in 0..info.count {
+            #[cfg(feature = "makoto-directory")]
+            let (start, mut at) = makoto::floor(&buffer.bytes, &info, first.key(), false)
+                .flatten()
+                .map_or((0, HEADER_BYTES), |found| (found.index, found.at));
+            #[cfg(not(feature = "makoto-directory"))]
+            let (start, mut at) = (0, HEADER_BYTES);
+            let mut selected = start;
+            for index in start..info.count {
                 let (entry, end) = page_entry(&buffer.bytes, at, info.used)?;
                 if info.level == 0 && entry.key == first.key() {
                     if info.count > MAX_DIRECTORY_LEAF_RECORDS {

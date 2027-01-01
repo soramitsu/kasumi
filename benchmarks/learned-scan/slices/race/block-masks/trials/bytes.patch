@@ -1,0 +1,917 @@
+--- a/column/src/keycolumn.mkt
++++ b/column/src/keycolumn.mkt
+@@ -59,7 +59,7 @@
+ 
+ // Keep the minimum-XOR reduction and save one tag per key in the same loop.
+ #[inline(always)]
+-fn remember(data: &[u32], tags: &mut [u16], key: u32) -> bool
++fn remember(data: &[u32], tags: &mut [u8], key: u32) -> bool
+     requires data.len() == 256 && tags.len() == 256
+ {
+     if data.len() != 256 || tags.len() != 256 {
+@@ -74,24 +74,24 @@
+         let v = data[i];
+         let d = v ^ key;
+         best = if d < best { d } else { best };
+-        tags[i] = v as% u16;
++        tags[i] = v as% u8;
+         i = i + 1;
+     }
+     best == 0
+ }
+ 
+ #[inline(always)]
+-fn possible(tags: &[u16], key: u16) -> bool
+-    requires tags.len() == 256
++fn possible(tags: &[u8], key: u8) -> bool
++    requires tags.len() == 32
+ {
+-    if tags.len() != 256 {
++    if tags.len() != 32 {
+         return true;
+     }
+-    let mut best = u16::MAX;
++    let mut best = u8::MAX;
+     let mut i = 0usize;
+-    while i < 256
+-        invariant i <= 256
+-        decreases 256 - i
++    while i < 32
++        invariant i <= 32
++        decreases 32 - i
+     {
+         let x = tags[i] ^ key;
+         best = if x < best { x } else { best };
+@@ -106,29 +106,30 @@
+     data: &[u32],
+     base: usize,
+     key: u32,
+-    tags: &mut [u16],
++    tags: &mut [u8],
+     mask: &mut [u64],
+     first: bool,
+ ) -> u64
+     requires data.len() <= 50000 && base <= 50000 && tags.len() >= 50000
+ {
+     let mut reads = 0u64;
+-    let tag = key as% u16;
++    let tag = key as% u8;
++    let width = if first { 256usize } else { 32usize };
+     let mut i = 0usize;
+-    while i + 256 <= data.len()
++    while i + width <= data.len()
+         invariant i <= data.len()
+         decreases data.len() - i
+     {
+         let hit = if first {
+             remember(&data[i..i + 256], &mut tags[i..i + 256], key)
+         } else {
+-            possible(&tags[i..i + 256], tag)
++            possible(&tags[i..i + 32], tag)
+         };
+         if hit {
+             let mut j = i;
+-            while j < i + 256
+-                invariant j <= i + 256
+-                decreases i + 256 - j
++            while j < i + width
++                invariant j <= i + width
++                decreases i + width - j
+             {
+                 if first || tags[j] == tag {
+                     reads = reads +% 1;
+@@ -139,7 +140,7 @@
+                 j = j + 1;
+             }
+         }
+-        i = i + 256;
++        i = i + width;
+     }
+     while i < data.len()
+         invariant i <= data.len()
+@@ -147,7 +148,7 @@
+     {
+         if first {
+             let x = data[i];
+-            tags[i] = x as% u16;
++            tags[i] = x as% u8;
+             if x == key {
+                 set_bit(base + i, &mut mask);
+             }
+@@ -162,69 +163,6 @@
+     reads
+ }
+ 
+-#[inline(always)]
+-fn bucket(x: u32) -> usize
+-    ensures result >= 50000 && result < 58192
+-{
+-    50000 + (((x ^ (x >> 16)) & 8191) as usize)
+-}
+-
+-#[inline(always)]
+-fn link(x: u32, id: usize, table: &mut [u16])
+-    requires id < 50000 && table.len() == 58192
+-{
+-    let h = bucket(x);
+-    table[id] = table[h];
+-    table[h] = (id + 1) as u16;
+-}
+-
+-fn build(data: &[u32], table: &mut [u16])
+-    requires data.len() <= 50000 && table.len() == 58192
+-{
+-    // Check once before the loop so bounds on both head and link stores are explicit.
+-    if data.len() > 50000 || table.len() != 58192 {
+-        return;
+-    }
+-    let mut h = 50000usize;
+-    while h < 58192
+-        invariant h <= 58192
+-        decreases 58192 - h
+-    {
+-        table[h] = 0;
+-        h = h + 1;
+-    }
+-    let mut i = 0usize;
+-    while i + 15 < data.len()
+-        invariant i <= data.len()
+-        decreases data.len() - i
+-    {
+-        link(data[i], i, &mut table);
+-        link(data[i + 1], i + 1, &mut table);
+-        link(data[i + 2], i + 2, &mut table);
+-        link(data[i + 3], i + 3, &mut table);
+-        link(data[i + 4], i + 4, &mut table);
+-        link(data[i + 5], i + 5, &mut table);
+-        link(data[i + 6], i + 6, &mut table);
+-        link(data[i + 7], i + 7, &mut table);
+-        link(data[i + 8], i + 8, &mut table);
+-        link(data[i + 9], i + 9, &mut table);
+-        link(data[i + 10], i + 10, &mut table);
+-        link(data[i + 11], i + 11, &mut table);
+-        link(data[i + 12], i + 12, &mut table);
+-        link(data[i + 13], i + 13, &mut table);
+-        link(data[i + 14], i + 14, &mut table);
+-        link(data[i + 15], i + 15, &mut table);
+-        i = i + 16;
+-    }
+-    while i < data.len()
+-        invariant i <= data.len()
+-        decreases data.len() - i
+-    {
+-        link(data[i], i, &mut table);
+-        i = i + 1;
+-    }
+-}
+-
+ fn reset(mask: &mut [u64], work: &mut [u64])
+     requires work.len() == 2
+ {
+@@ -239,116 +177,26 @@
+     work[0] = 0;
+     work[1] = 0;
+ }
+-
+-// Empty tables scan once. With 50,000 entries per bank, retain tags
+-// during that scan. With 58,192 entries, build folded bucket chains.
+ pub fn lookup(
+     left: &[u32],
+     right: &[u32],
+     key: u32,
+     shape: &mut [u32],
+-    first: &mut [u16],
+-    second: &mut [u16],
++    first: &mut [u8],
++    second: &mut [u8],
+     mask: &mut [u64],
+     work: &mut [u64],
+ ) -> bool {
+-    let ok = select(
+-        &left,
+-        &right,
+-        key,
+-        &mut shape,
+-        &mut first,
+-        &mut second,
+-        &mut mask,
+-        &mut work,
+-        false,
+-    );
+-    ok
+-}
+-
+-// Keep the first scan cheap. A second request promotes the saved tags
+-// into direct chains in the same buffers, without rereading the column.
+-pub fn adaptive(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u16],
+-    second: &mut [u16],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool {
+-    let ok = select(
+-        &left,
+-        &right,
+-        key,
+-        &mut shape,
+-        &mut first,
+-        &mut second,
+-        &mut mask,
+-        &mut work,
+-        true,
+-    );
+-    ok
+-}
+-
+-fn promote(size: usize, table: &mut [u16])
+-    requires size <= 50000 && table.len() == 58192
+-{
+-    if size > 50000 || table.len() != 58192 {
+-        return;
+-    }
+-    let mut heads = [0u16; 8192];
+-    let mut i = 0usize;
+-    while i < size
+-        invariant i <= size
+-        decreases size - i
+-    {
+-        // The tag still contains every bit used to choose the head.
+-        // Only this entry is overwritten, after consuming its tag.
+-        let prior = prepend(table[i] as u32, i, &mut heads);
+-        table[i] = prior as% u16;
+-        i = i + 1;
+-    }
+-    let mut h = 0usize;
+-    while h < 8192
+-        invariant h <= 8192
+-        decreases 8192 - h
+-    {
+-        table[50000 + h] = heads[h];
+-        h = h + 1;
+-    }
+-}
+-
+-fn select(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u16],
+-    second: &mut [u16],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-    adaptive: bool,
+-) -> bool
+-    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+-    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+-    ensures result ==> shape.len() == 2 && work.len() == 2
+-    ensures result ==> first.len() == second.len()
+-{
+     if left.len() > 50000
+         || right.len() > 50000
++        || (first.len() != 50000 && first.len() != 0)
++        || second.len() != first.len()
+         || shape.len() != 2
+-        || (adaptive && first.len() != 58192)
+-        || (first.len() != 0 && first.len() != 50000 && first.len() != 58192)
+-        || first.len() != second.len()
+-        || work.len() != 2 {
++        || work.len() != 2
++        || mask.len() != (left.len() + right.len() + 63) / 64
++        || left.len() + right.len() == 0 {
+         return false;
+     }
+-    let size = left.len() + right.len();
+-    if size == 0 || mask.len() != (size + 63) / 64 {
+-        return false;
+-    }
+     reset(&mut mask, &mut work);
+     if first.len() == 0 {
+         let a = scan(&left, key, 0, &mut mask);
+@@ -356,406 +204,19 @@
+         work[0] = a +% b;
+         return true;
+     }
+-    let fresh = shape[0] == 0 && shape[1] == 0;
+-    if first.len() >= 50000
+-        && second.len() >= 50000
+-        && (first.len() == 50000 || (adaptive && fresh)) {
+-        // Separate tag state from predecessor state, including empty left banks.
+-        let label = if adaptive {
+-            196608u32 + (left.len() as u32)
+-        } else {
+-            65536u32 + (left.len() as u32)
+-        };
+-        if fresh {
+-            shape[0] = label;
+-            shape[1] = right.len() as u32;
+-            work[1] = size as u64;
+-        } else if shape[0] != label || shape[1] as usize != right.len() {
+-            return false;
+-        }
+-        let a = filtered(&left, 0, key, &mut first, &mut mask, fresh);
+-        let b = filtered(&right, left.len(), key, &mut second, &mut mask, fresh);
+-        work[0] = a +% b;
+-        return true;
+-    }
+-    if first.len() != 58192 || second.len() != 58192 {
++    if first.len() != 50000 || second.len() != 50000 {
+         return false;
+     }
+-    if adaptive {
+-        if shape[1] as usize != right.len() {
+-            return false;
+-        }
+-        if shape[0] as usize == 196608 + left.len() {
+-            promote(left.len(), &mut first);
+-            promote(right.len(), &mut second);
+-            // Each tag is read once and replaced by a predecessor.
+-            work[1] = size as u64;
+-            shape[0] = 262144u32 + (left.len() as u32);
+-        } else if shape[0] as usize != 262144 + left.len() {
+-            return false;
+-        }
+-    } else if fresh {
+-        build(&left, &mut first);
+-        build(&right, &mut second);
++    let fresh = shape[0] == 0 && shape[1] == 0;
++    if fresh {
+         shape[0] = left.len() as u32;
+         shape[1] = right.len() as u32;
+-        work[1] = size as u64;
++        work[1] = (left.len() + right.len()) as u64;
+     } else if shape[0] as usize != left.len() || shape[1] as usize != right.len() {
+         return false;
+     }
+-
+-    let h = if adaptive { 50000 + direct_bucket(key) } else { bucket(key) };
+-    let mut a = first[h] as usize;
+-    let mut b = second[h] as usize;
+-    let mut reads = 0u64;
+-    while a != 0 || b != 0
+-        invariant a <= 65535 && b <= 65535
+-        decreases a + b
+-    {
+-        if a > left.len() || b > right.len() {
+-            return false;
+-        }
+-        if a != 0 {
+-            let p = first[a - 1] as usize;
+-            if p >= a {
+-                return false;
+-            }
+-            if left[a - 1] == key {
+-                set_bit(a - 1, &mut mask);
+-            }
+-            reads = reads +% 1;
+-            a = p;
+-        }
+-        if b != 0 {
+-            let p = second[b - 1] as usize;
+-            if p >= b {
+-                return false;
+-            }
+-            if right[b - 1] == key {
+-                set_bit(left.len() + b - 1, &mut mask);
+-            }
+-            reads = reads +% 1;
+-            b = p;
+-        }
+-    }
+-    work[0] = reads;
+-    true
+-}
+-
+-// Use the low bits directly for unstructured keys. Collisions increase
+-// traversal cost but cannot remove a match.
+-#[inline(always)]
+-fn direct_bucket(x: u32) -> usize
+-    ensures result < 8192
+-{
+-    (x & 8191) as usize
+-}
+-
+-#[inline(always)]
+-fn prepend(x: u32, id: usize, heads: &mut [u16]) -> u64
+-    requires id < 50000 && heads.len() == 8192
+-{
+-    let h = direct_bucket(x);
+-    let prev = heads[h];
+-    heads[h] = (id + 1) as u16;
+-    prev as u64
+-}
+-
+-fn build_packed(data: &[u32], table: &mut [u64])
+-    requires data.len() <= 50000 && table.len() == 14548
+-{
+-    if data.len() > 50000 || table.len() != 14548 {
+-        return;
+-    }
+-    let mut heads = [0u16; 8192];
+-    // Preserve insertion order even when adjacent keys collide. Delay the
+-    // sequential stores until all 16 head updates have finished.
+-    let mut j = 0usize;
+-    while j + 3 < 12500 && 4 * j + 15 < data.len()
+-        invariant j <= 12500
+-        decreases 12500 - j
+-    {
+-        let i = 4 * j;
+-        let a0 = prepend(data[i], i, &mut heads);
+-        let a1 = prepend(data[i + 1], i + 1, &mut heads);
+-        let a2 = prepend(data[i + 2], i + 2, &mut heads);
+-        let a3 = prepend(data[i + 3], i + 3, &mut heads);
+-        let a4 = prepend(data[i + 4], i + 4, &mut heads);
+-        let a5 = prepend(data[i + 5], i + 5, &mut heads);
+-        let a6 = prepend(data[i + 6], i + 6, &mut heads);
+-        let a7 = prepend(data[i + 7], i + 7, &mut heads);
+-        let a8 = prepend(data[i + 8], i + 8, &mut heads);
+-        let a9 = prepend(data[i + 9], i + 9, &mut heads);
+-        let a10 = prepend(data[i + 10], i + 10, &mut heads);
+-        let a11 = prepend(data[i + 11], i + 11, &mut heads);
+-        let a12 = prepend(data[i + 12], i + 12, &mut heads);
+-        let a13 = prepend(data[i + 13], i + 13, &mut heads);
+-        let a14 = prepend(data[i + 14], i + 14, &mut heads);
+-        let a15 = prepend(data[i + 15], i + 15, &mut heads);
+-        table[j] = a0 | (a1 <<% 16) | (a2 <<% 32) | (a3 <<% 48);
+-        table[j + 1] = a4 | (a5 <<% 16) | (a6 <<% 32) | (a7 <<% 48);
+-        table[j + 2] = a8 | (a9 <<% 16) | (a10 <<% 32) | (a11 <<% 48);
+-        table[j + 3] = a12 | (a13 <<% 16) | (a14 <<% 32) | (a15 <<% 48);
+-        j = j + 4;
+-    }
+-    while j < 12500 && 4 * j < data.len()
+-        invariant j <= 12500
+-        decreases 12500 - j
+-    {
+-        let mut k = 0usize;
+-        let mut word = 0u64;
+-        while k < 4 && 4 * j + k < data.len()
+-            invariant k <= 4
+-            decreases 4 - k
+-        {
+-            let p = prepend(data[4 * j + k], 4 * j + k, &mut heads);
+-            word = word | (p <<% ((16 * k) as u32));
+-            k = k + 1;
+-        }
+-        table[j] = word;
+-        j = j + 1;
+-    }
+-    save_heads(&heads, &mut table);
+-}
+-
+-fn save_heads(heads: &[u16], table: &mut [u64])
+-    requires heads.len() == 8192 && table.len() == 14548
+-{
+-    // The last 2,048 words keep the heads for subsequent requests.
+-    let mut h = 0usize;
+-    while h < 2048
+-        invariant h <= 2048
+-        decreases 2048 - h
+-    {
+-        let i = 4 * h;
+-        table[12500 + h] = (heads[i] as u64)
+-            | ((heads[i + 1] as u64) <<% 16)
+-            | ((heads[i + 2] as u64) <<% 32)
+-            | ((heads[i + 3] as u64) <<% 48);
+-        h = h + 1;
+-    }
+-}
+-
+-// The source values serve both the bucket updates and the initial
+-// predicate. Check groups of four before emitting individual bits.
+-#[inline(always)]
+-fn record_four(
+-    data: &[u32],
+-    at: usize,
+-    key: u32,
+-    base: usize,
+-    heads: &mut [u16],
+-    mask: &mut [u64],
+-) -> u64
+-    requires data.len() <= 50000 && at <= 49996 && at + 4 <= data.len()
+-    requires heads.len() == 8192 && base <= 50000
+-{
+-    let x = data[at];
+-    let y = data[at + 1];
+-    let z = data[at + 2];
+-    let w = data[at + 3];
+-    let a = prepend(x, at, &mut heads);
+-    let b = prepend(y, at + 1, &mut heads);
+-    let c = prepend(z, at + 2, &mut heads);
+-    let d = prepend(w, at + 3, &mut heads);
+-    if x == key || y == key || z == key || w == key {
+-        if x == key {
+-            set_bit(base + at, &mut mask);
+-        }
+-        if y == key {
+-            set_bit(base + at + 1, &mut mask);
+-        }
+-        if z == key {
+-            set_bit(base + at + 2, &mut mask);
+-        }
+-        if w == key {
+-            set_bit(base + at + 3, &mut mask);
+-        }
+-    }
+-    a | (b <<% 16) | (c <<% 32) | (d <<% 48)
+-}
+-
+-fn build_first(data: &[u32], key: u32, base: usize, table: &mut [u64], mask: &mut [u64])
+-    requires data.len() <= 50000 && base <= 50000 && table.len() == 14548
+-{
+-    if data.len() > 50000 || table.len() != 14548 {
+-        return;
+-    }
+-    let mut heads = [0u16; 8192];
+-    let mut j = 0usize;
+-    while j + 3 < 12500 && 4 * j + 15 < data.len()
+-        invariant j <= 12500
+-        decreases 12500 - j
+-    {
+-        let i = 4 * j;
+-        let a = record_four(&data, i, key, base, &mut heads, &mut mask);
+-        let b = record_four(&data, i + 4, key, base, &mut heads, &mut mask);
+-        let c = record_four(&data, i + 8, key, base, &mut heads, &mut mask);
+-        let d = record_four(&data, i + 12, key, base, &mut heads, &mut mask);
+-        table[j] = a;
+-        table[j + 1] = b;
+-        table[j + 2] = c;
+-        table[j + 3] = d;
+-        j = j + 4;
+-    }
+-    while j < 12500 && 4 * j < data.len()
+-        invariant j <= 12500
+-        decreases 12500 - j
+-    {
+-        let mut k = 0usize;
+-        let mut word = 0u64;
+-        while k < 4 && 4 * j + k < data.len()
+-            invariant k <= 4
+-            decreases 4 - k
+-        {
+-            let v = data[4 * j + k];
+-            let p = prepend(v, 4 * j + k, &mut heads);
+-            if v == key {
+-                set_bit(base + 4 * j + k, &mut mask);
+-            }
+-            word = word | (p <<% ((16 * k) as u32));
+-            k = k + 1;
+-        }
+-        table[j] = word;
+-        j = j + 1;
+-    }
+-    save_heads(&heads, &mut table);
+-}
+-
+-#[inline(always)]
+-fn get_link(table: &[u64], i: usize) -> usize
+-    ensures result <= 65535
+-{
+-    if i / 4 < table.len() {
+-        ((table[i / 4] >> ((i % 4 * 16) as u32)) & 65535) as% usize
+-    } else {
+-        0usize
+-    }
+-}
+-
+-// With no workspace, perform a one-off scan. With two tables, charge a
+-// single streaming build on the first call. Recheck every collision.
+-pub fn packed(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u64],
+-    second: &mut [u64],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool {
+-    if left.len() > 50000
+-        || right.len() > 50000
+-        || shape.len() != 2
+-        || (first.len() != 0 && first.len() != 14548)
+-        || first.len() != second.len()
+-        || work.len() != 2 {
+-        return false;
+-    }
+-    let size = left.len() + right.len();
+-    if size == 0 || mask.len() != (size + 63) / 64 {
+-        return false;
+-    }
+-    reset(&mut mask, &mut work);
+-    if first.len() == 0 {
+-        let a = scan(&left, key, 0, &mut mask);
+-        let b = scan(&right, key, left.len(), &mut mask);
+-        work[0] = a +% b;
+-        return true;
+-    }
+-    if first.len() != 14548 || second.len() != 14548 {
+-        return false;
+-    }
+-    if shape[0] == 0 && shape[1] == 0 {
+-        build_packed(&left, &mut first);
+-        build_packed(&right, &mut second);
+-        shape[0] = 131072u32 + (left.len() as u32);
+-        shape[1] = right.len() as u32;
+-        work[1] = size as u64;
+-    } else if shape[0] as usize != 131072 + left.len() || shape[1] as usize != right.len() {
+-        return false;
+-    }
+-
+-    let h = direct_bucket(key);
+-    let mut a = get_link(&first, 50000 + h);
+-    let mut b = get_link(&second, 50000 + h);
+-    let mut reads = 0u64;
+-    while a != 0 || b != 0
+-        invariant a <= 65535 && b <= 65535
+-        decreases a + b
+-    {
+-        if a > left.len() || b > right.len() {
+-            return false;
+-        }
+-        if a != 0 {
+-            let p = get_link(&first, a - 1);
+-            if p >= a {
+-                return false;
+-            }
+-            if left[a - 1] == key {
+-                set_bit(a - 1, &mut mask);
+-            }
+-            reads = reads +% 1;
+-            a = p;
+-        }
+-        if b != 0 {
+-            let p = get_link(&second, b - 1);
+-            if p >= b {
+-                return false;
+-            }
+-            if right[b - 1] == key {
+-                set_bit(left.len() + b - 1, &mut mask);
+-            }
+-            reads = reads +% 1;
+-            b = p;
+-        }
+-    }
+-    work[0] = reads;
++    let a = filtered(&left, 0, key, &mut first, &mut mask, fresh);
++    let b = filtered(&right, left.len(), key, &mut second, &mut mask, fresh);
++    work[0] = a +% b;
+     true
+ }
+-
+-// Build the same packed tables and emit the first bitmap as each key
+-// is read. A warm table is interchangeable with one built by packed.
+-pub fn fused(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u64],
+-    second: &mut [u64],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool {
+-    if shape.len() != 2 || shape[0] != 0 || shape[1] != 0 || first.len() == 0 {
+-        let ok = packed(
+-            &left,
+-            &right,
+-            key,
+-            &mut shape,
+-            &mut first,
+-            &mut second,
+-            &mut mask,
+-            &mut work,
+-        );
+-        return ok;
+-    }
+-    if left.len() > 50000
+-        || right.len() > 50000
+-        || first.len() != 14548
+-        || second.len() != 14548
+-        || work.len() != 2 {
+-        return false;
+-    }
+-    let size = left.len() + right.len();
+-    if size == 0 || mask.len() != (size + 63) / 64 {
+-        return false;
+-    }
+-    reset(&mut mask, &mut work);
+-    build_first(&left, key, 0, &mut first, &mut mask);
+-    build_first(&right, key, left.len(), &mut second, &mut mask);
+-    shape[0] = 131072u32 + (left.len() as u32);
+-    shape[1] = right.len() as u32;
+-    work[1] = size as u64;
+-    true
+-}
+--- a/column/src/keycolumn.spec.mkt
++++ b/column/src/keycolumn.spec.mkt
+@@ -5,8 +5,8 @@
+     right: &[u32],
+     key: u32,
+     shape: &mut [u32],
+-    first: &mut [u16],
+-    second: &mut [u16],
++    first: &mut [u8],
++    second: &mut [u8],
+     mask: &mut [u64],
+     work: &mut [u64],
+ ) -> bool
+@@ -14,7 +14,6 @@
+     ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+     ensures result ==> shape.len() == 2 && work.len() == 2
+     ensures result ==> first.len() == second.len();
+-
+ example lookup([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
+ example lookup(
+     [9],
+@@ -36,109 +35,3 @@
+     [] => [],
+     [0, 0] => [0, 0],
+ ) != true;
+-
+-// Direct buckets for keys with varied low bits. Four 16-bit entries
+-// share one word. Keep this state separate from lookup.
+-pub fn packed(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u64],
+-    second: &mut [u64],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool
+-    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+-    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+-    ensures result ==> shape.len() == 2 && work.len() == 2
+-    ensures result ==> first.len() == second.len();
+-
+-example packed([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
+-example packed(
+-    [9],
+-    [],
+-    9,
+-    [0, 0] => [0, 0],
+-    [] => [],
+-    [] => [],
+-    [0] => [1],
+-    [0, 0] => [1, 0],
+-) == true;
+-example packed(
+-    [1],
+-    [],
+-    1,
+-    [0, 0] => [0, 0],
+-    [] => [],
+-    [] => [],
+-    [] => [],
+-    [0, 0] => [0, 0],
+-) != true;
+-
+-// Both tables must have room for tags followed by 8,192 heads.
+-pub fn adaptive(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u16],
+-    second: &mut [u16],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool
+-    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+-    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+-    ensures result ==> shape.len() == 2 && work.len() == 2
+-    ensures result ==> first.len() == second.len();
+-
+-example adaptive([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
+-example adaptive(
+-    [9],
+-    [],
+-    9,
+-    [0, 0] => [0, 0],
+-    [] => [],
+-    [] => [],
+-    [0] => [0],
+-    [0, 0] => [0, 0],
+-) == false;
+-example adaptive(
+-    [1],
+-    [],
+-    1,
+-    [0, 0] => [0, 0],
+-    [] => [],
+-    [] => [],
+-    [] => [],
+-    [0, 0] => [0, 0],
+-) != true;
+-
+-// With packed tables, the first request compares during insertion.
+-pub fn fused(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u64],
+-    second: &mut [u64],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool
+-    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+-    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+-    ensures result ==> shape.len() == 2 && work.len() == 2
+-    ensures result ==> first.len() == second.len();
+-
+-example fused([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
+-example fused(
+-    [9],
+-    [],
+-    9,
+-    [0, 0] => [0, 0],
+-    [] => [],
+-    [] => [],
+-    [0] => [1],
+-    [0, 0] => [1, 0],
+-) == true;
+-example fused([1], [], 1, [0, 0] => [0, 0], [] => [], [] => [], [] => [], [0, 0] => [0, 0]) != true;
+--- a/race/column/src/main.mkt
++++ b/race/column/src/main.mkt
+@@ -1625,8 +1625,8 @@
+     tail: &[[u32; 4]],
+     xs: &mut [u32],
+     ys: &mut [u32],
+-    first: &mut [u16],
+-    second: &mut [u16],
++    first: &mut [u8],
++    second: &mut [u8],
+     packed_a: &mut [u64],
+     packed_b: &mut [u64],
+     queries: &[[u32; 8]],
+@@ -1664,43 +1664,7 @@
+                 w = w + 1;
+             }
+         }
+-        let ok = if layout >= 10 {
+-            let found = keycolumn::fused(
+-                &xs,
+-                &ys,
+-                key,
+-                &mut state,
+-                &mut packed_a,
+-                &mut packed_b,
+-                &mut mask,
+-                &mut work,
+-            );
+-            found
+-        } else if layout >= 8 {
+-            let found = keycolumn::adaptive(
+-                &xs,
+-                &ys,
+-                key,
+-                &mut state,
+-                &mut first,
+-                &mut second,
+-                &mut mask,
+-                &mut work,
+-            );
+-            found
+-        } else if packed_a.len() != 0 {
+-            let found = keycolumn::packed(
+-                &xs,
+-                &ys,
+-                key,
+-                &mut state,
+-                &mut packed_a,
+-                &mut packed_b,
+-                &mut mask,
+-                &mut work,
+-            );
+-            found
+-        } else {
++        let ok = if layout >= 0 {
+             let found = keycolumn::lookup(
+                 &xs,
+                 &ys,
+@@ -1712,6 +1676,8 @@
+                 &mut work,
+             );
+             found
++        } else {
++            false
+         };
+         if !ok {
+             return false;
+@@ -1761,8 +1727,8 @@
+     let mut tail = [[0u32; 4]; 50000];
+     let mut xs = [0u32; 50000];
+     let mut ys = [0u32; 50000];
+-    let mut first = [u16::MAX; 58192];
+-    let mut second = [u16::MAX; 58192];
++    let mut first = [u8::MAX; 58192];
++    let mut second = [u8::MAX; 58192];
+     let copy = mode % 2 == 1;
+     let mut packed_a = [u64::MAX; 14548];
+     let mut packed_b = [u64::MAX; 14548];

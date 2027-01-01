@@ -1,0 +1,28 @@
+pub fn eligible(total: u64) -> u8 {
+    if total >= 64 { 1 } else { 0 }
+}
+
+// Above this cutoff the saturating product covers every u64 length.
+pub fn posting(length: u64, total: u64) -> u8 {
+    if total > 1152921504606846975 {
+        return 1;
+    }
+    if length <= 16 * total { 1 } else { 0 }
+}
+
+// For a positive length, (length - 1) / total is the rounded-up
+// spacing minus one. Decline a spacing greater than 16.
+pub fn lookahead(length: u64, total: u64) -> u64 {
+    if total == 0 || length == 0 {
+        return 0;
+    }
+    let gap = (length - 1) / total;
+    if gap >= 16 {
+        return 0;
+    }
+    2 * (1 + gap)
+}
+
+pub fn pair(left: u64, right: u64) -> u8 {
+    if left >= 64 && right >= 64 { 1 } else { 0 }
+}

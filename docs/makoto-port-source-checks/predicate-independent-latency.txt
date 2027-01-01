@@ -1,0 +1,48 @@
+# 0 kernel symbols, load: 96.04 117.98 106.75
+LATENCY one_eq longest time between two reads of the flag 0.4 us (median of 15, at read 15), peak heap 1198, charged 12815121
+LATENCY one_in_256 longest time between two reads of the flag 7.7 us (median of 15, at read 3), peak heap 21928, charged 13154257
+LATENCY eq_x_255 longest time between two reads of the flag 10.9 us (median of 15, at read 1), peak heap 40848, charged 13944768
+LATENCY in_256_x_255_ints longest time between two reads of the flag 2073.0 us (median of 15, at read 4), peak heap 3031528, charged 101615808
+LATENCY in_256_x_255_16_places longest time between two reads of the flag 42482.8 us (median of 15, at read 4), peak heap 3501544, charged 101615808
+LATENCY in_256_x_255_last_long longest time between two reads of the flag 2094.2 us (median of 15, at read 4), peak heap 3033568, charged 101615808
+LATENCY in_256_x_255_texts longest time between two reads of the flag 1868.2 us (median of 15, at read 4), peak heap 3553768, charged 89604288
+# 3 kernel symbols, load: 99.08 118.25 106.91
+LATENCY one_eq longest time between two reads of the flag 0.5 us (median of 15, at read 4), peak heap 1198, charged 12815121
+LATENCY one_in_256 longest time between two reads of the flag 31.5 us (median of 15, at read 3), peak heap 21928, charged 13154257
+LATENCY eq_x_255 longest time between two reads of the flag 32.0 us (median of 15, at read 4), peak heap 63328, charged 13944768
+LATENCY in_256_x_255_ints longest time between two reads of the flag 8324.1 us (median of 15, at read 4), peak heap 4400352, charged 101615808
+LATENCY in_256_x_255_16_places longest time between two reads of the flag 64006.9 us (median of 15, at read 4), peak heap 4870368, charged 101615808
+LATENCY in_256_x_255_last_long longest time between two reads of the flag 14207.7 us (median of 15, at read 4), peak heap 3074352, charged 101615808
+LATENCY in_256_x_255_texts longest time between two reads of the flag 1969.6 us (median of 15, at read 4), peak heap 3788608, charged 89604288
+# 0 kernel symbols, load: 99.08 118.25 106.91
+LATENCY one_eq longest time between two reads of the flag 0.3 us (median of 15, at read 15), peak heap 1198, charged 12815121
+LATENCY one_in_256 longest time between two reads of the flag 7.8 us (median of 15, at read 3), peak heap 21928, charged 13154257
+LATENCY eq_x_255 longest time between two reads of the flag 10.3 us (median of 15, at read 1), peak heap 40848, charged 13944768
+LATENCY in_256_x_255_ints longest time between two reads of the flag 2091.5 us (median of 15, at read 4), peak heap 3031528, charged 101615808
+LATENCY in_256_x_255_16_places longest time between two reads of the flag 15162.6 us (median of 15, at read 1), peak heap 3501544, charged 101615808
+LATENCY in_256_x_255_last_long longest time between two reads of the flag 2089.3 us (median of 15, at read 4), peak heap 3033568, charged 101615808
+LATENCY in_256_x_255_texts longest time between two reads of the flag 1873.8 us (median of 15, at read 4), peak heap 3553768, charged 89604288
+# 3 kernel symbols, load: 99.08 118.25 106.91
+LATENCY one_eq longest time between two reads of the flag 0.4 us (median of 15, at read 15), peak heap 1198, charged 12815121
+LATENCY one_in_256 longest time between two reads of the flag 31.8 us (median of 15, at read 3), peak heap 21928, charged 13154257
+LATENCY eq_x_255 longest time between two reads of the flag 32.2 us (median of 15, at read 4), peak heap 63328, charged 13944768
+LATENCY in_256_x_255_ints longest time between two reads of the flag 8274.3 us (median of 15, at read 4), peak heap 4400352, charged 101615808
+LATENCY in_256_x_255_16_places longest time between two reads of the flag 53315.0 us (median of 15, at read 4), peak heap 4870368, charged 101615808
+LATENCY in_256_x_255_last_long longest time between two reads of the flag 24647.2 us (median of 15, at read 4), peak heap 3074352, charged 101615808
+LATENCY in_256_x_255_texts longest time between two reads of the flag 1926.6 us (median of 15, at read 4), peak heap 3788608, charged 89604288
+# 0 kernel symbols, load: 98.19 117.75 106.80
+LATENCY one_eq longest time between two reads of the flag 0.3 us (median of 15, at read 15), peak heap 1198, charged 12815121
+LATENCY one_in_256 longest time between two reads of the flag 7.5 us (median of 15, at read 3), peak heap 21928, charged 13154257
+LATENCY eq_x_255 longest time between two reads of the flag 10.5 us (median of 15, at read 1), peak heap 40848, charged 13944768
+LATENCY in_256_x_255_ints longest time between two reads of the flag 2035.0 us (median of 15, at read 4), peak heap 3031528, charged 101615808
+LATENCY in_256_x_255_16_places longest time between two reads of the flag 26259.4 us (median of 15, at read 4), peak heap 3501544, charged 101615808
+LATENCY in_256_x_255_last_long longest time between two reads of the flag 2092.0 us (median of 15, at read 4), peak heap 3033568, charged 101615808
+LATENCY in_256_x_255_texts longest time between two reads of the flag 3898.3 us (median of 15, at read 4), peak heap 3553768, charged 89604288
+# 3 kernel symbols, load: 98.19 117.75 106.80
+LATENCY one_eq longest time between two reads of the flag 0.4 us (median of 15, at read 4), peak heap 1198, charged 12815121
+LATENCY one_in_256 longest time between two reads of the flag 31.3 us (median of 15, at read 3), peak heap 21928, charged 13154257
+LATENCY eq_x_255 longest time between two reads of the flag 32.0 us (median of 15, at read 4), peak heap 63328, charged 13944768
+LATENCY in_256_x_255_ints longest time between two reads of the flag 8220.6 us (median of 15, at read 4), peak heap 4400352, charged 101615808
+LATENCY in_256_x_255_16_places longest time between two reads of the flag 44047.8 us (median of 15, at read 4), peak heap 4870368, charged 101615808
+LATENCY in_256_x_255_last_long longest time between two reads of the flag 10434.2 us (median of 15, at read 4), peak heap 3074352, charged 101615808
+LATENCY in_256_x_255_texts longest time between two reads of the flag 1948.4 us (median of 15, at read 4), peak heap 3788608, charged 89604288

@@ -1,7 +1,7 @@
 //! Admitted public outputs and directory-only decisions for the Core facade.
 use super::*;
-use crate::core::{AdmittedValue, CommittedPosition, ScanDirection};
-use crate::directory::ReverseLeafCursor;
+use crate::core::{AdmittedValue, CommittedPosition, ScanDirection, ScanLeaf};
+use crate::directory::{ForwardLeafCursor, ReverseLeafCursor};
 use std::ops::{Bound, RangeBounds};
 
 fn check_scan_bounds(lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> Result<(), CoreError> {
@@ -14,6 +14,14 @@ fn check_scan_bounds(lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> Result<(), Cor
         }
     }
     Ok(())
+}
+
+fn scan_lower(lower: Bound<&[u8]>) -> (&[u8], bool) {
+    match lower {
+        Bound::Included(key) => (key, false),
+        Bound::Excluded(key) => (key, true),
+        Bound::Unbounded => (&[], false),
+    }
 }
 
 fn scan_upper(upper: Bound<&[u8]>) -> (&[u8], bool) {
@@ -63,6 +71,29 @@ impl DiskState {
             }))
     }
 
+    /// A caller that already proved the table on this pinned root needs only
+    /// the row's own descent. Otherwise prove the table first, sharing pages
+    /// between both lookups when no proof about this root can be kept.
+    fn point_row(
+        &mut self,
+        root: DirectoryRoot,
+        table: &str,
+        key: &[u8],
+        table_verified: bool,
+    ) -> Result<Option<DirectoryValue>, CoreError> {
+        if !table_verified {
+            if !self.recent_table.enabled {
+                return DirectoryReader::new(&self.pages, self.owner.admission.clone())
+                    .get_row(root, table, key);
+            }
+            if !self.table_at(root, table, None)? {
+                return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
+            }
+        }
+        DirectoryReader::new(&self.pages, self.owner.admission.clone())
+            .get(root, DirectoryKey::row(table, key))
+    }
+
     pub(crate) fn get_admitted(
         &mut self,
         pin: &SnapshotPin,
@@ -70,13 +101,20 @@ impl DiskState {
         key: &[u8],
         max_value_bytes: usize,
     ) -> Result<Option<AdmittedValue>, CoreError> {
+        self.get_in_table(pin, table, key, max_value_bytes, false)
+    }
+
+    pub(crate) fn get_in_table(
+        &mut self,
+        pin: &SnapshotPin,
+        table: &str,
+        key: &[u8],
+        max_value_bytes: usize,
+        table_verified: bool,
+    ) -> Result<Option<AdmittedValue>, CoreError> {
         self.run(|state| {
             let root = state.check_snapshot(pin)?;
-            if !state.table_at(root, table, None)? {
-                return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
-            }
-            let reader = DirectoryReader::new(&state.pages, state.owner.admission.clone());
-            match reader.get(root, DirectoryKey::row(table, key))? {
+            match state.point_row(root, table, key, table_verified)? {
                 None => Ok(None),
                 Some(DirectoryValue::Row { value, .. }) => state
                     .value_admitted(value, table, key, max_value_bytes)
@@ -94,7 +132,7 @@ impl DiskState {
         &mut self,
         root: DirectoryRoot,
         table: &str,
-        workspace: Option<&mut crate::directory::DirectoryReadWorkspace>,
+        workspace: Option<&mut crate::directory::PreparedDirectory>,
     ) -> Result<bool, CoreError> {
         let proof = &mut self.recent_table;
         if proof.root == Some(root) && table.as_bytes() == &proof.name[..proof.len] {
@@ -103,7 +141,7 @@ impl DiskState {
         let reader = DirectoryReader::new(&self.pages, self.owner.admission.clone());
         let marker = DirectoryKey::table(table);
         let exists = match workspace {
-            Some(ws) => reader.get_with_workspace(root, marker, ws)?,
+            Some(ws) => ws.get(&reader, root, marker)?,
             None => reader.get(root, marker)?,
         }
         .is_some();
@@ -128,11 +166,10 @@ impl DiskState {
             return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
         }
         let reader = DirectoryReader::new(&self.pages, self.owner.admission.clone());
-        match reader.get_with_workspace(
-            root,
-            DirectoryKey::row(table, key),
-            &mut workspace.directory,
-        )? {
+        match workspace
+            .directory
+            .get(&reader, root, DirectoryKey::row(table, key))?
+        {
             None => Ok(None),
             Some(DirectoryValue::Row { value, .. }) => Ok(Some(value)),
             Some(DirectoryValue::Table { .. }) => Err(CoreError::new(
@@ -186,11 +223,7 @@ impl DiskState {
     ) -> Result<bool, CoreError> {
         self.run(|state| {
             let root = state.check_snapshot(pin)?;
-            if !state.table_at(root, table, None)? {
-                return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
-            }
-            let reader = DirectoryReader::new(&state.pages, state.owner.admission.clone());
-            match reader.get(root, DirectoryKey::row(table, key))? {
+            match state.point_row(root, table, key, false)? {
                 None => Ok(false),
                 Some(DirectoryValue::Row { .. }) => Ok(true),
                 Some(DirectoryValue::Table { .. }) => Err(CoreError::new(
@@ -209,7 +242,6 @@ impl DiskState {
         upper: Bound<&[u8]>,
         direction: ScanDirection,
     ) -> Result<Option<DirectoryRecord>, CoreError> {
-        use Bound::{Excluded, Included, Unbounded};
         check_scan_bounds(lower, upper)?;
         let root = self.check_snapshot(pin)?;
         if !self.table_at(root, table, None)? {
@@ -218,15 +250,8 @@ impl DiskState {
         let reader = DirectoryReader::new(&self.pages, self.owner.admission.clone());
         let record = match direction {
             ScanDirection::Ascending => {
-                let key = match lower {
-                    Included(key) | Excluded(key) => key,
-                    Unbounded => &[],
-                };
-                reader.next(
-                    root,
-                    DirectoryKey::row(table, key),
-                    matches!(lower, Excluded(_)),
-                )?
+                let (key, exclusive) = scan_lower(lower);
+                reader.next(root, DirectoryKey::row(table, key), exclusive)?
             }
             ScanDirection::Descending => {
                 let (key, exclusive) = scan_upper(upper);
@@ -256,22 +281,42 @@ impl DiskState {
         })
     }
 
-    pub(crate) fn next_descending(
+    pub(crate) fn next_in_leaf(
         &mut self,
         pin: &SnapshotPin,
         table: &str,
         lower: Bound<&[u8]>,
         upper: Bound<&[u8]>,
         max_value_bytes: usize,
-        leaf: &mut ReverseLeafCursor,
+        leaf: ScanLeaf<'_>,
     ) -> Result<Option<(AdmittedValue, AdmittedValue)>, CoreError> {
         self.run(|state| {
             let root = state.check_snapshot(pin)?;
-            let reader = DirectoryReader::new(&state.pages, state.owner.admission.clone());
-            let (start, exclusive) = scan_upper(upper);
-            let Some((key, value)) =
-                leaf.next(&reader, root, DirectoryKey::row(table, start), exclusive)?
-            else {
+            let next = match leaf {
+                ScanLeaf::Ascending(slot) => {
+                    // Ascending ranges open lazily. The validated marker is
+                    // good for the lifetime of this exact pinned root.
+                    let leaf = match slot {
+                        Some(leaf) => leaf,
+                        None => {
+                            check_scan_bounds(lower, upper)?;
+                            if !state.table_at(root, table, None)? {
+                                return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
+                            }
+                            slot.insert(ForwardLeafCursor::new(&state.owner.admission)?)
+                        }
+                    };
+                    let reader = DirectoryReader::new(&state.pages, state.owner.admission.clone());
+                    let (start, exclusive) = scan_lower(lower);
+                    leaf.next(&reader, root, DirectoryKey::row(table, start), exclusive)?
+                }
+                ScanLeaf::Descending(leaf) => {
+                    let reader = DirectoryReader::new(&state.pages, state.owner.admission.clone());
+                    let (start, exclusive) = scan_upper(upper);
+                    leaf.next(&reader, root, DirectoryKey::row(table, start), exclusive)?
+                }
+            };
+            let Some((key, value)) = next else {
                 return Ok(None);
             };
             let Some(row) = key

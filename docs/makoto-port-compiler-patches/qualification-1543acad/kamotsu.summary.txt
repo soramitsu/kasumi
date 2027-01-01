@@ -1,0 +1,91 @@
+start Thu Dec 24 02:17:19 JST 2026 src       87 files  2:17  up 6 days, 16:09, 5 users, load averages: 216.73 202.80 233.63
+02:17:19 gate: 36 GiB free
+build exit 0 Thu Dec 24 02:18:56 JST 2026 1.8G
+amount_arithmetic exit 0 3s | test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0. | 
+binary_input exit 0 7s | test result: ok. 7 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 3. | 
+big_integer_proofs exit 0 12s | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10 | 
+build_history exit 0 12s | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11 | 
+byte_loops exit 0 8s | test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6. | 
+byte_count exit 0 21s | test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19 | 
+checked_cast exit 0 2s | test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1. | 
+byte_order exit 0 17s | test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16 | 
+checked_sum exit 0 4s | test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2. | 
+classroom exit 0 4s | test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2. | 
+codec exit 0 4s | test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 3. | 
+bounds exit 0 49s | test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4 | 
+compiler_contracts exit 0 2s | test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1. | 
+constant_tables exit 0 1s | test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0. | 
+bigint exit 0 52s | test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 49 | 
+core_golden exit 0 2s | test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0. | 
+declared_references exit 0 2s | test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1 | 
+compat_labels exit 0 19s | test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17 | 
+crc_loop exit 0 10s | test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8 | 
+directional_copy exit 0 5s | test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4. | 
+divrem exit 0 4s | test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 3. | 
+editable_registry exit 0 6s | test result: ok. 20 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 4 | 
+delimiter_scan exit 0 18s | test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15 | 
+editable_release exit 0 9s | test result: ok. 7 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 8. | 
+fill exit 0 4s | test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 3. | 
+compat exit 0 42s | test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4 | 
+generator exit 0 2s | test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1. | 
+instance_coverage exit 0 2s | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1. | 
+iroha_pasta_generator exit 0 1s | test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0. | 
+kernel_recheck exit 0 2s | test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0. | 
+editable_updates exit 0 20s | test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1 | 
+lean_full_state exit 0 2s | test result: ok. 7 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 1. | 
+gate exit 0 28s | test result: ok. 3 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 2 | 
+host exit 0 61s | test result: ok. 16 passed; 0 failed; 15 ignored; 0 measured; 0 filtered out; finished in  | 
+linked_countdown exit 0 37s | test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 36 | 
+lock exit 0 3s | test result: ok. 2 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 1. | 
+linked_operations exit 0 3s | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2. | 
+mask exit 0 5s | test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 4. | 
+native_induction exit 0 2s | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1. | 
+ledger exit 0 75s | test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 73 | 
+native_records exit 0 69s | test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1. | 
+manifest_profile exit 0 92s | test result: ok. 7 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 91 | 
+order exit 0 24s | test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1. | 
+norito exit 0 28s | test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2. | 
+package_plan exit 0 3s | test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1 | 
+performance exit 0 1s | test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0. | 
+predicate_reuse exit 0 3s | test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1. | 
+parallel_loops exit 0 8s | test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6 | 
+projected_calls exit 0 2s | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0. | 
+range_checks exit 0 7s | test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4 | 
+reviews exit 0 3s | test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1 | 
+replace_and_approval exit 0 16s | test result: ok. 10 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 1 | 
+scalar_text_boundaries exit 0 9s | test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4. | 
+scripts exit 0 2s | test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0. | 
+native_proofs exit 0 138s | test result: ok. 26 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in  | 
+semantic_depth exit 0 3s | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0. | 
+search exit 0 6s | test result: ok. 3 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 4. | 
+services_core exit 0 4s | test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0 | 
+learn exit 0 209s | test result: ok. 183 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in  | 
+services_digests exit 101 5s | test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished i | test s2_22_the_01_suite_keeps_its_core_digests ... FAILED;error: test failed, to rerun pass `-p kamotsu --test services_digests`;error: 1 target failed:;
+services_env exit 0 7s | test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 4. | 
+services_native_arguments exit 0 3s | test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0. | 
+services_reserve exit 0 5s | test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1. | 
+services_gate exit 0 42s | test result: ok. 3 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 35 | 
+services_tcp exit 0 4s | test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0. | 
+services_wording exit 0 3s | test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0. | 
+sha256_block exit 0 8s | test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2 | 
+shared_witnesses exit 0 4s | test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1. | 
+signed_product exit 0 3s | test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1. | 
+slice_compare exit 0 25s | test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22 | 
+slice_sum exit 0 5s | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2. | 
+soundness exit 0 25s | test result: ok. 7 passed; 0 failed; 19 ignored; 0 measured; 0 filtered out; finished in 1 | 
+source_bundles exit 0 4s | test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0. | 
+source_libraries exit 0 3s | test result: ok. 6 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0. | 
+services_soundness exit 0 127s | test result: ok. 50 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 1 | 
+spec_casts exit 0 4s | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0. | 
+superoptimize exit 0 7s | test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2. | 
+test_coverage exit 0 3s | test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0. | 
+toolchain_inventory exit 0 1s | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0. | 
+source_updates exit 0 30s | test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2 | 
+transfer exit 0 12s | test result: ok. 3 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 7. | 
+utf8_words exit 0 5s | test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2. | 
+word_order exit 0 7s | test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4. | 
+uint_arithmetic exit 101 236s | test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished i | test uint_division_proofs_reject_wrong_carries_and_guards ... FAILED;test uint_callers_can_use_the_integer_meaning ... FAILED;error: test failed, to rerun pass `-p kamotsu --test uint_arithmetic`;error: 1 target failed:;
+carried_std exit 0 748s | test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 74 | 
+services_acceptance exit 0 1185s | test result: ok. 46 passed; 0 failed; 18 ignored; 0 measured; 0 filtered out; finished in  | 
+services_std exit 0 1180s | test result: ok. 20 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1 | 
+finished Thu Dec 24 02:43:45 JST 2026  2:43  up 6 days, 16:35, 5 users, load averages: 68.59 73.15 106.26 56 GiB free

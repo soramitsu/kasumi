@@ -3434,6 +3434,8 @@ impl AdminClientConfig {
         let client = reqwest::Client::builder()
             .use_preconfigured_tls(tls)
             .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .http2_prior_knowledge()
             .timeout(std::time::Duration::from_secs(30))
             .build()?;
@@ -4485,7 +4487,7 @@ mod tests {
 mod lifecycle_tests {
     // Each fixture runs real replicas concurrently. Serialize separate fixtures
     // so unrelated storage/TLS bootstrap storms do not consume their test deadlines.
-    static LIFECYCLE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(super) static LIFECYCLE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     use super::*;
     use axum::{
         Json, Router,
@@ -4559,12 +4561,25 @@ mod lifecycle_tests {
     }
 
     fn certificate_files(dir: &Path) -> (TlsFiles, Vec<u8>) {
-        let rcgen::CertifiedKey { cert, signing_key } =
+        save_certificate(dir, "server", crate::tls::fixture_identity().unwrap())
+    }
+
+    fn external_certificate_files(dir: &Path) -> (TlsFiles, Vec<u8>) {
+        let identity =
             rcgen::generate_simple_self_signed(vec!["localhost".into(), "127.0.0.1".into()])
                 .unwrap();
+        save_certificate(dir, "external", identity)
+    }
+
+    fn save_certificate(
+        dir: &Path,
+        name: &str,
+        identity: rcgen::CertifiedKey<rcgen::KeyPair>,
+    ) -> (TlsFiles, Vec<u8>) {
+        let rcgen::CertifiedKey { cert, signing_key } = identity;
         let files = TlsFiles {
-            certificate: dir.join("server.pem"),
-            private_key: dir.join("server-key.pem"),
+            certificate: dir.join(format!("{name}.pem")),
+            private_key: dir.join(format!("{name}-key.pem")),
         };
         let pem = cert.pem().into_bytes();
         std::fs::write(&files.certificate, &pem).unwrap();
@@ -4675,12 +4690,7 @@ mod lifecycle_tests {
                 Arc::new(FixtureAudit),
                 notices.clone(),
             ));
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .http1_only()
-                .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
-                .build()
-                .unwrap();
+            let client = crate::tls::fixture_http1_client(&pem).build().unwrap();
             let response = tokio::spawn(async move {
                 client
                     .post(endpoint)
@@ -5149,6 +5159,7 @@ mod lifecycle_tests {
      {
         let dir = kasumi_store::test_utils::private_tempdir().unwrap();
         let (files, pem) = certificate_files(dir.path());
+        let (external, _) = external_certificate_files(dir.path());
         let mock_socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let transit_endpoint = format!(
             "https://localhost:{}",
@@ -5160,8 +5171,7 @@ mod lifecycle_tests {
         let (mock_stop, mock_shutdown) = watch::channel(false);
         let mock = tokio::spawn(tls::serve_tls(
             mock_socket,
-            kasumi_transport::server_config(&files.load().unwrap(), ClientAuthentication::OAuth)
-                .unwrap(),
+            kasumi_transport::external_service_fixture(&external.load().unwrap()).unwrap(),
             router,
             ListenerLimits::default(),
             Arc::new(FixtureAudit),
@@ -5197,7 +5207,7 @@ mod lifecycle_tests {
         ) {
             let transit = transit.transit_mut().unwrap();
             transit.endpoint = transit_endpoint.clone();
-            transit.ca_certificate = files.certificate.clone();
+            transit.ca_certificate = external.certificate.clone();
         }
         let context = RequestContext {
             authorization: kasumi_types::RequestAuthorization::service_identity(),
@@ -5206,10 +5216,7 @@ mod lifecycle_tests {
             scopes: BTreeSet::from([Action::Read, Action::Write, Action::Admin, Action::Audit]),
             request_id: uuid::Uuid::new_v4().to_string(),
         };
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .min_tls_version(reqwest::tls::Version::TLS_1_3)
-            .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        let client = crate::tls::fixture_client(&pem, None)
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
@@ -5775,7 +5782,7 @@ mod lifecycle_tests {
         .unwrap();
         fixture_stage!("prepared cluster storage");
         let storage = cluster_storage.storage.clone();
-        let (mock_files, _) = certificate_files(dir.path());
+        let (mock_files, _) = external_certificate_files(dir.path());
         fixture_stage!("binding mock KMS listener");
         let mock_socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
         fixture_stage!("bound mock KMS listener");
@@ -5785,11 +5792,8 @@ mod lifecycle_tests {
         );
         let (mock_stop, mock_shutdown) = watch::channel(false);
         let mock_socket = mock_socket.into_std().unwrap();
-        let mock_tls = kasumi_transport::server_config(
-            &mock_files.load().unwrap(),
-            ClientAuthentication::OAuth,
-        )
-        .unwrap();
+        let mock_tls =
+            kasumi_transport::external_service_fixture(&mock_files.load().unwrap()).unwrap();
         let mock_router = Router::new()
             .route("/v1/transit/{*operation}", post(transit))
             .route(
@@ -5826,7 +5830,7 @@ mod lifecycle_tests {
             rcgen::KeyUsagePurpose::CrlSign,
             rcgen::KeyUsagePurpose::DigitalSignature,
         ];
-        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let ca_cert = ca_params.self_signed(&ca_key).unwrap();
         let issuer = rcgen::Issuer::new(ca_params, ca_key);
         let ca_path = dir.path().join("cluster-ca.pem");
@@ -5847,7 +5851,7 @@ mod lifecycle_tests {
                 rcgen::ExtendedKeyUsagePurpose::ClientAuth,
             ];
             params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-            let key = rcgen::KeyPair::generate().unwrap();
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
             let cert = params.signed_by(&key, &issuer).unwrap();
             let identity = TlsFiles {
                 certificate: dir.path().join(format!("node{node}.pem")),
@@ -7288,8 +7292,8 @@ mod lifecycle_tests {
             fixture_operation(|| recovery.drain_serving_targets(&managers, &stops)).await;
         // The terminal three-node recovery has already proved every voter
         // confirmed and the restored document is readable. A final
-        // confirmation may still leave one timed-out call response in local
-        // custody; require its exact shutdown diagnostic. Other fixture modes
+        // confirmation or Complete may leave one late response in local
+        // custody. Require its exact joined diagnostic. Other fixture modes
         // and all other shutdown issues remain failures.
         assert!(
             target_drain_failures.len() <= usize::from(canonical),
@@ -7315,31 +7319,57 @@ mod lifecycle_tests {
                 issue.instance(),
                 issue.error()
             );
-            issue
+            let joined = issue
                 .error()
                 .downcast_ref::<crate::target_runtime::TargetCallFailure>()
-                .expect("joined diagnostic retains its admitted cell")
-                .with_original(|original| {
-                    match original.expect("joined target call retains its original error") {
-                        kasumi_engine::SnapshotFailure::Operation(operation) => {
-                            assert_eq!(operation.code, kasumi_types::ErrorCode::Unavailable);
-                            assert_eq!(operation.message, "backup verification deadline expired");
-                        }
-                        kasumi_engine::SnapshotFailure::Source(source) => {
-                            let outer: &(dyn std::error::Error + Send + Sync) = source.as_ref();
-                            let Some(kasumi_client::ClientError::LocalDeadline(deadline)) =
-                                outer.downcast_ref::<kasumi_client::ClientError>()
-                            else {
-                                panic!("expected a locally measured recovery deadline: {source:?}");
-                            };
-                            assert_eq!(
-                                deadline.reason(),
-                                "installed recovery operation deadline elapsed"
-                            );
-                        }
-                        other => panic!("unexpected joined target call error: {other:?}"),
+                .expect("joined diagnostic retains its admitted cell");
+            assert!(!joined.unresolved_custody());
+            let marker = joined.marker().code;
+            joined.with_report(|report| {
+                let report = report.expect("joined target call retains its report");
+                assert!(report.body_returned() && report.future_disposal_returned());
+                assert!(!report.has_output() && !report.output_disposal_returned());
+                assert!(report.dispatch_error().is_none() && report.cleanup().is_none());
+                match report
+                    .original()
+                    .expect("joined target call retains its original error")
+                {
+                    kasumi_engine::SnapshotFailure::Operation(operation) => {
+                        assert_eq!(operation.code, kasumi_types::ErrorCode::Unavailable);
+                        assert_eq!(operation.message, "backup verification deadline expired");
                     }
-                });
+                    kasumi_engine::SnapshotFailure::Source(source) => {
+                        let outer: &(dyn std::error::Error + Send + Sync) = source.as_ref();
+                        if let Some(closed) = outer
+                            .downcast_ref::<crate::target_phase_runtime::InactiveTargetCallback>(
+                        ) {
+                            let (phase, command_id) = closed
+                                .operation()
+                                .expect("expected a verified operation, not a request read");
+                            assert_eq!(phase, kasumi_types::LifecyclePhase::Complete);
+                            assert_eq!(marker, kasumi_types::ErrorCode::UnknownOutcome);
+                            // A closed callback says nothing about the effect. Match it
+                            // independently to the committed fact on every restored voter.
+                            assert_eq!(activation_facts.len(), 3);
+                            for execution in &activation_facts {
+                                let fact = execution.completion.as_ref().unwrap();
+                                assert_eq!(fact.completion_intent.request.command_id, command_id);
+                            }
+                            return;
+                        }
+                        let Some(kasumi_client::ClientError::LocalDeadline(deadline)) =
+                            outer.downcast_ref::<kasumi_client::ClientError>()
+                        else {
+                            panic!("expected a locally measured recovery deadline: {source:?}");
+                        };
+                        assert_eq!(
+                            deadline.reason(),
+                            "installed recovery operation deadline elapsed"
+                        );
+                    }
+                    other => panic!("unexpected joined target call error: {other:?}"),
+                }
+            });
         }
         for (index, task) in tasks.into_iter().enumerate() {
             let draining = std::time::Instant::now();

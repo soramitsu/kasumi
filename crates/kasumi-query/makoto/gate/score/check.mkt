@@ -1,0 +1,123 @@
+// Hold the route fixed. On queries where it calls for sampling, price
+// the address-blind model instead. Separately find the fastest possible
+// executor available through these four routes, without selection cost.
+fn opportunities(t: &[[u64; 15]], c: &[[u64; 15]], s: usize) -> bool
+    uses io
+    requires t.len() == c.len() && (t.len() == 16 || t.len() == 128)
+{
+    let mut total = 0u64;
+    let mut ceiling = 0u64;
+    let mut picked = 0u64;
+    let mut attainable = 0u64;
+    let mut rule_total = 0u64;
+    let mut all_best = 0u64;
+    let mut read = [0u64; 7];
+    let mut skip = [0u64; 7];
+    let mut i = 0usize;
+    while i < t.len()
+        invariant i <= t.len()
+        decreases t.len() - i
+    {
+        let v = t[i];
+        let x = c[i];
+        if x[2] >= 8 || x[3] >= 8 || x[4] >= 8 || x[5] >= 8 || x[8] >= 4 || x[14] < 1 || x[14] > 4 {
+            return false;
+        }
+        let gate = v[4 + (x[2] as usize)];
+        let blind = v[4 + (x[3] as usize)];
+        let always = v[4 + (x[4] as usize)];
+        let rule = v[4 + (x[5] as usize)];
+        let direct = if x[14] == 1 { v[7] } else { v[8] };
+        let candidates = [always, blind, direct, rule];
+        if gate != candidates[x[8] as usize] {
+            return false;
+        }
+        let mut ideal = always;
+        let mut j = 1usize;
+        while j < 4
+            invariant j <= 4
+            decreases 4 - j
+        {
+            if candidates[j] < ideal {
+                ideal = candidates[j];
+            }
+            j = j + 1;
+        }
+        let fastest = v[4 + winner(v)];
+        attainable = attainable +% flag(ideal == fastest);
+        picked = picked +% flag(gate == fastest);
+        ceiling = ceiling +% ideal;
+        all_best = all_best +% fastest;
+        total = total +% gate;
+        rule_total = rule_total +% rule;
+        let mut group = if x[8] == 0 { read } else { skip };
+        group[0] = group[0] +% 1;
+        group[1] = group[1] +% flag(x[4] != x[3]);
+        group[2] = group[2] +% flag(always < blind);
+        group[3] = group[3] +% flag(always > blind);
+        group[4] = group[4] +% always;
+        group[5] = group[5] +% blind;
+        group[6] = group[6] +% gate;
+        if x[8] == 0 {
+            read = group;
+        } else {
+            skip = group;
+        }
+        i = i + 1;
+    }
+    print_uint(s as u64);
+    column(t.len() as u64);
+    column(picked);
+    column(attainable);
+    column(total);
+    column(rule_total);
+    column(ceiling);
+    column(all_best);
+    columns(&read);
+    columns(&skip);
+    println();
+    true
+}
+fn main() -> u8
+    uses env, fs, io
+{
+    let mut bytes = [0u8; 32768];
+    let mut times = [[0u64; 15]; 128];
+    let mut choices = [[0u64; 15]; 128];
+    let first = read_panel(1, &mut bytes);
+    if first == 0 || first > 32768 {
+        return 2;
+    }
+    let ok = parse(&bytes[0..first], &mut times, false);
+    if !ok {
+        return 3;
+    }
+    let second = read_panel(2, &mut bytes);
+    if second == 0 || second > 32768 {
+        return 4;
+    }
+    let good = parse(&bytes[0..second], &mut choices, true);
+    if !good {
+        return 5;
+    }
+    print_str(
+        "scenario,queries,fastest,attainable,gate_ns,work_ns,best_route_ns,best_any_ns,sampled,changed,helped,hurt,always_ns,blind_ns,chosen_ns,skipped,skipped_changed,skipped_helped,skipped_hurt,skipped_always_ns,skipped_blind_ns,skipped_chosen_ns",
+    );
+    println();
+    let mut i = 0usize;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        let ok = opportunities(&times[16 * i..16 * i + 16], &choices[16 * i..16 * i + 16], 12 + i);
+        if !ok {
+            return 6;
+        }
+        i = i + 1;
+    }
+    let pooled = opportunities(&times, &choices, 99);
+    if !pooled {
+        return 7;
+    }
+    0
+}

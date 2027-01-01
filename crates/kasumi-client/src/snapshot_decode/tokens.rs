@@ -2,6 +2,33 @@
 use super::resources::{Call, exhausted, invalid};
 use crate::ClientError;
 
+const CHECK_INTERVAL: usize = 1024;
+
+fn plain_string_prefix(input: &[u8]) -> usize {
+    const ONES: u64 = u64::from_ne_bytes([1; 8]);
+    let mut rest = input;
+    while let Some((chunk, tail)) = rest.split_first_chunk::<8>() {
+        let word = u64::from_ne_bytes(*chunk);
+        // Subtraction sets the high bit for bytes below the threshold.
+        // XOR turns a quote or backslash into a zero byte.
+        let below = |bytes: u64, limit: u64| bytes.wrapping_sub(ONES * limit) & !bytes;
+        let stops = below(word, 32)
+            | below(word ^ u64::from_ne_bytes([b'"'; 8]), 1)
+            | below(word ^ u64::from_ne_bytes([b'\\'; 8]), 1);
+        if stops & (ONES << 7) != 0 {
+            break;
+        }
+        rest = tail;
+    }
+    // Borrows can mark neighboring bytes. Find the exact stop in the
+    // suspect word or short tail in input order, independent of endianness.
+    input.len() - rest.len()
+        + rest
+            .iter()
+            .position(|b| matches!(b, 0..=31 | b'"' | b'\\'))
+            .unwrap_or(rest.len())
+}
+
 struct Scan<'a> {
     input: &'a [u8],
     index: usize,
@@ -77,7 +104,7 @@ impl Scan<'_> {
         if self.index > self.input.len() {
             return Err(invalid("truncated snapshot JSON"));
         }
-        if old / 1024 != self.index / 1024 {
+        if old / CHECK_INTERVAL != self.index / CHECK_INTERVAL {
             self.call.check()?;
         }
         Ok(())
@@ -123,7 +150,7 @@ impl Scan<'_> {
     fn value(&mut self, depth: usize) -> Result<(), ClientError> {
         self.node()?;
         match self.peek() {
-            Some(b'"') => self.string(),
+            Some(b'"') => self.string().map(drop),
             Some(b'n') => self.literal(b"null"),
             Some(b't') => self.literal(b"true"),
             Some(b'f') => self.literal(b"false"),
@@ -173,7 +200,7 @@ impl Scan<'_> {
         }
         Ok(result)
     }
-    fn string(&mut self) -> Result<(), ClientError> {
+    fn string(&mut self) -> Result<usize, ClientError> {
         self.byte(b'"')?;
         let mut decoded = 0usize;
         loop {
@@ -215,8 +242,23 @@ impl Scan<'_> {
                 }
                 Some(0..=31) | None => return Err(invalid("invalid JSON string")),
                 Some(_) => {
-                    self.advance(1)?;
-                    1
+                    // Ordinary UTF-8 bytes cost one decoded byte each. Stop
+                    // before an escape, quote or control and at the next
+                    // cancellation check. Near either budget use the original
+                    // single-byte path so the first failure is unchanged.
+                    let remaining = &self.input[self.index..];
+                    let window = remaining
+                        .len()
+                        .min(CHECK_INTERVAL - self.index % CHECK_INTERVAL);
+                    let count = if self.call.limits.max_string_bytes - decoded >= window
+                        && self.call.limits.max_decoded_bytes - self.charge >= window as u64 * 8
+                    {
+                        plain_string_prefix(&remaining[..window])
+                    } else {
+                        1
+                    };
+                    self.advance(count)?;
+                    count
                 }
             };
             decoded = decoded.checked_add(bytes).ok_or_else(exhausted)?;
@@ -225,7 +267,7 @@ impl Scan<'_> {
             }
             self.charge((bytes as u64) * 8)?;
         }
-        Ok(())
+        Ok(decoded)
     }
     fn number(&mut self) -> Result<(), ClientError> {
         let start = self.index;
@@ -297,8 +339,16 @@ pub(crate) fn literal(input: &[u8], call: &Call) -> Result<serde_json::Value, Cl
 impl Scan<'_> {
     fn decoded_string(&mut self) -> Result<String, ClientError> {
         let start = self.index;
-        self.string()?;
-        Ok(serde_json::from_slice(&self.input[start..self.index])?)
+        let decoded = self.string()?;
+        let raw = &self.input[start..self.index];
+        // Every JSON escape consumes more bytes than it produces. A string
+        // of equal length has already been checked and needs no unescaping.
+        if decoded == raw.len() - 2 {
+            let text = std::str::from_utf8(&raw[1..raw.len() - 1])
+                .map_err(|_| invalid("invalid JSON string"))?;
+            return Ok(text.to_owned());
+        }
+        Ok(serde_json::from_slice(raw)?)
     }
     fn build(&mut self, depth: usize) -> Result<serde_json::Value, ClientError> {
         use serde_json::Value;
@@ -417,6 +467,125 @@ mod tests {
         admit(br#"{"x":"\ud83d\ude00","x":-1.25e2}"#, &call).unwrap();
         for input in ["01", "1e", "[1,]", "{\"x\":}", "\"\\ud800\""] {
             assert!(admit(input.as_bytes(), &call).is_err());
+        }
+    }
+
+    fn check_plain_prefix(input: &[u8]) {
+        let expected = input
+            .iter()
+            .position(|&b| b < 32 || b == b'"' || b == b'\\')
+            .unwrap_or(input.len());
+        assert_eq!(plain_string_prefix(input), expected, "{input:?}");
+    }
+
+    #[test]
+    fn plain_prefix_matches_scalar_for_every_byte_and_lane() {
+        for lane in 0..8 {
+            let mut input = [b' '; 25];
+            input[17] = b'\\';
+            for byte in 0..=u8::MAX {
+                input[9 + lane] = byte;
+                check_plain_prefix(&input[1..]);
+            }
+        }
+    }
+
+    #[test]
+    fn plain_prefix_matches_scalar_for_all_window_lengths() {
+        let mut input = "💳ab#]".repeat(CHECK_INTERVAL.div_ceil(8)).into_bytes();
+        check_plain_prefix(&[]);
+        for len in 1..=CHECK_INTERVAL {
+            let window = &mut input[..len];
+            check_plain_prefix(window);
+            let last = window[len - 1];
+            for stop in [0, 31, b'"', b'\\'] {
+                window[len - 1] = stop;
+                check_plain_prefix(window);
+            }
+            window[len - 1] = last;
+        }
+    }
+
+    #[test]
+    fn plain_runs_stop_at_quotes_escapes_and_controls_across_check_boundaries() {
+        let mut call = call();
+        call.limits.max_string_bytes = 8192;
+        for width in [1022, 1023, 1024, 2046, 2047, 2048] {
+            let run = "a".repeat(width);
+            for suffix in ["", "💳", r#"\u0061"#, r#"\ud83d\udcb3"#, r#"\"\\"#] {
+                let input = format!(r#""{run}{suffix}""#);
+                let expected: String = serde_json::from_str(&input).unwrap();
+                let mut budget = TokenBudget::default();
+                admit_with(input.as_bytes(), &call, &mut budget).unwrap();
+                assert_eq!(budget.nodes, 1);
+                assert_eq!(budget.charge, 512 + 8 * expected.len() as u64);
+                assert_eq!(literal(input.as_bytes(), &call).unwrap(), expected);
+            }
+            for invalid in ["\0", "\u{1f}", r#"\q"#, r#"\ud800"#, r#"\udc00"#] {
+                let input = format!(r#""{run}{invalid}""#);
+                assert!(admit(input.as_bytes(), &call).is_err());
+                assert!(literal(input.as_bytes(), &call).is_err());
+            }
+            let truncated = format!(r#""{run}"#);
+            assert!(admit(truncated.as_bytes(), &call).is_err());
+        }
+    }
+
+    #[test]
+    fn long_string_limits_charge_decoded_bytes_and_accumulate_between_bodies() {
+        let mut call = call();
+        let input = format!(r#""{}\u0061💳""#, "x".repeat(3070));
+        let decoded = 3075;
+        let cost = 512 + 8 * decoded as u64;
+        call.limits.max_string_bytes = decoded;
+        call.limits.max_decoded_bytes = cost * 2;
+        let mut budget = TokenBudget::default();
+        for _ in 0..2 {
+            admit_with(input.as_bytes(), &call, &mut budget).unwrap();
+        }
+        assert_eq!(budget.charge, cost * 2);
+        assert!(admit_with(input.as_bytes(), &call, &mut budget).is_err());
+        for (string_limit, total_limit) in [(decoded - 1, cost), (decoded, cost - 1)] {
+            call.limits.max_string_bytes = string_limit;
+            call.limits.max_decoded_bytes = total_limit;
+            for err in [
+                admit(input.as_bytes(), &call).unwrap_err(),
+                literal(input.as_bytes(), &call).unwrap_err(),
+            ] {
+                assert!(matches!(
+                    err,
+                    ClientError::DecodeRejected {
+                        code: tonic::Code::ResourceExhausted,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn plain_run_checks_cancellation_at_the_original_byte_and_respects_earlier_limits() {
+        let mut call = call();
+        let input = format!(r#""{}""#, "a".repeat(4096));
+        drop(call.waiter());
+        for (max, expected_index, expected_code) in [
+            (4096, 1024, tonic::Code::DeadlineExceeded),
+            (1021, 1023, tonic::Code::ResourceExhausted),
+            (1022, 1024, tonic::Code::DeadlineExceeded),
+        ] {
+            call.limits.max_string_bytes = max;
+            let mut scan = Scan {
+                input: input.as_bytes(),
+                index: 0,
+                nodes: 0,
+                charge: 0,
+                call: &call,
+            };
+            assert!(matches!(
+                scan.string(),
+                Err(ClientError::DecodeRejected { code, .. }) if code == expected_code
+            ));
+            assert_eq!(scan.index, expected_index);
         }
     }
 }

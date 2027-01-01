@@ -61,7 +61,7 @@ theorem too_large (body : Bytes) (over : maxRequest < body.length) :
       cases frame with
       | nil => contradiction
       | cons a rest =>
-        unfold RequestWire.unframe at h
+        simp only [RequestWire.unframe] at h
         split at h
         · rename_i admitted
           have same := Option.some.inj h

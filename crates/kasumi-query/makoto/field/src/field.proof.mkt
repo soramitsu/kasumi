@@ -1,0 +1,1256 @@
+/// Some entry of a nonempty prefix attains its minimum.
+pub lemma attained(a: Seq<u32>, n: int, v: int)
+    requires 0 < n && n <= a.len()
+    requires v == floor(a, n)
+    requires forall |k in 0..n| a[k] != v
+    ensures false
+    decreases n
+{
+    assert a[n - 1] != v;
+    if n > 1 {
+        if a[n - 1] < floor(a, n - 1) {
+            assert floor(a, n) == a[n - 1];
+        } else {
+            assert floor(a, n) == floor(a, n - 1);
+            attained(a, n - 1, v);
+        }
+    } else {
+        assert floor(a, 0) == 4294967295;
+        assert a[0] <= 4294967295;
+        assert floor(a, 1) == a[0];
+    }
+}
+
+lemma cheaper(w: int, v: int, lo: int, hi: int, next_lo: int, next_hi: int)
+    requires spans(v, lo, hi, next_lo, next_hi)
+    requires w <= v
+    ensures reaches(w, lo, hi, next_lo, next_hi)
+{}
+
+/// Prices bound the pairs before the inserted entry.
+pub lemma prices_ahead(p: Seq<u32>, lo: Seq<u32>, hi: Seq<u32>, at: int, cut: int, w: int)
+    requires p.len() == 64 && lo.len() == 64 && hi.len() == 64
+    requires forall |k in 0..63|
+        k + 1 < at
+            ==> spans(p[k] as int, lo[k] as int, hi[k] as int, lo[k + 1] as int, hi[k + 1] as int)
+    requires forall |k in 0..63| k + 1 < at ==> w <= p[k]
+    requires forall |k in 0..63| k + 1 < at && k < cut ==> w < p[k]
+    ensures ahead(lo, hi, at, cut, w)
+{
+    assert forall |k in 0..63|
+        k + 1 < at
+            ==> reaches(w, lo[k] as int, hi[k] as int, lo[k + 1] as int, hi[k + 1] as int)
+                && (k < cut
+                    ==> reaches(
+                        w + 1,
+                        lo[k] as int,
+                        hi[k] as int,
+                        lo[k + 1] as int,
+                        hi[k + 1] as int,
+                    )) by {
+        if k + 1 < at {
+            cheaper(w, p[k] as int, lo[k] as int, hi[k] as int, lo[k + 1] as int, hi[k + 1] as int);
+            if k < cut {
+                cheaper(
+                    w + 1,
+                    p[k] as int,
+                    lo[k] as int,
+                    hi[k] as int,
+                    lo[k + 1] as int,
+                    hi[k + 1] as int,
+                );
+            }
+        }
+    };
+}
+
+/// Prices bound the pairs after the inserted entry.
+pub lemma prices_behind(p: Seq<u32>, lo: Seq<u32>, hi: Seq<u32>, at: int, cut: int, w: int)
+    requires p.len() == 64 && lo.len() == 64 && hi.len() == 64
+    requires forall |k in 0..63|
+        k >= at
+            ==> spans(p[k] as int, lo[k] as int, hi[k] as int, lo[k + 1] as int, hi[k + 1] as int)
+    requires forall |k in 0..63| k >= at ==> w <= p[k]
+    requires forall |k in 0..63| k >= at && k + 1 < cut ==> w < p[k]
+    ensures behind(lo, hi, at, cut, w)
+{
+    assert forall |k in 0..63|
+        k >= at
+            ==> reaches(w, lo[k] as int, hi[k] as int, lo[k + 1] as int, hi[k + 1] as int)
+                && (k + 1 < cut
+                    ==> reaches(
+                        w + 1,
+                        lo[k] as int,
+                        hi[k] as int,
+                        lo[k + 1] as int,
+                        hi[k + 1] as int,
+                    )) by {
+        if k >= at {
+            cheaper(w, p[k] as int, lo[k] as int, hi[k] as int, lo[k + 1] as int, hi[k + 1] as int);
+            if k + 1 < cut {
+                cheaper(
+                    w + 1,
+                    p[k] as int,
+                    lo[k] as int,
+                    hi[k] as int,
+                    lo[k + 1] as int,
+                    hi[k + 1] as int,
+                );
+            }
+        }
+    };
+}
+
+/// Prices bound the two pairs that hold the inserted entry.
+pub lemma prices_beside(
+    lo: Seq<u32>,
+    hi: Seq<u32>,
+    at: int,
+    id: int,
+    cut: int,
+    w: int,
+    before: int,
+    after: int,
+)
+    requires 0 <= at && at <= 64 && lo.len() == 64 && hi.len() == 64
+    requires at > 0 ==> spans(before, lo[at - 1] as int, hi[at - 1] as int, id, id)
+    requires at < 64 ==> spans(after, id, id, lo[at] as int, hi[at] as int)
+    requires at > 0 ==> w <= before && (at - 1 < cut ==> w < before)
+    requires at < 64 ==> w <= after && (at < cut ==> w < after)
+    ensures beside(lo, hi, at, id, cut, w)
+{
+    if at > 0 {
+        cheaper(w, before, lo[at - 1] as int, hi[at - 1] as int, id, id);
+        if at - 1 < cut {
+            cheaper(w + 1, before, lo[at - 1] as int, hi[at - 1] as int, id, id);
+        }
+    }
+    if at < 64 {
+        cheaper(w, after, id, id, lo[at] as int, hi[at] as int);
+        if at < cut {
+            cheaper(w + 1, after, id, id, lo[at] as int, hi[at] as int);
+        }
+    }
+}
+
+/// Entries of the opened prefix.
+lemma opened_entry(a: Seq<u32>, b: Seq<u32>, n: int, at: int, x: int, k: int)
+    requires 0 <= at && at <= n && n < 64 && a.len() == 64 && b.len() == 64
+    requires opened(a, b, n, at, x)
+    requires 0 <= k && k <= n
+    ensures entry(a, at, x, k, b[k] as int)
+{
+    if k > at {
+        assert b[(k - 1) + 1] == a[k - 1];
+    }
+}
+
+/// Entries of the merged leaves other than the joined one.
+lemma merged_entry(a: Seq<u32>, b: Seq<u32>, at: int, x: int, cut: int, k: int)
+    requires 0 <= at && at <= 64 && 0 <= cut && cut < 64 && a.len() == 64 && b.len() == 64
+    requires merged(a, b, at, x, cut)
+    requires 0 <= k && k < 64
+    ensures k < cut ==> entry(a, at, x, k, b[k] as int)
+    ensures k > cut ==> entry(a, at, x, k + 1, b[k] as int)
+{
+    if k < cut {
+        if k < at {
+            assert b[k] == a[k];
+        } else if k == at {
+            assert b[at] == x;
+        } else {
+            assert b[k] == a[k - 1];
+        }
+    } else if k > cut {
+        if k + 1 < at {
+            assert b[k] == a[k + 1];
+        } else if k + 1 == at {
+            assert b[at - 1] == x;
+        } else {
+            assert b[k] == a[k];
+        }
+    }
+}
+
+/// Inserting a value between the ranges keeps them disjoint.
+lemma entries_order(
+    lo: Seq<u32>,
+    hi: Seq<u32>,
+    n: int,
+    at: int,
+    x: int,
+    k: int,
+    end: int,
+    start: int,
+)
+    requires 0 <= at && at <= n && n <= 64 && lo.len() == 64 && hi.len() == 64
+    requires ascending(lo, hi, n) && splits(hi, n, x, at)
+    requires at < n ==> x < lo[at]
+    requires 0 <= k && k < n
+    requires entry(hi, at, x, k, end) && entry(lo, at, x, k + 1, start)
+    ensures end < start
+{
+    if k + 1 < at {
+        assert hi[(k + 1) - 1] < lo[k + 1];
+    } else if k > at {
+        assert hi[k - 1] < lo[k];
+    }
+}
+
+/// Every entry is a nonempty range.
+lemma entry_upright(
+    lo: Seq<u32>,
+    hi: Seq<u32>,
+    n: int,
+    at: int,
+    x: int,
+    k: int,
+    start: int,
+    end: int,
+)
+    requires 0 <= at && at <= n && n <= 64 && lo.len() == 64 && hi.len() == 64
+    requires forall |j in 0..n| lo[j] <= hi[j]
+    requires 0 <= k && k <= n
+    requires entry(lo, at, x, k, start) && entry(hi, at, x, k, end)
+    ensures start <= end
+{
+    if k < at {
+        assert lo[k] <= hi[k];
+    } else if k > at {
+        assert lo[k - 1] <= hi[k - 1];
+    }
+}
+
+pub lemma opened_order(
+    lo: Seq<u32>,
+    hi: Seq<u32>,
+    new_lo: Seq<u32>,
+    new_hi: Seq<u32>,
+    n: int,
+    at: int,
+    x: int,
+)
+    requires 0 <= at && at <= n && n < 64
+    requires lo.len() == 64 && hi.len() == 64 && new_lo.len() == 64 && new_hi.len() == 64
+    requires ascending(lo, hi, n) && splits(hi, n, x, at)
+    requires at < n ==> x < lo[at]
+    requires opened(lo, new_lo, n, at, x) && opened(hi, new_hi, n, at, x)
+    ensures ascending(new_lo, new_hi, n + 1)
+{
+    opened_upright(lo, hi, new_lo, new_hi, n, at, x);
+    assert forall |k in 1..n + 1| new_hi[k - 1] < new_lo[k] by {
+        opened_entry(hi, new_hi, n, at, x, k - 1);
+        opened_entry(lo, new_lo, n, at, x, k);
+        entries_order(lo, hi, n, at, x, k - 1, new_hi[k - 1] as int, new_lo[k] as int);
+    };
+}
+
+pub lemma opened_upright(
+    lo: Seq<u32>,
+    hi: Seq<u32>,
+    new_lo: Seq<u32>,
+    new_hi: Seq<u32>,
+    n: int,
+    at: int,
+    x: int,
+)
+    requires 0 <= at && at <= n && n < 64
+    requires lo.len() == 64 && hi.len() == 64 && new_lo.len() == 64 && new_hi.len() == 64
+    requires forall |j in 0..n| lo[j] <= hi[j]
+    requires opened(lo, new_lo, n, at, x) && opened(hi, new_hi, n, at, x)
+    ensures forall |k in 0..n + 1| new_lo[k] <= new_hi[k]
+    ensures nested(lo, hi, new_lo, new_hi, n, at, 64)
+{
+    assert forall |k in 0..n + 1| new_lo[k] <= new_hi[k] by {
+        opened_entry(lo, new_lo, n, at, x, k);
+        opened_entry(hi, new_hi, n, at, x, k);
+        entry_upright(lo, hi, n, at, x, k, new_lo[k] as int, new_hi[k] as int);
+    };
+}
+
+/// A joined value range starts with the lower entry and ends with the upper.
+pub lemma joined_values(lo: Seq<u32>, hi: Seq<u32>, at: int, x: int, cut: int, start: int, end: int)
+    requires 0 <= at && at <= 64 && 0 <= cut && cut < 64 && lo.len() == 64 && hi.len() == 64
+    requires ascending(lo, hi, 64) && splits(hi, 64, x, at)
+    requires at < 64 ==> x < lo[at]
+    requires entry(lo, at, x, cut, start) && entry(hi, at, x, cut + 1, end)
+    ensures smaller(lo, at, x, cut, start)
+    ensures larger(hi, at, x, cut, end)
+{
+    if cut + 1 < at {
+        assert hi[(cut + 1) - 1] < lo[cut + 1];
+        assert lo[cut] <= hi[cut] && lo[cut + 1] <= hi[cut + 1];
+    } else if cut + 1 == at {
+        assert lo[cut] <= hi[cut] && hi[cut] < x;
+    } else if cut == at {
+        assert lo[cut] <= hi[cut];
+    } else {
+        assert hi[cut - 1] < lo[cut];
+        assert lo[cut - 1] <= hi[cut - 1] && lo[cut] <= hi[cut];
+    }
+}
+
+pub lemma merged_upright(
+    lo: Seq<u32>,
+    hi: Seq<u32>,
+    new_lo: Seq<u32>,
+    new_hi: Seq<u32>,
+    at: int,
+    x: int,
+    cut: int,
+)
+    requires 0 <= at && at <= 64 && 0 <= cut && cut < 64
+    requires lo.len() == 64 && hi.len() == 64 && new_lo.len() == 64 && new_hi.len() == 64
+    requires forall |j in 0..64| lo[j] <= hi[j]
+    requires merged(lo, new_lo, at, x, cut) && merged(hi, new_hi, at, x, cut)
+    requires smaller(lo, at, x, cut, new_lo[cut] as int)
+    requires larger(hi, at, x, cut, new_hi[cut] as int)
+    ensures forall |k in 0..64| new_lo[k] <= new_hi[k]
+{
+    assert forall |k in 0..64| new_lo[k] <= new_hi[k] by {
+        merged_entry(lo, new_lo, at, x, cut, k);
+        merged_entry(hi, new_hi, at, x, cut, k);
+        if k < cut {
+            entry_upright(lo, hi, 64, at, x, k, new_lo[k] as int, new_hi[k] as int);
+        } else if k > cut {
+            entry_upright(lo, hi, 64, at, x, k + 1, new_lo[k] as int, new_hi[k] as int);
+        } else if cut < at {
+            assert lo[cut] <= hi[cut];
+        } else if cut > at {
+            assert lo[cut - 1] <= hi[cut - 1];
+        }
+    };
+}
+
+pub lemma merged_order(
+    lo: Seq<u32>,
+    hi: Seq<u32>,
+    new_lo: Seq<u32>,
+    new_hi: Seq<u32>,
+    at: int,
+    x: int,
+    cut: int,
+)
+    requires 0 <= at && at <= 64 && 0 <= cut && cut < 64
+    requires lo.len() == 64 && hi.len() == 64 && new_lo.len() == 64 && new_hi.len() == 64
+    requires ascending(lo, hi, 64) && splits(hi, 64, x, at)
+    requires at < 64 ==> x < lo[at]
+    requires merged(lo, new_lo, at, x, cut) && merged(hi, new_hi, at, x, cut)
+    requires entry(lo, at, x, cut, new_lo[cut] as int)
+    requires entry(hi, at, x, cut + 1, new_hi[cut] as int)
+    ensures ascending(new_lo, new_hi, 64)
+{
+    joined_values(lo, hi, at, x, cut, new_lo[cut] as int, new_hi[cut] as int);
+    merged_upright(lo, hi, new_lo, new_hi, at, x, cut);
+    assert forall |k in 1..64| new_hi[k - 1] < new_lo[k] by {
+        merged_entry(hi, new_hi, at, x, cut, k - 1);
+        merged_entry(lo, new_lo, at, x, cut, k);
+        if k <= cut {
+            entries_order(lo, hi, 64, at, x, k - 1, new_hi[k - 1] as int, new_lo[k] as int);
+        } else {
+            entries_order(lo, hi, 64, at, x, k, new_hi[k - 1] as int, new_lo[k] as int);
+        }
+    };
+}
+
+/// Entry `k` lies in the leaf that replaces it.
+lemma merged_cover(
+    lo: Seq<u32>,
+    hi: Seq<u32>,
+    new_lo: Seq<u32>,
+    new_hi: Seq<u32>,
+    at: int,
+    x: int,
+    cut: int,
+    k: int,
+    start: int,
+    end: int,
+)
+    requires 0 <= at && at <= 64 && 0 <= cut && cut < 64 && 0 <= k && k <= 64
+    requires lo.len() == 64 && hi.len() == 64 && new_lo.len() == 64 && new_hi.len() == 64
+    requires merged(lo, new_lo, at, x, cut) && merged(hi, new_hi, at, x, cut)
+    requires smaller(lo, at, x, cut, new_lo[cut] as int)
+    requires larger(hi, at, x, cut, new_hi[cut] as int)
+    requires entry(lo, at, x, k, start) && entry(hi, at, x, k, end)
+    ensures k <= cut ==> new_lo[k] <= start && end <= new_hi[k]
+    ensures k > cut ==> new_lo[k - 1] <= start && end <= new_hi[k - 1]
+{
+    if k < cut {
+        merged_entry(lo, new_lo, at, x, cut, k);
+        merged_entry(hi, new_hi, at, x, cut, k);
+    } else if k > cut + 1 {
+        merged_entry(lo, new_lo, at, x, cut, k - 1);
+        merged_entry(hi, new_hi, at, x, cut, k - 1);
+    } else {
+        assert new_lo[cut] <= start && end <= new_hi[cut];
+    }
+}
+
+/// Every old range and the inserted value keep a leaf.
+pub lemma merged_nested(
+    lo: Seq<u32>,
+    hi: Seq<u32>,
+    new_lo: Seq<u32>,
+    new_hi: Seq<u32>,
+    at: int,
+    x: int,
+    cut: int,
+)
+    requires 0 <= at && at <= 64 && 0 <= cut && cut < 64
+    requires lo.len() == 64 && hi.len() == 64 && new_lo.len() == 64 && new_hi.len() == 64
+    requires merged(lo, new_lo, at, x, cut) && merged(hi, new_hi, at, x, cut)
+    requires smaller(lo, at, x, cut, new_lo[cut] as int)
+    requires larger(hi, at, x, cut, new_hi[cut] as int)
+    ensures nested(lo, hi, new_lo, new_hi, 64, at, cut)
+    ensures home(new_lo, new_hi, at, cut, x)
+{
+    assert forall |k in 0..64|
+        k < at && k <= cut || k >= at && k >= cut ==> new_lo[k] <= lo[k] && hi[k] <= new_hi[k] by {
+        if k < at {
+            merged_cover(lo, hi, new_lo, new_hi, at, x, cut, k, lo[k] as int, hi[k] as int);
+        } else {
+            merged_cover(lo, hi, new_lo, new_hi, at, x, cut, k + 1, lo[k] as int, hi[k] as int);
+        }
+    };
+    assert forall |k in 0..64|
+        k >= at && k < cut ==> new_lo[k + 1] <= lo[k] && hi[k] <= new_hi[k + 1] by {
+        if k >= at {
+            merged_cover(lo, hi, new_lo, new_hi, at, x, cut, k + 1, lo[k] as int, hi[k] as int);
+        }
+    };
+    assert forall |k in 0..64|
+        k < at && k > cut ==> new_lo[k - 1] <= lo[k] && hi[k] <= new_hi[k - 1] by {
+        if k < at {
+            merged_cover(lo, hi, new_lo, new_hi, at, x, cut, k, lo[k] as int, hi[k] as int);
+        }
+    };
+    merged_cover(lo, hi, new_lo, new_hi, at, x, cut, at, x, x);
+}
+
+/// Both ends ascend through the unused slots as well.
+pub lemma valid_rising(f: Field)
+    requires valid(f)
+    ensures rising(f.value_hi@, 64)
+    ensures rising(f.value_lo@, 64)
+{
+    assert forall |k in 1..64| f.value_hi[k - 1] <= f.value_hi[k] by {
+        if k < f.leaves {
+            assert f.value_hi[k - 1] < f.value_lo[k];
+            assert f.value_lo[k] <= f.value_hi[k];
+        } else {
+            assert f.value_hi[k] == 4294967295;
+        }
+    };
+    assert forall |k in 1..64| f.value_lo[k - 1] <= f.value_lo[k] by {
+        if k < f.leaves {
+            assert f.value_hi[k - 1] < f.value_lo[k];
+            assert f.value_lo[k - 1] <= f.value_hi[k - 1];
+        } else {
+            assert f.value_lo[k] == 4294967295;
+        }
+    };
+}
+
+lemma climbs(a: Seq<u32>, n: int, i: int, j: int)
+    requires 0 <= n && n <= a.len() && rising(a, n)
+    requires 0 <= i && i <= j && j < n
+    ensures a[i] <= a[j]
+    decreases j
+{
+    if i < j {
+        climbs(a, n, i, j - 1);
+        assert a[j - 1] <= a[j];
+    }
+}
+
+/// No leaf from `at` on meets a range that ends before it.
+pub lemma beyond(f: Field, at: int, hi: int)
+    requires valid(f) && 0 <= at && at < f.leaves && f.value_lo[at] > hi
+    ensures forall |k in at..f.leaves| f.value_lo[k] > hi
+{
+    valid_rising(f);
+    assert forall |k in at..f.leaves| f.value_lo[k] > hi by {
+        climbs(f.value_lo@, 64, at, k);
+    };
+}
+
+pub lemma vacant_rest(a: Seq<u32>, b: Seq<u32>, n: int, at: int, x: int, dead: int)
+    requires 0 <= at && at <= n && n < 64 && a.len() == 64 && b.len() == 64
+    requires opened(a, b, n, at, x) && vacant(a, n, dead)
+    ensures vacant(b, n + 1, dead)
+{
+    assert forall |k in n + 1..64| b[k] == dead by {
+        assert b[k] == a[k];
+    };
+}
+
+/// Adding a leaf between its neighbors keeps the field valid.
+pub lemma opened_valid(a: Field, b: Field, at: int, x: int, id: int)
+    requires valid(a) && a.leaves < 64 && b.leaves == a.leaves + 1 && a.exceptions == b.exceptions
+    requires 0 <= at && at <= a.leaves
+    requires splits(a.value_hi@, a.leaves as int, x, at)
+    requires at < a.leaves ==> x < a.value_lo[at]
+    requires opened(a.value_lo@, b.value_lo@, a.leaves as int, at, x)
+    requires opened(a.value_hi@, b.value_hi@, a.leaves as int, at, x)
+    requires opened(a.id_lo@, b.id_lo@, a.leaves as int, at, id)
+    requires opened(a.id_hi@, b.id_hi@, a.leaves as int, at, id)
+    ensures valid(b)
+{
+    let n = a.leaves as int;
+    opened_order(a.value_lo@, a.value_hi@, b.value_lo@, b.value_hi@, n, at, x);
+    opened_upright(a.id_lo@, a.id_hi@, b.id_lo@, b.id_hi@, n, at, id);
+    assert ascending(b.value_lo@, b.value_hi@, n + 1);
+    assert upright(b.id_lo@, b.id_hi@, n + 1);
+    vacant_rest(a.value_lo@, b.value_lo@, n, at, x, 4294967295);
+    vacant_rest(a.value_hi@, b.value_hi@, n, at, x, 4294967295);
+    vacant_rest(a.id_lo@, b.id_lo@, n, at, id, 4294967295);
+    vacant_rest(a.id_hi@, b.id_hi@, n, at, id, 0);
+}
+
+/// Merging neighbors keeps a full field valid.
+pub lemma merged_valid(a: Field, b: Field, at: int, x: int, id: int, cut: int)
+    requires valid(a) && a.leaves == 64 && b.leaves == 64 && a.exceptions == b.exceptions
+    requires 0 <= at && at <= 64 && 0 <= cut && cut < 64
+    requires splits(a.value_hi@, 64, x, at)
+    requires at < 64 ==> x < a.value_lo[at]
+    requires merged(a.value_lo@, b.value_lo@, at, x, cut)
+    requires merged(a.value_hi@, b.value_hi@, at, x, cut)
+    requires merged(a.id_lo@, b.id_lo@, at, id, cut)
+    requires merged(a.id_hi@, b.id_hi@, at, id, cut)
+    requires entry(a.value_lo@, at, x, cut, b.value_lo[cut] as int)
+    requires entry(a.value_hi@, at, x, cut + 1, b.value_hi[cut] as int)
+    requires smaller(a.id_lo@, at, id, cut, b.id_lo[cut] as int)
+    requires larger(a.id_hi@, at, id, cut, b.id_hi[cut] as int)
+    ensures valid(b)
+{
+    merged_order(a.value_lo@, a.value_hi@, b.value_lo@, b.value_hi@, at, x, cut);
+    merged_upright(a.id_lo@, a.id_hi@, b.id_lo@, b.id_hi@, at, id, cut);
+    assert ascending(b.value_lo@, b.value_hi@, 64);
+    assert upright(b.id_lo@, b.id_hi@, 64);
+}
+
+/// Widening one leaf keeps the field valid.
+pub lemma widened_valid(a: Field, b: Field, at: int, id: int)
+    requires valid(a) && 0 <= at && at < a.leaves && a.exceptions == b.exceptions
+    requires widened(a, b, at, id)
+    ensures valid(b)
+{
+    let n = b.leaves as int;
+    assert forall |k in 0..n| b.id_lo[k] <= b.id_hi[k] by {
+        assert a.id_lo[k] <= a.id_hi[k];
+        if k == at {
+            assert b.id_lo[at] <= a.id_lo[at] && a.id_hi[at] <= b.id_hi[at];
+        }
+    };
+    assert ascending(b.value_lo@, b.value_hi@, n) by {
+        assert forall |k in 0..n| b.value_lo[k] <= b.value_hi[k] by {
+            assert a.value_lo[k] <= a.value_hi[k];
+        };
+        assert forall |k in 1..n| b.value_hi[k - 1] < b.value_lo[k] by {
+            assert a.value_hi[k - 1] < a.value_lo[k];
+        };
+    };
+    assert upright(b.id_lo@, b.id_hi@, n);
+    assert forall |k in n..64| b.value_lo[k] == 4294967295 by {
+        assert b.value_lo[k] == a.value_lo[k];
+    };
+    assert forall |k in n..64| b.value_hi[k] == 4294967295 by {
+        assert b.value_hi[k] == a.value_hi[k];
+    };
+    assert vacant(b.value_lo@, n, 4294967295);
+    assert vacant(b.value_hi@, n, 4294967295);
+    assert vacant(b.id_lo@, n, 4294967295);
+    assert vacant(b.id_hi@, n, 0);
+    assert b.leaves <= 64 && b.exceptions <= 16;
+}
+
+lemma covered_at(b: Field, n: int, k: int, x: int, id: int)
+    requires 0 <= k && k < n && n <= 64
+    requires b.value_lo[k] <= x && x <= b.value_hi[k]
+    requires b.id_lo[k] <= id && id <= b.id_hi[k]
+    ensures covered(b.value_lo@, b.value_hi@, b.id_lo@, b.id_hi@, n, x, id)
+    decreases n
+{
+    if k < n - 1 {
+        covered_at(b, n - 1, k, x, id);
+    }
+}
+
+lemma nested_at(
+    lo: Seq<u32>,
+    hi: Seq<u32>,
+    new_lo: Seq<u32>,
+    new_hi: Seq<u32>,
+    n: int,
+    at: int,
+    step: int,
+    k: int,
+    to: int,
+)
+    requires 0 <= k && k < n && n <= 64 && 0 <= step && (step == 64 ==> n < 64)
+    requires lo.len() == 64 && hi.len() == 64 && new_lo.len() == 64 && new_hi.len() == 64
+    requires nested(lo, hi, new_lo, new_hi, n, at, step)
+    requires 0 <= to && to < 64
+    requires (to == k
+        && (step > 64
+            || (step == 64 && k < at)
+            || (step < 64 && k < at && k <= step)
+            || (step < 64 && k >= at && k >= step)))
+        || (to == k + 1 && ((step == 64 && k >= at) || (step < 64 && k >= at && k < step)))
+        || (to == k - 1 && step < 64 && k < at && k > step)
+    ensures new_lo[to] <= lo[k]
+    ensures hi[k] <= new_hi[to]
+{
+    if to == k {
+        assert new_lo[k] <= lo[k] && hi[k] <= new_hi[k];
+    } else if to == k + 1 {
+        assert new_lo[k + 1] <= lo[k] && hi[k] <= new_hi[k + 1];
+    } else {
+        assert new_lo[k - 1] <= lo[k] && hi[k] <= new_hi[k - 1];
+    }
+}
+
+/// Leaf `to` of `b` holds what leaf `k` of `a` holds.
+lemma covered_to(a: Field, b: Field, at: int, step: int, k: int, to: int, x: int, id: int)
+    requires sized(a) && sized(b) && 0 <= k && k < a.leaves && 0 <= to && to < b.leaves
+    requires 0 <= step && (step == 64 ==> a.leaves < 64)
+    requires nested(a.value_lo@, a.value_hi@, b.value_lo@, b.value_hi@, a.leaves as int, at, step)
+    requires nested(a.id_lo@, a.id_hi@, b.id_lo@, b.id_hi@, a.leaves as int, at, step)
+    requires (to == k
+        && (step > 64
+            || (step == 64 && k < at)
+            || (step < 64 && k < at && k <= step)
+            || (step < 64 && k >= at && k >= step)))
+        || (to == k + 1 && ((step == 64 && k >= at) || (step < 64 && k >= at && k < step)))
+        || (to == k - 1 && step < 64 && k < at && k > step)
+    requires a.value_lo[k] <= x && x <= a.value_hi[k]
+    requires a.id_lo[k] <= id && id <= a.id_hi[k]
+    ensures leaf_holds(b, x, id)
+{
+    nested_at(a.value_lo@, a.value_hi@, b.value_lo@, b.value_hi@, a.leaves as int, at, step, k, to);
+    nested_at(a.id_lo@, a.id_hi@, b.id_lo@, b.id_hi@, a.leaves as int, at, step, k, to);
+    covered_at(b, b.leaves as int, to, x, id);
+}
+
+/// A pair held by the first `n` leaves of `a` is held by a leaf of `b`.
+lemma covered_kept(a: Field, b: Field, n: int, at: int, step: int, x: int, id: int)
+    requires sized(a) && sized(b) && 0 <= n && n <= a.leaves
+    requires 0 <= at && 0 <= step && (step == 64 ==> a.leaves < 64)
+    requires a.leaves <= b.leaves && (step == 64 ==> b.leaves == a.leaves + 1)
+    requires step < 64 ==> a.leaves == 64
+    requires nested(a.value_lo@, a.value_hi@, b.value_lo@, b.value_hi@, a.leaves as int, at, step)
+    requires nested(a.id_lo@, a.id_hi@, b.id_lo@, b.id_hi@, a.leaves as int, at, step)
+    requires covered(a.value_lo@, a.value_hi@, a.id_lo@, a.id_hi@, n, x, id)
+    ensures leaf_holds(b, x, id)
+    decreases n
+{
+    if n > 0 {
+        let k = n - 1;
+        if a.value_lo[k] <= x && x <= a.value_hi[k] && a.id_lo[k] <= id && id <= a.id_hi[k] {
+            if (step == 64 && k >= at) || (step < 64 && k >= at && k < step) {
+                covered_to(a, b, at, step, k, k + 1, x, id);
+            } else if step < 64 && k < at && k > step {
+                covered_to(a, b, at, step, k, k - 1, x, id);
+            } else {
+                covered_to(a, b, at, step, k, k, x, id);
+            }
+        } else {
+            covered_kept(a, b, n - 1, at, step, x, id);
+        }
+    }
+}
+
+lemma listed_at(b: Field, n: int, k: int, x: int, id: int)
+    requires 0 <= k && k < n && n <= 16
+    requires b.points[k] == x && b.owners[k] == id
+    ensures listed(b.points@, b.owners@, n, x, id)
+    decreases n
+{
+    if k < n - 1 {
+        listed_at(b, n - 1, k, x, id);
+    }
+}
+
+lemma listed_kept(a: Field, b: Field, n: int, x: int, id: int)
+    requires sized(a) && sized(b) && 0 <= n && n <= a.exceptions && a.exceptions <= b.exceptions
+    requires forall |k in 0..a.exceptions| b.points[k] == a.points[k]
+    requires forall |k in 0..a.exceptions| b.owners[k] == a.owners[k]
+    requires listed(a.points@, a.owners@, n, x, id)
+    ensures exception_holds(b, x, id)
+    decreases n
+{
+    if n > 0 {
+        if a.points[n - 1] == x && a.owners[n - 1] == id {
+            assert b.points[n - 1] == x && b.owners[n - 1] == id;
+            listed_at(b, b.exceptions as int, n - 1, x, id);
+        } else {
+            listed_kept(a, b, n - 1, x, id);
+        }
+    }
+}
+
+/// Containment of every old leaf and exception keeps every held pair.
+pub lemma pairs_kept(a: Field, b: Field, at: int, step: int)
+    requires sized(a) && sized(b)
+    requires 0 <= at && 0 <= step && (step == 64 ==> a.leaves < 64)
+    requires a.leaves <= b.leaves && (step == 64 ==> b.leaves == a.leaves + 1)
+    requires step < 64 ==> a.leaves == 64
+    requires nested(a.value_lo@, a.value_hi@, b.value_lo@, b.value_hi@, a.leaves as int, at, step)
+    requires nested(a.id_lo@, a.id_hi@, b.id_lo@, b.id_hi@, a.leaves as int, at, step)
+    requires a.exceptions <= b.exceptions
+    requires forall |k in 0..a.exceptions| b.points[k] == a.points[k]
+    requires forall |k in 0..a.exceptions| b.owners[k] == a.owners[k]
+    ensures keeps(a, b)
+{
+    assert forall |x: int, id: int| leaf_holds(a, x, id) ==> leaf_holds(b, x, id) by {
+        if leaf_holds(a, x, id) {
+            covered_kept(a, b, a.leaves as int, at, step, x, id);
+        }
+    };
+    assert forall |x: int, id: int| exception_holds(a, x, id) ==> exception_holds(b, x, id) by {
+        if exception_holds(a, x, id) {
+            listed_kept(a, b, a.exceptions as int, x, id);
+        }
+    };
+}
+
+pub lemma widened_keeps(a: Field, b: Field, at: int, x: int, id: int)
+    requires sized(a) && sized(b) && 0 <= at && at < a.leaves
+    requires widened(a, b, at, id)
+    requires same_exceptions(a, b)
+    requires a.value_lo[at] <= x && x <= a.value_hi[at]
+    ensures keeps(a, b) && leaf_holds(b, x, id)
+{
+    let n = a.leaves as int;
+    assert b.leaves == a.leaves;
+    assert b.id_lo[at] <= id && id <= b.id_hi[at];
+    assert b.value_lo[at] == a.value_lo[at] && b.value_hi[at] == a.value_hi[at];
+    assert forall |k in 0..n| b.id_lo[k] <= a.id_lo[k] && a.id_hi[k] <= b.id_hi[k] by {
+        if k == at {
+            assert b.id_lo[at] <= a.id_lo[at] && a.id_hi[at] <= b.id_hi[at];
+        } else {
+            assert b.id_lo[k] == a.id_lo[k] && b.id_hi[k] == a.id_hi[k];
+        }
+    };
+    assert forall |k in 0..n| b.value_lo[k] <= a.value_lo[k] && a.value_hi[k] <= b.value_hi[k] by {
+        assert b.value_lo[k] == a.value_lo[k] && b.value_hi[k] == a.value_hi[k];
+    };
+    unmoved(a.value_lo@, a.value_hi@, b.value_lo@, b.value_hi@, n, at, 65);
+    unmoved(a.id_lo@, a.id_hi@, b.id_lo@, b.id_hi@, n, at, 65);
+    pairs_kept(a, b, at, 65);
+    covered_at(b, b.leaves as int, at, x, id);
+}
+
+lemma unmoved(
+    lo: Seq<u32>,
+    hi: Seq<u32>,
+    new_lo: Seq<u32>,
+    new_hi: Seq<u32>,
+    n: int,
+    at: int,
+    step: int,
+)
+    requires 0 <= n && n <= 64 && step > 64
+    requires lo.len() == 64 && hi.len() == 64 && new_lo.len() == 64 && new_hi.len() == 64
+    requires forall |k in 0..n| new_lo[k] <= lo[k] && hi[k] <= new_hi[k]
+    ensures nested(lo, hi, new_lo, new_hi, n, at, step)
+{}
+
+pub lemma recorded_keeps(a: Field, b: Field, x: int, id: int)
+    requires sized(a) && sized(b)
+    requires recorded(a, b, x, id) && same_leaves(a, b)
+    ensures keeps(a, b) && exception_holds(b, x, id)
+{
+    let n = a.leaves as int;
+    assert nested(a.value_lo@, a.value_hi@, b.value_lo@, b.value_hi@, n, 0, 66);
+    assert nested(a.id_lo@, a.id_hi@, b.id_lo@, b.id_hi@, n, 0, 66);
+    pairs_kept(a, b, 0, 66);
+    listed_at(b, b.exceptions as int, a.exceptions as int, x, id);
+}
+
+pub lemma opened_keeps(a: Field, b: Field, at: int, x: int, id: int)
+    requires valid(a) && a.leaves < 64 && b.leaves == a.leaves + 1
+    requires 0 <= at && at <= a.leaves
+    requires opened(a.value_lo@, b.value_lo@, a.leaves as int, at, x)
+    requires opened(a.value_hi@, b.value_hi@, a.leaves as int, at, x)
+    requires opened(a.id_lo@, b.id_lo@, a.leaves as int, at, id)
+    requires opened(a.id_hi@, b.id_hi@, a.leaves as int, at, id)
+    requires same_exceptions(a, b)
+    ensures sized(a) && sized(b) && keeps(a, b) && leaf_holds(b, x, id)
+{
+    let n = a.leaves as int;
+    opened_upright(a.value_lo@, a.value_hi@, b.value_lo@, b.value_hi@, n, at, x);
+    opened_upright(a.id_lo@, a.id_hi@, b.id_lo@, b.id_hi@, n, at, id);
+    pairs_kept(a, b, at, 64);
+    covered_at(b, b.leaves as int, at, x, id);
+}
+
+pub lemma merged_keeps(a: Field, b: Field, at: int, x: int, id: int, cut: int)
+    requires valid(a) && a.leaves == 64 && b.leaves == 64
+    requires 0 <= at && at <= 64 && 0 <= cut && cut < 64
+    requires splits(a.value_hi@, 64, x, at)
+    requires at < 64 ==> x < a.value_lo[at]
+    requires merged(a.value_lo@, b.value_lo@, at, x, cut)
+    requires merged(a.value_hi@, b.value_hi@, at, x, cut)
+    requires merged(a.id_lo@, b.id_lo@, at, id, cut)
+    requires merged(a.id_hi@, b.id_hi@, at, id, cut)
+    requires entry(a.value_lo@, at, x, cut, b.value_lo[cut] as int)
+    requires entry(a.value_hi@, at, x, cut + 1, b.value_hi[cut] as int)
+    requires smaller(a.id_lo@, at, id, cut, b.id_lo[cut] as int)
+    requires larger(a.id_hi@, at, id, cut, b.id_hi[cut] as int)
+    requires same_exceptions(a, b)
+    ensures sized(a) && sized(b) && keeps(a, b) && leaf_holds(b, x, id)
+{
+    joined_values(
+        a.value_lo@,
+        a.value_hi@,
+        at,
+        x,
+        cut,
+        b.value_lo[cut] as int,
+        b.value_hi[cut] as int,
+    );
+    merged_nested(a.value_lo@, a.value_hi@, b.value_lo@, b.value_hi@, at, x, cut);
+    merged_nested(a.id_lo@, a.id_hi@, b.id_lo@, b.id_hi@, at, id, cut);
+    pairs_kept(a, b, at, cut);
+    if at <= cut {
+        covered_at(b, 64, at, x, id);
+    } else {
+        covered_at(b, 64, at - 1, x, id);
+    }
+}
+
+/// Leaves in front of `at` and from `stop` on do not meet the range.
+lemma low_range(f: Field, at: int, stop: int, n: int, lo: int, hi: int)
+    requires 0 <= at && at <= stop && stop <= 64 && 0 <= n && n <= 64 && lo <= hi
+    requires forall |k in 0..at| f.value_hi[k] < lo
+    requires forall |k in at..stop| lo <= f.value_hi[k] && f.value_lo[k] <= hi
+    requires forall |k in stop..n| f.value_lo[k] > hi
+    ensures n <= at ==> low(f, n, lo, hi) == 4294967295
+    ensures at <= n && n <= stop ==> low(f, n, lo, hi) == dip(f.id_lo@, at, n)
+    ensures stop <= n ==> low(f, n, lo, hi) == dip(f.id_lo@, at, stop)
+    decreases n
+{
+    if n > 0 {
+        low_range(f, at, stop, n - 1, lo, hi);
+        if n <= at {
+            assert f.value_hi[n - 1] < lo;
+        } else if n <= stop {
+            assert lo <= f.value_hi[n - 1] && f.value_lo[n - 1] <= hi;
+        } else {
+            assert f.value_lo[n - 1] > hi;
+        }
+    }
+}
+
+lemma high_range(f: Field, at: int, stop: int, n: int, lo: int, hi: int)
+    requires 0 <= at && at <= stop && stop <= 64 && 0 <= n && n <= 64 && lo <= hi
+    requires forall |k in 0..at| f.value_hi[k] < lo
+    requires forall |k in at..stop| lo <= f.value_hi[k] && f.value_lo[k] <= hi
+    requires forall |k in stop..n| f.value_lo[k] > hi
+    ensures n <= at ==> high(f, n, lo, hi) == 0
+    ensures at <= n && n <= stop ==> high(f, n, lo, hi) == peak(f.id_hi@, at, n)
+    ensures stop <= n ==> high(f, n, lo, hi) == peak(f.id_hi@, at, stop)
+    decreases n
+{
+    if n > 0 {
+        high_range(f, at, stop, n - 1, lo, hi);
+        if n <= at {
+            assert f.value_hi[n - 1] < lo;
+        } else if n <= stop {
+            assert lo <= f.value_hi[n - 1] && f.value_lo[n - 1] <= hi;
+        } else {
+            assert f.value_lo[n - 1] > hi;
+        }
+    }
+}
+
+/// The bounds enclose every pair that a leaf holds in the range.
+lemma low_high(f: Field, n: int, lo: int, hi: int, x: int, id: int)
+    requires 0 <= n && n <= 64 && lo <= x && x <= hi
+    requires covered(f.value_lo@, f.value_hi@, f.id_lo@, f.id_hi@, n, x, id)
+    ensures low(f, n, lo, hi) <= id && id <= high(f, n, lo, hi)
+    decreases n
+{
+    if n > 0 {
+        if f.value_lo[n - 1] <= x
+            && x <= f.value_hi[n - 1]
+            && f.id_lo[n - 1] <= id
+            && id <= f.id_hi[n - 1] {
+            assert meets(f.value_lo[n - 1] as int, f.value_hi[n - 1] as int, lo, hi);
+        } else {
+            low_high(f, n - 1, lo, hi, x, id);
+        }
+    }
+}
+
+/// The leaves from `at` to `stop` are exactly those that meet the range.
+pub lemma run_bounds(f: Field, at: int, stop: int, lo: int, hi: int)
+    requires valid(f) && lo <= hi
+    requires 0 <= at && at <= stop && stop <= f.leaves
+    requires splits(f.value_hi@, f.leaves as int, lo, at)
+    requires forall |k in at..stop| f.value_lo[k] <= hi
+    requires forall |k in stop..f.leaves| f.value_lo[k] > hi
+    ensures low(f, f.leaves as int, lo, hi) == dip(f.id_lo@, at, stop)
+    ensures high(f, f.leaves as int, lo, hi) == peak(f.id_hi@, at, stop)
+{
+    assert forall |k in at..stop| lo <= f.value_hi[k] && f.value_lo[k] <= hi by {
+        assert lo <= f.value_hi[k];
+    };
+    low_range(f, at, stop, f.leaves as int, lo, hi);
+    high_range(f, at, stop, f.leaves as int, lo, hi);
+}
+
+lemma nowhere(f: Field, n: int, lo: int, hi: int)
+    requires 0 <= n && n <= 64 && lo > hi
+    ensures low(f, n, lo, hi) == 4294967295 && high(f, n, lo, hi) == 0
+    decreases n
+{
+    if n > 0 {
+        nowhere(f, n - 1, lo, hi);
+    }
+}
+
+/// The enclosing interval holds the ID of every matching pair in the leaves.
+lemma answers(f: Field, lo: int, hi: int, start: int, end: int)
+    requires sized(f)
+    requires start == low(f, f.leaves as int, lo, hi) && end == high(f, f.leaves as int, lo, hi)
+    ensures forall |x: int, id: int|
+        lo <= x && x <= hi && leaf_holds(f, x, id) ==> start <= id && id <= end
+{
+    assert forall |x: int, id: int|
+        lo <= x && x <= hi && leaf_holds(f, x, id) ==> start <= id && id <= end by {
+        if lo <= x && x <= hi && leaf_holds(f, x, id) {
+            low_high(f, f.leaves as int, lo, hi, x, id);
+        }
+    };
+}
+
+lemma matched_listed(points: Seq<u32>, owners: Seq<u32>, n: int, lo: int, hi: int, x: int, id: int)
+    requires 0 <= n && n <= points.len() && n <= owners.len() && lo <= x && x <= hi
+    requires listed(points, owners, n, x, id)
+    ensures matched(points, owners, n, lo, hi, id)
+    decreases n
+{
+    if n > 0 {
+        if !(points[n - 1] == x && owners[n - 1] == id) {
+            matched_listed(points, owners, n - 1, lo, hi, x, id);
+        }
+    }
+}
+
+/// One more exception, which was not selected, and an ID.
+lemma passed(
+    points: Seq<u32>,
+    owners: Seq<u32>,
+    k: int,
+    lo: int,
+    hi: int,
+    first: int,
+    last: int,
+    x: int,
+)
+    requires 0 <= k && k < points.len() && points.len() == owners.len()
+    requires !(lo <= points[k] && points[k] <= hi && (owners[k] < first || owners[k] > last))
+    ensures matched(points, owners, k, lo, hi, x) ==> matched(points, owners, k + 1, lo, hi, x)
+    ensures matched(points, owners, k + 1, lo, hi, x)
+        ==> (first <= x && x <= last) || matched(points, owners, k, lo, hi, x)
+{}
+
+/// One more exception, which was selected, and an ID.
+lemma taken(points: Seq<u32>, owners: Seq<u32>, k: int, lo: int, hi: int, x: int)
+    requires 0 <= k && k < points.len() && points.len() == owners.len()
+    requires lo <= points[k] && points[k] <= hi
+    ensures matched(points, owners, k + 1, lo, hi, x)
+        <==> x == owners[k] || matched(points, owners, k, lo, hi, x)
+{}
+
+/// The first two leaves in the order in which `low` reads them.
+lemma first_two_low(f: Field, lo: int, hi: int, a: int, b: int, r: int)
+    requires lo <= hi && 0 <= a && a <= 4294967295 && 0 <= b && b <= 4294967295
+    requires meets(f.value_lo[0] as int, f.value_hi[0] as int, lo, hi) ==> a == f.id_lo[0]
+    requires !meets(f.value_lo[0] as int, f.value_hi[0] as int, lo, hi) ==> a == 4294967295
+    requires meets(f.value_lo[1] as int, f.value_hi[1] as int, lo, hi) ==> b == f.id_lo[1]
+    requires !meets(f.value_lo[1] as int, f.value_hi[1] as int, lo, hi) ==> b == 4294967295
+    requires (a < b && r == a) || (a >= b && r == b)
+    ensures low(f, 2, lo, hi) == r
+{
+    assert low(f, 0, lo, hi) == 4294967295;
+    assert low(f, 1, lo, hi) == a;
+}
+
+lemma first_two_high(f: Field, lo: int, hi: int, a: int, b: int, r: int)
+    requires lo <= hi && 0 <= a && 0 <= b
+    requires meets(f.value_lo[0] as int, f.value_hi[0] as int, lo, hi) ==> a == f.id_hi[0]
+    requires !meets(f.value_lo[0] as int, f.value_hi[0] as int, lo, hi) ==> a == 0
+    requires meets(f.value_lo[1] as int, f.value_hi[1] as int, lo, hi) ==> b == f.id_hi[1]
+    requires !meets(f.value_lo[1] as int, f.value_hi[1] as int, lo, hi) ==> b == 0
+    requires (a > b && r == a) || (a <= b && r == b)
+    ensures high(f, 2, lo, hi) == r
+{
+    assert high(f, 0, lo, hi) == 0;
+    assert high(f, 1, lo, hi) == a;
+}
+
+lemma low_bound(f: Field, n: int, lo: int, hi: int)
+    requires 0 <= n && n <= 64
+    ensures low(f, n, lo, hi) <= 4294967295 && high(f, n, lo, hi) >= 0
+    decreases n
+{
+    if n > 0 {
+        low_bound(f, n - 1, lo, hi);
+    }
+}
+
+/// Unused leaves do not change the bounds.
+lemma padded_one(f: Field, n: int, lo: int, hi: int)
+    requires valid(f) && f.leaves < n && n <= 64
+    ensures low(f, n, lo, hi) == low(f, n - 1, lo, hi)
+    ensures high(f, n, lo, hi) == high(f, n - 1, lo, hi)
+{
+    low_bound(f, n - 1, lo, hi);
+    assert f.id_lo[n - 1] == 4294967295;
+    assert f.id_hi[n - 1] == 0;
+}
+
+lemma padded(f: Field, lo: int, hi: int)
+    requires valid(f) && f.leaves < 3
+    ensures low(f, 2, lo, hi) == low(f, f.leaves as int, lo, hi)
+    ensures high(f, 2, lo, hi) == high(f, f.leaves as int, lo, hi)
+{
+    if f.leaves < 2 {
+        padded_one(f, 2, lo, hi);
+    }
+    if f.leaves < 1 {
+        padded_one(f, 1, lo, hi);
+    }
+}
+
+lemma under_bound(a: Seq<u32>, n: int, x: int)
+    requires 0 <= n && n <= a.len()
+    ensures 0 <= under(a, n, x) && under(a, n, x) <= n
+    decreases n
+{
+    if n > 0 {
+        under_bound(a, n - 1, x);
+    }
+}
+
+/// Ascending entries below `x` come first, so their count splits the entries.
+lemma under_splits(a: Seq<u32>, n: int, x: int)
+    requires 0 <= n && n <= a.len() && rising(a, n)
+    ensures 0 <= under(a, n, x) && under(a, n, x) <= n
+    ensures splits(a, n, x, under(a, n, x))
+    decreases n
+{
+    under_bound(a, n, x);
+    if n > 0 {
+        under_bound(a, n - 1, x);
+        under_splits(a, n - 1, x);
+        split_step(a, n, x, under(a, n - 1, x), under(a, n, x));
+    }
+}
+
+lemma split_step(a: Seq<u32>, n: int, x: int, c: int, d: int)
+    requires 0 < n && n <= a.len() && rising(a, n) && 0 <= c && c < n && 0 <= d && d <= n
+    requires splits(a, n - 1, x, c)
+    requires (a[n - 1] < x && d == c + 1) || (a[n - 1] >= x && d == c)
+    ensures splits(a, n, x, d)
+{
+    if a[n - 1] < x && c < n - 1 {
+        assert x <= a[(n - 1) - 1];
+        assert a[(n - 1) - 1] <= a[n - 1];
+    }
+    assert forall |j in 0..d| a[j] < x by {
+        if j < c {
+            assert a[j] < x;
+        }
+    };
+    assert forall |j in d..n| x <= a[j] by {
+        if j < n - 1 {
+            assert x <= a[j];
+        }
+    };
+}
+
+lemma has_at(a: Seq<u32>, n: int, k: int, x: int)
+    requires 0 <= k && k < n && n <= a.len() && a[k] == x
+    ensures has(a, n, x)
+    decreases n
+{
+    if k < n - 1 {
+        has_at(a, n - 1, k, x);
+    }
+}
+
+/// An insertion keeps every entry.
+lemma has_kept(a: Seq<u32>, b: Seq<u32>, n: int, at: int, m: int, x: int)
+    requires 0 <= at && at <= n && n < a.len() && a.len() == b.len() && 0 <= m && m <= n
+    requires forall |k in 0..at| b[k] == a[k]
+    requires forall |k in at..n| b[k + 1] == a[k]
+    requires has(a, m, x)
+    ensures has(b, n + 1, x)
+    decreases m
+{
+    if m > 0 {
+        if a[m - 1] == x {
+            if m - 1 < at {
+                assert b[m - 1] == a[m - 1];
+                has_at(b, n + 1, m - 1, x);
+            } else {
+                assert b[(m - 1) + 1] == a[m - 1];
+                has_at(b, n + 1, (m - 1) + 1, x);
+            }
+        } else {
+            has_kept(a, b, n, at, m - 1, x);
+        }
+    }
+}
+
+/// An insertion adds only the new entry.
+lemma has_only(a: Seq<u32>, b: Seq<u32>, n: int, at: int, id: int, m: int, x: int)
+    requires 0 <= at && at <= n && n < a.len() && a.len() == b.len() && 0 <= m && m <= n + 1
+    requires forall |k in 0..at| b[k] == a[k]
+    requires forall |k in at..n| b[k + 1] == a[k]
+    requires b[at] == id
+    requires has(b, m, x)
+    ensures x == id || has(a, n, x)
+    decreases m
+{
+    if m > 0 {
+        if b[m - 1] == x {
+            if m - 1 < at {
+                assert b[m - 1] == a[m - 1];
+                has_at(a, n, m - 1, x);
+            } else if m - 1 > at {
+                assert b[(m - 2) + 1] == a[m - 2];
+                has_at(a, n, m - 2, x);
+            }
+        } else {
+            has_only(a, b, n, at, id, m - 1, x);
+        }
+    }
+}
+
+/// An ID between its neighbors keeps the order.
+lemma distinct_kept(a: Seq<u32>, b: Seq<u32>, n: int, at: int, id: int)
+    requires 0 <= at && at <= n && n < a.len() && a.len() == b.len()
+    requires distinct(a, n)
+    requires forall |k in 0..at| b[k] == a[k]
+    requires forall |k in at..n| b[k + 1] == a[k]
+    requires b[at] == id
+    requires at > 0 ==> a[at - 1] < id
+    requires at < n ==> id < a[at]
+    ensures distinct(b, n + 1)
+{
+    assert forall |k in 1..n + 1| b[k - 1] < b[k] by {
+        if k < at {
+            assert b[k - 1] == a[k - 1] && b[k] == a[k];
+            assert a[k - 1] < a[k];
+        } else if k == at {
+            assert b[k - 1] == a[k - 1];
+            assert b[at] == id;
+        } else if k == at + 1 {
+            assert b[at + 1] == a[at];
+            assert b[k - 1] == id;
+        } else {
+            assert b[(k - 2) + 1] == a[k - 2] && b[(k - 1) + 1] == a[k - 1];
+            assert a[(k - 1) - 1] < a[k - 1];
+        }
+    };
+}
+
+/// The IDs in front of the interval stay in front after an insertion.
+lemma parted_kept(
+    a: Seq<u32>,
+    b: Seq<u32>,
+    n: int,
+    at: int,
+    id: int,
+    front: int,
+    next: int,
+    first: int,
+    last: int,
+)
+    requires 0 <= at && at <= n && n < a.len() && a.len() == b.len()
+    requires 0 <= front && front <= n
+    requires distinct(a, n) && first <= last
+    requires parted(a, n, front, first, last)
+    requires forall |k in 0..at| b[k] == a[k]
+    requires forall |k in at..n| b[k + 1] == a[k]
+    requires b[at] == id
+    requires at > 0 ==> a[at - 1] < id
+    requires at < n ==> id < a[at]
+    requires (id < first && next == front + 1) || (id > last && next == front)
+    ensures parted(b, n + 1, next, first, last)
+{
+    if id < first {
+        assert at <= front by {
+            if at > front {
+                assert a[at - 1] > last;
+            }
+        };
+    } else {
+        assert at >= front by {
+            if at < front {
+                assert a[at] < first;
+            }
+        };
+    }
+    assert forall |k in 0..next| b[k] < first by {
+        if k < at {
+            assert b[k] == a[k];
+            assert a[k] < first;
+        } else if k > at {
+            assert b[(k - 1) + 1] == a[k - 1];
+            assert a[k - 1] < first;
+        }
+    };
+    assert forall |k in next..n + 1| b[k] > last by {
+        if k < at {
+            assert b[k] == a[k];
+            assert a[k] > last;
+        } else if k > at {
+            assert b[(k - 1) + 1] == a[k - 1];
+            assert a[k - 1] > last;
+        }
+    };
+}
+
+lemma first_one(f: Field, lo: int, hi: int)
+    requires lo <= hi
+    ensures meets(f.value_lo[0] as int, f.value_hi[0] as int, lo, hi)
+        ==> low(f, 1, lo, hi) == f.id_lo[0] && high(f, 1, lo, hi) == f.id_hi[0]
+    ensures !meets(f.value_lo[0] as int, f.value_hi[0] as int, lo, hi)
+        ==> low(f, 1, lo, hi) == 4294967295 && high(f, 1, lo, hi) == 0
+{
+    assert low(f, 0, lo, hi) == 4294967295;
+    assert high(f, 0, lo, hi) == 0;
+}
+
+/// A range behind or in front of both leaves meets neither.
+lemma past_two(f: Field, lo: int, hi: int)
+    requires valid(f) && f.leaves < 3 && lo <= hi
+    requires lo > f.value_hi[1] || f.value_lo[0] > hi
+    ensures low(f, 2, lo, hi) == 4294967295 && high(f, 2, lo, hi) == 0
+{
+    valid_rising(f);
+    assert f.value_lo[1 - 1] <= f.value_lo[1];
+    assert f.value_hi[1 - 1] <= f.value_hi[1];
+    first_two_low(f, lo, hi, 4294967295, 4294967295, 4294967295);
+    first_two_high(f, lo, hi, 0, 0, 0);
+}
+
+/// Unused entries are never below a value, so they do not count.
+lemma split_live(a: Seq<u32>, m: int, n: int, x: int, at: int)
+    requires 0 <= n && n <= m && m <= a.len() && 0 <= at && at <= m && x <= 4294967295
+    requires splits(a, m, x, at)
+    requires vacant(a, n, 4294967295)
+    ensures at <= n
+    ensures at <= n ==> splits(a, n, x, at)
+{
+    if at > n {
+        assert a[n] < x;
+        assert a[n] == 4294967295;
+    }
+}

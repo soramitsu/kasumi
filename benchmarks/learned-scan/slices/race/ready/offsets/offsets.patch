@@ -1,0 +1,288 @@
+--- a/column/src/keycolumn.mkt
++++ b/column/src/keycolumn.mkt
+@@ -960,6 +960,156 @@
+     }
+     let a = probe_tiles(&left, 0, key, &first, &mut mask);
+     let b = probe_tiles(&right, left.len(), key, &second, &mut mask);
++    if a == u64::MAX || b == u64::MAX {
++        return false;
++    }
++    work[0] = a +% b;
++    true
++}
++
++// A cell holds the latest five nonzero 12-bit offsets in its page.
++// A full cell may have dropped earlier positions. Verify only the older prefix.
++fn fill_offsets(data: &[u32], table: &mut [u64])
++    requires data.len() <= 4095 && table.len() == 4096
++{
++    if table.len() != 4096 || data.len() > 4095 {
++        return;
++    }
++    let mut t = 0usize;
++    while t < 4096
++        invariant t <= 4096
++        decreases 4096 - t
++    {
++        table[t] = 0;
++        t = t + 1;
++    }
++    let mut i = 0usize;
++    while i + 8 <= data.len()
++        invariant i <= data.len()
++        decreases data.len() - i
++    {
++        let a0 = (data[i + 0] & 4095) as usize;
++        let a1 = (data[i + 1] & 4095) as usize;
++        let a2 = (data[i + 2] & 4095) as usize;
++        let a3 = (data[i + 3] & 4095) as usize;
++        let a4 = (data[i + 4] & 4095) as usize;
++        let a5 = (data[i + 5] & 4095) as usize;
++        let a6 = (data[i + 6] & 4095) as usize;
++        let a7 = (data[i + 7] & 4095) as usize;
++        table[a0] = (table[a0] <<% 12) | ((i + 1) as u64);
++        table[a1] = (table[a1] <<% 12) | ((i + 2) as u64);
++        table[a2] = (table[a2] <<% 12) | ((i + 3) as u64);
++        table[a3] = (table[a3] <<% 12) | ((i + 4) as u64);
++        table[a4] = (table[a4] <<% 12) | ((i + 5) as u64);
++        table[a5] = (table[a5] <<% 12) | ((i + 6) as u64);
++        table[a6] = (table[a6] <<% 12) | ((i + 7) as u64);
++        table[a7] = (table[a7] <<% 12) | ((i + 8) as u64);
++        i = i + 8;
++    }
++    while i < data.len()
++        invariant i <= data.len()
++        decreases data.len() - i
++    {
++        let a = (data[i] & 4095) as usize;
++        table[a] = (table[a] <<% 12) | ((i + 1) as u64);
++        i = i + 1;
++    }
++}
++
++fn offset_bank(
++    data: &[u32],
++    table: &mut [u64],
++    key: u32,
++    base: usize,
++    fresh: bool,
++    mask: &mut [u64],
++) -> u64
++    requires data.len() <= 50000 && base <= 50000 && table.len() == 53248
++{
++    let mut reads = 0u64;
++    let mut page = 0usize;
++    while page < 13
++        invariant page <= 13
++        decreases 13 - page
++    {
++        let start = page * 4095;
++        if start >= data.len() {
++            return reads;
++        }
++        let end = if start + 4095 < data.len() { start + 4095 } else { data.len() };
++        let off = page * 4096;
++        if fresh {
++            fill_offsets(&data[start..end], &mut table[off..off + 4096]);
++        }
++        let mut bits = table[off + ((key & 4095) as usize)] & 0x0fffffffffffffffu64;
++        let mut n = 0usize;
++        let mut before = end;
++        while bits != 0 && n < 5
++            invariant n <= 5 && start <= before && before <= end
++            decreases 5 - n
++        {
++            let id = start + ((bits & 4095) as usize);
++            if id <= start || id > before {
++                return u64::MAX;
++            }
++            before = id - 1;
++            reads = reads +% 1;
++            if data[before] == key {
++                set_bit(base + before, &mut mask);
++            }
++            n = n + 1;
++            bits = bits >> 12;
++        }
++        if n == 5 {
++            let mut i = start;
++            while i < before
++                invariant i <= before
++                decreases before - i
++            {
++                if data[i] == key {
++                    set_bit(base + i, &mut mask);
++                }
++                reads = reads +% 1;
++                i = i + 1;
++            }
++        }
++        page = page + 1;
++    }
++    reads
++}
++pub fn offsets(
++    left: &[u32],
++    right: &[u32],
++    key: u32,
++    shape: &mut [u32],
++    first: &mut [u64],
++    second: &mut [u64],
++    mask: &mut [u64],
++    work: &mut [u64],
++) -> bool {
++    if left.len() > 50000
++        || right.len() > 50000
++        || shape.len() != 2
++        || first.len() != 53248
++        || second.len() != 53248
++        || work.len() != 2 {
++        return false;
++    }
++    let size = left.len() + right.len();
++    if size == 0 || mask.len() != (size + 63) / 64 {
++        return false;
++    }
++    reset(&mut mask, &mut work);
++    let fresh = shape[0] == 0 && shape[1] == 0;
++    if fresh {
++        shape[0] = 589824u32 + (left.len() as u32);
++        shape[1] = right.len() as u32;
++        work[1] = size as u64;
++    } else if shape[0] as usize != 589824 + left.len() || shape[1] as usize != right.len() {
++        return false;
++    }
++    let a = offset_bank(&left, &mut first, key, 0, fresh, &mut mask);
++    let b = offset_bank(&right, &mut second, key, left.len(), fresh, &mut mask);
+     if a == u64::MAX || b == u64::MAX {
+         return false;
+     }
+--- a/column/src/keycolumn.spec.mkt
++++ b/column/src/keycolumn.spec.mkt
+@@ -171,3 +171,39 @@
+     [0, 0] => [0, 0],
+ ) == false;
+ example tiles([1], [], 1, [0, 0] => [0, 0], [] => [], [] => [], [] => [], [0, 0] => [0, 0]) != true;
++pub fn offsets(
++    left: &[u32],
++    right: &[u32],
++    key: u32,
++    shape: &mut [u32],
++    first: &mut [u64],
++    second: &mut [u64],
++    mask: &mut [u64],
++    work: &mut [u64],
++) -> bool
++    ensures result ==> left.len() <= 50000 && right.len() <= 50000
++    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
++    ensures result ==> shape.len() == 2 && work.len() == 2
++    ensures result ==> first.len() == second.len();
++
++example offsets([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
++example offsets(
++    [9],
++    [],
++    9,
++    [0, 0] => [0, 0],
++    [] => [],
++    [] => [],
++    [0] => [0],
++    [0, 0] => [0, 0],
++) == false;
++example offsets(
++    [1],
++    [],
++    1,
++    [0, 0] => [0, 0],
++    [] => [],
++    [] => [],
++    [] => [],
++    [0, 0] => [0, 0],
++) != true;
+--- a/column/checks/src/main.mkt
++++ b/column/checks/src/main.mkt
+@@ -120,6 +120,8 @@
+     let mut work = [u64::MAX; 2];
+     let size = left.len() + right.len();
+     let words = (size + 63) / 64;
++    let mut offset_a = [u64::MAX; 53248];
++    let mut offset_b = [u64::MAX; 53248];
+     let mut links_a = [u64::MAX; 14548];
+     let mut links_b = [u64::MAX; 14548];
+     let keys = [0u32, u32::MAX, 8192, 65537, 1, 131074, 0, u32::MAX];
+@@ -154,7 +156,19 @@
+         let a = oracle(&left, 0, key, expected_mode, k == 0, &mut expected);
+         let b = oracle(&right, left.len(), key, expected_mode, k == 0, &mut expected);
+         let mut actual = [u64::MAX; 1563];
+-        let ok = if mode == 6 {
++        let ok = if mode == 7 {
++            let found = keycolumn::offsets(
++                &left,
++                &right,
++                key,
++                &mut state,
++                &mut offset_a,
++                &mut offset_b,
++                &mut actual[0..words],
++                &mut work,
++            );
++            found
++        } else if mode == 6 {
+             let found = keycolumn::tiles(
+                 &left,
+                 &right,
+@@ -216,7 +230,8 @@
+             found
+         };
+         if !ok
+-            || work[0] != a +% b
++            || (mode != 7 && work[0] != a +% b)
++            || (mode == 7 && work[0] > size as u64)
+             || work[1]
+                 != (if (mode != 0 && k == 0) || ((mode == 4 || mode == 6) && k == 1) {
+                     size as u64
+@@ -641,8 +656,9 @@
+         let direct = stream(&xs[0..n], &ys[0..m], &mut first[0..0], &mut second[0..0], 3);
+         let adaptive = stream(&xs[0..n], &ys[0..m], &mut first, &mut second, 4);
+         let fused = stream(&xs[0..n], &ys[0..m], &mut first[0..0], &mut second[0..0], 5);
++        let offset = stream(&xs[0..n], &ys[0..m], &mut first[0..0], &mut second[0..0], 7);
+         let blocks = stream(&xs[0..n], &ys[0..m], &mut first, &mut second, 6);
+-        if !scan || !indexed || !tags || !direct || !adaptive || !fused || !blocks {
++        if !scan || !indexed || !tags || !direct || !adaptive || !fused || !offset || !blocks {
+             return 2;
+         }
+         trial = trial + 1;
+@@ -651,7 +667,7 @@
+         return 3;
+     }
+     print_str(
+-        "Passed 1280 queries each for scans, folded links, retained tags, packed links, adaptive lookup, fused links and block masks, plus table, shape, conversion and corrupt-state checks.",
++        "Passed 1280 queries each for scans, folded links, retained tags, packed links, adaptive lookup, fused links, block masks and the offset index, plus table, shape, conversion and corrupt-state checks.",
+     );
+     println();
+     0
+--- a/race/column/src/main.mkt
++++ b/race/column/src/main.mkt
+@@ -1701,7 +1701,7 @@
+             );
+             found
+         } else if packed_a.len() != 0 {
+-            let found = keycolumn::packed(
++            let found = keycolumn::offsets(
+                 &xs,
+                 &ys,
+                 key,
+@@ -1776,10 +1776,10 @@
+     let mut first = [u16::MAX; 58192];
+     let mut second = [u16::MAX; 58192];
+     let copy = mode % 2 == 1;
+-    let mut packed_a = [u64::MAX; 14548];
+-    let mut packed_b = [u64::MAX; 14548];
++    let mut packed_a = [u64::MAX; 53248];
++    let mut packed_b = [u64::MAX; 53248];
+     let dense = if mode == 6 || mode == 7 || mode == 10 || mode == 11 {
+-        14548usize
++        53248usize
+     } else {
+         0usize
+     };

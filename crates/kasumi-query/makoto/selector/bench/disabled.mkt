@@ -1,0 +1,20 @@
+fn choose(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    learned: bool,
+) -> usize
+    requires a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+        && fixed.len() == 128
+        && tree.len() == 128
+        && n >= 1
+        && n <= 4
+{
+    0usize
+}

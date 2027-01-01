@@ -1,0 +1,18 @@
+e04-return-type-check | cgen with 0006a 0: 
+none | cgen with 0006a 0: 
+m27-no-wide-words | cgen with 0006a 101: late_words_have_the_order_of_every_integer_type 
+m28-no-narrow-words | cgen with 0006a 101: late_words_have_the_order_of_every_integer_type 
+m30-wide-as-u64 | cgen with 0006a 101: late_words_have_the_order_of_every_integer_type 
+m31-wide-last-truncated | cgen with 0006a 101: late_words_have_the_order_of_every_integer_type 
+m32-i128-order-unsigned | cgen with 0006a 101: late_words_have_the_order_of_every_integer_type 
+m33-usize-last-reversed | cgen with 0006a 101: late_words_have_the_order_of_every_integer_type 
+m34-i8-last-reversed | cgen with 0006a 101: late_words_have_the_order_of_every_integer_type 
+m35-u16-always-calls | cgen with 0006a 101: late_words_have_the_order_of_every_integer_type 
+m41-cleared-comparator | cgen with 0006a 101: other_guards_and_comparators_with_more_than_a_value_have_no_late_entry 
+m42-effect-comparator | cgen with 0006a 0: 
+m43-contract-comparator | cgen with 0006a 101: other_guards_and_comparators_with_more_than_a_value_have_no_late_entry 
+m44-required-comparator | cgen with 0006a 101: other_guards_and_comparators_with_more_than_a_value_have_no_late_entry 
+m45-partial-comparator | cgen with 0006a 0: 
+m47-any-comparison-guard | cgen with 0006a 101: other_guards_and_comparators_with_more_than_a_value_have_no_late_entry 
+e03-recursion-check | cgen with 0006a 0: 
+e04-return-type-check | cgen with 0006a 0: 

@@ -1,0 +1,3866 @@
+Ordered page decoder with a plain byte loop: every change to the files of this unit.
+Reverse with `git apply -R` from the repository root. New raw logs are not in this patch:
+  benchmarks/makoto-port/pages-inline-probe.txt
+  benchmarks/makoto-port/pages-inline.txt
+  benchmarks/makoto-port/pages-plain-established.txt
+  benchmarks/makoto-port/pages-plain-shipping.txt
+  benchmarks/makoto-port/pages-plain-variants.txt
+The edits of shared documents are in pages-plain-landed-docs.patch.
+
+--- a/benchmarks/makoto-port/pages-variants.py
++++ b/benchmarks/makoto-port/pages-variants.py
+@@ -16,7 +16,7 @@
+ 
+ HERE = pathlib.Path(__file__).resolve().parent
+ SOURCE = HERE.parents[1] / "crates/kasumi-store/makoto/pages/page.c"
+-HALF, FOUR, WORD, ORDER, SMALL = 8, 9, 10, 14, 15
++HALF, FOUR, WORD, ORDER = 8, 9, 10, 11
+ 
+ 
+ def body(source, number, text):
+@@ -40,25 +40,23 @@
+     return source
+ 
+ 
++def assume(source):
++    """State the proven precondition of the key order, which the C ignores."""
++    start = source.index("    v0 = &view0;\n", re.search(r"mk_fn%d\([^;{\n]*\) \{" % ORDER, source).end())
++    condition = "(uint64_t)v1 + v2 <= v0->len && (uint64_t)v3 + v4 <= v0->len"
++    return (
++        source[:start]
++        + f"    v0 = &view0;\n    if (!({condition})) __builtin_unreachable();\n"
++        + source[start + len("    v0 = &view0;\n") :]
++    )
++
++
+ LENGTHS = "    uint32_t n = v2 < v4 ? v2 : v4; uint8_t tie = v2 < v4;\n"
+ GUARD = "    if ((uint64_t)v1 + n > v0->len || (uint64_t)v3 + n > v0->len) return 0;\n"
+ COMPARE = (
+     "    int c = memcmp(v0->data + v1, v0->data + v3, n);\n"
+     "    return c == 0 ? tie : c < 0;"
+ )
+-WORDS = f"""    if (n < 8) return mk_fn{SMALL}(v0, v1, v3, n, tie);
+-    const uint8_t *a = v0->data + v1, *b = v0->data + v3;
+-    uint64_t x, y; uint32_t i = 0;
+-    for (; i + 8 <= n && i < 32; i += 8) {{
+-        memcpy(&x, a + i, 8); memcpy(&y, b + i, 8);
+-        if (x != y) return __builtin_bswap64(x) < __builtin_bswap64(y);
+-    }}
+-    if (n - i < 8) {{
+-        memcpy(&x, a + n - 8, 8); memcpy(&y, b + n - 8, 8);
+-        return x == y ? tie : __builtin_bswap64(x) < __builtin_bswap64(y);
+-    }}
+-    int c = memcmp(a + i, b + i, n - i);
+-    return c == 0 ? tie : c < 0;"""
+ 
+ 
+ def main():
+@@ -69,8 +67,9 @@
+         "current": source,
+         "loads": loads(source),
+         "memcmp": body(source, ORDER, LENGTHS + GUARD + COMPARE),
+-        "words_memcmp": body(loads(source), ORDER, LENGTHS + GUARD + WORDS),
+-        "unguarded": body(loads(source), ORDER, LENGTHS + COMPARE),
++        "unguarded": body(source, ORDER, LENGTHS + COMPARE),
++        "loads_unguarded": body(loads(source), ORDER, LENGTHS + COMPARE),
++        "assumed": assume(source),
+         "split": body(source, ORDER, "    return 1;"),
+     }
+     for argument in sys.argv[3:]:
+--- a/benchmarks/makoto-port/pages.md
++++ b/benchmarks/makoto-port/pages.md
+@@ -1,10 +1,11 @@
+ # Ordered page decoder
+ 
+-In the release profile that ships, reads through an encrypted store take the
+-same CPU time with either decoder, **0.995–1.023× Rust**. A complete page decode
+-with its SHA-256 check measures **0.954–1.007×**. The parser without that check
+-measures **0.581–1.040×** and loses on most page shapes, so `makoto-pages` stays
+-off by default.
++In the release profile that ships, a complete page decode with its SHA-256 check
++measures **0.988–1.009× Rust** and reads through an encrypted store
++**0.992–1.016×**. The parser without that check measures **0.924–1.127×**, with a
++geometric mean of 0.974. The first version measured 0.954–1.007×, 0.995–1.023×
++and 0.581–1.040× in the same order. The parser still loses a few percent on most
++leaves, and `makoto-pages` stays off by default.
+ 
+ Ratios divide Rust thread CPU time by Makoto thread CPU time.
+ **Above one favors Makoto.** Each figure is the median of seven process runs,
+@@ -18,16 +19,18 @@
+ totals and write the entry offsets into memory that Rust reserved. Rust keeps
+ the size bound, the hash, the allocations and the messages.
+ 
++The source compares two keys with a loop over single bytes. The release compiler
++recognizes the loop and calls `memcmp`, which is also what Rust's slice
++comparison does. The [first version](#first-version) loaded words in the source,
++because the compiler of that time did not recognize the loop. The C comes from the
++port's [frozen compiler](../../docs/makoto-port-compiler-patches/frozen-compiler-v3.txt).
++
+ ## Release profile
+ 
+-A reviewer built the benchmark again from a copy of the sources and ran it in
+-[seven more processes](pages-rerun.txt) at load averages of 172–223. All 23
+-parser ratios came within 0.02 of the first table below and all 23 decode ratios
+-within 0.01 of the second. Tree reads were not repeated.
+-
+ The workspace builds releases with thin LTO and one codegen unit. The
+-[log](pages-results.txt) holds every measurement. Both sides perform the same
+-allocations.
++[log](pages-plain-shipping.txt) holds every measurement. Both sides perform the
++same allocations. "First version" repeats the median of the
++[earlier log](pages-results.txt).
+ 
+ The shapes give the entry count, then the length of the prefix that all keys
+ share before their eight distinct bytes. `leaf15_v2048` has the longest inline
+@@ -40,61 +43,61 @@
+ 
+ The last two columns give the parser's share of the complete decode.
+ 
+-| Page | Makoto ns | Rust ns | CPU ratio | Makoto share | Rust share |
+-| --- | ---: | ---: | ---: | ---: | ---: |
+-| `leaf1` | 34 | 29 | 0.860 (0.837–0.887) | 23% | 20% |
+-| `leaf8` | 63 | 57 | 0.904 (0.890–0.940) | 10% | 10% |
+-| `leaf32` | 212 | 189 | 0.895 (0.887–1.019) | 10% | 9% |
+-| `leaf128_p0` | 589 | 600 | 1.019 (1.007–1.083) | 15% | 15% |
+-| `leaf128_p12` | 658 | 566 | 0.892 (0.787–0.944) | 14% | 12% |
+-| `leaf128_p28` | 725 | 619 | 0.859 (0.847–0.907) | 13% | 11% |
+-| `leaf128_p60` | 888 | 679 | 0.759 (0.741–0.772) | 11% | 9% |
+-| `leaf64_p200` | 888 | 518 | 0.581 (0.580–0.585) | 10% | 6% |
+-| `leaf24_p1016` | 1,046 | 695 | 0.663 (0.658–0.701) | 8% | 5% |
+-| `leaf15_v2048` | 185 | 181 | 0.981 (0.947–0.988) | 1% | 1% |
+-| `leaf_overflow` | 538 | 562 | 1.040 (1.036–1.064) | 10% | 10% |
+-| `leaf_mixed` | 481 | 486 | 1.016 (1.012–1.019) | 9% | 10% |
+-| `branch2` | 35 | 33 | 0.922 (0.907–0.945) | 19% | 18% |
+-| `branch128_p12` | 552 | 557 | 1.009 (0.937–1.014) | 10% | 10% |
+-| `branch128_p28` | 615 | 600 | 0.974 (0.956–0.978) | 9% | 9% |
+-| `branch128_p120` | 1,130 | 818 | 0.731 (0.729–0.752) | 9% | 7% |
+-| `all_shapes` | 625 | 542 | 0.856 (0.851–0.863) | 10% | 8% |
+-| `refused_tag_first` | 69 | 67 | 0.978 (0.975–1.001) | 2% | 2% |
+-| `refused_key_first` | 68 | 66 | 0.973 (0.970–0.996) | 2% | 2% |
+-| `refused_tag_middle` | 395 | 364 | 0.944 (0.912–0.947) | 9% | 9% |
+-| `refused_key_middle` | 419 | 368 | 0.888 (0.864–0.917) | 10% | 9% |
+-| `refused_tag_last` | 670 | 605 | 0.917 (0.883–0.935) | 15% | 14% |
+-| `refused_key_last` | 688 | 616 | 0.904 (0.857–0.920) | 15% | 14% |
++| Page | Makoto ns | Rust ns | CPU ratio | First version | Makoto share | Rust share |
++| --- | ---: | ---: | ---: | ---: | ---: | ---: |
++| `leaf1` | 32 | 29 | 0.924 (0.909–0.948) | 0.860 | 22% | 20% |
++| `leaf8` | 59 | 54 | 0.940 (0.933–0.943) | 0.904 | 10% | 9% |
++| `leaf32` | 198 | 189 | 0.953 (0.947–0.958) | 0.895 | 9% | 9% |
++| `leaf128_p0` | 592 | 595 | 1.091 (0.978–1.117) | 1.019 | 15% | 15% |
++| `leaf128_p12` | 632 | 577 | 0.932 (0.891–0.954) | 0.892 | 13% | 12% |
++| `leaf128_p28` | 632 | 601 | 0.954 (0.926–0.968) | 0.859 | 11% | 11% |
++| `leaf128_p60` | 711 | 679 | 0.952 (0.926–0.959) | 0.759 | 9% | 9% |
++| `leaf64_p200` | 562 | 526 | 0.938 (0.930–0.948) | 0.581 | 7% | 6% |
++| `leaf24_p1016` | 766 | 725 | 0.950 (0.939–0.973) | 0.663 | 6% | 6% |
++| `leaf15_v2048` | 189 | 181 | 0.964 (0.963–0.966) | 0.981 | 1% | 1% |
++| `leaf_overflow` | 502 | 562 | 1.127 (1.107–1.136) | 1.040 | 9% | 10% |
++| `leaf_mixed` | 506 | 494 | 0.985 (0.956–1.009) | 1.016 | 10% | 9% |
++| `branch2` | 35 | 33 | 0.952 (0.941–0.960) | 0.922 | 19% | 18% |
++| `branch128_p12` | 552 | 564 | 1.024 (1.008–1.031) | 1.009 | 9% | 10% |
++| `branch128_p28` | 609 | 609 | 1.014 (0.993–1.025) | 0.974 | 9% | 9% |
++| `branch128_p120` | 821 | 832 | 1.008 (1.000–1.017) | 0.731 | 7% | 7% |
++| `all_shapes` | 587 | 595 | 0.971 (0.956–0.980) | 0.856 | 9% | 10% |
++| `refused_tag_first` | 68 | 67 | 0.976 (0.965–0.982) | 0.978 | 2% | 2% |
++| `refused_key_first` | 68 | 65 | 0.969 (0.964–0.983) | 0.973 | 2% | 2% |
++| `refused_tag_middle` | 396 | 370 | 0.964 (0.950–0.972) | 0.944 | 9% | 9% |
++| `refused_key_middle` | 396 | 371 | 0.939 (0.933–0.956) | 0.888 | 9% | 9% |
++| `refused_tag_last` | 621 | 603 | 0.966 (0.929–0.972) | 0.917 | 14% | 13% |
++| `refused_key_last` | 659 | 617 | 0.944 (0.930–0.952) | 0.904 | 15% | 14% |
+ 
+ ### Complete decode with the digest
+ 
+ This adds the SHA-256 check and the owned copy of the page.
+ 
+-| Page | Makoto ns | Rust ns | CPU ratio |
+-| --- | ---: | ---: | ---: |
+-| `leaf1` | 147 | 144 | 0.983 (0.980–0.985) |
+-| `leaf8` | 604 | 596 | 0.988 (0.984–0.990) |
+-| `leaf32` | 2,133 | 2,108 | 0.986 (0.986–0.988) |
+-| `leaf128_p0` | 3,918 | 3,933 | 1.007 (1.001–1.016) |
+-| `leaf128_p12` | 4,756 | 4,684 | 0.980 (0.977–0.987) |
+-| `leaf128_p28` | 5,724 | 5,620 | 0.983 (0.980–0.989) |
+-| `leaf128_p60` | 7,889 | 7,630 | 0.971 (0.965–0.971) |
+-| `leaf64_p200` | 8,533 | 8,137 | 0.954 (0.952–0.956) |
+-| `leaf24_p1016` | 13,158 | 12,761 | 0.970 (0.967–0.973) |
+-| `leaf15_v2048` | 14,722 | 14,711 | 0.997 (0.995–1.002) |
+-| `leaf_overflow` | 5,368 | 5,381 | 1.002 (1.001–1.009) |
+-| `leaf_mixed` | 5,099 | 5,079 | 1.000 (0.996–1.004) |
+-| `branch2` | 182 | 183 | 1.001 (0.996–1.005) |
+-| `branch128_p12` | 5,787 | 5,785 | 0.998 (0.996–1.001) |
+-| `branch128_p28` | 6,812 | 6,782 | 0.995 (0.993–0.996) |
+-| `branch128_p120` | 12,835 | 12,503 | 0.975 (0.973–0.977) |
+-| `all_shapes` | 6,486 | 6,441 | 0.981 (0.976–0.983) |
+-| `refused_tag_first` | 3,957 | 3,964 | 1.001 (0.999–1.003) |
+-| `refused_key_first` | 3,953 | 3,975 | 1.001 (1.000–1.003) |
+-| `refused_tag_middle` | 4,235 | 4,234 | 0.996 (0.994–0.998) |
+-| `refused_key_middle` | 4,243 | 4,220 | 0.996 (0.992–0.998) |
+-| `refused_tag_last` | 4,495 | 4,459 | 0.992 (0.984–0.993) |
+-| `refused_key_last` | 4,512 | 4,466 | 0.990 (0.989–0.994) |
++| Page | Makoto ns | Rust ns | CPU ratio | First version |
++| --- | ---: | ---: | ---: | ---: |
++| `leaf1` | 146 | 145 | 0.988 (0.941–1.001) | 0.983 |
++| `leaf8` | 611 | 600 | 0.991 (0.988–1.011) | 0.988 |
++| `leaf32` | 2,157 | 2,166 | 0.993 (0.987–1.003) | 0.986 |
++| `leaf128_p0` | 3,977 | 4,000 | 1.000 (0.995–1.022) | 1.007 |
++| `leaf128_p12` | 4,709 | 4,683 | 0.996 (0.991–1.001) | 0.980 |
++| `leaf128_p28` | 5,724 | 5,668 | 0.998 (0.988–1.009) | 0.983 |
++| `leaf128_p60` | 7,626 | 7,612 | 0.995 (0.994–1.003) | 0.971 |
++| `leaf64_p200` | 8,323 | 8,176 | 0.990 (0.985–0.992) | 0.954 |
++| `leaf24_p1016` | 12,948 | 12,898 | 0.994 (0.990–0.996) | 0.970 |
++| `leaf15_v2048` | 14,784 | 14,640 | 0.997 (0.995–1.003) | 0.997 |
++| `leaf_overflow` | 5,344 | 5,420 | 1.009 (1.001–1.017) | 1.002 |
++| `leaf_mixed` | 5,167 | 5,214 | 0.993 (0.964–1.011) | 1.000 |
++| `branch2` | 182 | 182 | 0.998 (0.994–1.028) | 1.001 |
++| `branch128_p12` | 5,829 | 5,809 | 0.998 (0.993–1.006) | 0.998 |
++| `branch128_p28` | 6,835 | 6,839 | 1.000 (0.997–1.007) | 0.995 |
++| `branch128_p120` | 12,539 | 12,616 | 1.000 (0.997–1.005) | 0.975 |
++| `all_shapes` | 6,249 | 6,256 | 0.996 (0.996–1.010) | 0.981 |
++| `refused_tag_first` | 3,958 | 3,972 | 1.004 (1.000–1.005) | 1.001 |
++| `refused_key_first` | 3,951 | 3,963 | 1.003 (0.997–1.012) | 1.001 |
++| `refused_tag_middle` | 4,224 | 4,230 | 1.001 (0.997–1.004) | 0.996 |
++| `refused_key_middle` | 4,226 | 4,222 | 1.000 (0.995–1.001) | 0.996 |
++| `refused_tag_last` | 4,498 | 4,485 | 0.997 (0.985–1.002) | 0.992 |
++| `refused_key_last` | 4,536 | 4,480 | 0.998 (0.990–1.001) | 0.990 |
+ 
+ ### Tree reads
+ 
+@@ -104,16 +107,18 @@
+ 
+ | Read | Makoto µs | Rust µs | CPU ratio | Elapsed ratio |
+ | --- | ---: | ---: | ---: | ---: |
+-| `tree_memory/point` | 12.8 | 12.9 | 1.006 (1.005–1.009) | 1.007 (1.006–1.009) |
+-| `tree_memory/scan100` | 28.7 | 28.8 | 1.003 (1.001–1.007) | 1.003 (1.001–1.007) |
+-| `tree_memory/scan5000` | 766.0 | 798.0 | 1.005 (0.998–1.036) | 1.003 (0.941–1.836) |
+-| `tree_store/point` | 468.1 | 466.1 | 0.995 (0.986–1.008) | 0.958 (0.901–1.112) |
+-| `tree_store/scan100` | 579.1 | 615.1 | 1.023 (0.989–1.115) | 1.006 (0.999–1.688) |
+-| `tree_store/scan5000` | 7,789.5 | 7,897.2 | 1.003 (0.993–1.035) | 1.041 (0.957–1.154) |
+-
+-The elapsed ratios vary widely because the machine was running unrelated work.
++| `tree_memory/point` | 13.0 | 13.8 | 0.998 (0.993–1.064) | 0.996 (0.994–1.004) |
++| `tree_memory/scan100` | 29.2 | 29.0 | 0.999 (0.977–1.053) | 0.998 (0.785–1.368) |
++| `tree_memory/scan5000` | 814.8 | 860.9 | 1.000 (0.993–1.024) | 1.010 (0.984–1.093) |
++| `tree_store/point` | 474.4 | 478.9 | 1.016 (0.999–1.043) | 1.017 (0.998–1.056) |
++| `tree_store/scan100` | 607.3 | 602.1 | 1.002 (0.983–1.030) | 1.037 (0.997–1.225) |
++| `tree_store/scan5000` | 8,059.3 | 7,977.7 | 0.992 (0.968–1.010) | 1.020 (0.919–1.067) |
++
++The elapsed ratios vary more because the machine was running unrelated work.
+ 
+ ### Database workload
++
++These runs used the first version. They were not repeated with the byte loop.
+ 
+ `kasumi-bench` loads 10,000 documents for one tenant through the embedded
+ database, performs 50 operations of each of its point read, durable write, mixed
+@@ -153,128 +158,161 @@
+ a failed storage owner and a missed write deadline, after at least 1,024 and 512
+ pages. Their saved output names no difference between the decoders.
+ 
+-## Where the parser loses
+-
+-Rust compares adjacent keys with `memcmp`. The shipped Makoto source loads both
+-keys as big-endian words and compares eight bytes at a time, or 64 bytes after
+-32 have matched. The gap therefore grows with the shared prefix. The compiler
+-that generated it emits `memcmp` only for a function that compares two whole
+-slices. Here both keys are ranges of one page, and the export boundary has no
+-slices of slices.
++## The remaining difference
++
++Both decoders now call `memcmp` once per key and run a similar number of
++instructions per entry. The parser gains on overflow leaves and on 128 short keys,
++is level on full branches, and loses 1–8% on the other accepted pages. That is 1–2
++ns on a page with one entry and 0.3–1.5 ns per entry on the others.
+ 
+ A [separate harness](pages-variants.rs) times [hand edits](pages-variants.py) of
+ the generated C against a Rust copy of the decoder. The edits are not proven or
+-shipped. The [log](pages-variants.txt) has seven runs. It also covers `words_memcmp`,
+-which compares four words before it calls `memcmp`, and `current_v2`, the shipped
+-source compiled by the candidate of the next section.
+-
+-| Page | Shipped C | Word loads | `memcmp` | Loads and `memcmp`, no guard | Key order in Rust |
+-| --- | ---: | ---: | ---: | ---: | ---: |
+-| `leaf1` | 0.971 (0.966–0.976) | 0.971 (0.966–0.975) | 0.970 (0.964–0.976) | 0.972 (0.965–0.981) | 0.983 (0.978–0.985) |
+-| `leaf8` | 0.899 (0.892–0.914) | 0.905 (0.902–0.930) | 0.946 (0.933–0.949) | 0.952 (0.940–0.967) | 0.823 (0.805–0.834) |
+-| `leaf128_p0` | 1.030 (1.011–1.056) | 1.044 (1.030–1.060) | 1.064 (1.048–1.076) | 1.192 (1.163–1.207) | 0.652 (0.642–0.663) |
+-| `leaf128_p12` | 0.915 (0.878–0.924) | 0.895 (0.891–0.918) | 0.981 (0.962–0.994) | 1.009 (0.985–1.024) | 0.644 (0.622–0.677) |
+-| `leaf128_p28` | 0.908 (0.895–0.917) | 0.913 (0.892–0.926) | 0.976 (0.970–0.978) | 1.007 (1.002–1.017) | 0.579 (0.577–0.584) |
+-| `leaf128_p60` | 0.791 (0.782–0.792) | 0.844 (0.838–0.852) | 0.975 (0.972–0.980) | 0.992 (0.989–1.014) | 0.583 (0.576–0.587) |
+-| `leaf64_p200` | 0.617 (0.614–0.620) | 0.751 (0.746–0.762) | 0.956 (0.951–0.968) | 0.979 (0.965–0.982) | 0.674 (0.659–0.684) |
+-| `leaf24_p1016` | 0.669 (0.665–0.676) | 0.731 (0.723–0.759) | 0.970 (0.957–0.979) | 0.967 (0.957–0.973) | 0.707 (0.701–0.742) |
+-| `leaf128_mixed` | 1.005 (0.993–1.014) | 1.043 (1.025–1.048) | 1.011 (1.004–1.028) | 1.015 (1.009–1.022) | 0.657 (0.657–0.664) |
+-| `branch128_p12` | 0.962 (0.954–0.970) | 0.982 (0.974–0.985) | 0.997 (0.991–1.001) | 1.037 (1.032–1.044) | 0.645 (0.642–0.652) |
+-| `branch128_p28` | 0.973 (0.965–0.982) | 0.992 (0.982–1.002) | 1.009 (0.975–1.016) | 1.037 (1.032–1.048) | 0.659 (0.649–0.672) |
+-| `branch128_p120` | 0.724 (0.722–0.738) | 0.878 (0.871–0.895) | 0.994 (0.992–1.026) | 1.030 (1.022–1.046) | 0.626 (0.614–0.637) |
+-| `branch128_mixed` | 1.087 (1.079–1.093) | 1.121 (1.106–1.129) | 1.048 (1.037–1.054) | 1.094 (1.077–1.107) | 0.668 (0.661–0.670) |
+-
+-- **Word loads** replaces the shifts and ORs of each big-endian load with
+-  `memcpy` and a byte swap.
+-- **`memcmp`** replaces the body of `order` with one range check and `memcmp`.
+-- **No guard** also drops that range check, which the function's contract
+-  already proves.
+-- **Key order in Rust** removes the comparison from Makoto. Rust compares the
+-  keys in a second pass over the offsets. Such a design would also need more
+-  outputs to report the first failure in the right order.
+-
+-## A plain byte loop
+-
+-The source can state the comparison as a loop over single bytes. This
+-[patch](pages-plain.patch) does so and removes four functions, 13 lemmas and 425
+-lines. All of its 1,002 obligations pass. With the compiler used for this port
+-the loop runs one byte at a time and is far too slow. A candidate compiler, not
+-adopted when this was measured, recognizes the loop, compares keys of up to 32
+-bytes by words and calls `memcmp` for longer ones. Its C passes the same
+-differential tests. These figures come from the harness for hand edits.
+-
+-| Page | Shipped source | Plain loop | Plain loop, candidate compiler |
++shipped. The [log](pages-plain-variants.txt) has seven runs. Its absolute ratios
++differ from the store's by up to 0.07, so compare columns and not tables.
++
++| Page | Generated C | `memcmp` by hand | No range check | Contract assumed | `memcpy` loads | Key order in Rust |
++| --- | ---: | ---: | ---: | ---: | ---: | ---: |
++| `leaf1` | 0.978 (0.974–0.985) | 0.968 (0.966–0.969) | 0.979 (0.976–0.985) | 0.978 (0.974–0.982) | 0.966 (0.960–0.971) | 0.989 (0.985–0.990) |
++| `leaf8` | 0.953 (0.941–0.965) | 0.944 (0.932–0.949) | 0.969 (0.954–0.977) | 0.965 (0.960–0.970) | 0.917 (0.908–0.922) | 0.824 (0.814–0.827) |
++| `leaf128_p0` | 1.018 (0.994–1.066) | 1.014 (0.980–1.038) | 1.173 (1.171–1.208) | 0.994 (0.971–1.010) | 1.079 (1.072–1.120) | 0.648 (0.635–0.652) |
++| `leaf128_p12` | 0.982 (0.966–0.987) | 0.973 (0.959–0.995) | 1.013 (1.005–1.021) | 1.017 (1.009–1.030) | 0.988 (0.981–0.996) | 0.661 (0.619–0.682) |
++| `leaf128_p28` | 0.984 (0.927–0.986) | 0.966 (0.962–0.979) | 1.008 (1.000–1.017) | 1.018 (1.015–1.037) | 0.986 (0.978–0.989) | 0.578 (0.576–0.582) |
++| `leaf128_p60` | 0.972 (0.962–0.978) | 0.977 (0.973–0.996) | 1.004 (0.999–1.033) | 0.990 (0.987–0.997) | 0.968 (0.964–0.984) | 0.580 (0.576–0.588) |
++| `leaf64_p200` | 0.940 (0.938–0.948) | 0.961 (0.954–0.964) | 0.965 (0.961–0.970) | 0.968 (0.937–0.981) | 0.909 (0.901–0.925) | 0.657 (0.612–0.664) |
++| `leaf24_p1016` | 0.944 (0.937–0.950) | 0.962 (0.943–0.974) | 0.901 (0.889–0.912) | 0.941 (0.934–0.956) | 0.873 (0.867–0.883) | 0.699 (0.693–0.710) |
++| `leaf128_mixed` | 1.026 (1.024–1.030) | 1.014 (1.003–1.021) | 1.058 (1.050–1.068) | 1.041 (1.028–1.046) | 0.986 (0.982–0.990) | 0.656 (0.649–0.662) |
++| `branch128_p12` | 0.992 (0.988–0.997) | 0.995 (0.991–1.001) | 1.054 (1.053–1.055) | 1.049 (1.041–1.055) | 0.965 (0.962–0.971) | 0.647 (0.643–0.651) |
++| `branch128_p28` | 1.000 (0.998–1.008) | 1.006 (1.000–1.018) | 1.059 (1.044–1.071) | 1.052 (1.039–1.055) | 0.974 (0.968–0.983) | 0.651 (0.642–0.659) |
++| `branch128_p120` | 1.002 (0.993–1.011) | 0.998 (0.973–1.014) | 1.039 (1.019–1.044) | 1.033 (0.993–1.039) | 0.980 (0.963–1.015) | 0.611 (0.585–0.629) |
++| `branch128_mixed` | 1.051 (1.048–1.056) | 1.048 (1.041–1.055) | 1.111 (1.107–1.125) | 1.106 (1.098–1.119) | 1.013 (1.010–1.017) | 0.667 (0.661–0.670) |
++| Geometric mean | 0.987 | 0.986 | 1.023 | 1.011 | 0.968 | 0.675 |
++
++- **Range check.** The comparison checks that both ranges lie in the page. The
++  function's contract already proves it, but the C compiler cannot see that and
++  keeps five instructions per key. Without the check the geometric mean rises from
++  0.987 to 1.023. "Contract assumed" keeps the source and tells the C compiler the
++  proven condition, which gives 1.011. The Makoto compiler could emit such an
++  assumption for private functions in a proved release.
++- **`memcmp` by hand** replaces the generated comparison. It changes nothing, so
++  the generated form is as good.
++- **`memcpy` loads** replace the shifts and ORs of each big-endian load. Clang
++  already recognizes those, and the edit is slower.
++- **Key order in Rust** removes the comparison from Makoto and compares the keys in
++  a second pass. It costs a third of the speed.
++- **Keys of 200 and 1,016 bytes** stay below 1 with every edit. That part was not
++  traced.
++
++### The parser as inline Rust
++
++The compiler can also emit a function as inline Rust, which avoids the C call. It
++does not support an output slice, so this parser stays in C. A private copy of the
++store tried what the extension would give. It took the emitter's own output for
++probes without the output slice and added the three stores by hand. The trial
++agreed with both decoders on 28,800 pages. It is not part of the repository.
++
++One timing loop ran every implementation, and Rust and C each ran twice as the
++control. The harness recorded the core type, and these ratios use the pairs in
++which both batches ran on performance cores. The [log](pages-inline.txt) has
++seven processes. The first inline form compares keys of up to 32 bytes by words,
++as the emitter did before the present frozen compiler. The second compares 16
++bytes first, as the frozen compiler does.
++
++The store's own benchmark compiles a separate timing loop for each side, which
++can bias the smallest pages. There `leaf1` measured 0.924 and here 0.974.
++
++| Page | Rust ns | C | Inline, words | Inline, 16 bytes first | Rust against Rust | C against C |
++| --- | ---: | ---: | ---: | ---: | ---: | ---: |
++| `leaf1` | 29 | 0.974 (0.966–0.982) | 0.990 (0.980–0.999) | 0.979 (0.971–0.993) | 1.000 (0.990–1.006) | 0.999 (0.997–1.004) |
++| `leaf8` | 57 | 0.940 (0.934–0.955) | 0.872 (0.869–0.880) | 0.871 (0.868–0.884) | 1.001 (0.999–1.006) | 0.999 (0.995–1.008) |
++| `leaf32` | 188 | 0.963 (0.950–0.965) | 0.946 (0.934–0.949) | 0.922 (0.911–0.928) | 1.000 (0.994–1.006) | 1.000 (0.999–1.004) |
++| `leaf128_p0` | 611 | 1.128 (1.094–1.151) | 1.124 (1.108–1.152) | 1.185 (1.135–1.194) | 0.999 (0.996–1.004) | 1.000 (0.994–1.003) |
++| `leaf128_p12` | 559 | 0.948 (0.943–0.956) | 0.924 (0.879–0.931) | 0.949 (0.919–0.963) | 0.999 (0.996–1.010) | 1.001 (0.997–1.002) |
++| `leaf128_p60` | 662 | 0.964 (0.959–0.974) | 0.915 (0.911–0.920) | 0.959 (0.951–0.963) | 0.999 (0.993–1.005) | 0.999 (0.995–1.004) |
++| `leaf64_p200` | 511 | 0.939 (0.933–0.943) | 0.908 (0.903–0.911) | 0.957 (0.948–0.959) | 1.000 (0.985–1.004) | 0.996 (0.995–1.007) |
++| `leaf24_p1016` | 705 | 0.963 (0.958–0.973) | 1.005 (1.001–1.019) | 0.949 (0.945–0.953) | 1.001 (0.999–1.006) | 1.002 (0.995–1.014) |
++| `leaf_overflow` | 556 | 1.132 (1.127–1.133) | 0.933 (0.929–0.936) | 1.010 (1.004–1.012) | 1.000 (0.999–1.001) | 1.000 (0.998–1.007) |
++| `branch2` | 32 | 0.969 (0.963–0.976) | 0.890 (0.884–0.893) | 0.858 (0.844–0.859) | 1.000 (0.996–1.001) | 0.998 (0.996–1.002) |
++| `branch128_p12` | 553 | 1.029 (1.020–1.040) | 0.969 (0.959–0.972) | 1.018 (1.012–1.022) | 1.000 (0.995–1.003) | 0.998 (0.995–1.007) |
++| `branch128_p120` | 814 | 1.013 (1.009–1.017) | 0.973 (0.968–0.976) | 1.002 (0.994–1.007) | 1.000 (0.996–1.013) | 1.002 (0.999–1.007) |
++| Geometric mean | | 0.995 | 0.952 | 0.968 | 1.000 | 0.999 |
++
++Inline Rust is slower than the C on most pages. In complete decodes the geometric
++means are 0.996 for C, 0.993 for the word form and 0.996 with 16 bytes first,
++with both controls at 1.000. A [probe](pages-inline-probe.txt) in the harness for
++hand edits looked for the reason, again with seven runs and as geometric means:
++
++| Form | Output zeroed first | Output not initialized |
++| --- | ---: | ---: |
++| Generated C | | 0.990 |
++| Inline, words | 0.940 | 0.949 |
++| Inline, 16 bytes first | 0.947 | 0.958 |
++| Inline, slice comparison | 0.990 | 1.003 |
++
++A safe output slice must be zeroed first, which costs 1% and 7% on eight entries.
++The rest is the comparison. With a plain slice comparison the inline form reaches
++the C, and Rust only if the output is not initialized. The C call itself matters
++little. On a page with one entry, where it weighs most, the better inline form is
++about 0.5 ns faster than the C.
++
++## First version
++
++The first version compared eight bytes at a time in the source. Its parser
++measured [0.581–1.040×](pages-results.txt), its complete decode 0.954–1.007× and
++its tree reads 0.995–1.023×. A reviewer's [repeat](pages-rerun.txt) of the parser
++and decode cases came within 0.02 and 0.01. The gap grew with the shared prefix,
++to 0.581× at 200 bytes, because Rust called `memcmp` and the source did not.
++
++[Hand edits](pages-variants.txt) of its generated C showed that a call to
++`memcmp` closes most of that gap. An early candidate compiler was measured with
++the plain loop as well. It compared keys of up to 32 bytes by words, and the
++parser reached [0.835–1.067×](pages-plain-candidate.txt). The compiler used now
++calls `memcmp` for every length.
++
++## Without cross-unit inlining
++
++The port's [benchmark commands](README.md) set `lto=off` and 16 codegen units.
++That profile makes Rust look slower than what ships.
++
++Over the 23 parser cases the geometric mean of the Rust times rises from 301 to
++592 ns, and Makoto stays at 311 to 313 ns. The
++[parser](pages-plain-established.txt) then measures 1.053–3.295× and the complete
++decode 1.001–1.214×. An [earlier trial](pages-inlined-reader.txt) with the first
++version found that calls to `Reader::take` explain only part of this.
++
++| Page | Parser, shipping | Parser, `lto=off` | Decode, `lto=off` |
+ | --- | ---: | ---: | ---: |
+-| `leaf1` | 0.971 (0.966–0.976) | 0.989 (0.981–1.001) | 0.981 (0.979–0.993) |
+-| `leaf8` | 0.899 (0.892–0.914) | 0.365 (0.363–0.377) | 0.875 (0.870–0.890) |
+-| `leaf128_p0` | 1.030 (1.011–1.056) | 0.547 (0.542–0.556) | 1.030 (1.024–1.039) |
+-| `leaf128_p12` | 0.915 (0.878–0.924) | 0.282 (0.278–0.290) | 0.844 (0.840–0.856) |
+-| `leaf128_p28` | 0.908 (0.895–0.917) | 0.186 (0.186–0.187) | 0.946 (0.944–0.951) |
+-| `leaf128_p60` | 0.791 (0.782–0.792) | 0.108 (0.107–0.108) | 0.943 (0.939–0.948) |
+-| `leaf64_p200` | 0.617 (0.614–0.620) | 0.062 (0.059–0.063) | 0.933 (0.926–0.938) |
+-| `leaf24_p1016` | 0.669 (0.665–0.676) | 0.046 (0.040–0.047) | 0.959 (0.956–0.967) |
+-| `leaf128_mixed` | 1.005 (0.993–1.014) | 0.337 (0.336–0.341) | 1.024 (1.010–1.034) |
+-| `branch128_p12` | 0.962 (0.954–0.970) | 0.277 (0.275–0.278) | 0.868 (0.866–0.877) |
+-| `branch128_p28` | 0.973 (0.965–0.982) | 0.184 (0.183–0.186) | 0.953 (0.941–0.960) |
+-| `branch128_p120` | 0.724 (0.722–0.738) | 0.070 (0.060–0.071) | 0.953 (0.951–0.957) |
+-| `branch128_mixed` | 1.087 (1.079–1.093) | 0.294 (0.294–0.298) | 0.927 (0.925–0.933) |
+-
+-The store's own benchmark, built in the release profile with the C that the
+-candidate compiler generates from the plain loop, gives
+-[these ratios](pages-plain-candidate.txt). The long prefixes gain most. On the
+-three shapes with 128 keys of 20 bytes the parser ratio falls by 6–14%.
+-
+-| Page | Parser, shipped | Parser, plain loop | Decode, shipped | Decode, plain loop |
+-| --- | ---: | ---: | ---: | ---: |
+-| `leaf1` | 0.860 (0.837–0.887) | 0.920 (0.911–0.931) | 0.983 (0.980–0.985) | 0.989 (0.979–0.996) |
+-| `leaf8` | 0.904 (0.890–0.940) | 0.887 (0.866–0.978) | 0.988 (0.984–0.990) | 0.991 (0.983–1.071) |
+-| `leaf32` | 0.895 (0.887–1.019) | 0.938 (0.870–0.975) | 0.986 (0.986–0.988) | 0.991 (0.988–1.000) |
+-| `leaf128_p0` | 1.019 (1.007–1.083) | 1.067 (1.001–1.085) | 1.007 (1.001–1.016) | 0.992 (0.984–0.997) |
+-| `leaf128_p12` | 0.892 (0.787–0.944) | 0.835 (0.809–0.948) | 0.980 (0.977–0.987) | 0.973 (0.971–0.976) |
+-| `leaf128_p28` | 0.859 (0.847–0.907) | 0.927 (0.908–0.938) | 0.983 (0.980–0.989) | 0.986 (0.984–0.988) |
+-| `leaf128_p60` | 0.759 (0.741–0.772) | 0.917 (0.908–0.928) | 0.971 (0.965–0.971) | 0.989 (0.987–0.990) |
+-| `leaf64_p200` | 0.581 (0.580–0.585) | 0.917 (0.913–0.926) | 0.954 (0.952–0.956) | 0.989 (0.986–0.991) |
+-| `leaf24_p1016` | 0.663 (0.658–0.701) | 0.965 (0.952–1.015) | 0.970 (0.967–0.973) | 0.994 (0.993–0.994) |
+-| `leaf15_v2048` | 0.981 (0.947–0.988) | 0.947 (0.943–0.952) | 0.997 (0.995–1.002) | 0.996 (0.995–1.001) |
+-| `leaf_overflow` | 1.040 (1.036–1.064) | 0.895 (0.890–0.899) | 1.002 (1.001–1.009) | 0.988 (0.986–0.989) |
+-| `leaf_mixed` | 1.016 (1.012–1.019) | 0.989 (0.968–0.993) | 1.000 (0.996–1.004) | 0.996 (0.990–1.036) |
+-| `branch2` | 0.922 (0.907–0.945) | 0.949 (0.919–0.973) | 1.001 (0.996–1.005) | 1.009 (0.994–1.012) |
+-| `branch128_p12` | 1.009 (0.937–1.014) | 0.895 (0.886–0.904) | 0.998 (0.996–1.001) | 0.987 (0.985–0.989) |
+-| `branch128_p28` | 0.974 (0.956–0.978) | 0.963 (0.963–0.981) | 0.995 (0.993–0.996) | 0.994 (0.992–0.996) |
+-| `branch128_p120` | 0.731 (0.729–0.752) | 0.975 (0.967–0.988) | 0.975 (0.973–0.977) | 0.994 (0.993–0.997) |
+-| `all_shapes` | 0.856 (0.851–0.863) | 0.962 (0.910–0.972) | 0.981 (0.976–0.983) | 0.993 (0.990–0.995) |
+-
+-## Without cross-unit inlining
+-
+-The port's [benchmark commands](README.md) set `lto=off` and 16 codegen units.
+-That profile makes Rust look slower than what ships. Over the 23 parser cases the
+-geometric mean of the Rust times rises from 299 to 586 ns, and Makoto stays at
+-338 ns. The [parser](pages-no-lto.txt) then measures 0.811–3.007× and the
+-complete decode 0.986–1.237×. The profile leaves `Reader::take` and its callers
+-in the Rust decoder as calls, but that explains only part of the difference. A
+-scratch copy that marks the reader's methods `#[inline(always)]` takes 521 ns and
+-still measures [0.842–2.421×](pages-inlined-reader.txt), over three runs. The
+-rest was not traced.
+-
+-| Page | Parser, release | Parser, `lto=off` | Parser, inlined reader | Decode, `lto=off` |
+-| --- | ---: | ---: | ---: | ---: |
+-| `leaf1` | 0.860 (0.837–0.887) | 1.287 (1.284–1.353) | 1.228 (1.226–1.239) | 1.047 (0.989–1.050) |
+-| `leaf8` | 0.904 (0.890–0.940) | 1.939 (1.899–1.990) | 1.729 (1.726–1.734) | 1.081 (1.078–1.085) |
+-| `leaf32` | 0.895 (0.887–1.019) | 1.819 (1.802–1.911) | 1.549 (1.543–1.556) | 1.084 (1.033–1.086) |
+-| `leaf128_p0` | 1.019 (1.007–1.083) | 2.397 (2.308–2.455) | 2.110 (2.095–2.193) | 1.237 (1.229–1.240) |
+-| `leaf128_p12` | 0.892 (0.787–0.944) | 2.265 (2.082–2.310) | 1.848 (1.730–1.850) | 1.170 (1.167–1.175) |
+-| `leaf128_p28` | 0.859 (0.847–0.907) | 2.084 (1.993–2.165) | 1.748 (1.691–1.805) | 1.139 (1.121–1.142) |
+-| `leaf128_p60` | 0.759 (0.741–0.772) | 1.675 (1.611–1.693) | 1.412 (1.396–1.420) | 1.080 (1.075–1.085) |
+-| `leaf64_p200` | 0.581 (0.580–0.585) | 1.071 (1.059–1.080) | 0.975 (0.966–0.976) | 1.008 (0.963–1.015) |
+-| `leaf24_p1016` | 0.663 (0.658–0.701) | 0.811 (0.809–0.814) | 0.842 (0.842–0.843) | 0.986 (0.984–0.988) |
+-| `leaf15_v2048` | 0.981 (0.947–0.988) | 1.506 (1.500–1.530) | 1.157 (1.151–1.169) | 1.007 (1.006–1.012) |
+-| `leaf_overflow` | 1.040 (1.036–1.064) | 3.007 (2.992–3.026) | 2.421 (2.412–2.464) | 1.206 (1.200–1.258) |
+-| `leaf_mixed` | 1.016 (1.012–1.019) | 2.342 (2.309–2.422) | 1.812 (1.807–1.813) | 1.132 (1.127–1.132) |
+-| `branch2` | 0.922 (0.907–0.945) | 1.493 (1.472–1.502) | 1.482 (1.480–1.483) | 1.071 (1.067–1.075) |
+-| `branch128_p12` | 1.009 (0.937–1.014) | 2.390 (2.370–2.400) | 2.372 (2.272–2.389) | 1.142 (1.137–1.151) |
+-| `branch128_p28` | 0.974 (0.956–0.978) | 2.248 (2.211–2.261) | 2.230 (2.133–2.232) | 1.118 (1.116–1.120) |
+-| `branch128_p120` | 0.731 (0.729–0.752) | 1.421 (1.415–1.433) | 1.423 (1.414–1.424) | 1.038 (1.037–1.042) |
+-| `all_shapes` | 0.856 (0.851–0.863) | 1.655 (1.600–1.666) | 1.473 (1.473–1.479) | 1.069 (1.059–1.072) |
++| `leaf1` | 0.924 (0.909–0.948) | 1.308 (1.254–1.327) | 1.049 (1.035–1.054) |
++| `leaf8` | 0.940 (0.933–0.943) | 2.001 (1.953–2.016) | 1.085 (1.081–1.130) |
++| `leaf32` | 0.953 (0.947–0.958) | 1.901 (1.834–2.394) | 1.089 (1.086–1.102) |
++| `leaf128_p0` | 1.091 (0.978–1.117) | 2.544 (2.501–2.575) | 1.212 (1.210–1.216) |
++| `leaf128_p12` | 0.932 (0.891–0.954) | 2.408 (2.271–2.436) | 1.182 (1.179–1.284) |
++| `leaf128_p28` | 0.954 (0.926–0.968) | 2.323 (2.228–2.333) | 1.152 (1.147–1.153) |
++| `leaf128_p60` | 0.952 (0.926–0.959) | 2.201 (2.186–2.214) | 1.115 (1.111–1.144) |
++| `leaf64_p200` | 0.938 (0.930–0.948) | 1.716 (1.705–1.735) | 1.048 (1.046–1.052) |
++| `leaf24_p1016` | 0.950 (0.939–0.973) | 1.158 (1.148–1.182) | 1.009 (1.008–1.013) |
++| `leaf15_v2048` | 0.964 (0.963–0.966) | 1.466 (1.462–1.827) | 1.007 (1.004–1.010) |
++| `leaf_overflow` | 1.127 (1.107–1.136) | 3.295 (3.204–3.309) | 1.214 (1.210–1.274) |
++| `leaf_mixed` | 0.985 (0.956–1.009) | 2.237 (2.155–2.362) | 1.125 (1.104–1.130) |
++| `branch2` | 0.952 (0.941–0.960) | 1.453 (1.404–1.460) | 1.067 (1.054–1.076) |
++| `branch128_p12` | 1.024 (1.008–1.031) | 2.441 (2.389–2.462) | 1.141 (1.135–1.143) |
++| `branch128_p28` | 1.014 (0.993–1.025) | 2.349 (2.249–2.383) | 1.120 (1.119–1.136) |
++| `branch128_p120` | 1.008 (1.000–1.017) | 1.970 (1.930–1.986) | 1.065 (1.060–1.066) |
++| `all_shapes` | 0.971 (0.956–0.980) | 1.867 (1.721–1.908) | 1.081 (1.076–1.085) |
++| `refused_tag_first` | 0.976 (0.965–0.982) | 1.065 (1.048–1.087) | 1.001 (0.996–1.002) |
++| `refused_key_first` | 0.969 (0.964–0.983) | 1.053 (1.015–1.056) | 1.002 (0.996–1.019) |
++| `refused_tag_middle` | 0.964 (0.950–0.972) | 2.105 (2.051–2.115) | 1.106 (1.102–1.137) |
++| `refused_key_middle` | 0.939 (0.933–0.956) | 2.037 (2.006–2.057) | 1.100 (1.095–1.153) |
++| `refused_tag_last` | 0.966 (0.929–0.972) | 2.330 (2.249–2.469) | 1.192 (1.191–1.266) |
++| `refused_key_last` | 0.944 (0.930–0.952) | 2.295 (2.214–2.324) | 1.187 (1.185–1.199) |
++
++| Read | Shipping | `lto=off` |
++| --- | ---: | ---: |
++| `tree_memory/point` | 0.998 (0.993–1.064) | 1.122 (1.114–1.127) |
++| `tree_memory/scan100` | 0.999 (0.977–1.053) | 1.076 (1.059–1.080) |
++| `tree_memory/scan5000` | 1.000 (0.993–1.024) | 1.047 (0.976–1.106) |
++| `tree_store/point` | 1.016 (0.999–1.043) | 1.013 (0.995–1.029) |
++| `tree_store/scan100` | 1.002 (0.983–1.030) | 1.003 (0.989–1.076) |
++| `tree_store/scan5000` | 0.992 (0.968–1.010) | 1.003 (0.982–1.029) |
+ 
+ ## Reproduce
+ 
+@@ -282,6 +320,7 @@
+ cargo test --release --locked --offline -p kasumi-store --features makoto-pages --lib -- \
+   --ignored --nocapture --test-threads 1 makoto_bench
+ python3 -B benchmarks/makoto-port/pages-variants.py "$(rustup which rustc)" /tmp/pages-variants
++python3 -B benchmarks/makoto-port/summarize.py --pages plain-shipping
+ ```
+ 
+ Set `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` for the
+@@ -291,7 +330,7 @@
+ `NAME=FILE.c`.
+ 
+ Measured on 23 December 2026 on an Apple M2 Ultra with 24 cores, Rust 1.97.1 and
+-Apple clang 21.0.0. Unrelated work kept the one-minute load average between 120 and
+-265. It was 129–160 for the release profile, 120–146 for the hand edits, 121–210
+-for the candidate compiler, 124–176 without cross-unit inlining and 124–265 for
+-the database. The logs give it for each run.
++Apple clang 21.0.0. Unrelated work kept the one-minute load average at 227–259 for
++the release profile, 160–256 without cross-unit inlining, 320–375 for the hand
++edits and 194–227 for the inline trial. The logs give it for each run. The first
++version's logs were taken at 120–265.
+--- a/crates/kasumi-store/makoto/README.md
++++ b/crates/kasumi-store/makoto/README.md
+@@ -27,9 +27,11 @@
+ - the keys increase strictly in byte order, and
+ - the reference holds the sums over the entries.
+ 
+-The key comparison reads eight bytes at a time. After 32 equal bytes it
+-tries blocks of 64. The last window ends at the last byte and may overlap
+-bytes already found equal. The contract is the plain bytewise order.
++The key comparison is a loop over single bytes. The compiler recognizes
++the loop and calls `memcmp` for the bytes that both keys have. This needs the
++port's [frozen compiler](../../../docs/makoto-port-compiler-patches/frozen-compiler-v3.txt).
++The one that generated the first version of this package would compare one byte
++at a time.
+ 
+ ## Reproduce
+ 
+@@ -45,13 +47,14 @@
+ python3 -B verification/lean/check.py
+ ```
+ 
+-All 1,535 obligations pass under `makoto-linear/4`, along with 21 examples.
+-Regeneration changes the source in 16 places and requires the proof of each
+-to fail. A 17th control changes a bound in the source and the contract
++All 1,002 obligations pass under `makoto-linear/4`, along with 21 examples.
++Regeneration changes the source in 18 places and requires the proof of each
++to fail. A 19th control changes a bound in the source and the contract
+ together, which an example rejects. The script then compares the interpreter
+ with native code, verifies a local release, repeats the locked build and
+ compares the C file byte for byte. `--write` replaces the file after the
+-same checks.
++same checks. The source check of the Lean proof holds digests of the sources
++and the C, so an intended change also needs a review there.
+ 
+ The [Lean proof](../../../verification/lean/Kasumi/PageDecode.lean) shows
+ that both decoders accept the same pages with the same offsets and otherwise
+--- a/crates/kasumi-store/makoto/pages/page.c
++++ b/crates/kasumi-store/makoto/pages/page.c
+@@ -13,6 +13,73 @@
+ _Static_assert(sizeof(void *) == 8 && sizeof(uintptr_t) == 8 &&
+                sizeof(size_t) == 8, "target pointer and length widths");
+ 
++/* Bytes of two streams compared a word at a time. Every caller has checked that both
++ * streams hold n bytes. A final word can overlap bytes that already compared equal. */
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++#define MK_LITTLE_WORD(word) __builtin_bswap64(word)
++#define MK_LITTLE_HALF(word) __builtin_bswap32(word)
++#else
++#define MK_LITTLE_WORD(word) (word)
++#define MK_LITTLE_HALF(word) (word)
++#endif
++static inline __attribute__((unused)) uint64_t mk_stream_word(const uint8_t *p) {
++    uint64_t word;
++    __builtin_memcpy(&word, p, sizeof word);
++    return word;
++}
++/* All n < 8 bytes of a short stream, with the first byte least significant. */
++static inline __attribute__((unused)) uint64_t mk_stream_tail(const uint8_t *p, uint64_t n) {
++    if (n >= 4) {
++        uint32_t first, last;
++        __builtin_memcpy(&first, p, sizeof first);
++        __builtin_memcpy(&last, p + (n - 4), sizeof last);
++        return (uint64_t)MK_LITTLE_HALF(first) | (uint64_t)MK_LITTLE_HALF(last) << (8 * (n - 4));
++    }
++    if (!n) return 0;
++    return (uint64_t)p[0] | (uint64_t)p[n / 2] << (8 * (n / 2)) | (uint64_t)p[n - 1] << (8 * (n - 1));
++}
++/* Nonzero if one of four words at p and q differs. */
++static inline __attribute__((unused)) uint64_t mk_stream_block(const uint8_t *p, const uint8_t *q) {
++    uint64_t different = 0;
++    for (unsigned k = 0; k < 32; k += 8) different |= mk_stream_word(p + k) ^ mk_stream_word(q + k);
++    return different;
++}
++/* Negative, zero or positive, as the first different bytes are ordered. C compares them as
++ * unsigned char, like the source loop, whose elements are u8. */
++static inline __attribute__((unused)) int mk_order_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
++    return memcmp(a, b, n);
++}
++static inline __attribute__((unused)) int mk_same_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
++    if (n < 8) return mk_stream_tail(a, n) == mk_stream_tail(b, n);
++    if (mk_stream_word(a) != mk_stream_word(b)) return 0;
++    if (n >= 32) {
++        for (uint64_t i = 0; i < n - 32; i += 32)
++            if (mk_stream_block(a + i, b + i)) return 0;
++        return !mk_stream_block(a + (n - 32), b + (n - 32));
++    }
++    uint64_t different = mk_stream_word(a + (n - 8)) ^ mk_stream_word(b + (n - 8));
++    if (n > 16) {
++        different |= mk_stream_word(a + 8) ^ mk_stream_word(b + 8);
++        different |= mk_stream_word(a + (n - 16)) ^ mk_stream_word(b + (n - 16));
++    }
++    return !different;
++}
++/* The number of equal bytes before the first difference, at most n. */
++static inline __attribute__((unused)) uint64_t mk_shared_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
++    uint64_t i = 0, different;
++    if (n < 8) {
++        different = mk_stream_tail(a, n) ^ mk_stream_tail(b, n);
++        return different ? (uint64_t)__builtin_ctzll(different) / 8 : n;
++    }
++    while (n - i > 32 && !mk_stream_block(a + i, b + i)) i += 32;
++    /* The blocks can leave less than a word. Step back over equal bytes. */
++    if (n - i < 8) i = n - 8;
++    for (;; i = n - i > 16 ? i + 8 : n - 8) {
++        different = MK_LITTLE_WORD(mk_stream_word(a + i) ^ mk_stream_word(b + i));
++        if (different) return i + (uint64_t)__builtin_ctzll(different) / 8;
++        if (i == n - 8) return n;
++    }
++}
+ #if defined(__clang__) || defined(__GNUC__)
+ #define MK_UNUSED_LOCAL __attribute__((unused))
+ #else
+@@ -35,17 +102,13 @@
+ static inline __attribute__((always_inline)) uint64_t mk_fn8(mk_slice_uint8_t *v0, uint64_t v1);
+ static inline __attribute__((always_inline)) uint64_t mk_fn9(mk_slice_uint8_t *v0, uint64_t v1);
+ static inline __attribute__((always_inline)) uint64_t mk_fn10(mk_slice_uint8_t *v0, uint64_t v1);
+-static inline __attribute__((always_inline)) uint8_t mk_fn11(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint8_t v3);
+-static inline __attribute__((always_inline)) uint8_t mk_fn12(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2);
+-static inline __attribute__((always_inline)) uint8_t mk_fn13(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint32_t v3, uint8_t v4);
+-static inline __attribute__((always_inline)) uint8_t mk_fn14(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint32_t v3, uint32_t v4);
+-static inline __attribute__((always_inline)) uint8_t mk_fn15(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint32_t v3, uint8_t v4);
+-static inline __attribute__((always_inline)) uint32_t mk_fn16(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint32_t v3);
+-static inline __attribute__((always_inline)) mk_unit mk_fn17(mk_slice_uint8_t *v0, uint8_t v1, mk_slice_uint32_t *v2, uint64_t v3, uint32_t v4, uint32_t v5, uint32_t v6, uint32_t v7);
+-static uint32_t mk_fn18(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2, mk_slice_uint32_t *v3);
+-static uint32_t mk_fn19(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2, mk_slice_uint32_t *v3);
+-static inline __attribute__((always_inline)) uint32_t mk_fn20(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2, uint64_t v3);
+-static inline __attribute__((always_inline)) uint8_t mk_fn21(mk_slice_uint8_t *v0, mk_a16_uint8_t *v1);
++static inline __attribute__((always_inline)) uint8_t mk_fn11(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint32_t v3, uint32_t v4);
++static inline __attribute__((always_inline)) uint32_t mk_fn12(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint32_t v3);
++static inline __attribute__((always_inline)) mk_unit mk_fn13(mk_slice_uint8_t *v0, uint8_t v1, mk_slice_uint32_t *v2, uint64_t v3, uint32_t v4, uint32_t v5, uint32_t v6, uint32_t v7);
++static uint32_t mk_fn14(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2, mk_slice_uint32_t *v3);
++static uint32_t mk_fn15(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2, mk_slice_uint32_t *v3);
++static inline __attribute__((always_inline)) uint32_t mk_fn16(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2, uint64_t v3);
++static inline __attribute__((always_inline)) uint8_t mk_fn17(mk_slice_uint8_t *v0, mk_a16_uint8_t *v1);
+ 
+ static inline uint64_t mk_i_mask(unsigned width) {
+     return UINT64_MAX >> ((64U - width) & 63U);
+@@ -116,7 +179,7 @@
+     if (v21) {
+         return UINT64_C(201);
+     }
+-    v22 = mk_fn21(&((*v0)), &((*v1)));
++    v22 = mk_fn17(&((*v0)), &((*v1)));
+     v23 = !(v22);
+     if (v23) {
+         return UINT64_C(203);
+@@ -173,10 +236,10 @@
+     (void)&v6;
+     v5 = ((v1) == (UINT64_C(0)));
+     if (v5) {
+-        v6 = mk_fn18(&((*v0)), v2, v3, &((*v4)));
+-    }
+-    else {
+-        v6 = mk_fn19(&((*v0)), v2, v3, &((*v4)));
++        v6 = mk_fn14(&((*v0)), v2, v3, &((*v4)));
++    }
++    else {
++        v6 = mk_fn15(&((*v0)), v2, v3, &((*v4)));
+     }
+     return v6;
+ }
+@@ -251,135 +314,7 @@
+     v6 = mk_i_narrow((uint64_t)(v3) | (uint64_t)(v5), 64);
+     return v6;
+ }
+-static inline __attribute__((always_inline)) uint8_t mk_fn11(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint8_t v3) {
+-    mk_slice_uint8_t view0 = *v0;
+-    v0 = &view0;
+-    (void)&v0;
+-    (void)&v1;
+-    (void)&v2;
+-    (void)&v3;
+-    MK_UNUSED_LOCAL uint64_t v4, v5, v6, v9, v10, v11, v13, v15, v16, v18;
+-    MK_UNUSED_LOCAL uint8_t v7, v8, v12, v19, v20;
+-    v4 = mk_i_narrow((uint64_t)(v1), 64);
+-    v5 = mk_i_narrow((uint64_t)(v4) + (uint64_t)(UINT64_C(8)), 64);
+-    v6 = (*v0).len;
+-    v7 = ((uint64_t)(v5) > (uint64_t)(v6));
+-    if (v7) {
+-        v8 = 1;
+-    }
+-    else {
+-        v9 = mk_i_narrow((uint64_t)(v2), 64);
+-        v10 = mk_i_narrow((uint64_t)(v9) + (uint64_t)(UINT64_C(8)), 64);
+-        v11 = (*v0).len;
+-        v12 = ((uint64_t)(v10) > (uint64_t)(v11));
+-        v8 = v12;
+-    }
+-    if (v8) {
+-        return 0;
+-    }
+-    v13 = mk_i_narrow((uint64_t)(v1), 64);
+-    v15 = mk_fn10(&((*v0)), v13);
+-    v16 = mk_i_narrow((uint64_t)(v2), 64);
+-    v18 = mk_fn10(&((*v0)), v16);
+-    v19 = ((v15) == (v18));
+-    if (v19) {
+-        return v3;
+-    }
+-    v20 = ((uint64_t)(v15) < (uint64_t)(v18));
+-    return v20;
+-}
+-static inline __attribute__((always_inline)) uint8_t mk_fn12(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2) {
+-    mk_slice_uint8_t view0 = *v0;
+-    v0 = &view0;
+-    (void)&v0;
+-    (void)&v1;
+-    (void)&v2;
+-    MK_UNUSED_LOCAL uint64_t v3, v4, v7, v8, v9, v10, v13, v14, v15, v16, v19, v20, v21, v22, v25, v26;
+-    MK_UNUSED_LOCAL uint64_t v27, v28, v31, v32, v33, v34, v37, v38, v39, v40, v43, v44, v45, v46;
+-    MK_UNUSED_LOCAL uint8_t v5, v6, v11, v12, v17, v18, v23, v24, v29, v30, v35, v36, v41, v42, v47;
+-    v3 = mk_fn10(&((*v0)), v1);
+-    v4 = mk_fn10(&((*v0)), v2);
+-    v5 = ((v3) == (v4));
+-    if (v5) {
+-        v7 = mk_i_narrow((uint64_t)(v1) + (uint64_t)(UINT64_C(8)), 64);
+-        v8 = mk_fn10(&((*v0)), v7);
+-        v9 = mk_i_narrow((uint64_t)(v2) + (uint64_t)(UINT64_C(8)), 64);
+-        v10 = mk_fn10(&((*v0)), v9);
+-        v11 = ((v8) == (v10));
+-        v6 = v11;
+-    }
+-    else {
+-        v6 = 0;
+-    }
+-    if (v6) {
+-        v13 = mk_i_narrow((uint64_t)(v1) + (uint64_t)(UINT64_C(16)), 64);
+-        v14 = mk_fn10(&((*v0)), v13);
+-        v15 = mk_i_narrow((uint64_t)(v2) + (uint64_t)(UINT64_C(16)), 64);
+-        v16 = mk_fn10(&((*v0)), v15);
+-        v17 = ((v14) == (v16));
+-        v12 = v17;
+-    }
+-    else {
+-        v12 = 0;
+-    }
+-    if (v12) {
+-        v19 = mk_i_narrow((uint64_t)(v1) + (uint64_t)(UINT64_C(24)), 64);
+-        v20 = mk_fn10(&((*v0)), v19);
+-        v21 = mk_i_narrow((uint64_t)(v2) + (uint64_t)(UINT64_C(24)), 64);
+-        v22 = mk_fn10(&((*v0)), v21);
+-        v23 = ((v20) == (v22));
+-        v18 = v23;
+-    }
+-    else {
+-        v18 = 0;
+-    }
+-    if (v18) {
+-        v25 = mk_i_narrow((uint64_t)(v1) + (uint64_t)(UINT64_C(32)), 64);
+-        v26 = mk_fn10(&((*v0)), v25);
+-        v27 = mk_i_narrow((uint64_t)(v2) + (uint64_t)(UINT64_C(32)), 64);
+-        v28 = mk_fn10(&((*v0)), v27);
+-        v29 = ((v26) == (v28));
+-        v24 = v29;
+-    }
+-    else {
+-        v24 = 0;
+-    }
+-    if (v24) {
+-        v31 = mk_i_narrow((uint64_t)(v1) + (uint64_t)(UINT64_C(40)), 64);
+-        v32 = mk_fn10(&((*v0)), v31);
+-        v33 = mk_i_narrow((uint64_t)(v2) + (uint64_t)(UINT64_C(40)), 64);
+-        v34 = mk_fn10(&((*v0)), v33);
+-        v35 = ((v32) == (v34));
+-        v30 = v35;
+-    }
+-    else {
+-        v30 = 0;
+-    }
+-    if (v30) {
+-        v37 = mk_i_narrow((uint64_t)(v1) + (uint64_t)(UINT64_C(48)), 64);
+-        v38 = mk_fn10(&((*v0)), v37);
+-        v39 = mk_i_narrow((uint64_t)(v2) + (uint64_t)(UINT64_C(48)), 64);
+-        v40 = mk_fn10(&((*v0)), v39);
+-        v41 = ((v38) == (v40));
+-        v36 = v41;
+-    }
+-    else {
+-        v36 = 0;
+-    }
+-    if (v36) {
+-        v43 = mk_i_narrow((uint64_t)(v1) + (uint64_t)(UINT64_C(56)), 64);
+-        v44 = mk_fn10(&((*v0)), v43);
+-        v45 = mk_i_narrow((uint64_t)(v2) + (uint64_t)(UINT64_C(56)), 64);
+-        v46 = mk_fn10(&((*v0)), v45);
+-        v47 = ((v44) == (v46));
+-        v42 = v47;
+-    }
+-    else {
+-        v42 = 0;
+-    }
+-    return v42;
+-}
+-static inline __attribute__((always_inline)) uint8_t mk_fn13(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint32_t v3, uint8_t v4) {
++static inline __attribute__((always_inline)) uint8_t mk_fn11(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint32_t v3, uint32_t v4) {
+     mk_slice_uint8_t view0 = *v0;
+     v0 = &view0;
+     (void)&v0;
+@@ -387,291 +322,67 @@
+     (void)&v2;
+     (void)&v3;
+     (void)&v4;
+-    MK_UNUSED_LOCAL uint32_t v49, v50, v51, v52;
+-    MK_UNUSED_LOCAL uint64_t v5, v6, v7, v8, v9, v12, v14, v15, v19, v21, v22, v24, v27, v28, v29, v32;
+-    MK_UNUSED_LOCAL uint64_t v33, v35, v36, v37, v39, v41, v42, v44, v47, v48;
+-    MK_UNUSED_LOCAL uint8_t v10, v11, v13, v16, v17, v18, v25, v26, v30, v31, v38, v45, v46, v53;
++    MK_UNUSED_LOCAL uint32_t v8, v9;
++    MK_UNUSED_LOCAL uint64_t v5, v10, v11, v12, v13, v16, v18, v20, v21, v23, v24, v28, v29;
++    MK_UNUSED_LOCAL uint8_t v6, v7, v14, v15, v17, v19, v22, v25, v26, v27;
+     v5 = (*v0).len;
+-    v6 = mk_i_narrow((uint64_t)(v1), 64);
+-    v7 = mk_i_narrow((uint64_t)(v2), 64);
+-    v8 = mk_i_narrow((uint64_t)(v3), 64);
+-    v9 = mk_i_narrow((uint64_t)(v6) + (uint64_t)(v8), 64);
+-    v10 = ((uint64_t)(v9) > (uint64_t)(v5));
+-    if (v10) {
+-        v11 = 1;
+-    }
+-    else {
+-        v12 = mk_i_narrow((uint64_t)(v7) + (uint64_t)(v8), 64);
+-        v13 = ((uint64_t)(v12) > (uint64_t)(v5));
+-        v11 = v13;
+-    }
+-    if (v11) {
++    v6 = ((uint64_t)(v2) < (uint64_t)(v4));
++    v7 = ((uint64_t)(v2) < (uint64_t)(v4));
++    if (v7) {
++        v8 = v2;
++    }
++    else {
++        v8 = v4;
++    }
++    v9 = v8;
++    v10 = mk_i_narrow((uint64_t)(v1), 64);
++    v11 = mk_i_narrow((uint64_t)(v3), 64);
++    v12 = mk_i_narrow((uint64_t)(v9), 64);
++    v13 = mk_i_narrow((uint64_t)(v10) + (uint64_t)(v12), 64);
++    v14 = ((uint64_t)(v13) > (uint64_t)(v5));
++    if (v14) {
++        v15 = 1;
++    }
++    else {
++        v16 = mk_i_narrow((uint64_t)(v11) + (uint64_t)(v12), 64);
++        v17 = ((uint64_t)(v16) > (uint64_t)(v5));
++        v15 = v17;
++    }
++    if (v15) {
+         return 0;
+     }
+-    v14 = UINT64_C(0);
++    v18 = UINT64_C(0);
++    {
++        uint64_t shared = v18 < v12 ? v12 - v18 : 0;
++        const uint64_t left = (v10 + v18);
++        const uint64_t right = (v11 + v18);
++        if (shared && left <= (*v0).len && shared <= (*v0).len - left && right <= (*v0).len && shared <= (*v0).len - right) {
++            const int order = mk_order_bytes((*v0).data + left, (*v0).data + right, shared);
++            if (order) return order < 0 ? 1 : 0;
++            v18 += shared;
++        }
++    }
+     for (;;) {
+-        v15 = mk_i_narrow((uint64_t)(v14) + (uint64_t)(UINT64_C(8)), 64);
+-        v16 = ((uint64_t)(v15) <= (uint64_t)(v8));
+-        if (v16) {
+-            v18 = ((uint64_t)(v14) < (uint64_t)(UINT64_C(32)));
+-            v17 = v18;
+-        }
+-        else {
+-            v17 = 0;
+-        }
+-        if (!(v17)) break;
+-        v19 = mk_i_narrow((uint64_t)(v6) + (uint64_t)(v14), 64);
+-        v21 = mk_fn10(&((*v0)), v19);
+-        v22 = mk_i_narrow((uint64_t)(v7) + (uint64_t)(v14), 64);
+-        v24 = mk_fn10(&((*v0)), v22);
+-        v25 = !(((v21) == (v24)));
+-        if (v25) {
+-            v26 = ((uint64_t)(v21) < (uint64_t)(v24));
+-            return v26;
+-        }
+-        v27 = v14;
+-        v28 = mk_i_narrow((uint64_t)(v27) + (uint64_t)(UINT64_C(8)), 64);
+-        v14 = v28;
+-    }
+-    for (;;) {
+-        v29 = mk_i_narrow((uint64_t)(v14) + (uint64_t)(UINT64_C(64)), 64);
+-        v30 = ((uint64_t)(v29) <= (uint64_t)(v8));
+-        if (v30) {
+-            v32 = mk_i_narrow((uint64_t)(v6) + (uint64_t)(v14), 64);
+-            v33 = mk_i_narrow((uint64_t)(v7) + (uint64_t)(v14), 64);
+-            v31 = mk_fn12(&((*v0)), v32, v33);
+-        }
+-        else {
+-            v31 = 0;
+-        }
+-        if (!(v31)) break;
+-        v35 = v14;
+-        v36 = mk_i_narrow((uint64_t)(v35) + (uint64_t)(UINT64_C(64)), 64);
+-        v14 = v36;
+-    }
+-    for (;;) {
+-        v37 = mk_i_narrow((uint64_t)(v14) + (uint64_t)(UINT64_C(8)), 64);
+-        v38 = ((uint64_t)(v37) <= (uint64_t)(v8));
+-        if (!(v38)) break;
+-        v39 = mk_i_narrow((uint64_t)(v6) + (uint64_t)(v14), 64);
+-        v41 = mk_fn10(&((*v0)), v39);
+-        v42 = mk_i_narrow((uint64_t)(v7) + (uint64_t)(v14), 64);
+-        v44 = mk_fn10(&((*v0)), v42);
+-        v45 = !(((v41) == (v44)));
+-        if (v45) {
+-            v46 = ((uint64_t)(v41) < (uint64_t)(v44));
+-            return v46;
+-        }
+-        v47 = v14;
+-        v48 = mk_i_narrow((uint64_t)(v47) + (uint64_t)(UINT64_C(8)), 64);
+-        v14 = v48;
+-    }
+-    v49 = mk_i_narrow((uint64_t)(v3) - (uint64_t)(UINT64_C(8)), 32);
+-    v50 = mk_i_narrow((uint64_t)(v1) + (uint64_t)(v49), 32);
+-    v51 = mk_i_narrow((uint64_t)(v3) - (uint64_t)(UINT64_C(8)), 32);
+-    v52 = mk_i_narrow((uint64_t)(v2) + (uint64_t)(v51), 32);
+-    v53 = mk_fn11(&((*v0)), v50, v52, v4);
+-    return v53;
+-}
+-static inline __attribute__((always_inline)) uint8_t mk_fn14(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint32_t v3, uint32_t v4) {
+-    mk_slice_uint8_t view0 = *v0;
+-    v0 = &view0;
+-    (void)&v0;
+-    (void)&v1;
+-    (void)&v2;
+-    (void)&v3;
+-    (void)&v4;
+-    uint8_t v5;
+-    (void)&v5;
+-    uint8_t v6;
+-    (void)&v6;
+-    uint32_t v7;
+-    (void)&v7;
+-    uint32_t v8;
+-    (void)&v8;
+-    uint8_t v9;
+-    (void)&v9;
+-    uint8_t v10;
+-    (void)&v10;
+-    uint8_t v11;
+-    (void)&v11;
+-    v5 = ((uint64_t)(v2) < (uint64_t)(v4));
+-    v6 = ((uint64_t)(v2) < (uint64_t)(v4));
+-    if (v6) {
+-        v7 = v2;
+-    }
+-    else {
+-        v7 = v4;
+-    }
+-    v8 = v7;
+-    v9 = ((uint64_t)(v8) >= (uint64_t)(UINT64_C(8)));
+-    if (v9) {
+-        v10 = mk_fn13(&((*v0)), v1, v3, v8, v5);
+-        return v10;
+-    }
+-    v11 = mk_fn15(&((*v0)), v1, v3, v8, v5);
+-    return v11;
+-}
+-static inline __attribute__((always_inline)) uint8_t mk_fn15(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint32_t v3, uint8_t v4) {
+-    mk_slice_uint8_t view0 = *v0;
+-    v0 = &view0;
+-    (void)&v0;
+-    (void)&v1;
+-    (void)&v2;
+-    (void)&v3;
+-    (void)&v4;
+-    MK_UNUSED_LOCAL uint32_t v7, v8, v9, v10;
+-    MK_UNUSED_LOCAL uint64_t v5, v11, v12, v15, v16, v19, v20, v23, v24, v26, v28, v29, v31, v34, v36, v37;
+-    MK_UNUSED_LOCAL uint64_t v39, v42, v43, v48, v50, v55, v58, v60, v61, v63, v64, v69, v72, v74, v75, v77;
+-    MK_UNUSED_LOCAL uint64_t v78;
+-    MK_UNUSED_LOCAL uint8_t v6, v13, v14, v17, v18, v21, v22, v25, v32, v33, v40, v41, v44, v45, v46, v47;
+-    MK_UNUSED_LOCAL uint8_t v49, v51, v52, v53, v54, v56, v57, v59, v62, v65, v66, v67, v68, v70, v71, v73;
+-    MK_UNUSED_LOCAL uint8_t v76, v79, v80, v81;
+-    v5 = (*v0).len;
+-    v6 = ((uint64_t)(v3) >= (uint64_t)(UINT64_C(4)));
+-    if (v6) {
+-        v7 = mk_i_narrow((uint64_t)(v3) - (uint64_t)(UINT64_C(4)), 32);
+-        v8 = mk_i_narrow((uint64_t)(v1) + (uint64_t)(v7), 32);
+-        v9 = mk_i_narrow((uint64_t)(v3) - (uint64_t)(UINT64_C(4)), 32);
+-        v10 = mk_i_narrow((uint64_t)(v2) + (uint64_t)(v9), 32);
+-        v11 = mk_i_narrow((uint64_t)(v1), 64);
+-        v12 = mk_i_narrow((uint64_t)(v11) + (uint64_t)(UINT64_C(4)), 64);
+-        v13 = ((uint64_t)(v12) > (uint64_t)(v5));
+-        if (v13) {
+-            v14 = 1;
+-        }
+-        else {
+-            v15 = mk_i_narrow((uint64_t)(v2), 64);
+-            v16 = mk_i_narrow((uint64_t)(v15) + (uint64_t)(UINT64_C(4)), 64);
+-            v17 = ((uint64_t)(v16) > (uint64_t)(v5));
+-            v14 = v17;
+-        }
+-        if (v14) {
+-            v18 = 1;
+-        }
+-        else {
+-            v19 = mk_i_narrow((uint64_t)(v8), 64);
+-            v20 = mk_i_narrow((uint64_t)(v19) + (uint64_t)(UINT64_C(4)), 64);
+-            v21 = ((uint64_t)(v20) > (uint64_t)(v5));
+-            v18 = v21;
+-        }
+-        if (v18) {
+-            v22 = 1;
+-        }
+-        else {
+-            v23 = mk_i_narrow((uint64_t)(v10), 64);
+-            v24 = mk_i_narrow((uint64_t)(v23) + (uint64_t)(UINT64_C(4)), 64);
+-            v25 = ((uint64_t)(v24) > (uint64_t)(v5));
+-            v22 = v25;
+-        }
+-        if (v22) {
+-            return 0;
+-        }
+-        v26 = mk_i_narrow((uint64_t)(v1), 64);
+-        v28 = mk_fn9(&((*v0)), v26);
+-        v29 = mk_i_narrow((uint64_t)(v2), 64);
+-        v31 = mk_fn9(&((*v0)), v29);
+-        v32 = !(((v28) == (v31)));
+-        if (v32) {
+-            v33 = ((uint64_t)(v28) < (uint64_t)(v31));
+-            return v33;
+-        }
+-        v34 = mk_i_narrow((uint64_t)(v8), 64);
+-        v36 = mk_fn9(&((*v0)), v34);
+-        v37 = mk_i_narrow((uint64_t)(v10), 64);
+-        v39 = mk_fn9(&((*v0)), v37);
+-        v40 = !(((v36) == (v39)));
+-        if (v40) {
+-            v41 = ((uint64_t)(v36) < (uint64_t)(v39));
+-            return v41;
+-        }
+-        return v4;
+-    }
+-    v42 = mk_i_narrow((uint64_t)(v1), 64);
+-    v43 = mk_i_narrow((uint64_t)(v2), 64);
+-    v44 = ((uint64_t)(v3) > (uint64_t)(UINT64_C(0)));
+-    if (v44) {
+-        v45 = ((uint64_t)(v42) >= (uint64_t)(v5));
+-        if (v45) {
+-            v46 = 1;
+-        }
+-        else {
+-            v47 = ((uint64_t)(v43) >= (uint64_t)(v5));
+-            v46 = v47;
+-        }
+-        if (v46) {
+-            return 0;
+-        }
+-        v48 = ((v42) < (*v0).len ? (v42) : (v42) % ((*v0).len + ((*v0).len == 0)));
+-        v49 = (*v0).data[v48];
+-        v50 = ((v43) < (*v0).len ? (v43) : (v43) % ((*v0).len + ((*v0).len == 0)));
+-        v51 = (*v0).data[v50];
+-        v52 = !(((v49) == (v51)));
+-        if (v52) {
+-            v53 = ((uint64_t)(v49) < (uint64_t)(v51));
+-            return v53;
+-        }
+-        v54 = ((uint64_t)(v3) > (uint64_t)(UINT64_C(1)));
+-        if (v54) {
+-            v55 = mk_i_narrow((uint64_t)(v42) + (uint64_t)(UINT64_C(1)), 64);
+-            v56 = ((uint64_t)(v55) >= (uint64_t)(v5));
+-            if (v56) {
+-                v57 = 1;
+-            }
+-            else {
+-                v58 = mk_i_narrow((uint64_t)(v43) + (uint64_t)(UINT64_C(1)), 64);
+-                v59 = ((uint64_t)(v58) >= (uint64_t)(v5));
+-                v57 = v59;
+-            }
+-            if (v57) {
+-                return 0;
+-            }
+-            v60 = mk_i_narrow((uint64_t)(v42) + (uint64_t)(UINT64_C(1)), 64);
+-            v61 = ((v60) < (*v0).len ? (v60) : (v60) % ((*v0).len + ((*v0).len == 0)));
+-            v62 = (*v0).data[v61];
+-            v63 = mk_i_narrow((uint64_t)(v43) + (uint64_t)(UINT64_C(1)), 64);
+-            v64 = ((v63) < (*v0).len ? (v63) : (v63) % ((*v0).len + ((*v0).len == 0)));
+-            v65 = (*v0).data[v64];
+-            v66 = !(((v62) == (v65)));
+-            if (v66) {
+-                v67 = ((uint64_t)(v62) < (uint64_t)(v65));
+-                return v67;
+-            }
+-            v68 = ((uint64_t)(v3) > (uint64_t)(UINT64_C(2)));
+-            if (v68) {
+-                v69 = mk_i_narrow((uint64_t)(v42) + (uint64_t)(UINT64_C(2)), 64);
+-                v70 = ((uint64_t)(v69) >= (uint64_t)(v5));
+-                if (v70) {
+-                    v71 = 1;
+-                }
+-                else {
+-                    v72 = mk_i_narrow((uint64_t)(v43) + (uint64_t)(UINT64_C(2)), 64);
+-                    v73 = ((uint64_t)(v72) >= (uint64_t)(v5));
+-                    v71 = v73;
+-                }
+-                if (v71) {
+-                    return 0;
+-                }
+-                v74 = mk_i_narrow((uint64_t)(v42) + (uint64_t)(UINT64_C(2)), 64);
+-                v75 = ((v74) < (*v0).len ? (v74) : (v74) % ((*v0).len + ((*v0).len == 0)));
+-                v76 = (*v0).data[v75];
+-                v77 = mk_i_narrow((uint64_t)(v43) + (uint64_t)(UINT64_C(2)), 64);
+-                v78 = ((v77) < (*v0).len ? (v77) : (v77) % ((*v0).len + ((*v0).len == 0)));
+-                v79 = (*v0).data[v78];
+-                v80 = !(((v76) == (v79)));
+-                if (v80) {
+-                    v81 = ((uint64_t)(v76) < (uint64_t)(v79));
+-                    return v81;
+-                }
+-                return v4;
+-            }
+-            return v4;
+-        }
+-        return v4;
+-    }
+-    return v4;
+-}
+-static inline __attribute__((always_inline)) uint32_t mk_fn16(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint32_t v3) {
++        v19 = ((uint64_t)(v18) < (uint64_t)(v12));
++        if (!(v19)) break;
++        v20 = mk_i_narrow((uint64_t)(v10) + (uint64_t)(v18), 64);
++        v21 = ((v20) < (*v0).len ? (v20) : (v20) % ((*v0).len + ((*v0).len == 0)));
++        v22 = (*v0).data[v21];
++        v23 = mk_i_narrow((uint64_t)(v11) + (uint64_t)(v18), 64);
++        v24 = ((v23) < (*v0).len ? (v23) : (v23) % ((*v0).len + ((*v0).len == 0)));
++        v25 = (*v0).data[v24];
++        v26 = !(((v22) == (v25)));
++        if (v26) {
++            v27 = ((uint64_t)(v22) < (uint64_t)(v25));
++            return v27;
++        }
++        v28 = v18;
++        v29 = mk_i_narrow((uint64_t)(v28) + (uint64_t)(UINT64_C(1)), 64);
++        v18 = v29;
++    }
++    return v6;
++}
++static inline __attribute__((always_inline)) uint32_t mk_fn12(mk_slice_uint8_t *v0, uint32_t v1, uint32_t v2, uint32_t v3) {
+     mk_slice_uint8_t view0 = *v0;
+     v0 = &view0;
+     (void)&v0;
+@@ -704,7 +415,7 @@
+     if (v15) {
+         v17 = mk_i_narrow((uint64_t)(v1) + (uint64_t)(UINT64_C(2)), 32);
+         v18 = mk_i_narrow((uint64_t)(v9), 32);
+-        v19 = mk_fn14(&((*v0)), v2, v3, v17, v18);
++        v19 = mk_fn11(&((*v0)), v2, v3, v17, v18);
+         v20 = !(v19);
+         v16 = v20;
+     }
+@@ -716,7 +427,7 @@
+     }
+     return UINT64_C(0);
+ }
+-static inline __attribute__((always_inline)) mk_unit mk_fn17(mk_slice_uint8_t *v0, uint8_t v1, mk_slice_uint32_t *v2, uint64_t v3, uint32_t v4, uint32_t v5, uint32_t v6, uint32_t v7) {
++static inline __attribute__((always_inline)) mk_unit mk_fn13(mk_slice_uint8_t *v0, uint8_t v1, mk_slice_uint32_t *v2, uint64_t v3, uint32_t v4, uint32_t v5, uint32_t v6, uint32_t v7) {
+     mk_slice_uint8_t view0 = *v0;
+     v0 = &view0;
+     mk_slice_uint32_t view2 = *v2;
+@@ -735,7 +446,7 @@
+     (*v2).data[v8] = v4;
+     return (mk_unit){0};
+ }
+-static uint32_t mk_fn18(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2, mk_slice_uint32_t *v3) {
++static uint32_t mk_fn14(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2, mk_slice_uint32_t *v3) {
+     mk_slice_uint8_t view0 = *v0;
+     v0 = &view0;
+     mk_slice_uint32_t view3 = *v3;
+@@ -760,7 +471,7 @@
+     for (;;) {
+         v11 = ((uint64_t)(v7) < (uint64_t)(v5));
+         if (!(v11)) break;
+-        v13 = mk_fn16(&((*v0)), v6, v9, v10);
++        v13 = mk_fn12(&((*v0)), v6, v9, v10);
+         v14 = !(((v13) == (UINT64_C(0))));
+         if (v14) {
+             return v13;
+@@ -801,7 +512,7 @@
+             v37 = mk_i_narrow((uint64_t)(v30), 64);
+             v38 = mk_i_narrow((uint64_t)(v36) + (uint64_t)(v37), 64);
+             v39 = mk_i_narrow((uint64_t)(v38), 32);
+-            (void)mk_fn17(&((*v0)), 1, &((*v3)), v7, v6, v39, v9, v10);
++            (void)mk_fn13(&((*v0)), 1, &((*v3)), v7, v6, v39, v9, v10);
+             v40 = mk_i_narrow((uint64_t)(v6) + (uint64_t)(UINT64_C(2)), 32);
+             v9 = v40;
+             v41 = mk_i_narrow((uint64_t)(v17), 32);
+@@ -839,7 +550,7 @@
+             }
+             v55 = mk_i_narrow((uint64_t)(v20) + (uint64_t)(UINT64_C(57)), 64);
+             v56 = mk_i_narrow((uint64_t)(v55), 32);
+-            (void)mk_fn17(&((*v0)), 1, &((*v3)), v7, v6, v56, v9, v10);
++            (void)mk_fn13(&((*v0)), 1, &((*v3)), v7, v6, v56, v9, v10);
+             v57 = mk_i_narrow((uint64_t)(v6) + (uint64_t)(UINT64_C(2)), 32);
+             v9 = v57;
+             v58 = mk_i_narrow((uint64_t)(v17), 32);
+@@ -872,7 +583,7 @@
+     }
+     return UINT64_C(0);
+ }
+-static uint32_t mk_fn19(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2, mk_slice_uint32_t *v3) {
++static uint32_t mk_fn15(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2, mk_slice_uint32_t *v3) {
+     mk_slice_uint8_t view0 = *v0;
+     v0 = &view0;
+     mk_slice_uint32_t view3 = *v3;
+@@ -896,7 +607,7 @@
+     for (;;) {
+         v12 = ((uint64_t)(v7) < (uint64_t)(v5));
+         if (!(v12)) break;
+-        v14 = mk_fn16(&((*v0)), v6, v10, v11);
++        v14 = mk_fn12(&((*v0)), v6, v10, v11);
+         v15 = !(((v14) == (UINT64_C(0))));
+         if (v15) {
+             return v14;
+@@ -906,14 +617,14 @@
+         v19 = mk_i_narrow((uint64_t)(v16) + (uint64_t)(UINT64_C(2)), 64);
+         v20 = mk_i_narrow((uint64_t)(v18), 64);
+         v21 = mk_i_narrow((uint64_t)(v19) + (uint64_t)(v20), 64);
+-        v23 = mk_fn20(&((*v0)), v21, v8, v9);
++        v23 = mk_fn16(&((*v0)), v21, v8, v9);
+         v24 = !(((v23) == (UINT64_C(0))));
+         if (v24) {
+             return v23;
+         }
+         v25 = mk_i_narrow((uint64_t)(v21) + (uint64_t)(UINT64_C(64)), 64);
+         v26 = mk_i_narrow((uint64_t)(v25), 32);
+-        (void)mk_fn17(&((*v0)), 0, &((*v3)), v7, v6, v26, v10, v11);
++        (void)mk_fn13(&((*v0)), 0, &((*v3)), v7, v6, v26, v10, v11);
+         v27 = mk_i_narrow((uint64_t)(v6) + (uint64_t)(UINT64_C(2)), 32);
+         v10 = v27;
+         v28 = mk_i_narrow((uint64_t)(v18), 32);
+@@ -951,7 +662,7 @@
+     }
+     return UINT64_C(0);
+ }
+-static inline __attribute__((always_inline)) uint32_t mk_fn20(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2, uint64_t v3) {
++static inline __attribute__((always_inline)) uint32_t mk_fn16(mk_slice_uint8_t *v0, uint64_t v1, uint64_t v2, uint64_t v3) {
+     mk_slice_uint8_t view0 = *v0;
+     v0 = &view0;
+     (void)&v0;
+@@ -986,7 +697,7 @@
+     }
+     return UINT64_C(0);
+ }
+-static inline __attribute__((always_inline)) uint8_t mk_fn21(mk_slice_uint8_t *v0, mk_a16_uint8_t *v1) {
++static inline __attribute__((always_inline)) uint8_t mk_fn17(mk_slice_uint8_t *v0, mk_a16_uint8_t *v1) {
+     mk_slice_uint8_t view0 = *v0;
+     v0 = &view0;
+     (void)&v0;
+@@ -994,95 +705,30 @@
+     MK_UNUSED_LOCAL uint64_t v2, v4, v5, v7, v10, v11;
+     MK_UNUSED_LOCAL uint8_t v3, v6, v8, v9;
+     v2 = UINT64_C(0);
+-    if ((UINT64_C(4) <= v0->len && UINT64_C(16) <= v0->len - UINT64_C(4))) {
+-        if (v2 < UINT64_C(16) && UINT64_C(16) - v2 >= 8 && UINT64_C(4) <= (*v0).len && UINT64_C(16) <= (*v0).len - UINT64_C(4)) {
+-            uint64_t left[1], right[1];
+-            __builtin_memcpy(left, (*v0).data + UINT64_C(4) + v2, sizeof left);
+-            __builtin_memcpy(right, (*v1).data + v2, sizeof right);
+-            uint64_t different = 0;
+-            for (unsigned k = 0; k < 1; ++k) different |= left[k] ^ right[k];
+-            if (different) return 0;
+-            v2 += 7;
+-            while (UINT64_C(16) - v2 > 32) {
+-                uint64_t left[4], right[4];
+-                __builtin_memcpy(left, (*v0).data + UINT64_C(4) + v2, sizeof left);
+-                __builtin_memcpy(right, (*v1).data + v2, sizeof right);
+-                uint64_t different = 0;
+-                for (unsigned k = 0; k < 4; ++k) different |= left[k] ^ right[k];
+-                if (different) return 0;
+-                v2 += 32;
+-            }
+-            while (UINT64_C(16) - v2 > 8) {
+-                uint64_t left[1], right[1];
+-                __builtin_memcpy(left, (*v0).data + UINT64_C(4) + v2, sizeof left);
+-                __builtin_memcpy(right, (*v1).data + v2, sizeof right);
+-                uint64_t different = 0;
+-                for (unsigned k = 0; k < 1; ++k) different |= left[k] ^ right[k];
+-                if (different) return 0;
+-                v2 += 8;
+-            }
+-        }
+-        for (;;) {
+-            v3 = ((uint64_t)(v2) < (uint64_t)(UINT64_C(16)));
+-            if (!(v3)) break;
+-            v4 = mk_i_narrow((uint64_t)(UINT64_C(4)) + (uint64_t)(v2), 64);
+-            v5 = v4;
+-            v6 = (*v0).data[v5];
+-            v7 = (v2) % UINT64_C(16);
+-            v8 = (*v1).data[v7];
+-            v9 = !(((v6) == (v8)));
+-            if (v9) {
+-                return 0;
+-            }
+-            v10 = v2;
+-            v11 = mk_i_narrow((uint64_t)(v10) + (uint64_t)(UINT64_C(1)), 64);
+-            v2 = v11;
+-        }
+-    }
+-    else {
+-        if (v2 < UINT64_C(16) && UINT64_C(16) - v2 >= 8 && UINT64_C(4) <= (*v0).len && UINT64_C(16) <= (*v0).len - UINT64_C(4)) {
+-            uint64_t left[1], right[1];
+-            __builtin_memcpy(left, (*v0).data + UINT64_C(4) + v2, sizeof left);
+-            __builtin_memcpy(right, (*v1).data + v2, sizeof right);
+-            uint64_t different = 0;
+-            for (unsigned k = 0; k < 1; ++k) different |= left[k] ^ right[k];
+-            if (different) return 0;
+-            v2 += 7;
+-            while (UINT64_C(16) - v2 > 32) {
+-                uint64_t left[4], right[4];
+-                __builtin_memcpy(left, (*v0).data + UINT64_C(4) + v2, sizeof left);
+-                __builtin_memcpy(right, (*v1).data + v2, sizeof right);
+-                uint64_t different = 0;
+-                for (unsigned k = 0; k < 4; ++k) different |= left[k] ^ right[k];
+-                if (different) return 0;
+-                v2 += 32;
+-            }
+-            while (UINT64_C(16) - v2 > 8) {
+-                uint64_t left[1], right[1];
+-                __builtin_memcpy(left, (*v0).data + UINT64_C(4) + v2, sizeof left);
+-                __builtin_memcpy(right, (*v1).data + v2, sizeof right);
+-                uint64_t different = 0;
+-                for (unsigned k = 0; k < 1; ++k) different |= left[k] ^ right[k];
+-                if (different) return 0;
+-                v2 += 8;
+-            }
+-        }
+-        for (;;) {
+-            v3 = ((uint64_t)(v2) < (uint64_t)(UINT64_C(16)));
+-            if (!(v3)) break;
+-            v4 = mk_i_narrow((uint64_t)(UINT64_C(4)) + (uint64_t)(v2), 64);
+-            v5 = ((v4) < (*v0).len ? (v4) : (v4) % ((*v0).len + ((*v0).len == 0)));
+-            v6 = (*v0).data[v5];
+-            v7 = (v2) % UINT64_C(16);
+-            v8 = (*v1).data[v7];
+-            v9 = !(((v6) == (v8)));
+-            if (v9) {
+-                return 0;
+-            }
+-            v10 = v2;
+-            v11 = mk_i_narrow((uint64_t)(v10) + (uint64_t)(UINT64_C(1)), 64);
+-            v2 = v11;
+-        }
++    {
++        uint64_t shared = v2 < UINT64_C(16) ? UINT64_C(16) - v2 : 0;
++        const uint64_t left = (v2 + UINT64_C(4));
++        const uint64_t right = v2;
++        if (shared && left <= (*v0).len && shared <= (*v0).len - left && right <= UINT64_C(16) && shared <= UINT64_C(16) - right) {
++            if (!mk_same_bytes((*v0).data + left, (*v1).data + right, shared)) return 0;
++            v2 += shared;
++        }
++    }
++    for (;;) {
++        v3 = ((uint64_t)(v2) < (uint64_t)(UINT64_C(16)));
++        if (!(v3)) break;
++        v4 = mk_i_narrow((uint64_t)(UINT64_C(4)) + (uint64_t)(v2), 64);
++        v5 = ((v4) < (*v0).len ? (v4) : (v4) % ((*v0).len + ((*v0).len == 0)));
++        v6 = (*v0).data[v5];
++        v7 = (v2) % UINT64_C(16);
++        v8 = (*v1).data[v7];
++        v9 = !(((v6) == (v8)));
++        if (v9) {
++            return 0;
++        }
++        v10 = v2;
++        v11 = mk_i_narrow((uint64_t)(v10) + (uint64_t)(UINT64_C(1)), 64);
++        v2 = v11;
+     }
+     return 1;
+ }
+@@ -1100,10 +746,6 @@
+     (void)&mk_fn15;
+     (void)&mk_fn16;
+     (void)&mk_fn17;
+-    (void)&mk_fn18;
+-    (void)&mk_fn19;
+-    (void)&mk_fn20;
+-    (void)&mk_fn21;
+ }
+ __attribute__((visibility("default"))) uint32_t makoto_6kasumi_4page_header(const mk_slice_uint8_t *v0, const mk_a16_uint8_t *v1, uint8_t v2) {
+     return mk_fn6((mk_slice_uint8_t *)v0, (mk_a16_uint8_t *)v1, v2);
+--- a/crates/kasumi-store/makoto/pages/src/page.mkt
++++ b/crates/kasumi-store/makoto/pages/src/page.mkt
+@@ -36,61 +36,17 @@
+     (four(&page, at) << 32) | four(&page, at + 4)
+ }
+ 
+-// Orders the last eight bytes of two keys. Every byte before them is equal.
+-#[inline(always)]
+-fn last(page: &[u8], p: u32, q: u32, tie: bool) -> bool
+-    requires page.len() <= 32768 && p as int + 8 <= page.len() && q as int + 8 <= page.len()
+-    ensures result == less(page@, p as int, q as int, 8, tie)
+-{
+-    if (p as usize) + 8 > page.len() || (q as usize) + 8 > page.len() {
+-        return false;
+-    }
+-    let x = word(&page, p as usize);
+-    let y = word(&page, q as usize);
+-    if x == y {
+-        proof {
+-            equal8(page@, p as int, q as int, 8, tie);
+-        }
+-        return tie;
+-    }
+-    proof {
+-        order8(page@, p as int, q as int, 8, tie);
+-    }
+-    x < y
+-}
+-
+-// Whether eight words in turn are equal.
+-#[inline(always)]
+-fn same(page: &[u8], p: usize, q: usize) -> bool
+-    requires page.len() <= 32768 && p as int + 64 <= page.len() && q as int + 64 <= page.len()
+-    ensures result ==> word_at(page@, p as int) == word_at(page@, q as int)
+-    ensures result ==> word_at(page@, p as int + 8) == word_at(page@, q as int + 8)
+-    ensures result ==> word_at(page@, p as int + 16) == word_at(page@, q as int + 16)
+-    ensures result ==> word_at(page@, p as int + 24) == word_at(page@, q as int + 24)
+-    ensures result ==> word_at(page@, p as int + 32) == word_at(page@, q as int + 32)
+-    ensures result ==> word_at(page@, p as int + 40) == word_at(page@, q as int + 40)
+-    ensures result ==> word_at(page@, p as int + 48) == word_at(page@, q as int + 48)
+-    ensures result ==> word_at(page@, p as int + 56) == word_at(page@, q as int + 56)
+-{
+-    word(&page, p) == word(&page, q)
+-        && word(&page, p + 8) == word(&page, q + 8)
+-        && word(&page, p + 16) == word(&page, q + 16)
+-        && word(&page, p + 24) == word(&page, q + 24)
+-        && word(&page, p + 32) == word(&page, q + 32)
+-        && word(&page, p + 40) == word(&page, q + 40)
+-        && word(&page, p + 48) == word(&page, q + 48)
+-        && word(&page, p + 56) == word(&page, q + 56)
+-}
+-
+-// Orders two keys whose shorter length is `n`. After 32 equal bytes
+-// it tries blocks of 64. The last window may overlap words that were equal.
+-#[inline(always)]
+-fn wide(page: &[u8], a: u32, b: u32, n: u32, tie: bool) -> bool
+-    requires page.len() <= 32768 && n >= 8
+-    requires a as int + n as int <= page.len() && b as int + n as int <= page.len()
+-    ensures result == less(page@, a as int, b as int, n as int, tie)
++// Whether the `an` bytes at `a` sort strictly before the `bn` bytes at `b`.
++#[inline(always)]
++fn order(page: &[u8], a: u32, an: u32, b: u32, bn: u32) -> bool
++    requires page.len() <= 32768
++    requires a as int + an as int <= page.len()
++    requires b as int + bn as int <= page.len()
++    ensures result == before(page@, a as int, an as int, b as int, bn as int)
+ {
+     let size = page.len();
++    let tie: bool = an < bn;
++    let n: u32 = if an < bn { an } else { bn };
+     let p = a as usize;
+     let q = b as usize;
+     let m = n as usize;
+@@ -98,209 +54,21 @@
+         return false;
+     }
+     let mut i: usize = 0;
+-    while i + 8 <= m && i < 32
+-        invariant i <= m && (i == 0 || i >= 8)
++    while i < m
++        invariant i <= m
+         invariant less(page@, a as int, b as int, n as int, tie)
+             == less(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie)
+-        invariant i >= 8
+-            ==> word_at(page@, a as int + i as int - 8) == word_at(page@, b as int + i as int - 8)
+-        invariant i >= 8
+-            ==> less(page@, a as int, b as int, n as int, tie)
+-                == less(
+-                    page@,
+-                    a as int + i as int - 8,
+-                    b as int + i as int - 8,
+-                    n as int - i as int + 8,
+-                    tie,
+-                )
+         decreases m - i
+     {
+-        let x = word(&page, p + i);
+-        let y = word(&page, q + i);
++        let x = page[p + i];
++        let y = page[q + i];
+         if x != y {
+-            proof {
+-                order8(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie);
+-            }
+             return x < y;
+         }
+         proof {
+-            equal8(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie);
+-        }
+-        i += 8;
+-    }
+-    while i + 64 <= m && same(&page, p + i, q + i)
+-        invariant i <= m && (i == 0 || i >= 8)
+-        invariant less(page@, a as int, b as int, n as int, tie)
+-            == less(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie)
+-        invariant i >= 8
+-            ==> word_at(page@, a as int + i as int - 8) == word_at(page@, b as int + i as int - 8)
+-        invariant i >= 8
+-            ==> less(page@, a as int, b as int, n as int, tie)
+-                == less(
+-                    page@,
+-                    a as int + i as int - 8,
+-                    b as int + i as int - 8,
+-                    n as int - i as int + 8,
+-                    tie,
+-                )
+-        decreases m - i
+-    {
+-        proof {
+-            equal64(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie);
+-        }
+-        i += 64;
+-    }
+-    while i + 8 <= m
+-        invariant i <= m && (i == 0 || i >= 8)
+-        invariant less(page@, a as int, b as int, n as int, tie)
+-            == less(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie)
+-        invariant i >= 8
+-            ==> word_at(page@, a as int + i as int - 8) == word_at(page@, b as int + i as int - 8)
+-        invariant i >= 8
+-            ==> less(page@, a as int, b as int, n as int, tie)
+-                == less(
+-                    page@,
+-                    a as int + i as int - 8,
+-                    b as int + i as int - 8,
+-                    n as int - i as int + 8,
+-                    tie,
+-                )
+-        decreases m - i
+-    {
+-        let x = word(&page, p + i);
+-        let y = word(&page, q + i);
+-        if x != y {
+-            proof {
+-                order8(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie);
+-            }
+-            return x < y;
+-        }
+-        proof {
+-            equal8(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie);
+-        }
+-        i += 8;
+-    }
+-    proof {
+-        tail8(
+-            page@,
+-            a as int + i as int - 8,
+-            b as int + i as int - 8,
+-            n as int - i as int + 8,
+-            tie,
+-        );
+-    }
+-    last(&page, a + (n - 8), b + (n - 8), tie)
+-}
+-
+-// Whether the `an` bytes at `a` sort strictly before the `bn` bytes at `b`.
+-#[inline(always)]
+-fn order(page: &[u8], a: u32, an: u32, b: u32, bn: u32) -> bool
+-    requires page.len() <= 32768
+-    requires a as int + an as int <= page.len()
+-    requires b as int + bn as int <= page.len()
+-    ensures result == before(page@, a as int, an as int, b as int, bn as int)
+-{
+-    let tie: bool = an < bn;
+-    let n: u32 = if an < bn { an } else { bn };
+-    if n >= 8 {
+-        return wide(&page, a, b, n, tie);
+-    }
+-    small(&page, a, b, n, tie)
+-}
+-
+-// Orders two keys whose shorter length is below eight.
+-#[inline(always)]
+-fn small(page: &[u8], a: u32, b: u32, n: u32, tie: bool) -> bool
+-    requires page.len() <= 32768 && n < 8
+-    requires a as int + n as int <= page.len() && b as int + n as int <= page.len()
+-    ensures result == less(page@, a as int, b as int, n as int, tie)
+-{
+-    let size = page.len();
+-    if n >= 4 {
+-        let p = a + (n - 4);
+-        let q = b + (n - 4);
+-        if (a as usize) + 4 > size
+-            || (b as usize) + 4 > size
+-            || (p as usize) + 4 > size
+-            || (q as usize) + 4 > size {
+-            return false;
+-        }
+-        let x = four(&page, a as usize);
+-        let y = four(&page, b as usize);
+-        if x != y {
+-            proof {
+-                order4(page@, a as int, b as int, n as int, tie);
+-            }
+-            return x < y;
+-        }
+-        proof {
+-            tail4(page@, a as int, b as int, n as int, tie);
+-        }
+-        let u = four(&page, p as usize);
+-        let v = four(&page, q as usize);
+-        if u != v {
+-            proof {
+-                order4(page@, p as int, q as int, 4, tie);
+-            }
+-            return u < v;
+-        }
+-        proof {
+-            equal4(page@, p as int, q as int, 4, tie);
+-        }
+-        return tie;
+-    }
+-    let p = a as usize;
+-    let q = b as usize;
+-    if n > 0 {
+-        if p >= size || q >= size {
+-            return false;
+-        }
+-        let x = page[p];
+-        let y = page[q];
+-        if x != y {
+-            proof {
+-                settle(page@, a as int, b as int, n as int, tie);
+-            }
+-            return x < y;
+-        }
+-        proof {
+-            step(page@, a as int, b as int, n as int, tie);
+-        }
+-        if n > 1 {
+-            if p + 1 >= size || q + 1 >= size {
+-                return false;
+-            }
+-            let x = page[p + 1];
+-            let y = page[q + 1];
+-            if x != y {
+-                proof {
+-                    settle(page@, a as int + 1, b as int + 1, n as int - 1, tie);
+-                }
+-                return x < y;
+-            }
+-            proof {
+-                step(page@, a as int + 1, b as int + 1, n as int - 1, tie);
+-            }
+-            if n > 2 {
+-                if p + 2 >= size || q + 2 >= size {
+-                    return false;
+-                }
+-                let x = page[p + 2];
+-                let y = page[q + 2];
+-                if x != y {
+-                    proof {
+-                        settle(page@, a as int + 2, b as int + 2, n as int - 2, tie);
+-                    }
+-                    return x < y;
+-                }
+-                proof {
+-                    step(page@, a as int + 2, b as int + 2, n as int - 2, tie);
+-                }
+-                return tie;
+-            }
+-            return tie;
+-        }
+-        return tie;
++            step(page@, a as int + i as int, b as int + i as int, n as int - i as int, tie);
++        }
++        i += 1;
+     }
+     tie
+ }
+--- a/crates/kasumi-store/makoto/pages/src/page.proof.mkt
++++ b/crates/kasumi-store/makoto/pages/src/page.proof.mkt
+@@ -4,179 +4,6 @@
+     requires s[a] == s[b]
+     ensures less(s, a, b, left, tie) == less(s, a + 1, b + 1, left - 1, tie)
+ {}
+-
+-pub lemma settle(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires left > 0
+-    requires s[a] != s[b]
+-    ensures less(s, a, b, left, tie) == (s[a] < s[b])
+-{}
+-
+-pub lemma digits(p: u8, q: u8, r: u8, t: u8, u: u8, v: u8, w: u8, x: u8)
+-    requires quad(p, q, r, t) == quad(u, v, w, x)
+-    ensures p == u
+-    ensures q == v
+-    ensures r == w
+-    ensures t == x
+-{
+-    assert p == u;
+-    assert q == v;
+-    assert r == w;
+-}
+-
+-/// Equal words consist of equal bytes.
+-pub lemma quads(s: Seq<u8>, a: int, b: int)
+-    requires 0 <= a && 0 <= b && a + 4 <= s.len() && b + 4 <= s.len()
+-    requires quad_at(s, a) == quad_at(s, b)
+-    ensures s[a] == s[b]
+-    ensures s[a + 1] == s[b + 1]
+-    ensures s[a + 2] == s[b + 2]
+-    ensures s[a + 3] == s[b + 3]
+-{
+-    digits(s[a], s[a + 1], s[a + 2], s[a + 3], s[b], s[b + 1], s[b + 2], s[b + 3]);
+-}
+-
+-pub lemma digits_order(p: u8, q: u8, r: u8, t: u8, u: u8, v: u8, w: u8, x: u8)
+-    ensures p != u ==> ((quad(p, q, r, t) < quad(u, v, w, x)) == (p < u))
+-    ensures p == u && q != v ==> ((quad(p, q, r, t) < quad(u, v, w, x)) == (q < v))
+-    ensures p == u && q == v && r != w ==> ((quad(p, q, r, t) < quad(u, v, w, x)) == (r < w))
+-    ensures p == u && q == v && r == w ==> ((quad(p, q, r, t) < quad(u, v, w, x)) == (t < x))
+-{}
+-
+-pub lemma range(p: u8, q: u8, r: u8, t: u8)
+-    ensures 0 <= quad(p, q, r, t) && quad(p, q, r, t) <= 4294967295
+-{}
+-
+-/// The first unequal byte gives unequal words their order.
+-pub lemma order4(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires left >= 4
+-    requires quad_at(s, a) != quad_at(s, b)
+-    ensures less(s, a, b, left, tie) == (quad_at(s, a) < quad_at(s, b))
+-{
+-    digits_order(s[a], s[a + 1], s[a + 2], s[a + 3], s[b], s[b + 1], s[b + 2], s[b + 3]);
+-    if s[a] == s[b] {
+-        step(s, a, b, left, tie);
+-        if s[a + 1] == s[b + 1] {
+-            step(s, a + 1, b + 1, left - 1, tie);
+-            if s[a + 2] == s[b + 2] {
+-                step(s, a + 2, b + 2, left - 2, tie);
+-                settle(s, a + 3, b + 3, left - 3, tie);
+-            } else {
+-                settle(s, a + 2, b + 2, left - 2, tie);
+-            }
+-        } else {
+-            settle(s, a + 1, b + 1, left - 1, tie);
+-        }
+-    } else {
+-        settle(s, a, b, left, tie);
+-    }
+-}
+-
+-pub lemma equal4(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires left >= 4
+-    requires quad_at(s, a) == quad_at(s, b)
+-    ensures less(s, a, b, left, tie) == less(s, a + 4, b + 4, left - 4, tie)
+-{
+-    quads(s, a, b);
+-    step(s, a, b, left, tie);
+-    step(s, a + 1, b + 1, left - 1, tie);
+-    step(s, a + 2, b + 2, left - 2, tie);
+-    step(s, a + 3, b + 3, left - 3, tie);
+-}
+-
+-pub lemma pair(p: int, q: int, r: int, t: int)
+-    requires 0 <= q && q <= 4294967295 && 0 <= t && t <= 4294967295
+-    ensures p != r ==> ((4294967296 * p + q < 4294967296 * r + t) == (p < r))
+-    ensures p == r ==> ((4294967296 * p + q < 4294967296 * r + t) == (q < t))
+-    ensures 4294967296 * p + q == 4294967296 * r + t ==> p == r && q == t
+-{}
+-
+-pub lemma order8(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires left >= 8
+-    requires word_at(s, a) != word_at(s, b)
+-    ensures less(s, a, b, left, tie) == (word_at(s, a) < word_at(s, b))
+-{
+-    range(s[a + 4], s[a + 5], s[a + 6], s[a + 7]);
+-    range(s[b + 4], s[b + 5], s[b + 6], s[b + 7]);
+-    pair(quad_at(s, a), quad_at(s, a + 4), quad_at(s, b), quad_at(s, b + 4));
+-    if quad_at(s, a) == quad_at(s, b) {
+-        equal4(s, a, b, left, tie);
+-        order4(s, a + 4, b + 4, left - 4, tie);
+-    } else {
+-        order4(s, a, b, left, tie);
+-    }
+-}
+-
+-pub lemma equal8(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires left >= 8
+-    requires word_at(s, a) == word_at(s, b)
+-    ensures less(s, a, b, left, tie) == less(s, a + 8, b + 8, left - 8, tie)
+-{
+-    range(s[a + 4], s[a + 5], s[a + 6], s[a + 7]);
+-    range(s[b + 4], s[b + 5], s[b + 6], s[b + 7]);
+-    pair(quad_at(s, a), quad_at(s, a + 4), quad_at(s, b), quad_at(s, b + 4));
+-    equal4(s, a, b, left, tie);
+-    equal4(s, a + 4, b + 4, left - 4, tie);
+-}
+-
+-/// Equal four-byte words leave the decision to the last four pairs.
+-pub lemma tail4(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires 4 <= left && left <= 7
+-    requires quad_at(s, a) == quad_at(s, b)
+-    ensures less(s, a, b, left, tie) == less(s, a + left - 4, b + left - 4, 4, tie)
+-{
+-    quads(s, a, b);
+-    if left >= 5 {
+-        step(s, a, b, left, tie);
+-        if left >= 6 {
+-            step(s, a + 1, b + 1, left - 1, tie);
+-            if left >= 7 {
+-                step(s, a + 2, b + 2, left - 2, tie);
+-            }
+-        }
+-    }
+-}
+-
+-/// Equal eight-byte words leave the decision to the last eight pairs.
+-pub lemma tail8(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires 8 <= left && left <= 15
+-    requires word_at(s, a) == word_at(s, b)
+-    ensures less(s, a, b, left, tie) == less(s, a + left - 8, b + left - 8, 8, tie)
+-{
+-    range(s[a + 4], s[a + 5], s[a + 6], s[a + 7]);
+-    range(s[b + 4], s[b + 5], s[b + 6], s[b + 7]);
+-    pair(quad_at(s, a), quad_at(s, a + 4), quad_at(s, b), quad_at(s, b + 4));
+-    if left >= 12 {
+-        equal4(s, a, b, left, tie);
+-        if left >= 13 {
+-            quads(s, a + 4, b + 4);
+-            step(s, a + 4, b + 4, left - 4, tie);
+-            if left >= 14 {
+-                step(s, a + 5, b + 5, left - 5, tie);
+-                if left >= 15 {
+-                    step(s, a + 6, b + 6, left - 6, tie);
+-                }
+-            }
+-        }
+-    } else {
+-        quads(s, a, b);
+-        if left >= 9 {
+-            step(s, a, b, left, tie);
+-            if left >= 10 {
+-                step(s, a + 1, b + 1, left - 1, tie);
+-                if left >= 11 {
+-                    step(s, a + 2, b + 2, left - 2, tie);
+-                }
+-            }
+-        }
+-    }
+-}
+ 
+ pub lemma leaf_key(s: Seq<u8>, at: int, left: int, prior: int, width: int, total: int, bytes: int)
+     requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
+@@ -322,31 +149,6 @@
+             bytes,
+         )
+ {}
+-
+-/// Eight equal words can be dropped from both spans.
+-pub lemma equal64(s: Seq<u8>, a: int, b: int, left: int, tie: bool)
+-    requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
+-    requires left >= 64
+-    requires word_at(s, a) == word_at(s, b)
+-    requires word_at(s, a + 8) == word_at(s, b + 8)
+-    requires word_at(s, a + 16) == word_at(s, b + 16)
+-    requires word_at(s, a + 24) == word_at(s, b + 24)
+-    requires word_at(s, a + 32) == word_at(s, b + 32)
+-    requires word_at(s, a + 40) == word_at(s, b + 40)
+-    requires word_at(s, a + 48) == word_at(s, b + 48)
+-    requires word_at(s, a + 56) == word_at(s, b + 56)
+-    ensures less(s, a, b, left, tie) == less(s, a + 64, b + 64, left - 64, tie)
+-    ensures less(s, a, b, left, tie) == less(s, a + 56, b + 56, left - 56, tie)
+-{
+-    equal8(s, a, b, left, tie);
+-    equal8(s, a + 8, b + 8, left - 8, tie);
+-    equal8(s, a + 16, b + 16, left - 16, tie);
+-    equal8(s, a + 24, b + 24, left - 24, tie);
+-    equal8(s, a + 32, b + 32, left - 32, tie);
+-    equal8(s, a + 40, b + 40, left - 40, tie);
+-    equal8(s, a + 48, b + 48, left - 48, tie);
+-    equal8(s, a + 56, b + 56, left - 56, tie);
+-}
+ 
+ pub lemma accepted(s: Seq<u8>, x: int, y: int, width: int)
+     requires 0 <= x && 0 <= y && key_after(s, x, width)
+--- a/crates/kasumi-store/makoto/regenerate.py
++++ b/crates/kasumi-store/makoto/regenerate.py
+@@ -35,9 +35,10 @@
+     ("key", "n > 1024", "n > 1025", "postcondition"),
+     ("key", "prior != 0 && !order", "prior != 0 && order", "postcondition"),
+     ("order", "tie: bool = an < bn", "tie: bool = an <= bn", "postcondition"),
+-    ("same", "word(&page, p + 56) == word(&page, q + 56)",
+-     "word(&page, p + 48) == word(&page, q + 48)", "postcondition"),
+-    ("last", "\n    x < y\n", "\n    x <= y || tie\n", "postcondition"),
++    ("order", "return x < y;", "return x < y || tie;", "postcondition"),
++    ("order", "let y = page[q + i];", "let y = page[p + i];", "precondition"),
++    ("order", "while i < m\n", "while i + 1 < m\n", "postcondition"),
++    ("order", "p + m > size ||", "p + m >= size ||", "postcondition"),
+     ("leaf", "if length > 2048 {", "if length > 2049 {", "precondition"),
+     ("leaf", "length > 33554432", "length > 33554433", "precondition"),
+     ("leaf", "tag != 1", "tag > 2", "precondition"),
+--- a/crates/kasumi-store/src/ordered_pages/makoto_tests.rs
++++ b/crates/kasumi-store/src/ordered_pages/makoto_tests.rs
+@@ -470,8 +470,9 @@
+     }
+ }
+ 
+-/// The generated comparison reads words, blocks and an overlapping window.
+-/// Cover every length around those steps and every first unequal byte.
++/// The generated comparison hands the bytes that both keys have to `memcmp`.
++/// Cover every length around its word and block steps and every first unequal
++/// byte.
+ #[test]
+ fn keys_are_ordered_as_byte_strings() {
+     let check = |a: &[u8], b: &[u8]| {
+--- a/verification/lean/Kasumi/PageDecode.lean
++++ b/verification/lean/Kasumi/PageDecode.lean
+@@ -88,162 +88,21 @@
+         rw [equal]
+         simp
+ 
+-theorem less_four (s : Bytes) (a b n : Nat) (tie : Bool) :
+-    less s a b (n + 4) tie =
+-      if four s a ≠ four s b then decide (four s a < four s b) else less s (a + 4) (b + 4) n tie := by
+-  have a0 := byte_lt s a; have a1 := byte_lt s (a + 1)
+-  have a2 := byte_lt s (a + 2); have a3 := byte_lt s (a + 3)
+-  have b0 := byte_lt s b; have b1 := byte_lt s (b + 1)
+-  have b2 := byte_lt s (b + 2); have b3 := byte_lt s (b + 3)
+-  simp only [less, Nat.add_assoc, Nat.reduceAdd, four]
+-  generalize byte s a = p0 at *; generalize byte s (a + 1) = p1 at *
+-  generalize byte s (a + 2) = p2 at *; generalize byte s (a + 3) = p3 at *
+-  generalize byte s b = q0 at *; generalize byte s (b + 1) = q1 at *
+-  generalize byte s (b + 2) = q2 at *; generalize byte s (b + 3) = q3 at *
+-  by_cases h0 : p0 = q0
+-  · by_cases h1 : p1 = q1
+-    · by_cases h2 : p2 = q2
+-      · by_cases h3 : p3 = q3
+-        · simp [h0, h1, h2, h3]
+-        · subst h0 h1 h2
+-          rw [if_neg (by simp), if_neg (by simp), if_neg (by simp), if_pos h3, if_pos (by omega)]
+-          exact decide_eq_decide.mpr (by omega)
+-      · subst h0 h1
+-        rw [if_neg (by simp), if_neg (by simp), if_pos h2, if_pos (by omega)]
+-        exact decide_eq_decide.mpr (by omega)
+-    · subst h0
+-      rw [if_neg (by simp), if_pos h1, if_pos (by omega)]
+-      exact decide_eq_decide.mpr (by omega)
+-  · rw [if_pos h0, if_pos (by omega)]
+-    exact decide_eq_decide.mpr (by omega)
+-
+-theorem four_lt (s : Bytes) (i : Nat) : four s i < 4294967296 := by
+-  have := byte_lt s i; have := byte_lt s (i + 1)
+-  have := byte_lt s (i + 2); have := byte_lt s (i + 3)
+-  simp only [four]; omega
+-
+-theorem less_word (s : Bytes) (a b n : Nat) (tie : Bool) :
+-    less s a b (n + 8) tie =
+-      if word s a ≠ word s b then decide (word s a < word s b) else less s (a + 8) (b + 8) n tie := by
+-  have a0 := four_lt s a; have a1 := four_lt s (a + 4)
+-  have b0 := four_lt s b; have b1 := four_lt s (b + 4)
+-  rw [show n + 8 = (n + 4) + 4 from rfl, less_four, less_four]
+-  simp only [Nat.add_assoc, Nat.reduceAdd, word]
+-  by_cases h0 : four s a = four s b
+-  · by_cases h1 : four s (a + 4) = four s (b + 4)
+-    · simp [h0, h1]
+-    · rw [if_neg (by simp [h0]), if_pos h1, if_pos (by omega)]
+-      exact decide_eq_decide.mpr (by omega)
+-  · rw [if_pos h0, if_pos (by omega)]
+-    exact decide_eq_decide.mpr (by omega)
+-
+-/-- The first `n` bytes at `a` and at `b` are equal. -/
+-def Agree (s : Bytes) (a b n : Nat) : Prop := ∀ j < n, byte s (a + j) = byte s (b + j)
+-
+-theorem less_skip (s : Bytes) (a b i n : Nat) (tie : Bool) (equal : Agree s a b i) :
+-    less s a b (i + n) tie = less s (a + i) (b + i) n tie := by
+-  induction i generalizing n with
+-  | zero => simp
+-  | succ i ih =>
+-    rw [show i + 1 + n = i + (n + 1) by omega, ih _ fun j h => equal j (by omega), less,
+-      if_neg (by simp [equal i (by omega)])]
++theorem orderFrom_eq (s : Bytes) (a b n : Nat) (tie : Bool) (i : Nat) :
++    orderFrom s a b n tie i = less s (a + i) (b + i) (n - i) tie := by
++  fun_induction orderFrom s a b n tie i with
++  | case1 i more differ =>
++    rw [show n - i = (n - (i + 1)) + 1 by omega, less, if_pos differ]
++  | case2 i more same ih =>
++    rw [ih, show n - i = (n - (i + 1)) + 1 by omega, less, if_neg same]
+     rfl
+-
+-theorem agree_four {s : Bytes} {a b : Nat} (equal : four s a = four s b) : Agree s a b 4 := by
+-  have a0 := byte_lt s a; have a1 := byte_lt s (a + 1)
+-  have a2 := byte_lt s (a + 2); have a3 := byte_lt s (a + 3)
+-  have b0 := byte_lt s b; have b1 := byte_lt s (b + 1)
+-  have b2 := byte_lt s (b + 2); have b3 := byte_lt s (b + 3)
+-  simp only [four] at equal
+-  intro j h
+-  match j, h with
+-  | 0, _ => simp only [Nat.add_zero]; omega
+-  | 1, _ => omega
+-  | 2, _ => omega
+-  | 3, _ => omega
+-
+-theorem Agree.append {s : Bytes} {a b m n : Nat} (first : Agree s a b m)
+-    (second : Agree s (a + m) (b + m) n) : Agree s a b (m + n) := by
+-  intro j h
+-  by_cases low : j < m
+-  · exact first j low
+-  · have := second (j - m) (by omega)
+-    rwa [show a + m + (j - m) = a + j by omega, show b + m + (j - m) = b + j by omega] at this
+-
+-theorem agree_word {s : Bytes} {a b : Nat} (equal : word s a = word s b) : Agree s a b 8 := by
+-  have a0 := four_lt s a; have a1 := four_lt s (a + 4)
+-  have b0 := four_lt s b; have b1 := four_lt s (b + 4)
+-  simp only [word] at equal
+-  exact (agree_four (by omega)).append (agree_four (by omega))
+-
+-theorem last_eq (s : Bytes) (a b : Nat) (tie : Bool) : last s a b tie = less s a b 8 tie := by
+-  rw [show 8 = 0 + 8 from rfl, less_word]
+-  simp only [last, less]
+-  split <;> simp_all
+-
+-theorem wordsAfter_eq (s : Bytes) (a b n : Nat) (tie : Bool) (i : Nat) (large : 8 ≤ n)
+-    (equal : Agree s a b i) : wordsAfter s a b n tie i = less s a b n tie := by
+-  fun_induction wordsAfter s a b n tie i with
+-  | case1 i fits differ =>
+-    rw [show n = i + ((n - i - 8) + 8) by omega, less_skip _ _ _ _ _ _ equal, less_word, if_pos differ]
+-  | case2 i fits same ih =>
+-    exact ih (equal.append (agree_word (by simpa using same)))
+-  | case3 i done =>
+-    rw [last_eq, ← less_skip _ _ _ (n - 8) _ _ fun j h => equal j (by omega)]
+-    congr 1
+-    omega
+-
+-theorem blocks_eq (s : Bytes) (a b n : Nat) (tie : Bool) (i : Nat) (large : 8 ≤ n)
+-    (equal : Agree s a b i) : blocks s a b n tie i = less s a b n tie := by
+-  fun_induction blocks s a b n tie i with
+-  | case1 i fits ih =>
+-    refine ih (equal.append ?_)
+-    have words := fits.2
+-    simp only [same, Bool.and_eq_true, beq_iff_eq, and_assoc] at words
+-    obtain ⟨w0, w1, w2, w3, w4, w5, w6, w7⟩ := words
+-    have step {m : Nat} (first : Agree s (a + i) (b + i) m)
+-        (next : word s (a + i + m) = word s (b + i + m)) :=
+-      first.append (agree_word next)
+-    exact step (step (step (step (step (step (step (agree_word w0) w1) w2) w3) w4) w5) w6) w7
+-  | case2 i done => exact wordsAfter_eq s a b n tie i large equal
+-
+-theorem wide_eq (s : Bytes) (a b n : Nat) (tie : Bool) (i : Nat) (large : 8 ≤ n)
+-    (equal : Agree s a b i) : wide s a b n tie i = less s a b n tie := by
+-  fun_induction wide s a b n tie i with
+-  | case1 i fits differ =>
+-    rw [show n = i + ((n - i - 8) + 8) by omega, less_skip _ _ _ _ _ _ equal, less_word, if_pos differ]
+-  | case2 i fits same ih =>
+-    exact ih (equal.append (agree_word (by simpa using same)))
+-  | case3 i done => exact blocks_eq s a b n tie i large equal
+-
+-theorem small_eq (s : Bytes) (a b n : Nat) (tie : Bool) (short : n < 8) :
+-    small s a b n tie = less s a b n tie := by
+-  by_cases four : n ≥ 4
+-  · rw [small, if_pos four, show n = (n - 4) + 4 by omega, less_four]
+-    split
+-    · rfl
+-    · rename_i same
+-      have same := agree_four (by simpa using same)
+-      -- The second window ends at the last byte and may overlap the first.
+-      have window := less_skip s a b (n - 4) 4 tie fun j h => same j (by omega)
+-      have rest := less_skip s a b 4 (n - 4) tie same
+-      rw [show n - 4 + 4 = 4 + (n - 4) by omega, rest, show 4 = 0 + 4 from rfl, less_four] at window
+-      simp only [Nat.add_sub_cancel, less] at window ⊢
+-      rw [window]
+-  · have : n = 0 ∨ n = 1 ∨ n = 2 ∨ n = 3 := by omega
+-    rcases this with rfl | rfl | rfl | rfl <;> simp [small, less, Nat.add_assoc]
+-
+-/-- The word, block and overlapping-window comparison is the order that Rust
+-gives byte slices. -/
++  | case3 i done => rw [show n - i = 0 by omega, less]
++
++/-- The byte loop is the order that Rust gives byte slices. -/
+ theorem order_eq (s : Bytes) (a an b bn : Nat) (ha : a + an ≤ s.length) (hb : b + bn ≤ s.length) :
+     order s a an b bn = decide (slice s a an < slice s b bn) := by
+-  rw [← less_eq s an bn a b ha hb]
+-  have go (n : Nat) (tie : Bool) :
+-      (if n ≥ 8 then wide s a b n tie 0 else small s a b n tie) = less s a b n tie := by
+-    split
+-    · exact wide_eq _ _ _ _ _ _ (by assumption) fun j h => by omega
+-    · exact small_eq _ _ _ _ _ (by omega)
+-  exact go _ _
++  rw [← less_eq s an bn a b ha hb, order, if_neg (by split <;> omega), orderFrom_eq]
++  rfl
+ 
+ /-! The entry loops. -/
+ 
+--- a/verification/lean/Kasumi/PageDecodeSource.lean
++++ b/verification/lean/Kasumi/PageDecodeSource.lean
+@@ -117,55 +117,18 @@
+   16777216 * byte s i + 65536 * byte s (i + 1) + 256 * byte s (i + 2) + byte s (i + 3)
+ def word (s : Bytes) (i : Nat) : Nat := 4294967296 * four s i + four s (i + 4)
+ 
+-def last (s : Bytes) (p q : Nat) (tie : Bool) : Bool :=
+-  if word s p = word s q then tie else word s p < word s q
+-
+-def same (s : Bytes) (p q : Nat) : Bool :=
+-  word s p == word s q && word s (p + 8) == word s (q + 8)
+-    && word s (p + 16) == word s (q + 16) && word s (p + 24) == word s (q + 24)
+-    && word s (p + 32) == word s (q + 32) && word s (p + 40) == word s (q + 40)
+-    && word s (p + 48) == word s (q + 48) && word s (p + 56) == word s (q + 56)
+-
+--- The three loops of `wide`, last one first.
+-def wordsAfter (s : Bytes) (a b n : Nat) (tie : Bool) (i : Nat) : Bool :=
+-  if i + 8 ≤ n then
+-    if word s (a + i) ≠ word s (b + i) then word s (a + i) < word s (b + i)
+-    else wordsAfter s a b n tie (i + 8)
+-  else last s (a + (n - 8)) (b + (n - 8)) tie
++-- The loop of `order`, from byte `i` of both keys.
++def orderFrom (s : Bytes) (a b n : Nat) (tie : Bool) (i : Nat) : Bool :=
++  if i < n then
++    if byte s (a + i) ≠ byte s (b + i) then byte s (a + i) < byte s (b + i)
++    else orderFrom s a b n tie (i + 1)
++  else tie
+ termination_by n - i
+-
+-def blocks (s : Bytes) (a b n : Nat) (tie : Bool) (i : Nat) : Bool :=
+-  if i + 64 ≤ n ∧ same s (a + i) (b + i) then blocks s a b n tie (i + 64)
+-  else wordsAfter s a b n tie i
+-termination_by n - i
+-
+-def wide (s : Bytes) (a b n : Nat) (tie : Bool) (i : Nat) : Bool :=
+-  if i + 8 ≤ n ∧ i < 32 then
+-    if word s (a + i) ≠ word s (b + i) then word s (a + i) < word s (b + i)
+-    else wide s a b n tie (i + 8)
+-  else blocks s a b n tie i
+-termination_by n - i
+-
+-def small (s : Bytes) (a b n : Nat) (tie : Bool) : Bool :=
+-  if n ≥ 4 then
+-    if four s a ≠ four s b then four s a < four s b
+-    else if four s (a + (n - 4)) ≠ four s (b + (n - 4)) then
+-      four s (a + (n - 4)) < four s (b + (n - 4))
+-    else tie
+-  else if n > 0 then
+-    if byte s a ≠ byte s b then byte s a < byte s b
+-    else if n > 1 then
+-      if byte s (a + 1) ≠ byte s (b + 1) then byte s (a + 1) < byte s (b + 1)
+-      else if n > 2 then
+-        if byte s (a + 2) ≠ byte s (b + 2) then byte s (a + 2) < byte s (b + 2) else tie
+-      else tie
+-    else tie
+-  else tie
+ 
+ def order (s : Bytes) (a an b bn : Nat) : Bool :=
+   let tie := decide (an < bn)
+   let n := if an < bn then an else bn
+-  if n ≥ 8 then wide s a b n tie 0 else small s a b n tie
++  if a + n > s.length ∨ b + n > s.length then false else orderFrom s a b n tie 0
+ 
+ def key (s : Bytes) (pos prior width : Nat) : Nat :=
+   if pos + 2 > s.length then 201
+--- a/verification/lean/scripts/page_decode.py
++++ b/verification/lean/scripts/page_decode.py
+@@ -1,17 +1,40 @@
+ #!/usr/bin/env python3
+-"""Check both ordered page decoders and the calls between the store and Makoto."""
+-
++"""Check both ordered page decoders, the calls between the store and Makoto, and
++the contracts, generated code, features and tests that they rely on."""
++
++import ast
++import hashlib
++import json
++import re
++import tomllib
+ from unittest.mock import patch
+ 
+ import rust_source
+-from mutation import exactly
++from mutation import Fragment, exactly
+ from publication import at
+ from rust_source import body, tokens, write_or_check
+ 
+ STORE = "crates/kasumi-store/"
+ PAGES = STORE + "src/ordered_pages.rs"
+ BINDING = STORE + "src/ordered_pages/makoto.rs"
+-MAKOTO = STORE + "makoto/pages/src/page.mkt"
++TESTS = STORE + "src/ordered_pages/makoto_tests.rs"
++CRATE = STORE + "src/lib.rs"
++SELECTOR = STORE + "src/paired_bench.rs"
++BUILD = STORE + "build.rs"
++PACKAGE = STORE + "makoto/pages/"
++MAKOTO = PACKAGE + "src/page.mkt"
++SPEC = PACKAGE + "src/page.spec.mkt"
++PROOF = PACKAGE + "src/page.proof.mkt"
++MANIFEST = PACKAGE + "Kamotsu.toml"
++C = PACKAGE + "page.c"
++REGENERATE = STORE + "makoto/regenerate.py"
++SHARED = "crates/kasumi-query/makoto/regenerate.py"
++CARGO = STORE + "Cargo.toml"
++MANIFESTS = tuple(sorted(path.relative_to(rust_source.ROOT).as_posix()
++                         for path in (rust_source.ROOT / "crates").glob("*/Cargo.toml")))
++LEAN = "verification/lean/Kasumi/PageDecode.lean"
++AUDIT = "verification/lean/Audit.lean"
++LIBRARY = "verification/lean/Kasumi.lean"
+ 
+ 
+ def read(relative):
+@@ -143,63 +166,80 @@
+ 
+ 
+ def check_binding():
+-    src = read(BINDING)
+-    exactly(body(src, "struct Bytes"), "data: *mut u8, len: u64,")
+-    exactly(body(src, "struct Offsets"), "data: *mut u32, len: u64,")
+-    exactly(body(src, 'unsafe extern "C"'), """
+-        fn makoto_6kasumi_4page_header(page: *const Bytes, tree: *const [u8; 16], level: u8) -> u32;
+-        fn makoto_6kasumi_4page_entries(
+-            page: *const Bytes, level: u8, count: u64, bytes: u64, offsets: *mut Offsets,
+-        ) -> u32;
++    # The whole file, so that no attribute or item escapes the comparison.
++    exactly(read(BINDING), """
++        use super::*;
++
++        #[repr(C)]
++        struct Bytes { data: *mut u8, len: u64, }
++
++        #[repr(C)]
++        struct Offsets { data: *mut u32, len: u64, }
++
++        unsafe extern "C" {
++            fn makoto_6kasumi_4page_header(page: *const Bytes, tree: *const [u8; 16], level: u8) -> u32;
++            fn makoto_6kasumi_4page_entries(
++                page: *const Bytes, level: u8, count: u64, bytes: u64, offsets: *mut Offsets,
++            ) -> u32;
++        }
++
++        #[cold]
++        fn reject(status: u32) -> anyhow::Error {
++            anyhow::Error::msg(match status {
++                200 => "ordered page exceeds its bound",
++                201 => "truncated ordered page",
++                202 => "unsupported ordered page format",
++                203 => "ordered page tree differs",
++                204 => "ordered page level differs",
++                205 => "ordered page entry count is out of bounds",
++                206 => "ordered page key exceeds bound",
++                207 => "ordered page keys are not strictly increasing",
++                208 => "inline value exceeds bound",
++                209 => "overflow value length is out of bounds",
++                210 => "invalid ordered value tag",
++                211 => "ordered child subtree is empty",
++                212 => "page count overflow",
++                213 => "page bytes overflow",
++                214 => "ordered page has trailing bytes",
++                215 => "ordered page aggregates differ from its reference",
++                _ => "ordered page has an unknown status",
++            })
++        }
++
++        pub(super) fn offsets(bytes: &[u8], tree: &[u8; 16], expected: &PageRef) -> Result<Vec<u32>> {
++            #[cfg(test)]
++            if crate::paired_bench::rust() { return Page::offsets(bytes, tree, expected); }
++            parse(bytes, tree, expected)
++        }
++
++        pub(super) fn parse(bytes: &[u8], tree: &[u8; 16], expected: &PageRef) -> Result<Vec<u32>> {
++            let page = Bytes { data: bytes.as_ptr().cast_mut(), len: bytes.len() as u64, };
++            let count = unsafe { makoto_6kasumi_4page_header(&page, tree, expected.level) };
++            let len = count as usize;
++            if !(1..=MAX_PAGE_ENTRIES).contains(&len) { return Err(reject(count)); }
++            let mut offsets = Vec::new();
++            offsets.try_reserve_exact(len)?;
++            let mut out = Offsets { data: offsets.as_mut_ptr(), len: len as u64, };
++            let status = unsafe {
++                makoto_6kasumi_4page_entries(
++                    &page, expected.level, expected.count, expected.bytes, &mut out,
++                )
++            };
++            if status != 0 { return Err(reject(status)); }
++            unsafe { offsets.set_len(len) };
++            Ok(offsets)
++        }
+     """)
+-    # The numbers of `code` below. Each has the text of the matching check.
+-    exactly(body(src, "fn reject(status: u32) -> anyhow::Error"), """
+-        anyhow::Error::msg(match status {
+-            200 => "ordered page exceeds its bound",
+-            201 => "truncated ordered page",
+-            202 => "unsupported ordered page format",
+-            203 => "ordered page tree differs",
+-            204 => "ordered page level differs",
+-            205 => "ordered page entry count is out of bounds",
+-            206 => "ordered page key exceeds bound",
+-            207 => "ordered page keys are not strictly increasing",
+-            208 => "inline value exceeds bound",
+-            209 => "overflow value length is out of bounds",
+-            210 => "invalid ordered value tag",
+-            211 => "ordered child subtree is empty",
+-            212 => "page count overflow",
+-            213 => "page bytes overflow",
+-            214 => "ordered page has trailing bytes",
+-            215 => "ordered page aggregates differ from its reference",
+-            _ => "ordered page has an unknown status",
+-        })
+-    """)
+-    exactly(body(src, "fn offsets(bytes: &[u8], tree: &[u8; 16], expected: &PageRef) -> Result<Vec<u32>>"), """
+-        #[cfg(test)]
+-        if crate::paired_bench::rust() { return Page::offsets(bytes, tree, expected); }
+-        parse(bytes, tree, expected)
+-    """)
+-    exactly(body(src, "fn parse(bytes: &[u8], tree: &[u8; 16], expected: &PageRef) -> Result<Vec<u32>>"), """
+-        let page = Bytes { data: bytes.as_ptr().cast_mut(), len: bytes.len() as u64, };
+-        let count = unsafe { makoto_6kasumi_4page_header(&page, tree, expected.level) };
+-        let len = count as usize;
+-        if !(1..=MAX_PAGE_ENTRIES).contains(&len) { return Err(reject(count)); }
+-        let mut offsets = Vec::new();
+-        offsets.try_reserve_exact(len)?;
+-        let mut out = Offsets { data: offsets.as_mut_ptr(), len: len as u64, };
+-        let status = unsafe {
+-            makoto_6kasumi_4page_entries(
+-                &page, expected.level, expected.count, expected.bytes, &mut out,
+-            )
+-        };
+-        if status != 0 { return Err(reject(status)); }
+-        unsafe { offsets.set_len(len) };
+-        Ok(offsets)
+-    """)
+-    exactly(body(read(STORE + "build.rs"), '#[cfg(feature = "makoto-pages")]'), """
+-        let path = "makoto/pages/page.c";
+-        println!("cargo:rerun-if-changed={path}");
+-        cc::Build::new().file(path).std("c11").compile("kasumi_page");
++    exactly(read(BUILD), """
++        fn main() {
++            println!("cargo:rerun-if-changed=build.rs");
++            #[cfg(feature = "makoto-pages")]
++            {
++                let path = "makoto/pages/page.c";
++                println!("cargo:rerun-if-changed={path}");
++                cc::Build::new().file(path).std("c11").compile("kasumi_page");
++            }
++        }
+     """)
+ 
+ 
+@@ -216,84 +256,20 @@
+             | (((page[at + 2] as u64) << 8) | (page[at + 3] as u64)))
+     """)
+     code("fn word(page: &[u8], at: usize) -> u64", "(four(&page, at) << 32) | four(&page, at + 4)")
+-    code("fn last(page: &[u8], p: u32, q: u32, tie: bool) -> bool", """
+-        if (p as usize) + 8 > page.len() || (q as usize) + 8 > page.len() { return false; }
+-        let x = word(&page, p as usize);
+-        let y = word(&page, q as usize);
+-        if x == y { return tie; }
+-        x < y
+-    """)
+-    code("fn same(page: &[u8], p: usize, q: usize) -> bool", """
+-        word(&page, p) == word(&page, q)
+-            && word(&page, p + 8) == word(&page, q + 8)
+-            && word(&page, p + 16) == word(&page, q + 16)
+-            && word(&page, p + 24) == word(&page, q + 24)
+-            && word(&page, p + 32) == word(&page, q + 32)
+-            && word(&page, p + 40) == word(&page, q + 40)
+-            && word(&page, p + 48) == word(&page, q + 48)
+-            && word(&page, p + 56) == word(&page, q + 56)
+-    """)
+-    step = """
+-        let x = word(&page, p + i);
+-        let y = word(&page, q + i);
+-        if x != y { return x < y; }
+-        i += 8;
+-    """
+-    code("fn wide(page: &[u8], a: u32, b: u32, n: u32, tie: bool) -> bool", f"""
++    code("fn order(page: &[u8], a: u32, an: u32, b: u32, bn: u32) -> bool", """
+         let size = page.len();
++        let tie: bool = an < bn;
++        let n: u32 = if an < bn { an } else { bn };
+         let p = a as usize;
+         let q = b as usize;
+         let m = n as usize;
+-        if p + m > size || q + m > size {{ return false; }}
++        if p + m > size || q + m > size { return false; }
+         let mut i: usize = 0;
+-        while i + 8 <= m && i < 32 {{ {step} }}
+-        while i + 64 <= m && same(&page, p + i, q + i) {{ i += 64; }}
+-        while i + 8 <= m {{ {step} }}
+-        last(&page, a + (n - 8), b + (n - 8), tie)
+-    """)
+-    code("fn order(page: &[u8], a: u32, an: u32, b: u32, bn: u32) -> bool", """
+-        let tie: bool = an < bn;
+-        let n: u32 = if an < bn { an } else { bn };
+-        if n >= 8 { return wide(&page, a, b, n, tie); }
+-        small(&page, a, b, n, tie)
+-    """)
+-    code("fn small(page: &[u8], a: u32, b: u32, n: u32, tie: bool) -> bool", """
+-        let size = page.len();
+-        if n >= 4 {
+-            let p = a + (n - 4);
+-            let q = b + (n - 4);
+-            if (a as usize) + 4 > size || (b as usize) + 4 > size
+-                || (p as usize) + 4 > size || (q as usize) + 4 > size { return false; }
+-            let x = four(&page, a as usize);
+-            let y = four(&page, b as usize);
++        while i < m {
++            let x = page[p + i];
++            let y = page[q + i];
+             if x != y { return x < y; }
+-            let u = four(&page, p as usize);
+-            let v = four(&page, q as usize);
+-            if u != v { return u < v; }
+-            return tie;
+-        }
+-        let p = a as usize;
+-        let q = b as usize;
+-        if n > 0 {
+-            if p >= size || q >= size { return false; }
+-            let x = page[p];
+-            let y = page[q];
+-            if x != y { return x < y; }
+-            if n > 1 {
+-                if p + 1 >= size || q + 1 >= size { return false; }
+-                let x = page[p + 1];
+-                let y = page[q + 1];
+-                if x != y { return x < y; }
+-                if n > 2 {
+-                    if p + 2 >= size || q + 2 >= size { return false; }
+-                    let x = page[p + 2];
+-                    let y = page[q + 2];
+-                    if x != y { return x < y; }
+-                    return tie;
+-                }
+-                return tie;
+-            }
+-            return tie;
++            i += 1;
+         }
+         tie
+     """)
+@@ -418,6 +394,1052 @@
+     """)
+ 
+ 
++# The specification in order. Each definition and contract names the Lean
++# declaration that models it. Only a review establishes that they agree.
++CONTRACT = (
++    ("Source.half", """
++        pub spec fn half_at(s: Seq<u8>, i: int) -> int
++            requires 0 <= i && i + 2 <= s.len()
++        {
++            256 * s[i] + s[i + 1]
++        }
++    """),
++    ("Source.four", """
++        pub spec fn quad(p: u8, q: u8, r: u8, t: u8) -> int {
++            16777216 * p + 65536 * q + 256 * r + t
++        }
++    """),
++    ("Source.four", """
++        pub spec fn quad_at(s: Seq<u8>, i: int) -> int
++            requires 0 <= i && i + 4 <= s.len()
++        {
++            quad(s[i], s[i + 1], s[i + 2], s[i + 3])
++        }
++    """),
++    ("Source.word", """
++        pub spec fn word_at(s: Seq<u8>, i: int) -> int
++            requires 0 <= i && i + 8 <= s.len()
++        {
++            4294967296 * quad_at(s, i) + quad_at(s, i + 4)
++        }
++    """),
++    ("Source.orderFrom", """
++        pub spec fn less(s: Seq<u8>, a: int, b: int, left: int, tie: bool) -> bool
++            requires 0 <= a && 0 <= b && a + left <= s.len() && b + left <= s.len()
++            decreases left
++        {
++            if left <= 0 {
++                tie
++            } else if s[a] != s[b] {
++                s[a] < s[b]
++            } else {
++                less(s, a + 1, b + 1, left - 1, tie)
++            }
++        }
++    """),
++    ("Source.order", """
++        pub spec fn before(s: Seq<u8>, a: int, an: int, b: int, bn: int) -> bool
++            requires 0 <= a && 0 <= b && 0 <= an && 0 <= bn && a + an <= s.len() && b + bn <= s.len()
++        {
++            if an < bn { less(s, a, b, an, true) } else { less(s, a, b, bn, false) }
++        }
++    """),
++    ("Source.key", """
++        pub spec fn key_status(s: Seq<u8>, at: int, prior: int, width: int) -> int
++            requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
++        {
++            if at + 2 > s.len() {
++                201
++            } else if half_at(s, at) > 1024 {
++                206
++            } else if at + 2 + half_at(s, at) > s.len() {
++                201
++            } else if prior == 0 || before(s, prior, width, at + 2, half_at(s, at)) {
++                0
++            } else {
++                207
++            }
++        }
++    """),
++    ("Source.leaf", """
++        pub spec fn value_status(s: Seq<u8>, r: int) -> int
++            requires 0 <= r
++        {
++            if r + 1 > s.len() {
++                201
++            } else if s[r] == 0 {
++                if r + 5 > s.len() {
++                    201
++                } else if quad_at(s, r + 1) > 2048 {
++                    208
++                } else if r + 5 + quad_at(s, r + 1) > s.len() {
++                    201
++                } else {
++                    0
++                }
++            } else if s[r] == 1 {
++                if r + 57 > s.len() {
++                    201
++                } else if word_at(s, r + 17) <= 2048 || word_at(s, r + 17) > 33554432 {
++                    209
++                } else {
++                    0
++                }
++            } else {
++                210
++            }
++        }
++    """),
++    ("valueLen", """
++        pub spec fn value_len(s: Seq<u8>, r: int) -> int
++            requires 0 <= r && value_status(s, r) == 0
++        {
++            if s[r] == 0 { quad_at(s, r + 1) } else { word_at(s, r + 17) }
++        }
++    """),
++    ("Entry", """
++        pub spec fn value_end(s: Seq<u8>, r: int) -> int
++            requires 0 <= r && value_status(s, r) == 0
++        {
++            if s[r] == 0 { r + 5 + quad_at(s, r + 1) } else { r + 57 }
++        }
++    """),
++    ("Source.leaf", """
++        pub spec fn leaf_walk(
++            s: Seq<u8>,
++            at: int,
++            left: int,
++            prior: int,
++            width: int,
++            total: int,
++            bytes: int,
++        ) -> int
++            requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
++            decreases left
++        {
++            if left <= 0 {
++                if at != s.len() { 214 } else if total != bytes { 215 } else { 0 }
++            } else if key_status(s, at, prior, width) != 0 {
++                key_status(s, at, prior, width)
++            } else if value_status(s, at + 2 + half_at(s, at)) != 0 {
++                value_status(s, at + 2 + half_at(s, at))
++            } else {
++                leaf_walk(
++                    s,
++                    value_end(s, at + 2 + half_at(s, at)),
++                    left - 1,
++                    at + 2,
++                    half_at(s, at),
++                    total + half_at(s, at) + value_len(s, at + 2 + half_at(s, at)),
++                    bytes,
++                )
++            }
++        }
++    """),
++    ("Source.leaf", """
++        pub spec fn leaf_status(s: Seq<u8>, entries: int, count: int, bytes: int) -> int
++            requires s.len() >= 23
++        {
++            if leaf_walk(s, 23, entries, 0, 0, 0, bytes) == 0 && entries != count {
++                215
++            } else {
++                leaf_walk(s, 23, entries, 0, 0, 0, bytes)
++            }
++        }
++    """),
++    ("Source.child", """
++        pub spec fn child_status(s: Seq<u8>, r: int, entries: int, total: int) -> int
++            requires 0 <= r
++        {
++            if r + 64 > s.len() {
++                201
++            } else if word_at(s, r + 48) == 0 {
++                211
++            } else if entries + word_at(s, r + 48) > 18446744073709551615 {
++                212
++            } else if total + word_at(s, r + 56) > 18446744073709551615 {
++                213
++            } else {
++                0
++            }
++        }
++    """),
++    ("Source.branch", """
++        pub spec fn branch_walk(
++            s: Seq<u8>,
++            at: int,
++            left: int,
++            prior: int,
++            width: int,
++            entries: int,
++            total: int,
++            count: int,
++            bytes: int,
++        ) -> int
++            requires 0 <= at && 0 <= prior && 0 <= width && prior + width <= s.len()
++            decreases left
++        {
++            if left <= 0 {
++                if at != s.len() { 214 } else if entries != count || total != bytes { 215 } else { 0 }
++            } else if key_status(s, at, prior, width) != 0 {
++                key_status(s, at, prior, width)
++            } else if child_status(s, at + 2 + half_at(s, at), entries, total) != 0 {
++                child_status(s, at + 2 + half_at(s, at), entries, total)
++            } else {
++                branch_walk(
++                    s,
++                    at + 66 + half_at(s, at),
++                    left - 1,
++                    at + 2,
++                    half_at(s, at),
++                    entries + word_at(s, at + 50 + half_at(s, at)),
++                    total + word_at(s, at + 58 + half_at(s, at)),
++                    count,
++                    bytes,
++                )
++            }
++        }
++    """),
++    ("Entry", """
++        pub spec fn leaf_end(s: Seq<u8>, at: int) -> int {
++            if at < 0 || at + 2 > s.len() {
++                at
++            } else if half_at(s, at) > 1024 || value_status(s, at + 2 + half_at(s, at)) != 0 {
++                at
++            } else {
++                value_end(s, at + 2 + half_at(s, at))
++            }
++        }
++    """),
++    ("Entry", """
++        pub spec fn branch_end(s: Seq<u8>, at: int) -> int {
++            if at < 0 || at + 2 > s.len() {
++                at
++            } else if half_at(s, at) > 1024 || child_status(s, at + 2 + half_at(s, at), 0, 0) != 0 {
++                at
++            } else {
++                at + 66 + half_at(s, at)
++            }
++        }
++    """),
++    ("Entry", """
++        pub spec fn entry_end(s: Seq<u8>, leaf: bool, at: int) -> int {
++            if leaf { leaf_end(s, at) } else { branch_end(s, at) }
++        }
++    """),
++    ("Chain", """
++        pub spec fn rises(s: Seq<u8>, x: int, y: int) -> bool {
++            if x < 0 || y < 0 || x + 2 > s.len() || y + 2 > s.len() {
++                false
++            } else if x + 2 + half_at(s, x) > s.len() || y + 2 + half_at(s, y) > s.len() {
++                false
++            } else {
++                before(s, x + 2, half_at(s, x), y + 2, half_at(s, y))
++            }
++        }
++    """),
++    ("Chain", """
++        pub spec fn key_after(s: Seq<u8>, x: int, width: int) -> bool {
++            if x < 0 || x + 2 > s.len() {
++                false
++            } else {
++                half_at(s, x) == width && x + 2 + width <= s.len()
++            }
++        }
++    """),
++    ("Chain", """
++        pub spec fn link(s: Seq<u8>, leaf: bool, x: int, y: int) -> bool {
++            x < y && y == entry_end(s, leaf, x) && rises(s, x, y)
++        }
++    """),
++    ("adds", """
++        pub spec fn leaf_bytes(s: Seq<u8>, at: int) -> int {
++            if at < 0 || at + 2 > s.len() {
++                0
++            } else if value_status(s, at + 2 + half_at(s, at)) != 0 {
++                0
++            } else {
++                half_at(s, at) + value_len(s, at + 2 + half_at(s, at))
++            }
++        }
++    """),
++    ("accepted", """
++        pub spec fn leaf_total(s: Seq<u8>, at: int, left: int) -> int
++            decreases left
++        {
++            if left <= 0 { 0 } else { leaf_bytes(s, at) + leaf_total(s, leaf_end(s, at), left - 1) }
++        }
++    """),
++    ("fields", """
++        pub spec fn field(s: Seq<u8>, at: int, skip: int) -> int {
++            if at < 0 || at + 2 > s.len() || skip < 0 {
++                0
++            } else if at + 10 + skip + half_at(s, at) > s.len() {
++                0
++            } else {
++                word_at(s, at + 2 + skip + half_at(s, at))
++            }
++        }
++    """),
++    ("accepted", """
++        pub spec fn branch_total(s: Seq<u8>, at: int, left: int, skip: int) -> int
++            decreases left
++        {
++            if left <= 0 {
++                0
++            } else {
++                field(s, at, skip) + branch_total(s, branch_end(s, at), left - 1, skip)
++            }
++        }
++    """),
++    ("Source.named", """
++        pub spec fn names(s: Seq<u8>, tree: Seq<u8>) -> bool
++            requires 20 <= s.len() && tree.len() == 16
++        {
++            forall |j in 0..16| s[4 + j] == tree[j]
++        }
++    """),
++    ("Source.header", """
++        pub spec fn header_status(s: Seq<u8>, tree: Seq<u8>, level: int) -> int
++            requires tree.len() == 16
++        {
++            if s.len() > 32768 {
++                200
++            } else if s.len() < 4 {
++                201
++            } else if s[0] != 75 || s[1] != 79 || s[2] != 80 || s[3] != 49 {
++                202
++            } else if s.len() < 20 {
++                201
++            } else if !names(s, tree) {
++                203
++            } else if s.len() < 21 {
++                201
++            } else if s[20] != level || level >= 16 {
++                204
++            } else if s.len() < 23 {
++                201
++            } else if half_at(s, 21) == 0 || half_at(s, 21) > 128 {
++                205
++            } else {
++                half_at(s, 21)
++            }
++        }
++    """),
++    ("Source.header", """
++        pub fn header(page: &[u8], tree: &[u8; 16], level: u8) -> u32
++            ensures result == header_status(page@, tree@, level as int);
++    """),
++    (None, """
++        example header(
++            [75, 79, 80, 49, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 128],
++            [7; 16],
++            0,
++        ) == 128;
++        example header([75, 79, 80], [7; 16], 0) == 201;
++        example header([75, 79, 80, 50], [7; 16], 0) == 202;
++        example header([75, 79, 80, 49, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7], [8; 16], 0) == 203;
++        example header(
++            [75, 79, 80, 49, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 16],
++            [7; 16],
++            16,
++        ) == 204;
++        example header(
++            [75, 79, 80, 49, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 1, 0],
++            [7; 16],
++            1,
++        ) == 201;
++        example header(
++            [75, 79, 80, 49, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 1, 0, 129],
++            [7; 16],
++            1,
++        ) == 205;
++        example header(
++            [75, 79, 80, 49, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 128],
++            [7; 16],
++            0,
++        ) != 0;
++    """),
++    ("Source.entries", """
++        pub fn entries(page: &[u8], level: u8, count: u64, bytes: u64, offsets: &mut [u32]) -> u32
++            requires 23 <= page.len() && page.len() <= 32768 && 1 <= offsets.len() && offsets.len() <= 128
++            ensures level == 0
++                ==> result == leaf_status(page@, offsets.len() as int, count as int, bytes as int)
++            ensures level != 0
++                ==> result
++                    == branch_walk(page@, 23, offsets.len() as int, 0, 0, 0, 0, count as int, bytes as int)
++            ensures result == 0 ==> offsets[0] == 23
++            ensures result == 0
++                ==> forall |k in 1..offsets.len()|
++                    link(page@, level == 0, offsets[k - 1] as int, offsets[k] as int)
++            ensures result == 0 ==> offsets[offsets.len() - 1] as int < page.len()
++            ensures result == 0
++                ==> entry_end(page@, level == 0, offsets[offsets.len() - 1] as int) == page.len()
++            ensures result == 0 && level == 0
++                ==> offsets.len() == count && leaf_total(page@, 23, offsets.len() as int) == bytes
++            ensures result == 0 && level != 0 ==> branch_total(page@, 23, offsets.len() as int, 48) == count
++            ensures result == 0 && level != 0
++                ==> branch_total(page@, 23, offsets.len() as int, 56) == bytes;
++    """),
++    (None, """
++        example entries(
++            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
++            0,
++            1,
++            0,
++            [0] => [23],
++        ) == 0;
++        example entries(
++            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
++            0,
++            1,
++            0,
++            [0] => [23],
++        ) != 215;
++        example entries(
++            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
++            0,
++            1,
++            1,
++            [0] => [23],
++        ) == 215;
++        example entries(
++            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
++            0,
++            2,
++            0,
++            [0] => [23],
++        ) == 215;
++        example entries(
++            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
++            0,
++            1,
++            0,
++            [0] => [23],
++        ) == 214;
++        example entries(
++            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
++            0,
++            1,
++            0,
++            [0] => [0],
++        ) == 201;
++        example entries(
++            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 1],
++            0,
++            1,
++            0,
++            [0] => [0],
++        ) == 206;
++        example entries(
++            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 1],
++            0,
++            1,
++            0,
++            [0] => [0],
++        ) == 208;
++        example entries(
++            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2],
++            0,
++            1,
++            0,
++            [0] => [0],
++        ) == 210;
++        example entries(
++            [
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++            ],
++            0,
++            2,
++            0,
++            [0, 0] => [23, 0],
++        ) == 207;
++        example entries(
++            [
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                1,
++                97,
++                0,
++                0,
++                0,
++                0,
++                0,
++            ],
++            0,
++            2,
++            1,
++            [0, 0] => [23, 30],
++        ) == 0;
++        example entries(
++            [
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                1,
++                1,
++                1,
++                1,
++                1,
++                1,
++                1,
++                1,
++                1,
++                1,
++                1,
++                1,
++                1,
++                1,
++                1,
++                1,
++                1,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                8,
++                1,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++                2,
++            ],
++            0,
++            1,
++            2049,
++            [0] => [23],
++        ) == 0;
++        example entries(
++            [
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                3,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                5,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                0,
++                7,
++            ],
++            1,
++            5,
++            7,
++            [0] => [23],
++        ) == 0;
++    """),
++)
++
++# The declarations of the private functions with their contracts, by digest.
++HELPERS = {
++    "half": "6275b0db6ba21f06",
++    "four": "cf46245d5466acf6",
++    "word": "543c30f630df4513",
++    "order": "2b0cad7322f1c25d",
++    "key": "03f1f9e695dbf0a6",
++    "mark": "256677ea08e1f91b",
++    "leaf": "843dcfbb82fe407d",
++    "branch": "1b993c19af7ab226",
++    "child": "3ea3a0de5a4eb37b",
++    "named": "7b0ed7e08358736d",
++    "header": "17a9b5b653ebfb02",
++    "entries": "c15c41f2ef0b2eac",
++}
++
++# Statements of the proof, without their proofs. The axiom audit requires the
++# theorems by name only.
++STATEMENTS = {
++    "less": "ea289f021f65996d",
++    "order_eq": "6cd2174869e89023",
++    "finish": "d58cf1e4dc54e2bc",
++    "prev": "39692cd723dc9fda",
++    "status": "86e393c472b4d269",
++    "decoders_agree": "fbf0daa2a76a00bd",
++    "keyAt": "bfa638cde6499cd2",
++    "fields": "8cb5bbfabaa13f26",
++    "valueLen": "f58d4335c4a3cd87",
++    "adds": "9dfdb4cef7b0423c",
++    "Entry": "3c320babf12d003f",
++    "Chain": "1020f608f8f868eb",
++    "accepted": "9b3fc0ccea4d09ad",
++    "accepted_offsets": "0075a0bab9242896",
++}
++
++# One regeneration run proved these sources and emitted this file. After an
++# intended change run crates/kasumi-store/makoto/regenerate.py, then review and
++# pin again. Sources are digested as tokens, so their comments may change.
++SOURCES = {
++    MANIFEST: "06fc7cd17ba623e6",
++    MAKOTO: "d38dd39183accfc5",
++    SPEC: "50f6c737afa06eca",
++    PROOF: "05ae7ce7309cff15",
++}
++GENERATED = "954d0b35dc6b5cd2de9041b43f39c8ba3ee72b4a6170c6c8aab9ce5a7a2bbf43"
++
++# The controls, interface and comparison of regenerate.py, and what it takes
++# from the script of kasumi-query.
++REGENERATION = {
++    "imports": "74b85d7e67b7de37",
++    "HERE": "e75c3ffd7dc77159",
++    "QUERY": "77ce91704a8d0368",
++    "OUTPUT": "62ff234b2ce2a978",
++    "BYTES": "5ef69d4a778fa657",
++    "TREE": "a1b2f2c17450fb68",
++    "OFFSETS": "8572cd94dfcc6a02",
++    "LAYOUTS": "d16c5d7b5905876b",
++    "EXPORTS": "09aaeefe52ef7954",
++    "MUTATIONS": "be346db9f3e70441",
++    "query_script": "022271742ec039c3",
++    "reject_example": "ec35174871755bfd",
++    "regenerate": "8171397fd697f439",
++    "main": "acf7e1527089969a",
++    "main guard": "e9bd5a219c4f7a9f",
++}
++SHARED_REGENERATION = {
++    "package": "122b3f0548d3631d",
++    "reject_mutation": "3a6018237b740460",
++}
++
++# The comparisons of both decoders. An empty name stands for everything before
++# the first item.
++COMPARISONS = {
++    "": "0ed1eb1661dfa529",
++    "fn reference(": "8e748a21ae07d6ef",
++    "fn page(": "f6c5600c239ca9ef",
++    "fn inline(": "edbc33cdbfe320e9",
++    "fn overflow(": "60ee78a98a08e4eb",
++    "fn child(": "0643cbeb52bc212e",
++    "fn text<T>(": "c5df3d3d37390fc2",
++    "fn offsets(": "6ffd30275f742864",
++    "fn decode(": "8e0ccaa4c83f8e8f",
++    "fn error(": "7c269cc1dab58072",
++    "fn valid_pages()": "a1f6e9cd4a09d014",
++    "fn valid_pages_decode_to_the_same_offsets()": "77bfcd02355906a4",
++    "fn wrong_references_and_headers_are_refused_alike()": "2c2a5ab7686a6cc2",
++    "fn every_truncation_is_refused_alike()": "c7a6ab187eb33d96",
++    "fn single_byte_changes_are_judged_alike()": "53df3b3ca735e29a",
++    "fn random_damage_is_judged_alike()": "823e0aca89672698",
++    "fn lengths_and_tags_are_bounded_alike()": "1440b63e3c829ce6",
++    "fn branch_totals_are_bounded_alike()": "6ae2b427fb8b4bfe",
++    "fn keys_are_ordered_as_byte_strings()": "d2a6ed8f67dbcd37",
++}
++TEST_FUNCTIONS = 18
++
++
++def text(relative):
++    return (rust_source.ROOT / relative).read_text()
++
++
++def package_files():
++    root = rust_source.ROOT / PACKAGE
++    return {path.relative_to(rust_source.ROOT).as_posix() for path in root.rglob("*") if path.is_file()}
++
++
++def digest(items):
++    serialized = json.dumps(items, separators=(",", ":"), ensure_ascii=False).encode()
++    return hashlib.sha256(serialized).hexdigest()[:16]
++
++
++def fence(what, items, expected):
++    """Compare a manually reviewed fragment with its recorded digest."""
++    found = digest(items)
++    if found != expected:
++        raise ValueError(f"{what} changed, its digest is now {found}")
++
++
++def closing(items, start):
++    """The position after the group that opens at start."""
++    depth = 0
++    for i in range(start, len(items)):
++        depth += (items[i] == "{") - (items[i] == "}")
++        if depth == 0:
++            return i + 1
++    raise ValueError("unclosed group")
++
++
++def declarations(items):
++    """The tokens of each Makoto function from its name to its body."""
++    result = {}
++    i = 0
++    while i < len(items):
++        if items[i] != "fn":
++            i += 1
++            continue
++        start = i + 1
++        while True:
++            i = items.index("{", i)
++            end = closing(items, i)
++            if end == len(items) or items[end] in ("fn", "pub", "#"):
++                break
++            i = end
++        if items[start] in result:
++            raise ValueError(f"second Makoto function {items[start]}")
++        result[items[start]] = items[start:i]
++        i = end
++    return result
++
++
++def statement(source, kind, name):
++    """A Lean definition, or a theorem without its proof."""
++    pattern = rf"^{kind} {re.escape(name)}(?![\w.'])"
++    starts = [match.start() for match in re.finditer(pattern, source, re.M)]
++    if len(starts) != 1:
++        raise ValueError(f"expected one Lean {kind} {name}, found {len(starts)}")
++    rest = source[starts[0]:]
++    following = re.search(r"\n(?=\S)", rest)
++    rest = rest[:following.start()] if following else rest
++    if kind == "theorem":
++        depth = 0
++        for i, c in enumerate(rest):
++            depth += (c in "([{⟨") - (c in ")]}⟩")
++            if depth == 0 and rest.startswith(":=", i):
++                return rest[:i].split()
++        raise ValueError(f"no proof of {name}")
++    return rest.split()
++
++
++def parts(source):
++    """Top-level statements of a Python file by name, without the docstring."""
++    result = {}
++    for node in ast.parse(source).body:
++        if isinstance(node, ast.Expr):
++            continue
++        if isinstance(node, (ast.Import, ast.ImportFrom)):
++            name = "imports"
++        elif isinstance(node, ast.Assign):
++            name = node.targets[0].id
++        else:
++            name = getattr(node, "name", "main guard")
++        segment = " ".join(ast.get_source_segment(source, node).split())
++        result.setdefault(name, []).append(segment)
++    return result
++
++
++def check_contracts():
++    lean = text(LEAN) + model()
++    fragment = Fragment(read(SPEC))
++    for name, clauses in CONTRACT:
++        try:
++            fragment.take(clauses)
++        except (ValueError, IndexError) as error:
++            raise ValueError(f"contract differs from Kasumi.PageDecode.{name}: {error}") from None
++        # The prefix is the namespace of the generated Lean module.
++        last = (name or "decoders_agree").removeprefix("Source.")
++        if not re.search(rf"^(theorem|def|structure) {re.escape(last)}(?![\w.'])", lean, re.M):
++            raise ValueError(f"no Lean declaration {name}")
++    fragment.end()
++    found = declarations(read(MAKOTO))
++    if list(found) != list(HELPERS):
++        raise ValueError(f"other Makoto functions: {sorted(set(found) ^ set(HELPERS))}")
++    for name, expected in HELPERS.items():
++        fence(f"declaration or contract of {name}", found[name], expected)
++
++
++def check_package():
++    # The digests do not excuse an assumption, whoever records them.
++    for path in (MAKOTO, SPEC, PROOF):
++        trusted = {"assume", "axiom", "trusted", "partial", "unsafe", "extern"} & set(read(path))
++        if trusted:
++            raise ValueError(f"{path} relies on {sorted(trusted)}")
++    if package_files() != {*SOURCES, C}:
++        raise ValueError(f"other package files: {sorted(package_files() ^ {*SOURCES, C})}")
++    for path, expected in SOURCES.items():
++        fence(path, read(path), expected)
++    found = hashlib.sha256(text(C).encode()).hexdigest()
++    if found != GENERATED:
++        raise ValueError(f"{C} is not the verified output, its SHA-256 is now {found}")
++    found = parts(text(REGENERATE))
++    if set(found) != set(REGENERATION):
++        raise ValueError(f"other parts of regenerate.py: {sorted(set(found) ^ set(REGENERATION))}")
++    for name, expected in REGENERATION.items():
++        fence(f"{name} in {REGENERATE}", found[name], expected)
++    found = parts(text(SHARED))
++    for name, expected in SHARED_REGENERATION.items():
++        fence(f"{name} in {SHARED}", found.get(name), expected)
++
++
++def check_gate():
++    # Turning the feature on by default is a decision of the owner.
++    forwarded = {
++        "kasumi-store": ["dep:cc"],
++        "kasumi-engine": ["kasumi-store/makoto-pages"],
++        "kasumi-server": ["kasumi-engine/makoto-pages"],
++    }
++    for path in MANIFESTS:
++        name = path.split("/")[1]
++        table = tomllib.loads(text(path)).get("features", {})
++        if table.pop("makoto-pages", None) != forwarded.get(name):
++            raise ValueError(f"{path} defines makoto-pages differently")
++        for feature, enabled in table.items():
++            if any(item.split("/")[-1] == "makoto-pages" for item in enabled):
++                raise ValueError(f"{path}: {feature} enables makoto-pages")
++    for path in (*MANIFESTS, "Cargo.toml"):
++        if re.search(r"features\s*=\s*\[[^\]]*makoto-pages", text(path)):
++            raise ValueError(f"{path} enables makoto-pages for a dependency")
++    src = read(PAGES)
++    at(src, """
++        mod editor;
++        #[cfg(feature = "makoto-pages")]
++        mod makoto;
++        #[cfg(all(test, feature = "makoto-pages"))]
++        mod makoto_tests;
++        #[cfg(test)]
++        mod tests;
++    """)
++    at(src, """
++        }
++        #[cfg(any(test, not(feature = "makoto-pages")))]
++        fn offsets(bytes: &[u8], tree: &[u8; 16], expected: &PageRef) -> Result<Vec<u32>> {
++            let mut reader
++    """)
++    at(read(CRATE), """
++        pub mod ordered_pages;
++        #[cfg(all(test, feature = "makoto-pages"))]
++        mod paired_bench;
++        mod plaintext_scan;
++    """)
++
++
++def check_comparisons():
++    src = read(SELECTOR)
++    at(src, "thread_local! { static RUST: Cell<bool> = const { Cell::new(false) }; }")
++    at(src, "pub(crate) fn rust() -> bool { RUST.get() }")
++    at(src, """
++        pub(crate) fn with_rust<T>(rust: bool, run: impl FnOnce() -> T) -> T {
++            struct Restore(bool);
++            impl Drop for Restore { fn drop(&mut self) { RUST.set(self.0); } }
++            let _guard = Restore(RUST.replace(rust));
++            run()
++        }
++    """)
++    src = read(TESTS)
++    for decl, expected in COMPARISONS.items():
++        if not decl:
++            end = src.index("{", at(src, next(name for name in COMPARISONS if name)))
++            fence(f"start of {TESTS}", src[:end], expected)
++            continue
++        # No other attribute may stand before or after the test marker.
++        if decl.endswith("()") and decl != "fn valid_pages()":
++            at(src, f"}} #[test] {decl} {{")
++        fence(f"{TESTS}: {decl}", body(src, decl), expected)
++    if src.count("fn") != TEST_FUNCTIONS:
++        raise ValueError(f"{TESTS} has other functions")
++
++
++def check_statements():
++    source = text(LEAN)
++    found = set()
++    for kind, name in re.findall(r"^(def|structure|inductive|abbrev|instance|opaque|axiom|theorem) ([\w.']+)",
++                                 source, re.M):
++        if kind == "theorem" and name not in STATEMENTS:
++            continue
++        if name not in STATEMENTS:
++            raise ValueError(f"unreviewed Lean {kind} {name}")
++        fence(f"Lean {kind} {name}", statement(source, kind, name), STATEMENTS[name])
++        found.add((kind, name))
++    if re.search(r"\b(sorry|admit|native_decide|axiom|unsafe|implemented_by|extern)\b", source):
++        raise ValueError(f"{LEAN} is not a complete proof")
++    if {name for _, name in found} != set(STATEMENTS):
++        raise ValueError(f"missing Lean statements: {sorted(set(STATEMENTS) - {name for _, name in found})}")
++    audit = text(AUDIT)
++    for kind, name in found:
++        if kind == "theorem" and not re.search(rf"``Kasumi\.PageDecode\.{re.escape(name)}(?![\w.'])", audit):
++            raise ValueError(f"the audit does not require {name}")
++    if not re.search(r"^import Kasumi\.PageDecode$", text(LIBRARY), re.M):
++        raise ValueError("the library does not import the proof")
++
++
+ # One changed token must stop the check, on either side or between them.
+ MUTATIONS = (
+     (PAGES, "level == expected.level && usize::from(level) < MAX_HEIGHT",
+@@ -436,9 +1458,9 @@
+     (BINDING, "if status != 0 {", "if status > 200 {"),
+     (MAKOTO, "if n > 1024 {", "if n >= 1024 {"),
+     (MAKOTO, "let tie: bool = an < bn", "let tie: bool = an <= bn"),
+-    (MAKOTO, "word(&page, p + 40) == word(&page, q + 40)", "word(&page, p + 40) == word(&page, q + 32)"),
+-    (MAKOTO, "i + 64 <= m", "i + 63 <= m"),
+-    (MAKOTO, "last(&page, a + (n - 8), b + (n - 8), tie)", "last(&page, a + (n - 8), b + (n - 8), true)"),
++    (MAKOTO, "let y = page[q + i]", "let y = page[p + i]"),
++    (MAKOTO, "while i < m", "while i <= m"),
++    (MAKOTO, "p + m > size || q + m > size", "p + m > size"),
+     (MAKOTO, "length <= 2048 || length > 33554432", "length < 2048 || length > 33554432"),
+     (MAKOTO, "word(&page, rest + 56) > u64::MAX - logical", "word(&page, rest + 48) > u64::MAX - logical"),
+     (MAKOTO, "entries as u64 != count || logical != bytes", "logical != bytes"),
+@@ -446,31 +1468,231 @@
+     (MAKOTO, "offsets[index] = pos;", "offsets[index] = next;"),
+ )
+ 
++# Changes that leave the operations alone: each group names what a proof or a
++# test run would no longer establish. None deletes the item that starts there.
++EDITS = {
++    "changed contracts": (
++        ((SPEC, "\n    ensures result == header_status(page@, tree@, level as int);", ";"),),
++        ((SPEC, "ensures result == header_status(page@, tree@, level as int);",
++          "ensures result == header_status(page@, tree@, level as int) || result == 201;"),),
++        ((SPEC, "    ensures result == 0\n        ==> forall |k in 1..offsets.len()|\n"
++          "            link(page@, level == 0, offsets[k - 1] as int, offsets[k] as int)\n", ""),),
++        ((SPEC, "    ensures result == 0 ==> offsets[0] == 23\n", ""),),
++        ((SPEC, "    ensures result == 0\n"
++          "        ==> entry_end(page@, level == 0, offsets[offsets.len() - 1] as int) == page.len()\n", ""),),
++        ((SPEC, "\n    ensures result == 0 && level != 0\n"
++          "        ==> branch_total(page@, 23, offsets.len() as int, 56) == bytes;", ";"),),
++        ((SPEC, "==> result == leaf_status(page@, offsets.len() as int, count as int, bytes as int)",
++          "==> result == leaf_status(page@, offsets.len() as int, count as int, bytes as int) || true"),),
++        ((SPEC, "1 <= offsets.len() && offsets.len() <= 128\n", "1 <= offsets.len() && offsets.len() <= 127\n"),),
++        ((SPEC, "requires 23 <= page.len() && page.len() <= 32768",
++          "requires 23 <= page.len() && page.len() < 32768"),),
++        ((MAKOTO, "    ensures result == before(page@, a as int, an as int, b as int, bn as int)\n", ""),),
++        ((MAKOTO, "ensures result == key_status(page@, pos as int, prior as int, width as int)",
++          "ensures result == key_status(page@, pos as int, prior as int, width as int) || true"),),
++        ((MAKOTO, "    ensures offsets[index as int] == pos\n", ""),),
++        ((MAKOTO, "requires page.len() <= 32768 && rest as int <= page.len()",
++          "requires page.len() <= 32768 && rest as int < page.len()"),),
++    ),
++    "changed definitions and examples": (
++        ((SPEC, "    if left <= 0 {\n        tie\n    } else if s[a] != s[b]",
++          "    if left <= 0 {\n        true\n    } else if s[a] != s[b]"),),
++        ((SPEC, "forall |j in 0..16| s[4 + j] == tree[j]", "forall |j in 0..15| s[4 + j] == tree[j]"),),
++        ((SPEC, "x < y && y == entry_end(s, leaf, x) && rises(s, x, y)", "x < y && y == entry_end(s, leaf, x)"),),
++        ((SPEC, "requires 20 <= s.len() && tree.len() == 16", "requires 21 <= s.len() && tree.len() == 16"),),
++        ((SPEC, "example header([75, 79, 80], [7; 16], 0) == 201;\n", ""),),
++        ((SPEC, "example header([75, 79, 80, 50], [7; 16], 0) == 202;",
++          "example header([75, 79, 80, 50], [7; 16], 0) != 203;"),),
++    ),
++    "assumptions and changed proofs": (
++        ((MAKOTO, "        assert offsets[index as int] == pos;\n", "        assume offsets[index as int] == pos;\n"),),
++        ((MAKOTO, "        invariant logical as int <= index as int * 33555456\n", ""),),
++        ((PROOF, "", "\naxiom cheat(a: int, b: int)\n    ensures a == b;\n"),),
++        ((PROOF, "    ensures rises(s, x, y)\n", "    ensures true\n"),),
++    ),
++    "exchanged parameters": (
++        ((MAKOTO, "    index: usize,\n    pos: u32,\n    next: u32,\n", "    index: usize,\n    next: u32,\n    pos: u32,\n"),),
++        ((MAKOTO, "    next: u32,\n    prior: u32,\n    width: u32,\n)",
++          "    next: u32,\n    width: u32,\n    prior: u32,\n)"),),
++        ((MAKOTO, "fn key(page: &[u8], pos: u32, prior: u32, width: u32) -> u32",
++          "fn key(page: &[u8], pos: u32, width: u32, prior: u32) -> u32"),),
++        ((SPEC, "level: u8, count: u64, bytes: u64, offsets", "level: u8, bytes: u64, count: u64, offsets"),),
++        ((SPEC, "level: u8, count: u64, bytes: u64, offsets", "level: u8, bytes: u64, count: u64, offsets"),
++         (MAKOTO, "level: u8, count: u64, bytes: u64, offsets", "level: u8, bytes: u64, count: u64, offsets")),
++        ((BINDING, "        count: u64,\n        bytes: u64,\n", "        bytes: u64,\n        count: u64,\n"),),
++        ((BINDING, "            expected.count,\n            expected.bytes,\n",
++          "            expected.bytes,\n            expected.count,\n"),),
++    ),
++    "constants changed on both sides": (
++        ((MAKOTO, "count == 0 || count > 128", "count == 0 || count > 127"),
++         (SPEC, "half_at(s, 21) == 0 || half_at(s, 21) > 128", "half_at(s, 21) == 0 || half_at(s, 21) > 127")),
++        ((MAKOTO, "if size > 32768 {", "if size > 32767 {"), (SPEC, "if s.len() > 32768", "if s.len() > 32767")),
++        ((MAKOTO, "if n > 1024 {", "if n > 1023 {"),
++         (SPEC, "} else if half_at(s, at) > 1024 {", "} else if half_at(s, at) > 1023 {"),
++         (SPEC, "half_at(s, at) > 1024 || value_status", "half_at(s, at) > 1023 || value_status"),
++         (SPEC, "half_at(s, at) > 1024 || child_status", "half_at(s, at) > 1023 || child_status")),
++        ((SPEC, "} else if half_at(s, at) > 1024 {", "} else if half_at(s, at) > 1023 {"),),
++        ((SPEC, "requires 23 <= page.len() && page.len() <= 32768",
++          "requires 23 <= page.len() && page.len() <= 32767"),),
++    ),
++    "edits of the generated C": (
++        ((C, "return mk_fn7((mk_slice_uint8_t *)v0, v1, v2, v3, v4);",
++          "return mk_fn7((mk_slice_uint8_t *)v0, v1, v3, v2, v4);"),),
++        ((C, "typedef struct { uint8_t *data; uint64_t len; } mk_slice_uint8_t;",
++          "typedef struct { uint64_t len; uint8_t *data; } mk_slice_uint8_t;"),),
++        ((C, "", "/* edited */\n"),),
++    ),
++    "changed layouts": (
++        ((BINDING, "#[repr(C)]\nstruct Bytes", "struct Bytes"),),
++        ((BINDING, "#[repr(C)]\nstruct Offsets", "struct Offsets"),),
++        ((BINDING, "#[repr(C)]\nstruct Bytes", "#[repr(C, packed)]\nstruct Bytes"),),
++        ((BINDING, "    data: *mut u8,\n    len: u64,\n", "    len: u64,\n    data: *mut u8,\n"),),
++        ((BINDING, "    data: *mut u32,\n    len: u64,\n", "    len: u64,\n    data: *mut u32,\n"),),
++        ((BINDING, 'unsafe extern "C" {', 'unsafe extern "Rust" {'),),
++    ),
++    "changed feature gates": (
++        ((CARGO, 'makoto-pages = ["dep:cc"]', 'default = ["makoto-pages"]\nmakoto-pages = ["dep:cc"]'),),
++        ((CARGO, 'test-utils = ["kasumi-kv/test-utils"]', 'test-utils = ["kasumi-kv/test-utils", "makoto-pages"]'),),
++        (("crates/kasumi-engine/Cargo.toml", 'makoto-pages = ["kasumi-store/makoto-pages"]', "makoto-pages = []"),),
++        (("crates/kasumi-server/Cargo.toml", 'makoto-pages = ["kasumi-engine/makoto-pages"]',
++          'default = ["makoto-pages"]\nmakoto-pages = ["kasumi-engine/makoto-pages"]'),),
++        ((PAGES, '#[cfg(feature = "makoto-pages")]\nmod makoto;', '#[cfg(feature = "test-utils")]\nmod makoto;'),),
++        ((PAGES, '#[cfg(feature = "makoto-pages")]\nmod makoto;', "mod makoto;"),),
++        ((PAGES, '        #[cfg(not(feature = "makoto-pages"))]\n        let offsets',
++          '        #[cfg(not(feature = "test-utils"))]\n        let offsets'),),
++        ((PAGES, '    #[cfg(any(test, not(feature = "makoto-pages")))]\n    fn offsets',
++          "    #[allow(dead_code)]\n    fn offsets"),),
++        ((BUILD, '#[cfg(feature = "makoto-pages")]', '#[cfg(feature = "test-utils")]'),),
++        ((BUILD, '            .std("c11")\n', '            .std("c11")\n            .define("mk_fn14", "mk_fn15")\n'),),
++    ),
++    "bypassed Makoto calls": (
++        ((BINDING, "    parse(bytes, tree, expected)\n}", "    Page::offsets(bytes, tree, expected)\n}"),),
++        ((BINDING, "    if status != 0 {\n        return Err(reject(status));\n    }\n", "    let _ = status;\n"),),
++        ((BINDING, "    let page = Bytes {\n",
++          "    if bytes.len() > 4096 {\n        return Page::offsets(bytes, tree, expected);\n    }\n"
++          "    let page = Bytes {\n"),),
++        ((PAGES, "let offsets = makoto::offsets(bytes, tree, expected)?;",
++          "let offsets = Self::offsets(bytes, tree, expected)?;"),),
++        ((SELECTOR, "RUST.replace(rust)", "RUST.replace(true)"),),
++        ((SELECTOR, "    RUST.get()\n", "    RUST.get() && false\n"),),
++    ),
++    "missing or weaker differential tests": (
++        ((TESTS, "#[test]\nfn keys_are_ordered_as_byte_strings", None),),
++        ((TESTS, "#[test]\nfn every_truncation_is_refused_alike", None),),
++        ((TESTS, "#[test]\nfn single_byte_changes", "#[test]\n#[ignore]\nfn single_byte_changes"),),
++        ((TESTS, "#[test]\nfn random_damage", "#[allow(dead_code)]\nfn random_damage"),),
++        ((TESTS, "use super::*;\nuse crate::paired_bench", "#![cfg(any())]\nuse super::*;\nuse crate::paired_bench"),),
++        ((TESTS, "let makoto = text(makoto::parse(bytes, tree, expected));",
++          "let makoto = text(Page::offsets(bytes, tree, expected));"),),
++        ((TESTS, "for _ in 0..200_000 {", "for _ in 0..2 {"),),
++        ((PAGES, '#[cfg(all(test, feature = "makoto-pages"))]\nmod makoto_tests;\n', ""),),
++        ((PAGES, '#[cfg(all(test, feature = "makoto-pages"))]\nmod makoto_tests;',
++          '#[cfg(all(test, feature = "sync-trace"))]\nmod makoto_tests;'),),
++    ),
++    "changes to the regeneration": (
++        ((MANIFEST, "makoto-linear/4", "makoto-linear/3"),),
++        ((REGENERATE, '    ("header", "level >= 16", "level > 16", "postcondition"),\n', ""),),
++        ((REGENERATE, "    elif path.read_bytes() != result:\n", "    elif not result:\n"),),
++        ((REGENERATE, '"uint8_t ", "uint64_t ", "uint64_t ", f"{OFFSETS} *"]',
++          '"uint8_t ", "uint64_t ", "uint32_t ", f"{OFFSETS} *"]'),),
++        ((PACKAGE + "src/extra.mkt", "", "pub fn spare() -> u32 { 0 }\n"),),
++    ),
++    "weaker Lean statements": (
++        ((LEAN, "theorem decoders_agree (s tree : Bytes) (level count bytes : Nat) (size : tree.length = 16) :",
++          "theorem decoders_agree (s tree : Bytes) (level count bytes : Nat) (size : tree.length = 16)"
++          " (_ : level < 2) :"),),
++        ((LEAN, "      (offsets.map (keyAt s)).Pairwise (· < ·) ∧\n", ""),),
++        ((LEAN, "valueLen s start ≤ 2048 ∧\n", "\n"),),
++        ((LEAN, "  | start, [] => start = stop\n", "  | _, [] => True\n"),),
++        ((LEAN, "def status : Read (List Nat) → Status\n  | .ok offsets => .ok offsets\n  | .error e => .error (code e)",
++          "def status : Read (List Nat) → Status\n  | .ok offsets => .ok offsets\n  | .error _ => .error 201"),),
++        ((AUDIT, "``Kasumi.PageDecode.decoders_agree, ", ""),),
++        ((LIBRARY, "import Kasumi.PageDecode\n", ""),),
++    ),
++}
++
++
++CHECKS = (
++    check_rust, check_binding, check_makoto, check_contracts, check_package,
++    check_gate, check_comparisons, check_statements,
++)
++
+ 
+ def check():
+-    check_rust()
+-    check_binding()
+-    check_makoto()
++    for step in CHECKS:
++        step()
++
++
++def edited(source, before, after):
++    if not before:
++        return source + after
++    if source.count(before) != 1:
++        raise SystemExit(f"Expected one place for the edit {before!r}, found {source.count(before)}")
++    if after is None:
++        start = source.index(before)
++        return source[:start] + source[source.index("\n}\n", start) + 3:]
++    return source.replace(before, after)
+ 
+ 
+ def check_mutations():
+-    sources = {path: rust_source.read(path) for path, _, _ in MUTATIONS}
+-    sources[STORE + "build.rs"] = rust_source.read(STORE + "build.rs")
++    readers = {}
++    texts, items = {}, {}
++    original = text
++
++    def recorded(step):
++        def note(relative):
++            readers.setdefault(relative, set()).add(step)
++            return texts.setdefault(relative, original(relative))
++        return note
++
++    module = globals()
++    for step in CHECKS:
++        note = recorded(step)
++        with patch.dict(module, text=note, read=lambda name: tokens(note(name))):
++            step()
++    for path in texts:
++        items[path] = tokens(texts[path])
++    files = package_files()
++
++    def rejects(changed, changed_items):
++        """Run the checks that read a changed file, or list a new one."""
++        with patch.dict(module, text=lambda name: changed.get(name, texts[name]),
++                        read=lambda name: changed_items.get(name, items[name]),
++                        package_files=lambda: files | {name for name in changed if name.startswith(PACKAGE)}):
++            for step in CHECKS:
++                if any(step in readers.get(path, {check_package}) for path in {*changed, *changed_items}):
++                    try:
++                        step()
++                    except (ValueError, IndexError):
++                        return True
++        return False
++
++    # The same files must pass here, or a rejection below would say nothing.
++    for path in texts:
++        if rejects({path: texts[path]}, {path: items[path]}):
++            raise SystemExit(f"Rejected the unchanged {path}")
+     for path, before, after in MUTATIONS:
+-        items = sources[path]
+-        start = at(items, before)
+-        changed = items[:start] + tokens(after) + items[start + len(tokens(before)):]
+-        with patch.object(rust_source, "read", lambda name: {**sources, path: changed}[name]):
+-            try:
+-                check()
+-            except (ValueError, IndexError):
+-                continue
+-        raise SystemExit(f"{path} accepts {after!r} in place of {before!r}")
++        start = at(items[path], before)
++        changed = items[path][:start] + tokens(after) + items[path][start + len(tokens(before)):]
++        if not rejects({}, {path: changed}):
++            raise SystemExit(f"{path} accepts {after!r} in place of {before!r}")
+     print(f"Rejected {len(MUTATIONS)} changed page decoder tokens.")
++    for name, group in EDITS.items():
++        for edits in group:
++            changed = {}
++            for path, before, after in edits:
++                changed[path] = edited(changed.get(path, texts.get(path, "")), before, after)
++            if not rejects(changed, {path: tokens(source) for path, source in changed.items()}):
++                raise SystemExit(f"Accepted {name}: {edits}")
++        print(f"Rejected {name} in {len(group)} forms.")
+ 
+ 
+ def generate():
+     check()
++    return model()
++
++
++def model():
+     return """-- Checked against the ordered page decoder in kasumi-store, its Makoto
+ -- package and the calls between them.
+ import Std
+@@ -590,55 +1812,18 @@
+   16777216 * byte s i + 65536 * byte s (i + 1) + 256 * byte s (i + 2) + byte s (i + 3)
+ def word (s : Bytes) (i : Nat) : Nat := 4294967296 * four s i + four s (i + 4)
+ 
+-def last (s : Bytes) (p q : Nat) (tie : Bool) : Bool :=
+-  if word s p = word s q then tie else word s p < word s q
+-
+-def same (s : Bytes) (p q : Nat) : Bool :=
+-  word s p == word s q && word s (p + 8) == word s (q + 8)
+-    && word s (p + 16) == word s (q + 16) && word s (p + 24) == word s (q + 24)
+-    && word s (p + 32) == word s (q + 32) && word s (p + 40) == word s (q + 40)
+-    && word s (p + 48) == word s (q + 48) && word s (p + 56) == word s (q + 56)
+-
+--- The three loops of `wide`, last one first.
+-def wordsAfter (s : Bytes) (a b n : Nat) (tie : Bool) (i : Nat) : Bool :=
+-  if i + 8 ≤ n then
+-    if word s (a + i) ≠ word s (b + i) then word s (a + i) < word s (b + i)
+-    else wordsAfter s a b n tie (i + 8)
+-  else last s (a + (n - 8)) (b + (n - 8)) tie
++-- The loop of `order`, from byte `i` of both keys.
++def orderFrom (s : Bytes) (a b n : Nat) (tie : Bool) (i : Nat) : Bool :=
++  if i < n then
++    if byte s (a + i) ≠ byte s (b + i) then byte s (a + i) < byte s (b + i)
++    else orderFrom s a b n tie (i + 1)
++  else tie
+ termination_by n - i
+-
+-def blocks (s : Bytes) (a b n : Nat) (tie : Bool) (i : Nat) : Bool :=
+-  if i + 64 ≤ n ∧ same s (a + i) (b + i) then blocks s a b n tie (i + 64)
+-  else wordsAfter s a b n tie i
+-termination_by n - i
+-
+-def wide (s : Bytes) (a b n : Nat) (tie : Bool) (i : Nat) : Bool :=
+-  if i + 8 ≤ n ∧ i < 32 then
+-    if word s (a + i) ≠ word s (b + i) then word s (a + i) < word s (b + i)
+-    else wide s a b n tie (i + 8)
+-  else blocks s a b n tie i
+-termination_by n - i
+-
+-def small (s : Bytes) (a b n : Nat) (tie : Bool) : Bool :=
+-  if n ≥ 4 then
+-    if four s a ≠ four s b then four s a < four s b
+-    else if four s (a + (n - 4)) ≠ four s (b + (n - 4)) then
+-      four s (a + (n - 4)) < four s (b + (n - 4))
+-    else tie
+-  else if n > 0 then
+-    if byte s a ≠ byte s b then byte s a < byte s b
+-    else if n > 1 then
+-      if byte s (a + 1) ≠ byte s (b + 1) then byte s (a + 1) < byte s (b + 1)
+-      else if n > 2 then
+-        if byte s (a + 2) ≠ byte s (b + 2) then byte s (a + 2) < byte s (b + 2) else tie
+-      else tie
+-    else tie
+-  else tie
+ 
+ def order (s : Bytes) (a an b bn : Nat) : Bool :=
+   let tie := decide (an < bn)
+   let n := if an < bn then an else bn
+-  if n ≥ 8 then wide s a b n tie 0 else small s a b n tie
++  if a + n > s.length ∨ b + n > s.length then false else orderFrom s a b n tie 0
+ 
+ def key (s : Bytes) (pos prior width : Nat) : Nat :=
+   if pos + 2 > s.length then 201

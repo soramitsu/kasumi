@@ -1,0 +1,5 @@
+pub fn h1(p: &[u8], q: &[u8], n: usize) -> usize { let mut i = 0usize; while ({ i += 1; i < n }) decreases n { if p[i] != q[i] { return i; } } i }
+pub fn h5(p: &[u8], q: &[u8], n: usize) -> usize { let mut i = 0usize; let mut l = n; while ({ l = l -% 1; l != 0 }) decreases n { if p[i] != q[i] { return i; } i += 1; } i }
+pub fn h6(p: &[u8], q: &[u8], n: usize) -> usize { let mut i = 0usize; while ({ let x = p[i] == q[i]; i += 1; x }) && i < n decreases n { } i }
+pub fn h7(p: &[u8], q: &[u8], n: usize) -> usize { let mut i = 0usize; while i < n && ({ i += 1; p[i -% 1] == q[i -% 1] }) decreases n { } i }
+fn main() {}

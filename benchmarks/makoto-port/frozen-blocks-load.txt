@@ -1,0 +1,106 @@
+99bfdd98a63617deda4ff957aadc94d3822895d6c9f8bfcf6a4457ff90e61f54  /private/tmp/claude-501/s/929253801893/scratchpad/m63/campaign2/bin/shipping
+eeb29b5eb2f890bd6cc47d5491443dd51718a9d8a71d5fe6036117e64fd7f5df  /private/tmp/claude-501/s/929253801893/scratchpad/m63/campaign2/bin/shipping-off
+99b375db2fd209a57cb4cc62919b618ee782e8d86dad1240aaba9f60c50b5390  /private/tmp/claude-501/s/929253801893/scratchpad/m63/campaign2/bin/established
+d848a0d2993ffae60c29aacb872dd4bd7b2eea5d2896f75d3fb91571ce976568  /private/tmp/claude-501/s/929253801893/scratchpad/m63/campaign2/bin/established-off
+d788fac0a93c8085890089cd6f16408986dd63cc6d3bcdad625ad047e6ccb268  /private/tmp/claude-501/s/929253801893/scratchpad/m63/campaign2/bin/safe
+0e9c501726df6f6969573f314693fb165f4058b5d26deb9de637ac3b750249b3  /private/tmp/claude-501/s/929253801893/scratchpad/m63/campaign2/bin/moves
+shipping run=1 start 07:19:27 load averages: 79.17 71.86 68.89
+shipping run=1 exit 0 end 07:19:48 load averages: 77.59 72.10 69.06
+shipping-off run=1 start 07:19:48 load averages: 77.59 72.10 69.06
+shipping-off run=1 exit 0 end 07:20:13 load averages: 81.52 73.34 69.59
+shipping run=2 start 07:20:13 load averages: 81.52 73.34 69.59
+shipping run=2 exit 0 end 07:20:36 load averages: 81.74 73.91 69.88
+shipping-off run=2 start 07:20:36 load averages: 81.74 73.91 69.88
+shipping-off run=2 exit 0 end 07:21:00 load averages: 81.36 74.43 70.18
+shipping run=3 start 07:21:00 load averages: 81.36 74.43 70.18
+shipping run=3 exit 0 end 07:21:21 load averages: 79.51 74.46 70.29
+shipping-off run=3 start 07:21:21 load averages: 79.51 74.46 70.29
+shipping-off run=3 exit 0 end 07:21:41 load averages: 77.69 74.37 70.35
+shipping run=4 start 07:21:41 load averages: 77.69 74.37 70.35
+shipping run=4 exit 0 end 07:22:08 load averages: 77.11 74.52 70.54
+shipping run=5 start 07:22:09 load averages: 77.11 74.52 70.54
+shipping run=5 exit 0 end 07:22:37 load averages: 76.83 74.64 70.70
+shipping run=6 start 07:22:37 load averages: 76.83 74.64 70.70
+shipping run=6 exit 0 end 07:23:11 load averages: 85.62 76.84 71.65
+shipping run=7 start 07:23:11 load averages: 85.62 76.84 71.65
+shipping run=7 exit 0 end 07:23:39 load averages: 86.50 78.13 72.31
+established run=1 start 07:23:40 load averages: 86.50 78.13 72.31
+established run=1 exit 0 end 07:24:08 load averages: 78.74 77.07 72.13
+established-off run=1 start 07:24:08 load averages: 78.74 77.07 72.13
+established-off run=1 exit 0 end 07:24:37 load averages: 80.82 77.62 72.46
+established run=2 start 07:24:37 load averages: 80.82 77.62 72.46
+established run=2 exit 0 end 07:25:07 load averages: 81.76 78.20 72.85
+established-off run=2 start 07:25:07 load averages: 81.76 78.20 72.85
+established-off run=2 exit 0 end 07:25:36 load averages: 84.42 79.00 73.32
+established run=3 start 07:25:36 load averages: 84.42 79.00 73.32
+established run=3 exit 0 end 07:26:04 load averages: 88.34 80.33 73.98
+established-off run=3 start 07:26:04 load averages: 88.34 80.33 73.98
+established-off run=3 exit 0 end 07:26:33 load averages: 84.83 80.27 74.19
+established run=4 start 07:26:33 load averages: 84.83 80.27 74.19
+established run=4 exit 0 end 07:26:58 load averages: 88.04 81.40 74.77
+established run=5 start 07:26:58 load averages: 88.04 81.40 74.77
+established run=5 exit 0 end 07:27:31 load averages: 93.33 83.45 75.75
+established run=6 start 07:27:31 load averages: 93.33 83.45 75.75
+established run=6 exit 0 end 07:27:58 load averages: 88.56 83.28 75.96
+established run=7 start 07:27:58 load averages: 88.56 83.28 75.96
+established run=7 exit 0 end 07:28:25 load averages: 84.77 82.82 76.00
+safe run=1 start 07:28:25 load averages: 84.77 82.82 76.00
+safe run=1 exit 0 end 07:28:49 load averages: 85.28 83.08 76.29
+moves run=1 start 07:28:49 load averages: 85.28 83.08 76.29
+moves run=1 exit 0 end 07:29:11 load averages: 83.08 82.75 76.33
+safe run=2 start 07:29:11 load averages: 83.08 82.75 76.33
+safe run=2 exit 0 end 07:29:32 load averages: 81.49 82.39 76.35
+moves run=2 start 07:29:32 load averages: 81.49 82.39 76.35
+moves run=2 exit 0 end 07:29:53 load averages: 81.82 82.38 76.49
+safe run=3 start 07:29:53 load averages: 81.82 82.38 76.49
+safe run=3 exit 0 end 07:30:14 load averages: 82.25 82.46 76.68
+moves run=3 start 07:30:14 load averages: 82.25 82.46 76.68
+moves run=3 exit 0 end 07:30:32 load averages: 79.24 81.74 76.53
+safe run=4 start 07:30:32 load averages: 79.24 81.74 76.53
+safe run=4 exit 0 end 07:30:59 load averages: 91.13 84.02 77.51
+moves run=4 start 07:30:59 load averages: 91.13 84.02 77.51
+moves run=4 exit 0 end 07:31:28 load averages: 91.28 84.89 78.06
+safe run=5 start 07:31:28 load averages: 91.28 84.89 78.06
+safe run=5 exit 0 end 07:31:55 load averages: 91.99 85.56 78.50
+moves run=5 start 07:31:55 load averages: 91.99 85.56 78.50
+moves run=5 exit 0 end 07:32:25 load averages: 93.54 86.41 79.04
+safe run=6 start 07:32:25 load averages: 93.54 86.41 79.04
+safe run=6 exit 0 end 07:33:00 load averages: 94.05 87.49 79.74
+moves run=6 start 07:33:00 load averages: 94.05 87.49 79.74
+moves run=6 exit 0 end 07:33:28 load averages: 90.30 87.11 79.82
+safe run=7 start 07:33:28 load averages: 90.30 87.11 79.82
+safe run=7 exit 0 end 07:33:58 load averages: 92.79 88.02 80.45
+moves run=7 start 07:33:58 load averages: 92.79 88.02 80.45
+moves run=7 exit 0 end 07:34:25 load averages: 90.79 87.94 80.64
+done
+89adc251330e073987182d6b66d168ebcf6041f222f7f599c401fa987847b097  /private/tmp/claude-501/s/929253801893/scratchpad/m63/campaign2/bin/search
+search run=1 start 07:55:03 load averages: 132.79 120.52 107.96
+search run=1 exit 0 end 07:55:43 load averages: 138.38 123.33 109.56
+search run=2 start 07:55:44 load averages: 138.38 123.33 109.56
+search run=2 exit 0 end 07:56:27 load averages: 139.59 125.83 111.19
+search run=3 start 07:56:27 load averages: 139.59 125.83 111.19
+search run=3 exit 0 end 07:57:08 load averages: 148.22 129.36 113.13
+search run=4 start 07:57:08 load averages: 148.22 129.36 113.13
+search run=4 exit 0 end 07:57:43 load averages: 181.16 139.28 117.38
+search run=5 start 07:57:43 load averages: 181.16 139.28 117.38
+search run=5 exit 0 end 07:58:15 load averages: 190.47 146.67 120.98
+search run=6 start 07:58:16 load averages: 190.47 146.67 120.98
+search run=6 exit 0 end 07:58:52 load averages: 196.35 153.07 124.35
+search run=7 start 07:58:52 load averages: 196.35 153.07 124.35
+search run=7 exit 0 end 07:59:21 load averages: 202.05 158.53 127.33
+done search
+repeat run=1 start load averages: 35.00 33.29 60.94
+repeat run=1 exit 0 end load averages: 40.58 34.70 60.80
+repeat run=2 start load averages: 40.58 34.70 60.80
+repeat run=2 exit 0 end load averages: 41.62 35.25 60.54
+repeat run=3 start load averages: 41.62 35.25 60.54
+repeat run=3 exit 0 end load averages: 42.00 35.64 60.24
+repeat run=4 start load averages: 42.00 35.64 60.24
+repeat run=4 exit 0 end load averages: 41.60 35.77 60.00
+repeat run=5 start load averages: 41.60 35.77 60.00
+repeat run=5 exit 0 end load averages: 40.61 35.82 59.59
+repeat run=6 start load averages: 40.61 35.82 59.59
+repeat run=6 exit 0 end load averages: 42.11 36.37 59.37
+repeat run=7 start load averages: 42.11 36.37 59.37
+repeat run=7 exit 0 end load averages: 41.27 36.37 59.10
+done repeat

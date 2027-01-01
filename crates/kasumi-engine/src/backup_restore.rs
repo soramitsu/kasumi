@@ -47,7 +47,33 @@ impl PreparedState {
     }
 }
 
-impl VerifiedBackup {
+/// Keep the original reader and authorization alive through the final
+/// authenticated read, including publication of unchanged document frames.
+pub(super) struct AuthorizedBackup<'a> {
+    reader: RestoreReader<'a>,
+    verified: VerifiedBackup,
+}
+
+impl std::ops::Deref for AuthorizedBackup<'_> {
+    type Target = VerifiedBackup;
+    fn deref(&self) -> &Self::Target {
+        &self.verified
+    }
+}
+
+pub(super) struct PublicationReader<'a> {
+    reader: RestoreReader<'a>,
+    replay: crate::backup_verify::Replay,
+    deadline: VerificationDeadline,
+}
+
+impl PublicationReader<'_> {
+    pub(super) async fn drive<T>(mut self, job: impl std::future::Future<Output = T>) -> T {
+        self.replay.drive(&self.reader, self.deadline, job).await
+    }
+}
+
+impl<'a> AuthorizedBackup<'a> {
     pub(super) async fn into_genesis(
         self,
         deadline: VerificationDeadline,
@@ -56,9 +82,17 @@ impl VerifiedBackup {
         tenant: String,
         incarnation: String,
         target_origin: Option<TargetOrigin>,
-    ) -> std::result::Result<PreparedState, kasumi_store::ScratchOperationFailure> {
+    ) -> std::result::Result<
+        (PreparedState, PublicationReader<'a>),
+        kasumi_store::ScratchOperationFailure,
+    > {
+        let Self {
+            reader,
+            mut verified,
+        } = self;
+        let mut replay = std::mem::take(&mut verified.replay);
         let layout = kasumi_store::ScratchOperationFailure::ordinary(|| {
-            let crate::backup_verify::VerifiedState::Indexed(source) = &self.state else {
+            let crate::backup_verify::VerifiedState::Indexed(source) = &verified.state else {
                 anyhow::bail!("restore requires independently verified indexed state");
             };
             // The authenticated index records exact resident and point spans. The
@@ -67,88 +101,90 @@ impl VerifiedBackup {
         })?;
         // The completed verifier owns one operation and its bounded indexes.
         // Its worker transfers that charge only after dropping those indexes.
-        let materialization = self._reservation.clone();
+        let materialization = verified._reservation.clone();
         let retained_materialization = materialization.clone();
         let phase = VerificationPhase::start("restore.genesis_wait", Some(deadline));
-        let result = deadline
-            .blocking(
-                materialization,
-                self._registration.clone(),
-                move || -> std::result::Result<_, kasumi_store::ScratchOperationFailure> {
-                    let source =
-                        kasumi_store::ScratchOperationFailure::ordinary(|| match self.state {
-                            crate::backup_verify::VerifiedState::Indexed(source) => Ok(source),
-                            _ => anyhow::bail!(
-                                "restore requires independently verified indexed state"
-                            ),
-                        })?;
-                    drop(self.bytes);
-                    let (bytes, engine) = TenantEngine::materialize_verified_restore(
-                        *source,
-                        &tenant,
-                        incarnation,
-                        self.checkpoint,
-                        target_origin,
-                        || {
-                            let convert = |error: anyhow::Error| {
-                                error.downcast::<Error>().unwrap_or_else(|error| {
-                                    Error::new(ErrorCode::ResourceExhausted, error.to_string())
-                                })
-                            };
-                            retained_materialization.handoff_workspace(
-                                &admission,
-                                layout.materialization_workspace().map_err(convert)?,
-                            )?;
-                            let capacity = layout.document_workspace().map_err(convert)?;
-                            if capacity == 0 {
-                                return Ok(None);
-                            }
-                            crate::admission::DocumentReadBudget::bind_shared(
-                                &admission,
-                                retained_materialization.clone(),
-                                layout.materialization_base_workspace().map_err(convert)?,
-                                capacity,
-                            )?
-                            .enter()
-                            .map(Some)
-                        },
-                        &|| {
-                            deadline.check()?;
-                            cancellation.check()?;
-                            if let Some(work) = &self._registration {
-                                work.check()?;
-                            }
-                            Ok(())
-                        },
-                    )
-                    .map_err(crate::SnapshotFailure::into_scratch_failure)?;
-                    kasumi_store::ScratchOperationFailure::ordinary(|| {
-                        // Materialization has finished its document encode/decode
-                        // work. Keep the same owner and full base allowance through
-                        // publication; a live document loan rejects this handoff.
+        let materialize = deadline.blocking(
+            materialization,
+            verified._registration.clone(),
+            move || -> std::result::Result<_, kasumi_store::ScratchOperationFailure> {
+                let source =
+                    kasumi_store::ScratchOperationFailure::ordinary(|| match verified.state {
+                        crate::backup_verify::VerifiedState::Indexed(source) => Ok(source),
+                        _ => anyhow::bail!("restore requires independently verified indexed state"),
+                    })?;
+                drop(verified.bytes);
+                let (bytes, engine) = TenantEngine::materialize_verified_restore(
+                    *source,
+                    &tenant,
+                    incarnation,
+                    verified.checkpoint,
+                    target_origin,
+                    || {
+                        let convert = |error: anyhow::Error| {
+                            error.downcast::<Error>().unwrap_or_else(|error| {
+                                Error::new(ErrorCode::ResourceExhausted, error.to_string())
+                            })
+                        };
                         retained_materialization.handoff_workspace(
                             &admission,
-                            layout.materialization_base_workspace()?,
+                            layout.materialization_workspace().map_err(convert)?,
                         )?;
-                        // This is still the original reservation identity and work slot.
-                        // The prepared result owns it through target publication.
-                        drop(self._reservation);
+                        let capacity = layout.document_workspace().map_err(convert)?;
+                        if capacity == 0 {
+                            return Ok(None);
+                        }
+                        crate::admission::DocumentReadBudget::bind_shared(
+                            &admission,
+                            retained_materialization.clone(),
+                            layout.materialization_base_workspace().map_err(convert)?,
+                            capacity,
+                        )?
+                        .enter()
+                        .map(Some)
+                    },
+                    &|| {
                         deadline.check()?;
-                        let engine = Arc::new(engine);
-                        let sha256 = bytes.sha256().to_owned();
-                        Ok(PreparedState {
-                            bytes,
-                            engine,
-                            sha256,
-                            _materialization: retained_materialization,
-                            registration: self._registration,
-                        })
+                        cancellation.check()?;
+                        if let Some(work) = &verified._registration {
+                            work.check()?;
+                        }
+                        Ok(())
+                    },
+                )
+                .map_err(crate::SnapshotFailure::into_scratch_failure)?;
+                kasumi_store::ScratchOperationFailure::ordinary(|| {
+                    // Materialization has finished its document encode/decode
+                    // work. Keep the same owner and full base allowance through
+                    // publication; a live document loan rejects this handoff.
+                    retained_materialization
+                        .handoff_workspace(&admission, layout.materialization_base_workspace()?)?;
+                    // This is still the original reservation identity and work slot.
+                    // The prepared result owns it through target publication.
+                    drop(verified._reservation);
+                    deadline.check()?;
+                    let engine = Arc::new(engine);
+                    let sha256 = bytes.sha256().to_owned();
+                    Ok(PreparedState {
+                        bytes,
+                        engine,
+                        sha256,
+                        _materialization: retained_materialization,
+                        registration: verified._registration,
                     })
-                },
-            )
-            .await?;
+                })
+            },
+        );
+        let result = replay.drive(&reader, deadline, materialize).await?;
         phase.complete();
-        Ok(result)
+        Ok((
+            result,
+            PublicationReader {
+                reader,
+                replay,
+                deadline,
+            },
+        ))
     }
 }
 
@@ -327,17 +363,17 @@ impl BackupReader for RestoreReader<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn load_authorized(
-    source: &RestoreSource,
+pub(super) async fn load_authorized<'a>(
+    source: &'a RestoreSource,
     backup_id: uuid::Uuid,
-    target: &Arc<TenantStore>,
-    authorization: RestoreAuthorization<'_>,
-    audit: &SecurityAudit,
+    target: &'a Arc<TenantStore>,
+    authorization: RestoreAuthorization<'a>,
+    audit: &'a SecurityAudit,
     admission: &Arc<NodeAdmission>,
     deadline: VerificationDeadline,
     work: Option<Arc<crate::backup_verify::VerificationWork>>,
     token: Option<kasumi_query::QueryCancellation>,
-) -> std::result::Result<VerifiedBackup, kasumi_store::ScratchOperationFailure> {
+) -> std::result::Result<AuthorizedBackup<'a>, kasumi_store::ScratchOperationFailure> {
     let reader = async {
         validate_name(&source.destination_alias)?;
         if let RestoreAuthorization::Lifecycle(invocation) = &authorization {
@@ -403,6 +439,7 @@ pub(super) async fn load_authorized(
         Ok(())
     })?;
     let VerifiedBackup {
+        mut replay,
         state,
         bytes,
         checkpoint,
@@ -418,55 +455,56 @@ pub(super) async fn load_authorized(
     let relocation_admission = admission.clone();
     let relocation_cancellation = reader.cancellation();
     let phase = VerificationPhase::start("restore.relocation_wait", Some(deadline));
-    let (state, bytes) = deadline
-        .blocking(
-            reservation.clone(),
-            registration.clone(),
-            move || -> std::result::Result<_, kasumi_store::ScratchOperationFailure> {
-                let state = kasumi_store::ScratchOperationFailure::ordinary(|| {
-                    drop(bytes.ok_or_else(|| anyhow::anyhow!("restore snapshot image missing"))?);
-                    let state = match state {
-                        crate::backup_verify::VerifiedState::Indexed(state) => state,
-                        _ => anyhow::bail!("restore requires independently verified indexed state"),
-                    };
-                    Ok(state)
-                })?;
-                let state = (*state).relocate(
-                    &alias,
-                    backup_id,
-                    |layout| {
-                        relocation_reservation
-                            .handoff_workspace(&relocation_admission, layout.index_workspace()?)
-                            .map_err(Into::into)
-                    },
-                    || {
-                        deadline.check()?;
-                        if let Some(work) = &relocation_work {
-                            work.check()?;
-                        }
-                        if let Some(token) = &relocation_cancellation {
-                            token.check()?;
-                        }
-                        Ok(())
-                    },
-                )?;
-                let bytes = state.image().clone();
-                Ok((state, bytes))
-            },
-        )
-        .await?;
+    let relocation = deadline.blocking(
+        reservation.clone(),
+        registration.clone(),
+        move || -> std::result::Result<_, kasumi_store::ScratchOperationFailure> {
+            let state = kasumi_store::ScratchOperationFailure::ordinary(|| {
+                drop(bytes.ok_or_else(|| anyhow::anyhow!("restore snapshot image missing"))?);
+                let state = match state {
+                    crate::backup_verify::VerifiedState::Indexed(state) => state,
+                    _ => anyhow::bail!("restore requires independently verified indexed state"),
+                };
+                Ok(state)
+            })?;
+            let state = (*state).relocate(
+                &alias,
+                backup_id,
+                |layout| {
+                    relocation_reservation
+                        .handoff_workspace(&relocation_admission, layout.index_workspace()?)
+                        .map_err(Into::into)
+                },
+                || {
+                    deadline.check()?;
+                    if let Some(work) = &relocation_work {
+                        work.check()?;
+                    }
+                    if let Some(token) = &relocation_cancellation {
+                        token.check()?;
+                    }
+                    Ok(())
+                },
+            )?;
+            let bytes = state.image().clone();
+            Ok((state, bytes))
+        },
+    );
+    let (state, bytes) = replay.drive(&reader, deadline, relocation).await?;
     phase.complete();
     let phase = VerificationPhase::start("restore.final_access", Some(deadline));
     reader.check_access().await?;
     phase.complete();
-    Ok(VerifiedBackup {
+    let verified = VerifiedBackup {
+        replay,
         source_purpose,
         state: crate::backup_verify::VerifiedState::Indexed(Box::new(state)),
         bytes: Some(bytes),
         checkpoint,
         _reservation: reservation,
         _registration: registration,
-    })
+    };
+    Ok(AuthorizedBackup { reader, verified })
 }
 #[cfg(test)]
 mod tests {

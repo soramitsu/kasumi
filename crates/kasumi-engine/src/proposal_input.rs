@@ -235,21 +235,12 @@ pub(super) const MAX_COMMAND_NESTING: usize = 127;
 /// Refuse an encoded command that replicas could not decode. Admission bounds
 /// are looser than that limit, and an undecodable entry would commit and then
 /// stop apply, and so the tenant, on every replica.
-pub(super) fn check_command_nesting(bytes: &[u8]) -> Result<()> {
-    let (mut depth, mut string, mut escaped) = (0usize, false, false);
-    for &byte in bytes {
-        if string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                string = false;
-            }
-            continue;
-        }
+pub(super) fn check_command_nesting(mut bytes: &[u8]) -> Result<()> {
+    let mut depth = 0usize;
+    while let Some((&byte, rest)) = bytes.split_first() {
+        bytes = rest;
         match byte {
-            b'"' => string = true,
+            b'"' => bytes = after_string(bytes),
             b'{' | b'[' => {
                 depth += 1;
                 if depth > MAX_COMMAND_NESTING {
@@ -264,6 +255,32 @@ pub(super) fn check_command_nesting(bytes: &[u8]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// The opening quote was consumed. This is only a depth check: a truncated
+// string or escape still hides the rest of the input, leaving syntax to serde.
+fn after_string(mut bytes: &[u8]) -> &[u8] {
+    let mut plain = 0;
+    while let Some((&byte, rest)) = bytes.split_first() {
+        bytes = rest;
+        match byte {
+            b'"' => break,
+            b'\\' => {
+                bytes = bytes.get(1..).unwrap_or_default();
+                plain = 0;
+            }
+            _ => {
+                // Avoid a search per short key or escape. After a plain run,
+                // skip directly to the next byte that can change string state.
+                plain += 1;
+                if plain == 16 {
+                    let skip = memchr::memchr2(b'"', b'\\', bytes).unwrap_or(bytes.len());
+                    bytes = &bytes[skip..];
+                }
+            }
+        }
+    }
+    bytes
 }
 
 fn overflow() -> Error {
@@ -282,26 +299,10 @@ fn count(n: usize) -> Result<u64> {
     u64::try_from(n).map_err(|_| overflow())
 }
 fn backing(n: usize) -> Result<u64> {
-    if n == 0 {
-        return Ok(0);
-    }
-    if n > isize::MAX as usize {
-        return Err(overflow());
-    }
-    n.checked_next_power_of_two()
-        .and_then(|n| n.checked_add(64))
-        .and_then(|n| u64::try_from(n).ok())
-        .ok_or_else(overflow)
+    heap_quote::allocation(count(n)?).ok_or_else(overflow)
 }
 pub(super) fn tree<K, V>(entries: usize) -> Result<u64> {
-    // Pinned Rust B=6: one whole internal node per input entry bounds sparse
-    // nodes. Requalify this policy with Rust/Serde/serde_json/allocator updates.
-    let n = size_of::<K>()
-        .checked_add(size_of::<V>())
-        .and_then(|n| n.checked_mul(11))
-        .and_then(|n| n.checked_add(16 * size_of::<usize>()))
-        .ok_or_else(overflow)?;
-    mul(count(entries)?, backing(n)?)
+    heap_quote::btree::<K, V>(entries).ok_or_else(overflow)
 }
 fn vector<T>(entries: usize) -> Result<u64> {
     if entries == 0 {

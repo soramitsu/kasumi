@@ -1,13 +1,10 @@
 //! A reader for a stopped live database, or for a copy of a running one. It
 //! opens every file read-only and never creates, changes, truncates, syncs or
 //! removes anything in the directory or its parent.
-use super::{
-    Delta, Files, Head, Level, MAX_LEVELS, admit_frame, batch_charge, live_levels, open_levels,
-    replay_delta,
-};
+use super::{Delta, Files, Head, Level, live_levels, open_levels, replay_delta};
 use crate::live_levels::ReadCache;
 use crate::live_wal::Wal;
-use arrayvec::ArrayVec;
+use crate::read::Scan;
 use std::{
     io::{self, ErrorKind},
     ops::Bound,
@@ -75,7 +72,7 @@ pub struct SequenceBounds {
 pub struct ReadOnlyLiveDb {
     levels: Vec<Level>,
     delta: Delta,
-    cache: Option<ReadCache>,
+    cache: ReadCache,
     sequence: u64,
     bounds: SequenceBounds,
     // Release the shared directory lock after every file is closed.
@@ -102,8 +99,7 @@ impl ReadOnlyLiveDb {
         let files = Files::lock_shared(path.as_ref())?;
         let head = Head::read(&files)?;
         let levels = open_levels(&files, &head)?;
-        let cache =
-            (options.cache_bytes != 0).then(|| ReadCache::new(options.cache_bytes, levels.len()));
+        let cache = ReadCache::new(options.cache_bytes, levels.len());
         let through = options.through_sequence.unwrap_or(u64::MAX);
         let mut delta = Delta::new();
         let mut pending = 0;
@@ -113,13 +109,8 @@ impl ReadOnlyLiveDb {
             head.binding(),
             options.allow_incomplete_tail,
             |sequence, ops| {
-                if sequence <= through {
-                    return replay_delta(&head, &mut delta, &mut pending, ops);
-                }
-                // Recovery would admit this frame against the same tail.
-                admit_frame(&head, pending)?;
-                pending += batch_charge(ops);
-                Ok(())
+                let visible = (sequence <= through).then_some(&mut delta);
+                replay_delta(&head, visible, &mut pending, ops)
             },
         )?;
         let bounds = SequenceBounds {
@@ -168,21 +159,13 @@ impl ReadOnlyLiveDb {
     /// Borrow a value from the replayed log or its verified level until the
     /// next operation.
     pub fn get_ref(&mut self, key: &[u8]) -> io::Result<Option<&[u8]>> {
-        if key.len() > crate::MAX_KEY {
-            return Ok(None);
-        }
-        if let Some(cache) = &mut self.cache
-            && let Some(found) = cache.get(&self.levels, &self.delta, key)?
-        {
-            return Ok(found);
-        }
-        live_levels::get(&mut self.levels, &self.delta, key)
+        live_levels::get(&mut self.levels, &self.delta, &mut self.cache, key)
     }
 
     /// Heap bytes the point-read cache holds, as it charges them against
     /// `cache_bytes`; zero without one.
     pub fn cache_bytes(&self) -> usize {
-        self.cache.as_ref().map_or(0, ReadCache::charged)
+        self.cache.charged()
     }
 
     /// Export all current rows and verify every physical key in a filtered
@@ -191,11 +174,8 @@ impl ReadOnlyLiveDb {
         &mut self,
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
-        if let Some(cache) = &mut self.cache {
-            cache.release();
-        }
-        let mut levels: ArrayVec<_, MAX_LEVELS> = self.levels.iter_mut().collect();
-        live_levels::visit_verified(&mut levels, &self.delta, emit)
+        self.cache.release();
+        live_levels::visit_verified(&mut self.levels, &self.delta, emit)
     }
 
     /// Visit current rows in ascending order between the given bounds.
@@ -206,7 +186,7 @@ impl ReadOnlyLiveDb {
         limit: usize,
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
-        self.visit(lower, upper, limit, false, emit)
+        self.visit(Scan::new(lower, upper, false), limit, emit)
     }
 
     /// Visit current rows in descending order, using the same ascending bounds.
@@ -217,22 +197,17 @@ impl ReadOnlyLiveDb {
         limit: usize,
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
-        self.visit(lower, upper, limit, true, emit)
+        self.visit(Scan::new(lower, upper, true), limit, emit)
     }
 
     fn visit(
         &mut self,
-        lower: Bound<&[u8]>,
-        upper: Bound<&[u8]>,
+        scan: Scan<'_>,
         limit: usize,
-        reverse: bool,
         emit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
-        if let Some(cache) = &mut self.cache {
-            cache.release();
-        }
-        let mut levels: ArrayVec<_, MAX_LEVELS> = self.levels.iter_mut().collect();
-        live_levels::visit(&mut levels, &self.delta, lower, upper, limit, reverse, emit)
+        self.cache.release();
+        live_levels::visit(&mut self.levels, &self.delta, scan, limit, emit)
     }
 }
 

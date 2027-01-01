@@ -1,0 +1,17 @@
+// Key kinds are end (0), group (1) and count alias (2).
+// A leading count selects ascending (1) or descending (2) ranking.
+pub fn lead(kind: u8, descending: u8) -> u8 {
+    if kind != 2 {
+        return 0;
+    }
+    if descending == 1 { 2 } else { 1 }
+}
+
+// Later counts compare equal. Continue (0) until the first group,
+// or choose ascending (1) when there is no explicit group direction.
+pub fn tie(kind: u8, descending: u8) -> u8 {
+    if kind == 2 {
+        return 0;
+    }
+    if kind == 1 && descending == 1 { 2 } else { 1 }
+}

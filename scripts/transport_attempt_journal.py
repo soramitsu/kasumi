@@ -47,7 +47,6 @@ import argparse
 from contextlib import contextmanager
 import fcntl
 import hashlib
-import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -62,7 +61,6 @@ if __name__ == "__main__":
 import attempt_index
 import domain_run
 import export_functional_evidence as functional_transport
-import package_release as package
 from release_gate import sha256
 import transport_assembly_evidence as transport
 import verify_release_acceptance as acceptance
@@ -125,14 +123,12 @@ def decode(data):
                       parse_constant=attempt_index.reject_constant)
 
 
-def comparable(facts):
-    """What the original and a relocated copy must be judged alike on."""
-    return [{key: fact[key] for key in ("id", "kind", "status", "output", "selectable")} for fact in facts]
-
-
 def require_same(original, relocated):
+    # Refusal text can include paths that change when the journal moves.
+    fields = ("id", "kind", "status", "output", "selectable")
     changed = [fact["id"] + " (" + str(fact["refusal"]) + ")"
-               for fact, before in zip(relocated, original) if comparable([fact]) != comparable([before])]
+               for fact, before in zip(relocated, original)
+               if any(fact[key] != before[key] for key in fields)]
     require(len(relocated) == len(original) and not changed,
             "the relocated journal is judged differently from its original: " + ", ".join(changed))
 
@@ -189,12 +185,13 @@ def judge(root, head, original_root=None):
         acceptance.verify_attempts(root, retained, selected, head=head, original_root=original_root)
 
     verify({})
-    facts, passed, records = [], {}, {}
-    for name in sorted(entries):
+    facts, passed, records = [], [], {}
+    for item in retained:
+        name = item["id"]
         begin = entries[name]["begin"]
-        record = acceptance.read_json(root / entries[name]["terminal"]["receipt"]["path"])
-        outcome = acceptance.read_json(root / record["evidence"]["path"])
+        record = acceptance.read_json(root / item["receipt"]["path"])
         selected, evidence = record["evidence"]["path"], None
+        outcome = acceptance.read_json(root / selected)
         if begin["kind"] in BUILD_KINDS and "build_evidence" in outcome:
             selected = records[name] = begin["output"] + "/" + outcome["build_evidence"]["path"]
             evidence = root / selected
@@ -206,31 +203,30 @@ def judge(root, head, original_root=None):
             # The journal would accept the selection; the domain gate itself never does.
             fact["refusal"] = "the domain run is a non-qualifying rehearsal"
         else:
-            passed[name] = (fact, selected, evidence)
+            passed.append((fact, selected, evidence))
         facts.append(fact)
-    refused = {}
     try:
         # One replay usually settles every selection; a refusal is then attributed singly.
-        verify({selected: fact["kind"] for fact, selected, _ in passed.values()})
+        verify({selected: fact["kind"] for fact, selected, _ in passed})
     except REJECTIONS:
-        for name, (fact, selected, _) in passed.items():
+        for fact, selected, _ in passed:
             try:
                 verify({selected: fact["kind"]})
             except REJECTIONS as error:
-                refused[name] = str(error)
-    needed = set()
-    for name, (fact, _, evidence) in passed.items():
-        if name in refused:
-            fact["refusal"] = refused[name]
-        elif evidence is None and fact["kind"] in BUILD_KINDS:
-            fact["refusal"] = "the build retained no qualification record"
-        else:
-            try:
-                if evidence is not None:
-                    needed |= selection_needs(root, head["journal_id"], fact["kind"], evidence)
-                fact["selectable"] = True
-            except REJECTIONS as error:
                 fact["refusal"] = str(error)
+    needed = set()
+    for fact, _, evidence in passed:
+        if fact["refusal"] is not None:
+            continue
+        if evidence is None and fact["kind"] in BUILD_KINDS:
+            fact["refusal"] = "the build retained no qualification record"
+            continue
+        try:
+            if evidence is not None:
+                needed |= selection_needs(root, head["journal_id"], fact["kind"], evidence)
+            fact["selectable"] = True
+        except REJECTIONS as error:
+            fact["refusal"] = str(error)
     return facts, needed, records
 
 
@@ -270,11 +266,15 @@ def roster(root, facts, needed, seen, trees):
     files, directories = {}, {}
 
     def keep_directory(relative):
-        for part in reversed((PurePosixPath(relative), *PurePosixPath(relative).parents)):
-            key = part.as_posix()
-            if key != "." and key not in directories:
-                acceptance.relative_path(key)
-                directories[key] = mode(key, True)[0]
+        if not relative or relative in directories:
+            return
+        acceptance.relative_path(relative)
+        missing = []
+        while relative and relative not in directories:
+            missing.append(relative)
+            relative = relative.rpartition("/")[0]
+        for key in reversed(missing):
+            directories[key] = mode(key, True)[0]
 
     def mode(relative, directory):
         try:
@@ -287,7 +287,7 @@ def roster(root, facts, needed, seen, trees):
         if relative not in files:
             acceptance.relative_path(relative)
             permissions, length = mode(relative, False)
-            keep_directory(PurePosixPath(relative).parent.as_posix())
+            keep_directory(relative.rpartition("/")[0])
             files[relative] = {"sha256": sha256(root / relative), "bytes": length, "mode": permissions}
 
     def keep_children(relative, deep):
@@ -377,33 +377,8 @@ def validate_manifest(data, expected_sha256):
             "native custody manifest has another schema or disposition")
     attempt_index.check_head(manifest["head"])
     attempt_index.original_custody_path(manifest["original_root"])
-    transport.cap(manifest["max_bytes"])
+    total = transport.validate_tree(manifest, "native custody", MAX_FILES, MAX_DIRECTORIES)
     files, directories = manifest["files"], manifest["directories"]
-    require(type(manifest["root_mode"]) is int and 0o700 <= manifest["root_mode"] <= 0o777
-            and isinstance(files, dict) and isinstance(directories, dict)
-            and len(files) <= MAX_FILES and len(directories) <= MAX_DIRECTORIES
-            and not set(files) & set(directories), "native custody roster is malformed")
-
-    def placed(relative):
-        acceptance.relative_path(relative)
-        parts = PurePosixPath(relative).parts
-        require(len(relative.encode()) <= transport.MAX_PATH_BYTES and len(parts) <= 64
-                and all(parent.as_posix() in directories
-                        for parent in PurePosixPath(relative).parents if parent.as_posix() != "."),
-                "native custody path exceeds a bound or lacks its parent: " + relative)
-
-    for relative, permissions in directories.items():
-        placed(relative)
-        require(type(permissions) is int and permissions & ~0o777 == 0 and permissions & 0o700 == 0o700,
-                "native custody directory mode is malformed")
-    total = 0
-    for relative, item in files.items():
-        placed(relative)
-        acceptance.exact(item, {"sha256", "bytes", "mode"}, "native custody file")
-        require(type(item["mode"]) is int and item["mode"] & ~0o777 == 0 and item["mode"] & 0o400,
-                "native custody file mode is malformed")
-        acceptance.checksum(item["sha256"])
-        total += acceptance.uint(item["bytes"], "native custody file length")
     attempts = manifest["attempts"]
     require(isinstance(attempts, list) and attempts, "native custody manifest names no attempt")
     names = []
@@ -449,37 +424,13 @@ def validate_manifest(data, expected_sha256):
     return manifest
 
 
-def directory_members(manifest):
-    return [(PREFIX, manifest["root_mode"]),
-            *((PREFIX + relative + "/", mode) for relative, mode in manifest["directories"].items())]
-
-
-def archive_write(root, manifest_data, archive, max_bytes):
+def archive_write(root, manifest, data, archive):
     """Write one deterministic raw PAX tar; no archive name exists until it is whole."""
-    manifest = decode(manifest_data)
     descriptor, temporary = tempfile.mkstemp(prefix=".custody-transport-", suffix=".pending",
                                             dir=archive.parent)
     try:
         with os.fdopen(descriptor, "wb") as raw:
-            os.fchmod(raw.fileno(), 0o600)
-            writer = functional_transport.LimitedWriter(raw, max_bytes)
-            with tarfile.open(fileobj=writer, mode="w|", format=tarfile.PAX_FORMAT) as output:
-                info = tarfile.TarInfo("manifest.json")
-                info.size, info.mode = len(manifest_data), 0o600
-                info.uid = info.gid = info.mtime = 0
-                output.addfile(info, io.BytesIO(manifest_data))
-                for name, mode in directory_members(manifest):
-                    member = tarfile.TarInfo(name)
-                    member.type, member.mode = tarfile.DIRTYPE, mode
-                    member.uid = member.gid = member.mtime = 0
-                    output.addfile(member)
-                for relative, identity in manifest["files"].items():
-                    path = package.owned_file(root, relative)
-                    with path.open("rb") as source:
-                        output.addfile(functional_transport.archive_member(
-                            PREFIX + relative, path, identity["mode"]), source)
-            raw.flush()
-            os.fsync(raw.fileno())
+            transport.write_tree(raw, root, manifest, data, PREFIX)
         digest = sha256(temporary)
         os.link(temporary, archive)
         functional_transport.sync_directory(archive.parent)
@@ -500,63 +451,13 @@ def read_archive(archive, archive_sha256, manifest_sha256, max_bytes, output=Non
             "native custody archive exceeds its cap or differs from the producer digest")
     with tarfile.open(archive, "r:") as source:
         entries = iter(source)
-        first = next(entries, None)
-        require(first is not None and first.name == "manifest.json" and first.size <= MAX_MANIFEST_BYTES,
-                "native custody archive lacks a bounded first manifest")
-        functional_transport.check_transport_member(first, "manifest.json", first.size, 0o600)
-        with source.extractfile(first) as stream:
-            data = stream.read(MAX_MANIFEST_BYTES + 1)
+        data = functional_transport.read_manifest(source, entries, MAX_MANIFEST_BYTES, "native custody archive")
         manifest = validate_manifest(data, manifest_sha256)
         require(manifest["max_bytes"] >= size, "native custody archive exceeds its native cap")
-        if output is not None:
-            output.chmod(0o700)
-            for relative in sorted(manifest["directories"], key=lambda name: (name.count("/"), name)):
-                (output / relative).mkdir(mode=0o700)
-                (output / relative).chmod(0o700)
-        last = first
-        for name, mode in directory_members(manifest):
-            member = next(entries, None)
-            require(member is not None, "native custody archive omitted a directory")
-            transport.check_directory_member(member, name, mode)
-            last = member
-        expected = iter(manifest["files"].items())
-        count = 0
-        for member in entries:
-            relative, identity = next(expected, (None, None))
-            require(relative is not None, "native custody archive has an extra member")
-            functional_transport.check_transport_member(member, PREFIX + relative, identity["bytes"],
-                                                        identity["mode"])
-            digest = hashlib.sha256()
-            with source.extractfile(member) as original:
-                if output is None:
-                    while block := original.read(transport.CHUNK):
-                        digest.update(block)
-                else:
-                    with (output / relative).open("xb") as copied:
-                        while block := original.read(transport.CHUNK):
-                            digest.update(block)
-                            copied.write(block)
-                        os.fchmod(copied.fileno(), identity["mode"])
-                        copied.flush()
-                        os.fsync(copied.fileno())
-            require(digest.hexdigest() == identity["sha256"],
-                    "native custody file bytes differ from the manifest: " + relative)
-            count += 1
-            last = member
-        require(count == len(manifest["files"]), "native custody archive omitted a file")
-        end = last.offset_data + ((last.size + 511) // 512) * 512
-    require(size == ((end + 1024 + 10239) // 10240) * 10240, "native custody tar trailer is noncanonical")
-    with archive.open("rb") as stream:
-        stream.seek(end)
-        while block := stream.read(transport.CHUNK):
-            require(not any(block), "native custody tar trailer contains data")
+        end = transport.read_tree(source, entries, manifest, PREFIX, output, "native custody")
+    transport.check_trailer(archive, end, size, "native custody")
     if output is not None:
-        for relative, mode in sorted(manifest["directories"].items(),
-                                     key=lambda item: (-item[0].count("/"), item[0])):
-            (output / relative).chmod(mode)
-            functional_transport.sync_directory(output / relative)
-        output.chmod(manifest["root_mode"])
-        functional_transport.sync_directory(output)
+        transport.finish_directories(output, manifest)
         require(restored_roster(output) == manifest_roster(manifest),
                 "restored native custody differs from the manifest")
     return manifest, data
@@ -606,7 +507,7 @@ def produce(root, archive, producer, max_bytes, omit=()):
     data = attempt_index.canonical(manifest)
     manifest_sha = hashlib.sha256(data).hexdigest()
     validate_manifest(data, manifest_sha)
-    archive_sha = archive_write(root, data, archive, max_bytes)
+    archive_sha = archive_write(root, manifest, data, archive)
     try:
         with tempfile.TemporaryDirectory(prefix=".custody-readback-", dir=archive.parent) as scratch:
             relocated = Path(scratch).resolve(strict=True) / "custody"
@@ -616,10 +517,7 @@ def produce(root, archive, producer, max_bytes, omit=()):
         require(attempt_index.head(root) == head, "the original journal advanced during transport")
         record = {"schema": PRODUCER_SCHEMA, "status": "passed", "head": head, "original_root": str(root),
                   "attempts": facts, "script_sha256": sha256(__file__),
-                  "transport": {"archive_name": archive.name, "archive_sha256": archive_sha,
-                                "archive_bytes": archive.stat().st_size, "manifest_sha256": manifest_sha,
-                                "max_bytes": max_bytes, "file_count": len(files),
-                                "directory_count": len(directories), "total_bytes": total}}
+                  "transport": transport.archive_facts(archive, archive_sha, manifest, manifest_sha)}
         return {**record, "census": census, "producer_sha256": transport.publish(producer, record)}
     except BaseException:
         # No producer record names this archive, so it is not a transfer.
@@ -629,12 +527,8 @@ def produce(root, archive, producer, max_bytes, omit=()):
 
 def read_producer(path, expected_sha256):
     path = transport.rooted(path, file=True)
-    with path.open("rb") as stream:
-        data = stream.read(acceptance.MAX_JSON_BYTES + 1)
-    require(len(data) <= acceptance.MAX_JSON_BYTES
-            and hashlib.sha256(data).hexdigest() == acceptance.checksum(expected_sha256),
-            "native custody producer differs from its external digest")
-    record = acceptance.decode(data)
+    data, record = functional_transport.read_producer_record(
+        path, expected_sha256, "native custody producer differs from its external digest")
     acceptance.exact(record, {"schema", "status", "head", "original_root", "attempts", "script_sha256",
                               "transport"}, "native custody producer")
     require(record["schema"] == PRODUCER_SCHEMA and record["status"] == "passed"
@@ -756,12 +650,8 @@ def admit_checked(archive, producer, producer_sha256, journal_heads, max_bytes, 
                       "total_bytes": facts["total_bytes"]})
 
     def retain(manifest_data):
-        for name, data in (("producer.json", producer_data), ("manifest.json", manifest_data)):
-            with (record / name).open("xb") as stream:
-                os.fchmod(stream.fileno(), 0o600)
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
+        functional_transport.write_private(record / "producer.json", producer_data)
+        functional_transport.write_private(record / "manifest.json", manifest_data)
 
     if os.path.lexists(output):
         # An earlier admission placed a root and may not have concluded. Confirm it where it is.

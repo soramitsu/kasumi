@@ -1,0 +1,631 @@
+diff -ru src/crates/kasumi-query/src/joint_counts/makoto/bench.rs bench/crates/kasumi-query/src/joint_counts/makoto/bench.rs
+--- src/crates/kasumi-query/src/joint_counts/makoto/bench.rs	2026-12-24 16:47:39
++++ bench/crates/kasumi-query/src/joint_counts/makoto/bench.rs	2026-12-25 09:17:38
+@@ -112,12 +112,20 @@
+                         }
+                     };
+                     let counts = counts.unwrap().unwrap();
+-                    (counts.matched, counts.bins[0], counts.bins[1])
++                    let used = std::hint::black_box(&counts.bins[..counts.field.entries.len()]);
++                    (counts.matched, used.iter().fold(0, |all, bin| all ^ bin))
+                 };
+                 let times = repeats(|| {
+                     std::hint::black_box(run(&kinds[1], &node));
+                 });
+                 let times = times.min(20_000);
++                let all = kinds.each_ref().map(|kind| match kind {
++                    Kind::Makoto(t) => t.counts(index, &node, &groups, usize::MAX, &cancellation),
++                    Kind::Rust(t) => t.counts(index, &node, &groups, usize::MAX, &cancellation),
++                    Kind::Safe(t) => t.counts(index, &node, &groups, usize::MAX, &cancellation),
++                });
++                let all = all.map(|counts| counts.unwrap().unwrap().bins);
++                assert!(all[0] == all[1] && all[0] == all[2]);
+                 for (kind, other) in [("fold", &kinds[1]), ("safe_fold", &kinds[2])] {
+                     compare_inputs(
+                         &format!("joint_{kind}_{axis}_{rows}x{classes}_{shape}"),
+@@ -443,4 +451,282 @@
+             },
+         );
+     }
++}
++
++/// Which sides bind their ranks or their order to the dictionaries after each change of a batch.
++#[derive(Clone, Copy, PartialEq)]
++enum Bind {
++    None,
++    Rust,
++    Both,
++}
++
++/// One change of a table that the batch owns, and then the binding of a write with one change.
++#[inline(always)]
++fn owned<T: Changing>(
++    table: &RefCell<Option<Arc<T>>>,
++    bind: bool,
++    fields: &Fields,
++    before: Pair<'_>,
++    after: Pair<'_>,
++) -> bool {
++    let mut table = table.borrow_mut();
++    T::update(&mut table, before, after).unwrap();
++    !bind || Arc::get_mut(table.as_mut().unwrap()).unwrap().bind(fields)
++}
++
++/// Sixteen classes that take turns in the one vacant place of the table. The seven or fewer
++/// other places hold keys that never return, so each insertion brings a key that is not there.
++#[test]
++#[ignore = "paired release-mode changes with new class keys"]
++fn bench_makoto_joint_fresh() {
++    for (rows, classes) in [(3, 2), (8, 3), (32, 7), (63, 7)] {
++        let data = super::tests::documents(rows, classes);
++        let indexes = QueryIndexes::build_fixture(&data).unwrap();
++        let index = &indexes.collections["docs"].structured;
++        let row = json!(format!("row-{:03}", rows / 2));
++        let first = json!("row-000");
++        let last = json!(format!("row-{:03}", rows - 1));
++        let old = json!("class-0");
++        let (new_row, second) = (json!("z"), json!("class-1"));
++        let at = |r, c| Some((Some(r), Some(c)));
++        let gone: Vec<Value> = (0..8).map(|i| json!(format!("gone-{i}"))).collect();
++        // Keys before, between and after the others in turn.
++        let fresh: Vec<Value> = (0..16)
++            .map(|i| json!(format!("{}{i:02}", ["a", "class-0x", "z"][i % 3])))
++            .collect();
++        let one = |i: usize| {
++            let body = body(i % rows, i / rows % classes);
++            (body["f/~"].clone(), body["attrs"]["g/~"].clone())
++        };
++        let find = |r: &Value, c: &Value| (0..data["docs"].documents.len()).find(|&i| one(i) == (r.clone(), c.clone())).unwrap();
++        // The dictionaries after each first change. The second change of a pair returns to `index`.
++        let next = |id: usize, r: &Value, c: &Value| {
++            let next = changed(&indexes, &data, id, Some(json!({"f/~": r, "attrs": {"g/~": c}}))).0;
++            next.collections["docs"].structured.fields.clone()
++        };
++        let moved = find(&row, &old);
++        let inserted: Vec<Fields> = fresh.iter().map(|key| next(4096, &row, key)).collect();
++        let changed_to: Vec<Fields> = fresh.iter().map(|key| next(moved, &row, key)).collect();
++        type Case<'a> = (Pair<'a>, Pair<'a>, &'a Fields);
++        let there = &index.fields;
++        let rowed = next(find(&first, &old), &last, &old);
++        let classed = next(moved, &row, &second);
++        let kept = next(4096, &row, &old);
++        let grown = next(4096, &new_row, &old);
++        let groups: [(&str, Vec<Case<'_>>); 6] = [
++            ("fresh_class", fresh.iter().zip(&inserted).flat_map(|(key, f)| {
++                [(None, at(&row, key), f), (at(&row, key), None, there)]
++            }).collect()),
++            ("class_to_fresh", fresh.iter().zip(&changed_to).flat_map(|(key, f)| {
++                [(at(&row, &old), at(&row, key), f), (at(&row, key), at(&row, &old), there)]
++            }).collect()),
++            ("class", vec![(at(&row, &old), at(&row, &second), &classed), (at(&row, &second), at(&row, &old), there)]),
++            ("row", vec![(at(&first, &old), at(&last, &old), &rowed), (at(&last, &old), at(&first, &old), there)]),
++            ("insert", vec![(None, at(&row, &old), &kept), (at(&row, &old), None, there)]),
++            ("new_row", vec![(None, at(&new_row, &old), &grown), (at(&new_row, &old), None, there)]),
++        ];
++        let kinds = kinds(index);
++        for (name, cases) in &groups {
++            for (bind, label) in [(Bind::None, "unbound"), (Bind::Rust, "rust_binds"), (Bind::Both, "both_bind")] {
++                for (kind, other) in [("fresh", &kinds[1]), ("safe_fresh", &kinds[2])] {
++                    let states = [&kinds[0], other].map(|kind| {
++                        let state = State::new(kind, false);
++                        // Fill every place with a key that is not used again.
++                        for key in &gone {
++                            for (before, after) in [(None, at(&row, key)), (at(&row, key), None)] {
++                                assert!(match &state {
++                                    State::Makoto(t) => owned(t, false, there, before, after),
++                                    State::Rust(t) => owned(t, false, there, before, after),
++                                    State::Safe(t) => owned(t, false, there, before, after),
++                                });
++                            }
++                        }
++                        state
++                    });
++                    let run = |state: &State, &(before, after, fields): &Case<'_>| match state {
++                        State::Makoto(t) => owned(t, bind == Bind::Both, fields, before, after),
++                        State::Rust(t) => owned(t, bind != Bind::None, fields, before, after),
++                        State::Safe(t) => owned(t, bind == Bind::Both, fields, before, after),
++                    };
++                    let has = |state: &State, key: &Value| {
++                        let key = crate::scalar::scalar(Some(key), Some(ScalarType::String)).unwrap();
++                        match state {
++                            State::Makoto(t) => t.borrow().as_ref().unwrap().classes.contains(&key),
++                            State::Rust(t) => t.borrow().as_ref().unwrap().columns.contains(&key),
++                            State::Safe(_) => false,
++                        }
++                    };
++                    if name.contains("fresh") {
++                        // No key is there when its turn comes.
++                        for _ in 0..2 {
++                            for (case, key) in cases.chunks(2).zip(&fresh) {
++                                for state in &states {
++                                    assert!(!has(state, key));
++                                    assert!(case.iter().all(|case| run(state, case)));
++                                }
++                            }
++                        }
++                    }
++                    let times = repeats(|| {
++                        for case in cases {
++                            std::hint::black_box(run(&states[1], case));
++                        }
++                    });
++                    compare_inputs(
++                        &format!("joint_{kind}_{label}_{rows}x{classes}_{name}"),
++                        cases,
++                        times.min(20_000),
++                        states,
++                        |state, case| assert_true(run(state, case)),
++                    );
++                }
++            }
++        }
++    }
++}
++
++/// The change of a published table again, with both tables at several places in memory: built in
++/// either order and behind blocks of several sizes. The control times a second Rust table that lies
++/// elsewhere, so it shows how much the place alone changes.
++#[test]
++#[ignore = "paired release-mode changes of published tables at several places"]
++fn bench_makoto_joint_placed() {
++    let mut held: Vec<Vec<u8>> = Vec::new();
++    for place in 0..6usize {
++        for (rows, classes) in [(3, 2), (8, 3), (32, 7), (63, 7)] {
++            let data = super::tests::documents(rows, classes);
++            let indexes = QueryIndexes::build_fixture(&data).unwrap();
++            let index = &indexes.collections["docs"].structured;
++            // Blocks that stay and blocks that leave holes.
++            for i in 0..40 {
++                held.push(vec![1; 48 + (place * 1_447 + i * 709 + rows * 61) % 9_000]);
++            }
++            for i in (0..held.len()).rev().step_by(3) {
++                held.swap_remove(i);
++            }
++            let port = || State::Makoto(RefCell::new(JointTable::build(index)));
++            let rust = || State::Rust(RefCell::new(JointCounts::build(index)));
++            let (makoto, first, second) = if place % 2 == 0 {
++                let makoto = port();
++                (makoto, rust(), rust())
++            } else {
++                let first = rust();
++                let second = rust();
++                (port(), first, second)
++            };
++            let key = |i: usize| json!(format!("row-{i:03}"));
++            let class = |i: usize| json!(format!("class-{i}"));
++            let (middle, last, zero) = (key(rows / 2), key(rows - 1), key(0));
++            let (one, two, new_class, new_row) = (class(0), class(1), class(classes), json!("z"));
++            let at = |r, c| Some((Some(r), Some(c)));
++            let changes: [(&str, Pair<'_>, Pair<'_>); 6] = [
++                ("class", at(&middle, &one), at(&middle, &two)),
++                ("row", at(&zero, &one), at(&last, &one)),
++                ("insert", None, at(&middle, &two)),
++                ("new_class", None, at(&middle, &new_class)),
++                ("class_to_new", at(&middle, &one), at(&middle, &new_class)),
++                ("new_last_row", None, at(&new_row, &one)),
++            ];
++            for (name, before, after) in changes {
++                let id = before.map_or(4096, |(r, c)| {
++                    (0..data["docs"].documents.len())
++                        .find(|&i| {
++                            let body = body(i % rows, i / rows % classes);
++                            (body.get("f/~"), body["attrs"].get("g/~")) == (r, c)
++                        })
++                        .unwrap()
++                });
++                let next = after.map(|(r, c)| json!({"f/~": r, "attrs": {"g/~": c}}));
++                let next = changed(&indexes, &data, id, next).0;
++                let fields = &next.collections["docs"].structured.fields;
++                let run = |state: &State, &(before, after): &(Pair<'_>, Pair<'_>)| match state {
++                    State::Makoto(table) => JointTable::once(table, Some(fields), before, after),
++                    State::Rust(table) => JointCounts::once(table, Some(fields), before, after),
++                    State::Safe(table) => SafeTable::once(table, Some(fields), before, after),
++                };
++                let cases = [(before, after)];
++                let times = repeats(|| {
++                    std::hint::black_box(run(&first, &cases[0]));
++                });
++                crate::paired_bench::compare_placed(
++                    &format!("joint_placed_{rows}x{classes}_{name}_place{place}"),
++                    &cases,
++                    times.min(20_000),
++                    [&makoto, &first, &second],
++                    |state, case| assert_true(run(state, case)),
++                );
++            }
++        }
++    }
++}
++
++/// The change of a published table with the addresses of the source and of the copy, to see whether
++/// they decide the time. Tables are built as in `bench_makoto_joint_updates`.
++#[test]
++#[ignore = "release-mode times of a published table's change by address"]
++fn bench_makoto_joint_where() {
++    let mut held: Vec<Vec<u8>> = Vec::new();
++    let mut lines = Vec::new();
++    for round in 0..12usize {
++        for (rows, classes) in [(3, 2), (32, 7), (63, 7)] {
++            let data = super::tests::documents(rows, classes);
++            let indexes = QueryIndexes::build_fixture(&data).unwrap();
++            let index = &indexes.collections["docs"].structured;
++            let (middle, one, two) = (json!(format!("row-{:03}", rows / 2)), json!("class-0"), json!("class-1"));
++            let (before, after) = (Some((Some(&middle), Some(&one))), Some((Some(&middle), Some(&two))));
++            let id = (0..data["docs"].documents.len())
++                .find(|&i| {
++                    let body = body(i % rows, i / rows % classes);
++                    body["f/~"] == middle && body["attrs"]["g/~"] == one
++                })
++                .unwrap();
++            let next = changed(&indexes, &data, id, Some(json!({"f/~": middle, "attrs": {"g/~": two}}))).0;
++            let fields = &next.collections["docs"].structured.fields;
++            for kind in &kinds(index)[..2] {
++                let state = State::new(kind, true);
++                let run = || match &state {
++                    State::Makoto(table) => JointTable::once(table, Some(fields), before, after),
++                    State::Rust(table) => JointCounts::once(table, Some(fields), before, after),
++                    State::Safe(_) => unreachable!(),
++                };
++                let mut times: Vec<f64> = (0..25)
++                    .map(|_| {
++                        let start = crate::paired_bench::thread_ns();
++                        for _ in 0..2000 {
++                            assert!(std::hint::black_box(run()));
++                        }
++                        (crate::paired_bench::thread_ns() - start) as f64 / 2000.0
++                    })
++                    .collect();
++                times.sort_unstable_by(f64::total_cmp);
++                macro_rules! places {
++                    ($table:expr, $type:ty) => {{
++                        let source = $table.borrow().clone().unwrap();
++                        let mut copy = Some(source.clone());
++                        <$type>::update(&mut copy, before, after).unwrap();
++                        let copy = copy.unwrap();
++                        [
++                            source.rows.as_ptr() as usize,
++                            copy.rows.as_ptr() as usize,
++                            Arc::as_ptr(&source) as usize,
++                            Arc::as_ptr(&copy) as usize,
++                        ]
++                    }};
++                }
++                let (name, at) = match &state {
++                    State::Makoto(table) => ("port", places!(table, JointTable)),
++                    State::Rust(table) => ("rust", places!(table, JointCounts)),
++                    State::Safe(_) => unreachable!(),
++                };
++                lines.push(format!(
++                    "WHERE round={round} {rows}x{classes} {name} min={:.1} median={:.1} rows={:x} rows_copy={:x} table={:x} table_copy={:x}",
++                    times[0], times[12], at[0], at[1], at[2], at[3]
++                ));
++            }
++            held.push(vec![1; 512 * (1 + round * 5 % 7) + 16 * round]);
++        }
++    }
++    println!("\n{}", lines.join("\n"));
++    drop(held);
+ }
+diff -ru src/crates/kasumi-query/src/paired_bench.rs bench/crates/kasumi-query/src/paired_bench.rs
+--- src/crates/kasumi-query/src/paired_bench.rs	2026-12-24 16:47:40
++++ bench/crates/kasumi-query/src/paired_bench.rs	2026-12-25 09:17:38
+@@ -271,7 +271,7 @@
+ #[cfg(feature = "makoto-counts")]
+ pub(crate) use query::{Component, reference};
+ 
+-fn thread_ns() -> u64 {
++pub(crate) fn thread_ns() -> u64 {
+     let mut t = libc::timespec {
+         tv_sec: 0,
+         tv_nsec: 0,
+@@ -546,5 +546,30 @@
+         || timed(&makoto),
+         || timed(&rust),
+         || timed(&rust),
++    );
++}
++
++/// `compare_inputs` with a control on a third input.
++#[cfg(feature = "makoto-joint")]
++pub(crate) fn compare_placed<S, T, U: Debug + PartialEq>(
++    name: &str,
++    cases: &[T],
++    repeats: usize,
++    [makoto, rust, other]: [S; 3],
++    run: impl Fn(&S, &T) -> U,
++) {
++    let timed = |input: &S| {
++        let input = black_box(input);
++        time::<0, _, _>(cases, repeats, &|case: &T| run(input, case))
++    };
++    for case in cases {
++        assert_eq!(run(&makoto, case), run(&rust, case), "{name}");
++    }
++    measure(
++        name,
++        cases.len() * repeats,
++        || timed(&makoto),
++        || timed(&rust),
++        || timed(&other),
+     );
+ }
+--- /dev/null	2026-12-25 09:17:39
++++ bench/crates/kasumi-query/examples/offon.rs	2026-12-25 02:54:22
+@@ -0,0 +1,277 @@
++//! One side of a comparison of two executables: the library without and with makoto-joint, each built
++//! without cfg(test). Reads `CASE REPEATS` lines and answers with the time of that batch on this thread.
++use kasumi_query::*;
++use kasumi_types::*;
++use serde_json::{Value, json};
++use std::cell::Cell;
++use std::collections::{BTreeMap, BTreeSet};
++use std::convert::Infallible;
++use std::hint::black_box;
++use std::io::BufRead;
++use std::rc::Rc;
++
++const ROW: &str = "/row";
++const CLASS: &str = "/class";
++
++#[derive(Clone)]
++struct Docs {
++    definition: CollectionDefinition,
++    documents: BTreeMap<String, Document>,
++}
++impl Docs {
++    fn new(kinds: [&str; 2], bodies: impl Iterator<Item = Value>) -> Self {
++        let definition = serde_json::from_value(json!({
++            "name": "docs", "schema": {"type": "object"}, "write_mode": "mutable",
++            "retention_class": "operational", "strict_read_audit": false, "indexes": [
++                {"name": "row", "fields": [{"path": ROW, "kind": kinds[0]}]},
++                {"name": "class", "fields": [{"path": CLASS, "kind": kinds[1]}]},
++            ],
++        }))
++        .unwrap();
++        let mut docs = Self { definition, documents: BTreeMap::new() };
++        for (i, body) in bodies.enumerate() {
++            docs.put(i, Some(body));
++        }
++        docs
++    }
++    fn put(&mut self, i: usize, body: Option<Value>) {
++        let id = format!("{i:05}");
++        let Some(body) = body else {
++            self.documents.remove(&id);
++            return;
++        };
++        let version = self.documents.get(&id).map_or(1, |old| old.version + 1);
++        self.documents.insert(id.clone(), Document { id, version, body });
++    }
++}
++
++#[derive(Clone)]
++struct Space {
++    count: Rc<Cell<usize>>,
++    refuse: usize,
++}
++impl QueryWorkspace for Space {
++    fn ensure_peak(&mut self, bytes: u64) -> Result<()> {
++        let n = self.count.replace(self.count.get() + 1);
++        if n == self.refuse {
++            return Err(Error::new(ErrorCode::ResourceExhausted, format!("refused {bytes}")));
++        }
++        Ok(())
++    }
++}
++
++struct Lent<'a>(&'a Docs);
++impl CollectionRecords for Lent<'_> {
++    type Failure = Infallible;
++    fn identity(&self) -> SourceIdentity<'_> {
++        SourceIdentity::new(self.0, "fixture", "incarnation", "docs")
++    }
++    fn definition(&self) -> &CollectionDefinition {
++        &self.0.definition
++    }
++    fn visit_records(&self, mut lend: impl for<'a> FnMut(&'a str, Record<'a>) -> Result<()>) -> ReadResult<(), Infallible> {
++        for (id, document) in &self.0.documents {
++            lend(id, Record::Live(document))?;
++        }
++        Ok(())
++    }
++}
++struct Source<'a>(&'a Docs, &'a QueryIndexes);
++impl CollectionRecords for Source<'_> {
++    type Failure = Infallible;
++    fn identity(&self) -> SourceIdentity<'_> {
++        SourceIdentity::new(self.0, "fixture", "incarnation", "docs")
++    }
++    fn definition(&self) -> &CollectionDefinition {
++        &self.0.definition
++    }
++    fn visit_records(&self, lend: impl for<'a> FnMut(&'a str, Record<'a>) -> Result<()>) -> ReadResult<(), Infallible> {
++        Lent(self.0).visit_records(lend)
++    }
++}
++impl DocumentSource for Source<'_> {
++    fn indexes(&self) -> &QueryIndexes {
++        self.1
++    }
++    fn with_record<T>(&self, id: &str, version: Option<u64>, _: &QueryCancellation, lend: impl for<'a> FnOnce(Option<Record<'a>>) -> Result<T>) -> ReadResult<T, Infallible> {
++        let _ = version;
++        Ok(lend(self.0.documents.get(id).map(Record::Live))?)
++    }
++    fn header_after<T>(&self, after: Option<&str>, _: &QueryCancellation, lend: impl for<'a> FnOnce(Option<Header<'a>>) -> Result<T>) -> ReadResult<T, Infallible> {
++        let next = self.0.documents.values().find(|each| after.is_none_or(|after| each.id.as_str() > after));
++        Ok(lend(next.map(|d| Header { id: &d.id, version: d.version, kind: RecordKind::Live }))?)
++    }
++}
++struct Changes<'a> {
++    before: &'a Docs,
++    after: &'a Docs,
++    ids: &'a BTreeSet<String>,
++    indexes: &'a QueryIndexes,
++}
++impl DocumentChanges for Changes<'_> {
++    type Failure = Infallible;
++    fn old_identity(&self) -> SourceIdentity<'_> {
++        SourceIdentity::new(self.before, "fixture", "incarnation", "docs")
++    }
++    fn new_identity(&self) -> SourceIdentity<'_> {
++        SourceIdentity::new(self.after, "fixture", "incarnation", "docs")
++    }
++    fn old_definition(&self) -> &CollectionDefinition {
++        &self.before.definition
++    }
++    fn new_definition(&self) -> &CollectionDefinition {
++        &self.after.definition
++    }
++    fn indexes(&self) -> &QueryIndexes {
++        self.indexes
++    }
++    fn visit_changes(&self, mut lend: impl for<'a> FnMut(DocumentDelta<'a>) -> Result<()>) -> ReadResult<(), Infallible> {
++        for id in self.ids {
++            lend(DocumentDelta {
++                id,
++                old: self.before.documents.get(id).map(Record::Live),
++                new: self.after.documents.get(id).map(Record::Live),
++            })?;
++        }
++        Ok(())
++    }
++}
++
++
++fn thread_ns() -> u64 {
++    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
++    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
++    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
++}
++#[derive(Clone, Copy, Default)]
++#[repr(C)]
++struct Usage { instructions: u64, cycles: u64, user: u64, system: u64, energy: u64 }
++#[derive(Default)]
++#[repr(C)]
++struct Counts { types: u16, reserved: [u16; 3], usage: [Usage; 2] }
++fn usage() -> [Usage; 2] {
++    let mut counts = Counts::default();
++    let size = size_of::<Counts>() as libc::c_int;
++    let mut thread = 0;
++    let written = unsafe {
++        libc::pthread_threadid_np(0, &mut thread);
++        libc::proc_pidinfo(libc::getpid(), 34, thread, (&raw mut counts).cast(), size)
++    };
++    assert!(written == size && counts.types == 2);
++    counts.usage
++}
++
++fn count(filter: Value, group: &str) -> QueryRequest {
++    QueryRequest::new("docs")
++        .filter(serde_json::from_value::<Filter>(filter).unwrap())
++        .group_by([group])
++        .aggregate("rows", Aggregation::count())
++}
++
++type Case<'a> = (String, Box<dyn Fn() + 'a>);
++
++struct Setup { docs: Docs, indexes: QueryIndexes }
++fn setup(docs: Docs) -> Setup {
++    let indexes = QueryIndexes::build([Lent(&docs)]).unwrap();
++    Setup { docs, indexes }
++}
++
++fn main() {
++    let kinds = ["string", "string"];
++    let pair = |r: usize, c: usize| json!({"row": format!("row-{r:03}"), "class": format!("class-{c}")});
++    // As the queries of the benchmark: 17 segments, 32 documents selected.
++    let orders = |values: usize| {
++        setup(Docs::new(kinds, (0..4096).map(|i| {
++            let row = if i < 32 { "selected".to_owned() } else { format!("other-{:02}", i % 16) };
++            match i % values {
++                0 => json!({"row": row}),
++                1 => json!({"row": row, "class": null}),
++                g => json!({"row": row, "class": format!("g{g:02}")}),
++            }
++        })))
++    };
++    let grid = |rows: usize, classes: usize| {
++        let n = (2 * rows * classes).max(128);
++        setup(Docs::new(kinds, (0..n).map(|i| pair(i % rows, i / rows % classes))))
++    };
++    let (seven, eight) = (orders(7), orders(8));
++    let (small, large, full) = (grid(8, 3), grid(63, 7), grid(64, 8));
++    let limits = Limits::default();
++    let mut cases: Vec<Case<'_>> = Vec::new();
++    let segments: Vec<_> = (0..8).map(|i| format!("other-{i:02}")).collect();
++    let half: Vec<_> = (0..32).map(|i| format!("row-{:03}", 2 * i)).collect();
++    let queries: Vec<(&str, &Setup, QueryRequest)> = vec![
++        ("query_ready", &seven, count(json!({ROW: {"in": ["selected"]}}), CLASS)),
++        ("query_deferred", &eight, count(json!({ROW: {"in": ["selected"]}}), CLASS)),
++        ("query_eq", &seven, count(json!({ROW: {"eq": "selected"}}), CLASS)),
++        ("query_in_8", &seven, count(json!({ROW: {"in": segments}}), CLASS)),
++        ("query_not", &seven, count(json!({"not": {ROW: {"in": ["selected"]}}}), CLASS)),
++        ("query_in_8_top", &seven, count(json!({ROW: {"in": segments}}), CLASS).sort_desc("/values/rows").limit(3)),
++        ("query_by_row_eq", &seven, count(json!({CLASS: {"eq": "g02"}}), ROW)),
++        ("query_by_row_not", &seven, count(json!({CLASS: {"ne": "g02"}}), ROW)),
++        ("query_small_not_one", &small, count(json!({ROW: {"ne": "row-001"}}), CLASS)),
++        ("query_small_by_row_not_one", &small, count(json!({CLASS: {"ne": "class-1"}}), ROW)),
++        ("query_full_half", &full, count(json!({ROW: {"in": half}}), CLASS)),
++        ("query_full_not_one", &full, count(json!({ROW: {"ne": "row-001"}}), CLASS)),
++        ("query_full_by_row_not_one", &full, count(json!({CLASS: {"ne": "class-1"}}), ROW)),
++    ];
++    for (name, setup, request) in queries.leak().iter() {
++        let limits = &limits;
++        cases.push((name.to_string(), Box::new(move || {
++            let mut memory = QueryMemory::empty(Space { count: Rc::default(), refuse: usize::MAX });
++            let source = Source(&setup.docs, &setup.indexes);
++            let found = setup.indexes.execute_with_cancellation(&source, request, limits, &QueryCancellation::default(), &mut memory);
++            black_box(found.unwrap());
++        })));
++    }
++    // One write each, and the drop of the generation that it makes.
++    let mut writes: Vec<(String, &Setup, Docs, BTreeSet<String>)> = Vec::new();
++    for (size, setup, rows, classes) in [("8x3", &small, 8, 3), ("63x7", &large, 63, 7)] {
++        let n = setup.docs.documents.len();
++        let mut add = |name: &str, changes: Vec<(usize, Option<Value>)>| {
++            let mut next = setup.docs.clone();
++            let mut ids = BTreeSet::new();
++            for (i, body) in changes {
++                next.put(i, body);
++                ids.insert(format!("{i:05}"));
++            }
++            writes.push((format!("write_{size}_{name}"), setup, next, ids));
++        };
++        add("class", vec![(0, Some(pair(0, 1)))]);
++        add("row", vec![(0, Some(pair(1, 0)))]);
++        add("new_row", vec![(0, Some(pair(rows, 0)))]);
++        add("new_class", vec![(0, Some(pair(0, classes)))]);
++        add("insert", vec![(n, Some(pair(1, 1)))]);
++        add("delete", vec![(0, None)]);
++        add("batch_of_20", (0..20).map(|i| (3 * i, Some(pair((i * 5) % rows, i % classes)))).collect());
++        add("other_field", vec![(0, Some(json!({"row": "row-000", "class": "class-0", "x": 1})))]);
++    }
++    for (name, setup, next, ids) in writes.leak().iter() {
++        cases.push((name.clone(), Box::new(move || {
++            let changes = Changes { before: &setup.docs, after: next, ids, indexes: &setup.indexes };
++            black_box(setup.indexes.update([IndexUpdate::<Lent<'_>, _>::Delta(changes)]).unwrap());
++        })));
++    }
++    for (name, setup) in [("build_8x3", &small), ("build_63x7", &large)] {
++        cases.push((name.into(), Box::new(move || {
++            black_box(QueryIndexes::build([Lent(&setup.docs)]).unwrap());
++        })));
++    }
++    for (name, _) in &cases {
++        print!("{name} ");
++    }
++    println!();
++    for line in std::io::stdin().lock().lines() {
++        let line = line.unwrap();
++        let (case, repeats) = line.split_once(' ').unwrap();
++        let (run, repeats) = (&cases[case.parse::<usize>().unwrap()].1, repeats.parse::<u32>().unwrap());
++        let (before, start) = (usage(), thread_ns());
++        for _ in 0..repeats {
++            run();
++        }
++        let (time, after) = (thread_ns() - start, usage());
++        let used = |field: fn(&Usage) -> u64| [0, 1].map(|core: usize| field(&after[core]) - field(&before[core]));
++        let [fast, slow] = used(|u| u.user + u.system);
++        println!("{time} {} {} {fast} {slow}", used(|u| u.cycles).iter().sum::<u64>(), used(|u| u.instructions).iter().sum::<u64>());
++    }
++}

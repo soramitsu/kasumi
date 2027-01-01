@@ -6,17 +6,36 @@
 
 use crate::Generation;
 use crate::application_records::PrimaryPoint;
-use crate::document_store::SharedRead;
+use crate::document_store::{SelectedRead, SharedRead};
 use crate::index_source::DocumentSourceFailure;
 use kasumi_query::{
     CollectionRecords, DocumentSource, Header, QueryCancellation, QueryIndexes, ReadResult, Record,
     SourceIdentity,
 };
+use kasumi_store::ordered_pages::{PageCache, PageSource};
 use kasumi_types::{
     CollectionDefinition, CollectionState, DocumentResolver, Error, ErrorCode, Result,
     validate_name,
 };
 use std::{sync::Arc, time::Instant};
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BYPASS_TEXT_PAGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Both directories belong to the same selected view. The cache distinguishes
+/// page spaces, trees and digests, and its credit ends with the bounded read.
+pub(crate) fn text_directory_pages<'r>(
+    shared: Option<&'r SelectedRead>,
+    source: &kasumi_store::TenantStorageReadView,
+) -> Option<&'r PageCache> {
+    #[cfg(test)]
+    if BYPASS_TEXT_PAGES.get() {
+        return None;
+    }
+    shared.map(|read| read.directory_pages(&source.memory()))
+}
 
 /// One selected collection of an immutable generation, including any verified
 /// hydration overlay. Cloning the source retains that exact owner and view.
@@ -219,7 +238,7 @@ impl GenerationDocumentSource<'_> {
         &self.generation.state.collections[&self.collection]
     }
 
-    fn directory_reader(&self) -> Option<&crate::document_store::SelectedRead> {
+    fn directory_reader(&self) -> Option<&SelectedRead> {
         self.reads
             .and_then(DocumentReads::shared)
             .map(SharedRead::selected)
@@ -361,6 +380,16 @@ impl GenerationDocumentSource<'_> {
     fn visit_selected_headers(
         &self,
         cancellation: &QueryCancellation,
+        lend: impl FnMut(&str, u64) -> ReadResult<(), DocumentSourceFailure>,
+    ) -> ReadResult<bool, DocumentSourceFailure> {
+        self.visit_selected_range(None, None, cancellation, lend)
+    }
+
+    fn visit_selected_range(
+        &self,
+        initial: Option<&str>,
+        through: Option<&str>,
+        cancellation: &QueryCancellation,
         mut lend: impl FnMut(&str, u64) -> ReadResult<(), DocumentSourceFailure>,
     ) -> ReadResult<bool, DocumentSourceFailure> {
         if let Some(selection) = self.generation.application_selection.get() {
@@ -371,9 +400,9 @@ impl GenerationDocumentSource<'_> {
             let mut cursor = [0; 256];
             let mut length = 0;
             loop {
-                let after = (length != 0).then(|| {
-                    std::str::from_utf8(&cursor[..length]).expect("validated document ID")
-                });
+                let after = (length != 0)
+                    .then(|| std::str::from_utf8(&cursor[..length]).expect("validated document ID"))
+                    .or(initial);
                 cancellation.check()?;
                 let selected = selection
                     .with_serving_primary(self.directory_reader(), state, |tree, memory, layout| {
@@ -392,6 +421,9 @@ impl GenerationDocumentSource<'_> {
                             state.revision,
                             |id, version, _| {
                                 self.check_primary_read(cancellation)?;
+                                if through.is_some_and(|end| id > end) {
+                                    return Ok(false);
+                                }
                                 page.push((id.to_owned(), version));
                                 Ok(page.len() < ROWS)
                             },
@@ -480,6 +512,17 @@ impl DocumentSource for GenerationDocumentSource<'_> {
         mut lend: impl FnMut(&str) -> Result<()>,
     ) -> ReadResult<bool, Self::Failure> {
         self.visit_selected_headers(cancellation, |id, _| Ok(lend(id)?))
+    }
+
+    #[cfg(feature = "learned-scan")]
+    fn visit_primary_window(
+        &self,
+        after: Option<&str>,
+        through: &str,
+        cancellation: &QueryCancellation,
+        lend: impl FnMut(&str, u64) -> ReadResult<(), Self::Failure>,
+    ) -> ReadResult<bool, Self::Failure> {
+        self.visit_selected_range(after, Some(through), cancellation, lend)
     }
 
     fn has_ordered_unique_source(&self) -> bool {
@@ -688,9 +731,11 @@ impl DocumentSource for GenerationDocumentSource<'_> {
         let Some(selection) = self.generation.application_selection.get() else {
             return Ok(None);
         };
+        let shared = self.directory_reader();
         let selected = selection
             .with_text_records(
-                self.directory_reader(),
+                // The loan checks that this reader pins the same selection.
+                shared,
                 state,
                 |tree, source, manifest, memory| {
                     if let Err(stopped) = stop.check() {
@@ -702,7 +747,10 @@ impl DocumentSource for GenerationDocumentSource<'_> {
                         .as_ref()
                         .map(|(space, records)| {
                             kasumi_store::ordered_pages::TreeReader::new(
-                                source, space, *records, None,
+                                source,
+                                space,
+                                *records,
+                                text_directory_pages(shared, source),
                             )
                         })
                         .transpose()?;

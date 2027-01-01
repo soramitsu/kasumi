@@ -1,0 +1,81 @@
+CANDIDATE v5 FOR THE COMPILER OF THE PORT, built and qualified 2026-12-24 02:12-02:45 JST by the compiler steward.
+NOT ADOPTED. v3 (frozen-compiler-v3.txt) stays the compiler of record until the coordinator decides.
+Nothing was changed in the Makoto checkout, in a regenerate.py or in a generated file of the live Kasumi tree.
+
+W = /private/tmp/claude-501/s/929253801893/scratchpad/compiler5   (scratch, a reboot can clear it)
+Scripts, summaries and the diff: qualification-1543acad/ beside this file.
+
+WHAT IT IS
+Base     1543acadd6cd0a7fe8129739a8278625fcecfb2bf17dffda48a0a9f1eb91678f (std-uint-and-bigint; holds 0004, 0005 and 0005a as 78e31657, and the merge of origin/master 7e00a647)
+Patches  in order, reviewed, uncommitted in the Makoto working tree (landing-1543acad.txt):
+70b92cf60beec07d0699628ecdd348b1b8e3806aeaf76172ac4e452c2c6960f2  patches/tie-load/0006-load-the-tail-word-only-on-a-tie.patch
+0b6576f8acfeebaceccba59a3db5519bf3f9c8cb0bd0dff6e0b5b368c19d867c  review-0006/0006a-late-words-of-every-type.patch
+0f33078ffc4611ba200dc8f12a9ef901843e2255692b9277133bad65c85842a1  patches/clear-registers/0007-omit-cleared-functions-from-inline-rust.patch
+Tree     W/src: git archive of the base plus the patches, not the working tree. Equal to the coordinator's landing2/src. The seven touched
+         paths equal the live working tree (compared before the build and again at 02:44).
+Binaries W/v5/kamotsu   493d1d2d1505ef593477e6106032a6718c6d323d373096b80469bbeec0a650e0
+         W/v5/makotoc   37adf45d414707fcaa27b63f2d9d085e47852008d4bb26af9b6703a8457c83f3
+Build fingerprint (kamotsu --version) sha256:b89bcf1662ad180f3821907fff22a466f1e88b27f490f44f29d02362e1fb5c59
+Tools    rustc 1.95.0 (59807616e 2026-04-14), cargo 1.95.0 (f2d3ce0bd 2026-03-21), Apple clang 21.0.0 (clang-2100.4.1.1)
+
+HOW TO REBUILD
+git archive 1543acad, git apply 0006, 0006a, 0007, then with a private CARGO_TARGET_DIR
+cargo build --release --locked --offline -p kamotsu -p makotoc
+The binaries contain the path of the source tree. A second build in W/src gave the same two hashes. A build of an equal tree
+in another directory gave other hashes (kamotsu ddad1f59..., makotoc 8af45f3d...) and the same build fingerprint. So compare the
+fingerprint, not the file hash, when the path differs. (That only the path causes the difference is inferred.)
+
+KASUMI REGENERATION (private copies of the live tree of 02:16:27; its 454 files below crates/*/makoto still equalled the live ones at 02:44)
+Each package's own regenerate.py main, unchanged, through W/kregen.py, which also keeps the release artefacts. Private XDG_CACHE_HOME for each package.
+33 packages: kasumi-query 31, kasumi-store pages, kasumi-kv directory. There is no other crates/*/makoto.
+  run                      byte for byte   obligations  examples  native agree  mutation controls
+  v3, no --write           33 of 33        8714         1160      1160          382
+  v5, no --write           32 of 33        8714         1160      1160          382
+  v5, --write              33 of 33 pass   8714         1160      1160          382
+
+What changes if v5 becomes the compiler of record:
+  item                                              packages   kind             cause
+  crates/kasumi-query/makoto/words/inline.rs        words      generated Rust   patch 0006: one new entry, lazy_ordering_makoto_6kasumi_5words_pair (9 lines
+                                                                                added, #[allow(dead_code)], none removed or changed)
+                                                                                8f1414a8... -> a2aaf661417019429fa6ec8c2f0dcff605058c885c622912b411f0c295a5a9c2
+  generated C, headers, all other inline.rs         none       -                -
+  build digests in Ofuda and Kamotsu.lock           all 33     metadata         digest of the compiler sources (99f1e2f1... -> b89bcf16...); any source change moves it
+  base in Ofuda and each evidence object            all 33     metadata         computed from that digest (read in native_proof/mod.rs, fn base)
+In all 8714 evidence objects only `base` differs. Goals, weights, proof profiles, Core digests and the digests of the released artefacts are the same.
+None of these Ofuda, lock and evidence files is checked in, so the only checked-in file that changes is words/inline.rs.
+The new file compiles alone with rustc 1.95.0, edition 2024, -D warnings (dead_code allowed).
+
+What the merge changed in the compiler, from the sources (v3 tree against v5 tree, crates/ without tests):
+  native_proof: two new proof rules, makoto-linear/4-signed-ranges/1 and 4-offset-frames/1 (c3b5cb81). No Kasumi proof uses them:
+    the profiles are 758 makoto-linear/3 and 7956 makoto-linear/4 with v3 and with v5.
+  kamotsu learn: --warm-start and changes to data, fit and benchmark code (1543acad). The learned package `model` comes out the same.
+  sources/objects.rs: reads the export tables of libraries/sources.toml (b8c2f7a0). No effect here.
+  makoto-cgen and std: nothing but 0006 and 0007.
+
+Counting: the earlier record says 347 controls for 32 packages (qualification-2388a218.txt). Now `pages` has 19 instead of 17 and `directory` (33) is new.
+Count the text "Negative control passed", not lines: threads can write two on one line. The regen-*.summary.txt files count lines and are up to 4 too low.
+
+TESTS on W/src (cargo test --locked --offline; debug profile without debug info, CARGO_INCREMENTAL=0; load average 67 to 217; passed/failed/ignored)
+  kamotsu, all 87 integration-test files     757/3/143     (2388a218 + 0004 + 0005: 86 files, 752/3/143; only learn 179 -> 183 and the new word_order 1 differ)
+  kamotsu unit tests (--lib --bins)          717/0/7       (not run for v3)
+  makoto-cgen, complete                      305/0/1       (landing-1543acad.txt says 306; its own parts add up to 305)
+  makotoc, complete                          17/0/1
+Failing set, the same three tests as on the older base; nothing new, so plain HEAD without the patches was not built:
+  services_digests   s2_22_the_01_suite_keeps_its_core_digests: libraries/norito gives a0aa3f8f..., the test expects f578fa16...
+  uint_arithmetic    uint_callers_can_use_the_integer_meaning, uint_division_proofs_reject_wrong_carries_and_guards: the unoptimized kamotsu
+                     overflows the stack in Exact::visit (crash reports 2026-12-24-022852 and -023011). With RUST_MIN_STACK=16777216 4/0/0.
+                     In the release profile 4/0/0.
+That these also fail on plain HEAD is inferred: they failed the same way on 2388a218 without patches, and 0006, 0006a and 0007 change only makoto-cgen, tests and the specification.
+
+ACCEPTANCE, default seeds
+  review-0006/accept.sh (without --base)     exit 0, 0 failed: 132 positive, 124 near, 5 still; 88,119,576 cases at each of opt-level 0 and 3; 8,800 interpreter cases
+  review-0005 accept.sh (seeds 710, 711)     exit 0, 8 of 8 PASS, 0 bad functions; ran from a copy of the reviewer's tool directory, base = the reviewer's driver binary
+  clear-registers reproducer                 PASS: inline definitions u_pair and u_scalar only, 9 of 9 C exports present. Control on the v3 tree without 0007:
+                                             9 inline definitions, 7 of them reach a marked function, so the check can fail.
+
+NOT RUN
+  The proof audits of AGENTS.md (formal/lean/audit), although the merge changed the prover; ignored tests (143 + 7 + 1 + 1);
+  a build, test or benchmark of Kasumi with the new inline.rs; the Kasumi binding change that would call the new entry; crates other than
+  kamotsu, makoto-cgen and makotoc; accept.sh --full and --base for 0006; Linux, Windows, big-endian targets.
+
+TO ADOPT (the coordinator's decision): regenerate `words` with v5 (regenerate.py --words --write), and name v5 in the documents that name v3.

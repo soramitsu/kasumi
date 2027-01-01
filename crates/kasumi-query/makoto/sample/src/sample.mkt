@@ -1,0 +1,15 @@
+pub fn start(matched: u64) -> u8 {
+    if matched > 8 { 1 } else { 0 }
+}
+
+// Zero disables sampling. A positive result includes the new seed.
+pub fn record(len: u64, run: u64) -> u64 {
+    if run > 1 || len >= 8 {
+        return 0;
+    }
+    len + 1
+}
+
+pub fn full(len: u64) -> u8 {
+    if len == 8 { 1 } else { 0 }
+}

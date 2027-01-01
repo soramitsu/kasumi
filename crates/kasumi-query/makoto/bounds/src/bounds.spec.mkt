@@ -1,0 +1,36 @@
+fn choose(n: u64) -> u128
+    ensures n == 0 ==> result == 0;
+
+pub fn pairs(n: u64, high: &mut u64) -> u64
+    ensures n <= 1 ==> high == 0 && result == 0;
+example pairs(0, 5 => 0) == 0;
+example pairs(1, 5 => 0) == 0;
+example pairs(2, 5 => 0) == 1;
+example pairs(1, 5 => 0) != 1;
+example pairs(32, 5 => 0) == 496;
+example pairs(18446744073709551615, 0 => 9223372036854775806) == 9223372036854775809;
+
+fn times(a: u64, b: u64) -> u64;
+
+fn floor_sub(a: u64, b: u64) -> u64
+    ensures a <= b ==> result == 0
+    ensures a > b ==> result + b == a;
+
+fn ceiling(size: u64, extra: u64) -> u64
+    ensures extra == 0 || size == u64::MAX ==> result == size
+    ensures extra != 0 && size < u64::MAX ==> result == size + 1;
+
+pub fn whole(rows: u64, values: u64, maximum: u64, hi: u64, lo: u64, upper: &mut u64) -> u64
+    ensures values == 0 ==> upper == maximum
+    ensures upper == maximum || result <= upper <= result + 1;
+example whole(0, 0, 0, 0, 0, 99 => 0) == 1;
+example whole(30, 3, 10, 0, 135, 0 => 10) == 10;
+example whole(30, 3, 12, 0, 135, 0 => 10) == 10;
+example whole(31, 3, 12, 0, 145, 0 => 11) == 10;
+example whole(30, 3, 12, 0, 136, 0 => 12) == 6;
+example whole(30, 3, 12, 1, 135, 0 => 12) == 6;
+example whole(4096, 128, 33, 0, 63489, 0 => 33) == 1;
+example whole(4096, 128, 40, 0, 63488, 0 => 32) == 32;
+example whole(4100, 128, 41, 0, 63616, 0 => 33) == 32;
+example whole(18446744073709551615, 18446744073709551615, 18446744073709551615, 0, 0, 0 => 1) == 1;
+example whole(30, 3, 12, 0, 135, 0 => 10) != 8;

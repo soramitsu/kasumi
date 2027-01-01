@@ -14,7 +14,7 @@ async fn native_pool_replays_uncertain_batches_and_never_moves_historical_pages(
         rcgen::KeyUsagePurpose::KeyCertSign,
         rcgen::KeyUsagePurpose::DigitalSignature,
     ];
-    let key = rcgen::KeyPair::generate().unwrap();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
     let ca = params.self_signed(&key).unwrap().pem().into_bytes();
     let issuer = rcgen::Issuer::new(params, key);
     let identity = || {
@@ -24,7 +24,7 @@ async fn native_pool_replays_uncertain_batches_and_never_moves_historical_pages(
             rcgen::ExtendedKeyUsagePurpose::ServerAuth,
         ];
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = params.signed_by(&key, &issuer).unwrap();
         TlsIdentity::from_pem(certificate.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap()
     };

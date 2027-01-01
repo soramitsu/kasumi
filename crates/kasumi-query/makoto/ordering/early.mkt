@@ -1,0 +1,80 @@
+// Constant policies use cut 0 to always accept and 17 to always veto.
+// The full audit checks the same decision with all 16 observations.
+fn order_vote(x: [u32; 16]) -> u32 {
+    let model = thresholds();
+    let w = x[0] as usize;
+    if w >= 8 {
+        return 0;
+    }
+    let rule = model[w];
+    if x[11] >= rule[0] { 8u32 } else { 0u32 }
+}
+fn blind_vote(x: [u32; 16]) -> u32 {
+    let model = constants();
+    let w = x[0] as usize;
+    if w >= 8 {
+        return 0;
+    }
+    let rule = model[w];
+    if rule[0] == 0 { 8u32 } else { 0u32 }
+}
+// Return one vote encoded as 8 or 0 and the number of ID pairs read.
+// Stop at the first prefix that determines the threshold comparison.
+fn shortcut(a: &[[u64; 50000]], b: &[[u64; 50000]], cuts: [usize; 8], info: [u32; 8]) -> [u32; 2]
+    requires a.len() == 4 && b.len() == 4
+{
+    let model = thresholds();
+    let w = info[0] as usize;
+    let d = info[6] as usize;
+    if w >= 8 || d >= 4 {
+        return [0, 0];
+    }
+    let rule = model[w];
+    let cut = rule[0];
+    if cut == 0 {
+        return [8, 0];
+    }
+    if cut > 16 {
+        return [0, 0];
+    }
+    short_slice(&a, &b, d, cuts[2 * d], cuts[2 * d + 1], cut)
+}
+fn short_slice(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    d: usize,
+    start: usize,
+    stop: usize,
+    cut: u32,
+) -> [u32; 2]
+    requires a.len() == 4 && b.len() == 4 && d < 4
+{
+    if stop > 100000 || start >= stop || stop - start <= 256 {
+        return [0, 0];
+    }
+    let width = stop - start - 256;
+    let mut count = 0u32;
+    let mut j = 0usize;
+    while j < 16
+        invariant j <= 16
+        decreases 16 - j
+    {
+        let at = start +% ((2 * j + 1) *% width) / 32;
+        if at >= 99744 {
+            return [0, 0];
+        }
+        let x = posting_get(&a[d], &b[d], at) as% u32;
+        let y = posting_get(&a[d], &b[d], at + 1) as% u32;
+        if x / 1024 != y / 1024 {
+            count = count +% 1;
+        }
+        j = j + 1;
+        if count >= cut {
+            return [8, j as u32];
+        }
+        if count +% ((16 - j) as u32) < cut {
+            return [0, j as u32];
+        }
+    }
+    [0, 16]
+}

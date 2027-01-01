@@ -62,6 +62,13 @@ impl QueryCancellation {
     }
 }
 
+/// The checks that a token of `after_checks` still allows, if it is one.
+#[cfg(all(test, feature = "makoto-topk"))]
+pub(crate) fn checks_left(token: &QueryCancellation) -> Option<usize> {
+    let limited = token.0.limit_checks.load(Ordering::Relaxed);
+    limited.then(|| token.0.checks_left.load(Ordering::Relaxed))
+}
+
 /// In-place bottom-up heapsort with cancellation before every comparison.
 /// Each sift follows the larger child down to a leaf, one comparison per
 /// level, then climbs back to where the sifted item belongs, which is nearly

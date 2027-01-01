@@ -1,0 +1,91 @@
+fn ties() -> bool {
+    let mut mask = 0u32;
+    while mask < 256
+        invariant mask <= 256
+        decreases 256 - mask
+    {
+        let mut v = [1u64; 8];
+        let mut best = 0usize;
+        let mut k = 8usize;
+        while k > 0
+            invariant k <= 8
+            decreases k
+        {
+            k = k - 1;
+            if ((mask >> (k as u32)) & 1) == 1 {
+                v[k] = 0;
+                best = k;
+            }
+        }
+        if routing::pick(v) != best {
+            return false;
+        }
+        mask = mask + 1;
+    }
+    true
+}
+
+// Recover a linear model from intercepts and single coordinates.
+// Six large outliers affect only the intercept-only observations.
+fn recover() -> bool {
+    let x0 = [100000u32, 0, 0, 0, 0, 0, 0, 0];
+    let mut x = [x0; 96];
+    let mut y = [2000u64; 96];
+    let mut i = 0usize;
+    while i < 96
+        invariant i <= 96
+        decreases 96 - i
+    {
+        if i < 6 {
+            y[i] = 1000000000;
+        }
+        if i >= 54 {
+            let k = 1 + (i - 54) % 7;
+            x[i][k] = 100000;
+            y[i] = 2000 + 100 * (k as u64);
+        }
+        i = i + 1;
+    }
+    let w = routing::fit(&x, &y);
+    if w != [2000u64, 100, 200, 300, 400, 500, 600, 700] {
+        return false;
+    }
+    let query = [100000u32, 400000, 100000, 0, 0, 0, 0, 50000];
+    if routing::cost(w, query) != 2950 {
+        return false;
+    }
+    let invalid = [0u64; 8];
+    if routing::fit(&x, &y[0..95]) != invalid {
+        return false;
+    }
+    y[1] = 0;
+    if routing::fit(&x, &y) != invalid {
+        return false;
+    }
+    y[1] = 1;
+    x[1][1] = 400001;
+    routing::fit(&x, &y) == invalid && routing::cost(w, x[1]) == 32000000001
+}
+
+fn main() -> u8
+    uses io
+{
+    if !ties() {
+        return 1;
+    }
+    if !recover() {
+        return 2;
+    }
+    let x = [100000u32, 400000, 400000, 400000, 400000, 400000, 400000, 400000];
+    if routing::cost([1000000000u64; 8], x) != 29000000000 {
+        return 3;
+    }
+    if routing::cost([1000000001u64; 8], x) != 32000000001 {
+        return 4;
+    }
+    print_str(
+        "Passed 256 tie patterns, 96-row model recovery, mixed inference, input limits and rejection.",
+    );
+    println();
+    0
+}

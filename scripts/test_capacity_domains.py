@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -439,6 +440,96 @@ def replay(facts):
     return operations
 
 
+class CompactionWorkloadTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.fixture = Fixture(directory.name)
+        self.plan = self.fixture.plan
+        self.plan["churn"].update(rounds=64, compaction_rounds=192)
+        write_json(self.fixture.plan_path, self.plan)
+
+    def test_extended_plan_requires_full_snapshot_budget_and_a_bounded_integer(self):
+        for rounds in (65, 192):
+            self.plan["churn"]["compaction_rounds"] = rounds
+            self.assertEqual(standalone.check_plan(self.plan), self.fixture.corpus)
+        for change in ({"rounds": 63}, {"rounds": 65}, {"extra": 1},
+                       *({"compaction_rounds": n} for n in (None, True, 64, 65.0, 193))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                standalone.check_plan(dict(self.plan, churn={**self.plan["churn"], **change}))
+
+    def test_active_cycle_at_round_64_needs_another_full_write_wave_and_replay(self):
+        product = self.fixture.product
+        initial = product.metrics()
+        product.cycle += 1
+        product.reclaimed += 1
+        complete = product.metrics()
+        active = complete.replace(b'phase="idle"} 1', b'phase="idle"} 0')
+        samples = iter([initial] + [active] * 64)
+        with mock.patch.object(product, "metrics", side_effect=lambda: next(samples, complete)):
+            facts = self.fixture.record()
+        self.assertEqual(replay(facts), cap.OPERATIONS)
+        receipts = facts["receipts"]
+        steps = [step for step in receipts if step.startswith("compaction-churn-")]
+        self.assertEqual(len(steps), 65)
+        self.assertIn("compaction-metrics-65", receipts)
+        log = facts["custody"] / "services" / (steps[-1] + ".log")
+        lines = log.read_bytes().splitlines(keepends=True)
+        self.assertEqual([json.loads(line)["id"] for line in lines], list(range(16000, 16250)))
+        entry = facts["report"]["details"]["operations"]["compaction"]
+        self.assertEqual((entry["round_limit"], entry["rounds_completed"]), (192, 65))
+        for key in ("round_limit", "rounds_completed"):
+            with mock.patch.dict(entry, {key: 66}), self.assertRaisesRegex(ValueError, key):
+                replay(facts)
+        log.write_bytes(b"".join(lines[:-1]))
+        with self.assertRaisesRegex(ValueError, "session replies"):
+            replay(facts)
+
+    def test_extended_ha_needs_all_voters_in_the_same_observation(self):
+        fixture = self.fixture
+        self.plan["churn"]["compaction_rounds"] = 65
+        io = fixture.recorder
+        io.start({})
+        driver = cap.Corpus(io, fixture.corpus, fixture.profiles["data"], INCARNATION)
+        before = fixture.product.metrics()
+        fixture.product.cycle += 1
+        fixture.product.reclaimed += 1
+        after = fixture.product.metrics()
+        # Every voter qualifies in some wave, but never all three at once.
+        samples = [before] * 3 + [after, after, before] * 64 + [before, after, after]
+        observers = {"1": "/first", "2": "/second", "3": "/third"}
+        with mock.patch.object(fixture.product, "metrics", side_effect=samples), \
+                mock.patch.object(driver, "verify_and_finish") as verify, mock.patch.object(cap, "churn") as churn:
+            with self.assertRaisesRegex(ValueError, "not every data voter"):
+                driver.snapshot_and_compact(self.plan, "attempt-1", 1, lambda _: {"raft_snapshot_index": 1},
+                                            observers=observers)
+        self.assertEqual(churn.call_count, 65)
+        verify.assert_called_once_with("snapshot")
+        self.assertIn("compaction-metrics-65-3", io.receipts)
+
+    def test_original_and_extended_plans_both_fail_at_their_write_bound(self):
+        for extended, limit in ((False, 64), (True, 65)):
+            with self.subTest(extended=extended), tempfile.TemporaryDirectory() as directory:
+                fixture = Fixture(directory)
+                fixture.plan["churn"]["rounds"] = 64
+                if extended:
+                    fixture.plan["churn"]["compaction_rounds"] = limit
+                write_json(fixture.plan_path, fixture.plan)
+                with mock.patch.object(fixture.product, "metrics", return_value=fixture.product.metrics()):
+                    with self.assertRaisesRegex(ValueError, "no complete compaction cycle"):
+                        fixture.record()
+                steps = [step for step in fixture.recorder.receipts if step.startswith("compaction-churn-")]
+                self.assertEqual(len(steps), limit)
+
+    def test_extended_compaction_does_not_give_snapshot_an_extra_round(self):
+        product = self.fixture.product
+        with mock.patch.object(product, "status", return_value=product.status()):
+            with self.assertRaisesRegex(ValueError, "no snapshot publication"):
+                self.fixture.record()
+        steps = [step for step in self.fixture.recorder.receipts if step.startswith("snapshot-churn-")]
+        self.assertEqual(len(steps), 64)
+
+
 class GeneratorTests(unittest.TestCase):
     def test_snapshot_limit_rejects_impossible_capacity_corpus(self):
         corpus = {"documents": 98400, "document_bytes": 32768}
@@ -527,6 +618,148 @@ class LimitAndOutputTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cap.project(rows, 1.0, 3.0, ["n", "other"])
 
+    def test_projection_keeps_stopped_disk_peaks_and_requires_two_distinct_live_rows(self):
+        def sample(elapsed, rss):
+            return {"elapsed_seconds": elapsed, "disk": {"n": {"persistent_bytes": 100,
+                                                              "scratch_bytes": 50 if not rss else 5}},
+                    "processes": [{"node": "n", "rss_bytes": size} for size in rss]}
+
+        stopped = sample(2.0, [])
+        live = sample(1.0, [12, 17])
+        for rows in ([stopped, sample(3.0, [])], [live, stopped], [live, sample(3.0, [0])], [live, live]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "two live RSS"):
+                cap.project(rows, 1.0, 3.0, ["n"])
+        projected = cap.project([live, stopped, sample(3.0, [9])], 1.0, 3.0, ["n"])
+        self.assertEqual([row["rss_bytes"] for row in projected], [17, 0, 9])
+        self.assertEqual(projected[1]["allocated_disk_bytes"], 150)
+        with self.assertRaisesRegex(ValueError, "maintenance_workspace_bytes"):
+            cap.within_limits(projected, {"maintenance_workspace_bytes": 49})
+
+    def test_boundary_follows_measured_ha_servers_through_replacement(self):
+        first = {"name": "data-0001", "node": "data", "rss_bytes": 12}
+        old = {"name": "old-0002", "node": "old", "rss_bytes": 17}
+        new = {"name": "new-0003", "node": "new", "rss_bytes": 19}
+        active = {"data-0001": "data", "new-0003": "new"}
+        cap.check_boundary_sample({"processes": [first, old]}, {"data-0001": "data", "old-0002": "old"})
+        cap.check_boundary_sample({"processes": [first, new]}, active)
+        for processes in ([first], [first, old], [first, first, new], [first, {**new, "rss_bytes": 0}]):
+            with self.subTest(processes=processes), self.assertRaisesRegex(ValueError, "boundary"):
+                cap.check_boundary_sample({"processes": processes}, active)
+        disk = {node: {"persistent_bytes": 5, "scratch_bytes": 1} for node in ("data", "old", "new")}
+        rows = [{"elapsed_seconds": 1.0, "processes": [first, old], "disk": disk},
+                {"elapsed_seconds": 2.0, "processes": [first, new], "disk": disk}]
+        self.assertEqual([r["rss_bytes"] for r in cap.project(rows, 1.0, 2.0, list(disk))], [17, 19])
+
+    def test_anonymous_scratch_checks_ownership_aliases_and_descriptor_reuse(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            dev = root.stat().st_dev
+            target = str(root / "kasumi-scratch-fixture") + " (deleted)"
+            os = cap.os
+            with mock.patch.object(cap, "os", wraps=os) as filesystem:
+                filesystem.O_RDONLY = os.O_RDONLY
+                filesystem.O_DIRECTORY = os.O_DIRECTORY
+                filesystem.open.return_value = 17
+                filesystem.listdir.return_value = ["3", "4", "5", "6", "7", "8", "9", "10"]
+                filesystem.close.return_value = None
+                filesystem.readlink.side_effect = [target, target, target, target, target,
+                                                   target + ".named", target, target, target,
+                                                   "/outside (deleted)", FileNotFoundError()]
+                def file(ino, device=dev, links=0):
+                    return mock.Mock(st_ino=ino, st_dev=device, st_nlink=links, st_blocks=12, st_mode=0o100600)
+                # 3 and 4 alias one inode, 5 is replaced during the read,
+                # 6 is still linked, 7 is foreign, and 8 closes mid-sample.
+                filesystem.stat.side_effect = [file(3), file(3), file(5), file(6, links=1),
+                                               file(7, device=dev + 1), FileNotFoundError()]
+                self.assertEqual(cap.anonymous_scratch(71, root), {(dev, 3): 12 * 512})
+                filesystem.close.assert_called_once_with(17)
+                filesystem.listdir.side_effect = PermissionError()
+                with self.assertRaises(PermissionError):
+                    cap.anonymous_scratch(71, root)
+                self.assertEqual(filesystem.close.call_count, 2)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux scratch descriptor accounting")
+    def test_linux_sampler_counts_owned_unlinked_scratch_once_and_releases_closed_files(self):
+        with tempfile.TemporaryDirectory() as work:
+            scratch = Path(work) / "scratch"
+            scratch.mkdir()
+            log = Path(work) / "samples.jsonl"
+            sampler = cap.Sampler(log, iter([1.0, 2.0]).__next__, {"n": {"persistent": [], "scratch": str(scratch)}})
+            program = """
+import os, sys
+def opened(path, keep=False):
+    stream = open(path, 'xb')
+    if not keep:
+        os.unlink(path)
+    stream.write(b'x' * 65536)
+    stream.flush()
+    os.fsync(stream.fileno())
+    return stream
+hidden = opened('scratch/kasumi-scratch-hidden')
+duplicate = os.dup(hidden.fileno())
+other = opened('outside')
+named = opened('scratch/named', keep=True)
+print(os.fstat(hidden.fileno()).st_blocks * 512, flush=True)
+sys.stdin.readline()
+hidden.close()
+os.close(duplicate)
+print('closed', flush=True)
+sys.stdin.read()
+"""
+            with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-c", program], cwd=work, start_new_session=True,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                hidden = int(child.stdout.readline())
+                self.assertGreater(hidden, 0)
+                named = cap.allocated_bytes(scratch)
+                sampler.track("server", "n", child.pid, cap.gate_process.leader_identity(child.pid)["birth"])
+                sampler.sample(boundary=True)
+                child.stdin.write(b"close\n")
+                child.stdin.flush()
+                self.assertEqual(child.stdout.readline(), b"closed\n")
+                sampler.sample(boundary=True)
+                child.communicate(timeout=10)
+            self.assertEqual([r["disk"]["n"]["scratch_bytes"] for r in cap.raw_samples(log)], [named + hidden, named])
+
+    def test_sample_clock_precedes_a_disk_walk_that_outlives_the_server(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "samples.jsonl"
+            clock = mock.Mock(return_value=1.0)
+            sampler = cap.Sampler(path, clock, {"n": {"persistent": [], "scratch": work}})
+            sampler.track("server", "n", 42, "original")
+
+            def walk(_):
+                # The server drains at t=2 after RSS was collected.
+                clock.return_value = 3.0
+                return 123
+
+            with mock.patch.object(cap.gate_process, "leader_identity", return_value={"group": 42, "birth": "original"}), \
+                    mock.patch.object(cap, "resident_bytes", return_value=456), \
+                    mock.patch.object(cap, "anonymous_scratch", return_value={}), \
+                    mock.patch.object(cap, "allocated_bytes", side_effect=walk):
+                self.assertEqual(sampler.sample(), 1.0)
+            self.assertEqual(cap.raw_samples(path)[0]["processes"][0]["rss_bytes"], 456)
+
+    def test_sampler_observes_live_process_and_refuses_missing_identity_at_boundary(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "samples.jsonl"
+            sampler = cap.Sampler(path, iter([1.0, 2.0, 3.0, 4.0]).__next__,
+                                  {"n": {"persistent": [], "scratch": work}})
+            program = "import sys; print('ready', flush=True); sys.stdin.read()"
+            with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-c", program], start_new_session=True,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                self.assertEqual(child.stdout.readline(), b"ready\n")
+                birth = cap.gate_process.leader_identity(child.pid)["birth"]
+                sampler.track("server", "n", child.pid, birth)
+                sampler.sample(boundary=True)
+                sampler.sample(boundary=True)
+                child.communicate(timeout=10)
+            sampler.sample()
+            with self.assertRaisesRegex(ValueError, "boundary"):
+                sampler.sample(boundary=True)
+            rows = cap.raw_samples(path)
+            self.assertTrue(all(row["processes"][0]["rss_bytes"] > 0 for row in rows[:2]))
+            self.assertEqual([row["processes"] for row in rows[2:]], [[], []])
+
     def test_pressure_replies_accept_exact_bodies_or_the_capacity_refusal_only(self):
         corpus = {"run_id": RUN_ID, "seed_sha256": "12" * 32, "collection": "capacity", "documents": 5,
                   "document_bytes": 256, "batch_documents": 1}
@@ -551,6 +784,41 @@ class LimitAndOutputTests(unittest.TestCase):
                 bad["document"]["result"]["snapshot"]["documents"][0]["document"]["version"] = 5
             with self.subTest(change=change), self.assertRaises(ValueError):
                 cap.pressure_reply(bad, request, corpus, INCARNATION, [3] * 5)
+
+    def test_compaction_and_pressure_sample_each_ha_member_in_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory)
+            io, profile = fixture.recorder, fixture.profiles["data"]
+            io.start({})
+            driver = cap.Corpus(io, fixture.corpus, profile, INCARNATION)
+            driver.measure()
+
+            def status(step):
+                return fixture.product.status()
+
+            corpus_index, _ = driver.load(fixture.plan, status)
+            observers = {"1": "/first", "2": "/second", "3": "/third"}
+            # Only the third voter still needs a second round of churn.
+            before = fixture.product.metrics()
+            fixture.product.cycle += 1
+            fixture.product.reclaimed += 1
+            after = fixture.product.metrics()
+            samples = [before] * 3 + [after, after, before] + [after] * 3
+            with mock.patch.object(fixture.product, "metrics", side_effect=samples):
+                driver.snapshot_and_compact(fixture.plan, "attempt-1", corpus_index, status, observers=observers)
+            self.assertEqual([step for step in io.receipts if step.startswith("compaction-metrics-")],
+                             [f"compaction-metrics-{i}-{member}" for i in range(3) for member in observers])
+            recorded = io.details["operations"]["compaction"]["storage"]
+            self.assertEqual(recorded["after"], dict.fromkeys(observers, cap.storage(cap.gauges(after.decode()), TENANT)))
+            driver.retained_read_pressure(fixture.plan, "attempt-1", {"read_retention_budget_bytes": 256},
+                                          observers=observers)
+            samples = io.details["operations"]["retained-read-pressure"]["observations"]
+            self.assertEqual([row["member"] for row in samples], list(observers) * 2)
+            commands = {step: receipt["record"]["command"] for step, receipt in io.receipts.items()
+                        if step.startswith("pressure-metrics-")}
+            self.assertEqual(commands, {f"pressure-metrics-{i}-{member}": [io.paths["kasumictl"], "--profile",
+                                                                          path, "metrics"]
+                                        for i in range(2) for member, path in observers.items()})
 
     def test_checkpoint_must_be_verified_complete_and_cover_the_corpus(self):
         session = str(uuid.UUID(int=9))
@@ -760,6 +1028,12 @@ class HARecoveryTests(unittest.TestCase):
             initial = cap.backup_session(io, "filesystem-backup", "disk", "/kasumid", "/source-operator", TENANT, INCARNATION, 20)
             self.assertEqual(ha.recover_and_verify(io, plan, RUN_ID, TENANT, INCARNATION, initial, "/status",
                                                    {"/target-node": "target"}, controls, native, verify), ["target"])
+            # Replay checks strict chronological order. The S3 backup belongs
+            # to the first recovered generation, after replacement and restore.
+            self.assertEqual(cap.HA_OPERATIONS[:6], ("snapshot", "compaction", "restart", "filesystem-backup",
+                                                      "retained-read-pressure", "follower-replacement"))
+            self.assertEqual(io.mark.call_args_list, [mock.call(op, edge) for op in cap.HA_OPERATIONS[6:]
+                                                      for edge in ("started", "finished")])
             self.assertEqual(backups, [("/source-operator", "disk"),
                                        (str(Path(work) / "ops/filesystem-restore/operator-11.json"), "objects")])
             fs_verify, s3_verify = (verify.call_args_list[i].args[1] for i in [0, 2])
@@ -840,6 +1114,8 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(details["operations"]["retained-read-pressure"]["readers"],
                          {"pressure-reader-0": {"served": 2, "refused": 0},
                           "pressure-reader-1": {"served": 2, "refused": 0}})
+        for sample in details["operations"]["retained-read-pressure"]["observations"]:
+            self.assertEqual(set(sample), {"reserved_bytes", "storage"})
         self.assertEqual([p["id"] for p in self.facts["report"]["processes"]][:3],
                          ["measure-corpus", "node-0001", "renewal-control-0002"])
         renewals = [entry["record"] for entry in self.facts["receipts"].values()
@@ -852,11 +1128,29 @@ class ReplayTests(unittest.TestCase):
     def test_gate_details_lift_the_original_measurement_and_operations(self):
         report = self.facts["custody"] / "report.json"
         write_json(report, self.facts["report"])
-        details = cap.gate_details(self.facts["custody"], report, cap.OPERATIONS)
+        details = standalone.gate_details(self.facts["custody"], report)
         self.assertEqual(details["corpus"]["compression"]["log"]["path"], "measure/events.jsonl")
         self.assertEqual([op["id"] for op in details["operations"]], list(cap.OPERATIONS))
         self.assertEqual(details["operations"][0]["verification"]["path"], "ops/snapshot/driver/events.jsonl")
         self.assertEqual(details["operations"][0]["limits"]["maintenance_workspace_bytes"], 256)
+
+    def test_standalone_gate_checks_topology_and_replayed_details(self):
+        root, report = self.facts["custody"], self.facts["report"]
+        report.update(target=cap.REFERENCE, invocation={"parameters": cap.PARAMETERS})
+        self.facts["evidence"] = "report.json"
+        path = write_json(root / "report.json", report)
+        domain = {"id": standalone.KIND + ":" + cap.REFERENCE, "topology": [], "artifacts": {},
+                  "details": standalone.gate_details(root, path)}
+        candidates = {cap.REFERENCE: {"primary": {"functional": {"sha256": report["details"]["functional_sha256"]}}}}
+        with (mock.patch.object(cap.domain_run, "verify_run", return_value=self.facts) as verify,
+              mock.patch.object(cap, "admitted_digests", return_value=report["details"]["digests"])):
+            self.assertEqual(standalone.verify_domain(root, domain, {}, {}, {}, candidates), "report.json")
+            self.assertEqual(verify.call_args.args[-3:], (standalone.KIND, standalone.RUNNER, (cap.LIBRARY,)))
+            with self.assertRaisesRegex(ValueError, "topology"):
+                standalone.verify_domain(root, {**domain, "topology": ["extra"]}, {}, {}, {}, candidates)
+            domain["details"]["operations"].reverse()
+            with self.assertRaisesRegex(ValueError, "gate details differ"):
+                standalone.verify_domain(root, domain, {}, {}, {}, candidates)
 
     def test_changed_snapshot_observation_is_rejected(self):
         step = "snapshot-status-1"
@@ -883,6 +1177,15 @@ class ReplayTests(unittest.TestCase):
         extra["report"]["processes"].append(copy.deepcopy(extra["report"]["processes"][0]))
         self.rejected(extra)
 
+    def test_trailing_null_is_not_the_end_of_a_replay_stream(self):
+        for name in ("processes", "topology", "configurations", "stops"):
+            with self.subTest(stream=name):
+                extra = copy.deepcopy(self.facts)
+                report = extra["report"]
+                (report["details"] if name == "stops" else report)[name].append(None)
+                with self.assertRaisesRegex(ValueError, "unreplayed"):
+                    replay(extra)
+
     def test_other_executable_bytes_are_rejected(self):
         self.facts["receipts"]["load"]["record"]["executable"]["sha256"] = "0" * 64
         self.rejected()
@@ -899,6 +1202,23 @@ class ReplayTests(unittest.TestCase):
         entry = self.facts["report"]["details"]["operations"]["compaction"]
         entry["resources"] = owned.ref(self.facts["custody"], self.facts["custody"] / entry["resources"]["path"])
         self.rejected()
+
+    def test_restore_command_cannot_substitute_for_reopened_server_sample(self):
+        details = self.facts["report"]["details"]
+        entry = details["operations"]["s3-restore"]
+        path = self.facts["custody"] / details["samples"]["path"]
+        rows = cap.raw_samples(path)
+        reopened, = [row for row in rows if row["elapsed_seconds"] == entry["finished"]]
+        reopened["processes"] = []
+        path.write_bytes(b"".join(cap.canonical(row) + b"\n" for row in rows))
+        details["samples"] = owned.ref(self.facts["custody"], path)
+        # The original server and the stopped restore command still give two live rows.
+        projected = cap.project(rows, entry["started"], entry["finished"], ["node"])
+        result = self.facts["custody"] / entry["resources"]["path"]
+        result.write_bytes(cap.projection_bytes(projected))
+        entry["resources"] = owned.ref(self.facts["custody"], result)
+        with self.assertRaisesRegex(ValueError, "boundary lacks live RSS"):
+            replay(self.facts)
 
     def test_sample_naming_another_process_is_rejected(self):
         path = self.facts["custody"] / "resources" / "samples.jsonl"
@@ -946,6 +1266,16 @@ class ReplayTests(unittest.TestCase):
         path = self.facts["custody"] / "ops" / "restart" / "driver" / "events.jsonl"
         path.write_bytes(path.read_bytes().replace(b'"mode":"verify"', b'"mode":"load"'))
         self.rejected()
+
+    def test_completed_load_still_requires_every_batch_receipt(self):
+        root = self.facts["custody"]
+        path = root / "corpus-load/driver/events.jsonl"
+        rows = cap.journal(path)
+        rows.remove(next(row for row in reversed(rows) if row["event"] == "committed"))
+        path.write_bytes(b"".join(cap.canonical(row) + b"\n" for row in rows))
+        self.facts["report"]["details"]["driver"]["load"]["events"] = owned.ref(root, path)
+        with self.assertRaisesRegex(ValueError, "missing original corpus mutation receipts"):
+            replay(self.facts)
 
     def test_resource_row_above_its_admitted_limit_fails_the_run(self):
         rows = [{"elapsed_seconds": 1.0, "rss_bytes": 5, "allocated_disk_bytes": 1, "maintenance_workspace_bytes": 1}]

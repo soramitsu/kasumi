@@ -4,6 +4,31 @@
 use super::*;
 use crate::mutation_receipt::{Absent, Lookup, Pending, Row, View};
 
+/// One pass over a batch, with a fixed action and immutable state and caller.
+/// Only equal collection names can reuse the last successful policy decision.
+/// Keep checking the credential resource on every item, including repeats.
+pub(super) fn collection_authorizer<'a>(
+    state: &'a TenantState,
+    context: &'a RequestContext,
+    action: Action,
+) -> impl FnMut(&'a str) -> Result<()> {
+    let mut last = None;
+    #[cfg(test)]
+    let full_scan = policy_tests::FULL_SCAN.get();
+    move |collection| {
+        #[cfg(test)]
+        if full_scan {
+            last = None;
+        }
+        if last == Some(collection) {
+            return authorize_resource(state, context);
+        }
+        authorize_state(state, context, Some(collection), action)?;
+        last = Some(collection);
+        Ok(())
+    }
+}
+
 fn audit(command: &Command, state: &TenantState, outcome: &str) -> AuditEvent {
     AuditEvent {
         event_id: format!("{}:{}", state.incarnation, state.revision),
@@ -38,6 +63,7 @@ impl Permit {
         command: &Command,
         batch: &MutationBatch,
         applied: &crate::staged_terminal::AppliedIdentity,
+        key: String,
         digest: String,
     ) -> Result<Self> {
         let template = StoredReceipt {
@@ -52,9 +78,10 @@ impl Permit {
             collections: batch
                 .operations
                 .iter()
-                .map(|op| op.target().0.to_owned())
+                .map(|op| op.target().0)
                 .collect::<BTreeSet<_>>()
                 .into_iter()
+                .map(str::to_owned)
                 .collect(),
             outcome: Err(maximum_error()),
         };
@@ -65,13 +92,15 @@ impl Permit {
             .ok_or_else(|| Error::new(ErrorCode::QuotaExceeded, "receipt ordinal exhausted"))?;
         let mut row = Row {
             ordinal,
-            key: staged_digest(&(&template.scope.principal, &template.idempotency_key))?.0,
+            // Reuse the lookup key. Both outcomes still validate the
+            // row identity against its principal and idempotency key.
+            key,
             previous_sha256: state.mutation_receipt_head.sha256.clone(),
             applied: applied.clone(),
-            receipt: template.clone(),
+            receipt: template,
         };
         let rejected_bytes = row.validate(state).map_err(terminal_error)?;
-        row.receipt.outcome = Ok(WriteReceipt {
+        let success = WriteReceipt {
             revision: state.revision,
             versions: batch
                 .operations
@@ -81,8 +110,10 @@ impl Permit {
                     (document_path(collection, id), state.revision)
                 })
                 .collect(),
-        });
+        };
+        let rejection = std::mem::replace(&mut row.receipt.outcome, Ok(success));
         let maximum_row_bytes = rejected_bytes.max(row.validate(state).map_err(terminal_error)?);
+        row.receipt.outcome = rejection;
         let mut maximum_head = state.mutation_receipt_head.clone();
         maximum_head.count = ordinal;
         maximum_head.last_applied_revision = state.revision;
@@ -102,7 +133,7 @@ impl Permit {
         // and this maximum checked head dominates every possible final outcome.
         maximum_head.sha256 = "f".repeat(64);
         Ok(Self {
-            template,
+            template: row.receipt,
             maximum_row_bytes,
             maximum_head,
         })
@@ -160,19 +191,16 @@ impl TenantEngine {
                 .check_admitted_at(command.timestamp_ms)?;
             authorize_resource(state, &command.context)?;
             lifecycle::guard(state, &command.operation)?;
+            let mut authorize_write = collection_authorizer(state, &command.context, Action::Write);
             for mutation in &batch.operations {
-                authorize_state(
-                    state,
-                    &command.context,
-                    Some(mutation.target().0),
-                    Action::Write,
-                )?;
+                authorize_write(mutation.target().0)?;
             }
+            let mut authorize_read = collection_authorizer(state, &command.context, Action::Read);
             for assertion in &batch.read_set {
                 if let ReadAssertion::Document { collection, .. }
                 | ReadAssertion::Collection { collection, .. } = assertion
                 {
-                    authorize_state(state, &command.context, Some(collection), Action::Read)?;
+                    authorize_read(collection)?;
                 }
             }
             // Canonical permanent records have the same immutable per-operation
@@ -197,15 +225,18 @@ impl TenantEngine {
                 .prepare_mutation_observation(previous, command, revision, Err(error))
                 .map_err(Into::into);
         }
-        let (digest, lookup) = kasumi_store::ScratchOperationFailure::ordinary(|| {
-            let key = staged_digest(&(&command.context.principal, &batch.idempotency_key))?.0;
-            let digest = batch.digest()?;
-            let lookup = previous.receipts.lookup(&key)?;
-            if let Lookup::Found(row) = &lookup {
-                row.validate(state)?;
-            }
-            Ok((digest, lookup))
-        })?;
+        let (key, digest, batch_bytes, lookup) =
+            kasumi_store::ScratchOperationFailure::ordinary(|| {
+                let key = staged_digest(&(&command.context.principal, &batch.idempotency_key))?.0;
+                // The receipt digest already counts the exact JSON batch.
+                // Apply today's byte limit only after permanent replay lookup.
+                let (digest, batch_bytes) = staged_digest(batch)?;
+                let lookup = previous.receipts.lookup(&key)?;
+                if let Lookup::Found(row) = &lookup {
+                    row.validate(state)?;
+                }
+                Ok((key, digest, batch_bytes, lookup))
+            })?;
         let absent = match lookup {
             Lookup::Absent(absent) => absent,
             Lookup::Found(row) => {
@@ -230,7 +261,7 @@ impl TenantEngine {
         kasumi_store::ScratchOperationFailure::ordinary(|| {
             let mut reserved = state.clone();
             reserved.revision = revision;
-            let permit = match Permit::prepare(&reserved, command, batch, applied, digest) {
+            let permit = match Permit::prepare(&reserved, command, batch, applied, key, digest) {
                 Ok(permit) => permit,
                 Err(error) if error.code == ErrorCode::QuotaExceeded => {
                     return self.prepare_mutation_observation(
@@ -279,6 +310,7 @@ impl TenantEngine {
                 let receipt = apply_batch(
                     &mut next,
                     batch,
+                    batch_bytes,
                     revision,
                     command.timestamp_ms,
                     &previous.indexes,
@@ -296,7 +328,7 @@ impl TenantEngine {
             })();
             // Captured state/index disagreements are replica failures. They cannot
             // select a permanent rejection receipt or advance the text writer.
-            let attempt = match attempt {
+            let outcome = match attempt {
                 Err(ReadFailure::Source(error)) => return Err(error.0),
                 Err(ReadFailure::Query(error)) if error.code == ErrorCode::Corruption => {
                     return Err(error.into());
@@ -304,8 +336,7 @@ impl TenantEngine {
                 Err(ReadFailure::Query(error)) => Err(error),
                 Ok(receipt) => Ok(receipt),
             };
-            if let Ok(receipt) = attempt.as_ref() {
-                let outcome = Ok(receipt.clone());
+            if outcome.is_ok() {
                 let pending = permit.finalize(&owner, &absent, &mut next, &outcome, applied)?;
                 append_audit(&mut next, committed_audit)?;
                 let accounting = previous.snapshot_accounting.updated(
@@ -360,7 +391,7 @@ impl TenantEngine {
                     });
                 }
             }
-            let error = match attempt {
+            let error = match outcome {
                 Err(error) => error,
                 Ok(_) => Error::new(
                     ErrorCode::QuotaExceeded,
@@ -499,3 +530,7 @@ impl TenantEngine {
 #[cfg(test)]
 #[path = "mutation_apply_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mutation_policy_tests.rs"]
+mod policy_tests;

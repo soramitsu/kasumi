@@ -71,6 +71,34 @@ fn bounded_snapshot_requires_exact_trusted_leader_time_witness() {
     assert!(Expected::read(&inverted, &call).is_err());
 }
 #[test]
+fn snapshot_and_json_reads_share_admission_but_only_snapshots_bind_an_incarnation() {
+    let mut snapshot = options();
+    let limits = snapshot.limits;
+    let resources = ClientResources::new(limits.accounted_bytes().unwrap(), 1).unwrap();
+    snapshot.resources = resources.clone();
+    let json = JsonReadOptions {
+        resources: resources.clone(),
+        limits,
+        deadline: snapshot.deadline,
+    };
+    let call = snapshot.admit().unwrap();
+    assert_eq!(
+        call.expected_incarnation,
+        Some(snapshot.expected_incarnation)
+    );
+    assert!(json.admit().is_err());
+    drop(call);
+
+    let call = json.admit().unwrap();
+    assert_eq!(call.expected_incarnation, None);
+    assert!(snapshot.admit().is_err());
+    drop(call);
+    snapshot.expected_incarnation = uuid::Uuid::nil();
+    assert!(snapshot.admit().is_err());
+    assert_eq!(resources.usage(), ClientResourceUsage::default());
+}
+
+#[test]
 fn shared_response_retains_exact_original_reservation() {
     let mut options = options();
     options.resources = ClientResources::new(options.limits.accounted_bytes().unwrap(), 1).unwrap();
@@ -157,6 +185,86 @@ fn exact_points_scope_order_and_revision_are_checked_before_values() {
             .is_err()
     );
 }
+
+fn mixed_read(call: &Call) -> (Expected, String) {
+    let request = ReadSnapshotRequest {
+        documents: ["a", "missing", "b"]
+            .map(|id| DocumentKey {
+                collection: "docs".into(),
+                id: id.into(),
+            })
+            .to_vec(),
+        queries: vec![kasumi_types::QueryRequest::new("docs").limit(2)],
+        time_bounds: None,
+    };
+    let mut reply = response(call);
+    reply["collection_epochs"] = json!({"docs":3});
+    reply["documents"] = json!([
+        {"key":request.documents[0],"document":{"id":"a","version":3,"body":"x".repeat(8193)}},
+        {"key":request.documents[1],"document":null},
+        {"key":request.documents[2],"document":{"id":"b","version":2,"body":"\"\\\n💳"}}
+    ]);
+    // Keep the exact wire spelling of escaped keys and arbitrary-precision numbers.
+    let rows = r#"[
+        {"id":"first","version":3,"score":0.5,"body":{"\u0024serde_json::private::Number":"123"}},
+        {"id":"last","version":1,"score":null,"body":[{"$serde_json::private::RawValue":"[1]"},123456789012345678901234567890]}
+    ]"#;
+    reply["queries"] = json!([{"revision":4,"rows":"ROWS","aggregates":[],"cursor":null}]);
+    let wire = reply.to_string().replace(r#""ROWS""#, rows);
+    (Expected::read(&request, call).unwrap(), wire)
+}
+
+#[test]
+fn mixed_snapshot_keeps_absences_and_literal_bodies_in_order() {
+    let call = options().admit().unwrap();
+    let (expected, wire) = mixed_read(&call);
+    tokens::admit(wire.as_bytes(), &call).unwrap();
+    let semantic::Decoded::Read(result) = expected.decode(wire.as_bytes(), &call).unwrap() else {
+        panic!("wrong snapshot kind")
+    };
+    let [first, missing, last] = result.documents.as_slice() else {
+        panic!("wrong point count")
+    };
+    assert_eq!(first.document.as_ref().unwrap().body, "x".repeat(8193));
+    assert_eq!(missing.key.id, "missing");
+    assert!(missing.document.is_none());
+    assert_eq!(last.document.as_ref().unwrap().body, "\"\\\n💳");
+    let rows = &result.queries[0].rows;
+    assert_eq!(rows[0].score, Some(0.5));
+    assert_eq!(rows[0].body["$serde_json::private::Number"], "123");
+    assert_eq!(rows[1].body[0]["$serde_json::private::RawValue"], "[1]");
+    assert_eq!(
+        rows[1].body[1].as_number().unwrap().to_string(),
+        "123456789012345678901234567890"
+    );
+}
+
+#[test]
+fn late_header_errors_precede_materializing_the_first_point() {
+    let call = options().admit().unwrap();
+    let (expected, wire) = mixed_read(&call);
+    // After admission, make decoding the first body fail observably. A malformed
+    // final header must still be rejected before that body is touched.
+    let mut limited = call.clone();
+    limited.limits.max_string_bytes = 128;
+    let rejection = |input: &str| {
+        tokens::admit(input.as_bytes(), &call).unwrap();
+        let Err(error) = expected.decode(input.as_bytes(), &limited) else {
+            panic!("unexpected successful snapshot")
+        };
+        error.grpc_code()
+    };
+    assert_eq!(rejection(&wire), tonic::Code::ResourceExhausted);
+    for invalid in [
+        wire.replacen(r#""id":"b""#, r#""id":"foreign""#, 1),
+        wire.replace(r#""id":"last""#, r#""id":"first""#),
+        wire.replace(r#""id":"last""#, r#""id":"last","id":"last""#),
+        wire.replace(r#""version":2"#, r#""version":2,"version":2"#),
+    ] {
+        assert_eq!(rejection(&invalid), tonic::Code::DataLoss);
+    }
+}
+
 struct Hooks {
     entered: tokio::sync::oneshot::Sender<()>,
     release: mpsc::Receiver<()>,

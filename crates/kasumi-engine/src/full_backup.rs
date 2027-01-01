@@ -380,6 +380,14 @@ impl Database {
                 document_source_peak(state.tenant.len(), id, slot).map(|bytes| maximum.max(bytes))
             })
             .map_err(document_load_error)?;
+        let source_bytes = match &generation.staged_documents {
+            Some(documents) if source_bytes > 0 => source_bytes.max(
+                documents
+                    .bootstrap_workspace()
+                    .map_err(document_load_error)?,
+            ),
+            _ => source_bytes,
+        };
         // Staged readers carry wire, manifest and decoded native lease tokens
         // concurrently. The exact provider quote includes each opaque owner.
         let token_bytes = crate::admission::MemoryCore::required_installed_reservation_bytes(0)
@@ -397,7 +405,7 @@ impl Database {
             // inner child can coexist; both spend this real metadata slice.
             .and_then(|bytes| bytes.checked_add(reader_bytes))
             .ok_or_else(query_workspace_overflow)?;
-        let stream_bytes = 96u64 << 20;
+        let stream_bytes = (96u64 << 20) + kasumi_serving::INDEPENDENT_WORKER_STACK_BYTES as u64;
         let total = stream_bytes
             .checked_add(source_bytes)
             .and_then(|bytes| {

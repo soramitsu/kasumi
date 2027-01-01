@@ -1,0 +1,281 @@
+--- a/column/src/keycolumn.mkt
++++ b/column/src/keycolumn.mkt
+@@ -960,6 +960,180 @@
+     }
+     let a = probe_tiles(&left, 0, key, &first, &mut mask);
+     let b = probe_tiles(&right, left.len(), key, &second, &mut mask);
++    if a == u64::MAX || b == u64::MAX {
++        return false;
++    }
++    work[0] = a +% b;
++    true
++}
++
++#[inline(always)]
++fn fill_page(data: &[u32], table: &mut [u64])
++    requires data.len() <= 4096 && table.len() == 4096
++{
++    if table.len() != 4096 || data.len() > 4096 {
++        return;
++    }
++    let mut t = 0usize;
++    while t < 4096
++        invariant t <= 4096
++        decreases 4096 - t
++    {
++        table[t] = 0;
++        t = t + 1;
++    }
++    let mut i = 0usize;
++    if data.len() == 4096 {
++        while i <= 4088
++            invariant i <= 4096
++            decreases 4096 - i
++        {
++            let a0 = (data[i + 0] & 4095) as usize;
++            let a1 = (data[i + 1] & 4095) as usize;
++            let a2 = (data[i + 2] & 4095) as usize;
++            let a3 = (data[i + 3] & 4095) as usize;
++            let a4 = (data[i + 4] & 4095) as usize;
++            let a5 = (data[i + 5] & 4095) as usize;
++            let a6 = (data[i + 6] & 4095) as usize;
++            let a7 = (data[i + 7] & 4095) as usize;
++            let f0 = (1u64 <<% ((i / 128) as u32))
++                | (0x100000000u64 <<% (((i / 4 + 0) % 32) as u32));
++            let w0 = table[a0] | f0;
++            let w1 = table[a1] | f0;
++            let w2 = table[a2] | f0;
++            let w3 = table[a3] | f0;
++            table[a0] = w0;
++            table[a1] = w1;
++            table[a2] = w2;
++            table[a3] = w3;
++            let f1 = (1u64 <<% ((i / 128) as u32))
++                | (0x100000000u64 <<% (((i / 4 + 1) % 32) as u32));
++            let w4 = table[a4] | f1;
++            let w5 = table[a5] | f1;
++            let w6 = table[a6] | f1;
++            let w7 = table[a7] | f1;
++            table[a4] = w4;
++            table[a5] = w5;
++            table[a6] = w6;
++            table[a7] = w7;
++            i = i + 8;
++        }
++    } else {
++        while i < data.len()
++            invariant i <= data.len()
++            decreases data.len() - i
++        {
++            let flag = (1u64 <<% ((i / 128) as u32)) | (0x100000000u64 <<% (((i / 4) % 32) as u32));
++            let a = (data[i] & 4095) as usize;
++            table[a] = table[a] | flag;
++            i = i + 1;
++        }
++    }
++}
++
++fn directory(
++    data: &[u32],
++    base: usize,
++    key: u32,
++    table: &mut [u64],
++    mask: &mut [u64],
++    fresh: bool,
++) -> u64
++    requires data.len() <= 50000 && base <= 50000 && table.len() == 53248
++{
++    let mut reads = 0u64;
++    let mut p = 0usize;
++    while p < 13 && p * 4096 < data.len()
++        invariant p <= 13
++        decreases 13 - p
++    {
++        let start = p * 4096;
++        let end = if start + 4096 <= data.len() { start + 4096 } else { data.len() };
++        let b = p * 4096;
++        if fresh {
++            fill_page(&data[start..end], &mut table[b..b + 4096]);
++        }
++        let word = table[b + (key & 4095) as usize];
++        let mut top = word & 4294967295;
++        let mut i = 0usize;
++        while top != 0 && i < 32
++            invariant i <= 32
++            decreases 32 - i
++        {
++            let r = skip_zeros(top) % 32;
++            let mut low = word >> 32;
++            let mut k = 0usize;
++            while low != 0 && k < 32
++                invariant k <= 32
++                decreases 32 - k
++            {
++                let col = skip_zeros(low) % 32;
++                let at = start + r * 128 + col * 4;
++                let mut j = 0usize;
++                while j < 4 && at + j < end
++                    invariant j <= 4
++                    decreases 4 - j
++                {
++                    if data[at + j] == key {
++                        set_bit(base + at + j, &mut mask);
++                    }
++                    reads = reads +% 1;
++                    j = j + 1;
++                }
++                k = k + 1;
++                low = low & (low -% 1);
++            }
++            i = i + 1;
++            top = top & (top -% 1);
++        }
++        p = p + 1;
++    }
++    reads
++}
++
++pub fn census(
++    left: &[u32],
++    right: &[u32],
++    key: u32,
++    shape: &mut [u32],
++    first: &mut [u64],
++    second: &mut [u64],
++    mask: &mut [u64],
++    work: &mut [u64],
++) -> bool {
++    if left.len() > 50000
++        || right.len() > 50000
++        || shape.len() != 2
++        || (first.len() != 0 && first.len() != 53248)
++        || first.len() != second.len()
++        || work.len() != 2 {
++        return false;
++    }
++    let size = left.len() + right.len();
++    if size == 0 || mask.len() != (size + 63) / 64 {
++        return false;
++    }
++    reset(&mut mask, &mut work);
++    if first.len() == 0 {
++        let a = scan(&left, key, 0, &mut mask);
++        let b = scan(&right, key, left.len(), &mut mask);
++        work[0] = a +% b;
++        return true;
++    }
++    if first.len() != 53248 || second.len() != 53248 {
++        return false;
++    }
++
++    let fresh = shape[0] == 0 && shape[1] == 0;
++    if fresh {
++        shape[0] = 524288u32 + left.len() as u32;
++        shape[1] = right.len() as u32;
++        work[1] = size as u64;
++    } else if shape[0] as usize != 524288 + left.len() || shape[1] as usize != right.len() {
++        return false;
++    }
++    let a = directory(&left, 0, key, &mut first, &mut mask, fresh);
++    let b = directory(&right, left.len(), key, &mut second, &mut mask, fresh);
+     if a == u64::MAX || b == u64::MAX {
+         return false;
+     }
+--- a/column/src/keycolumn.spec.mkt
++++ b/column/src/keycolumn.spec.mkt
+@@ -171,3 +171,40 @@
+     [0, 0] => [0, 0],
+ ) == false;
+ example tiles([1], [], 1, [0, 0] => [0, 0], [] => [], [] => [], [] => [], [0, 0] => [0, 0]) != true;
++
++pub fn census(
++    left: &[u32],
++    right: &[u32],
++    key: u32,
++    shape: &mut [u32],
++    first: &mut [u64],
++    second: &mut [u64],
++    mask: &mut [u64],
++    work: &mut [u64],
++) -> bool
++    ensures result ==> left.len() <= 50000 && right.len() <= 50000
++    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
++    ensures result ==> shape.len() == 2 && work.len() == 2
++    ensures result ==> first.len() == second.len();
++
++example census([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
++example census(
++    [9],
++    [],
++    9,
++    [0, 0] => [0, 0],
++    [] => [],
++    [] => [],
++    [0] => [1],
++    [0, 0] => [1, 0],
++) == true;
++example census(
++    [1],
++    [],
++    1,
++    [0, 0] => [0, 0],
++    [] => [],
++    [] => [],
++    [] => [],
++    [0, 0] => [0, 0],
++) != true;
+--- a/race/column/src/main.mkt
++++ b/race/column/src/main.mkt
+@@ -1664,7 +1664,19 @@
+                 w = w + 1;
+             }
+         }
+-        let ok = if layout >= 12 {
++        let ok = if layout >= 14 {
++            let found = keycolumn::census(
++                &xs,
++                &ys,
++                key,
++                &mut state,
++                &mut packed_a,
++                &mut packed_b,
++                &mut mask,
++                &mut work,
++            );
++            found
++        } else if layout >= 12 {
+             let found = keycolumn::tiles(
+                 &xs,
+                 &ys,
+@@ -1765,7 +1777,7 @@
+     let n = race_arg(1, 32);
+     let mode = race_arg(2, 0);
+     let power = race_arg(3, 0);
+-    if n == 0 || n > 32 || mode > 13 || power > 18 {
++    if n == 0 || n > 32 || mode > 15 || power > 18 {
+         return 1;
+     }
+     let passes = 1usize <<% (power as u32);
+@@ -1776,14 +1788,18 @@
+     let mut first = [u16::MAX; 58192];
+     let mut second = [u16::MAX; 58192];
+     let copy = mode % 2 == 1;
+-    let mut packed_a = [u64::MAX; 14548];
+-    let mut packed_b = [u64::MAX; 14548];
+-    let dense = if mode == 6 || mode == 7 || mode == 10 || mode == 11 {
++    let mut packed_a = [u64::MAX; 53248];
++    let mut packed_b = [u64::MAX; 53248];
++    let dense = if mode >= 14 {
++        53248usize
++    } else if mode == 6 || mode == 7 || mode == 10 || mode == 11 {
+         14548usize
+     } else {
+         0usize
+     };
+-    let limit = if mode == 8 || mode == 9 || mode >= 12 {
++    let limit = if mode >= 14 {
++        0usize
++    } else if mode == 8 || mode == 9 || mode >= 12 {
+         58192usize
+     } else if mode >= 6 || mode < 2 {
+         0usize

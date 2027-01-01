@@ -1,0 +1,117 @@
+// The isolated builds all keep the original driver arm. Use the independent
+// checkpoint, candidate count and position in the rotation to check each one.
+fn main() -> u8
+    uses io, fs, env
+{
+    let mut data = [[0u64; 12]; 24];
+    let mut audit = [[0u64; 12]; 12];
+    let n = read_csv(
+        1,
+        9,
+        b"scenario,queries,arm,passes,ms,mean_ns,rows,build_rows,postings,digest\n",
+        &mut data,
+    );
+    let m = read_csv(
+        2,
+        6,
+        b"scenario,horizon,hits,rows,build_rows,rolling_digest,lanes_digest\n",
+        &mut audit,
+    );
+    let mut user = [0u64; 24];
+    let ok = read_user(&mut user);
+    if n != 24 || m != 12 || !ok {
+        return 19;
+    }
+    let rows = data[0][2] == 8;
+    let arm = if rows { 8u64 } else { 15u64 };
+    let setup = if rows { 100192u64 } else { 100000u64 };
+    let width = if rows { 4usize } else { 8usize };
+    let rounds = if rows { 6usize } else { 3usize };
+    let mut table = [[0u64; 6]; 8];
+    let mut c = 0usize;
+    while c < width && c < 8
+        invariant c <= 8
+        decreases 8 - c
+    {
+        let first = c < width / 2;
+        let keys = if first { 1u64 } else { 32u64 };
+        let a = if first { audit[6] } else { audit[8] };
+        if a[0] != 17 || a[1] != keys || a[2] != keys {
+            return 2;
+        }
+        let plan = if rows { c % 2 } else { c % 4 };
+        let mut cpu = [0u64; 24];
+        let mut wall = [0u64; 24];
+        let mut visits = 0u64;
+        let mut t = 0usize;
+        while t < rounds && t < 6
+            invariant t <= 6
+            decreases 6 - t
+        {
+            if width > 8 || c >= width {
+                return 3;
+            }
+            let pos = t * width + (if t % 2 == 0 { c } else { width - 1 - c });
+            if pos >= 24 {
+                return 4;
+            }
+            let v = data[pos];
+            if v[0] != 17
+                || v[1] != keys
+                || v[2] != arm
+                || v[3] != 8192
+                || v[4] > 1000000
+                || v[7] != setup
+                || v[8] != 0
+                || v[9] != a[5]
+                || (t > 0 && v[6] != visits) {
+                return 5;
+            }
+            let count = if first { 8192u64 } else { 262144u64 };
+            if v[5] != (v[4] * 1000000 + count / 2) / count {
+                return 6;
+            }
+            visits = v[6];
+            insert(&mut wall, t, (v[4] * 1000000 + 4096) / 8192);
+            insert(&mut cpu, t, (user[pos] *% 10000000 +% 4096) / 8192);
+            t = t + 1;
+        }
+        // Plan zero is the reference. The wider row directory has the
+        // same bucket selection as direct column links on this fixture.
+        if rows {
+            if (plan == 0 && visits != a[3])
+                || (plan == 1 && visits != (if first { 21u64 } else { 400u64 })) {
+                return 7;
+            }
+        } else {
+            let expected = [21u64, 256, 2048, 2816, 400, 635, 113552, 64592];
+            if visits != expected[c] {
+                return 8;
+            }
+        }
+        table[c] = [keys, plan as u64, visits, setup, median(&wall, rounds), median(&cpu, rounds)];
+        c = c + 1;
+    }
+    print_str("queries,plan,rows,setup_rows,median_elapsed_ns,median_user_ns");
+    println();
+    let mut k = 0usize;
+    while k < width && k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        let mut j = 0usize;
+        while j < 6
+            invariant j <= 6
+            decreases 6 - j
+        {
+            if j > 0 {
+                print_str(",");
+            }
+            print_uint(table[k][j]);
+            j = j + 1;
+        }
+        println();
+        k = k + 1;
+    }
+    0
+}

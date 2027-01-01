@@ -129,23 +129,25 @@ fn decode_path_segment(segment: &str) -> Result<String> {
     validate_name(&decoded)?;
     Ok(decoded)
 }
-fn digest(value: &str) -> bool {
+// The other permanent row tables share these helpers. The Lean receipt check
+// fences their bodies here (verification/lean/scripts/receipt_api.py).
+pub(crate) fn digest(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-fn id_key(key: &str) -> Vec<u8> {
+pub(crate) fn id_key(key: &str) -> Vec<u8> {
     [b"id/".as_slice(), key.as_bytes()].concat()
 }
-fn ordinal_key(ordinal: u64) -> Vec<u8> {
+pub(crate) fn ordinal_key(ordinal: u64) -> Vec<u8> {
     [b"ordinal/".as_slice(), &ordinal.to_be_bytes()].concat()
 }
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Ordinal {
-    key: String,
-    sha256: String,
+pub(crate) struct Ordinal {
+    pub(crate) key: String,
+    pub(crate) sha256: String,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -719,27 +721,7 @@ impl DurableReopen {
     }
 }
 
-/// Prepared namespace activation. Rows reach a fresh namespace in bounded
-/// batches before the coordinator publishes its catalog binding with the
-/// checkpoint/applied cursor. An abandoned stage remains durably reclaimable.
-pub(crate) struct Installation {
-    rows: Option<PreparedRows>,
-    writes: Vec<WriteOp>,
-    pub(crate) view: View,
-    // Last: selection-write buffers retire before the stage's descriptor credit.
-    staging: Option<kasumi_store::NamespaceStage>,
-}
-impl Installation {
-    pub(crate) fn stage(&self) -> Result<()> {
-        if let Some(rows) = &self.rows {
-            rows.stage(self.staging.as_ref().context("namespace stage absent")?)?;
-        }
-        Ok(())
-    }
-    pub(crate) fn writes(&self) -> &[WriteOp] {
-        &self.writes
-    }
-}
+pub(crate) type Installation = crate::namespace_installation::Installation<View>;
 impl View {
     /// Whether this view reads exactly `binding`'s rows in `store`.
     fn is_durable(&self, store: &Arc<TenantStore>, binding: &NamespaceBinding) -> bool {
@@ -979,9 +961,34 @@ impl PreparedPublication {
         position: &kasumi_raft::AppliedEntryContext,
         documents: &[WriteOp],
     ) -> bool {
+        documents.len() <= 32 && Self::ordinary_shape(position, documents)
+    }
+
+    /// A single prepared pair proves that these application rows share the
+    /// store whose encryption framing was bounded in `prepare_publication`.
+    /// That bound includes future key rotations. Even 256 bodies add at most
+    /// 128 KiB of framing to the same 1 MiB logical limit. Larger imported
+    /// key IDs and oversized receipts never produce a prepared pair.
+    pub(crate) fn can_join_ordinary(
+        position: &kasumi_raft::AppliedEntryContext,
+        documents: &[WriteOp],
+        receipts: &[Self],
+    ) -> bool {
+        const MAX_BODIES: usize = 256;
+        // Even if the write vector moves, both shells fit in the receipt
+        // owner's 64 KiB floor. The body payloads themselves never move.
+        const _: () = assert!((MAX_BODIES * 2 + 2) * size_of::<WriteOp>() <= 64 << 10);
+        if documents.len() <= 32 {
+            return Self::can_join(position, documents);
+        }
+        receipts.len() == 1
+            && documents.len() <= MAX_BODIES
+            && Self::ordinary_shape(position, documents)
+    }
+
+    fn ordinary_shape(position: &kasumi_raft::AppliedEntryContext, documents: &[WriteOp]) -> bool {
         if position.retirement_seed.is_some()
             || *position.membership.log_id() == Some(position.log_id)
-            || documents.len() > 32
         {
             return false;
         }
@@ -1051,8 +1058,8 @@ impl PreparedPublication {
     }
 
     pub(crate) fn append_to(&mut self, writes: &mut Vec<WriteOp>) -> Result<()> {
-        // The <=32-entry destination's reallocation/shell overlap is covered
-        // by this owner's 64 KiB floor. Payloads move once, never clone.
+        // The destination's growth is funded by the receipt owners' floors.
+        // Only vector shells move, never the payload allocations.
         writes.try_reserve_exact(self.writes.len())?;
         writes.append(&mut self.writes);
         Ok(())
@@ -1169,10 +1176,13 @@ impl Pending {
         );
         serde_json::to_writer(&mut bytes, row)?;
         ensure!(bytes.len() == length, "receipt encoded length changed");
-        let index = serde_json::to_vec(&Ordinal {
+        // The ordinal and prospective head authenticate the same immutable
+        // row. Use the digest we put in the index for the comparison below.
+        let entry = Ordinal {
             key: row.key.clone(),
             sha256: row.sha256()?,
-        })?;
+        };
+        let index = serde_json::to_vec(&entry)?;
         let id = id_key(&row.key);
         let ordinal = ordinal_key(row.ordinal);
         let source = self
@@ -1199,7 +1209,7 @@ impl Pending {
             _ => anyhow::bail!("partially published receipt row/index"),
         }
         ensure!(
-            row.ordinal == self.head.count && row.sha256()? == self.head.sha256,
+            row.ordinal == self.head.count && entry.sha256 == self.head.sha256,
             "prospective receipt head differs from immutable pair"
         );
         let tenant = row.receipt.scope.tenant.clone();

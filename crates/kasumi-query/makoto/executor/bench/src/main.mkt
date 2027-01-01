@@ -1,0 +1,2747 @@
+// F141. Reuse F140's resident rows, learned field models, conventional
+// posting indexes, query stream and exact bitmap oracle for all plans.
+// Additional workloads use independent fixed ID and query formulas.
+// All ranges are inclusive and the last two fields are inactive in 8..10.
+fn more_dimensions(scenario: usize) -> usize {
+    if scenario == 11 { 4usize } else { 2usize }
+}
+
+fn more_record(id: usize, scenario: usize) -> [u32; 4] {
+    let i = (id % 100000) as% u32;
+    if scenario == 8 {
+        // Fifty uneven runs. Field values recur in different combinations.
+        let ends = [291u32, 1732, 2493, 6331, 8531, 9028, 12203, 13509, 17719];
+        let mut j = 0usize;
+        while j < 9 && i % 20000 >= ends[j]
+            invariant j <= 9
+            decreases 9 - j
+        {
+            j = j + 1;
+        }
+        let r = j as u32;
+        let g = i / 20000;
+        let x = (3 * r + 7 * g) % 10;
+        let y = (7 * r + 4 * g) % 10;
+        return [100 * x + i % 11, 100 * y + (i / 11) % 11, 0, 0];
+    }
+    if scenario == 9 {
+        // Four bursts of increasing lengths interrupt an ordered stream.
+        let u = i % 25000;
+        if u < 7103 || u >= 7503 + 300 * (i / 25000) {
+            let t = i / 100;
+            return [t, t + i % 3, 0, 0];
+        }
+    }
+    if scenario == 10 {
+        // Four passes through a pair of offset quadratics.
+        let t = (i % 25000) / 25;
+        let x = t -% 500;
+        let y = t -% 250;
+        return [x *% x, y *% y, 0, 0];
+    }
+    // Independent-looking mixed coordinates for noisy bursts and scenario 11.
+    let mut v = [0u32; 4];
+    let mut d = 0usize;
+    while d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let z = i +% (2654435761u32 *% ((d + 1) as u32));
+        let a = (z ^ (z >> 16)) *% 0x7feb352d;
+        let b = (a ^ (a >> 15)) *% 0x846ca68b;
+        v[d] = (b ^ (b >> 16)) % 1000;
+        d = d + 1;
+    }
+    v
+}
+
+fn more_query(q: usize, scenario: usize) -> [u32; 8] {
+    let k = (q % 32) as% u32;
+    if scenario == 8 {
+        let x = 100 * ((5 * k + 1) % 9);
+        let y = 100 * ((3 * k + 2) % 7);
+        return [x, x + 150, y, y + 260, 0, 0, 0, 0];
+    }
+    if scenario == 9 {
+        let p = (73 * k + 29) % 850;
+        return [p, p + 70, p + 45, p + 125, 0, 0, 0, 0];
+    }
+    if scenario == 10 {
+        let p = 25 + (127 * k) % 407;
+        let a = p - 19;
+        let b = p + 22;
+        let c = p + 240;
+        let d = p + 276 + k % 17;
+        return [a * a, b * b, c * c, d * d, 0, 0, 0, 0];
+    }
+    let x = (157 * k + 13) % 700;
+    let y = (509 * k + 19) % 700;
+    let z = (421 * k + 23) % 700;
+    let w = (277 * k + 29) % 700;
+    [x, x + 299, y, y + 299, z, z + 299, w, w + 299]
+}
+// Synthetic numeric event bodies. Prepare them before measuring queries.
+// The first field on ordered events reproduces learned_bench::days.
+// Jump the benchmark's wrapping 32-bit LCG ahead id+1 steps so rows
+// can be materialized independently in any order.
+fn fixture_draw(id: usize) -> u32 {
+    let mut n = id % 100000 + 1;
+    let mut a = 1664525u32;
+    let mut b = 1013904223u32;
+    let mut seed = 726u32;
+    while n > 0
+        decreases n
+    {
+        if n % 2 != 0 {
+            seed = a *% seed +% b;
+        }
+        b = a *% b +% b;
+        a = a *% a;
+        n = n / 2;
+    }
+    seed >> 4
+}
+
+// Five consecutive days have counts r-130, r-65, r, r+65 and r+130.
+fn fixture_arrival(id: usize) -> u32 {
+    let j = (id % 100000) as% u32;
+    let rate = if j < 30000 { 600u32 } else { 1400u32 };
+    let base = if j < 30000 { 1u32 } else { 51u32 };
+    let i = if j < 30000 { j } else { j - 30000 };
+    let group = if j < 30000 { 3000u32 } else { 7000u32 };
+    let k = i % group;
+    let slot = if k < rate -% 130 {
+        0u32
+    } else if k < 2u32 *% rate -% 195 {
+        1u32
+    } else if k < 3u32 *% rate -% 195 {
+        2u32
+    } else if k < 4u32 *% rate -% 130 {
+        3u32
+    } else {
+        4u32
+    };
+    base +% 5u32 *% (i / group) +% slot
+}
+
+fn fixture_lag(draw: u32) -> u32 {
+    if draw % 100 < 5 { 2u32 } else if draw % 100 < 25 { 1u32 } else { 0u32 }
+}
+
+fn record(id: usize, scenario: usize) -> [u32; 4] {
+    if scenario >= 60 {
+        return unseen_record(id, scenario - 48);
+    }
+    if scenario >= 40 {
+        return gate_record(id, scenario - 40);
+    }
+    if scenario >= 32 {
+        return fresh_record(id, scenario - 20);
+    }
+    if scenario >= 20 {
+        return calibration_record(id, scenario - 20);
+    }
+    if scenario >= 12 {
+        return other_record(id, scenario);
+    }
+    if scenario >= 8 {
+        return more_record(id, scenario);
+    }
+    let pos = id % 100000;
+    let key = pos as% u32;
+    if scenario == 4 || scenario == 7 {
+        return [key, 99999u32 -% key, 0, 0];
+    }
+    if scenario == 5 && pos >= 99984 {
+        let t = key -% 99984;
+        return [8u32 +% 3u32 *% t, 52u32 +% t, 0, 0];
+    }
+    // Relocate complete bodies by a permutation, preserving both
+    // day histograms and every query's match count in scenarios 1 and 6.
+    let i = if scenario == 6 { (pos *% 66959 +% 726) % 100000 } else { pos };
+    let draw = fixture_draw(i);
+    let day = fixture_arrival(i);
+    let delay = fixture_lag(draw);
+    let event = if delay >= day { 1u32 } else { day - delay };
+    let process = day +% fixture_lag(draw / 100);
+    let ship = 103u32 -% day -% fixture_lag(draw / 10000);
+    let bill = 101u32 -% day +% fixture_lag(draw / 1000000);
+    [event, process, ship, bill]
+}
+
+fn dimensions(scenario: usize) -> usize {
+    if scenario >= 20 {
+        return 1 + ((scenario - 20) % 12) / 3;
+    }
+    if scenario >= 12 {
+        return other_dimensions(scenario);
+    }
+    if scenario >= 8 {
+        return more_dimensions(scenario);
+    }
+    if scenario == 0 { 1usize } else if scenario == 2 { 4usize } else { 2usize }
+}
+
+// Pairs of inclusive lower and upper bounds. Ignore trailing pairs
+// after the number of active fields returned by dimensions().
+fn query(q: usize, scenario: usize) -> [u32; 8] {
+    if scenario >= 8 {
+        return more_query(q, scenario);
+    }
+    let k = (q % 32) as% u32;
+    if scenario == 0 {
+        let starts = [1u32, 73, 25, 51, 98, 50, 8, 90];
+        let d = starts[q % 8];
+        return [d, d, 0, 0, 0, 0, 0, 0];
+    }
+    if scenario == 4 {
+        let x = 12000u32 +% (3301u32 *% k) % 76000;
+        let y = 99999u32 -% x;
+        return [x -% 10000, x, y -% 10000, y, 0, 0, 0, 0];
+    }
+    if scenario == 5 {
+        let x = 8u32 +% 3u32 *% (k % 16);
+        let y = 52u32 +% (k % 16);
+        let r = k / 16;
+        return [x -% 3u32 *% r, x +% 3u32 *% r, y -% r, y +% r, 0, 0, 0, 0];
+    }
+    if scenario == 7 {
+        return [0, 51000u32 +% 137u32 *% k, 0, 52000u32 +% 113u32 *% k, 0, 0, 0, 0];
+    }
+    let p = 16u32 +% (47u32 *% k) % 65;
+    if scenario == 2 {
+        return [p -% 14, p +% 1, p, p +% 14, 101u32 -% p, 117u32 -% p, 87u32 -% p, 102u32 -% p];
+    }
+    if scenario == 3 {
+        return [p -% 14, p -% 5, p +% 7, p +% 16, 0, 0, 0, 0];
+    }
+    return [p -% 13, p +% 2, p, p +% 16, 0, 0, 0, 0];
+}
+// Numeric Field::fit, Field::predict and Prediction::windows from
+// kasumi-query/src/learned.rs. One zeroed [u32;294] per observed field.
+// Two counts, 65 slots of (value_lo,value_hi,id_lo,id_hi) including one
+// temporary slot for insertion, then 16 exceptional (value,id) pairs.
+fn width(lo: u32, hi: u32) -> u32
+    ensures lo <= hi ==> result == hi - lo
+    ensures lo > hi ==> result == 0
+{
+    if lo > hi { 0u32 } else { hi - lo }
+}
+
+fn lm_min(a: u32, b: u32) -> u32
+    ensures a <= b ==> result == a
+    ensures a > b ==> result == b
+{
+    if a <= b { a } else { b }
+}
+
+fn lm_max(a: u32, b: u32) -> u32
+    ensures a >= b ==> result == a
+    ensures a < b ==> result == b
+{
+    if a >= b { a } else { b }
+}
+
+fn lm_remote(id: u32, lo: u32, hi: u32) -> bool {
+    let offset = if id < lo { lo - id } else { width(hi, id) };
+    lo <= hi && offset > 4096 && (offset as u64) > 4 * (width(lo, hi) as u64)
+}
+
+// A new 65th leaf triggers exactly one adjacent merge. Preserve the
+// first minimum even when all 64 merge costs span the full u32 domain.
+fn lm_merge(model: &mut [u32])
+    requires model.len() == 294
+{
+    let mut best = 0usize;
+    let mut cost = 4294967295u32;
+    let mut i = 0usize;
+    while i < 64
+        invariant i <= 64 && best < 64
+        decreases 64 - i
+    {
+        let base = 2 + 4 * i;
+        let lo = lm_min(model[base + 2], model[base + 6]);
+        let hi = lm_max(model[base + 3], model[base + 7]);
+        let span = width(lo, hi);
+        if span < cost {
+            best = i;
+            cost = span;
+        }
+        i = i + 1;
+    }
+    let dst = 2 + 4 * best;
+    model[dst] = lm_min(model[dst], model[dst + 4]);
+    model[dst + 1] = lm_max(model[dst + 1], model[dst + 5]);
+    model[dst + 2] = lm_min(model[dst + 2], model[dst + 6]);
+    model[dst + 3] = lm_max(model[dst + 3], model[dst + 7]);
+    let mut k = dst + 4;
+    while k < 258
+        invariant k <= 258
+        decreases 258 - k
+    {
+        model[k] = model[k + 4];
+        k = k + 1;
+    }
+}
+
+fn observe(model: &mut [u32], value: u32, id: u32)
+    requires model.len() == 294
+{
+    let count = model[0] as usize;
+    let extra = model[1] as usize;
+    if count > 64 || extra > 16 {
+        return;
+    }
+    let mut left = 0usize;
+    let mut right = count;
+    while left < right
+        invariant left <= right && right <= count && count <= 64
+        decreases right - left
+    {
+        let mid = (left + right) / 2;
+        if model[3 + 4 * mid] < value {
+            left = mid + 1;
+        } else {
+            right = mid;
+        }
+    }
+    let at = 2 + 4 * left;
+    if left < count && model[at] <= value {
+        let lo = model[at + 2];
+        let hi = model[at + 3];
+        if extra < 16 && lm_remote(id, lo, hi) {
+            model[262 + 2 * extra] = value;
+            model[263 + 2 * extra] = id;
+            model[1] = (extra + 1) as u32;
+        } else {
+            model[at + 2] = lm_min(id, lo);
+            model[at + 3] = lm_max(id, hi);
+        }
+        return;
+    }
+    let mut k = 2 + 4 * count;
+    while k > at
+        invariant at <= k && k <= 258
+        decreases k - at
+    {
+        k = k - 1;
+        model[k + 4] = model[k];
+    }
+    model[at] = value;
+    model[at + 1] = value;
+    model[at + 2] = id;
+    model[at + 3] = id;
+    if count < 64 {
+        model[0] = (count + 1) as u32;
+    } else {
+        lm_merge(&mut model);
+    }
+}
+
+// Keep the main hull in the first pair so single-field planning can
+// compare its width. Other pairs are unique, sorted matching exceptions
+// outside the hull. Empty pairs use the inverted interval [1,0].
+fn predict(model: &[u32], lo: u32, hi: u32, out: &mut [u32])
+    requires model.len() == 294 && out.len() == 34
+{
+    let mut k = 0usize;
+    while k < 17
+        invariant k <= 17
+        decreases 17 - k
+    {
+        out[2 * k] = 1;
+        out[2 * k + 1] = 0;
+        k = k + 1;
+    }
+    if lo > hi {
+        return;
+    }
+    let mut i = 0usize;
+    while i < 64 && i < model[0] as usize
+        invariant i <= 64
+        decreases 64 - i
+    {
+        let base = 2 + 4 * i;
+        if model[base] <= hi && lo <= model[base + 1] {
+            if out[0] > out[1] {
+                out[0] = model[base + 2];
+                out[1] = model[base + 3];
+            } else {
+                out[0] = lm_min(out[0], model[base + 2]);
+                out[1] = lm_max(out[1], model[base + 3]);
+            }
+        }
+        i = i + 1;
+    }
+    let mut used = 0usize;
+    let mut j = 0usize;
+    while j < 16 && j < model[1] as usize
+        invariant j <= 16 && used <= j
+        decreases 16 - j
+    {
+        let value = model[262 + 2 * j];
+        let id = model[263 + 2 * j];
+        if lo <= value && value <= hi && (id < out[0] || id > out[1]) {
+            let mut pos = 0usize;
+            while pos < used && out[2 + 2 * pos] < id
+                invariant pos <= used && used < 16
+                decreases used - pos
+            {
+                pos = pos + 1;
+            }
+            if pos == used || out[2 + 2 * pos] != id {
+                let mut dest = used;
+                while dest > pos
+                    invariant pos <= dest && dest <= used && used < 16
+                    decreases dest - pos
+                {
+                    let prior = out[2 * dest];
+                    out[2 + 2 * dest] = prior;
+                    out[3 + 2 * dest] = prior;
+                    dest = dest - 1;
+                }
+                out[2 + 2 * pos] = id;
+                out[3 + 2 * pos] = id;
+                used = used + 1;
+            }
+        }
+        j = j + 1;
+    }
+}
+// One packed (unsigned numeric field, primary ID) pair per event.
+// Split the ordered array at 50,000 to fit the Makoto array length bound.
+fn posting_get(a: &[u64], b: &[u64], i: usize) -> u64
+    requires a.len() == 50000 && b.len() == 50000 && i < 100000
+{
+    if i < 50000 { a[i] } else { b[i - 50000] }
+}
+
+fn posting_set(a: &mut [u64], b: &mut [u64], i: usize, x: u64)
+    requires a.len() == 50000 && b.len() == 50000 && i < 100000
+{
+    if i < 50000 {
+        a[i] = x;
+    } else {
+        b[i - 50000] = x;
+    }
+}
+
+// Sift one key down a binary max heap. No scratch array or recursion.
+fn posting_sift(a: &mut [u64], b: &mut [u64], start: usize, end: usize, x: u64)
+    requires a.len() == 50000 && b.len() == 50000
+    requires start < end && end <= 100000
+{
+    let mut i = start;
+    while i < end / 2
+        invariant i < end
+        decreases end - i
+    {
+        let mut child = 2 * i + 1;
+        if child >= end {
+            break;
+        }
+        let mut v = posting_get(&a, &b, child);
+        if child + 1 < end {
+            let right = posting_get(&a, &b, child + 1);
+            if v < right {
+                child = child + 1;
+                v = right;
+            }
+        }
+        if x >= v {
+            break;
+        }
+        posting_set(&mut a, &mut b, i, v);
+        i = child;
+    }
+    posting_set(&mut a, &mut b, i, x);
+}
+
+fn sort_postings(a: &mut [u64], b: &mut [u64])
+    requires a.len() == 50000 && b.len() == 50000
+{
+    let mut i = 50000usize;
+    while i > 0
+        invariant i <= 50000
+        decreases i
+    {
+        i = i - 1;
+        let x = a[i];
+        posting_sift(&mut a, &mut b, i, 100000, x);
+    }
+    let mut end = 100000usize;
+    while end > 1
+        invariant end <= 100000
+        decreases end
+    {
+        end = end - 1;
+        let x = posting_get(&a, &b, end);
+        let max_key = a[0];
+        posting_set(&mut a, &mut b, end, max_key);
+        posting_sift(&mut a, &mut b, 0, end, x);
+    }
+}
+
+// First field >= bound, or strictly > bound for the upper cut.
+// Compare only the high word. This includes ties even at u32::MAX.
+fn posting_bound(a: &[u64], b: &[u64], bound: u32, upper_cut: bool) -> usize
+    requires a.len() == 50000 && b.len() == 50000
+    ensures result <= 100000
+{
+    let mut left = 0usize;
+    let mut right = 100000usize;
+    while left < right
+        invariant left <= right && right <= 100000
+        decreases right - left
+    {
+        let mid = (left + right) / 2;
+        let field = (posting_get(&a, &b, mid) >> 32) as% u32;
+        if field < bound || (upper_cut && field == bound) {
+            left = mid + 1;
+        } else {
+            right = mid;
+        }
+    }
+    left
+}
+
+// Input sorted by sort_postings, with one entry for each ID 0..99999.
+// Add matched IDs to the given bitmap. The count measures enumerated
+// posting IDs only. Binary-search probes are separate from this count.
+fn postings(a: &[u64], b: &[u64], lo: u32, hi: u32, mask: &mut [u64]) -> usize
+    requires a.len() == 50000 && b.len() == 50000 && mask.len() == 1563
+    ensures result <= 100000
+{
+    if lo > hi {
+        return 0;
+    }
+    let first = posting_bound(&a, &b, lo, false);
+    let end = posting_bound(&a, &b, hi, true);
+    if first >= end {
+        return 0;
+    }
+    let mut i = first;
+    while i < end
+        invariant i <= end
+        decreases end - i
+    {
+        let id = posting_get(&a, &b, i) as% u32;
+        if id < 100000 {
+            let word = (id / 64) as usize;
+            mask[word] = mask[word] | (1u64 << (id % 64));
+        }
+        i = i + 1;
+    }
+    end - first
+}
+// Endpoints come from the same generation. The first pair of each
+// 34-word field is its hull, followed by 16 optional exception pairs.
+fn predict_all(models: &[[u32; 294]], n: usize, q: [u32; 8], fields: &mut [u32]) -> usize
+    requires models.len() == 4 && n >= 1 && n <= 4 && fields.len() == 136
+    ensures result < 4
+{
+    let mut best = 0usize;
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n && best < 4
+        decreases n - d
+    {
+        let k = 34 * d;
+        predict(&models[d], q[2 * d], q[2 * d + 1], &mut fields[k..k + 34]);
+        let j = 34 * best;
+        if width(fields[k], fields[k + 1]) < width(fields[j], fields[j + 1]) {
+            best = d;
+        }
+        d = d + 1;
+    }
+    best
+}
+
+fn mark(mask: &mut [u64], id: u32)
+    requires mask.len() == 1563 && id < 100000
+{
+    let word = (id / 64) as usize;
+    mask[word] = mask[word] | (1u64 << (id % 64));
+}
+
+fn accept(v: [u32; 4], q: [u32; 8], n: usize) -> bool {
+    if v[0] < q[0] || v[0] > q[1] {
+        return false;
+    }
+    if n > 1 && (v[1] < q[2] || v[1] > q[3]) {
+        return false;
+    }
+    if n > 2 && (v[2] < q[4] || v[2] > q[5]) {
+        return false;
+    }
+    if n > 3 && (v[3] < q[6] || v[3] > q[7]) {
+        return false;
+    }
+    true
+}
+
+// Arm 0 covers all IDs, arm 1 uses a single field, arm 2 intersects
+// the full learned unions. 66 signals failure in this benchmark.
+fn select_windows(
+    models: &[[u32; 294]],
+    n: usize,
+    q: [u32; 8],
+    arm: usize,
+    spans: &mut [u32],
+    stats: &mut [u64],
+) -> usize
+    requires models.len() == 4 && n >= 1 && n <= 4 && spans.len() == 130 && stats.len() == 5
+{
+    let mut count = 1usize;
+    let mut full = arm == 0;
+    if !full {
+        let mut fields = [0u32; 136];
+        let best = predict_all(&models, n, q, &mut fields);
+        let start = 34 * best;
+        if arm == 1 {
+            full = width(fields[start], fields[start + 1]) > 49999;
+            if !full {
+                count = windows::plan(&fields[start..start + 34], 1, 16, &mut spans);
+            }
+        } else {
+            let mut lo = 0u32;
+            let mut hi = 99999u32;
+            let mut d = 0usize;
+            while d < n
+                invariant d <= n
+                decreases n - d
+            {
+                let r = windows::meet(lo, hi, fields[34 * d], fields[34 * d + 1]);
+                lo = r[0];
+                hi = r[1];
+                d = d + 1;
+            }
+            full = width(lo, hi) > 49999;
+            if !full {
+                count = windows::plan(&fields[0..34 * n], n, 16, &mut spans);
+            }
+        }
+        // A malformed plan is a failed benchmark, never a silent omission.
+        if count > 65 {
+            return 66;
+        }
+        if full {
+            stats[2] = stats[2] +% 1;
+        }
+    }
+    if full {
+        spans[0] = 0;
+        spans[1] = 99999;
+    }
+    if count > 65 {
+        return 66;
+    }
+    count
+}
+fn scan(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    models: &[[u32; 294]],
+    n: usize,
+    q: [u32; 8],
+    arm: usize,
+    mask: &mut [u64],
+    stats: &mut [u64],
+) -> bool
+    requires rows.len() == 50000 && tail.len() == 50000 && mask.len() == 1563
+    requires models.len() == 4 && n >= 1 && n <= 4 && stats.len() == 5
+{
+    let mut spans = [0u32; 130];
+    let count = select_windows(&models, n, q, arm, &mut spans, &mut stats);
+    if count > 65 {
+        return false;
+    }
+    stats[3] = stats[3] +% (count as u64);
+    let mut k = 0usize;
+    while k < count
+        invariant k <= count
+        decreases count - k
+    {
+        let lo = spans[2 * k];
+        let hi = spans[2 * k + 1];
+        if lo > hi || hi >= 100000 || (k > 0 && spans[2 * k - 1] >= lo) {
+            return false;
+        }
+        stats[0] = stats[0] +% ((hi - lo + 1) as u64);
+        let mut id = lo;
+        while id <= hi
+            invariant id <= 100000
+            decreases 100000 - id
+        {
+            let i = id as usize;
+            let body = if i < 50000 { rows[i] } else { tail[i - 50000] };
+            if accept(body, q, n) {
+                mark(&mut mask, id);
+            }
+            id = id + 1;
+        }
+        k = k + 1;
+    }
+    true
+}
+
+fn clear(mask: &mut [u64]) {
+    let mut i = 0usize;
+    while i < mask.len()
+        invariant i <= mask.len()
+        decreases mask.len() - i
+    {
+        mask[i] = 0;
+        i = i + 1;
+    }
+}
+
+// Covering single-column range indexes. Only matching keys contribute
+// to each mask. No document body access is necessary to return exact IDs.
+fn indexed(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    n: usize,
+    q: [u32; 8],
+    mask: &mut [u64],
+    stats: &mut [u64],
+)
+    requires a.len() == 4 && b.len() == 4 && n >= 1 && n <= 4
+    requires mask.len() == 1563 && stats.len() == 5
+{
+    let mut scratch = [0u64; 1563];
+    let first = postings(&a[0], &b[0], q[0], q[1], &mut mask);
+    stats[1] = stats[1] +% (first as u64);
+    let mut f = 1usize;
+    while f < n
+        invariant f <= n
+        decreases n - f
+    {
+        clear(&mut scratch);
+        let touched = postings(&a[f], &b[f], q[2 * f], q[2 * f + 1], &mut scratch);
+        stats[1] = stats[1] +% (touched as u64);
+        let mut j = 0usize;
+        while j < 1563
+            invariant j <= 1563
+            decreases 1563 - j
+        {
+            mask[j] = mask[j] & scratch[j];
+            j = j + 1;
+        }
+        f = f + 1;
+    }
+}
+
+// Alternative index strategy. Seek every field, scan only the shortest
+// posting slice and check the exact residual against the source rows.
+fn drive(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    n: usize,
+    q: [u32; 8],
+    mask: &mut [u64],
+    stats: &mut [u64],
+)
+    requires rows.len() == 50000 && tail.len() == 50000 && mask.len() == 1563
+    requires a.len() == 4 && b.len() == 4 && n >= 1 && n <= 4 && stats.len() == 5
+{
+    let mut best = 0usize;
+    let mut lo = 0usize;
+    let mut hi = 100000usize;
+    let mut f = 0usize;
+    while f < n
+        invariant f <= n && best < 4 && lo <= hi && hi <= 100000
+        decreases n - f
+    {
+        let x = posting_bound(&a[f], &b[f], q[2 * f], false);
+        let y = posting_bound(&a[f], &b[f], q[2 * f + 1], true);
+        if x >= y {
+            return;
+        }
+        if f == 0 || y - x < hi - lo {
+            best = f;
+            lo = x;
+            hi = y;
+        }
+        f = f + 1;
+    }
+    stats[1] = stats[1] +% ((hi - lo) as u64);
+    if n > 1 {
+        stats[0] = stats[0] +% ((hi - lo) as u64);
+    }
+    let mut i = lo;
+    while i < hi
+        invariant i <= hi
+        decreases hi - i
+    {
+        let id = posting_get(&a[best], &b[best], i) as% u32;
+        let k = id as usize;
+        if k < 100000 {
+            if n == 1 {
+                mark(&mut mask, id);
+            } else {
+                let body = if k < 50000 { rows[k] } else { tail[k - 50000] };
+                if accept(body, q, n) {
+                    mark(&mut mask, id);
+                }
+            }
+        }
+        i = i + 1;
+    }
+}
+fn prepare(
+    rows: &mut [[u32; 4]],
+    tail: &mut [[u32; 4]],
+    a: &mut [[u64; 50000]],
+    b: &mut [[u64; 50000]],
+    models: &mut [[u32; 294]],
+    s: usize,
+    n: usize,
+)
+    requires rows.len() == 50000 && tail.len() == 50000
+    requires a.len() == 4 && b.len() == 4 && models.len() == 4 && n <= 4
+{
+    let mut i = 0usize;
+    while i < 100000
+        invariant i <= 100000
+        decreases 100000 - i
+    {
+        let row = record(i, s);
+        if i < 50000 {
+            rows[i] = row;
+        } else {
+            tail[i - 50000] = row;
+        }
+        let mut d = 0usize;
+        while d < n
+            invariant d <= n
+            decreases n - d
+        {
+            observe(&mut models[d], row[d], i as u32);
+            let key = ((row[d] as u64) << 32) | (i as u64);
+            if i < 50000 {
+                a[d][i] = key;
+            } else {
+                b[d][i - 50000] = key;
+            }
+            d = d + 1;
+        }
+        i = i + 1;
+    }
+    let mut f = 0usize;
+    while f < n
+        invariant f <= n
+        decreases n - f
+    {
+        sort_postings(&mut a[f], &mut b[f]);
+        f = f + 1;
+    }
+}
+
+// OR [lo,end) into the result, preserving bits from previous leaves
+// and exceptions even when they fall in the same machine word.
+fn cover(mask: &mut [u64], lo: u32, end: u32)
+    requires mask.len() == 1563 && lo < end && end <= 100000
+{
+    let last = (end - 1) / 64;
+    let first = lo / 64;
+    let mut word = first;
+    while word <= last
+        invariant word <= 1563
+        decreases 1563 - word
+    {
+        let mut bits = 18446744073709551615u64;
+        if word == first {
+            bits = bits <<% (lo % 64);
+        }
+        if word == last {
+            bits = bits & (18446744073709551615u64 >> (63u32 - ((end - 1) % 64)));
+        }
+        let i = word as usize;
+        mask[i] = mask[i] | bits;
+        word = word + 1;
+    }
+}
+
+// Verify dense coverage and containment on this snapshot before timing.
+fn validate(rows: &[[u32; 4]], tail: &[[u32; 4]], leaves: &[[u32; 10]]) -> bool
+    requires rows.len() == 50000 && tail.len() == 50000 && leaves.len() == 128
+{
+    let mut j = 0usize;
+    let mut begin = 0u32;
+    while j < 128
+        invariant j <= 128
+        decreases 128 - j
+    {
+        let h = leaves[j];
+        if h[0] != begin || h[0] >= h[1] || h[1] > 100000 {
+            return false;
+        }
+        let mut id = h[0];
+        while id < h[1]
+            invariant id <= 100000
+            decreases 100000 - id
+        {
+            let i = id as usize;
+            let v = if i < 50000 { rows[i] } else { tail[i - 50000] };
+            if !accept(v, [h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9]], 4) {
+                return false;
+            }
+            id = id + 1;
+        }
+        begin = h[1];
+        j = j + 1;
+    }
+    begin == 100000
+}
+
+// Merge sorted, disjoint prediction windows with leaf spans.
+// Stats slot 1 records IDs accepted by containment for arms 5..7.
+// Only partial overlaps need a numeric body read. Direct acceptance is
+// safe here because the data are dense and the query has no residuals.
+fn partition_scan(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    models: &[[u32; 294]],
+    n: usize,
+    q: [u32; 8],
+    hybrid: bool,
+    leaves: &[[u32; 10]],
+    mask: &mut [u64],
+    stats: &mut [u64],
+) -> bool
+    requires rows.len() == 50000 && tail.len() == 50000 && mask.len() == 1563
+    requires models.len() == 4 && n >= 1 && n <= 4 && stats.len() == 5 && leaves.len() == 128
+{
+    let mut spans = [0u32; 130];
+    spans[1] = 99999;
+    let mut count = 1usize;
+    if hybrid {
+        count = select_windows(&models, n, q, 2, &mut spans, &mut stats);
+    }
+    if count > 65 {
+        return false;
+    }
+    let mut k = 0usize;
+    let mut j = 0usize;
+    while k < count
+        invariant k <= count && j <= 128
+        decreases count - k
+    {
+        let lower = spans[2 * k];
+        let upper = spans[2 * k + 1];
+        if lower > upper || upper >= 100000 || (k > 0 && spans[2 * k - 1] >= lower) {
+            return false;
+        }
+        while j < 128
+            invariant j <= 128
+            decreases 128 - j
+        {
+            let h = leaves[j];
+            if h[0] > upper {
+                break;
+            }
+            if h[1] > lower {
+                let lo = if h[0] > lower { h[0] } else { lower };
+                let end = if h[1] <= upper { h[1] } else { upper + 1 };
+                if lo >= end || end > 100000 {
+                    return false;
+                }
+                let mode = regions::decide(h, q, n);
+                if mode != 0 {
+                    stats[3] = stats[3] +% 1;
+                }
+                if mode == 2 {
+                    cover(&mut mask, lo, end);
+                    stats[1] = stats[1] +% ((end - lo) as u64);
+                }
+                if mode == 1 {
+                    stats[0] = stats[0] +% ((end - lo) as u64);
+                    let mut id = lo;
+                    while id < end
+                        invariant id <= end
+                        decreases end - id
+                    {
+                        let i = id as usize;
+                        let body = if i < 50000 { rows[i] } else { tail[i - 50000] };
+                        if accept(body, q, n) {
+                            mark(&mut mask, id);
+                        }
+                        id = id + 1;
+                    }
+                }
+            }
+            if h[1] > upper + 1 {
+                break;
+            }
+            j = j + 1;
+        }
+        k = k + 1;
+    }
+    true
+}
+fn execute(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    arm: usize,
+    mask: &mut [u64],
+    stats: &mut [u64],
+) -> bool
+    requires rows.len() == 50000 && tail.len() == 50000
+    requires a.len() == 4 && b.len() == 4 && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128
+    requires n >= 1 && n <= 4 && mask.len() == 1563 && stats.len() == 5
+{
+    clear(&mut mask);
+    if arm == 5 {
+        return partition_scan(&rows, &tail, &models, n, q, false, &fixed, &mut mask, &mut stats);
+    }
+    if arm >= 6 {
+        return partition_scan(&rows, &tail, &models, n, q, arm == 7, &tree, &mut mask, &mut stats);
+    }
+    if arm < 3 {
+        let ok = scan(&rows, &tail, &models, n, q, arm, &mut mask, &mut stats);
+        return ok;
+    }
+    if arm == 3 {
+        indexed(&a, &b, n, q, &mut mask, &mut stats);
+    } else {
+        drive(&rows, &tail, &a, &b, n, q, &mut mask, &mut stats);
+    }
+    true
+}
+
+fn column(x: u64)
+    uses io
+{
+    print_str(",");
+    print_uint(x);
+}
+
+// Holdouts 12 through 19. Each layout occupies a fresh coordinate domain.
+// Only row id and layout are used to generate values.
+fn other_dimensions(s: usize) -> usize {
+    if s == 12 || s == 16 {
+        return 1;
+    }
+    if s == 13 || s == 19 {
+        return 3;
+    }
+    if s == 17 || s == 18 {
+        return 4;
+    }
+    2
+}
+
+fn other_draw(seed: u32) -> u32
+    ensures result < 10000
+{
+    let x = (seed ^ (seed >> 16)) *% 0x85ebca6b;
+    let y = (x ^ (x >> 13)) *% 0xc2b2ae35;
+    (y ^ (y >> 16)) % 10000
+}
+
+fn other_record(id: usize, s: usize) -> [u32; 4] {
+    let i = (id % 100000) as u32;
+    let base = ((s % 20) as u32) * 100000;
+    let t = i / 10;
+    if s == 12 {
+        return [base + t * t / 10000, 0, 0, 0];
+    }
+    if s == 13 {
+        let pair = i / 2500;
+        let split = 500 + (307 * pair) % 1500;
+        let r = 2 * pair + if i % 2500 < split { 0u32 } else { 1u32 };
+        let a = 950 * ((3 * r + 1) % 10);
+        let b = 950 * ((7 * r + r / 10) % 10);
+        let c = 950 * ((r + 3 * (r / 10)) % 10);
+        return [base + a + i % 331, base + b + (i / 9) % 247, base + c + (13 * i) % 183, 0];
+    }
+    if s == 14 {
+        let width = 23 + (71 * (i / 5279)) % 274;
+        if i % 5279 < width {
+            return [base + other_draw(157 + i), base + other_draw(230011 + i), 0, 0];
+        }
+        return [base + t, base + 9999 - t, 0, 0];
+    }
+    if s == 15 {
+        let phase = i % 20000;
+        let x = if phase < 10000 { phase } else { 19999 - phase };
+        return [base + x, base + x * (10000 - x) / 2500, 0, 0];
+    }
+    if s == 16 {
+        let rank = (i * 29173 + 421) % 100000;
+        return [base + 2 * (rank / 20), 0, 0, 0];
+    }
+    if s == 17 {
+        return [
+            base + other_draw(i + 450001),
+            base + other_draw(i + 670003),
+            base + other_draw(i + 890007),
+            base + other_draw(i + 1240009),
+        ];
+    }
+    if s == 18 {
+        return [base + t, base + 9999 - t, base + 32 * (t / 32), base + 9999 - 19 * (t / 19)];
+    }
+    // Three interleaved streams, each advancing at its own offset.
+    let lane = i % 3;
+    return [
+        base + (t + 3331 * lane) % 10000,
+        base + 3000 * lane + i % 137,
+        base + ((i / 113) * 149) % 10000,
+        0,
+    ];
+}
+
+// Different query widths, asymmetric predicates and marginal near misses.
+// No row values, plans or costs are consulted to construct bounds.
+fn other_query(q: usize, s: usize) -> [u32; 8] {
+    let j = q % 16;
+    let base = ((s % 20) as u32) * 100000;
+    let lower = [
+        2500u32,
+        6400,
+        10001,
+        7125,
+        920,
+        3100,
+        4420,
+        5650,
+        0,
+        0,
+        640,
+        2150,
+        950,
+        146,
+        15,
+        0,
+    ];
+    let upper = [
+        2500u32,
+        6400,
+        10001,
+        7130,
+        1000,
+        3450,
+        5500,
+        7390,
+        4999,
+        5700,
+        4200,
+        6920,
+        8620,
+        9320,
+        9950,
+        10000,
+    ];
+    let mut query = [0u32; 8];
+    let mut d = 0usize;
+    while d < 4 && d < other_dimensions(s)
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let mut lo = lower[j];
+        let mut hi = upper[j];
+        if d > 0 {
+            if j == 1 || j == 3 || j == 5 || j == 11 {
+                lo = 0;
+                hi = 10000;
+            }
+            if j == 4 {
+                lo = 860;
+                hi = 9550;
+            }
+            if j == 7 {
+                lo = 3150;
+                hi = 6970;
+            }
+            if j == 8 {
+                lo = 5001;
+                hi = 9999;
+            }
+            if j == 9 {
+                lo = 5650;
+                hi = 9999;
+            }
+            if j == 10 {
+                lo = 3450;
+                hi = 7700;
+            }
+        }
+        if (s == 14 || s == 18) && d % 2 == 1 {
+            // These axes decrease as primary id grows.
+            if hi <= 9999 {
+                let previous = lo;
+                lo = 9999 - hi;
+                hi = 9999 -% previous;
+            }
+        }
+        query[2 * d] = base +% lo;
+        query[2 * d + 1] = base +% hi;
+        d = d + 1;
+    }
+    query
+}
+// Use all twelve original layouts. Four queries follow F141's usual mix.
+// The other four vary width, including full coverage and low selectivity.
+fn training_query(s: usize, j: usize) -> [u32; 8] {
+    let k = j % 8;
+    if k < 4 {
+        return query(1 + 7 * k, s);
+    }
+    if k == 4 {
+        return [0, 4294967295, 0, 4294967295, 0, 4294967295, 0, 4294967295];
+    }
+    let top = if s == 4 || s == 7 {
+        100000u32
+    } else {
+        if s == 8 || s == 9 || s == 11 { 1000u32 } else { if s == 10 { 250000u32 } else { 100u32 } }
+    };
+    let step = if k == 5 { 0u32 } else { if k == 6 { top / 10 } else { top / 3 } };
+    let a = top / 3;
+    let b = top / 2;
+    [a -% step, a +% step, b -% step, b +% step, a -% step, a +% step, b -% step, b +% step]
+}
+// Third and fifth order statistics of nine batch averages.
+fn ranks(v: &[u64]) -> [u64; 2]
+    requires v.len() == 9
+{
+    let mut data = [0u64; 9];
+    let mut i = 0usize;
+    while i < 9
+        invariant i <= 9
+        decreases 9 - i
+    {
+        let mut k = i;
+        while k > 0 && data[k - 1] > v[i]
+            invariant k <= i
+            decreases k
+        {
+            data[k] = data[k - 1];
+            k = k - 1;
+        }
+        data[k] = v[i];
+        i = i + 1;
+    }
+    [data[2], data[4]]
+}
+// F143 calibration has three bijective orderings of the same 100,000
+// keys for each dimension count. Neither query ranks nor plans enter it.
+// Four alternating shears of the two mixed-radix digits preserve a
+// permutation, including on the 3125 whole tiles of 32 consecutive rows.
+fn rearrange(i: usize, radix: usize, other: usize) -> usize
+    requires radix >= 1 && radix <= 1000 && other >= 1 && other <= 1000
+{
+    let mut a = i % radix;
+    let mut b = (i / radix) % other;
+    a = (a + other_draw(b as u32) as usize) % radix;
+    b = (b + other_draw((a + 1229) as u32) as usize) % other;
+    a = (a + other_draw((b + 4567) as u32) as usize) % radix;
+    b = (b + other_draw((a + 8191) as u32) as usize) % other;
+    b *% radix +% a
+}
+
+fn calibration_record(id: usize, s: usize) -> [u32; 4] {
+    let i = id % 100000;
+    let mode = s % 3;
+    let key = if mode == 0 {
+        i
+    } else {
+        if mode == 1 { rearrange(i / 32, 25, 125) *% 32 +% i % 32 } else { rearrange(i, 100, 1000) }
+    };
+    let t = key as% u32;
+    let x = 5000000u32;
+    [
+        x +% t,
+        x +% ((t *% 3 +% 19973) % 100000),
+        x +% 10 *% other_draw(t +% 11937),
+        x +% 10 *% other_draw(t +% 221005),
+    ]
+}
+
+fn calibration_query(j: usize) -> [u32; 8] {
+    let widths = [1u32, 250, 3000, 12000, 28500, 46500, 75000, 100000];
+    let r = j % 8;
+    let w = widths[r];
+    let mut q = [0u32; 8];
+    let mut d = 0usize;
+    while d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let span = if d == 0 { w } else { if r == 1 || r == 3 || r == 6 { 100000u32 } else { w } };
+        let lo = 5000000u32 +% ((100000u32 -% span) / 2);
+        q[2 * d] = lo;
+        q[2 * d + 1] = lo +% span -% 1;
+        d = d + 1;
+    }
+    q
+}
+// At most 16 adjacent pairs per range. A short range uses every pair.
+// A long range takes one pair at the center of each equal-sized stratum.
+fn sample_ids(a: &[u64], b: &[u64], lo: usize, end: usize) -> [u32; 4]
+    requires a.len() == 50000 && b.len() == 50000 && lo <= 100000 && end <= 100000
+{
+    if end <= lo + 1 {
+        return [0u32; 4];
+    }
+    let edges = end - lo - 1;
+    let m = if edges < 16 { edges } else { 16usize };
+    let mut events = [0u32; 4];
+    let mut j = 0usize;
+    while j < m
+        invariant j <= m
+        decreases m - j
+    {
+        let at = lo +% ((2 * j + 1) *% edges) / (2 * m);
+        if at >= end - 1 {
+            return [0u32; 4];
+        }
+        let x = posting_get(&a, &b, at) as% u32;
+        let y = posting_get(&a, &b, at + 1) as% u32;
+        let e = locality::event(x, y);
+        events[0] = events[0] +% e[0];
+        events[1] = events[1] +% e[1];
+        events[2] = events[2] +% e[2];
+        events[3] = events[3] +% e[3];
+        j = j + 1;
+    }
+    let mut k = 0usize;
+    while k < 4
+        invariant k <= 4
+        decreases 4 - k
+    {
+        events[k] = locality::estimate(events[k], m as u32, (end - lo) as u32);
+        k = k + 1;
+    }
+    events
+}
+// Pre-execution features. This code sees summaries and sorted keys.
+// No input slice of base documents or benchmark counters is in scope.
+fn fraction(a: u32, b: u32) -> u32 {
+    (((a as u64) *% (b as u64)) / 100000) as% u32
+}
+
+// Pair each partial adaptive leaf with every intersecting window once.
+// Counts are physical reads, directly covered IDs, and their clipped
+// counterparts. Both windows and leaves are in primary order.
+fn portions(h: &[[u32; 10]], q: [u32; 8], n: usize, w: &[u32], k: usize) -> [u32; 4]
+    requires n >= 1 && n <= 4 && h.len() == 128 && k <= 65 && w.len() == 130
+{
+    let mut read = 0u32;
+    let mut cover = 0u32;
+    let mut clipped = 0u32;
+    let mut direct = 0u32;
+    let mut j = 0usize;
+    let mut start = 0usize;
+    while j < 128
+        invariant j <= 128 && start <= k
+        decreases 128 - j
+    {
+        let leaf = h[j];
+        let mode = regions::decide(leaf, q, n);
+        if mode != 0 {
+            let size = leaf[1] -% leaf[0];
+            if mode == 1 {
+                read = read +% size;
+            } else {
+                cover = cover +% size;
+            }
+            while start < k
+                invariant start <= k
+                decreases k - start
+            {
+                let lo = w[2 * start];
+                let end = w[2 * start + 1] +% 1;
+                if lo >= leaf[1] {
+                    break;
+                }
+                if end > leaf[0] {
+                    let a = if lo > leaf[0] { lo } else { leaf[0] };
+                    let b = if end < leaf[1] { end } else { leaf[1] };
+                    if mode == 1 {
+                        clipped = clipped +% (b -% a);
+                    } else {
+                        direct = direct +% (b -% a);
+                    }
+                }
+                if end > leaf[1] {
+                    break;
+                }
+                start = start + 1;
+            }
+        }
+        j = j + 1;
+    }
+    let out = [read, cover, clipped, direct];
+    out
+}
+fn window_size(w: &[u32], k: usize) -> u32
+    requires k <= 65 && w.len() == 130
+{
+    let mut j = 0usize;
+    let mut count = 0u32;
+    while j < k
+        invariant j <= k
+        decreases k - j
+    {
+        count = count +% (w[2 * j + 1] -% w[2 * j] +% 1);
+        j = j + 1;
+    }
+    count
+}
+
+// One feature vector per candidate. Coord 1 is the primary work count
+// and coord 2 is direct covers (boxes) or residual body reads (driver).
+fn after_bounds(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    policy: usize,
+    cuts: [usize; 8],
+) -> [[u32; 8]; 8]
+    requires a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+        && fixed.len() == 128
+        && tree.len() == 128
+        && n >= 1
+        && n <= 4
+{
+    let mut data = [[0u32; 8]; 8];
+    let mut scratch = [0u64; 5];
+    let mut spans = [0u32; 130];
+    let one = select_windows(&models, n, q, 1, &mut spans, &mut scratch);
+    if one > 65 {
+        return data;
+    }
+    let single = window_size(&spans, one);
+    let all = select_windows(&models, n, q, 2, &mut spans, &mut scratch);
+    if all > 65 {
+        return data;
+    }
+    let joint = window_size(&spans, all);
+    let equal = portions(&fixed, q, n, &spans, 0);
+    let learned = portions(&tree, q, n, &spans, all);
+    let mut sum = 0u32;
+    let mut driver_pattern = [0u32; 4];
+    let mut same_word = 0u32;
+    let mut least = 100000u32;
+    let mut first = 0u32;
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        let lo = cuts[2 * d];
+        let hi = cuts[2 * d + 1];
+        if lo > 100000 || hi > 100000 {
+            return data;
+        }
+        let entries = if lo >= hi { 0u32 } else { (hi - lo) as u32 };
+        if policy == 0 {
+            let pattern = sample_ids(&a[d], &b[d], lo, hi);
+            same_word = same_word +% pattern[0];
+            if d == 0 || entries < least {
+                driver_pattern = pattern;
+            }
+        }
+        if d == 0 {
+            first = entries;
+        }
+        if entries < least {
+            least = entries;
+        }
+        sum = sum +% entries;
+        d = d + 1;
+    }
+    let extra = ((n - 1) as u32) * 100000;
+    let bodies = if n == 1 { 0u32 } else { least };
+    // A partially overlapping fixed block can contain either answer.
+    // Weight that ambiguity by how nearly the first test splits its domain.
+    let miss = 100000u32 -% first;
+    let minority = if first < miss { first } else { miss };
+    let mix = fraction(equal[0], minority *% 2);
+    let reads = [100000u32, single, joint, sum, least, equal[0], learned[0], learned[2]];
+    let other = [0u32, 0, 0, 0, bodies, equal[1], learned[1], learned[3]];
+    let mut i = 0usize;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        let rows = reads[i];
+        let mut pieces = 0u32;
+        if i == 1 {
+            pieces = (one as u32) * 5000;
+        }
+        if i == 2 || i == 7 {
+            pieces = (all as u32) * 5000;
+        }
+        let live = if first < rows { first } else { rows };
+        data[i] = [
+            100000,
+            rows,
+            other[i],
+            extra,
+            pieces,
+            live,
+            fraction(rows, mix),
+            fraction(live, extra),
+        ];
+        i = i + 1;
+    }
+    if policy < 2 {
+        // Exclusive same-word and different-word posting updates.
+        // The blind control treats all postings as one class.
+        data[3] = [100000, sum -% same_word, same_word, extra, 0, 0, 0, 0];
+        data[4] = locality::driver(least, n > 1, driver_pattern, fraction(bodies, mix));
+    }
+    data
+}
+
+// Simple control: count base reads and posting IDs equally, with one
+// unit per 64 directly accepted IDs. Earlier plan wins exact ties.
+fn work_scores(x: [[u32; 8]; 8]) -> [u64; 8] {
+    let mut scores = [0u64; 8];
+    let mut i = 0usize;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        let second = x[i][2] as u64;
+        scores[i] = (x[i][1] as u64) + (if i == 4 { second } else { (second + 63) / 64 });
+        i = i + 1;
+    }
+    scores
+}
+// Learned solely from the 96 calibration queries, one row per executor.
+fn fitted() -> [[u64; 8]; 8] {
+    [
+        [93222, 0, 0, 2160, 0, 88332, 16010, 0],
+        [1589, 98513, 0, 0, 77, 26297, 36638, 0],
+        [1531, 94287, 0, 169, 2259, 74705, 26723, 0],
+        [2373, 199752, 0, 7, 0, 3341, 0, 0],
+        [2028, 206726, 36923, 8, 0, 0, 86520, 0],
+        [2040, 99310, 856, 0, 0, 21096, 28448, 16660],
+        [2040, 86204, 943, 0, 0, 41502, 46561, 17813],
+        [2040, 78653, 856, 0, 0, 34701, 61883, 27823],
+    ]
+}
+fn with_locality() -> [[u64; 8]; 8] {
+    [
+        [87728, 0, 0, 261, 0, 112011, 21145, 0],
+        [1790, 93961, 0, 0, 0, 59785, 30467, 8741],
+        [1531, 91082, 0, 169, 1862, 106787, 18627, 0],
+        [1928, 81982, 208037, 537, 0, 0, 0, 0],
+        [2004, 157817, 202864, 235393, 269001, 453884, 674927, 125605],
+        [2040, 77957, 1596, 0, 0, 39656, 64467, 25750],
+        [2040, 77727, 1596, 0, 0, 45354, 61461, 22284],
+        [2036, 77628, 1600, 0, 0, 39876, 63724, 26514],
+    ]
+}
+fn no_locality() -> [[u64; 8]; 8] {
+    [
+        [87728, 0, 0, 261, 0, 112011, 21145, 0],
+        [1790, 93961, 0, 0, 0, 59785, 30467, 8741],
+        [1531, 91082, 0, 169, 1862, 106787, 18627, 0],
+        [1856, 119555, 0, 612, 0, 0, 0, 0],
+        [2008, 199343, 0, 247992, 0, 0, 0, 268422],
+        [2040, 77957, 1596, 0, 0, 39656, 64467, 25750],
+        [2040, 77727, 1596, 0, 0, 45354, 61461, 22284],
+        [2036, 77628, 1600, 0, 0, 39876, 63724, 26514],
+    ]
+}
+// Policy 0 uses sampled locality. Policy 1 has the same training
+// examples and treats all addresses alike. Policies 2 and 3 replay F142.
+fn price(x: [[u32; 8]; 8], policy: usize) -> [u64; 8] {
+    if policy == 3 {
+        return work_scores(x);
+    }
+    let w = if policy == 0 {
+        with_locality()
+    } else {
+        if policy == 1 { no_locality() } else { fitted() }
+    };
+    let mut costs = [0u64; 8];
+    let mut i = 0usize;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        costs[i] = routing::cost(w[i], x[i]);
+        i = i + 1;
+    }
+    // A learned window covering the entire domain adds preparation to
+    // the same scan. The hybrid then duplicates the adaptive traversal.
+    // Apply this dominance check to both new fits only.
+    if policy < 2 {
+        if x[1][1] == 100000 {
+            costs[1] = 32000000001;
+        }
+        if x[2][1] == 100000 {
+            costs[2] = 32000000001;
+            costs[7] = 32000000001;
+        }
+    }
+    costs
+}
+
+fn branch(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    policy: usize,
+    cuts: [usize; 8],
+) -> usize
+    requires a.len() == 4 && b.len() == 4 && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4
+    ensures result < 8
+{
+    let x = after_bounds(&a, &b, &models, &fixed, &tree, n, q, policy, cuts);
+    if x[0][0] != 100000 {
+        return 0;
+    }
+    routing::pick(price(x, policy))
+}
+
+// The four policies use the same posting bounds. Only the adaptive
+// policies examine the eight block summaries and traverse a gate.
+fn bounds(a: &[[u64; 50000]], b: &[[u64; 50000]], n: usize, q: [u32; 8]) -> [usize; 8]
+    requires a.len() == 4 && b.len() == 4 && n >= 1 && n <= 4
+{
+    let mut cuts = [0usize; 8];
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        cuts[2 * d] = posting_bound(&a[d], &b[d], q[2 * d], false);
+        cuts[2 * d + 1] = posting_bound(&a[d], &b[d], q[2 * d + 1], true);
+        d = d + 1;
+    }
+    cuts
+}
+
+fn context(fixed: &[[u32; 10]], n: usize, q: [u32; 8], cuts: [usize; 8]) -> [u32; 8]
+    requires fixed.len() == 128 && n >= 1 && n <= 4
+{
+    let mut narrow = 100000u32;
+    let mut total = 0u32;
+    let mut first = 0u32;
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        let lo = cuts[2 * d];
+        let hi = cuts[2 * d + 1];
+        let size = if hi > lo { (hi - lo) as% u32 } else { 0u32 };
+        if d == 0 {
+            first = size;
+        }
+        if size < narrow {
+            narrow = size;
+        }
+        total = total +% size;
+        d = d + 1;
+    }
+    let mut mixed = 0u32;
+    let mut direct = 0u32;
+    let mut j = 0usize;
+    while j < 8
+        invariant j <= 8
+        decreases 8 - j
+    {
+        let tag = regions::decide(fixed[16 * j + 8], q, n);
+        if tag == 1 {
+            mixed = mixed +% 1;
+        }
+        if tag == 2 {
+            direct = direct +% 1;
+        }
+        j = j + 1;
+    }
+    let imbalance = if total > 0 {
+        ((narrow as u64) * 1000 * (n as u64) / (total as u64)) as% u32
+    } else {
+        0u32
+    };
+    let scale = if mixed > 0 { narrow / mixed } else { narrow };
+    [narrow, total, first, n as u32, mixed, direct, imbalance, scale]
+}
+
+// Use an existing covering index or a single shortest posting list.
+// This route skips learned windows, partition traversal and pricing.
+fn simple(n: usize) -> usize
+    ensures result < 8
+{
+    if n == 1 { 3usize } else { 4usize }
+}
+// F144 independent test panel. Labels 12..19 reuse the original arities
+// and file formats. The eight numeric domains start at 9.2M through 9.9M.
+fn fresh_dimensions(s: usize) -> usize {
+    if s == 12 || s == 16 {
+        return 1;
+    }
+    if s == 13 || s == 19 {
+        return 3;
+    }
+    if s == 17 || s == 18 {
+        return 4;
+    }
+    2
+}
+
+// Four translations on the two digits of an ID. Reverse the updates
+// in the opposite order to undo the permutation of 100,000 addresses.
+fn fresh_shuffle(i: u32) -> u32
+    ensures result < 100000
+{
+    let mut a = i % 100;
+    let mut b = (i / 100) % 1000;
+    a = (a + other_draw(4200000 + b)) % 100;
+    b = (b + other_draw(4240000 + a)) % 1000;
+    a = (a + other_draw(4280000 + b)) % 100;
+    b = (b + other_draw(4320000 + a)) % 1000;
+    100 * b + a
+}
+
+fn fresh_record(id: usize, s: usize) -> [u32; 4] {
+    let i = (id % 100000) as u32;
+    let base = 8000000 + ((s % 20) as u32) * 100000;
+    if s == 12 {
+        // Ordered piecewise rates, 25 then 5 then 10 rows per tick.
+        let v = if i < 50000 {
+            i / 25
+        } else if i < 80000 {
+            2000 + (i - 50000) / 5
+        } else {
+            8000 + (i - 80000) / 10
+        };
+        return [base + v, 0, 0, 0];
+    }
+    if s == 13 {
+        // Each block of 100 rows occupies one cell of a 10x10x10 grid.
+        let p = ((i / 100) * 613 + 271) % 1000;
+        let t = i % 100;
+        return [
+            base + 1000 * (p % 10) + 10 * t,
+            base + 1000 * ((p / 10) % 10) + (47 * t) % 1000,
+            base + 1000 * (p / 100) + (73 * t) % 1000,
+            0,
+        ];
+    }
+    if s == 14 {
+        // Forward clock and a noisy, delayed copy with sparse reordering.
+        let t = i / 10;
+        let code = other_draw(i + 4400000);
+        let delayed = if code % 11 == 0 {
+            other_draw(i + 4500000)
+        } else {
+            (t + code % 173) % 10000
+        };
+        return [base + t, base + delayed, 0, 0];
+    }
+    if s == 15 {
+        // Repeated within-sensor clock crossed with sensor-specific bands.
+        let sensor = i / 400;
+        let x = (i % 400) * 25;
+        let y = 40 * ((sensor * 137 + 29) % 250) + i % 40;
+        return [base + x, base + y, 0, 0];
+    }
+    if s == 16 {
+        // A popular value interspersed with individually scattered ticks.
+        let v = if other_draw(i + 4600000) < 2800 { 5200u32 } else { other_draw(i + 4700000) };
+        return [base + v, 0, 0, 0];
+    }
+    if s == 17 || s == 18 {
+        // Same four-dimensional tuples and queries after translation.
+        // Only the row order changes between 17 and 18.
+        let k = if s == 17 { fresh_shuffle(i) } else { i };
+        let x = k / 10;
+        return [
+            base + x,
+            base + (x + other_draw(k + 4800000) % 561) % 10000,
+            base + other_draw(k + 4900000),
+            base + 25 * (other_draw(k + 5000000) / 25),
+        ];
+    }
+    // Three scattered fields with different marginal shapes and ties.
+    let u = other_draw(i + 5100000);
+    let v = other_draw(i + 5200000);
+    return [
+        base + (u + v) / 2,
+        base + other_draw(i + 5300000),
+        base + 125 * (other_draw(i + 5400000) / 125),
+        0,
+    ];
+}
+
+// Only the query index and arity affect the local bounds. Query 2 is
+// outside the domain. Query 15 covers every row. All endpoints inclusive.
+fn fresh_query(j: usize, s: usize) -> [u32; 8] {
+    let r = j % 16;
+    let base = 8000000 + ((s % 20) as u32) * 100000;
+    let n = fresh_dimensions(s);
+    let starts = [
+        5200u32,
+        7314,
+        10000,
+        1870,
+        4329,
+        4070,
+        5660,
+        3200,
+        6710,
+        2940,
+        1080,
+        1917,
+        710,
+        286,
+        39,
+        0,
+    ];
+    let ends = [
+        5200u32,
+        7314,
+        10000,
+        1882,
+        4470,
+        4569,
+        8159,
+        6499,
+        9309,
+        7039,
+        6859,
+        8616,
+        8809,
+        9785,
+        9978,
+        9999,
+    ];
+    let mut q = [0u32; 8];
+    let mut d = 0usize;
+    while d < n && d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let mut lo = starts[r];
+        let mut hi = ends[r];
+        if (r == 1 || r == 4 || r == 11) && d > 0 {
+            lo = 0;
+            hi = 9999;
+        }
+        if r == 3 && d + 1 < n {
+            lo = 0;
+            hi = 9999;
+        }
+        if r == 6 && d == 1 {
+            lo = 6584;
+            hi = 6643;
+        }
+        if r == 8 && d > 0 {
+            lo = 7210;
+            hi = 9609;
+        }
+        if r == 10 && d > 0 {
+            lo = 4370;
+            hi = 7019;
+        }
+        q[2 * d] = base +% lo;
+        q[2 * d + 1] = base +% hi;
+        d = d + 1;
+    }
+    q
+}
+fn learned() -> [[u32; 3]; 15] {
+    [
+        [7, 759, 0],
+        [8, 0, 2],
+        [1, 178178, 0],
+        [8, 0, 3],
+        [8, 0, 3],
+        [1, 19034, 0],
+        [3, 3, 1],
+        [8, 0, 3],
+        [8, 0, 3],
+        [8, 0, 3],
+        [8, 0, 3],
+        [8, 0, 1],
+        [8, 0, 0],
+        [8, 0, 3],
+        [8, 0, 1],
+    ]
+}
+fn no_direct() -> [[u32; 3]; 15] {
+    [
+        [2, 5730, 0],
+        [2, 68, 3],
+        [2, 72075, 0],
+        [8, 0, 3],
+        [7, 1000, 1],
+        [5, 0, 0],
+        [0, 89311, 1],
+        [8, 0, 3],
+        [8, 0, 3],
+        [8, 0, 1],
+        [8, 0, 3],
+        [8, 0, 0],
+        [8, 0, 3],
+        [8, 0, 1],
+        [8, 0, 3],
+    ]
+}
+fn no_sample() -> [[u32; 3]; 15] {
+    [
+        [7, 2898, 1],
+        [8, 0, 2],
+        [7, 29000, 1],
+        [8, 0, 3],
+        [8, 0, 3],
+        [0, 5740, 1],
+        [1, 300000, 3],
+        [8, 0, 3],
+        [8, 0, 3],
+        [8, 0, 3],
+        [8, 0, 3],
+        [8, 0, 3],
+        [8, 0, 1],
+        [8, 0, 3],
+        [8, 0, 1],
+    ]
+}
+// Policies 0, 1 and 3 use F143 decisions, with identical cached bounds.
+// Policy 2 applies the trained gate. Policies 4 and 5 are ablations.
+fn routed(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    policy: usize,
+) -> usize
+    requires a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+        && fixed.len() == 128
+        && tree.len() == 128
+        && n >= 1
+        && n <= 4
+    ensures result < 8
+{
+    let cuts = bounds(&a, &b, n, q);
+    let mut action = policy;
+    if policy == 2 || policy >= 4 {
+        let z = context(&fixed, n, q, cuts);
+        action = if policy == 2 {
+            decision::decide(z, learned())
+        } else {
+            if policy == 4 {
+                decision::decide(z, no_direct())
+            } else {
+                decision::decide(z, no_sample())
+            }
+        };
+        if action == 2 {
+            return simple(n);
+        }
+    }
+    branch(&a, &b, &models, &fixed, &tree, n, q, action, cuts)
+}
+
+// Separate training data for the sampling decision. Four active-field
+// counts crossed with four physical layouts. Values occupy 6.0M..7.6M.
+fn gate_record(id: usize, s: usize) -> [u32; 4] {
+    let i = (id % 100000) as u32;
+    let base = 6000000u32 +% ((s % 16) as u32) *% 100000;
+    let mode = s % 4;
+    let mut data = [0u32; 4];
+    let mut k = 0usize;
+    while k < 4
+        invariant k <= 4
+        decreases 4 - k
+    {
+        let salt = base +% ((k as u32) *% 200003);
+        let z = other_draw(i +% salt);
+        let mut value = i / 10;
+        if mode == 0 {
+            if k % 2 == 1 {
+                value = 9999 -% value;
+            }
+            if k > 1 {
+                value = (value / 41) *% 41;
+            }
+        }
+        if mode == 1 {
+            value = ((i / 2500) *% 250 +% other_draw(i / 2500 +% salt) % 137 +% z % 300) % 10000;
+        }
+        if mode == 2 {
+            value = if k == 0 { other_draw(i / 31 +% salt) } else { z };
+        }
+        if mode == 3 {
+            value = z;
+        }
+        data[k] = base +% value;
+        k = k + 1;
+    }
+    data
+}
+
+fn gate_query(s: usize, j: usize) -> [u32; 8] {
+    let widths = [
+        1u32,
+        4,
+        25,
+        100,
+        300,
+        600,
+        1200,
+        1850,
+        2380,
+        2900,
+        3650,
+        4300,
+        5400,
+        7110,
+        8900,
+        10000,
+    ];
+    let base = 6000000u32 +% ((s % 16) as u32) *% 100000;
+    let mut q = [0u32; 8];
+    let mut k = 0usize;
+    while k < 4
+        invariant k <= 4
+        decreases 4 - k
+    {
+        let seed = base +% ((j % 16) as u32) *% 107 +% (k as u32);
+        let mut w = widths[j % 16];
+        if j % 3 == 1 && k != s % (1 + (s % 16) / 4) {
+            w = 10000;
+        }
+        if j % 3 == 0 && k > 0 && w < 8000 {
+            w = w +% other_draw(seed +% 222) % 1700;
+        }
+        if w == 0 || w > 10000 {
+            return q;
+        }
+        let lo = base +% other_draw(seed) % (10001 - w);
+        q[2 * k] = lo;
+        q[2 * k + 1] = lo +% w -% 1;
+        k = k + 1;
+    }
+    q
+}
+// F145 independent panel. Numeric domains begin at 13.2M through 13.9M.
+fn unseen_dimensions(s: usize) -> usize {
+    if s == 12 || s == 16 {
+        return 1;
+    }
+    if s == 13 || s == 19 {
+        return 3;
+    }
+    if s == 17 || s == 18 {
+        return 4;
+    }
+    2
+}
+
+// Reversible translations of three mixed-radix digits (radices 50, 40, 50).
+fn unseen_order(i: u32) -> u32
+    ensures result < 100000
+{
+    let mut a = i % 50;
+    let mut b = (i / 50) % 40;
+    let mut c = (i / 2000) % 50;
+    c = (c + other_draw(12000000 + a + 50 * b)) % 50;
+    b = (b + other_draw(12010000 + c + 50 * a)) % 40;
+    a = (a + other_draw(12020000 + b + 40 * c)) % 50;
+    c = (c + other_draw(12030000 + a + 50 * b)) % 50;
+    2000 * c + 50 * b + a
+}
+
+fn unseen_record(id: usize, s: usize) -> [u32; 4] {
+    let i = (id % 100000) as u32;
+    let base = 12000000 + ((s % 20) as u32) * 100000;
+    if s == 12 {
+        // An append log with short runs of delayed records from earlier batches.
+        let batch = i / 500;
+        let source = if i % 500 < 16 + other_draw(12100000 + batch) % 61 {
+            11 * (batch / 11) + (batch % 11 + 1) / 2
+        } else {
+            batch
+        };
+        return [base + 50 * source + (i % 500) / 10, 0, 0, 0];
+    }
+    if s == 13 {
+        // Dispersed trips along two routes, with noisy fares and occasional overrides.
+        let x = other_draw(12200000 + i);
+        let y = if other_draw(12300000 + i) < 7300 { x } else { 9999 - x };
+        let noise = other_draw(12400000 + i);
+        let fee = if noise < 550 { other_draw(12500000 + i) } else { (x + 2 * y + noise) / 4 };
+        return [base + x, base + (9 * y + noise) / 10, base + fee, 0];
+    }
+    if s == 14 {
+        // Fifty coarse price tiers. Rows within each tier are shuffled.
+        let tier = i / 2000;
+        let x = 200 * tier + other_draw(12600000 + i) % 200;
+        let y = (x * x / 10000 + other_draw(12700000 + i)) / 2;
+        return [base + x, base + 100 * (y / 100), 0, 0];
+    }
+    if s == 15 {
+        // Parallel queues with variable throughput, reporting time and queue depth.
+        let q = i % 8;
+        let x = i / 10;
+        let y = ((i / 8) * (q + 1) + q * 1103) % 10000;
+        return [base + x, base + y, 0, 0];
+    }
+    if s == 16 {
+        // Periodic resets interrupt a right-skewed series of tied values.
+        let u = other_draw(12800000 + i);
+        let v = if i % 2500 < 480 { 0u32 } else { 20 * (u * u / 200000) };
+        return [base + v, 0, 0, 0];
+    }
+    if s == 17 || s == 18 {
+        // Identical spatial tiles, mixed readings and device categories in two orders.
+        let k = if s == 17 { unseen_order(i) } else { i };
+        let tile = k / 1000;
+        let x = 1000 * (tile / 10) + other_draw(12900000 + k) % 1000;
+        let y = 1000 * (tile % 10) + other_draw(13000000 + k) % 1000;
+        let reading = (x + y + other_draw(13100000 + k)) / 3;
+        let device = 500 * (other_draw(13200000 + k) % 20);
+        return [base + x, base + y, base + reading, base + device];
+    }
+    // Event loads share a baseline per short burst, with two independent tails.
+    let load = other_draw(13300000 + i / 64);
+    let u = other_draw(13400000 + i);
+    let v = other_draw(13500000 + i);
+    return [base + load, base + (load + u) / 2, base + (load + 9999 - v) / 2, 0];
+}
+
+fn unseen_query(j: usize, s: usize) -> [u32; 8] {
+    let r = j % 16;
+    let base = 12000000 + ((s % 20) as u32) * 100000;
+    let n = unseen_dimensions(s);
+    let starts = [
+        0u32,
+        4760,
+        10001,
+        6244,
+        8820,
+        4901,
+        340,
+        3637,
+        6465,
+        1988,
+        1130,
+        3250,
+        1228,
+        872,
+        0,
+        0,
+    ];
+    let ends = [
+        0u32,
+        4760,
+        10042,
+        6265,
+        8929,
+        5300,
+        1640,
+        6074,
+        9971,
+        6024,
+        6099,
+        9450,
+        8861,
+        9975,
+        9857,
+        9999,
+    ];
+    let mut q = [0u32; 8];
+    let mut d = 0usize;
+    while d < n && d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        let mut lo = starts[r];
+        let mut hi = ends[r];
+        if (r == 0 || r == 4 || r == 11) && d > 0 {
+            lo = 0;
+            hi = 9999;
+        }
+        if (r == 3 || r == 7) && d + 1 < n {
+            lo = 0;
+            hi = 9999;
+        }
+        if r == 6 && d == 1 {
+            lo = 8380;
+            hi = 9680;
+        }
+        if r == 8 && d > 0 {
+            lo = 3900;
+            hi = 6910;
+        }
+        if r == 9 && d == 1 {
+            lo = 4410;
+            hi = 4690;
+        }
+        if r == 10 && d % 2 == 1 {
+            lo = 3910;
+            hi = 9180;
+        }
+        q[2 * d] = base +% lo;
+        q[2 * d + 1] = base +% hi;
+        d = d + 1;
+    }
+    q
+}
+fn plain_weights() -> [[u64; 8]; 8] {
+    [
+        [85060, 0, 0, 355, 0, 102085, 71404, 0],
+        [1848, 92799, 0, 0, 0, 92853, 46427, 0],
+        [1940, 92079, 0, 0, 656, 98876, 39719, 0],
+        [1942, 77614, 202919, 440, 0, 0, 0, 0],
+        [1936, 185033, 198019, 248064, 222471, 331446, 761149, 274316],
+        [2009, 69478, 887, 0, 0, 56378, 104143, 19096],
+        [2039, 69732, 826, 0, 0, 53675, 77364, 23927],
+        [1940, 70956, 923, 0, 660, 50336, 73323, 30156],
+    ]
+}
+fn direct_weights() -> [[u64; 8]; 8] {
+    [
+        [85060, 0, 0, 355, 0, 102085, 71404, 0],
+        [1848, 92799, 0, 0, 0, 92853, 46427, 0],
+        [1940, 101286, 0, 0, 656, 98876, 39719, 0],
+        [2913, 46569, 202919, 5440, 0, 0, 0, 0],
+        [968, 185033, 198019, 297676, 222471, 99434, 1217838, 274316],
+        [2009, 69478, 1887, 0, 0, 56378, 104143, 17187],
+        [2039, 69732, 826, 0, 0, 53675, 146991, 23927],
+        [1940, 70956, 1923, 0, 1660, 45303, 73323, 33171],
+    ]
+}
+fn leaf(single: bool) -> [u32; 2] {
+    if single { [2379, 3] } else { [372, 4] }
+}
+// Pair order 0..3 is sampled, previous gate, direct, work. The remaining
+// actions are controls used only in the time-free common panel.
+fn pick_plan(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    policy: usize,
+) -> usize
+    requires a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+        && fixed.len() == 128
+        && tree.len() == 128
+        && n >= 1
+        && n <= 4
+    ensures result < 8
+{
+    if policy == 6 {
+        return simple(n);
+    }
+    if policy != 2 && policy != 4 {
+        let prior = if policy == 1 { 2usize } else { if policy == 5 { 1usize } else { policy } };
+        return routed(&a, &b, &models, &fixed, &tree, n, q, prior);
+    }
+    let cuts = bounds(&a, &b, n, q);
+    if policy == 2 {
+        let c = context(&fixed, n, q, cuts);
+        let arm = ranking::early(c[7], leaf(n == 1));
+        if arm < 8 {
+            return arm;
+        }
+    }
+    let x = after_bounds(&a, &b, &models, &fixed, &tree, n, q, 0, cuts);
+    let w = if policy == 4 { plain_weights() } else { direct_weights() };
+    let mut cost = [0u64; 8];
+    let mut r = 0usize;
+    while r < 8
+        invariant r <= 8
+        decreases 8 - r
+    {
+        cost[r] = routing::cost(w[r], x[r]);
+        r = r + 1;
+    }
+    routing::pick(cost)
+}
+fn choose(
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    use_direct: bool,
+) -> usize
+    requires a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+        && fixed.len() == 128
+        && tree.len() == 128
+        && n >= 1
+        && n <= 4
+{
+    pick_plan(&a, &b, &models, &fixed, &tree, n, q, if use_direct { 2usize } else { 3usize })
+}
+// Recompute plans on every invocation, including all summary lookups.
+// Mode 8 is learned, 9 ranks by work alone, 10 measures only the decision.
+fn sample(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    mode: usize,
+    passes: usize,
+) -> [u64; 2]
+    uses time
+    requires rows.len() == 50000
+        && tail.len() == 50000
+        && a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4 && passes <= 65536
+{
+    let mut mask = [0u64; 1563];
+    let mut stats = [0u64; 5];
+    let mut digest = 1u64;
+    let mut j = 0usize;
+    let start = os_steady_ms();
+    while j < passes
+        invariant j <= passes
+        decreases passes - j
+    {
+        let mut arm = mode;
+        if mode >= 8 {
+            arm = choose(&a, &b, &models, &fixed, &tree, n, q, mode != 9);
+            if arm >= 8 {
+                return [0, 0];
+            }
+        }
+        if mode == 10 {
+            digest = digest *% 37 +% (arm as u64);
+        } else {
+            let ok = execute(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                &models,
+                &fixed,
+                &tree,
+                n,
+                q,
+                arm,
+                &mut mask,
+                &mut stats,
+            );
+            if !ok {
+                return [0, 0];
+            }
+            let mut i = 0usize;
+            while i < 1563
+                invariant i <= 1563
+                decreases 1563 - i
+            {
+                digest = digest *% 37 +% mask[i];
+                i = i + 1;
+            }
+        }
+        j = j + 1;
+    }
+    let stop = os_steady_ms();
+    if start < 0 || stop < start {
+        return [0, 0];
+    }
+    let dt = 1u64 +% ((stop - start) as u64);
+    return [dt, digest +% stats[0] +% stats[1] +% stats[2] +% stats[3]];
+}
+
+fn one(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    s: usize,
+    j: usize,
+    modes: usize,
+) -> bool
+    uses io, time
+    requires rows.len() == 50000
+        && tail.len() == 50000
+        && a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4
+    requires s < 20 && j < 16 && (modes == 8 || modes == 11)
+{
+    let mut expected = [0u64; 1563];
+    let mut mask = [0u64; 1563];
+    let mut meta = [[0u64; 5]; 11];
+    let mut hits = 0u64;
+    let mut picked = 0usize;
+    let mut rule = 0usize;
+    if modes == 11 {
+        picked = choose(&a, &b, &models, &fixed, &tree, n, q, true);
+        rule = choose(&a, &b, &models, &fixed, &tree, n, q, false);
+        if picked >= 8 || rule >= 8 {
+            return false;
+        }
+    }
+    let mut plan = 0usize;
+    let mut sizes = [0usize; 11];
+    while plan < modes
+        invariant plan <= modes
+        decreases modes - plan
+    {
+        let arm = if plan < 8 { plan } else { if plan == 9 { rule } else { picked } };
+        let mut stats = [0u64; 5];
+        let ok = execute(
+            &rows,
+            &tail,
+            &a,
+            &b,
+            &models,
+            &fixed,
+            &tree,
+            n,
+            q,
+            arm,
+            &mut mask,
+            &mut stats,
+        );
+        if !ok {
+            return false;
+        }
+        let mut i = 0usize;
+        while i < 1563
+            invariant i <= 1563
+            decreases 1563 - i
+        {
+            if plan == 0 {
+                expected[i] = mask[i];
+                let mut word = mask[i];
+                let mut k = 0usize;
+                while k < 64 && word > 0
+                    invariant k <= 64
+                    decreases 64 - k
+                {
+                    hits = hits +% (word & 1);
+                    word = word >> 1;
+                    k = k + 1;
+                }
+            }
+            if expected[i] != mask[i] {
+                return false;
+            }
+            i = i + 1;
+        }
+        meta[plan] = stats;
+        // This sizing pass is outside the timed region. The picker never
+        // receives these counters. Equal work gets equal repetition counts.
+        let extra = if arm >= 5 { stats[1] / 32 } else { stats[1] };
+        let amount = stats[0] +% extra;
+        if amount > 500000 {
+            return false;
+        }
+        let reps = 1650000 / (1600 + (amount as usize));
+        sizes[plan] = if plan == 10 { 2048usize } else { reps };
+        plan = plan + 1;
+    }
+    let mut ms = [0u64; 99];
+    let mut counts = [0u64; 99];
+    let mut ns = [0u64; 99];
+    let mut stamps = [0u64; 11];
+    let mut trial = 0usize;
+    while trial < 9
+        invariant trial <= 9
+        decreases 9 - trial
+    {
+        let mut t = 0usize;
+        while t < modes
+            invariant t <= modes
+            decreases modes - t
+        {
+            let arm = (t + trial + s + j) % modes;
+            let mut passes = sizes[arm];
+            if passes == 0 || passes > 65536 {
+                return false;
+            }
+            let mut batch = [0u64; 2];
+            while passes <= 65536
+                invariant passes >= 1 && passes <= 131072
+                decreases 131072 - passes
+            {
+                batch = sample(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, arm, passes);
+                if batch[0] == 0 {
+                    return false;
+                }
+                if batch[0] > 1 {
+                    break;
+                }
+                passes = passes * 2;
+            }
+            if passes < 1 || passes > 65536 || batch[0] <= 1 {
+                return false;
+            }
+            let elapsed = batch[0] - 1;
+            let count = passes as u64;
+            let slot = 9 * arm + trial;
+            counts[slot] = count;
+            ms[slot] = elapsed;
+            ns[slot] = (elapsed *% 1000000 +% count / 2) / count;
+            stamps[arm] = stamps[arm] *% 131 +% batch[1];
+            t = t + 1;
+        }
+        trial = trial + 1;
+    }
+    let mut arm = 0usize;
+    while arm < modes
+        invariant arm <= modes
+        decreases modes - arm
+    {
+        let pos = arm * 9;
+        let pair = ranks(&ns[pos..pos + 9]);
+        print_uint(s as u64);
+        column(j as u64);
+        column(arm as u64);
+        column(picked as u64);
+        column(rule as u64);
+        column(hits);
+        column(meta[arm][0]);
+        column(meta[arm][1]);
+        column(meta[arm][2]);
+        column(meta[arm][3]);
+        column(pair[0]);
+        column(pair[1]);
+        column(stamps[arm]);
+        let mut k = 0usize;
+        while k < 9
+            invariant k <= 9
+            decreases 9 - k
+        {
+            column(ms[pos + k]);
+            column(counts[pos + k]);
+            k = k + 1;
+        }
+        println();
+        arm = arm + 1;
+    }
+    true
+}
+fn audit(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    s: usize,
+    j: usize,
+) -> bool
+    uses io
+    requires rows.len() == 50000
+        && tail.len() == 50000
+        && a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4
+{
+    let cuts = bounds(&a, &b, n, q);
+    let mut choices = [0usize; 7];
+    let mut p = 0usize;
+    while p < 7
+        invariant p <= 7
+        decreases 7 - p
+    {
+        choices[p] = pick_plan(&a, &b, &models, &fixed, &tree, n, q, p);
+        p = p + 1;
+    }
+    let z = context(&fixed, n, q, cuts);
+    let available = [choices[0], choices[5], choices[6], choices[3]];
+    if choices[1] != available[decision::decide(z, learned())] {
+        return false;
+    }
+    let raw = after_bounds(&a, &b, &models, &fixed, &tree, n, q, 3, cuts);
+    let mut mask = [0u64; 1563];
+    let mut full = [0u64; 1563];
+    let mut arm = 0usize;
+    while arm < 8
+        invariant arm <= 8
+        decreases 8 - arm
+    {
+        let mut stats = [0u64; 5];
+        let ok = execute(
+            &rows,
+            &tail,
+            &a,
+            &b,
+            &models,
+            &fixed,
+            &tree,
+            n,
+            q,
+            arm,
+            &mut mask,
+            &mut stats,
+        );
+        if !ok {
+            return false;
+        }
+        if arm == 0 {
+            full = mask;
+        }
+        if mask != full {
+            return false;
+        }
+        let measure = if arm == 3 || arm == 4 { stats[1] } else { stats[0] };
+        let secondary = if arm == 3 || arm == 4 { stats[0] } else { stats[1] };
+        if measure != (raw[arm][1] as u64) || secondary != (raw[arm][2] as u64) {
+            return false;
+        }
+        arm = arm + 1;
+    }
+    print_uint(s as u64);
+    column(j as u64);
+    column(choices[2] as u64);
+    column(choices[1] as u64);
+    column(choices[0] as u64);
+    column(choices[3] as u64);
+    column(choices[4] as u64);
+    column(choices[5] as u64);
+    column(choices[6] as u64);
+    println();
+    true
+}
+fn scenario(s: usize, checking: bool, fresh: bool, unseen: bool) -> bool
+    uses io, time
+    requires s < 20
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let n = if unseen {
+        unseen_dimensions(s)
+    } else {
+        if fresh { fresh_dimensions(s) } else { dimensions(s) }
+    };
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(
+        &mut rows,
+        &mut tail,
+        &mut a,
+        &mut b,
+        &mut models,
+        if unseen { s + 48 } else { if fresh { s + 20 } else { s } },
+        n,
+    );
+    let base = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let trained = regions::fit(&rows, &tail, n, true, &mut tree);
+    if base != 128 || trained != 128 {
+        return false;
+    }
+    if !validate(&rows, &tail, &fixed) || !validate(&rows, &tail, &tree) {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 16
+        invariant j <= 16
+        decreases 16 - j
+    {
+        let q = if unseen {
+            unseen_query(j, s)
+        } else {
+            if fresh { fresh_query(j, s) } else { other_query(j, s) }
+        };
+        let mut ok = false;
+        if checking {
+            ok = audit(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, s, j);
+        } else {
+            ok = one(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, s, j, 11);
+        }
+        if !ok {
+            return false;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+fn main() -> u8
+    uses io, time, env
+{
+    let mut flag = [0u8; 8];
+    let len = os_arg(1, &mut flag);
+    let checking = len == 1 && (flag[0] == 97 || flag[0] == 98 || flag[0] == 99);
+    let fresh = len == 1 && (flag[0] == 98 || flag[0] == 102);
+    let unseen = len == 1 && (flag[0] == 117 || flag[0] == 99);
+    if len > 0 && !checking && !fresh && !unseen {
+        return 1;
+    }
+    if checking {
+        print_str("scenario,q,direct,gate,sampled,rule,plain,blind,shortcut");
+    } else {
+        print_str(
+            "s,q,arm,pick,heuristic,hits,rows,postings_or_accepted,fallbacks,windows,q1_ns,median_ns,digest,ms0,n0,ms1,n1,ms2,n2,ms3,n3,ms4,n4,ms5,n5,ms6,n6,ms7,n7,ms8,n8",
+        );
+    }
+    println();
+    let mut s = 12usize;
+    while s < 20
+        invariant s <= 20
+        decreases 20 - s
+    {
+        let ok = scenario(s, checking, fresh, unseen);
+        if !ok {
+            return s as u8;
+        }
+        s = s + 1;
+    }
+    0
+}

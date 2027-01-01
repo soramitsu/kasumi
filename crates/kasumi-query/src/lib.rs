@@ -8,10 +8,30 @@
 //! fields). `count` is a JSON integer; missing/null inputs are ignored, except
 //! `count` of `*` counts rows.
 
+#[cfg(feature = "learned-scan")]
+mod learned;
+#[cfg(all(test, feature = "learned-scan"))]
+mod learned_bench;
 mod logical_ids;
+#[cfg(all(
+    test,
+    any(
+        feature = "learned-scan",
+        feature = "makoto-tuples",
+        feature = "makoto-decimal",
+        feature = "makoto-exact",
+        feature = "makoto-rank",
+        feature = "makoto-counts",
+        feature = "makoto-topk",
+        feature = "makoto-predicate",
+        feature = "makoto-joint"
+    )
+))]
+mod paired_bench;
 use logical_ids::LogicalIds;
 #[doc(hidden)]
 pub use logical_ids::{PrimaryIdPages, ordered_union};
+use structured::posting::primary;
 mod index_input;
 pub use index_input::{CollectionRecords, DocumentChanges, DocumentDelta, IndexUpdate};
 mod document_source;
@@ -40,6 +60,9 @@ mod field_postings;
 mod group_counts;
 mod groups;
 mod joint_counts;
+mod rank;
+mod resident_aggregates;
+mod resident_order;
 mod scalar;
 pub use field_postings::{FieldPostingRow, FieldPredicate, FieldValue};
 mod search;
@@ -54,13 +77,15 @@ pub use structured::unique_conflict;
 mod structured_rows;
 pub use seek::SeekPage;
 pub use structured_rows::{StructuredField, StructuredPostings, StructuredRow};
+#[cfg(feature = "makoto-topk")]
+mod topk;
 mod validation;
 
 pub use validation::{check_unique, unique_index_key, validate_collection, validate_document};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use bigdecimal::{BigDecimal, Signed, Zero, num_bigint::BigInt};
 use kasumi_types::*;
@@ -73,9 +98,58 @@ use search::TextSnapshot;
 use select::Selection;
 use structured::{IdSet, Structured};
 
+/// Shared across deltas and projections with the two digests computed at
+/// construction. A weak owner lets the original schema drop and prevents
+/// address reuse. Even a sole strong owner must detach before mutation.
+#[derive(Debug)]
+struct IndexedValidator {
+    compiled: Arc<jsonschema::Validator>,
+    definition: Weak<CollectionDefinition>,
+}
+
+impl IndexedValidator {
+    fn matches(&self, definition: &CollectionDefinition) -> bool {
+        self.definition
+            .upgrade()
+            .is_some_and(|owner| std::ptr::eq(owner.as_ref(), definition))
+    }
+}
+
+impl std::ops::Deref for IndexedValidator {
+    type Target = jsonschema::Validator;
+
+    fn deref(&self) -> &Self::Target {
+        &self.compiled
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CollectionBuild {
+    /// A standalone adapter keeps the checked digest path.
+    Standalone,
+    /// Installed row roots can also supply the logical IDs.
+    Installed,
+    /// Catalog actions can bind the definition but must build their own IDs.
+    Rebuild,
+}
+
+enum DefinitionSource<'a> {
+    Shared(&'a Arc<CollectionDefinition>),
+    Borrowed(&'a CollectionDefinition),
+}
+
+// SnapshotIndexBuilder supplies the original Arc directly.
+impl<'a> From<&'a Arc<CollectionDefinition>> for DefinitionSource<'a> {
+    fn from(definition: &'a Arc<CollectionDefinition>) -> Self {
+        Self::Shared(definition)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CollectionIndexes {
-    validator: std::sync::Arc<jsonschema::Validator>,
+    #[cfg(feature = "learned-scan")]
+    learned: learned::Learner,
+    validator: Arc<IndexedValidator>,
     schema_sha256: [u8; 32],
     definition_sha256: [u8; 32],
     structured: Structured,
@@ -84,10 +158,19 @@ struct CollectionIndexes {
 }
 
 impl CollectionIndexes {
-    fn empty(definition: &CollectionDefinition) -> Result<Self> {
+    fn empty<'a>(source: impl Into<DefinitionSource<'a>>) -> Result<Self> {
+        let (definition, owner) = match source.into() {
+            DefinitionSource::Shared(arc) => (arc.as_ref(), Arc::downgrade(arc)),
+            DefinitionSource::Borrowed(value) => (value, Weak::new()),
+        };
         let (validator, schema_sha256) = validation::validate_definition_and_compile(definition)?;
         Ok(Self {
-            validator,
+            #[cfg(feature = "learned-scan")]
+            learned: learned::Learner::new(definition),
+            validator: Arc::new(IndexedValidator {
+                compiled: validator,
+                definition: owner,
+            }),
             schema_sha256,
             definition_sha256: index_input::definition_sha256(definition)?,
             structured: Structured::empty(definition),
@@ -130,7 +213,12 @@ impl CollectionIndexes {
             Ok(())
         })?;
         Ok(Some(Self {
-            validator,
+            #[cfg(feature = "learned-scan")]
+            learned: self.learned.clone(),
+            validator: Arc::new(IndexedValidator {
+                compiled: validator,
+                definition: Arc::downgrade(&current.definition),
+            }),
             schema_sha256,
             definition_sha256: index_input::definition_sha256(definition)?,
             structured: self.structured.clone(),
@@ -141,20 +229,34 @@ impl CollectionIndexes {
 
     fn prepare<R: CollectionRecords>(
         source: &index_input::CheckedRecords<'_, R>,
-        installed: bool,
+        build: CollectionBuild,
     ) -> ReadResult<Self, R::Failure> {
-        let mut indexes = Self::empty(source.definition())?;
-        if installed
-            && indexes.structured.fields.is_empty()
-            && let Some(rows) = source.identity().collection_state()
+        // A named source may lend a separate, even different, definition.
+        // Only bind the exact allocation we validate and digest.
+        let rows = source.identity().collection_state();
+        let definition = source.definition();
+        let input = if build != CollectionBuild::Standalone
+            && let Some(rows) = rows
+            && std::ptr::eq(rows.definition.as_ref(), definition)
         {
-            if !std::ptr::eq(rows.definition.as_ref(), source.definition()) {
+            DefinitionSource::Shared(&rows.definition)
+        } else {
+            DefinitionSource::Borrowed(definition)
+        };
+        let mut indexes = Self::empty(input)?;
+        if build == CollectionBuild::Installed
+            && indexes.structured.fields.is_empty()
+            && let Some(rows) = rows
+        {
+            if !std::ptr::eq(rows.definition.as_ref(), definition) {
                 return Err(
                     Error::new(ErrorCode::Corruption, "installed row definition differs").into(),
                 );
             }
             let mut expected = ordered_union(rows.documents.keys(), rows.archived_documents.keys());
             source.visit_records(|id, record| {
+                #[cfg(feature = "learned-scan")]
+                indexes.learned.observe(id, record);
                 if expected.next().map(String::as_str) != Some(id) {
                     return Err(Error::new(
                         ErrorCode::Corruption,
@@ -177,7 +279,12 @@ impl CollectionIndexes {
             }
             indexes.logical_ids = Some(LogicalIds::rows(rows));
         } else {
-            indexes.structured.build(source, &indexes.validator)?;
+            indexes.structured.build(
+                source,
+                &indexes.validator,
+                #[cfg(feature = "learned-scan")]
+                &mut indexes.learned,
+            )?;
         }
         Ok(indexes)
     }
@@ -208,10 +315,9 @@ pub struct QueryIndexes {
     structured_layout: std::sync::OnceLock<[u8; 32]>,
 }
 
-/// One collection definition's compiled document schema. Resolving it encodes
-/// and hashes the whole schema; validating a document with it does neither, so
-/// callers that check several documents of one definition, such as one batch's
-/// writes to a collection, resolve it once.
+/// One collection definition's compiled document schema. Without its exact
+/// installed owner, resolution encodes and hashes the whole schema. Resolve
+/// once per collection when checking a batch of documents.
 #[derive(Clone)]
 pub struct SchemaValidator {
     collection: String,
@@ -258,10 +364,19 @@ impl QueryIndexes {
     /// A missing collection or changed schema takes the fully checked compiler
     /// path. Index and text constraints always use the supplied definition.
     pub fn schema_validator(&self, definition: &CollectionDefinition) -> Result<SchemaValidator> {
-        let schema = validation::DigestedSchema::new(&definition.schema)?;
-        let validator = match self.collections.get(&definition.name) {
-            Some(indexes) if indexes.schema_sha256 == schema.sha256 => indexes.validator.clone(),
-            _ => validation::compile_digested(&schema)?,
+        let indexes = self.collections.get(&definition.name);
+        let validator = if let Some(indexes) = indexes
+            && indexes.validator.matches(definition)
+        {
+            indexes.validator.compiled.clone()
+        } else {
+            let schema = validation::DigestedSchema::new(&definition.schema)?;
+            match indexes {
+                Some(indexes) if indexes.schema_sha256 == schema.sha256 => {
+                    indexes.validator.compiled.clone()
+                }
+                _ => validation::compile_digested(&schema)?,
+            }
         };
         Ok(SchemaValidator {
             collection: definition.name.clone(),
@@ -347,43 +462,46 @@ impl QueryIndexes {
         indexes.structured.validate(&filter, false)?;
         if matches!(filter, structured::Node::All) {
             let baseline = memory.live_bytes();
+            let policy = primary::Policy::current();
+            let cap = limits.max_query_candidates;
             let mut ids = Vec::<String>::new();
             let mut slots = 0usize;
             let mut append = |id: &str| {
                 cancellation.check()?;
-                if ids.last().is_some_and(|previous| previous.as_str() >= id) {
-                    return Err(Error::new(
-                        ErrorCode::Corruption,
-                        "unordered primary directory",
-                    ));
-                }
-                structured::check_size(ids.len() + 1, limits.max_query_candidates)?;
-                if ids.len() == slots {
-                    let next = slots
-                        .saturating_mul(2)
-                        .max(32)
-                        .min(limits.max_query_candidates);
-                    // A reallocating result may briefly own both buffers.
-                    memory.reserve(allocation::vec_bytes::<String>(next)?)?;
-                    ids.reserve_exact(next - slots);
-                    memory.release(allocation::vec_bytes::<String>(slots)?)?;
-                    slots = next;
+                #[cfg(all(test, feature = "makoto-counts"))]
+                primary::observe(primary::LIST);
+                match policy.append(&ids, id, slots, cap) {
+                    primary::Step::Unordered => return Err(primary::unordered()),
+                    primary::Step::Full => return Err(primary::full()),
+                    primary::Step::Grow => {
+                        #[cfg(all(test, feature = "makoto-counts"))]
+                        primary::observe(primary::GROW);
+                        let next = policy.grow(slots, cap);
+                        // A reallocating result may briefly own both buffers.
+                        memory.reserve(allocation::vec_bytes::<String>(next)?)?;
+                        ids.reserve_exact(next - slots);
+                        memory.release(allocation::vec_bytes::<String>(slots)?)?;
+                        slots = next;
+                    }
+                    primary::Step::Append => {}
                 }
                 memory.reserve(allocation::string_clone_bytes(id)?)?;
                 ids.push(id.to_owned());
                 Ok(())
             };
-            let available = if let Some(logical) = &indexes.logical_ids {
+            let visit = if let Some(logical) = &indexes.logical_ids {
                 logical.visit_selected(source, cancellation, &mut append)?;
-                true
+                primary::Visit::Complete
             } else {
-                source.visit_primary_ids(cancellation, append)?
+                let available = source.visit_primary_ids(cancellation, append)?;
+                #[cfg(all(test, feature = "makoto-counts"))]
+                primary::observe(primary::FINISH);
+                policy.finish(available, !ids.is_empty())
             };
-            if available {
-                return Ok((ids, memory.live_bytes() - baseline));
-            }
-            if !ids.is_empty() {
-                return Err(Error::new(ErrorCode::Corruption, "partial primary directory").into());
+            match visit {
+                primary::Visit::Complete => return Ok((ids, memory.live_bytes() - baseline)),
+                primary::Visit::Partial => return Err(primary::partial().into()),
+                primary::Visit::Declined => {}
             }
         }
         let candidates = match indexes.structured.stored_posting(
@@ -466,7 +584,7 @@ impl QueryIndexes {
         sources: impl IntoIterator<Item = R>,
         residency: TextResidency,
     ) -> ReadResult<Self, R::Failure> {
-        Self::prepare_sources(sources, residency, false)
+        Self::prepare_sources(sources, residency, CollectionBuild::Standalone)
     }
 
     /// Build an installed generation from the canonical collection owners.
@@ -476,13 +594,13 @@ impl QueryIndexes {
         sources: impl IntoIterator<Item = R>,
         residency: TextResidency,
     ) -> ReadResult<Self, R::Failure> {
-        Self::prepare_sources(sources, residency, true)
+        Self::prepare_sources(sources, residency, CollectionBuild::Installed)
     }
 
     fn prepare_sources<R: CollectionRecords>(
         sources: impl IntoIterator<Item = R>,
         residency: TextResidency,
-        installed: bool,
+        build: CollectionBuild,
     ) -> ReadResult<Self, R::Failure> {
         let sources: Vec<_> = sources.into_iter().collect();
         let mut prepared = Vec::with_capacity(sources.len());
@@ -495,7 +613,7 @@ impl QueryIndexes {
             if !names.insert(name.clone()) {
                 return Err(invalid("duplicate index collection source").into());
             }
-            let indexes = CollectionIndexes::prepare(&source, installed)?;
+            let indexes = CollectionIndexes::prepare(&source, build)?;
             prepared.push((name, source, indexes));
         }
         let mut collections = BTreeMap::new();
@@ -596,7 +714,7 @@ impl QueryIndexes {
                     };
                     let indexes = match shared {
                         Some(indexes) => indexes,
-                        None => CollectionIndexes::prepare(&source, false)?,
+                        None => CollectionIndexes::prepare(&source, CollectionBuild::Rebuild)?,
                     };
                     prepared.push(PreparedIndexCollection {
                         name,
@@ -608,7 +726,11 @@ impl QueryIndexes {
                     let source = index_input::CheckedChanges::new(source)?;
                     let name = claim_name(&source.new_definition().name)?;
                     let previous = self.delta_indexes(&source)?;
+                    #[cfg(feature = "learned-scan")]
+                    let mut learned = previous.learned.clone();
                     source.visit_changes(|delta| {
+                        #[cfg(feature = "learned-scan")]
+                        learned.update(delta);
                         if let Some(Record::Live(document)) = delta.new {
                             validation::validate_document_with_validator(
                                 source.new_definition(),
@@ -648,6 +770,10 @@ impl QueryIndexes {
                         _ => false,
                     };
                     let indexes = CollectionIndexes {
+                        #[cfg(feature = "learned-scan")]
+                        learned,
+                        // A delta can lend equal definitions from distinct
+                        // allocations. Keep only the originally proven owner.
                         validator: previous.validator.clone(),
                         schema_sha256: previous.schema_sha256,
                         definition_sha256: previous.definition_sha256,
@@ -719,13 +845,18 @@ impl QueryIndexes {
                 "index delta prior owner differs",
             ));
         }
-        let indexes = self
-            .collections
-            .get(&source.old_definition().name)
-            .ok_or_else(|| {
-                Error::new(ErrorCode::Corruption, "index delta prior collection absent")
-            })?;
-        if indexes.definition_sha256 != index_input::definition_sha256(source.old_definition())? {
+        let definition = source.old_definition();
+        let indexes = self.collections.get(&definition.name).ok_or_else(|| {
+            Error::new(ErrorCode::Corruption, "index delta prior collection absent")
+        })?;
+        let bound = source
+            .old_identity()
+            .collection_state()
+            .is_some_and(|rows| {
+                std::ptr::eq(rows.definition.as_ref(), definition)
+                    && indexes.validator.matches(definition)
+            });
+        if !bound && indexes.definition_sha256 != index_input::definition_sha256(definition)? {
             return Err(Error::new(
                 ErrorCode::Corruption,
                 "index delta prior definition differs",
@@ -804,9 +935,9 @@ impl QueryIndexes {
     /// `bound`. `retain` then receives the rows after that page in result
     /// order, typically to keep them for a cursor, and returns what it kept
     /// with the bytes it admitted in `memory` for that. Only the first page's
-    /// documents are copied. Ordering reads sort keys; it also copies the
-    /// rows on that same read when every candidate fits in the page, so that
-    /// the page need not load them again.
+    /// documents are copied. A single scalar index can supply the order
+    /// directly. When ordering reads document keys instead, it also copies
+    /// rows on that same read if every candidate fits in the page.
     #[allow(clippy::too_many_arguments)]
     pub fn execute_page<S: DocumentSource + ?Sized, W: QueryWorkspace, T>(
         &self,
@@ -1090,6 +1221,7 @@ impl QueryIndexes {
             let (ordered, ordered_bytes, copies) = order(
                 source,
                 request,
+                structured,
                 &candidates,
                 scores.as_ref(),
                 &sort_kinds,
@@ -1208,8 +1340,8 @@ fn required<W: QueryWorkspace, T>(
     }
 }
 
-/// Result order for sorted and ranked queries. Reads each candidate's sort
-/// keys; bodies are copied later for the rows a page actually returns, unless
+/// Result order for sorted and ranked queries. When no index supplies the
+/// order, read each candidate's sort keys. Bodies are copied later unless
 /// `copy` (the page's selection and byte bound) lets every row be copied on
 /// the same loan. Returns the ordered rows, their admitted bytes, which stay
 /// live, and the copies if they were all kept.
@@ -1217,6 +1349,7 @@ fn required<W: QueryWorkspace, T>(
 fn order<'a, S: DocumentSource + ?Sized, W: QueryWorkspace>(
     source: &S,
     request: &QueryRequest,
+    structured: &'a Structured,
     candidates: &'a IdSet,
     scores: Option<&BTreeMap<String, f32>>,
     sort_kinds: &[Option<ScalarType>],
@@ -1224,6 +1357,16 @@ fn order<'a, S: DocumentSource + ?Sized, W: QueryWorkspace>(
     cancellation: &QueryCancellation,
     memory: &mut QueryMemory<W>,
 ) -> ReadResult<(Vec<OrderedRow<'a>>, u64, Option<RowCopies<'a>>), S::Failure> {
+    // An archivable row beyond this page must still be hydrated or fail the
+    // query, so only operational collections take their order from an index.
+    if let [sort] = request.sort.as_slice()
+        && scores.is_none()
+        && source.definition().retention_class == CollectionRetentionClass::Operational
+        && let Some((ordered, ordered_bytes)) =
+            resident_order::rows(structured, sort, candidates, cancellation, memory)?
+    {
+        return Ok((ordered, ordered_bytes, None));
+    }
     let ordered_bytes = allocation::vec_bytes::<OrderedRow<'_>>(candidates.len())?;
     memory.reserve(ordered_bytes)?;
     let mut ordered = Vec::with_capacity(candidates.len());
@@ -1321,13 +1464,7 @@ fn order<'a, S: DocumentSource + ?Sized, W: QueryWorkspace>(
         }
         // Explicit field sorting takes precedence. Search defaults to rank.
         if request.sort.is_empty() {
-            let rank = right
-                .score
-                .unwrap_or_default()
-                .total_cmp(&left.score.unwrap_or_default());
-            if !rank.is_eq() {
-                return rank;
-            }
+            return rank::query_compare(left.score, left.id, right.score, right.id);
         }
         left.id.cmp(right.id)
     })?;
@@ -1355,7 +1492,7 @@ struct OrderedRow<'a> {
 const _: () = assert!(std::mem::size_of::<OrderedRow<'static>>() == 48);
 
 /// The rows after a page, in result order: each item is a document ID and its
-/// search score. Borrowed from the query's candidates, so nothing is copied
+/// search score. Borrowed from the candidates or index, so nothing is copied
 /// until the caller decides what to keep.
 pub struct RemainingRows<'a> {
     rows: Remaining<'a>,
@@ -1680,6 +1817,18 @@ fn collect_groups<S: DocumentSource + ?Sized, W: QueryWorkspace>(
     } else {
         let iterator_bytes = workspace::imbl_iterator_bytes()?;
         memory.reserve(iterator_bytes)?;
+        // Reuse the admitted iterator for one field dictionary at a time.
+        if request.group_by.is_empty()
+            && matches!(resident_filter, Some(structured::Node::All))
+            // History records still require the normal hydration checks.
+            && source.definition().retention_class == CollectionRetentionClass::Operational
+            && !candidates.is_empty()
+            && candidates.ptr_eq(&structured.ids)
+            && resident_aggregates::collect(structured, aggregates, &mut groups, cancellation)?
+        {
+            memory.release(iterator_bytes)?;
+            return Ok(groups);
+        }
         for id in candidates {
             cancellation.check()?;
             document_source::with_live(source, id, None, cancellation, |document| {
@@ -1976,6 +2125,12 @@ fn rank_groups<W: QueryWorkspace>(
             admitted = allocation::add(admitted, bytes)?;
             averages.push(accumulators[index].average(scale));
         }
+    }
+    #[cfg(feature = "makoto-topk")]
+    if let Some(chosen) = topk::rank(&entries, aggregates, order, cancellation)? {
+        drop(averages);
+        memory.release(scratch)?;
+        return Ok((entries, chosen, admitted));
     }
     let mut chosen: Vec<usize> = Vec::with_capacity(count);
     for position in 0..count {
@@ -2293,6 +2448,9 @@ mod source_test_utils;
 
 #[cfg(test)]
 mod index_input_tests;
+
+#[cfg(test)]
+mod definition_identity_tests;
 
 #[cfg(test)]
 mod bench_tests;

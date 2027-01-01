@@ -1,0 +1,8 @@
+pub fn exact(width: u64, expected: u64) -> u8 {
+    if width == expected { 1 } else { 0 }
+}
+
+// Subtract only after the offset check. Adding eight to the offset can overflow.
+pub fn fits(width: u64, offset: u64) -> u8 {
+    if offset <= width && width - offset >= 8 { 1 } else { 0 }
+}

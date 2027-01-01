@@ -1,0 +1,453 @@
+// Read one complete benchmark panel. Bound input size and reject truncation.
+fn read_panel(arg: usize, bytes: &mut [u8]) -> usize
+    uses fs, env
+    requires bytes.len() == 32768
+{
+    let mut path = [0u8; 4096];
+    let n = os_arg(arg, &mut path);
+    if n < 1 || n > 4096 {
+        return 0;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 1 {
+        return 0;
+    }
+    let mut end = 0usize;
+    while end < 32768
+        invariant end <= 32768
+        decreases 32768 - end
+    {
+        let got = os_read(fd, &mut bytes, end, 32768 - end);
+        if got == 0 {
+            let rc = os_close(fd);
+            if rc == 0 {
+                return end;
+            }
+            return 0;
+        }
+        if got < 0 || got > 32768 {
+            break;
+        }
+        let count = got as usize;
+        if count == 0 || count > 32768 - end {
+            break;
+        }
+        end = end + count;
+    }
+    let rc = os_close(fd);
+    0
+}
+fn is_header(line: &[u8], title: &[u8]) -> bool {
+    if line.len() != title.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < line.len()
+        invariant i <= line.len()
+        decreases line.len() - i
+    {
+        if line[i] != title[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+fn column(v: u64)
+    uses io
+{
+    print_str(",");
+    print_uint(v);
+}
+
+// Each panel contains precisely one row for each of layouts 12..19.
+// Require an exact column schema to avoid confusing the policy order.
+fn schema(line: &[u8]) -> bool {
+    is_header(
+        &line,
+        b"scenario,fast_q1_ns,base_q1_ns,paid_q1_ns,rule_q1_ns,fast_median_ns,base_median_ns,paid_median_ns,rule_median_ns,rule_paid_q1_x100,rule_paid_median_x100,rule_paid_paired_x100,paid_wins_rule,ties_rule,rule_wins,fast_paid_q1_x100,fast_paid_median_x100,fast_paid_paired_x100,paid_wins_fast,ties_fast,fast_wins,base_paid_q1_x100,base_paid_median_x100,base_paid_paired_x100,paid_wins_base,ties_base,base_wins,digest,cycles0,fast_ms0,base_ms0,paid_ms0,rule_ms0,cycles1,fast_ms1,base_ms1,paid_ms1,rule_ms1,cycles2,fast_ms2,base_ms2,paid_ms2,rule_ms2,cycles3,fast_ms3,base_ms3,paid_ms3,rule_ms3,cycles4,fast_ms4,base_ms4,paid_ms4,rule_ms4,cycles5,fast_ms5,base_ms5,paid_ms5,rule_ms5,cycles6,fast_ms6,base_ms6,paid_ms6,rule_ms6,cycles7,fast_ms7,base_ms7,paid_ms7,rule_ms7,cycles8,fast_ms8,base_ms8,paid_ms8,rule_ms8,cycles9,fast_ms9,base_ms9,paid_ms9,rule_ms9,cycles10,fast_ms10,base_ms10,paid_ms10,rule_ms10,cycles11,fast_ms11,base_ms11,paid_ms11,rule_ms11,cycles12,fast_ms12,base_ms12,paid_ms12,rule_ms12",
+    )
+}
+
+fn parse(bytes: &[u8], table: &mut [[u64; 93]], first: usize) -> bool
+    requires bytes.len() <= 32768 && table.len() == 32 && first <= 24
+{
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i] != 10
+        invariant i <= bytes.len()
+        decreases bytes.len() - i
+    {
+        i = i + 1;
+    }
+    if i >= bytes.len() {
+        return false;
+    }
+    let end = if i > 0 && bytes[i - 1] == 13 { i - 1 } else { i };
+    let last = if first == 0 { 13usize } else { 92usize };
+    let valid = if first == 0 {
+        is_header(
+            &bytes[0..end],
+            b"scenario,n,repeats,ms,ns,digest,same0,jumps0,same1,jumps1,same2,jumps2,same3,jumps3",
+        )
+    } else {
+        schema(&bytes[0..end])
+    };
+    if !valid {
+        return false;
+    }
+    i = i + 1;
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut fields = [0u64; 93];
+    let mut seen = false;
+    while i < bytes.len()
+        invariant i <= bytes.len() && row <= 8 && col < 93
+        decreases bytes.len() - i
+    {
+        if row >= 8 {
+            return false;
+        }
+        let c = bytes[i];
+        if c == 10 || c == 44 {
+            if !seen {
+                return false;
+            }
+            seen = false;
+            if c == 10 {
+                if col != last || fields[0] != (12 + row) as u64 {
+                    return false;
+                }
+                table[first + row] = fields;
+                row = row + 1;
+                col = 0;
+                fields = [0u64; 93];
+            } else {
+                if col >= last {
+                    return false;
+                }
+                col = col + 1;
+            }
+        } else if c == 13 {
+            if i + 1 >= bytes.len() || bytes[i + 1] != 10 {
+                return false;
+            }
+        } else {
+            if c < 48 || c > 57 {
+                return false;
+            }
+            let d = (c - 48) as u64;
+            let v = fields[col];
+            // Digests may need all 64 bits.
+            if v > 1844674407370955161u64 || (v == 1844674407370955161u64 && d > 5) {
+                return false;
+            }
+            fields[col] = v *% 10 +% d;
+            seen = true;
+        }
+        i = i + 1;
+    }
+    if row == 7 && col == last && seen && fields[0] == 19 {
+        table[first + 7] = fields;
+        return true;
+    }
+    row == 8 && col == 0 && !seen
+}
+
+// Check an order statistic by counting strict inequalities instead of
+// repeating the benchmark's order statistic implementation.
+fn ordered(values: [u64; 13], x: u64, rank: usize) -> bool
+    requires rank < 13
+{
+    let mut below = 0usize;
+    let mut above = 0usize;
+    let mut i = 0usize;
+    while i < 13
+        invariant i <= 13 && below <= i && above <= i
+        decreases 13 - i
+    {
+        if values[i] < x {
+            below = below + 1;
+        }
+        if values[i] > x {
+            above = above + 1;
+        }
+        i = i + 1;
+    }
+    below <= rank && above <= 12 - rank
+}
+
+fn verify_times(row: &[u64], p: usize) -> bool
+    requires row.len() == 93 && p < 4
+{
+    let mut times = [0u64; 13];
+    let mut previous = 8u64;
+    let mut j = 0usize;
+    while j < 13
+        invariant j <= 13
+        decreases 13 - j
+    {
+        let cycles = row[28 + 5 * j];
+        let ms = row[29 + 5 * j + p];
+        if cycles < previous || cycles < 8 || cycles > 4096 || ms < 4 || ms > 1000000 {
+            return false;
+        }
+        if (cycles & (cycles - 1)) != 0 {
+            return false;
+        }
+        previous = cycles;
+        let calls = 16 * cycles;
+        times[j] = (ms * 1000000 + calls / 2) / calls;
+        j = j + 1;
+    }
+    ordered(times, row[1 + p], 3) && ordered(times, row[5 + p], 6)
+}
+
+fn ratio(ref_time: u64, paid_time: u64) -> u64 {
+    if paid_time == 0 || paid_time > 1000000000000 || ref_time > 1000000000000 {
+        return 0;
+    }
+    (ref_time * 100 + paid_time / 2) / paid_time
+}
+
+fn verify_contrast(row: &[u64], p: usize, offset: usize) -> bool
+    requires row.len() == 93 && p < 4 && offset <= 21
+{
+    if row[offset] != ratio(row[1 + p], row[3]) || row[offset + 1] != ratio(row[5 + p], row[7]) {
+        return false;
+    }
+    let mut ratios = [0u64; 13];
+    let mut wins = 0u64;
+    let mut ties = 0u64;
+    let mut j = 0usize;
+    while j < 13
+        invariant j <= 13
+        decreases 13 - j
+    {
+        let left = row[31 + 5 * j];
+        let right = row[29 + 5 * j + p];
+        ratios[j] = ratio(right, left);
+        if left < right {
+            wins = wins +% 1;
+        }
+        if left == right {
+            ties = ties +% 1;
+        }
+        j = j + 1;
+    }
+    ordered(ratios, row[offset + 2], 6)
+        && row[offset + 3] == wins
+        && row[offset + 4] == ties
+        && row[offset + 5] == 13u64 -% wins -% ties
+}
+
+fn verify_row(row: &[u64]) -> bool
+    requires row.len() == 93
+{
+    let mut p = 0usize;
+    while p < 4
+        invariant p <= 4
+        decreases 4 - p
+    {
+        if !verify_times(&row, p) {
+            return false;
+        }
+        p = p + 1;
+    }
+    verify_contrast(&row, 3, 9) && verify_contrast(&row, 0, 15) && verify_contrast(&row, 1, 21)
+}
+
+fn insert(values: &mut [u64], count: usize, value: u64)
+    requires values.len() == 39 && count < 39
+{
+    let mut j = count;
+    while j > 0 && values[j - 1] > value
+        invariant j <= count
+        decreases j
+    {
+        values[j] = values[j - 1];
+        j = j - 1;
+    }
+    values[j] = value;
+}
+
+fn flag(x: bool) -> u64 {
+    if x { 1u64 } else { 0u64 }
+}
+
+// setup_cost repeats 128 builds and folds one counter from each into the digest.
+fn verify_setup(row: &[u64]) -> bool
+    requires row.len() == 93
+{
+    if row[1] < 1 || row[1] > 4 || row[2] != 128 || row[3] == 0 || row[3] > 1000000 {
+        return false;
+    }
+    if row[4] != row[3] * 1000000 / 128 {
+        return false;
+    }
+    let mut i = 0usize;
+    let mut digest = 1u64;
+    while i < 128
+        invariant i <= 128
+        decreases 128 - i
+    {
+        let v = row[6 + i % 8];
+        if v > 99999 || (((i % 8) / 2) as u64 >= row[1] && v != 0) {
+            return false;
+        }
+        digest = digest *% 37 +% v;
+        i = i + 1;
+    }
+    digest == row[5]
+}
+
+// Smallest whole number of requests for which savings strictly exceed cost.
+// A tie with the work rule never counts as a win.
+fn first_win(setup_ms: u64, cycles: u64, paid_ms: u64, rule_ms: u64) -> u64 {
+    if setup_ms > 1000000 || cycles > 4096 || rule_ms > 1000000 || paid_ms >= rule_ms {
+        return 18446744073709551615u64;
+    }
+    // The preceding bounds limit the product to 4,096,000,000.
+    let cost = setup_ms *% cycles;
+    let saving = (rule_ms - paid_ms) * 128;
+    if saving == 0 {
+        return 18446744073709551615u64;
+    }
+    let batches = cost / saving;
+    if batches > 4096000000 {
+        return 18446744073709551615u64;
+    }
+    batches + 1
+}
+
+// Ancillary comparison of separate rounded per-query median ns.
+fn lower_median(cost: u64, paid: u64, rule: u64, requests: u64) -> u64 {
+    if paid >= rule || rule > 1000000000000 || cost > 1000000 || requests > 100 {
+        return 0;
+    }
+    let saved = (rule - paid) * 2048;
+    if saved == 0 {
+        return 0;
+    }
+    flag(requests > cost * 1000000 / saved)
+}
+
+fn report(t: &[[u64; 93]], i: usize) -> bool
+    uses io
+    requires t.len() == 32 && i < 8
+{
+    let cost = t[i][3];
+    let mut thresholds = [0u64; 39];
+    let mut medians = [0u64; 4];
+    let mut r = 0usize;
+    while r < 3
+        invariant r <= 3
+        decreases 3 - r
+    {
+        let row = t[8 + 8 * r + i];
+        medians[0] = medians[0] +% flag(row[7] < row[8]);
+        medians[1] = medians[1] +% lower_median(cost, row[7], row[8], 1);
+        medians[2] = medians[2] +% lower_median(cost, row[7], row[8], 10);
+        medians[3] = medians[3] +% lower_median(cost, row[7], row[8], 100);
+        let mut j = 0usize;
+        while j < 13
+            invariant j <= 13
+            decreases 13 - j
+        {
+            let win = first_win(cost, row[28 + 5 * j], row[31 + 5 * j], row[32 + 5 * j]);
+            insert(&mut thresholds, 13 * r + j, win);
+            j = j + 1;
+        }
+        r = r + 1;
+    }
+    let mut counts = [0u64; 4];
+    let mut j = 0usize;
+    while j < 39
+        invariant j <= 39
+        decreases 39 - j
+    {
+        let n = thresholds[j];
+        counts[0] = counts[0] +% flag(n < 18446744073709551615u64);
+        counts[1] = counts[1] +% flag(n <= 1);
+        counts[2] = counts[2] +% flag(n <= 10);
+        counts[3] = counts[3] +% flag(n <= 100);
+        j = j + 1;
+    }
+    let middle = thresholds[19];
+    if (middle == 18446744073709551615u64) != (counts[0] < 20) {
+        return false;
+    }
+    print_uint(t[i][0]);
+    column(t[i][4]);
+    column(counts[0]);
+    column(counts[1]);
+    column(counts[2]);
+    column(counts[3]);
+    if middle == 18446744073709551615u64 {
+        print_str(",unbounded");
+    } else {
+        column(middle);
+    }
+    column(medians[0]);
+    column(medians[1]);
+    column(medians[2]);
+    column(medians[3]);
+    println();
+    true
+}
+
+fn main() -> u8
+    uses env, fs, io
+{
+    let mut table = [[0u64; 93]; 32];
+    let mut bytes = [0u8; 32768];
+    let extra = os_arg(5, &mut bytes);
+    if extra != -2 {
+        return 1;
+    }
+    let mut r = 0usize;
+    while r < 4
+        invariant r <= 4
+        decreases 4 - r
+    {
+        let size = read_panel(r + 1, &mut bytes);
+        if size == 0 || size > 32768 {
+            return 1;
+        }
+        let ok = parse(&bytes[0..size], &mut table, 8 * r);
+        if !ok {
+            return 2;
+        }
+        r = r + 1;
+    }
+    let mut i = 0usize;
+    while i < 32
+        invariant i <= 32
+        decreases 32 - i
+    {
+        if i < 8 {
+            if !verify_setup(&table[i]) {
+                return 3;
+            }
+        } else if !verify_row(&table[i]) {
+            return 3;
+        }
+        i = i + 1;
+    }
+    print_str(
+        "scenario,setup_ns,trial_wins_free,trial_wins_1,trial_wins_10,trial_wins_100,median_break_even_batches,median_wins_free,median_wins_1,median_wins_10,median_wins_100",
+    );
+    println();
+    let mut j = 0usize;
+    while j < 8
+        invariant j <= 8
+        decreases 8 - j
+    {
+        let ok = report(&table, j);
+        if !ok {
+            return 4;
+        }
+        j = j + 1;
+    }
+    0
+}

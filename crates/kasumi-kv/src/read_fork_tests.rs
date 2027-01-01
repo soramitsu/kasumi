@@ -356,15 +356,7 @@ impl StorageAdmission for CountedAdmission {
         }
         Ok(lease)
     }
-    fn quote_cache_memory(&self, bytes: u64) -> Result<crate::CacheMemoryQuote, AdmissionError> {
-        crate::cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: Arc<Self>,
-        bytes: u64,
-    ) -> Result<crate::CacheMemoryLease, AdmissionError> {
-        crate::cache_test::reserve(self, bytes)
-    }
+    crate::cache_test::cache_memory_methods!(crate::cache_test);
     fn reserve_growth(&self, _current: u64, _requested: u64) -> Result<(), AdmissionError> {
         self.check_owner().map_err(|_| AdmissionError::OwnerFailed)
     }
@@ -439,6 +431,72 @@ fn assert_capacity(result: Result<ReadTransaction, TransactionError>) {
     assert!(matches!(&(result), Err(TransactionError(StorageError::Core(
             native_error
         ))) if matches!(native_error.rejected_cause(), Some(crate::CoreErrorCause::CapacityDenied))));
+}
+
+#[test]
+fn forward_range_releases_workspace_before_large_values_and_on_drop() {
+    let admission = CountedAdmission::new();
+    let opening = opening(&admission);
+    let database = opening.database().unwrap();
+    let large = vec![7; 36 << 10];
+    let write = database.begin_write().unwrap();
+    {
+        let mut table = write.open_table(ROWS).unwrap();
+        table.put(b"b", &large).unwrap();
+        table.put(b"c", b"last").unwrap();
+    }
+    write.commit().unwrap();
+    let read = database.begin_read().unwrap();
+    let table = read.open_table(ROWS).unwrap();
+    let (bytes, slots) = admission.census();
+    // Only the start grant fits. Opening is lazy, and a failed first
+    // step is terminal without fencing or leaking a partial reservation.
+    admission.limits(bytes + 512, slots + 1);
+    let mut denied = table.iter().unwrap();
+    assert!(
+        denied
+            .next()
+            .unwrap()
+            .is_err_and(|e| e.is_capacity_denied())
+    );
+    assert!(denied.next().is_none());
+    drop(denied);
+    assert_eq!(admission.census(), (bytes, slots));
+
+    // An out-of-range value must not need admission at all.
+    admission.limits(bytes + (35 << 10), SLOT_LIMIT);
+    let mut bounded = table
+        .range_with_bounds(
+            Bound::Unbounded,
+            Bound::Excluded(b"b"),
+            ScanDirection::Ascending,
+        )
+        .unwrap();
+    assert_eq!(bounded.next().unwrap().unwrap().1.value(), b"old-a");
+    assert!(bounded.next().is_none());
+    assert!(admission.census().0 < bytes + crate::directory::point_page_request_bytes());
+    drop(bounded);
+    assert_eq!(admission.census(), (bytes, slots));
+
+    // The directory descent and the value each fit, but cannot coexist.
+    admission.limits(bytes + (44 << 10), SLOT_LIMIT);
+    let mut rows = table.iter().unwrap();
+    assert_eq!(rows.next().unwrap().unwrap().1.value(), b"old-a");
+    assert!(matches!(rows.cursor, RangeCursor::Forward(Some(_))));
+    assert!(admission.census().0 >= bytes + crate::directory::point_page_request_bytes());
+    assert_eq!(rows.next().unwrap().unwrap().1.value(), large.as_slice());
+    assert!(matches!(rows.cursor, RangeCursor::Seek));
+    assert_eq!(rows.next().unwrap().unwrap().1.value(), b"last");
+    assert!(rows.next().is_none());
+    drop(rows);
+    assert_eq!(admission.census(), (bytes, slots));
+    let mut partial = table.iter().unwrap();
+    assert!(partial.next().unwrap().is_ok());
+    drop(partial);
+    assert_eq!(admission.census(), (bytes, slots));
+    admission.limits(BYTE_LIMIT, SLOT_LIMIT);
+    drop((table, read));
+    finish(opening, &admission);
 }
 
 #[test]

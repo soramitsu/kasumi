@@ -1,23 +1,122 @@
 //! Count a selective set of candidates against a small scalar dictionary.
-use super::{FieldIndex, IdSet, Posting, QueryCancellation, Result, bits};
+use super::{
+    FieldIndex, IdSet, Posting, QueryCancellation, Result, endpoint, histogram, lookup, short_key,
+};
 use crate::{QueryMemory, QueryWorkspace, workspace};
 use kasumi_types::ErrorCode;
 use std::iter::Peekable;
 use std::ops::Bound;
 use std::sync::Arc;
 
+#[cfg(all(test, feature = "makoto-counts"))]
+mod bin_plans;
+mod cursor;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod cursor_queries;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod cursor_runs;
+mod eligibility;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod key_bench;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod matched;
+mod offset;
+mod residual;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod short;
+mod tiny;
+#[cfg(all(test, feature = "makoto-counts"))]
+mod word_queries;
+mod words;
+
+// Each tree walk uses a single implementation. Only paired test builds can
+// select the Rust reference when the Makoto feature is enabled.
+const USE_RUST: bool = !cfg!(feature = "makoto-counts");
+
 pub(super) const MAX_VALUES: usize = 8;
+
+pub(super) fn cost(values: usize, n: usize, universe: usize) -> Option<usize> {
+    super::classification(values, n, universe)
+}
 
 /// Estimate the work with (D + 1) / 2 probes per ID for D equally likely
 /// values, each probe searching a posting of average size. Consecutive hits
 /// on the same value take just one probe.
-pub(super) fn cost(values: usize, n: usize, universe: usize) -> Option<usize> {
+#[cfg(any(test, not(feature = "makoto-counts")))]
+#[inline]
+pub(super) fn rust_classification(values: usize, n: usize, universe: usize) -> Option<usize> {
     if !(1..=MAX_VALUES).contains(&values) || n > universe || values > universe {
         return None;
     }
-    let probe = bits(universe.div_ceil(values));
+    let probe = super::rust_bits(universe.div_ceil(values));
     let per_id = ((values + 1) * probe).div_ceil(2);
     Some(values.saturating_add(n.saturating_mul(per_id)))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Allowance {
+    Reject,
+    Accept,
+    CheckShape,
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+#[inline]
+pub(super) fn rust_allowance(values: usize, cost: usize, cutoff: usize) -> Allowance {
+    if cost == 0 || cost < values {
+        Allowance::Reject
+    } else if cost <= cutoff {
+        Allowance::Accept
+    } else if values + (cost - values).div_ceil(2) <= cutoff {
+        // The dictionary setup retains its full cost when probes fit in words.
+        Allowance::CheckShape
+    } else {
+        Allowance::Reject
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Endpoint {
+    Mismatch,
+    Fits,
+    CheckPrefix,
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+#[inline]
+pub(super) fn rust_endpoint(width: usize, other: usize) -> Endpoint {
+    if width != other {
+        Endpoint::Mismatch
+    } else if width <= 16 {
+        Endpoint::Fits
+    } else {
+        Endpoint::CheckPrefix
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lookup {
+    Tiny,
+    FixedTiny,
+    Inspect,
+    Short,
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+#[inline]
+pub(super) fn rust_lookup(first: usize, lo: usize, hi: usize, total: usize) -> Lookup {
+    match first {
+        4..=7 if lo == first && hi == first => Lookup::FixedTiny,
+        0..=7 => Lookup::Tiny,
+        8.. if total >= 64 => Lookup::Inspect,
+        _ => Lookup::Short,
+    }
+}
+
+#[cfg(any(test, not(feature = "makoto-counts")))]
+#[inline]
+pub(super) fn rust_short_key(width: usize) -> bool {
+    (8..=16).contains(&width)
 }
 
 /// Discount fixed-width endpoints likely to fit one or two word comparisons.
@@ -30,9 +129,10 @@ pub(super) fn likely_packed_ids(candidates: &IdSet, universe: &IdSet) -> bool {
     [candidates.get_max(), universe.get_min(), universe.get_max()]
         .into_iter()
         .all(|end| {
-            end.is_some_and(|key| {
-                key.len() == len
-                    && (len <= 16 || key.as_bytes().starts_with(&first.as_bytes()[..len - 8]))
+            end.is_some_and(|key| match endpoint(len, key.len()) {
+                Endpoint::Mismatch => false,
+                Endpoint::Fits => true,
+                Endpoint::CheckPrefix => key.as_bytes().starts_with(&first.as_bytes()[..len - 8]),
             })
         })
 }
@@ -95,20 +195,21 @@ fn count_prefix<'a, W: QueryWorkspace>(
     // Amortize the extra cursor over at least 64 candidates. If the group
     // holds at most 16 entries per candidate, probing twice that average
     // spacing costs at most 32 advances before the ordinary lookup resumes.
-    if total >= 64
+    if cursor::eligible(total)
         && let Some(&start) = ids.peek()
         && let Some((group, ordinal)) = postings.iter().find_map(|&(posting, ordinal)| {
             let Posting::Many(group) = posting else {
                 return None;
             };
-            (group.len() <= total.saturating_mul(16)
+            (cursor::posting(group.len(), total)
                 && group
                     .get(start)
                     .is_some_and(|owner| Arc::ptr_eq(owner, start)))
             .then_some((group, ordinal))
         })
     {
-        counts[ordinal] += shared_prefix(group, start, ids, total, cancellation, memory)?;
+        let run = shared_prefix(group, start, ids, total, cancellation, memory)?;
+        histogram::prefix(&mut counts[ordinal], run);
     }
     Ok(())
 }
@@ -123,7 +224,7 @@ pub(super) fn pair_counts<W: QueryWorkspace>(
     cancellation: &QueryCancellation,
     memory: &mut QueryMemory<W>,
 ) -> Result<Option<[usize; MAX_VALUES]>> {
-    if left.len().min(right.len()) < 64 {
+    if !cursor::pair(left.len(), right.len()) {
         return Ok(None);
     }
     let Some((_, first)) = field.entries.get_min() else {
@@ -193,6 +294,80 @@ pub(super) fn pair_counts<W: QueryWorkspace>(
 /// Both one posting and a merged pair use this exact scalar partition and
 /// key-width proof. Inspect the full posting extrema only if a tail survives.
 fn count_tail<'a>(
+    ids: Peekable<impl Iterator<Item = &'a Arc<str>>>,
+    endpoints: impl FnOnce() -> (&'a Arc<str>, &'a Arc<str>),
+    total: usize,
+    postings: &mut [(&Posting, usize)],
+    resident_universe: Option<usize>,
+    counts: &mut [usize; MAX_VALUES],
+    cancellation: &QueryCancellation,
+) -> Result<()> {
+    #[cfg(all(test, feature = "makoto-counts"))]
+    if crate::paired_bench::Counts.use_rust() {
+        return count_tail_with::<true, true, true, true>(
+            ids,
+            endpoints,
+            total,
+            postings,
+            resident_universe,
+            counts,
+            cancellation,
+        );
+    }
+    #[cfg(all(test, feature = "makoto-counts"))]
+    if crate::paired_bench::CountEligibility.use_rust() {
+        return count_tail_with::<false, true, false, false>(
+            ids,
+            endpoints,
+            total,
+            postings,
+            resident_universe,
+            counts,
+            cancellation,
+        );
+    }
+    #[cfg(all(test, feature = "makoto-counts"))]
+    if crate::paired_bench::CountTiny.use_rust() {
+        return count_tail_with::<false, false, true, false>(
+            ids,
+            endpoints,
+            total,
+            postings,
+            resident_universe,
+            counts,
+            cancellation,
+        );
+    }
+    #[cfg(all(test, feature = "makoto-counts"))]
+    if crate::paired_bench::CountShort.use_rust() {
+        return count_tail_with::<false, false, false, true>(
+            ids,
+            endpoints,
+            total,
+            postings,
+            resident_universe,
+            counts,
+            cancellation,
+        );
+    }
+    count_tail_with::<USE_RUST, USE_RUST, USE_RUST, USE_RUST>(
+        ids,
+        endpoints,
+        total,
+        postings,
+        resident_universe,
+        counts,
+        cancellation,
+    )
+}
+
+fn count_tail_with<
+    'a,
+    const RUST: bool,
+    const RUST_ELIGIBILITY: bool,
+    const RUST_TINY: bool,
+    const RUST_SHORT: bool,
+>(
     mut ids: Peekable<impl Iterator<Item = &'a Arc<str>>>,
     endpoints: impl FnOnce() -> (&'a Arc<str>, &'a Arc<str>),
     total: usize,
@@ -207,38 +382,54 @@ fn count_tail<'a>(
     // Scalar postings are disjoint. If they cover every resident ID, a
     // resident candidate missing from the first D-1 must be in the last.
     // Check the stack references after the cursor, which may finish the job.
-    let residual = resident_universe
-        .filter(|&size| {
-            size != 0
-                && postings
-                    .iter()
-                    .try_fold(0usize, |sum, (posting, _)| sum.checked_add(posting.len()))
-                    == Some(size)
-        })
-        .map(|_| postings.len() - 1);
+    let residual = residual::last(
+        resident_universe,
+        postings.iter().map(|(posting, _)| posting.len()),
+    );
     let (lo, hi) = endpoints();
-    match first.len() {
-        width @ 4..=7 if lo.len() == width && hi.len() == width => {
-            count_fixed_tiny(width, ids, postings, residual, counts, cancellation)?;
+    match lookup(first.len(), lo.len(), hi.len(), total) {
+        Lookup::FixedTiny => {
+            count_fixed_tiny::<RUST, RUST_TINY>(
+                first.len(),
+                ids,
+                postings,
+                residual,
+                counts,
+                cancellation,
+            )?;
         }
-        0..=7 => count_remaining(ids, postings, residual, counts, cancellation, TinyId::new)?,
-        8.. if total >= 64
-            && let Some(offset) = shared_interval_offset(lo, hi, postings) =>
-        {
+        Lookup::Tiny => count_remaining(
+            ids,
+            postings,
+            residual,
+            counts,
+            cancellation,
+            TinyId::<RUST, RUST_TINY>::new,
+        )?,
+        Lookup::Inspect if let Some(offset) = shared_interval_offset(lo, hi, postings) => {
             // Within a certified prefix, a fixed-width suffix of exactly
             // one word identifies the whole string, including zero bytes.
             let width = offset + 8;
-            if first.len() == width {
+            if eligibility::exact::<RUST_ELIGIBILITY>(first.len(), width) {
                 count_remaining(ids, postings, residual, counts, cancellation, |text| {
-                    SuffixId::new(text, width)
+                    SuffixId::<RUST, RUST_ELIGIBILITY>::new(text, width)
                 })?;
             } else {
                 count_remaining(ids, postings, residual, counts, cancellation, |text| {
-                    PrefixId::new(text, offset)
+                    PrefixId::<RUST, RUST_ELIGIBILITY>::new(text, offset)
                 })?;
             }
         }
-        _ => count_remaining(ids, postings, residual, counts, cancellation, ShortId::new)?,
+        Lookup::Inspect | Lookup::Short => {
+            count_remaining(
+                ids,
+                postings,
+                residual,
+                counts,
+                cancellation,
+                ShortId::<RUST, RUST_SHORT>::new,
+            )?;
+        }
     }
     Ok(())
 }
@@ -251,7 +442,9 @@ fn count_remaining<'a, K: equivalent::Comparable<Arc<str>>>(
     cancellation: &QueryCancellation,
     pack: impl Fn(&'a str) -> Option<K>,
 ) -> Result<()> {
-    let probes = residual.unwrap_or(postings.len());
+    let hit_bin = histogram::hits();
+    let decisions = residual::Selection::new();
+    let probes = decisions.probes(residual, postings.len());
     for id in ids {
         cancellation.check()?;
         let key = pack(id);
@@ -261,8 +454,8 @@ fn count_remaining<'a, K: equivalent::Comparable<Arc<str>>>(
                 (Some(key), Posting::Many(ids)) => ids.contains(key),
                 _ => posting.contains(id),
             });
-        if let Some(hit) = hit.or(residual) {
-            counts[postings[hit].1] += 1;
+        if let Some(hit) = decisions.resolve(hit, residual) {
+            hit_bin(&mut counts[postings[hit].1]);
             postings.swap(0, hit);
         }
     }
@@ -270,7 +463,7 @@ fn count_remaining<'a, K: equivalent::Comparable<Arc<str>>>(
 }
 
 #[inline(never)]
-fn count_fixed_tiny<'a>(
+fn count_fixed_tiny<'a, const RUST: bool, const RUST_TINY: bool>(
     width: usize,
     ids: impl Iterator<Item = &'a Arc<str>>,
     postings: &mut [(&Posting, usize)],
@@ -285,7 +478,7 @@ fn count_fixed_tiny<'a>(
             residual,
             counts,
             cancellation,
-            FixedTiny::<4>::new,
+            FixedTiny::<4, RUST, RUST_TINY>::new,
         ),
         5 => count_remaining(
             ids,
@@ -293,7 +486,7 @@ fn count_fixed_tiny<'a>(
             residual,
             counts,
             cancellation,
-            FixedTiny::<5>::new,
+            FixedTiny::<5, RUST, RUST_TINY>::new,
         ),
         6 => count_remaining(
             ids,
@@ -301,7 +494,7 @@ fn count_fixed_tiny<'a>(
             residual,
             counts,
             cancellation,
-            FixedTiny::<6>::new,
+            FixedTiny::<6, RUST, RUST_TINY>::new,
         ),
         7 => count_remaining(
             ids,
@@ -309,7 +502,7 @@ fn count_fixed_tiny<'a>(
             residual,
             counts,
             cancellation,
-            FixedTiny::<7>::new,
+            FixedTiny::<7, RUST, RUST_TINY>::new,
         ),
         _ => unreachable!("fixed tiny search requires four through seven bytes"),
     }
@@ -318,34 +511,39 @@ fn count_fixed_tiny<'a>(
 // Choose a fixed width once per run of tiny keys. The compiler can use
 // constant offsets at every search level. An owner of another width still
 // uses the complete bytewise string order.
-struct FixedTiny<'a, const N: usize>(TinyId<'a>);
+struct FixedTiny<'a, const N: usize, const RUST: bool, const RUST_TINY: bool = RUST>(
+    TinyId<'a, RUST, RUST_TINY>,
+);
 
-impl<'a, const N: usize> FixedTiny<'a, N> {
+impl<'a, const N: usize, const RUST: bool, const RUST_TINY: bool>
+    FixedTiny<'a, N, RUST, RUST_TINY>
+{
     fn new(text: &'a str) -> Option<Self> {
         // Different interior widths keep the general tiny-key encoding.
-        TinyId::new(text).map(Self)
+        TinyId::<RUST, RUST_TINY>::new(text).map(Self)
     }
 }
 
-impl<const N: usize> equivalent::Equivalent<Arc<str>> for FixedTiny<'_, N> {
+impl<const N: usize, const RUST: bool, const RUST_TINY: bool> equivalent::Equivalent<Arc<str>>
+    for FixedTiny<'_, N, RUST, RUST_TINY>
+{
     fn equivalent(&self, key: &Arc<str>) -> bool {
         self.0.equivalent(key)
     }
 }
 
-impl<const N: usize> equivalent::Comparable<Arc<str>> for FixedTiny<'_, N> {
+impl<const N: usize, const RUST: bool, const RUST_TINY: bool> equivalent::Comparable<Arc<str>>
+    for FixedTiny<'_, N, RUST, RUST_TINY>
+{
     #[inline]
     fn compare(&self, key: &Arc<str>) -> std::cmp::Ordering {
-        if self.0.text.len() == N
-            && let Ok(bytes) = <&[u8; N]>::try_from(key.as_bytes())
-        {
+        if tiny::fixed::<RUST_TINY>(self.0.text.len(), key.len(), N) {
+            let bytes = <&[u8; N]>::try_from(key.as_bytes()).unwrap();
             // Match TinyId::word. Overlap is intentional: together these
             // two loads cover every byte for N = 4, 5, 6 and 7.
             let first = u32::from_be_bytes(*bytes.first_chunk().unwrap());
             let last = u32::from_be_bytes(*bytes.last_chunk().unwrap());
-            self.0
-                .word
-                .cmp(&((u64::from(first) << 32) | u64::from(last)))
+            words::word::<RUST>(self.0.word, words::join::<RUST>(first, last))
         } else {
             self.0.compare(key)
         }
@@ -354,14 +552,14 @@ impl<const N: usize> equivalent::Comparable<Arc<str>> for FixedTiny<'_, N> {
 
 // Equal-length tiny IDs fit in one word. For four to seven bytes the
 // first and last four-byte chunks overlap and cover every byte.
-struct TinyId<'a> {
+struct TinyId<'a, const RUST: bool, const RUST_TINY: bool = RUST> {
     text: &'a str,
     word: u64,
 }
 
-impl<'a> TinyId<'a> {
+impl<'a, const RUST: bool, const RUST_TINY: bool> TinyId<'a, RUST, RUST_TINY> {
     fn new(text: &'a str) -> Option<Self> {
-        (text.len() <= 7).then(|| Self {
+        tiny::admit::<RUST_TINY>(text.len()).then(|| Self {
             text,
             word: Self::word(text.as_bytes()),
         })
@@ -377,23 +575,27 @@ impl<'a> TinyId<'a> {
             _ => {
                 let first = u32::from_be_bytes(*bytes.first_chunk().unwrap());
                 let last = u32::from_be_bytes(*bytes.last_chunk().unwrap());
-                (u64::from(first) << 32) | u64::from(last)
+                words::join::<RUST>(first, last)
             }
         }
     }
 }
 
-impl equivalent::Equivalent<Arc<str>> for TinyId<'_> {
+impl<const RUST: bool, const RUST_TINY: bool> equivalent::Equivalent<Arc<str>>
+    for TinyId<'_, RUST, RUST_TINY>
+{
     fn equivalent(&self, key: &Arc<str>) -> bool {
         self.text == key.as_ref()
     }
 }
 
-impl equivalent::Comparable<Arc<str>> for TinyId<'_> {
+impl<const RUST: bool, const RUST_TINY: bool> equivalent::Comparable<Arc<str>>
+    for TinyId<'_, RUST, RUST_TINY>
+{
     #[inline]
     fn compare(&self, key: &Arc<str>) -> std::cmp::Ordering {
-        if self.text.len() == key.len() {
-            self.word.cmp(&Self::word(key.as_bytes()))
+        if eligibility::exact::<RUST_TINY>(self.text.len(), key.len()) {
+            words::word::<RUST>(self.word, Self::word(key.as_bytes()))
         } else {
             self.text.cmp(key)
         }
@@ -404,25 +606,38 @@ impl equivalent::Comparable<Arc<str>> for TinyId<'_> {
 // candidates share it, every possible comparison can skip it. Cap the offset
 // so the first candidate has a whole word; its differing bytes need not start
 // on a UTF-8 character or machine-word boundary.
-fn shared_interval_offset(
+#[inline]
+pub(super) fn shared_interval_offset(
+    lo: &Arc<str>,
+    hi: &Arc<str>,
+    postings: &[(&Posting, usize)],
+) -> Option<usize> {
+    #[cfg(all(test, feature = "makoto-counts"))]
+    {
+        use crate::paired_bench::{CountOffset, Counts};
+        if Counts.use_rust() | CountOffset.use_rust() {
+            return shared_interval_offset_with::<true>(lo, hi, postings);
+        }
+    }
+    shared_interval_offset_with::<USE_RUST>(lo, hi, postings)
+}
+
+fn shared_interval_offset_with<const RUST: bool>(
     lo: &Arc<str>,
     hi: &Arc<str>,
     postings: &[(&Posting, usize)],
 ) -> Option<usize> {
     let first = lo.as_bytes();
-    let mut shared = first.len().checked_sub(8)?;
-    let required = shared.min(8);
+    let mut shared = offset::reserve::<RUST>(first.len())?;
+    // When the word fills the whole ID, every endpoint shares the
+    // required empty prefix. Keep the original walk as the Rust reference.
+    if !RUST && shared == 0 {
+        return Some(0);
+    }
+    let required = offset::required::<RUST>(shared);
     let mut include = |other: &Arc<str>| {
-        let bytes = other.as_bytes();
-        shared = shared.min(bytes.len());
-        if bytes[..shared] != first[..shared] {
-            shared = bytes[..shared]
-                .iter()
-                .zip(first)
-                .take_while(|(a, b)| a == b)
-                .count();
-        }
-        shared >= required
+        shared = offset::bounded::<RUST>(first, other.as_bytes(), shared);
+        offset::enough::<RUST>(shared, required)
     };
     if !include(hi) {
         return None;
@@ -444,47 +659,53 @@ fn shared_interval_offset(
     Some(shared)
 }
 
-struct SuffixId<'a> {
+struct SuffixId<'a, const RUST: bool, const RUST_ELIGIBILITY: bool = RUST> {
     text: &'a str,
     word: u64,
 }
 
-impl<'a> SuffixId<'a> {
+impl<'a, const RUST: bool, const RUST_ELIGIBILITY: bool> SuffixId<'a, RUST, RUST_ELIGIBILITY> {
     fn new(text: &'a str, width: usize) -> Option<Self> {
-        (text.len() == width).then(|| Self {
+        eligibility::exact::<RUST_ELIGIBILITY>(text.len(), width).then(|| Self {
             text,
             word: u64::from_be_bytes(*text.as_bytes().last_chunk().unwrap()),
         })
     }
 }
 
-impl equivalent::Equivalent<Arc<str>> for SuffixId<'_> {
+impl<const RUST: bool, const RUST_ELIGIBILITY: bool> equivalent::Equivalent<Arc<str>>
+    for SuffixId<'_, RUST, RUST_ELIGIBILITY>
+{
     fn equivalent(&self, key: &Arc<str>) -> bool {
         self.text == key.as_ref()
     }
 }
 
-impl equivalent::Comparable<Arc<str>> for SuffixId<'_> {
+impl<const RUST: bool, const RUST_ELIGIBILITY: bool> equivalent::Comparable<Arc<str>>
+    for SuffixId<'_, RUST, RUST_ELIGIBILITY>
+{
     #[inline]
     fn compare(&self, key: &Arc<str>) -> std::cmp::Ordering {
-        if self.text.len() == key.len() {
-            self.word
-                .cmp(&u64::from_be_bytes(*key.as_bytes().last_chunk().unwrap()))
+        if eligibility::exact::<RUST_ELIGIBILITY>(key.len(), self.text.len()) {
+            words::word::<RUST>(
+                self.word,
+                u64::from_be_bytes(*key.as_bytes().last_chunk().unwrap()),
+            )
         } else {
             self.text.cmp(key)
         }
     }
 }
 
-struct PrefixId<'a> {
+struct PrefixId<'a, const RUST: bool, const RUST_ELIGIBILITY: bool = RUST> {
     text: &'a str,
     offset: usize,
     word: u64,
 }
 
-impl<'a> PrefixId<'a> {
+impl<'a, const RUST: bool, const RUST_ELIGIBILITY: bool> PrefixId<'a, RUST, RUST_ELIGIBILITY> {
     fn new(text: &'a str, offset: usize) -> Option<Self> {
-        let word = text.as_bytes().get(offset..)?.first_chunk()?;
+        let word = eligibility::word::<RUST_ELIGIBILITY>(text.as_bytes(), offset)?;
         Some(Self {
             text,
             offset,
@@ -493,25 +714,25 @@ impl<'a> PrefixId<'a> {
     }
 }
 
-impl equivalent::Equivalent<Arc<str>> for PrefixId<'_> {
+impl<const RUST: bool, const RUST_ELIGIBILITY: bool> equivalent::Equivalent<Arc<str>>
+    for PrefixId<'_, RUST, RUST_ELIGIBILITY>
+{
     fn equivalent(&self, key: &Arc<str>) -> bool {
         self.text == key.as_ref()
     }
 }
 
-impl equivalent::Comparable<Arc<str>> for PrefixId<'_> {
+impl<const RUST: bool, const RUST_ELIGIBILITY: bool> equivalent::Comparable<Arc<str>>
+    for PrefixId<'_, RUST, RUST_ELIGIBILITY>
+{
     #[inline]
     fn compare(&self, key: &Arc<str>) -> std::cmp::Ordering {
-        let Some(word) = key
-            .as_bytes()
-            .get(self.offset..)
-            .and_then(|part| part.first_chunk())
-        else {
+        let Some(word) = eligibility::word::<RUST_ELIGIBILITY>(key.as_bytes(), self.offset) else {
             return self.text.cmp(key);
         };
         // The word orders every key in the certified prefix interval.
         // A tie can include different suffixes or lengths, so compare the ID.
-        self.word.cmp(&u64::from_be_bytes(*word)).then_with(|| {
+        words::word::<RUST>(self.word, u64::from_be_bytes(*word)).then_with(|| {
             if std::ptr::eq(self.text, key.as_ref()) {
                 std::cmp::Ordering::Equal
             } else {
@@ -525,16 +746,16 @@ impl equivalent::Comparable<Arc<str>> for PrefixId<'_> {
 // For equal lengths from eight through sixteen, the first and last eight
 // bytes cover the whole key. Big-endian words preserve bytewise order even
 // when their ranges overlap. Different lengths use the usual string order.
-struct ShortId<'a> {
+struct ShortId<'a, const RUST: bool, const RUST_SHORT: bool = RUST> {
     text: &'a str,
     first: u64,
     last: u64,
 }
 
-impl<'a> ShortId<'a> {
+impl<'a, const RUST: bool, const RUST_SHORT: bool> ShortId<'a, RUST, RUST_SHORT> {
     fn new(text: &'a str) -> Option<Self> {
         let bytes = text.as_bytes();
-        (8..=16).contains(&bytes.len()).then(|| Self {
+        short_key(bytes.len()).then(|| Self {
             text,
             first: u64::from_be_bytes(*bytes.first_chunk().unwrap()),
             last: u64::from_be_bytes(*bytes.last_chunk().unwrap()),
@@ -545,8 +766,19 @@ impl<'a> ShortId<'a> {
 /// One posting lookup for a grouped run. Equal-width short IDs can use the
 /// same word comparisons at each tree level, including overlapping words.
 pub(super) fn contains(posting: &Posting, id: &str) -> bool {
+    #[cfg(all(test, feature = "makoto-counts"))]
+    match crate::paired_bench::reference() {
+        Some(crate::paired_bench::Counts) => return contains_with::<true, true>(posting, id),
+        Some(crate::paired_bench::CountShort) => return contains_with::<false, true>(posting, id),
+        _ => {}
+    }
+    contains_with::<USE_RUST, USE_RUST>(posting, id)
+}
+
+#[inline]
+fn contains_with<const RUST: bool, const RUST_SHORT: bool>(posting: &Posting, id: &str) -> bool {
     if let Posting::Many(keys) = posting
-        && let Some(key) = ShortId::new(id)
+        && let Some(key) = ShortId::<RUST, RUST_SHORT>::new(id)
     {
         keys.contains(&key)
     } else {
@@ -554,25 +786,24 @@ pub(super) fn contains(posting: &Posting, id: &str) -> bool {
     }
 }
 
-impl equivalent::Equivalent<Arc<str>> for ShortId<'_> {
+impl<const RUST: bool, const RUST_SHORT: bool> equivalent::Equivalent<Arc<str>>
+    for ShortId<'_, RUST, RUST_SHORT>
+{
     fn equivalent(&self, key: &Arc<str>) -> bool {
         self.text == key.as_ref()
     }
 }
 
-impl equivalent::Comparable<Arc<str>> for ShortId<'_> {
+impl<const RUST: bool, const RUST_SHORT: bool> equivalent::Comparable<Arc<str>>
+    for ShortId<'_, RUST, RUST_SHORT>
+{
     #[inline]
     fn compare(&self, key: &Arc<str>) -> std::cmp::Ordering {
         let bytes = key.as_bytes();
-        if bytes.len() != self.text.len() {
+        if !eligibility::exact::<RUST_SHORT>(bytes.len(), self.text.len()) {
             return self.text.cmp(key);
         }
-        self.first
-            .cmp(&u64::from_be_bytes(*bytes.first_chunk().unwrap()))
-            .then_with(|| {
-                self.last
-                    .cmp(&u64::from_be_bytes(*bytes.last_chunk().unwrap()))
-            })
+        words::window::<RUST>(self.first, self.last, bytes)
     }
 }
 
@@ -597,7 +828,8 @@ fn shared_prefix<'a, W: QueryWorkspace>(
             };
         }
         let mut posted = group.range::<_, str>((Bound::Included(start), Bound::Unbounded));
-        let lookahead = 2 * group.len().div_ceil(total);
+        let lookahead = cursor::lookahead(group.len(), total);
+        let increment = histogram::shared_step();
         let mut matched = 0;
         while let Some(&candidate) = candidates.peek() {
             cancellation.check()?;
@@ -609,7 +841,7 @@ fn shared_prefix<'a, W: QueryWorkspace>(
                 break;
             }
             candidates.next();
-            matched += 1;
+            matched = increment(matched);
         }
         Ok((matched, 0))
     })
@@ -642,7 +874,7 @@ mod tests {
             "日\0本語",
         ];
         for text in ids {
-            let short = ShortId::new(text);
+            let short = ShortId::<USE_RUST>::new(text);
             assert_eq!(short.is_some(), (8..=16).contains(&text.len()));
             if let Some(short) = short {
                 for other in ids {
@@ -667,7 +899,7 @@ mod tests {
         use equivalent::{Comparable, Equivalent};
         fn check<const N: usize>(values: &[Arc<str>]) {
             for id in values {
-                let Some(key) = FixedTiny::<N>::new(id) else {
+                let Some(key) = FixedTiny::<N, USE_RUST>::new(id) else {
                     assert!(id.len() > 7);
                     continue;
                 };
@@ -722,7 +954,7 @@ mod tests {
             }
         }
         for text in &texts {
-            let packed = TinyId::new(text);
+            let packed = TinyId::<USE_RUST>::new(text);
             assert_eq!(packed.is_some(), text.len() <= 7);
             if let Some(packed) = packed {
                 for other in &texts {
@@ -767,9 +999,9 @@ mod tests {
         // The lexical interval also shares the first byte of è, é and ê.
         assert_eq!(offset, domain.len() + 1);
         assert!(!ids[0].is_char_boundary(offset));
-        assert!(PrefixId::new(&ids[1], offset).is_none());
+        assert!(PrefixId::<USE_RUST>::new(&ids[1], offset).is_none());
         for text in &ids {
-            if let Some(packed) = PrefixId::new(text, offset) {
+            if let Some(packed) = PrefixId::<USE_RUST>::new(text, offset) {
                 for owner in &candidates {
                     let other = owner.as_ref();
                     assert_eq!(
@@ -783,7 +1015,7 @@ mod tests {
         }
         // A key with the same word and suffix may still have a different prefix.
         let outside: Arc<str> = format!("{}è000000000", "x".repeat(domain.len())).into();
-        let packed = PrefixId::new(&ids[0], offset).unwrap();
+        let packed = PrefixId::<USE_RUST>::new(&ids[0], offset).unwrap();
         assert!(!packed.equivalent(&outside));
         assert_eq!(packed.compare(&outside), ids[0].as_str().cmp(&outside));
         // The candidate sample still agrees, but a projected posting may reach
@@ -828,7 +1060,7 @@ mod tests {
             Some(width - 8)
         );
         for text in texts {
-            let encoded = SuffixId::new(text, width);
+            let encoded = SuffixId::<USE_RUST>::new(text, width);
             assert_eq!(encoded.is_some(), text.len() == width);
             if let Some(encoded) = encoded {
                 for other in &candidates {

@@ -1,0 +1,13 @@
+shipping: ns per call, medians of 7 processes (wall time)   before   after    Rust  Rust again
+  unlimited                                               2.156    2.157    1.920    1.919
+  none                                                    2.013    1.984    2.153    2.154
+  group                                                   2.774    2.155    2.159    2.157
+  value                                                   2.774    2.158    2.155    2.158
+  mixed                                                   3.398    2.892    2.764    2.719
+established: ns per call, medians of 7 processes (wall time)   before   after    Rust  Rust again
+  unlimited                                               2.150    2.149    1.965    1.959
+  none                                                    1.986    2.004    2.149    2.149
+  group                                                   2.766    2.153    2.154    2.154
+  value                                                   2.764    2.152    2.151    2.151
+  mixed                                                   3.058    3.035    2.851    2.808
+11:56  up 7 days,  1:47, 5 users, load averages: 178.19 142.58 118.41

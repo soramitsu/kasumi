@@ -112,7 +112,6 @@ fn validate_parts<'a>(
     nodes: &BTreeMap<u64, ControlNode>,
     tenants: impl ExactSizeIterator<Item = (&'a str, RouteRef<'a>)>,
 ) -> Result<()> {
-    let invalid = |message| Error::new(ErrorCode::InvalidArgument, message);
     if nodes.len() > MAX_NODES || tenants.len() > MAX_TENANTS {
         return Err(Error::new(
             ErrorCode::QuotaExceeded,
@@ -139,12 +138,7 @@ fn validate_parts<'a>(
         }
         validate_name(&node.failure_domain)?;
         for pin in &node.certificate_pins {
-            if pin.len() != 64
-                || !pin
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                || !pins.insert(pin)
-            {
+            if !is_sha256_hex(pin) || !pins.insert(pin) {
                 return Err(invalid("certificate pin must identify exactly one node"));
             }
         }

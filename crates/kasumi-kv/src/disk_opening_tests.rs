@@ -100,15 +100,7 @@ impl StorageAdmission for Provider {
         Ok(())
     }
     fn owner_failed(&self) {}
-    fn quote_cache_memory(&self, bytes: u64) -> Result<crate::CacheMemoryQuote, AdmissionError> {
-        crate::cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: Arc<Self>,
-        bytes: u64,
-    ) -> Result<crate::CacheMemoryLease, AdmissionError> {
-        crate::cache_test::reserve(self, bytes)
-    }
+    crate::cache_test::cache_memory_methods!(crate::cache_test);
 }
 impl crate::cache_test::Provider for Provider {
     fn acquire_cache(&self, _: u64, _: bool) -> Result<(), AdmissionError> {

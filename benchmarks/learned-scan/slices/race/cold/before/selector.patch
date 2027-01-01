@@ -1,0 +1,150 @@
+--- online/src/online.mkt
++++ online/src/online.mkt
+@@ -661,25 +661,6 @@
+ // Scan only an ambiguous bitmap word. Slicing each bank before the
+ // loop keeps the split check outside the inner row predicate.
+ fn local_bits(rows: &[[u32; 4]], n: usize, q: [u32; 8]) -> u64 {
+-    // An entire word in one bank needs only two independent u32 masks.
+-    // A split word or a partial tail uses the general loop below.
+-    if n == 1 && rows.len() == 64 {
+-        let mut left = 0u32;
+-        let mut right = 0u32;
+-        let width = q[1] -% q[0];
+-        let mut i = 0usize;
+-        while i < 32
+-            invariant i <= 32
+-            decreases 32 - i
+-        {
+-            let a = if rows[i][0] -% q[0] <= width { 1u32 } else { 0u32 };
+-            let b = if rows[32 + i][0] -% q[0] <= width { 1u32 } else { 0u32 };
+-            left = left | (a << (i as u32));
+-            right = right | (b << (i as u32));
+-            i = i + 1;
+-        }
+-        return (left as u64) | ((right as u64) << 32);
+-    }
+     let mut bits = 0u64;
+     let mut j = 0usize;
+     while j < rows.len()
+@@ -1018,7 +999,6 @@
+     ((x *% 2654435761u32) >> 19) as usize
+ }
+ 
+-#[inline(always)]
+ fn push_link(v: [u32; 4], i: usize, heads: &mut [u32]) -> u64
+     requires heads.len() == 8192
+ {
+@@ -1029,78 +1009,47 @@
+     prior as u64
+ }
+ 
+-// A pool slot holds 1,563 pairs of links. Choose the slot once, then
+-// stream four words at a time. Keep inserts in row order even when
+-// adjacent keys collide. The caller bounds offset + data.len() by 50,000.
+-fn link_page(data: &[[u32; 4]], offset: usize, links: &mut [u64], heads: &mut [u32])
+-    requires data.len() <= 3126 && links.len() == 1563 && heads.len() == 8192
+-{
+-    let mut j = 0usize;
+-    while j + 3 < 1563 && 2 * j + 7 < data.len()
+-        invariant j <= 1563
+-        decreases 1563 - j
+-    {
+-        let i = 2 * j;
+-        let p = i +% offset;
+-        let a = push_link(data[i], p, &mut heads);
+-        let b = push_link(data[i + 1], p +% 1, &mut heads);
+-        let c = push_link(data[i + 2], p +% 2, &mut heads);
+-        let d = push_link(data[i + 3], p +% 3, &mut heads);
+-        let e = push_link(data[i + 4], p +% 4, &mut heads);
+-        let f = push_link(data[i + 5], p +% 5, &mut heads);
+-        let g = push_link(data[i + 6], p +% 6, &mut heads);
+-        let h = push_link(data[i + 7], p +% 7, &mut heads);
+-        links[j] = a | (b <<% 32);
+-        links[j + 1] = c | (d <<% 32);
+-        links[j + 2] = e | (f <<% 32);
+-        links[j + 3] = g | (h <<% 32);
+-        j = j + 4;
+-    }
+-    let mut q = 2 * j;
+-    while q < data.len() && q < 3126
+-        invariant q <= 3127
+-        decreases 3127 - q
+-    {
+-        let a = push_link(data[q], q +% offset, &mut heads);
+-        let mut b = 0u64;
+-        if q + 1 < data.len() {
+-            b = push_link(data[q + 1], q +% offset +% 1, &mut heads);
+-        }
+-        links[q / 2] = a | (b <<% 32);
+-        q = q + 2;
+-    }
+-}
+-
+-fn copy_heads(heads: &[u32], page: &mut [u64]) {
+-    let mut i = 0usize;
+-    while i < 1563 && i < page.len() && 2 * i + 1 < heads.len()
+-        invariant i <= 1563
+-        decreases 1563 - i
+-    {
+-        page[i] = (heads[2 * i] as u64) | ((heads[2 * i + 1] as u64) <<% 32);
+-        i = i + 1;
+-    }
+-}
+-
+ fn bank_links(data: &[[u32; 4]], start: usize, pool: &mut [[u64; 1563]])
+     requires data.len() <= 50000 && start <= 19 && pool.len() >= 38
+ {
+     let mut heads = [0u32; 8192];
+-    let mut page = 0usize;
+-    while page < 16 && page * 3126 < data.len()
+-        invariant page <= 16
+-        decreases 16 - page
++    let mut i = 0usize;
++    while i + 3 < data.len()
++        invariant i <= data.len()
++        decreases data.len() - i
+     {
+-        let begin = page * 3126;
+-        let end = if begin + 3126 < data.len() { begin + 3126 } else { data.len() };
+-        link_page(&data[begin..end], begin, &mut pool[start + page], &mut heads);
+-        page = page + 1;
++        let a = push_link(data[i], i, &mut heads);
++        let b = push_link(data[i + 1], i + 1, &mut heads);
++        let c = push_link(data[i + 2], i + 2, &mut heads);
++        let d = push_link(data[i + 3], i + 3, &mut heads);
++        let w = i / 2;
++        put(&mut pool, start + w / 1563, w % 1563, a | (b <<% 32));
++        put(&mut pool, start + (w + 1) / 1563, (w + 1) % 1563, c | (d <<% 32));
++        i = i + 4;
+     }
+-    // Two full slots and 970 words of the third. The split marker in
+-    // the final word of the first bank stays outside the directory.
+-    copy_heads(&heads[0..3126], &mut pool[start + 16]);
+-    copy_heads(&heads[3126..6252], &mut pool[start + 17]);
+-    copy_heads(&heads[6252..8192], &mut pool[start + 18]);
++    let mut j = i;
++    while j < data.len()
++        invariant j <= 50001
++        decreases 50001 - j
++    {
++        let a = push_link(data[j], j, &mut heads);
++        let mut b = 0u64;
++        if j + 1 < data.len() {
++            b = push_link(data[j + 1], j + 1, &mut heads);
++        }
++        let w = j / 2;
++        put(&mut pool, start + w / 1563, w % 1563, a | (b <<% 32));
++        j = j + 2;
++    }
++    let mut p = 0usize;
++    while p < 4096
++        invariant p <= 4096
++        decreases 4096 - p
++    {
++        let h = (heads[2 * p] as u64) | ((heads[2 * p + 1] as u64) <<% 32);
++        put(&mut pool, start + 16 + p / 1563, p % 1563, h);
++        p = p + 1;
++    }
+ }
+ 
+ fn tagged_build(rows: &[[u32; 4]], tail: &[[u32; 4]], pool: &mut [[u64; 1563]])

@@ -101,6 +101,11 @@ def transport_roster(role, peers, voters):
     return by_id
 
 
+def member(node, process_id):
+    return {"id": node["id"], "role": node["role"], "group": node["group"],
+            "certificate_sha256": node["certificate"]["leaf_sha256"], "process_id": process_id}
+
+
 def verify_control_placement(nodes, configs):
     """Bind the three data voters to the signing root of the three hosted Control voters."""
     controls = [n for n in nodes if n["role"] == "control"]

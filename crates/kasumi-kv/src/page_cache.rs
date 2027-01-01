@@ -17,7 +17,9 @@
 //! responsibility. The physical owner is checked before hits and after loads.
 //! Appends do not warm the cache. Mutators use the private view: existing
 //! committed identities may hit, while misses never admit unpublished pages
-//! or train admission policy. The normal view serves owner-selected published/
+//! or train admission policy. The pages mutations append and copy are only
+//! remembered beside the cache (`NativeCache::remember`), so that the next
+//! step, the publication and the next commit do not read them back. The normal view serves owner-selected published/
 //! pinned roots, which a durable owner can warm by bounded reads.
 //! Maintenance views do not train frequency/recency policy: private misses
 //! bypass retention, while published pages are retained only in spare space.
@@ -31,7 +33,7 @@ use crate::cache::{CacheConfig, CacheLoadError, CachedBytes, NativeCache};
 use crate::core::{CoreError, StorageAdmission};
 use crate::directory::{
     AppendFloor, DIRECTORY_PAGE_BYTES, DirectoryBackend, DirectoryPageRef, PageCheck, page_digest,
-    read_checks_owner,
+    page_generation, read_checks_owner,
 };
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -155,12 +157,12 @@ impl<B: DirectoryBackend> CachedDirectoryBackend<B> {
             None => self.backend.append_page(bytes)?,
         };
         self.check_owner()?;
-        self.identity(reference)?;
         if reference.sha256 != sha256.unwrap_or_else(|| page_digest(bytes)) {
             return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
                 "appended directory page digest differs",
             )));
         }
+        self.lock()?.remember(self.identity(reference)?, bytes)?;
         Ok(reference)
     }
 
@@ -190,47 +192,37 @@ impl<B: DirectoryBackend> CachedDirectoryBackend<B> {
         Ok(())
     }
 
+    fn view<'a>(&'a self, mode: ViewMode<'a>) -> DirectoryView<'a, B> {
+        DirectoryView { cached: self, mode }
+    }
+
     /// Borrow a COW view that can reuse committed hot pages without admitting
     /// a private page or recording a miss in cache admission policy.
-    pub(crate) fn private_view(&self) -> PrivateDirectoryBackend<'_, B> {
-        PrivateDirectoryBackend { cached: self }
+    pub(crate) fn private_view(&self) -> DirectoryView<'_, B> {
+        self.view(ViewMode::Private)
     }
 
     /// A private view that also records the committed pages a foreground
-    /// mutation copies, outside the cache: readers keep loading through the
-    /// cache while that commit's root publication runs without the owner
-    /// lock, and the publication marks the record only afterwards. Reads
-    /// behave as in `private_view`.
+    /// mutation copies, outside the cache. Readers can populate the cache
+    /// throughout private writes and root publication. Publication marks
+    /// the record only afterwards. Reads behave as in `private_view`.
     pub(crate) fn recording_private_view<'a>(
         &'a self,
         record: &'a Mutex<SupersededIdentities>,
-    ) -> RecordingDirectoryBackend<'a, B> {
-        RecordingDirectoryBackend {
-            cached: self,
-            record,
-        }
+    ) -> DirectoryView<'a, B> {
+        self.view(ViewMode::Recording(record))
     }
 
     /// Reuse hot committed pages during maintenance without changing their
     /// policy rank or admitting any private page.
-    pub(crate) fn maintenance_private_view(&self) -> MaintenanceDirectoryBackend<'_, B> {
-        MaintenanceDirectoryBackend {
-            cached: self,
-            retain: false,
-            retention_denied: None,
-            stop_on_denial: false,
-        }
+    pub(crate) fn maintenance_private_view(&self) -> DirectoryView<'_, B> {
+        self.view(ViewMode::MaintenancePrivate)
     }
 
     /// Warm published maintenance pages when they fit, preserving the hot
     /// working set and its frequency/recency policy under memory pressure.
-    pub(crate) fn maintenance_view(&self) -> MaintenanceDirectoryBackend<'_, B> {
-        MaintenanceDirectoryBackend {
-            cached: self,
-            retain: true,
-            retention_denied: None,
-            stop_on_denial: false,
-        }
+    pub(crate) fn maintenance_view(&self) -> DirectoryView<'_, B> {
+        self.view(ViewMode::Maintenance)
     }
 
     /// Policy-neutral refill with an explicit signal for any page that could
@@ -238,13 +230,8 @@ impl<B: DirectoryBackend> CachedDirectoryBackend<B> {
     pub(crate) fn refill_view<'a>(
         &'a self,
         retention_denied: &'a AtomicBool,
-    ) -> MaintenanceDirectoryBackend<'a, B> {
-        MaintenanceDirectoryBackend {
-            cached: self,
-            retain: true,
-            retention_denied: Some(retention_denied),
-            stop_on_denial: false,
-        }
+    ) -> DirectoryView<'a, B> {
+        self.view(ViewMode::Refill(retention_denied))
     }
 
     /// Optional commit traversal stops at the first page it cannot retain.
@@ -253,24 +240,12 @@ impl<B: DirectoryBackend> CachedDirectoryBackend<B> {
     /// Only CapacityDenied is suppressed by the commit caller; owner, digest
     /// and backend failures still propagate. Final-operation visibility reads
     /// use the ordinary maintenance view independently of this traversal.
-    pub(crate) fn commit_warm_view(&self) -> MaintenanceDirectoryBackend<'_, B> {
-        MaintenanceDirectoryBackend {
-            cached: self,
-            retain: true,
-            retention_denied: None,
-            stop_on_denial: true,
-        }
+    pub(crate) fn commit_warm_view(&self) -> DirectoryView<'_, B> {
+        self.view(ViewMode::CommitWarm)
     }
 
     fn identity(&self, reference: DirectoryPageRef) -> Result<NativeIdentity, CoreError> {
-        if reference.arena_id == 0
-            || reference.arena_id == u64::MAX
-            || reference.page_index == u64::MAX
-        {
-            return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
-                "directory page reference is invalid",
-            )));
-        }
+        reference.validate()?;
         Ok(NativeIdentity::Page {
             group_id: self.group_id,
             arena_id: reference.arena_id,
@@ -303,34 +278,17 @@ impl<B: DirectoryBackend> CachedDirectoryBackend<B> {
         Ok(())
     }
 
-    /// Lend a retained committed page, or read an absent one into `out`
-    /// without retaining it or training admission policy.
-    fn lend_private_page(
+    fn read_identity(
         &self,
         reference: DirectoryPageRef,
-        out: &mut [u8],
-    ) -> Result<Option<CachedBytes>, CoreError> {
-        self.check_owner_live()?;
+        out: &[u8],
+    ) -> Result<NativeIdentity, CoreError> {
         if out.len() != DIRECTORY_PAGE_BYTES {
             return Err(CoreError::new(crate::CoreErrorCause::InvalidInput(
                 "directory page output length differs",
             )));
         }
-        let identity = self.identity(reference)?;
-        let page = self.lock()?.peek(identity);
-        if let Some(page) = page {
-            if page.as_bytes().len() != DIRECTORY_PAGE_BYTES {
-                return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
-                    "cached directory page identity differs",
-                )));
-            }
-            self.check_owner_live()?;
-            Ok(Some(page))
-        } else {
-            // Ends with the owner check after its physical read.
-            self.read_verified(reference, out)?;
-            Ok(None)
-        }
+        self.identity(reference)
     }
 
     /// Fixture-only shared-owner read for pin-retention/cache-policy tests.
@@ -356,53 +314,12 @@ impl<B: DirectoryBackend> CachedDirectoryBackend<B> {
     }
 }
 
-/// Read-through lookup of already-retained committed identities. This view
-/// borrows its owner's fixed allocation and retains no additional backing.
-pub(crate) struct PrivateDirectoryBackend<'a, B: DirectoryBackend> {
-    cached: &'a CachedDirectoryBackend<B>,
-}
-
-impl<B: DirectoryBackend> DirectoryBackend for PrivateDirectoryBackend<'_, B> {
-    fn read_page(&self, reference: DirectoryPageRef, out: &mut [u8]) -> Result<(), CoreError> {
-        copy_lent(self.lend_page(reference, out)?, out);
-        Ok(())
-    }
-
-    fn lend_page(
-        &self,
-        reference: DirectoryPageRef,
-        out: &mut [u8],
-    ) -> Result<Option<CachedBytes>, CoreError> {
-        self.cached.lend_private_page(reference, out)
-    }
-
-    fn append_page(&self, bytes: &[u8]) -> Result<DirectoryPageRef, CoreError> {
-        self.cached.append_page(bytes)
-    }
-
-    fn append_digested_page(
-        &self,
-        bytes: &[u8],
-        sha256: [u8; 32],
-    ) -> Result<DirectoryPageRef, CoreError> {
-        self.cached.append_digested_page(bytes, sha256)
-    }
-
-    fn sync_pages(&self) -> Result<(), CoreError> {
-        self.cached.sync_pages()
-    }
-
-    fn sync_pages_ordered(&self) -> Result<(), CoreError> {
-        self.cached.sync_pages_ordered()
-    }
-
-    fn page_check(&self) -> PageCheck {
-        PageCheck::Digest
-    }
-
-    fn read_owner(&self) -> Option<&Arc<dyn StorageAdmission>> {
-        Some(&self.cached.admission)
-    }
+pub(crate) fn lock_record(
+    record: &Mutex<SupersededIdentities>,
+) -> Result<MutexGuard<'_, SupersededIdentities>, CoreError> {
+    record
+        .lock()
+        .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))
 }
 
 /// Identities a foreground commit replaces, recorded outside the cache so
@@ -418,9 +335,18 @@ impl<B: DirectoryBackend> DirectoryBackend for PrivateDirectoryBackend<'_, B> {
 /// record. Values: at most one prior value per operation. Both capacities
 /// are fixed and admitted before the commit's first disk effect; recording
 /// never allocates.
+///
+/// Each identity keeps the generation it was born in: a page's own header
+/// generation, a value's logical batch sequence. Roots follow one another and
+/// never take back a page or value they dropped, so exactly the roots from an
+/// identity's birth up to the one that supersedes it reach it, and the
+/// publication needs no directory read to find a pin that still does. A value
+/// that maintenance moved is younger than its logical version says; it then
+/// counts as reachable from a pin that reaches its earlier copy, which only
+/// delays its removal.
 pub(crate) struct SupersededIdentities {
-    pages: Vec<DirectoryPageRef>,
-    values: Vec<NativeIdentity>,
+    pages: Vec<(DirectoryPageRef, u64)>,
+    values: Vec<(NativeIdentity, u64)>,
     floor: AppendFloor,
     step: Option<usize>,
     appended: bool,
@@ -431,8 +357,8 @@ impl SupersededIdentities {
     /// The admitted backing of a record with these capacities.
     pub(crate) fn backing_bytes(pages: usize, values: usize) -> Option<usize> {
         pages
-            .checked_mul(std::mem::size_of::<DirectoryPageRef>())?
-            .checked_add(values.checked_mul(std::mem::size_of::<NativeIdentity>())?)
+            .checked_mul(std::mem::size_of::<(DirectoryPageRef, u64)>())?
+            .checked_add(values.checked_mul(std::mem::size_of::<(NativeIdentity, u64)>())?)
     }
 
     /// Exact fixed capacities. The caller admitted `backing_bytes` first.
@@ -479,29 +405,32 @@ impl SupersededIdentities {
         }
     }
 
-    /// The location a row held before this commit replaced or deleted it.
-    pub(crate) fn record_value(&mut self, identity: NativeIdentity) {
+    /// The location a row held before this commit replaced or deleted it, and
+    /// the batch that wrote that version of the row.
+    pub(crate) fn record_value(&mut self, identity: NativeIdentity, batch_seq: u64) {
         if self.values.len() == self.values.capacity() {
             self.overflowed = true;
         } else {
-            self.values.push(identity);
+            self.values.push((identity, batch_seq));
         }
     }
 
-    fn observe_read(&mut self, reference: DirectoryPageRef) {
+    fn observe_read(&mut self, reference: DirectoryPageRef, born: u64) {
         let Some(start) = self.step else {
             return;
         };
         if self.appended
             || !self.floor.precedes(reference)
-            || self.pages[start..].contains(&reference)
+            || self.pages[start..]
+                .iter()
+                .any(|&(page, _)| page == reference)
         {
             return;
         }
         if self.pages.len() == self.pages.capacity() {
             self.overflowed = true;
         } else {
-            self.pages.push(reference);
+            self.pages.push((reference, born));
         }
     }
 
@@ -515,95 +444,64 @@ impl SupersededIdentities {
         self.overflowed
     }
 
-    pub(crate) fn identities(
+    /// The recorded identities, each with the generation it was born in.
+    pub(crate) fn births(
         &self,
         group_id: [u8; 16],
-    ) -> impl Iterator<Item = NativeIdentity> + '_ {
+    ) -> impl DoubleEndedIterator<Item = (NativeIdentity, u64)> + '_ {
         self.pages
             .iter()
-            .map(move |page| NativeIdentity::Page {
-                group_id,
-                arena_id: page.arena_id,
-                page_index: page.page_index,
-                sha256: page.sha256,
+            .map(move |&(page, born)| {
+                let identity = NativeIdentity::Page {
+                    group_id,
+                    arena_id: page.arena_id,
+                    page_index: page.page_index,
+                    sha256: page.sha256,
+                };
+                (identity, born)
             })
             .chain(self.values.iter().copied())
     }
 }
 
-/// `private_view` reads that record into a commit's `SupersededIdentities`.
-pub(crate) struct RecordingDirectoryBackend<'a, B: DirectoryBackend> {
+/// All borrowed views leave the request cache's frequency and recency alone.
+/// Only published maintenance reads may fill unused cache space.
+#[derive(Clone, Copy)]
+enum ViewMode<'a> {
+    Private,
+    Recording(&'a Mutex<SupersededIdentities>),
+    MaintenancePrivate,
+    Maintenance,
+    Refill(&'a AtomicBool),
+    CommitWarm,
+}
+
+pub(crate) struct DirectoryView<'a, B: DirectoryBackend> {
     cached: &'a CachedDirectoryBackend<B>,
-    record: &'a Mutex<SupersededIdentities>,
+    mode: ViewMode<'a>,
 }
 
-impl<B: DirectoryBackend> RecordingDirectoryBackend<'_, B> {
-    fn record(&self) -> Result<MutexGuard<'_, SupersededIdentities>, CoreError> {
-        self.record
-            .lock()
-            .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))
-    }
-}
-
-impl<B: DirectoryBackend> DirectoryBackend for RecordingDirectoryBackend<'_, B> {
-    fn read_page(&self, reference: DirectoryPageRef, out: &mut [u8]) -> Result<(), CoreError> {
-        copy_lent(self.lend_page(reference, out)?, out);
-        Ok(())
+impl<B: DirectoryBackend> DirectoryView<'_, B> {
+    fn check_owner(&self) -> Result<(), CoreError> {
+        match self.mode {
+            ViewMode::Private | ViewMode::Recording(_) => self.cached.check_owner_live(),
+            _ => self.cached.check_owner(),
+        }
     }
 
-    fn lend_page(
-        &self,
-        reference: DirectoryPageRef,
-        out: &mut [u8],
-    ) -> Result<Option<CachedBytes>, CoreError> {
-        let lent = self.cached.lend_private_page(reference, out)?;
-        self.record()?.observe_read(reference);
-        Ok(lent)
-    }
-
-    fn append_page(&self, bytes: &[u8]) -> Result<DirectoryPageRef, CoreError> {
-        self.record()?.observe_append();
-        self.cached.append_page(bytes)
-    }
-
-    fn append_digested_page(
+    fn append(
         &self,
         bytes: &[u8],
-        sha256: [u8; 32],
+        digest: Option<[u8; 32]>,
     ) -> Result<DirectoryPageRef, CoreError> {
-        self.record()?.observe_append();
-        self.cached.append_digested_page(bytes, sha256)
-    }
-
-    fn sync_pages(&self) -> Result<(), CoreError> {
-        self.cached.sync_pages()
-    }
-
-    fn sync_pages_ordered(&self) -> Result<(), CoreError> {
-        self.cached.sync_pages_ordered()
-    }
-
-    fn page_check(&self) -> PageCheck {
-        PageCheck::Digest
-    }
-
-    fn read_owner(&self) -> Option<&Arc<dyn StorageAdmission>> {
-        Some(&self.cached.admission)
+        if let ViewMode::Recording(record) = self.mode {
+            lock_record(record)?.observe_append();
+        }
+        self.cached.append_checked(bytes, digest)
     }
 }
 
-/// Borrowed maintenance access. All modes leave request-policy counters and
-/// recency/frequency unchanged. Published mode may add admitted cache entries;
-/// private mode never retains a miss. No mode evicts existing entries. Optional
-/// commit traversal stops before uncached fallback when retention is refused.
-pub(crate) struct MaintenanceDirectoryBackend<'a, B: DirectoryBackend> {
-    cached: &'a CachedDirectoryBackend<B>,
-    retain: bool,
-    retention_denied: Option<&'a AtomicBool>,
-    stop_on_denial: bool,
-}
-
-impl<B: DirectoryBackend> DirectoryBackend for MaintenanceDirectoryBackend<'_, B> {
+impl<B: DirectoryBackend> DirectoryBackend for DirectoryView<'_, B> {
     fn read_page(&self, reference: DirectoryPageRef, out: &mut [u8]) -> Result<(), CoreError> {
         copy_lent(self.lend_page(reference, out)?, out);
         Ok(())
@@ -614,53 +512,57 @@ impl<B: DirectoryBackend> DirectoryBackend for MaintenanceDirectoryBackend<'_, B
         reference: DirectoryPageRef,
         out: &mut [u8],
     ) -> Result<Option<CachedBytes>, CoreError> {
-        self.cached.check_owner()?;
-        if out.len() != DIRECTORY_PAGE_BYTES {
-            return Err(CoreError::new(crate::CoreErrorCause::InvalidInput(
-                "directory page output length differs",
-            )));
-        }
-        let identity = self.cached.identity(reference)?;
-        let page = if self.retain {
-            match self
-                .cached
-                .lock()?
-                .load_if_fits(identity, DIRECTORY_PAGE_BYTES, |bytes| {
+        self.check_owner()?;
+        let identity = self.cached.read_identity(reference, out)?;
+        let mut cache = self.cached.lock()?;
+        let mut page = match self.mode {
+            ViewMode::Private | ViewMode::Recording(_) | ViewMode::MaintenancePrivate => {
+                cache.peek(identity)
+            }
+            ViewMode::Maintenance | ViewMode::Refill(_) | ViewMode::CommitWarm => {
+                match cache.load_if_fits(identity, DIRECTORY_PAGE_BYTES, |bytes| {
                     self.cached.read_verified(reference, bytes)
                 }) {
-                Ok(page) => page,
-                Err(CacheLoadError::Admission(crate::core::AdmissionError::CapacityDenied)) => None,
-                Err(CacheLoadError::Admission(error)) => return Err(error.into()),
-                Err(CacheLoadError::Load(error)) => return Err(error),
+                    Ok(page) => page,
+                    Err(CacheLoadError::Admission(crate::core::AdmissionError::CapacityDenied)) => {
+                        None
+                    }
+                    Err(CacheLoadError::Admission(error)) => return Err(error.into()),
+                    Err(CacheLoadError::Load(error)) => return Err(error),
+                }
             }
-        } else {
-            self.cached.lock()?.peek(identity)
         };
-        // A hit did no I/O since the entry check, and a load ended with the
-        // owner check after its read; the lent page is checked once more.
-        if let Some(page) = page {
-            if page.as_bytes().len() != DIRECTORY_PAGE_BYTES {
-                return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
-                    "cached directory page identity differs",
-                )));
+        if page.is_none() {
+            match self.mode {
+                ViewMode::Refill(denied) => denied.store(true, Ordering::Release),
+                ViewMode::CommitWarm => {
+                    return Err(CoreError::new(crate::CoreErrorCause::CapacityDenied));
+                }
+                _ => {}
             }
-            self.cached.check_owner()?;
-            Ok(Some(page))
-        } else {
-            if let Some(denied) = self.retention_denied {
-                denied.store(true, Ordering::Release);
-            }
-            if self.stop_on_denial {
-                return Err(CoreError::new(crate::CoreErrorCause::CapacityDenied));
-            }
-            // Ends with the owner check after its physical read.
-            self.cached.read_verified(reference, out)?;
-            Ok(None)
+            page = cache.recent(identity, DIRECTORY_PAGE_BYTES);
         }
+        drop(cache);
+        if let Some(page) = &page {
+            check_cached_page(page)?;
+            self.check_owner()?;
+        } else {
+            // The physical read ends with its own owner check.
+            self.cached.read_verified(reference, out)?;
+            if matches!(self.mode, ViewMode::Recording(_)) {
+                // The mutation reads each page it copies more than once.
+                self.cached.lock()?.remember(identity, out)?;
+            }
+        }
+        if let ViewMode::Recording(record) = self.mode {
+            let born = page_generation(page.as_ref().map_or(&*out, CachedBytes::as_bytes));
+            lock_record(record)?.observe_read(reference, born);
+        }
+        Ok(page)
     }
 
     fn append_page(&self, bytes: &[u8]) -> Result<DirectoryPageRef, CoreError> {
-        self.cached.append_page(bytes)
+        self.append(bytes, None)
     }
 
     fn append_digested_page(
@@ -668,7 +570,7 @@ impl<B: DirectoryBackend> DirectoryBackend for MaintenanceDirectoryBackend<'_, B
         bytes: &[u8],
         sha256: [u8; 32],
     ) -> Result<DirectoryPageRef, CoreError> {
-        self.cached.append_digested_page(bytes, sha256)
+        self.append(bytes, Some(sha256))
     }
 
     fn sync_pages(&self) -> Result<(), CoreError> {
@@ -680,12 +582,23 @@ impl<B: DirectoryBackend> DirectoryBackend for MaintenanceDirectoryBackend<'_, B
     }
 
     fn page_check(&self) -> PageCheck {
-        PageCheck::Digest
+        self.cached.page_check()
     }
 
     fn read_owner(&self) -> Option<&Arc<dyn StorageAdmission>> {
-        Some(&self.cached.admission)
+        self.cached.read_owner()
     }
+}
+
+// Only digest-verified bytes enter the cache under a key carrying that
+// digest, so a hit needs a length check but no second hash.
+fn check_cached_page(page: &CachedBytes) -> Result<(), CoreError> {
+    if page.as_bytes().len() != DIRECTORY_PAGE_BYTES {
+        return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
+            "cached directory page identity differs",
+        )));
+    }
+    Ok(())
 }
 
 impl<B: DirectoryBackend> DirectoryBackend for CachedDirectoryBackend<B> {
@@ -700,12 +613,7 @@ impl<B: DirectoryBackend> DirectoryBackend for CachedDirectoryBackend<B> {
         out: &mut [u8],
     ) -> Result<Option<CachedBytes>, CoreError> {
         self.check_owner_live()?;
-        if out.len() != DIRECTORY_PAGE_BYTES {
-            return Err(CoreError::new(crate::CoreErrorCause::InvalidInput(
-                "directory page output length differs",
-            )));
-        }
-        let identity = self.identity(reference)?;
+        let identity = self.read_identity(reference, out)?;
         // Normal demand policy still retains every fitting page. A refused
         // optional cache allocation reads into the caller's admitted page;
         // it never requests a second temporary CachedBytes workspace.
@@ -719,13 +627,7 @@ impl<B: DirectoryBackend> DirectoryBackend for CachedDirectoryBackend<B> {
         // A hit did no I/O since the entry check, and a fallback read ended
         // with the owner check after its read; one final check follows.
         if let Some(page) = &page {
-            // Only digest-verified bytes enter the cache under a key carrying
-            // that digest, so readers validate a hit without hashing it again.
-            if page.as_bytes().len() != DIRECTORY_PAGE_BYTES {
-                return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
-                    "cached directory page identity differs",
-                )));
-            }
+            check_cached_page(page)?;
         }
         self.check_owner_live()?;
         Ok(page)
@@ -850,18 +752,7 @@ mod tests {
             self.failed.store(true, Ordering::Release);
         }
 
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
+        crate::cache_test::cache_memory_methods!(crate::cache_test);
     }
     impl crate::cache_test::Provider for Admission {
         fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
@@ -934,7 +825,8 @@ mod tests {
     }
 
     fn recorded(record: &Mutex<SupersededIdentities>) -> Vec<NativeIdentity> {
-        record.lock().unwrap().identities(GROUP).collect()
+        let record = record.lock().unwrap();
+        record.births(GROUP).map(|(identity, _)| identity).collect()
     }
 
     #[test]
@@ -988,12 +880,13 @@ mod tests {
             ]
         );
         assert!(!record.lock().unwrap().overflowed());
-        // Private misses are read directly, never retained, and the cache
-        // keeps its membership, policy and charge.
-        // Five misses: (1, 2) three times, (2, 3) and the appended page.
-        assert_eq!(pages.reads.load(Ordering::Relaxed), reads + 5);
+        // Private misses never enter the cache, which keeps its membership,
+        // policy and charge. The mutation meets the same page several times:
+        // (1, 2) and (2, 3) are read once each, the appended page never.
+        assert_eq!(pages.reads.load(Ordering::Relaxed), reads + 2);
         assert_eq!(cached.stats().unwrap(), before);
-        assert_eq!(admission.used.load(Ordering::Acquire), used);
+        let recent = admission.used.load(Ordering::Acquire) - used;
+        assert!(recent <= (1 << 20) / 16 + 4096, "{recent}");
         // No publication scope is active: a concurrent reader's miss loads.
         drop(cached.load_page(reference(2, 3)).unwrap());
         assert!(
@@ -1038,11 +931,11 @@ mod tests {
             key_len: 1,
         };
         let mut values = SupersededIdentities::with_capacity(0, 1).unwrap();
-        values.record_value(value);
+        values.record_value(value, 1);
         assert!(!values.overflowed());
-        values.record_value(value);
+        values.record_value(value, 1);
         assert!(values.overflowed());
-        assert_eq!(values.identities(GROUP).collect::<Vec<_>>(), vec![value]);
+        assert_eq!(values.births(GROUP).collect::<Vec<_>>(), vec![(value, 1)]);
         assert_eq!(
             recorded(&record),
             vec![cached.identity(reference(0, 1)).unwrap()]
@@ -1229,11 +1122,10 @@ mod tests {
             let before = cached.stats().unwrap();
             assert_eq!(before.entries, 2);
             assert_eq!(before.unused_credit_bytes, 0);
-            let maintenance = MaintenanceDirectoryBackend {
-                cached: &cached,
-                retain,
-                retention_denied: None,
-                stop_on_denial: false,
+            let maintenance = if retain {
+                cached.maintenance_view()
+            } else {
+                cached.maintenance_private_view()
             };
             let mut out = [0; DIRECTORY_PAGE_BYTES];
             for _ in 0..128 {
@@ -1268,11 +1160,10 @@ mod tests {
                         },
                     );
                     drop(cached.load_page(hot).unwrap());
-                    let maintenance = MaintenanceDirectoryBackend {
-                        cached: &cached,
-                        retain,
-                        retention_denied: None,
-                        stop_on_denial: false,
+                    let maintenance = if retain {
+                        cached.maintenance_view()
+                    } else {
+                        cached.maintenance_private_view()
                     };
                     let mut out = [0; DIRECTORY_PAGE_BYTES];
                     assert!(
@@ -1567,10 +1458,12 @@ mod tests {
             );
         }
         assert_eq!(backend.reads.load(Ordering::Relaxed), reads);
-        assert_eq!(
-            admission.used.load(Ordering::Acquire),
-            cache.stats().unwrap().resident_bytes
-        );
+        let recent = admission
+            .used
+            .load(Ordering::Acquire)
+            .checked_sub(cache.stats().unwrap().resident_bytes)
+            .unwrap();
+        assert!(recent <= (1 << 20) / 16 + 4096, "{recent}");
         cache.clear().unwrap();
         assert_eq!(admission.used.load(Ordering::Acquire), 0);
     }

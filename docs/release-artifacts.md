@@ -118,7 +118,7 @@ the primary functional run, and may use the same physical host. Run it with the
 declared native Python from a frozen source that has no `__pycache__`:
 
 ```sh
-python3 /frozen/source/scripts/release_host.py \
+python3 -I -S -B /frozen/source/scripts/release_host.py \
   --output /operator/host-preflight.json --target <target>
 python3 -I -S -B /frozen/source/scripts/run_independent_build.py \
   --journal /absolute/artifacts --attempt-id independent-001 \
@@ -247,7 +247,10 @@ python3 -B -S /absolute/evidence/final-functional/source/scripts/transport_assem
   --expected-source-tree <tree>
 ```
 
-Use Python 3.11 or newer and Rust 1.97.1. Run packaging on the same native build
+Use Python 3.11 or newer with [hybrid TLS support](operations.md#tls-compatibility)
+and Rust 1.97.1. Select that interpreter before the functional gate so the
+package, OCI, installed and systemd probes use the same interpreter.
+Run packaging on the same native build
 host with its original Cargo registry cache. The packager rejects failed or
 incomplete gates, missing compiled-dependency inventory, changed logs/source/
 lockfiles/executables, an executable architecture inconsistent with the recorded

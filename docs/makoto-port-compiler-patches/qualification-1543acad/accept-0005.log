@@ -1,0 +1,15 @@
+ 2:21  up 6 days, 16:13, 5 users, load averages: 113.08 156.41 206.58
+PASS 311 short ranges with a condition block
+PASS condition blocks, C: 112 functions, 6720 inputs, 74 C skips v5, 0 rust skips v5, 0 BAD functions v5,
+PASS condition blocks, inline Rust: 116 functions, 6960 inputs, 74 C skips v5, 50 rust skips v5, 0 BAD functions v5,
+PASS limits and exits: 114 functions, 6840 inputs, 71 C skips v5, 45 rust skips v5, 0 BAD functions v5,
+PASS wrapping and falling cursors: 120 functions, 7200 inputs, 30 C skips v5, 27 rust skips v5, 0 BAD functions v5,
+PASS fixed programs g
+PASS fixed programs n
+PASS fixed programs last
+
+real	3m54.032s
+user	3m16.188s
+sys	0m11.926s
+exit 0
+ 2:25  up 6 days, 16:17, 5 users, load averages: 103.79 125.28 180.76

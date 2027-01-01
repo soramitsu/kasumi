@@ -1,0 +1,6 @@
+    if policy == 0 || n < 2 || !expand_search(n, info[5]) {
+        return arm;
+    }
+    let estimates = price_all(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, cuts, info, 0);
+    ranked_choice(estimates, arm)
+}

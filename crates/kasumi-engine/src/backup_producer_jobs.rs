@@ -141,8 +141,10 @@ impl Jobs {
         let worker = Arc::new(BackgroundWork::default());
         let (sender, response) = tokio::sync::oneshot::channel();
         let admission = self.closed.clone();
+        // The encoder waits on a bounded channel. Its consumer may need the
+        // runtime's only blocking slot to persist a filesystem object.
         worker
-            .start_blocking_result(
+            .start_thread_result(
                 move || {
                     let mut terminal = TerminalFence {
                         closed: admission,
@@ -275,9 +277,7 @@ mod tests {
         assert!(
             failure.issues()[0]
                 .error()
-                .downcast_ref::<tokio::task::JoinError>()
-                .unwrap()
-                .is_panic()
+                .is::<kasumi_serving::ThreadPanic>()
         );
         let repeated = jobs.drain().await.unwrap_err();
         assert!(kasumi_types::drain::DrainIssueRef::ptr_eq(

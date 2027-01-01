@@ -1,0 +1,847 @@
+// Construct expected masks directly from the two input banks. Independently
+// count visits to full scan blocks or candidates with the requested tag.
+fn oracle(
+    data: &[u32],
+    base: usize,
+    key: u32,
+    mode: usize,
+    fresh: bool,
+    expected: &mut [u64],
+) -> u64
+    requires data.len() <= 50000 && base <= 50000 && expected.len() == 1563
+{
+    let mut visits = if mode == 0 { data.len() as u64 } else { 0u64 };
+    let width = if mode == 2 { 256usize } else { 512usize };
+    let mut last = 50000usize;
+    let mut candidate = 50000usize;
+    let mut i = 0usize;
+    while i < data.len()
+        invariant i <= data.len()
+        decreases data.len() - i
+    {
+        let x = data[i];
+        let diff = x ^ key;
+        if (mode == 1 && (diff & 8191) == ((diff >> 16) & 8191))
+            || (mode == 2 && !fresh && (diff & 65535) == 0)
+            || (mode == 3 && (diff & 8191) == 0) {
+            visits = visits +% 1;
+        }
+        // Count each candidate block once, including a shorter tail.
+        // A positive full block gets a second visit for the exact IDs.
+        if mode == 6 && !fresh {
+            let start = (i / 256) * 256;
+            if (diff & 4095) == 0 && start != candidate {
+                let width = if start + 256 <= data.len() { 256usize } else { data.len() - start };
+                visits = visits +% (width as u64);
+                candidate = start;
+            }
+            if x == key && start != last && start + 256 <= data.len() {
+                visits = visits +% 256;
+                last = start;
+            }
+        }
+        if x == key {
+            let id = base + i;
+            expected[id / 64] = expected[id / 64] | (1u64 << ((id % 64) as u32));
+            let block = if mode == 2 { (i / 256) * 256 } else { (i / 512) * 512 };
+            if (mode == 0 || (mode == 2 && fresh)) && block != last && block + width <= data.len() {
+                visits = visits +% (width as u64);
+                last = block;
+            }
+        }
+        i = i + 1;
+    }
+    visits
+}
+
+// Check padding in the last word and the sentinel beyond the output slice.
+fn matches(actual: &[u64], expected: &[u64], words: usize) -> bool {
+    if actual.len() != 1563 || expected.len() != 1563 || words > 1563 {
+        return false;
+    }
+    let mut j = 0usize;
+    while j < 1563
+        invariant j <= 1563
+        decreases 1563 - j
+    {
+        if actual[j] != (if j < words { expected[j] } else { u64::MAX }) {
+            return false;
+        }
+        j = j + 1;
+    }
+
+    true
+}
+
+// The packed and fused builders must publish the same ID chains and
+// support switching readers after the first call, even for collisions.
+fn same_index(left: &[u32], right: &[u32], first: &[u64], second: &[u64], state: &[u32]) -> bool
+    requires left.len() <= 50000
+        && right.len() <= 50000
+        && first.len() == 14548
+        && second.len() == 14548
+{
+    let mut a = [u64::MAX; 14548];
+    let mut b = [u64::MAX; 14548];
+    let mut shape = [0u32; 2];
+    let mut mask = [0u64; 1563];
+    let mut work = [0u64; 2];
+    let size = left.len() + right.len();
+    let ok = keycolumn::packed(
+        &left,
+        &right,
+        0,
+        &mut shape,
+        &mut a,
+        &mut b,
+        &mut mask[0..(size + 63) / 64],
+        &mut work,
+    );
+    if !ok || state.len() != 2 || shape[0] != state[0] || shape[1] != state[1] {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < 14548
+        invariant i <= 14548
+        decreases 14548 - i
+    {
+        if first[i] != a[i] || second[i] != b[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+// Count varying high and low bits independently of the production
+// population count. Use raw values for the expected tag and visit count.
+fn use_high(data: &[u32]) -> bool {
+    let mut low = 0usize;
+    let mut high = 0usize;
+    let mut bit = 0usize;
+    while bit < 32
+        invariant bit <= 32 && high <= bit && low <= bit
+        decreases 32 - bit
+    {
+        let mut zero = false;
+        let mut one = false;
+        let mut k = 0usize;
+        while k < 32 && k < data.len()
+            invariant k <= 32 && k <= data.len()
+            decreases 32 - k
+        {
+            if (data[k] & (1u32 << (bit as u32))) == 0 {
+                zero = true;
+            } else {
+                one = true;
+            }
+            k = k + 1;
+        }
+        if zero && one {
+            if bit < 16 {
+                low = low + 1;
+            } else {
+                high = high + 1;
+            }
+        }
+        bit = bit + 1;
+    }
+    high > low
+}
+
+fn check_tags(data: &[u32], tags: &[u16], key: u32, fresh: bool) -> u64
+    requires data.len() <= 50000
+{
+    if tags.len() != 50000 {
+        return u64::MAX;
+    }
+    let high = use_high(&data);
+    let mut visits = 0u64;
+    let mut group = 50000usize;
+    let mut i = 0usize;
+    while i < data.len()
+        invariant i <= data.len()
+        decreases data.len() - i
+    {
+        let x = data[i];
+        let want = if high { x >> 16 } else { x & 65535 };
+        if tags[i] as u32 != want {
+            return u64::MAX;
+        }
+        if !fresh {
+            let target = if high { key >> 16 } else { key & 65535 };
+            if want == target {
+                visits = visits +% 1;
+            }
+        } else if i >= 32 && x == key {
+            let start = 32 + ((i - 32) / 256) * 256;
+            if start != group && start + 256 <= data.len() {
+                visits = visits +% 256;
+                group = start;
+            }
+        }
+        i = i + 1;
+    }
+    visits
+}
+
+fn stream(left: &[u32], right: &[u32], first: &mut [u16], second: &mut [u16], mode: usize) -> bool
+    requires left.len() <= 50000 && right.len() <= 50000 && left.len() + right.len() > 0
+{
+    let mut state = [0u32; 2];
+    let mut work = [u64::MAX; 2];
+    let size = left.len() + right.len();
+    let words = (size + 63) / 64;
+    let mut links_a = [u64::MAX; 14548];
+    let mut links_b = [u64::MAX; 14548];
+    let keys = [0u32, u32::MAX, 8192, 65537, 1, 131074, 0, u32::MAX];
+    let mut k = 0usize;
+    while k < 16
+        invariant k <= 16
+        decreases 16 - k
+    {
+        let id = if k == 8 { size - 1 } else { (k * 7919) % size };
+        if id >= left.len() + right.len() {
+            return false;
+        }
+        let key = if k < 8 {
+            keys[k]
+        } else if id < left.len() {
+            left[id]
+        } else {
+            right[id - left.len()]
+        };
+        let mut expected = [0u64; 1563];
+        // Adaptive lookups behave like the tag scan once and direct chains thereafter.
+        let expected_mode = if mode == 6 {
+            if k == 0 { 2usize } else { 6usize }
+        } else if mode == 5 {
+            // Mode 5 builds and tests together, with no extra visits.
+            if k == 0 { 5usize } else { 3usize }
+        } else if mode == 4 {
+            if k == 0 { 2usize } else { 3usize }
+        } else {
+            mode
+        };
+        let a = oracle(&left, 0, key, expected_mode, k == 0, &mut expected);
+        let b = oracle(&right, left.len(), key, expected_mode, k == 0, &mut expected);
+        let mut actual = [u64::MAX; 1563];
+        let ok = if mode == 7 {
+            if k == 0 {
+                let found = keycolumn::capture(
+                    &left,
+                    &right,
+                    key,
+                    &mut state,
+                    &mut first,
+                    &mut second,
+                    &mut actual[0..words],
+                    &mut work,
+                );
+                found
+            } else {
+                let found = keycolumn::probe(
+                    &left,
+                    &right,
+                    key,
+                    &state,
+                    &first,
+                    &second,
+                    &mut actual[0..words],
+                    &mut work,
+                );
+                found
+            }
+        } else if mode == 6 {
+            let found = keycolumn::tiles(
+                &left,
+                &right,
+                key,
+                &mut state,
+                &mut first,
+                &mut second,
+                &mut actual[0..words],
+                &mut work,
+            );
+            found
+        } else if (mode == 5 && k != 1) || (mode == 3 && k == 1) {
+            let found = keycolumn::fused(
+                &left,
+                &right,
+                key,
+                &mut state,
+                &mut links_a,
+                &mut links_b,
+                &mut actual[0..words],
+                &mut work,
+            );
+            found
+        } else if mode == 4 {
+            let found = keycolumn::adaptive(
+                &left,
+                &right,
+                key,
+                &mut state,
+                &mut first,
+                &mut second,
+                &mut actual[0..words],
+                &mut work,
+            );
+            found
+        } else if mode == 3 || mode == 5 {
+            let found = keycolumn::packed(
+                &left,
+                &right,
+                key,
+                &mut state,
+                &mut links_a,
+                &mut links_b,
+                &mut actual[0..words],
+                &mut work,
+            );
+            found
+        } else {
+            let found = keycolumn::lookup(
+                &left,
+                &right,
+                key,
+                &mut state,
+                &mut first,
+                &mut second,
+                &mut actual[0..words],
+                &mut work,
+            );
+            found
+        };
+        if !ok
+            || (mode != 7 && work[0] != a +% b)
+            || work[1]
+                != (if (mode != 0 && k == 0) || ((mode == 4 || mode == 6) && k == 1) {
+                    size as u64
+                } else {
+                    0u64
+                }) {
+            return false;
+        }
+        if mode == 7 {
+            let ca = check_tags(&left, &first, key, k == 0);
+            let cb = check_tags(&right, &second, key, k == 0);
+            if ca == u64::MAX || cb == u64::MAX || work[0] != ca +% cb {
+                return false;
+            }
+        }
+        if k == 0 && mode == 5 && !same_index(&left, &right, &links_a, &links_b, &state) {
+            return false;
+        }
+        if !matches(&actual, &expected, words) {
+            return false;
+        }
+        k = k + 1;
+    }
+    true
+}
+
+fn invalid() -> bool {
+    let mut state = [0u32; 2];
+    let mut a = [0u16; 58192];
+    let mut b = [0u16; 58192];
+    let mut mask = [0u64; 1];
+    let mut work = [0u64; 2];
+    let keys = [5u32, 5];
+    let empty = keycolumn::lookup(
+        &keys[0..0],
+        &keys[0..0],
+        5,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    let short = keycolumn::lookup(
+        &keys,
+        &keys,
+        5,
+        &mut state,
+        &mut a[0..1],
+        &mut b[0..1],
+        &mut mask,
+        &mut work,
+    );
+    let mixed = keycolumn::lookup(
+        &keys,
+        &keys,
+        5,
+        &mut state,
+        &mut a[0..0],
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    let wrong = keycolumn::lookup(
+        &keys,
+        &keys,
+        5,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask[0..0],
+        &mut work,
+    );
+    if empty || short || mixed || wrong {
+        return false;
+    }
+    let valid = keycolumn::lookup(
+        &keys,
+        &keys[0..0],
+        5,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    if !valid || mask[0] != 3 {
+        return false;
+    }
+    let shifted = keycolumn::lookup(
+        &keys[0..1],
+        &keys[1..2],
+        5,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    if shifted {
+        return false;
+    }
+    // A corrupt self-link must fail immediately.
+    a[1] = 2;
+    let corrupt = keycolumn::lookup(
+        &keys,
+        &keys[0..0],
+        5,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    if corrupt {
+        return false;
+    }
+    // Neither a tag workspace nor direct buckets may reuse this shape.
+    let mixed_tags = keycolumn::lookup(
+        &keys,
+        &keys[0..0],
+        5,
+        &mut state,
+        &mut a[0..50000],
+        &mut b[0..50000],
+        &mut mask,
+        &mut work,
+    );
+    let mut links_a = [u64::MAX; 14548];
+    let mut links_b = [u64::MAX; 14548];
+    let mixed_links = keycolumn::packed(
+        &keys,
+        &keys[0..0],
+        5,
+        &mut state,
+        &mut links_a,
+        &mut links_b,
+        &mut mask,
+        &mut work,
+    );
+    if mixed_tags || mixed_links {
+        return false;
+    }
+    state = [0u32; 2];
+    let ready = keycolumn::packed(
+        &keys,
+        &keys[0..0],
+        5,
+        &mut state,
+        &mut links_a,
+        &mut links_b,
+        &mut mask,
+        &mut work,
+    );
+    if !ready || mask[0] != 3 {
+        return false;
+    }
+    links_a[0] = 2u64 << 16;
+    let broken = keycolumn::packed(
+        &keys,
+        &keys[0..0],
+        5,
+        &mut state,
+        &mut links_a,
+        &mut links_b,
+        &mut mask,
+        &mut work,
+    );
+    let rejected = keycolumn::fused(
+        &keys,
+        &keys[0..0],
+        5,
+        &mut state,
+        &mut links_a,
+        &mut links_b,
+        &mut mask,
+        &mut work,
+    );
+    if broken || rejected {
+        return false;
+    }
+    state = [0u32; 2];
+    let tagged = keycolumn::adaptive(
+        &keys,
+        &keys[0..0],
+        5,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    if !tagged || mask[0] != 3 || a[0] != 5 || a[1] != 5 {
+        return false;
+    }
+    let mismatch = keycolumn::adaptive(
+        &keys[0..1],
+        &keys[1..2],
+        5,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    if mismatch {
+        return false;
+    }
+    state = [0u32; 2];
+    let fresh = keycolumn::adaptive(
+        &keys,
+        &keys[0..0],
+        6,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    if !fresh || mask[0] != 0 {
+        return false;
+    }
+    let promoted = keycolumn::adaptive(
+        &keys,
+        &keys[0..0],
+        5,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    promoted && mask[0] == 3 && a[0] == 0 && a[1] == 1 && work[1] == 2
+}
+
+// The last block in a page and the first one in the next page share
+// a suffix. A different key with that suffix only marks a candidate.
+fn tile_edges() -> bool {
+    let mut data = [5u32; 4097];
+    data[0] = 21;
+    data[256] = 4117;
+    data[4095] = 21;
+    data[4096] = 21;
+    let mut a = [u16::MAX; 58192];
+    let mut b = [u16::MAX; 58192];
+    let mut mask = [u64::MAX; 65];
+    let mut state = [0u32; 2];
+    let mut work = [0u64; 2];
+    let short = keycolumn::tiles(
+        &data,
+        &data[0..0],
+        5,
+        &mut state,
+        &mut a[0..50000],
+        &mut b[0..50000],
+        &mut mask,
+        &mut work,
+    );
+    if short {
+        return false;
+    }
+    let first = keycolumn::tiles(
+        &data,
+        &data[0..0],
+        7,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    if !first || a[0] != 21 || a[256] != 4117 || a[4096] != 21 || work[1] != 4097 || work[0] != 0 {
+        return false;
+    }
+    let mut moved = state;
+    let different = keycolumn::tiles(
+        &data[0..4096],
+        &data[4096..4097],
+        21,
+        &mut moved,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    if different {
+        return false;
+    }
+    let mut wrong = state;
+    let mix = keycolumn::adaptive(
+        &data,
+        &data[0..0],
+        21,
+        &mut wrong,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    if mix {
+        return false;
+    }
+    let second = keycolumn::tiles(
+        &data,
+        &data[0..0],
+        21,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    if !second
+        || a[4096 + 21] != 32771
+        || a[8192 + 21] != 1
+        || a[8192 + 5] != 0
+        || b[4096] != u16::MAX
+        || mask[0] != 1
+        || mask[4] != 0
+        || mask[63] != (1u64 << 63)
+        || mask[64] != 1
+        || work[1] != 4097
+        || work[0] != 1281 {
+        return false;
+    }
+    let later = keycolumn::tiles(
+        &data,
+        &data[0..0],
+        4117,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    if !later
+        || mask[4] != 1
+        || mask[0] != 0
+        || mask[63] != 0
+        || mask[64] != 0
+        || work[1] != 0
+        || work[0] != 1025 {
+        return false;
+    }
+    a[8192 + 21] = 2;
+    let broken = keycolumn::tiles(
+        &data,
+        &data[0..0],
+        21,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    !broken
+}
+
+// Exercise opposite tag choices, duplicate positions on both sides of
+// 16/256 boundaries, a wrong split and reuse of uninitialized buffers.
+fn tag_edges() -> bool {
+    let mut left = [0u32; 289];
+    let mut right = [0u32; 289];
+    let mut i = 0usize;
+    while i < 289
+        invariant i <= 289
+        decreases 289 - i
+    {
+        left[i] = (i as u32) << 16;
+        right[i] = i as u32;
+        i = i + 1;
+    }
+    let mut a = [u16::MAX; 50000];
+    let mut b = [u16::MAX; 50000];
+    let mut state = [0u32; 2];
+    let mut mask = [u64::MAX; 10];
+    let mut work = [u64::MAX; 2];
+    let empty = keycolumn::probe(&left, &right, 0, &state, &a, &b, &mut mask, &mut work);
+    let short = keycolumn::capture(
+        &left,
+        &right,
+        0,
+        &mut state,
+        &mut a[0..49999],
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    if empty || short {
+        return false;
+    }
+    let pos = [15usize, 16, 31, 32, 255, 256, 287, 288];
+    let mut k = 0usize;
+    while k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        let j = pos[k];
+        if j >= 289 {
+            return false;
+        }
+        left[j] = 0;
+        right[j] = 0;
+        k = k + 1;
+    }
+    let ok = stream(&left, &right, &mut a, &mut b, 7);
+    if !ok || a[42] != 42 || b[42] != 42 {
+        return false;
+    }
+    let built = keycolumn::capture(
+        &left,
+        &right,
+        0,
+        &mut state,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    if !built || work[0] != 512 || work[1] != 578 {
+        return false;
+    }
+    let wrong = keycolumn::probe(&left[0..288], &right, 0, &state, &a, &b, &mut mask, &mut work);
+    if wrong {
+        return false;
+    }
+    let mut other = [0u32; 2];
+    let ready = keycolumn::lookup(
+        &left,
+        &right,
+        0,
+        &mut other,
+        &mut a,
+        &mut b,
+        &mut mask,
+        &mut work,
+    );
+    let mixed = keycolumn::probe(&left, &right, 0, &other, &a, &b, &mut mask, &mut work);
+    ready && !mixed
+}
+
+fn main() -> u8
+    uses io
+{
+    let sizes = [
+        0usize,
+        1,
+        63,
+        64,
+        65,
+        511,
+        512,
+        513,
+        1023,
+        1024,
+        1025,
+        32767,
+        49999,
+        50000,
+        50000,
+        50000,
+    ];
+    let mut xs = [0u32; 50000];
+    let mut ys = [0u32; 50000];
+    let mut first = [u16::MAX; 58192];
+    let mut second = [u16::MAX; 58192];
+    let mut trial = 0usize;
+    while trial < 80
+        invariant trial <= 80
+        decreases 80 - trial
+    {
+        let n = sizes[trial % 16];
+        let m = if trial % 16 == 1 {
+            0usize
+        } else if trial % 16 == 0 {
+            50000usize
+        } else {
+            sizes[(trial + 1) % 16]
+        };
+        if n > 50000 || m > 50000 || n + m == 0 {
+            return 1;
+        }
+        let mut i = 0usize;
+        while i < 50000
+            invariant i <= 50000
+            decreases 50000 - i
+        {
+            let x = i as u32;
+            if trial < 16 {
+                xs[i] = x *% 2654435761;
+                ys[i] = (x +% 3157) *% 2246822519;
+            } else if trial < 32 {
+                // All keys land in the same chain.
+                xs[i] = (x <<% 16) | x;
+                ys[i] = xs[i] ^ u32::MAX;
+            } else if trial < 48 {
+                xs[i] = 0;
+                ys[i] = 0;
+            } else if trial >= 64 {
+                // The low 16 bits collide for both retained structures.
+                xs[i] = x <<% 16;
+                ys[i] = (x +% 999) <<% 16;
+            } else {
+                xs[i] = if i % 511 == 0 { u32::MAX } else { x % 15 };
+                ys[i] = if i % 512 == 0 { 0u32 } else { x % 13 };
+            }
+            i = i + 1;
+        }
+        let scan = stream(&xs[0..n], &ys[0..m], &mut first[0..0], &mut second[0..0], 0);
+        let indexed = stream(&xs[0..n], &ys[0..m], &mut first, &mut second, 1);
+        let tags = stream(&xs[0..n], &ys[0..m], &mut first[0..50000], &mut second[0..50000], 2);
+        let direct = stream(&xs[0..n], &ys[0..m], &mut first[0..0], &mut second[0..0], 3);
+        let adaptive = stream(&xs[0..n], &ys[0..m], &mut first, &mut second, 4);
+        let fused = stream(&xs[0..n], &ys[0..m], &mut first[0..0], &mut second[0..0], 5);
+        let blocks = stream(&xs[0..n], &ys[0..m], &mut first, &mut second, 6);
+        let captured = stream(&xs[0..n], &ys[0..m], &mut first[0..50000], &mut second[0..50000], 7);
+        if !scan || !indexed || !tags || !direct || !adaptive || !fused || !blocks || !captured {
+            return 2;
+        }
+        trial = trial + 1;
+    }
+    if !invalid() || !tile_edges() || !tag_edges() {
+        return 3;
+    }
+    print_str(
+        "Passed 1280 queries each for scans, folded links, retained tags, packed links, adaptive lookup, fused links, block masks and read-only fingerprints, plus 16 boundary lookups and table, shape, conversion and corrupt-state checks.",
+    );
+    println();
+    0
+}

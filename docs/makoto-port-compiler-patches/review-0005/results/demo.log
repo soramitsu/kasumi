@@ -1,0 +1,9 @@
+0005 tests exit 0
+test emission_tests::stream_prefix::inline_rust_reads_a_limit_through_a_reference ... ok
+test emission_tests::stream_prefix::inline_rust_results_and_panics_match_the_original_loop has been running for over 60 seconds
+test emission_tests::stream_prefix::inline_rust_results_and_panics_match_the_original_loop ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 241 filtered out; finished in 208.40s
+0005a tests exit 101
+test emission_tests::stream_prefix::inline_rust_reads_a_limit_through_a_reference ... FAILED
+test emission_tests::stream_prefix::inline_rust_results_and_panics_match_the_original_loop ... FAILED
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 241 filtered out; finished in 0.02s

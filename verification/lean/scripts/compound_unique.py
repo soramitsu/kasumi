@@ -5,6 +5,94 @@ from rust_source import Cursor, body, read, reviewed_body, tokens, write_or_chec
 from unique_index import exact
 
 
+def codec(source, name):
+    # Neither a trait override nor an inherent method may shadow the
+    # checked defaults. Ignore nested helpers such as valid_row's parts.
+    depth = 0
+    in_impl = False
+    for i, token in enumerate(source):
+        if depth == 0 and token == 'impl':
+            in_impl = True
+        if in_impl and depth == 1 and token == 'fn' and source[i+1] in ('encode', 'parts'):
+            raise ValueError(f'{name} overrides the projected tuple loop')
+        depth += (token == '{') - (token == '}')
+        if token == '}' and depth == 0:
+            in_impl = False
+    return body(source, 'impl Codec for ' + name)
+
+
+def makoto_part():
+    bridge = read('crates/kasumi-query/src/ordered_tuple/makoto.rs')
+    at(bridge, '#[repr(C)] struct Bytes { data: *mut u8, len: u64, }')
+    exact(body(bridge, 'impl Bytes'), 'fn read(', '''
+        Self { data: bytes.as_ptr().cast_mut(), len: bytes.len() as u64, }
+    ''')
+    at(bridge, '''unsafe extern "C" {
+        fn makoto_6kasumi_5tuple_part(tag: u8, input: *const Bytes, out: *mut Bytes) -> u64;
+    ''')
+    exact(bridge, 'pub(super) struct Makoto', 'output: [u8; MAX_ORDERED_TUPLE_BYTES], len: usize,')
+    exact(body(bridge, 'impl Default for Makoto'), 'fn default', '''
+        Self { output: [0; MAX_ORDERED_TUPLE_BYTES], len: 0, }
+    ''')
+    impl = codec(bridge, 'Makoto')
+    exact(impl, 'fn len', 'self.len')
+    exact(impl, 'fn finish', 'self.output[..self.len].to_vec()')
+    exact(impl, 'fn part', '''
+        let remaining = &mut self.output[self.len..];
+        let mut out = Bytes { data: remaining.as_mut_ptr(), len: remaining.len() as u64, };
+        let written = unsafe {
+            makoto_6kasumi_5tuple_part(value.tag, &Bytes::read(&value.bytes), &mut out)
+        } as usize;
+        assert!(written <= remaining.len());
+        if written == 0 { self.len = MAX_ORDERED_TUPLE_BYTES; return false; }
+        self.len += written;
+        true
+    ''')
+    at(read('crates/kasumi-query/build.rs'),
+       '#[cfg(feature = "makoto-tuples")] ("tuple", "makoto/tuples/tuple.c"),')
+
+    # A successful field always writes at least the tag. Zero thus signals
+    # exactly the unsuccessful push in the width model. Regeneration checks
+    # the C artifact separately from this source-level projection.
+    src = read('crates/kasumi-query/makoto/tuples/src/tuple.mkt')
+    exact(src, 'pub fn part(tag: u8, input: &[u8], out: &mut [u8]) -> usize', '''
+        if out.len() == 0 { return 0; }
+        out[0] = tag;
+        if tag < 4 || tag > 5 { return 1; }
+        let mut pos: usize = 1;
+        let mut i: usize = 0;
+        while i < input.len()
+            invariant i <= input.len()
+            invariant 1 + i <= pos <= out.len()
+            invariant pos <= 1 + 2 * i
+            invariant out[0] == tag
+            invariant forall |k in pos..out.len()| out[k] == old(out)[k]
+            invariant out[pos - 1] > 0
+            invariant forall |k in 2..pos| out[k - 1] == 0 ==> out[k] == 255
+            decreases input.len() - i
+        {
+            if pos == out.len() { return 0; }
+            let byte = input[i];
+            proof { append(out, pos as int, byte); }
+            out[pos] = byte;
+            pos += 1;
+            if byte == 0 {
+                if pos == out.len() { return 0; }
+                proof { append(out, pos as int, 255); }
+                out[pos] = 255;
+                pos += 1;
+            }
+            i += 1;
+        }
+        if pos == out.len() { return 0; }
+        out[pos] = 0;
+        pos += 1;
+        if pos == out.len() { return 0; }
+        out[pos] = 1;
+        pos + 1
+    ''')
+
+
 def generate():
     src = read('crates/kasumi-query/src/structured.rs')
     index = body(src, 'impl UniqueIndex')
@@ -74,23 +162,38 @@ def generate():
     limit = ordered[at(ordered, declaration) + len(tokens(declaration))]
     if not limit.isdigit():
         raise ValueError('expected a literal ordered tuple limit')
-    exact(ordered, 'fn encode', 'let (result, complete) = parts(key, false); complete.then_some(result)')
-    exact(ordered, 'fn parts', """
-        let mut result = Vec::new();
+    at(ordered, '''
+        #[cfg(feature = "makoto-tuples")] mod makoto;
+        #[cfg(feature = "makoto-tuples")] use makoto::Makoto as Selected;
+        #[cfg(not(feature = "makoto-tuples"))] type Selected = Rust;
+    ''')
+    exact(ordered, 'pub(crate) fn encode(', 'Selected::encode(key)')
+    shared = body(ordered, 'trait Codec: Default')
+    exact(shared, 'fn encode', 'let (result, complete) = Self::parts(key, false); complete.then_some(result)')
+    exact(shared, 'fn parts', """
+        let mut result = Self::default();
         for scalar in key {
             let value = if *scalar == Scalar::UpperBound {
               FieldValue { tag: 6, bytes: std::borrow::Cow::Borrowed(&[]), }
             } else { FieldValue::from_scalar(scalar) };
             if (!keep_prefix && value.bytes.len() > MAX_ORDERED_TUPLE_BYTES - result.len())
-                || !part(&mut result, value) { return (result, false); }
+                || !result.part(value) { return (result.finish(), false); }
         }
-        (result,true)
+        (result.finish(),true)
     """)
-    exact(ordered, 'fn part', """
+    at(ordered, '#[derive(Default)] struct Rust(Vec<u8>);')
+    rust = codec(ordered, 'Rust')
+    exact(rust, 'fn len', 'self.0.len()')
+    exact(rust, 'fn finish', 'self.0')
+    exact(rust, 'fn part', """
+        let out = &mut self.0;
         let mut push = |byte| {
             if out.len() == MAX_ORDERED_TUPLE_BYTES { return false; }
             out.push(byte); true
         };
+        rust_part(value, &mut push)
+    """)
+    exact(ordered, 'fn rust_part', """
         if !push(value.tag) { return false; }
         if matches!(value.tag,4 | 5) {
           for &byte in value.bytes.as_ref() {
@@ -100,6 +203,7 @@ def generate():
         }
         true
     """)
+    makoto_part()
     value = body(read('crates/kasumi-query/src/field_postings.rs'), "impl<'a> FieldValue<'a>")
     exact(value, 'fn from_scalar', """
         match value { Scalar::Missing => Self::empty(0), Scalar::Null => Self::empty(1),

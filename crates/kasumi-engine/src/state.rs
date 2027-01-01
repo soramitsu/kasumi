@@ -403,6 +403,19 @@ impl Generation {
         crate::target_resolution::with_permanent_bytes(&self.state, resident)
             .map_err(|error| Error::new(ErrorCode::Corruption, error.to_string()))
     }
+
+    /// Prefer one encode for small snapshots. Large bundles can avoid
+    /// two simultaneous scratch images. Admission still checks actual usage.
+    fn stream_snapshot(&self, by_reference: bool, scratch_bytes: u64) -> Result<bool> {
+        let mut bytes = u128::from(self.encoded_snapshot_bytes()?);
+        if !by_reference {
+            // Embedded bundles append each encrypted segment with a one-byte
+            // tag and an eight-byte length. The logical state only names them.
+            let archive = &self.state.audit_retention;
+            bytes += u128::from(archive.archive_bytes) + 9 * u128::from(archive.archive_segments);
+        }
+        Ok(bytes > u128::from(scratch_bytes / 4))
+    }
 }
 
 /// A current application selection whose root predates the node's latest
@@ -533,7 +546,7 @@ pub struct TenantEngine {
     revision_base: u64,
     restoration_identity: String,
     bootstrap_sha256: std::sync::OnceLock<String>,
-    pub(crate) original_recovery: std::sync::OnceLock<String>,
+    pub(crate) original_recovery: std::sync::OnceLock<crate::bootstrap::RecoveryImage>,
     application_sources: std::sync::OnceLock<crate::application_sources::SourceRootsRef>,
     access: std::sync::OnceLock<kasumi_store::StorageAccess>,
     pub(crate) snapshot_store: std::sync::OnceLock<Arc<kasumi_store::TenantStore>>,
@@ -724,15 +737,11 @@ fn decode_committed_command(bytes: &[u8]) -> anyhow::Result<Command> {
     decode_canonical_json(bytes)
 }
 
-/// Capture the current generation for a snapshot written by `write`: the
-/// transportable bundle, or a standalone group's own local one.
+/// Capture the current generation and choose its archive form once for both
+/// sizing and encoding. Transportable snapshots always embed their archive.
 fn capture_tenant_snapshot(
     engine: &TenantEngine,
-    write: fn(
-        &Generation,
-        &kasumi_store::TenantStore,
-        &mut dyn std::io::Write,
-    ) -> anyhow::Result<()>,
+    local: bool,
 ) -> std::result::Result<kasumi_raft::CapturedSnapshot, kasumi_store::ScratchOperationFailure> {
     kasumi_store::ScratchOperationFailure::ordinary(|| {
         let generation = engine.generation()?;
@@ -742,9 +751,17 @@ fn capture_tenant_snapshot(
             .get()
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("snapshot storage not installed"))?;
+        let by_reference = local && engine.stores_reference_local_snapshots();
+        let write = if by_reference {
+            snapshot_bundle::write_local
+        } else {
+            snapshot_bundle::write
+        };
+        let stream =
+            generation.stream_snapshot(by_reference, store.scratch_disk().snapshot().max_bytes)?;
         let checkpoint_generation = generation.clone();
         let checkpoint_store = engine.application_sources.get().map(|_| store.clone());
-        Ok(
+        let captured =
             kasumi_raft::CapturedSnapshot::new(retirement, move |writer| {
                 write(&generation, &store, writer).map_err(Into::into)
             })
@@ -774,35 +791,42 @@ fn capture_tenant_snapshot(
                     )?;
                 }
                 Ok(writes)
-            }),
-        )
+            });
+        Ok(if !stream {
+            captured
+        } else if local {
+            captured.with_streaming_local_capture()
+        } else {
+            captured.with_streaming_capture()
+        })
     })
 }
 
-/// Whether a standalone write of `command`, `proposal_bytes` long, may commit
-/// its journal record in the same transaction as its publication. That record
-/// must not be preceded by anything durable that only replaying it could
-/// reproduce, so this admits only mutations whose apply provably stages no
-/// receipt pair ahead of its publication: at most 16 operations and 64 KiB of
-/// proposal and of patched stored bodies keep every after-image write, the
-/// receipt pair and the cursor inside `PreparedPublication::can_join`'s 32
-/// writes and 1 MiB with room to spare, and the receipt store must take the
-/// pair inline. Anything else appends its record first, as before. The store's
-/// deferred-batch barrier still commits the record ahead of any other write.
+/// Keep the journal and receipt pair in the same publication. The ordinary
+/// path bounds both the proposal and any patched source bodies to 64 KiB.
+/// A single Put has no patch expansion. Even at 96 KiB, document_store::limits
+/// allows at most 28 blobs and one 256 KiB manifest. The blobs together fit
+/// in the original body, leaving ample room for keys and framing within
+/// PreparedPublication::can_join's 32 writes and 1 MiB.
+pub(crate) fn journal_mutation_fits(batch: &MutationBatch, proposal_bytes: usize) -> bool {
+    (batch.operations.len() <= 16 && proposal_bytes <= 64 << 10)
+        || (matches!(batch.operations.as_slice(), [Mutation::Put { .. }])
+            && proposal_bytes <= 96 << 10)
+}
+
+/// The receipt store must take the pair inline. Otherwise append the journal
+/// record first so nothing durable precedes the entry needed to replay it.
 fn joins_journal(
     generation: &Generation,
     command: &Command,
     proposal_bytes: usize,
     patched: u64,
 ) -> anyhow::Result<bool> {
-    const MAX_OPERATIONS: usize = 16;
-    const MAX_BYTES: u64 = 64 << 10;
     let Operation::Mutate(batch) = &command.operation else {
         return Ok(false);
     };
-    Ok(batch.operations.len() <= MAX_OPERATIONS
-        && u64::try_from(proposal_bytes)? <= MAX_BYTES
-        && patched <= MAX_BYTES
+    Ok(journal_mutation_fits(batch, proposal_bytes)
+        && patched <= 64 << 10
         && generation.receipts.joins_publication()?)
 }
 
@@ -922,7 +946,7 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
         &self,
     ) -> std::result::Result<kasumi_raft::CapturedSnapshot, kasumi_store::ScratchOperationFailure>
     {
-        capture_tenant_snapshot(self, snapshot_bundle::write)
+        capture_tenant_snapshot(self, false)
     }
     /// A standalone group's own snapshot. By reference, its archive chain stays in
     /// this node's cache and each reopen verifies it there (see
@@ -932,11 +956,7 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
         &self,
     ) -> std::result::Result<kasumi_raft::CapturedSnapshot, kasumi_store::ScratchOperationFailure>
     {
-        if self.stores_reference_local_snapshots() {
-            capture_tenant_snapshot(self, snapshot_bundle::write_local)
-        } else {
-            capture_tenant_snapshot(self, snapshot_bundle::write)
-        }
+        capture_tenant_snapshot(self, true)
     }
     fn validate_snapshot(
         &self,
@@ -960,7 +980,7 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
     ) -> anyhow::Result<()> {
         if let Some(expected) = self.original_recovery.get() {
             anyhow::ensure!(
-                image.is_some_and(|image| image.sha256() == expected),
+                image.is_some_and(|image| image.sha256() == expected.digest.as_str()),
                 "recovery snapshot differs from admitted image"
             );
         }
@@ -970,6 +990,59 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
         &'a self,
         context: &kasumi_raft::SnapshotRestoreContext,
         bytes: &mut dyn std::io::Read,
+    ) -> std::result::Result<
+        Box<dyn kasumi_raft::PreparedStateMachineRestore + 'a>,
+        kasumi_store::ScratchOperationFailure,
+    > {
+        self.prepare_restore_input(context, RestoreInput::Reader(bytes))
+    }
+
+    fn prepare_restore_image<'a>(
+        &'a self,
+        context: &kasumi_raft::SnapshotRestoreContext,
+        image: &kasumi_store::SnapshotImage,
+    ) -> std::result::Result<
+        Box<dyn kasumi_raft::PreparedStateMachineRestore + 'a>,
+        kasumi_store::ScratchOperationFailure,
+    > {
+        if context.backend_sha256 != image.sha256() {
+            return Err(anyhow::anyhow!("install backend digest differs").into());
+        }
+        let Some(roots) = self.application_sources.get().filter(|_| {
+            context.mode == kasumi_raft::SnapshotRestoreMode::Install && image.is_stored()
+        }) else {
+            return self.prepare_restore(context, &mut image.reader());
+        };
+        let install = kasumi_store::ScratchOperationFailure::ordinary(|| {
+            let (stores, admission) = roots.primary_installation();
+            anyhow::ensure!(
+                self.snapshot_store
+                    .get()
+                    .is_some_and(|store| Arc::ptr_eq(store, stores.application())),
+                "install source and snapshot stores differ"
+            );
+            crate::document_restore::Install::admit(stores.application(), admission, image)
+        })?;
+        let _scope = kasumi_store::ScratchOperationFailure::ordinary(|| {
+            Ok(install.budget()?.map(|budget| budget.enter()).transpose()?)
+        })?;
+        self.prepare_restore_input(context, RestoreInput::Install(image, install))
+    }
+}
+
+enum RestoreInput<'a> {
+    Reader(&'a mut dyn std::io::Read),
+    Install(
+        &'a kasumi_store::SnapshotImage,
+        Box<crate::document_restore::Install>,
+    ),
+}
+
+impl TenantEngine {
+    fn prepare_restore_input<'a>(
+        &'a self,
+        context: &kasumi_raft::SnapshotRestoreContext,
+        input: RestoreInput<'_>,
     ) -> std::result::Result<
         Box<dyn kasumi_raft::PreparedStateMachineRestore + 'a>,
         kasumi_store::ScratchOperationFailure,
@@ -986,34 +1059,64 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
                 .transpose()?;
             Ok((apply, selection))
         })?;
-        let mut generation = if context.mode == kasumi_raft::SnapshotRestoreMode::Reopen {
-            let (store, checkpoint_sha256) =
-                kasumi_store::ScratchOperationFailure::ordinary(|| {
-                    let store = self
-                        .snapshot_store
-                        .get()
-                        .ok_or_else(|| anyhow::anyhow!("snapshot storage not installed"))?;
-                    Ok((store, context.checkpoint_sha256()?))
-                })?;
-            snapshot_bundle::read_reopening(
-                self,
-                &ValidationBaseline::from_apply(&apply),
-                bytes,
-                &crate::snapshot_codec::ReopenRows {
-                    store,
-                    checkpoint_sha256: &checkpoint_sha256,
-                    // Publication then switches to the selected sources.
-                    documents: selection.is_some(),
-                },
-            )?
-        } else {
-            snapshot_bundle::read(
+        let mut install = None;
+        let mut generation = match input {
+            RestoreInput::Install(image, mut prepared) => {
+                let generation = snapshot_bundle::read_install(
+                    self,
+                    &ValidationBaseline::from_apply(&apply),
+                    image,
+                    &prepared.summary,
+                    prepared.frames,
+                )?;
+                prepared.prepare(&generation)?;
+                install = Some(prepared);
+                generation
+            }
+            RestoreInput::Reader(bytes)
+                if context.mode == kasumi_raft::SnapshotRestoreMode::Reopen =>
+            {
+                let (store, checkpoint_sha256, bootstrap) =
+                    kasumi_store::ScratchOperationFailure::ordinary(|| {
+                        let store = self
+                            .snapshot_store
+                            .get()
+                            .ok_or_else(|| anyhow::anyhow!("snapshot storage not installed"))?;
+                        let bootstrap = match self.application_sources.get() {
+                            Some(roots) => crate::document_restore::BootstrapDocuments::for_reopen(
+                                apply.current(),
+                                roots,
+                            )?,
+                            None => None,
+                        };
+                        Ok((store, context.checkpoint_sha256()?, bootstrap))
+                    })?;
+                let read = || {
+                    snapshot_bundle::read_reopening(
+                        self,
+                        &ValidationBaseline::from_apply(&apply),
+                        bytes,
+                        &crate::snapshot_codec::ReopenRows {
+                            store,
+                            checkpoint_sha256: &checkpoint_sha256,
+                            // Publication then switches to the selected sources.
+                            documents: selection.is_some(),
+                            bootstrap,
+                        },
+                    )
+                };
+                match self.original_recovery.get() {
+                    Some(image) => image.read(&context.backend_sha256, read)?,
+                    None => read()?,
+                }
+            }
+            RestoreInput::Reader(bytes) => snapshot_bundle::read(
                 self,
                 &ValidationBaseline::from_apply(&apply),
                 bytes,
                 None,
                 false,
-            )?
+            )?,
         };
         kasumi_store::ScratchOperationFailure::ordinary(|| {
             let expected_revision = self
@@ -1133,6 +1236,7 @@ impl kasumi_raft::StateMachineBackend for TenantEngine {
                 retirement,
                 #[cfg(test)]
                 _retirement_probe: retirement_probe,
+                install,
                 _apply: apply,
             })
                 as Box<dyn kasumi_raft::PreparedStateMachineRestore + 'a>)
@@ -1155,6 +1259,7 @@ struct PreparedTenantRestore<'a> {
     retirement: Option<kasumi_raft::RetiredSnapshotState>,
     #[cfg(test)]
     _retirement_probe: Option<validation_baseline_tests::RestoreRetirementProbe<'a>>,
+    install: Option<Box<crate::document_restore::Install>>,
     _apply: ApplyOwner<'a>,
 }
 impl kasumi_raft::PreparedStateMachineRestore for PreparedTenantRestore<'_> {
@@ -1179,7 +1284,10 @@ impl kasumi_raft::PreparedStateMachineRestore for PreparedTenantRestore<'_> {
             .get()
             .ok_or_else(|| anyhow::anyhow!("snapshot storage not installed"))?;
         store.check_access()?;
-        documents.write_missing(store)
+        match &self.install {
+            Some(install) => install.stage(store, documents),
+            None => documents.write_missing(store),
+        }
     }
     fn application_writes(&self) -> &[kasumi_store::WriteOp] {
         &self.writes
@@ -1206,6 +1314,11 @@ impl kasumi_raft::PreparedStateMachineRestore for PreparedTenantRestore<'_> {
         // The restore replaces what the collector verified against. A failure
         // leaves collection off, as it leaves the restart to redo this.
         engine.object_gc.suspend();
+        if let Some(install) = &self.install {
+            // The provisional index no longer owns an image. Only the exact
+            // set of staged native names may participate in reconciliation.
+            generation.staged_documents = Some(install.staged()?.clone());
+        }
         if let Some(documents) = &generation.staged_documents {
             anyhow::ensure!(
                 selection.is_some() || !documents.reads_published(),
@@ -1234,17 +1347,18 @@ impl kasumi_raft::PreparedStateMachineRestore for PreparedTenantRestore<'_> {
             {
                 generation.indexes = Arc::new(indexes);
             }
-            let resolver = crate::document_store::SelectedDocuments::new(
-                roots.clone(),
-                selected.clone(),
-                &generation.state.tenant,
-                &generation.state.incarnation,
-            )?
-            .locating(located);
-            generation.staged_documents = None;
+            // Retire every comparison and repair table, and the old selected
+            // reader. Only the immutable index can outlive this reopen. Its
+            // next read must use the newly captured roots and a fresh cache.
+            generation.staged_documents = generation
+                .staged_documents
+                .as_ref()
+                .and_then(crate::document_restore::StagedDocuments::reopened_bootstrap);
+            let resolver =
+                generation.resolver_for_selection(roots.clone(), selected.clone(), located)?;
             generation
                 .document_sources
-                .set(Arc::new(resolver))
+                .set(resolver)
                 .map_err(|_| anyhow::anyhow!("restored document resolver already installed"))?;
             generation
                 .application_selection
@@ -1252,7 +1366,7 @@ impl kasumi_raft::PreparedStateMachineRestore for PreparedTenantRestore<'_> {
                 .map_err(|_| anyhow::anyhow!("restored application selection already installed"))?;
         }
         engine.leases.replace(&engine.current, Arc::new(generation));
-        // Both object namespaces now hold exactly this snapshot's objects.
+        // Both object namespaces now hold exactly this snapshot's native objects.
         engine.object_gc.reset();
         Ok(())
     }
@@ -1326,6 +1440,9 @@ impl TenantEngine {
             kasumi_raft::ApplicationBoundaryRef::Bootstrap(image),
             generation.state.retired,
         )?;
+        if let Some(staged) = &generation.staged_documents {
+            staged.bind_bootstrap(image)?;
+        }
         // Bootstrap precedes every compaction: no slot is located yet.
         let resolver =
             generation.resolver_for_selection(sources.clone(), selection.clone(), None)?;
@@ -1720,12 +1837,11 @@ impl TenantEngine {
                 .snapshot_store
                 .get()
                 .ok_or_else(|| anyhow::anyhow!("snapshot storage not installed"))?;
-            let image = crate::bootstrap::load(store)?
-                .ok_or_else(|| anyhow::anyhow!("application bootstrap absent"))?;
-            anyhow::ensure!(
-                self.bootstrap_sha256.get().map(String::as_str) == Some(image.sha256()),
-                "stored bootstrap differs from the authenticated bootstrap image"
-            );
+            let image = crate::bootstrap::pin_for_rebase(store)?;
+            if self.bootstrap_sha256.get().map(String::as_str) != Some(image.sha256()) {
+                image.close()?;
+                anyhow::bail!("stored bootstrap differs from the authenticated bootstrap image");
+            }
             Some(image)
         } else {
             None
@@ -1746,6 +1862,16 @@ impl TenantEngine {
         &self,
         stale: StaleSelection,
     ) -> anyhow::Result<bool> {
+        let result = self.try_rebase_application_selection(&stale);
+        // Settle the temporary native pin outside the apply lock, including
+        // when a concurrent publication won or the selection was refused.
+        if let Some(image) = stale.bootstrap {
+            image.close()?;
+        }
+        result
+    }
+
+    fn try_rebase_application_selection(&self, stale: &StaleSelection) -> anyhow::Result<bool> {
         let Some(sources) = self.application_sources.get() else {
             return Ok(false);
         };
@@ -1817,7 +1943,8 @@ impl TenantEngine {
     /// or persistent body cache is created to calculate the allowance.
     #[cfg(test)]
     pub(crate) fn admit_document_publication(&self, command: &Command) -> Result<()> {
-        self.admit_command_publication(command, None).map(drop)
+        self.admit_command_publication(command, encoded_len(command)?, false)
+            .map(drop)
     }
     /// [`Self::admit_document_publication`] for a command proposed with
     /// `proposal_bytes` of encoded input. `true` means a standalone writer may
@@ -1827,9 +1954,10 @@ impl TenantEngine {
     pub(crate) fn admit_command_publication(
         &self,
         command: &Command,
-        proposal_bytes: Option<usize>,
+        proposal_bytes: usize,
+        local: bool,
     ) -> Result<bool> {
-        let (joined, quote) = self.quote_command_publication(command, proposal_bytes)?;
+        let (joined, quote) = self.quote_command_publication(command, proposal_bytes, local)?;
         self.admit_publication_bytes(quote)?;
         Ok(joined)
     }
@@ -1837,7 +1965,8 @@ impl TenantEngine {
     pub(crate) fn quote_command_publication(
         &self,
         command: &Command,
-        proposal_bytes: Option<usize>,
+        proposal_bytes: usize,
+        local: bool,
     ) -> Result<(bool, u64)> {
         use anyhow::Context as _;
         if self.application_sources.get().is_none() {
@@ -1872,7 +2001,9 @@ impl TenantEngine {
             ) {
                 return Ok(text_arena);
             }
-            let mut bytes = crate::accounting::encoded_len(command)? as u64;
+            // Both standalone and replicated callers supply the exact
+            // serialized command. Only standalone may join its journal.
+            let mut bytes = proposal_bytes as u64;
             fn document_work<'a>(
                 mut mutations: impl Iterator<Item = &'a Mutation>,
             ) -> anyhow::Result<u64> {
@@ -1931,6 +2062,14 @@ impl TenantEngine {
                     .and_then(|c| c.documents.get(id))
                 {
                     maximum = maximum.max(crate::document_store::source_workspace(id, slot)?);
+                    if let Some(documents) = &generation.staged_documents {
+                        maximum = maximum.max(documents.bootstrap_target_workspace(
+                            collection,
+                            id,
+                            slot,
+                            generation.document_resolver(),
+                        )?);
+                    }
                     if matches!(mutation, Mutation::Patch { .. }) {
                         patched = patched
                             .checked_add(slot.body_bytes()?)
@@ -1938,12 +2077,7 @@ impl TenantEngine {
                     }
                 }
             }
-            joined = match proposal_bytes {
-                Some(proposal_bytes) => {
-                    joins_journal(&generation, command, proposal_bytes, patched)?
-                }
-                None => false,
-            };
+            joined = local && joins_journal(&generation, command, proposal_bytes, patched)?;
             // Ordinary mutations inspect only their bounded target set. Schema,
             // history and lifecycle commands can scan sources, one loan at a time.
             if !matches!(
@@ -1963,8 +2097,13 @@ impl TenantEngine {
                     .try_fold(0_u64, |maximum, (id, slot)| -> anyhow::Result<u64> {
                         Ok(maximum.max(crate::document_store::source_workspace(id, slot)?))
                     })?;
+                if maximum > 0
+                    && let Some(documents) = &generation.staged_documents
+                {
+                    maximum = maximum.max(documents.bootstrap_workspace()?);
+                }
             }
-            // Two exact structural source quotes cover the simultaneously lent
+            // Two structural source bounds cover the simultaneously lent
             // old/new records during index validation. Canonical length alone
             // cannot bound dense JSON's node allocations. New input has an exact
             // typed quote; encoded after-images remain through joint publication.
@@ -1982,11 +2121,12 @@ impl TenantEngine {
                         0
                     })
                 })
-                .and_then(|n| match (joined, proposal_bytes) {
-                    (true, Some(proposal_bytes)) => {
+                .and_then(|n| {
+                    if joined {
                         n.checked_add(journal_record_bytes(proposal_bytes)?)
+                    } else {
+                        Some(n)
                     }
-                    _ => Some(n),
                 })
                 .context("document proposal workspace overflow")
         })();
@@ -2531,9 +2671,18 @@ impl TenantEngine {
         expected_tenant: &str,
         bytes: &kasumi_store::SnapshotImage,
     ) -> std::result::Result<Self, SnapshotFailure> {
-        let decoded = crate::snapshot_codec::read(bytes.disk(), &mut bytes.reader())
-            .map_err(SnapshotFailure::from)?;
-        let engine = Self::from_bootstrap_state(expected_tenant, decoded, &|| Ok(()))?;
+        Self::from_bootstrap_checked(expected_tenant, bytes, &|| Ok(()))
+    }
+
+    pub(crate) fn from_bootstrap_checked(
+        expected_tenant: &str,
+        bytes: &kasumi_store::SnapshotImage,
+        check: &(dyn Fn() -> anyhow::Result<()> + Send + Sync),
+    ) -> std::result::Result<Self, SnapshotFailure> {
+        let decoded = crate::snapshot_codec::read_bootstrap(bytes, check)?;
+        check()?;
+        let engine = Self::from_bootstrap_state(expected_tenant, decoded, check)?;
+        check()?;
         engine
             .bootstrap_sha256
             .set(bytes.sha256().into())
@@ -2750,28 +2899,44 @@ impl TenantEngine {
         // A target with enough scratch can stream the two unchanged classes
         // out of its verified source. If the extra simultaneous extent does
         // not fit, release that source and use its already staged objects.
-        let image = match snapshot_api::reserved_spool(&scratch_disk, limit, logical) {
-            Ok(mut spool) => {
-                crate::snapshot_codec::write_verified_genesis(
-                    &generation,
-                    &records,
-                    &mut snapshot_api::CheckedIo {
-                        io: &mut spool,
-                        check,
-                    },
-                )
-                .map_err(snapshot_encoding_failure::encoding_error)?;
-                drop(records);
-                kasumi_store::SnapshotImage::freeze(spool)
-                    .map_err(snapshot_encoding_failure::encoding_error)?
+        let image = if records.image().is_replay() || records.image().is_composite() {
+            let image = crate::snapshot_codec::assemble_verified_genesis(
+                &generation,
+                &records,
+                limit,
+                check,
+            )
+            .map_err(snapshot_encoding_failure::genesis_error)?;
+            if image.len() != logical {
+                return Err(
+                    Error::new(ErrorCode::Corruption, "replayed genesis length differs").into(),
+                );
             }
-            Err(error) if error.kind() == std::io::ErrorKind::StorageFull => {
-                drop(records);
-                check()?;
-                Self::logical_snapshot_of(&generation, &scratch_disk, Some(check))?
-            }
-            Err(error) => {
-                return Err(snapshot_encoding_failure::encoding_error(error.into()).into());
+            image
+        } else {
+            match snapshot_api::reserved_spool(&scratch_disk, limit, logical) {
+                Ok(mut spool) => {
+                    crate::snapshot_codec::write_verified_genesis(
+                        &generation,
+                        &records,
+                        &mut snapshot_api::CheckedIo {
+                            io: &mut spool,
+                            check,
+                        },
+                    )
+                    .map_err(snapshot_encoding_failure::encoding_error)?;
+                    drop(records);
+                    kasumi_store::SnapshotImage::freeze(spool)
+                        .map_err(snapshot_encoding_failure::encoding_error)?
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::StorageFull => {
+                    drop(records);
+                    check()?;
+                    Self::logical_snapshot_of(&generation, &scratch_disk, Some(check))?
+                }
+                Err(error) => {
+                    return Err(snapshot_encoding_failure::encoding_error(error.into()).into());
+                }
             }
         };
 
@@ -3594,16 +3759,15 @@ impl TenantEngine {
         self.prepare_snapshot_reader_checked(baseline, disk, reader, expected, None, &|| Ok(()))
     }
 
-    /// `reopen` is this replica's own checkpoint when its group reopens:
-    /// decoding then compares receipt rows with the durable rows in place of
-    /// staging them (`snapshot_codec::read_reopening`).
+    /// Only a reopening replica compares receipt rows with its durable
+    /// checkpoint. A pinned install always stages the incoming receipts.
     fn prepare_snapshot_reader_checked(
         &self,
         baseline: &ValidationBaseline<'_>,
         disk: &Arc<kasumi_store::ScratchDisk>,
         reader: &mut dyn std::io::Read,
         expected: Option<crate::snapshot_codec::StreamSummary>,
-        reopen: Option<&crate::snapshot_codec::ReopenRows<'_>>,
+        rows: Option<crate::snapshot_codec::RestoreRows<'_>>,
         check: &(dyn Fn() -> anyhow::Result<()> + Send + Sync),
     ) -> std::result::Result<Generation, SnapshotFailure> {
         check()?;
@@ -3618,7 +3782,7 @@ impl TenantEngine {
             documents,
             receipts_verified,
             document_indexes,
-        } = crate::snapshot_codec::read_reopening(disk, reader, reopen)
+        } = crate::snapshot_codec::read_with_rows(disk, reader, rows)
             .map_err(SnapshotFailure::from)?;
         if expected.is_some_and(|expected| expected != summary) {
             return Err(Error::new(
@@ -4509,13 +4673,14 @@ fn apply_operation(
 fn apply_batch(
     state: &mut TenantState,
     batch: &MutationBatch,
+    batch_bytes: usize,
     revision: u64,
     evaluated_at_ms: u64,
     indexes: &QueryIndexes,
     resolver: Option<&dyn DocumentResolver>,
 ) -> SourceResult<WriteReceipt> {
     if batch.operations.len() > state.limits.max_batch_operations
-        || encoded_len(batch)? > state.limits.max_batch_bytes
+        || batch_bytes > state.limits.max_batch_bytes
     {
         return Err(Error::new(
             ErrorCode::ResourceExhausted,

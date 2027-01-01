@@ -2,14 +2,15 @@
 //!
 //! Mutations copy only the search path. The path contains references and child
 //! positions, never retained page bodies. Two admitted page buffers suffice
-//! regardless of the population, and all other scratch has a fixed ceiling.
+//! regardless of the population, and all other scratch has a fixed ceiling;
+//! one buffer per level lets a run of edits copy all its paths together.
 
 use super::*;
 
 #[path = "directory_batch.rs"]
 mod batch;
-#[path = "directory_branch_puts.rs"]
-mod branch_puts;
+#[path = "directory_paths.rs"]
+mod paths;
 pub(crate) use batch::{DirectoryEdit, MAX_DIRECTORY_BATCH_EDITS};
 
 // A parent replaces one entry with at most two entries. Its payload can
@@ -502,7 +503,8 @@ impl DirectoryMutator<'_> {
             backend: self.backend,
             admission: self.admission,
         };
-        let (input, output) = self.buffers.split_at_mut(DIRECTORY_PAGE_BYTES);
+        let (input, output) =
+            self.buffers[..2 * DIRECTORY_PAGE_BYTES].split_at_mut(DIRECTORY_PAGE_BYTES);
         let mut output = PendingPage::borrowed(output);
         let result = editor.edit_admitted(edit, input, &mut output);
         if result.is_err() {
@@ -828,12 +830,24 @@ pub(crate) struct DirectoryWriteWorkspace {
     _lease: NativeResidentLease,
 }
 impl DirectoryWriteWorkspace {
+    #[cfg(test)]
     pub(crate) fn for_edits(admission: Arc<dyn StorageAdmission>) -> Result<Self, CoreError> {
+        Self::for_tree_edits(admission, 2)
+    }
+    /// An edit workspace with a page buffer for each level of the tree, at
+    /// least the two every editor needs and at most `MAX_PATH_LEVELS`.
+    pub(crate) fn for_tree_edits(
+        admission: Arc<dyn StorageAdmission>,
+        height: u8,
+    ) -> Result<Self, CoreError> {
+        let levels = usize::from(height).clamp(2, paths::MAX_PATH_LEVELS);
         Self::new(
             admission,
             WriteMode::Edits,
-            2,
-            Self::edit_scratch_bytes().max(batch::scratch_bytes()),
+            levels,
+            Self::edit_scratch_bytes()
+                .max(batch::scratch_bytes())
+                .max(paths::scratch_bytes(levels)),
         )
     }
     pub(crate) fn for_leaf_rewrite(

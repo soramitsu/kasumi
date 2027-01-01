@@ -1,0 +1,144 @@
+// Sensitivity analysis. Set one or more fitted terms to zero at replay
+// time, keeping all other prices and inspection decisions unchanged.
+// The separately trained read-only model is a different control.
+fn omitted(v: [u64; 25], mode: usize) -> u64 {
+    let costs = rates();
+    let w = costs[role(v[3] as usize)];
+    let reads = v[8] *% (w[1] as u64);
+    let extra = (v[9] -% v[8]) *% (w[2] as u64);
+    let changes = v[11] *% (w[4] as u64);
+    let hits = v[13] *% (w[3] as u64);
+    if mode == 1 {
+        return reads;
+    }
+    if mode == 2 {
+        return extra;
+    }
+    if mode == 3 {
+        return hits;
+    }
+    if mode == 4 {
+        return changes;
+    }
+    if mode == 5 {
+        return extra +% hits +% changes;
+    }
+    0
+}
+fn collect_terms(v: [u64; 25], clock: [u64; 25], mode: usize, out: &mut [u64]) -> bool
+    requires out.len() == 12
+{
+    if v[3] >= 8
+        || v[3] != clock[3]
+        || v[8] > 100000
+        || v[9] < v[8]
+        || v[9] > 4 * v[8]
+        || v[10] < v[8]
+        || v[10] > 4 * v[8]
+        || v[11] > v[8]
+        || v[13] > v[8] {
+        return false;
+    }
+    let work = v[3] as usize;
+    if work >= 8 {
+        return false;
+    }
+    let loss = omitted(v, mode);
+    if loss > v[6] {
+        return false;
+    }
+    let primary = override_plan(work, v[6], v[5]);
+    let alternative = override_plan(work, v[6] - loss, v[5]);
+    let actual = clock[4 + alternative];
+    let normal = clock[4 + primary];
+    let mut min_time = clock[4];
+    let mut i = 5usize;
+    while i < 12
+        invariant i <= 12
+        decreases 12 - i
+    {
+        if clock[i] < min_time {
+            min_time = clock[i];
+        }
+        i = i + 1;
+    }
+    out[0] = out[0] +% 1;
+    out[1] = out[1] +% flag(v[8] > 0);
+    out[2] = out[2] +% flag(alternative != work);
+    out[3] = out[3] +% flag(actual == min_time);
+    out[4] = out[4] +% actual;
+    out[5] = out[5] +% flag(primary != alternative);
+    out[6] = out[6] +% flag(actual < normal);
+    out[7] = out[7] +% flag(actual > normal);
+    out[8] = out[8] +% v[8];
+    out[9] = out[9] +% v[10];
+    out[10] = out[10] +% gap(v[9], v[10]);
+    out[11] = out[11] +% gap(v[11], v[12]);
+    true
+}
+fn main() -> u8
+    uses io, env, fs
+{
+    let mut per = [[0u64; 12]; 36];
+    let mut archive = [[0u64; 12]; 6];
+    let mut p = 0usize;
+    while p < 6
+        invariant p <= 6
+        decreases 6 - p
+    {
+        let mut trace = [[0u64; 25]; 128];
+        let mut times = [[0u64; 25]; 128];
+        let a = load_data(1 + 2 * p, &mut trace, true);
+        let b = load_data(2 + 2 * p, &mut times, false);
+        if !a || !b {
+            return 1;
+        }
+        let mut i = 0usize;
+        while i < 128
+            invariant i <= 128
+            decreases 128 - i
+        {
+            let mut m = 0usize;
+            while m < 6
+                invariant m <= 6
+                decreases 6 - m
+            {
+                let ok = collect_terms(trace[i], times[i], m, &mut per[6 * p + m]);
+                if !ok {
+                    return 2;
+                }
+                if p < 5 {
+                    let repeated = collect_terms(trace[i], times[i], m, &mut archive[m]);
+                    if !repeated {
+                        return 3;
+                    }
+                }
+                m = m + 1;
+            }
+            i = i + 1;
+        }
+        p = p + 1;
+    }
+    print_str(
+        "panel,omitted,queries,inspected,switches,fastest,ns,changed,faster,slower,rows,actual_stages,abs_stage_error,abs_change_error",
+    );
+    println();
+    let mut i = 0usize;
+    while i < 42
+        invariant i <= 42
+        decreases 42 - i
+    {
+        if i < 36 {
+            print_uint((1 + i / 6) as u64);
+            column((i % 6) as u64);
+            columns(&per[i]);
+        } else {
+            print_uint(0);
+            column((i - 36) as u64);
+            columns(&archive[i - 36]);
+        }
+        println();
+        i = i + 1;
+    }
+    0
+}

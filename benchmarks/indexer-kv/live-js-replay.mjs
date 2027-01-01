@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
+import {hashRow} from './checks.mjs';
 
 const now = process.hrtime.bigint;
 const elapsed = start => Number(now() - start);
@@ -73,13 +74,7 @@ export function verifyReads(db, expected, rows, report) {
         const documentKey = Buffer.concat([primary,key.subarray(key.lastIndexOf(0) + 1)]);
         const document = db.getSync(documentKey);
         assert(document.equals(expected.get(documentKey.toString('hex')).value));
-        if (round === 0) {
-          for (const bytes of [documentKey, document]) {
-            const length = Buffer.alloc(4);
-            length.writeUInt32BE(bytes.length);
-            digest.update(length).update(bytes);
-          }
-        }
+        if (round === 0) hashRow(digest, documentKey, document);
         ++offset;
       }
       assert.equal(offset, latest.length);

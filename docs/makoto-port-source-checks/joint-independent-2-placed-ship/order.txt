@@ -1,0 +1,7 @@
+bench_makoto_joint_placed 1 exit 0 09:01:11 { 221.70 230.95 254.74 } builds: 0 pagesdb-instr2 harden4-accepted-2 qfix-lean
+bench_makoto_joint_placed 2 exit 0 09:03:19 { 178.65 211.70 243.72 } builds: 0 qfix-group-debug pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_placed 3 exit 0 09:05:23 { 170.65 196.28 233.13 } builds: 0 qfix-group-debug pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_placed 4 exit 0 09:07:12 { 166.90 188.41 225.82 } builds: 0 qfix-group-debug pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_placed 5 exit 0 09:09:06 { 189.33 189.35 221.44 } builds: 0 qfix-group-debug pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_placed 6 exit 0 09:12:11 { 262.91 220.80 228.21 } builds: 0 qfix-group-debug pagesdb-instr2 harden4-accepted-2
+bench_makoto_joint_placed 7 exit 0 09:15:19 { 254.48 240.22 235.34 } builds: 0 qfix-group-debug pagesdb-instr2 harden4-accepted-2

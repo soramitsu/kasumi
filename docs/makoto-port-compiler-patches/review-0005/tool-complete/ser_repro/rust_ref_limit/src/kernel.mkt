@@ -1,0 +1,13 @@
+pub fn narrow(a: &[u8], b: &[u8], limit: &mut usize) -> usize {
+    let mut i = 0usize;
+    while i < limit && i < a.len() && i < b.len()
+        invariant i <= limit
+        invariant limit == old(limit)
+        decreases a.len() - i
+    {
+        if a[i] != b[i] { return i; }
+        i += 1;
+    }
+    limit = i;
+    i
+}

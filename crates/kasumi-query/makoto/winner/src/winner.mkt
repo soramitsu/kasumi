@@ -1,0 +1,10 @@
+// Count a posting only if its length is the best possible in tie order.
+// A completed or empty page cannot acquire another winner.
+pub fn step(winners: u64, length: u64, best: u64, limit: u64, next: &mut u64) -> u8 {
+    if length != best || winners >= limit {
+        next = winners;
+        return 0;
+    }
+    next = winners + 1;
+    if next == limit { 1 } else { 0 }
+}

@@ -1,0 +1,139 @@
+diff --git a/crates/makoto-cgen/src/emission_tests/scalar_order.rs b/crates/makoto-cgen/src/emission_tests/scalar_order.rs
+index 352c792..e653a04 100644
+--- a/crates/makoto-cgen/src/emission_tests/scalar_order.rs
++++ b/crates/makoto-cgen/src/emission_tests/scalar_order.rs
+@@ -275,6 +275,134 @@ fn {ty}_words() {{
+     run("late-words", &rust);
+ }
+ 
++/// Release definitions of a 0.2 program, which can have 128-bit words and marked functions.
++fn definitions_02(
++    source: &str,
++    change: impl FnOnce(&mut makoto_core::Program),
++) -> std::collections::BTreeMap<String, String> {
++    let mut p = makoto_front::check_linked_package_as(
++        makoto_front::LanguageProfile::V0_2,
++        &[(
++            "src/main.mkt",
++            format!("{source} fn main() {{}}").as_bytes(),
++        )],
++        &makoto_front::Options {
++            package: "cgen-tests".into(),
++            granted: None,
++        },
++        &[],
++    )
++    .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}\n{source}"))
++    .program;
++    change(&mut p);
++    emit_library_bundle(&p, Mode::Release, &["main".into()].into(), Target::Portable)
++        .unwrap()
++        .rust_inline
++}
++
++/// One text serves all types. A conversion in it, or a case for some widths, would be wrong
++/// for the others only.
++#[test]
++fn late_words_have_the_order_of_every_integer_type() {
++    use makoto_core::IntTy;
++    let mut rust = String::new();
++    let mut calls = String::new();
++    for ty in IntTy::ALL_02.map(IntTy::name) {
++        let (symbol, code) = definitions_02(&PAIR.replace("u64", ty), |_| {})
++            .pop_first()
++            .unwrap();
++        rust.push_str(&format!(
++            r#"
++mod words_{ty} {{
++{code}
++pub fn check() {{
++    // Words with equal low halves and words with equal high halves.
++    let half = 1 << ({ty}::BITS / 2);
++    let inputs = [
++        {ty}::MIN, {ty}::MIN + 1, {ty}::MIN + half, 0, 1, half, half + 1,
++        {ty}::MAX / 2, {ty}::MAX / 2 + 1, {ty}::MAX - half, {ty}::MAX - 1, {ty}::MAX,
++    ];
++    for a in inputs {{ for c in inputs {{
++        assert_eq!(lazy_ordering_{symbol}(a, c, None::<fn() -> ({ty}, {ty})>), a.cmp(&c));
++        for b in inputs {{ for d in inputs {{
++            let mut reads = 0;
++            let order = lazy_ordering_{symbol}(a, c, Some(|| {{ reads += 1; (b, d) }}));
++            assert_eq!((order, reads), ((a, b).cmp(&(c, d)), u32::from(a == c)));
++            assert_eq!(ordering_{symbol}(a, c, Some((b, d))), order);
++            assert_eq!({symbol}(a, b, c, d) as i8, order as i8 + 1);
++        }} }}
++    }} }}
++}}
++}}
++"#
++        ));
++        calls.push_str(&format!("words_{ty}::check(); "));
++    }
++    rust.push_str(&format!("fn main() {{ {calls} }}"));
++    run("late-words-of-every-type", &rust);
++}
++
++/// A closure called on a tie is dropped after it, and one that is not called is dropped too.
++#[test]
++fn an_unread_closure_is_dropped() {
++    let (symbol, code) = definition(PAIR);
++    run(
++        "late-words-dropped",
++        &format!(
++            r#"
++{code}
++struct Count<'a>(&'a std::cell::Cell<u32>);
++impl Drop for Count<'_> {{ fn drop(&mut self) {{ self.0.set(self.0.get() + 1); }} }}
++fn main() {{
++    for (a, c) in [(1, 1), (1, 2), (2, 1)] {{
++        let drops = std::cell::Cell::new(0);
++        let owned = Count(&drops);
++        // Moving out of the closure also needs `FnOnce`.
++        let order = lazy_ordering_{symbol}(a, c, Some(move || {{ drop(owned); (3, 4) }}));
++        assert_eq!((order, drops.get()), ((a, 3).cmp(&(c, 4)), 1));
++        let _ = {symbol}(a, 3, c, 4);
++        let _ = ordering_{symbol}(a, c, Some((3, 4)));
++    }}
++}}
++"#
++        ),
++    );
++}
++
++#[test]
++fn other_guards_and_comparators_with_more_than_a_value_have_no_late_entry() {
++    use makoto_core::{Program, TraitContract};
++    fn rank(p: &mut Program) -> &mut makoto_core::Func {
++        p.fns.iter_mut().find(|f| f.name.name == "rank").unwrap()
++    }
++    let late = |source: &str, change: fn(&mut Program)| {
++        definitions_02(source, change)
++            .values()
++            .any(|code| code.contains("ordering_"))
++    };
++    assert!(late(PAIR, |_| {}));
++    // Its registers are cleared at its own returns.
++    assert!(!late(PAIR, |p| rank(p).clear_registers = true));
++    assert!(!late(PAIR, |p| {
++        rank(p).trait_contract = Some(TraitContract {
++            requires: vec![],
++            ensures: vec![],
++        });
++    }));
++    let required = PAIR.replace(
++        "fn rank(x: u64, y: u64) -> u8 {",
++        "fn rank(x: u64, y: u64) -> u8 requires x < 9 {",
++    );
++    assert_ne!(required, PAIR);
++    assert!(!late(&required, |_| {}));
++    // The first two also hold for words that differ. The last can fail.
++    for guard in ["a <= c", "a >= c", "a - c == 0"] {
++        let changed = PAIR.replace("a == c", guard);
++        assert_ne!(changed, PAIR);
++        assert!(!late(&changed, |_| {}), "{guard}");
++    }
++}
++
+ #[test]
+ fn a_last_word_read_without_a_tie_has_no_late_entry() {
+     for (from, to) in [

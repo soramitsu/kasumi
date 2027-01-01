@@ -1,0 +1,28 @@
+pub fn admit(count: u64, used: u64, limit: u64) -> u8
+    ensures result <= 2
+    ensures result == 0 <==> count == 0
+    ensures result == 1 <==> count > 0 && used < limit
+    ensures result == 2 <==> count > 0 && used >= limit;
+example admit(0, 0, 4) == 0;
+example admit(0, 4, 4) == 0;
+example admit(9, 0, 4) == 1;
+example admit(9, 3, 4) != 2;
+example admit(9, 4, 4) == 2;
+example admit(18446744073709551615, 1, 0) == 2;
+
+pub fn grow(slots: u64, limit: u64) -> u64
+    ensures result <= limit
+    ensures slots < limit ==> result > slots
+    ensures limit == 0 ==> result == 0
+    ensures slots == 0 && limit > 0 ==> result == 1
+    ensures slots > 0 && slots * 2 <= limit ==> result == slots * 2
+    ensures slots * 2 > limit ==> result == limit;
+example grow(0, 0) == 0;
+example grow(0, 13) == 1;
+example grow(1, 13) == 2;
+example grow(4, 8) == 8;
+example grow(8, 13) == 13;
+example grow(9, 8) == 8;
+example grow(9223372036854775807, 18446744073709551615) == 18446744073709551614;
+example grow(9223372036854775808, 18446744073709551615) == 18446744073709551615;
+example grow(18446744073709551615, 18446744073709551615) != 0;

@@ -3,6 +3,73 @@
 //! SelectedApplication. All native callbacks execute outside gate/state locks.
 use super::*;
 
+/// The ordinary directory authenticated on this cell's immutable paired view.
+/// Keep just the root, exact page namespace and generation boundary. Neither a
+/// native reader nor decoded pages or documents survive an operation here.
+pub(super) struct VerifiedPrimaryRoot {
+    #[cfg(test)]
+    pub(super) hits: AtomicUsize,
+    records: kasumi_store::ordered_pages::TreeRoot,
+    space: [u8; 64],
+    space_len: usize,
+    incarnation: [u8; 256],
+    incarnation_len: usize,
+    revision: u64,
+    revision_base: u64,
+    document_count: u64,
+    logical_bytes: u64,
+}
+impl VerifiedPrimaryRoot {
+    fn from_current(manifest: &kasumi_store::primary_manifest::PrimaryManifest) -> Option<Self> {
+        // A longer name is still served by the original manifest path.
+        let mut space = [0; 64];
+        let mut incarnation = [0; 256];
+        let space_len = manifest.page_space.len();
+        let incarnation_len = manifest.incarnation.len();
+        space
+            .get_mut(..space_len)?
+            .copy_from_slice(manifest.page_space.as_bytes());
+        incarnation
+            .get_mut(..incarnation_len)?
+            .copy_from_slice(manifest.incarnation.as_bytes());
+        Some(Self {
+            #[cfg(test)]
+            hits: AtomicUsize::new(0),
+            records: manifest.records,
+            space,
+            space_len,
+            incarnation,
+            incarnation_len,
+            revision: manifest.revision,
+            revision_base: manifest.revision_base,
+            document_count: manifest.document_count,
+            logical_bytes: manifest.logical_bytes,
+        })
+    }
+
+    // load_from_pair checked the tenant against the source domain. Each
+    // child independently checks its exact installed store pair before use.
+    fn root_at(
+        &self,
+        domain: &str,
+        state: &SnapshotBoundary<impl AsRef<str>>,
+    ) -> Option<(&str, kasumi_store::ordered_pages::TreeRoot)> {
+        if state.tenant.as_ref() != domain
+            || state.incarnation.as_ref().as_bytes() != &self.incarnation[..self.incarnation_len]
+            || state.revision != self.revision
+            || state.revision_base != self.revision_base
+            || state.document_count != self.document_count
+            || state.logical_bytes != self.logical_bytes
+        {
+            return None;
+        }
+        Some((
+            std::str::from_utf8(&self.space[..self.space_len]).ok()?,
+            self.records,
+        ))
+    }
+}
+
 pub(crate) struct SourceReader {
     roots: SourceRootsRef,
     cell: CellRef,
@@ -364,7 +431,7 @@ impl SelectedApplication {
         ) -> Result<T>,
     ) -> Result<Option<T>> {
         use kasumi_raft::SelectedAppliedRef;
-        use kasumi_store::ordered_pages::TreeReader;
+        use kasumi_store::ordered_pages::{PageSource, TreeReader};
         let Some(position) =
             self.cell.position.get().filter(|p| {
                 self.cell.frozen.get() == Some(&false) && !p.is_covered_reconstruction()
@@ -388,22 +455,47 @@ impl SelectedApplication {
             .roots
             .upgrade()
             .context("selected record installation absent")?;
-        self.with_record_reader(&roots, shared, |reader| {
+        let mut verified = None;
+        let result = self.with_record_reader(&roots, shared, |reader| {
             reader.check_access()?;
             let permit = SourceReader::loan(&reader.roots, &reader.cell, false, false)?;
-            let view = permit.view.as_ref().expect("loaned primary view");
+            let view = permit.view.as_ref().expect("loaned primary view").as_ref();
+            let memory = view.memory();
+            let visit = |space: &str, records| {
+                let tree = TreeReader::new(
+                    view,
+                    space,
+                    records,
+                    shared.map(|read| read.directory_pages(&memory)),
+                )?;
+                read(&tree, &memory).map(Some)
+            };
+            // A serving read owns a fresh fork of this very selection. Reuse
+            // only the manifest and family lookup, never a prior row result.
+            if shared.is_some()
+                && let Some(root) = self.cell.ordinary_primary.get()
+                && let Some((space, records)) = root.root_at(view.domain(), state)
+            {
+                view.check_access()?;
+                #[cfg(test)]
+                root.hits.fetch_add(1, Ordering::Relaxed);
+                return visit(space, records);
+            }
             let Some(manifest) = self.current_primary_manifest(shared, view, state)? else {
                 return Ok(None);
             };
-            let memory = kasumi_store::ordered_pages::PageSource::memory(view.as_ref());
-            let tree = TreeReader::new(
-                view.as_ref(),
-                &manifest.page_space,
-                manifest.records,
-                shared.map(|read| read.directory_pages(&memory)),
-            )?;
-            read(&tree, &memory).map(Some)
-        })
+            let result = visit(&manifest.page_space, manifest.records)?;
+            if shared.is_none() && self.cell.ordinary_primary.get().is_none() {
+                verified = VerifiedPrimaryRoot::from_current(&manifest);
+            }
+            Ok(result)
+        })?;
+        // Unshared verification opens and closes its own exact child. Publish
+        // the proof only after the callback and the consuming close succeed.
+        if let Some(root) = verified {
+            let _ = self.cell.ordinary_primary.set(root);
+        }
+        Ok(result)
     }
 
     /// Both primary point readers and text shard version checks use this
@@ -429,7 +521,8 @@ impl SelectedApplication {
             return Ok(None);
         }
         ensure!(
-            manifest.incarnation == state.incarnation.as_ref()
+            manifest.tenant == state.tenant.as_ref()
+                && manifest.incarnation == state.incarnation.as_ref()
                 && manifest.revision_base == state.revision_base
                 && manifest.document_count == state.document_count
                 && manifest.logical_bytes == state.logical_bytes,
@@ -537,8 +630,12 @@ impl SelectedApplication {
             {
                 return Ok(None);
             }
-            let tree =
-                TreeReader::new(view.as_ref(), &manifest.page_space, manifest.records, None)?;
+            let tree = TreeReader::new(
+                view.as_ref(),
+                &manifest.page_space,
+                manifest.records,
+                crate::document_source::text_directory_pages(shared, view.as_ref()),
+            )?;
             read(&tree, view.as_ref(), &manifest, &reader.roots.admission).map(Some)
         })
     }
@@ -764,8 +861,15 @@ impl SelectedApplication {
                     && manifest.layout_sha256 == layout_sha256(),
                 "selected structured directory differs from its generation"
             );
-            let tree =
-                TreeReader::new(view.as_ref(), &manifest.page_space, manifest.records, None)?;
+            // Consecutive tuple windows revisit the same branch and leaf
+            // pages. The cache key includes the page space, tree and digest.
+            let memory = kasumi_store::ordered_pages::PageSource::memory(view.as_ref());
+            let tree = TreeReader::new(
+                view.as_ref(),
+                &manifest.page_space,
+                manifest.records,
+                shared.map(|read| read.directory_pages(&memory)),
+            )?;
             read(&tree).map(Some)
         })
     }
@@ -1064,6 +1168,94 @@ impl DocumentReader {
                 .into())
             })
     }
+    /// Protected maintenance and committed apply keep their own grants.
+    /// Do not transfer either into a cache that can outlive the operation.
+    pub(crate) fn may_cache_bootstrap(&self) -> bool {
+        matches!(self, Self::Fork(reader) if crate::audit_maintenance::NodeAuditMaintenance::current_for(reader.roots.admission.memory()).is_none())
+    }
+
+    /// One authenticated, immutable bootstrap row through this reader's own
+    /// paired view. Do not open latest or broaden the body-reader namespaces.
+    /// The grant for the operation's point peak is transient. PlaintextValue
+    /// separately owns the actual admitted backing until cache eviction.
+    pub(crate) fn bootstrap_chunk(
+        &self,
+        manifest: &[u8],
+        index: u64,
+    ) -> Result<kasumi_store::PlaintextValue> {
+        use crate::bootstrap::{CHUNK, NS};
+        use kasumi_store::{APPLICATION_BOOTSTRAP_MANIFEST_BYTES, ApplicationBootstrapManifest};
+        let expected = ApplicationBootstrapManifest::decode(manifest)?;
+        ensure!(index < expected.chunks, "bootstrap chunk outside image");
+        let bytes = usize::try_from((expected.bytes - index * CHUNK as u64).min(CHUNK as u64))?;
+        let (roots, cell, covered, frozen) = match self {
+            Self::Fork(reader) => (&reader.roots, &reader.cell, reader.covered, reader.frozen),
+            Self::Borrowed {
+                selected,
+                roots,
+                covered,
+                frozen,
+            } => (roots, &selected.cell, *covered, *frozen),
+        };
+        let permit = SourceReader::loan(roots, cell, covered, frozen)?;
+        let view = permit.view.as_ref().expect("inflight bootstrap source");
+        let memory: Arc<dyn kasumi_store::NodeDiskMemoryAdmission> =
+            roots.admission.memory().clone();
+        view.require_memory(&memory)?;
+        view.require_domains(roots.stores.application(), roots.stores.custody().store())?;
+        let _workspace = crate::admission::DocumentWorkspace::new(
+            &roots.admission,
+            view.application_get_workspace_bytes(
+                NS.len(),
+                8,
+                bytes.max(APPLICATION_BOOTSTRAP_MANIFEST_BYTES),
+            )?
+            .max(view.custody_get_workspace_bytes(
+                "raft.meta".len(),
+                b"application_bootstrap_sha256".len(),
+                66,
+            )?),
+        )?;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<_> {
+            ensure!(
+                view.application_get(NS, b"manifest", APPLICATION_BOOTSTRAP_MANIFEST_BYTES)?
+                    .as_deref()
+                    == Some(manifest),
+                "selected bootstrap manifest differs"
+            );
+            let digest = serde_json::to_vec(&expected.digest)?;
+            ensure!(
+                view.custody_get("raft.meta", b"application_bootstrap_sha256", 66)?
+                    .as_deref()
+                    == Some(digest.as_slice()),
+                "selected bootstrap control identity differs"
+            );
+            let value = view
+                .application_get(NS, &index.to_be_bytes(), bytes)?
+                .context("selected bootstrap chunk missing")?;
+            ensure!(
+                value.len() == bytes,
+                "selected bootstrap chunk length differs"
+            );
+            value.require_memory(&memory)?;
+            Ok(value)
+        }))
+        .unwrap_or_else(|payload| {
+            Err(SourcePanic {
+                _payload: Mutex::new(payload),
+            }
+            .into())
+        });
+        drop(permit);
+        match (result, self) {
+            (Err(error), Self::Fork(reader)) => {
+                reader.cell.record_failure(error, false);
+                Err(reader.cell.error())
+            }
+            (result, _) => result,
+        }
+    }
+
     pub(crate) fn with_record<T>(
         &mut self,
         workspace: &mut impl crate::admission::RetainedWorkspace,

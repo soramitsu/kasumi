@@ -1,0 +1,260 @@
+Targeted edits of shared files that landed with pages-plain-landed.patch.
+
+--- a/docs/makoto-port.md
++++ b/docs/makoto-port.md
+@@ -638,9 +638,12 @@
+     checks the structure of every ordered store page in
+     [Makoto](../crates/kasumi-store/makoto/README.md). This is the first
+     complete parser in the port and the first port outside the query
+-    crate. The parser alone is slower than Rust on most page shapes, at
+-    0.581–1.040× in the release profile that ships. The complete decode
+-    with its hash is 0.954–1.007×. The feature stays off by default.
++    crate. In the release profile that ships, the complete decode with
++    its hash measures 0.988–1.009× Rust and store reads
++    0.992–1.016×. The parser alone measures 0.924–1.127× and is still
++    a few percent slower than Rust on most page shapes. The first
++    version, which compared words in the source, measured
++    0.581–1.040×. The feature stays off by default.
+ 
+     Two C functions read the page. `header` checks the magic, tree ID,
+     level and entry count. `entries` checks every length and tag, the
+@@ -661,9 +664,22 @@
+     that the reference holds the sums. `entries` requires a page of 23 to
+     32,768 bytes and 1 to 128 offsets. An accepted header establishes both.
+ 
+-    All 1,535 obligations and 21 examples pass, and regeneration rejects
+-    17 changes. An independent review rejected eight more changes to the
+-    source with the prover. It compared both decoders on 1,500,000 pages
++    The source compares two keys with a plain byte loop, for which the
++    release compiler calls `memcmp`. The first version did this with word
++    loads, four more functions and 13 more lemmas. The contracts did not
++    change. The C comes from the port's
++    [frozen compiler](makoto-port-compiler-patches/frozen-compiler-v3.txt).
++    All 1,002 obligations and 21 examples pass, and regeneration
++    rejects 19 changes. The loop version agreed with the Rust decoder on
++    2,000,000 pages with faults and on every single-byte change and
++    truncation of ten pages (997,941 inputs), and its C ran clean under
++    the sanitizers on 500,000 pages. The store's 1,015 library tests and
++    the deployed-format tests of the store and server pass with it. These
++    are the implementer's runs. No independent review of the loop version
++    has been done.
++
++    An independent review of the first version rejected eight more changes
++    to the source with the prover. It compared both decoders on 1,500,000 pages
+     with faults placed on field boundaries, in a small crate built from
+     the same decoder text, binding and C. Results, messages and offsets
+     never differed. The generated C ran without a finding under the
+@@ -682,12 +698,15 @@
+     offsets and otherwise report the same first failure. Its
+     [source check](../verification/lean/scripts/page_decode.py) compares
+     the function bodies on both sides, the binding and the build step
+-    token by token and rejects 22 changes. It does not read the
+-    parameter lists of the private Makoto functions, the attributes on
+-    the descriptors, the contracts or the generated C. Exchanging two
+-    parameters of `mark`, weakening a contract and editing the C each
+-    passed the source check in a trial. The prover rejects the first,
+-    regeneration rejects the last, and no tool rejects a weaker contract.
++    token by token. The first review found that it missed a weaker
++    contract, exchanged parameters of `mark`, a changed constant, an
++    edited C file and a removed `#[repr(C)]`. It now also compares the
++    specification with the Lean declaration for each item, and holds
++    digests of the sources, the generated C, the regeneration script, the
++    tests and the Lean statements. Its self-test rejects 22 changed
++    operations and 81 other edits. Of 89 separate trial edits the old
++    check rejected 20 and the new one all 89. A digest shows only that a
++    file is the reviewed one.
+     The Lean theorems do not depend on the contracts. The proof assumes
+     that every Makoto read is in bounds and that no sum wraps, which the
+     package proves. It does not cover the hash, allocation failure, the C
+--- a/docs/makoto-port-inventory.md
++++ b/docs/makoto-port-inventory.md
+@@ -280,11 +280,14 @@
+ - **Estimate.** The survey gave about 430 lines for the milestone. The
+   functions it cites hold 241 nonblank, noncomment lines, or 292 with
+   `edit_leaf`.
+-- **Next units.** `encode_page`, `pack` and `balance` compare no keys, so
+-  they do not wait for the compiler. Encoding needs an output buffer that
+-  Rust reserves. Search compares one key per probe and should wait until
+-  the compiler emits `memcmp` for ranges of one buffer. Measure the
+-  decoder again when it does.
++- **Next units.** `encode_page`, `pack` and `balance` compare no keys.
++  Encoding needs an output buffer that Rust reserves. The compiler now
++  emits `memcmp` for ranges of one buffer. The decoder uses it and
++  measures 0.988–1.009× Rust in the shipping profile, or
++  0.924–1.127× without the hash. A scratch `lower_bound` measured
++  0.95–1.03× in cycles, in one exploratory run outside the store. One
++  search takes 40–150 ns of a store read of about 480 µs, so port the
++  searches as part of the tree descent or cursor and not alone.
+ 
+ - **Rust.** [ordered_pages.rs](../crates/kasumi-store/src/ordered_pages.rs):
+   `Page::decode` 335–428, `entry_range` 448, `key` 460, `child_index` 494,
+--- a/docs/makoto-port-language-gaps.md
++++ b/docs/makoto-port-language-gaps.md
+@@ -626,11 +626,12 @@
+ ## 8. Which whole algorithm to port first
+ 
+ **Milestone 53** ported this unit. The parser is expressible in 0.1 form and
+-passes the native prover with 1,535 obligations. Status codes keep the
+-order of the checks. Hashing does cost more than the walk, as inferred
+-below. The parser is 1–23% of a complete decode. The key comparison is
+-the cost that was expected here, and the parser is slower than Rust in 19
+-of 23 cases. `kasumi-store` now has the build step and feature gate. The
++passes the native prover, first with 1,535 obligations and now with 1,002.
++Status codes keep the order of the checks. Hashing does cost more than the
++walk, as inferred below. The parser is 1–22% of a complete decode. The key
++comparison was the cost that was expected here. It is now a byte loop that
++the compiler turns into `memcmp`, and the parser is slower than Rust in 18
++of 23 cases, by at most 8%. `kasumi-store` now has the build step and feature gate. The
+ text below is the original recommendation.
+ 
+ **Page validation in `kasumi-store`.** The part of
+--- a/docs/makoto-port-compiler-notes.md
++++ b/docs/makoto-port-compiler-notes.md
+@@ -54,7 +54,17 @@
+ | Plain byte loop, skip helper replaced by `memcmp` | 0.94–1.05 | 0.98–0.99 |
+ 
+ The probe and the decoder disagree on 8-byte keys: `memcmp` costs 0.22
+-in the probe and nothing in the decoder. This is unexplained.
++in the probe and nothing in the decoder. The call is not the cause. In
++cycles per key the probe measured 7.1 for Rust, 9.1 for the emitted C and
++7.2 for the same C with the range check assumed, or with only the result
++test marked as likely to accept. A hand-written C validator that calls
++`memcmp` took 7.15. Clang lays the emitted guard, fallback loop and
++two-step result test out so that an accepted key takes three branches
++instead of one. The decoder has its own range check in the source, which
++lets Clang drop the fallback loop, and does more work per key. A general
++remedy is to emit the proven `requires` of a private function as an
++assumption at its entry in a proved release. Exported functions must not
++get one. The figures are two exploratory runs at load 350.
+ 
+ ### Decision
+ 
+@@ -102,8 +112,9 @@
+ | `branch128_p120` | 0.96 | 0.99 |
+ | `branch128_mixed` | 0.93 | 1.05 |
+ 
+-Open: the small validator probe drops from 0.99 to 0.78 on 8 and 16-byte
+-keys in C with the patch. The decoder does not show it.
++The small validator probe drops from 0.99 to 0.78 on 8 and 16-byte
++keys in C with the patch. The decoder does not show it. The cause is
++[above](#milestone-53s-decoder-in-c-13-page-shapes).
+ 
+ Next from the author: the inline Rust form, then a release compiler
+ candidate from all six patches, a regeneration check of every Kasumi
+@@ -146,6 +157,15 @@
+ The merge is the case for the extension. The intersection loses in both
+ forms. Its Makoto source tests each pair three times where Rust matches
+ once. That is the suspected cause and has not been tested.
++
++The page decoder of milestone 53 is not a case for it. A private trial
++gave its parser the inline form that the extension would emit, with a
++`&mut [u32]` output. Over 12 page shapes in the release profile the parser
++measured 0.968× Rust with the frozen compiler's key comparison and 0.952×
++with the earlier one, against 0.995× for the C. Rust against Rust and C
++against C stayed within 0.996–1.002. Zeroing the output costs 1% and the
++inline key comparison most of the rest. See the
++[page report](../benchmarks/makoto-port/pages.md#the-parser-as-inline-rust).
+ 
+ **Emitted form.** Parameters `&[T]`, `&mut [T]`, `&[T; N]` and
+ `&mut [T; N]` for integer and `bool` elements. Element stores, `break`
+--- a/benchmarks/makoto-port/README.md
++++ b/benchmarks/makoto-port/README.md
+@@ -7898,13 +7898,18 @@
+ 
+ | Log | Contents | Runs |
+ | --- | --- | ---: |
+-| [pages-results.txt](pages-results.txt) | 52 cases in the release profile | 7 |
+-| [pages-rerun.txt](pages-rerun.txt) | An independent repeat of the parser and decode cases, release profile | 7 |
+-| [pages-no-lto.txt](pages-no-lto.txt) | All 52 with `lto=off` and 16 codegen units | 7 |
++| [pages-plain-shipping.txt](pages-plain-shipping.txt) | 52 cases in the release profile, present source | 7 |
++| [pages-plain-established.txt](pages-plain-established.txt) | All 52 with `lto=off` and 16 codegen units, present source | 7 |
++| [pages-plain-variants.txt](pages-plain-variants.txt) | Hand edits of the present C, from a separate harness | 7 |
++| [pages-inline.txt](pages-inline.txt) | Trial of the parser as inline Rust, release profile | 7 |
++| [pages-inline-probe.txt](pages-inline-probe.txt) | Causes of its cost, from the separate harness | 7 |
++| [pages-results.txt](pages-results.txt) | 52 cases in the release profile, first version | 7 |
++| [pages-rerun.txt](pages-rerun.txt) | An independent repeat of its parser and decode cases, release profile | 7 |
++| [pages-no-lto.txt](pages-no-lto.txt) | All 52 of the first version with `lto=off` and 16 codegen units | 7 |
+ | [pages-inlined-reader.txt](pages-inlined-reader.txt) | The same, with the Rust reader marked `#[inline(always)]` | 3 |
+ | [pages-plain-candidate.txt](pages-plain-candidate.txt) | A plain byte loop compiled by a candidate compiler, release profile | 7 |
+-| [pages-variants.txt](pages-variants.txt) | Hand edits of the generated C, from a separate harness | 7 |
+-| [pages-database.txt](pages-database.txt) | A database workload in two executables | 8 each |
++| [pages-variants.txt](pages-variants.txt) | Hand edits of the first version's C, from a separate harness | 7 |
++| [pages-database.txt](pages-database.txt) | A database workload in two executables, first version | 8 each |
+ 
+ The 52 cases are 23 pages for the parser alone, the same 23 for the
+ complete decode and six tree reads. The harness fits the batch size to the
+@@ -8457,14 +8462,14 @@
+ ```
+ 
+ The [ordered page decoder](#ordered-page-decoder) has its own commands. The
+-first prints the saved tables. `--pages` also accepts `no-lto`,
+-`inlined-reader` and `plain-candidate`, and `--clock wall` works with each.
+-The second measures one process, and seven were saved for the release
+-profile. The third builds the hand edits and prints one run of
+-[pages-variants.txt](pages-variants.txt).
++first prints the saved tables. `--pages` also accepts `plain-established`
++and, for the first version, `release`, `no-lto`, `inlined-reader` and
++`plain-candidate`. `--clock wall` works with each. The second measures one
++process, and seven were saved for the release profile. The third builds the
++hand edits and prints one run of [pages-plain-variants.txt](pages-plain-variants.txt).
+ 
+ ```sh
+-python3 -B benchmarks/makoto-port/summarize.py --pages release
++python3 -B benchmarks/makoto-port/summarize.py --pages plain-shipping
+ cargo test --release --locked --offline -p kasumi-store --features makoto-pages --lib -- \
+     --ignored --nocapture --test-threads 1 makoto_bench
+ python3 -B benchmarks/makoto-port/pages-variants.py "$(rustup which rustc)" /tmp/pages-variants
+--- a/benchmarks/makoto-port/summarize.py
++++ b/benchmarks/makoto-port/summarize.py
+@@ -1093,7 +1093,8 @@
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("--clock", choices=("cpu", "wall"), default="cpu")
+     history = parser.add_mutually_exclusive_group()
+-    history.add_argument("--pages", choices=("release", "no-lto", "inlined-reader", "plain-candidate"),
++    history.add_argument("--pages", choices=("plain-shipping", "plain-established", "release", "no-lto",
++                                             "inlined-reader", "plain-candidate"),
+                          help="show the ordered page decoder in one of its saved builds")
+     history.add_argument("--learned", nargs="?", const="report", choices=("report", "shipping", "established"),
+                          help="show the tables of the learned field model, or one profile with times")
+--- a/verification/lean/README.md
++++ b/verification/lean/README.md
+@@ -927,9 +927,10 @@
+ accept the same pages with the same entry offsets. Otherwise both stop at
+ the same first failure, whose number selects the message of the Rust
+ decoder. The Rust model follows the reader and its checks. The Makoto
+-model has its positions, loops, eight-byte and four-byte loads, blocks of 64
+-bytes and overlapping last window. The proof reduces the latter to the order of
+-Rust byte slices.
++model has its positions, loads and loops, including the comparison of two
++keys byte by byte. The proof reduces that loop to the order of Rust byte
++slices. The generated C calls `memcmp` for it, which the model does not
++describe.
+ 
+ An accepted page has at most 32,768 bytes and consists of the header for
+ this tree and level and 1 to 128 complete entries without a gap. The
+@@ -938,11 +939,20 @@
+ 
+ The [source check](scripts/page_decode.py) matches the decoder, its reader
+ and bounds in Rust, all functions of the Makoto package without their
+-proofs, and the calls and messages between them. It then changes 22
+-operations, one at a time, and requires each change to be rejected. The
+-hash comparison, allocation failures, the C compiler and the calling
+-convention are outside the proof. The Makoto release proves that every
+-read is in bounds and that no sum wraps, which the model takes as given.
++proofs, and the complete binding and build step. It also compares the
++specification, item by item with the Lean declaration that models it, and
++holds digests of the private contracts, the Makoto sources, the generated C,
++the regeneration script, the differential tests and the Lean statements. The
++feature may be forwarded by the engine and server crates only, and no default
++may enable it. The self-test changes 22 operations and makes 81 other edits
++in 12 groups. Each must be rejected.
++
++A digest shows that a file is the reviewed one. It does not show that the
++specification, the Lean model and the C agree. The first two were compared by
++reading, and `regenerate.py` reproduces the last. The hash comparison,
++allocation failures, the C compiler and the calling convention are outside the
++proof. The Makoto release proves that every read is in bounds and that no sum
++wraps, which the model takes as given.
+ 
+ ## Learned field model
+ 

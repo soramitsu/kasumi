@@ -1,0 +1,17 @@
+pub fn apart(from: &[u8], to: &mut [u8], q: usize, p: usize, n: usize) -> bool
+    requires from.len() <= 32768 && to.len() <= 32768 && p <= 32768 && q <= 32768 && n <= 32768
+    ensures to.len() == old(to).len()
+    ensures result == (q as int + n as int <= from.len() && p as int + n as int <= to.len())
+    ensures result
+        ==> forall |k in p as int..p as int + n as int| to[k] == from[k - p as int + q as int];
+example apart([1, 2, 3], [0u8; 3] => [0, 1, 2], 0, 1, 2) == true;
+example apart([1, 2, 3], [0u8; 3] => [0u8; 3], 2, 0, 2) != true;
+
+pub fn within(s: &mut [u8], q: usize, p: usize, n: usize) -> bool
+    requires s.len() <= 32768 && p <= 32768 && q <= 32768 && n <= 32768
+    ensures s.len() == old(s).len()
+    ensures result == (q as int + n as int <= p as int && p as int + n as int <= s.len())
+    ensures result
+        ==> forall |k in p as int..p as int + n as int| s[k] == s[k - p as int + q as int];
+example within([1, 2, 0, 0] => [1, 2, 1, 2], 0, 2, 2) == true;
+example within([1, 2, 0, 0] => [1, 2, 0, 0], 1, 2, 2) != true;

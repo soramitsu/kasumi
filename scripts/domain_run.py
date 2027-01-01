@@ -327,6 +327,55 @@ def service_disposition(record):
     return "clean-stop" if stop["signal"] == "SIGTERM" else "input-closed"
 
 
+class ProcessReplay:
+    """Match a runner's planned commands and services to verified receipts in order."""
+
+    def __init__(self, facts, command_timeout):
+        self.custody = facts["custody"]
+        self.source = str(Path(facts["report"]["evidence_root"]) / "source")
+        self.receipts = facts["receipts"]
+        self.processes = iter(facts["report"]["processes"])
+        self.command_timeout = command_timeout
+
+    def _take(self, step, digest):
+        item = next(self.processes, None)
+        require(item and item["id"] == step and item["executable"]["sha256"] == digest,
+                "missing, reordered or substituted process: " + step)
+        return item, self.receipts[step]["record"]
+
+    def command(self, step, command, digest, *, expected_exit=0):
+        item, record = self._take(step, digest)
+        require(item["receipt"]["path"] == step + "/process.json"
+                and item["log"]["path"] == step + "/stdout.log" and item["log"] == record["stdout"],
+                "command does not identify its original receipt and original stdout: " + step)
+        owned.check_owned(self.custody, {"id": step, "receipt": item["receipt"], "stdout": item["log"],
+                                         "stderr": record["stderr"], "executable": item["executable"]},
+                          command, self.source, self.command_timeout, expected_exit=expected_exit)
+        return owned.check_ref(self.custody, item["log"]).read_bytes()
+
+    def service(self, step, command, digest, *, timeout=None, disposition="clean-stop"):
+        item, record = self._take(step, digest)
+        require(item["receipt"]["path"] == "services/" + step + ".json"
+                and item["log"]["path"] == "services/" + step + ".log"
+                and record["id"] == step and record["name"] == step.rsplit("-", 1)[0]
+                and record["command"] == command and record["working_directory"] == self.source
+                and record["executable"] == {"path": command[0], "sha256": digest}
+                and (timeout is None or record["timeout_seconds"] == timeout)
+                and self.receipts[step]["disposition"] == disposition,
+                "service command or disposition differs: " + step)
+        return record, owned.check_ref(self.custody, item["log"])
+
+    def finish(self):
+        require(next(self.processes, None) is None, "unexpected trailing process in domain run")
+
+
+def check_successful_scenarios(facts, expected):
+    rows = facts["scenarios"]
+    require(expected == {name: [row["step"] for row in steps] for name, steps in rows.items()}
+            and all(row["expected_exit"] == 0 for steps in rows.values() for row in steps),
+            "domain scenario steps or expected exits differ")
+
+
 def scenario_rows(acceptance, custody, scenario, receipts):
     """Recount one scenario from its raw rows and the receipts they name."""
     exact = acceptance.exact

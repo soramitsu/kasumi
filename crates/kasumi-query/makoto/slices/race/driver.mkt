@@ -1,0 +1,708 @@
+// Append to the F141, slices/bench and slices/cover helpers in a scratch
+// package. The posting arms share one index built from the resident rows.
+// Four byte histograms in one resident-row scan. Each count is <= 100000.
+fn count_digits(rows: &[[u32; 4]], d: usize, bins: &mut [usize])
+    requires rows.len() == 50000 && d < 4 && bins.len() == 1024
+{
+    let mut i = 0usize;
+    while i < 50000
+        invariant i <= 50000
+        decreases 50000 - i
+    {
+        let row = rows[i];
+        let x = row[d];
+        let a = (x & 255) as usize;
+        let b = 256 + (((x >> 8) & 255) as usize);
+        let c = 512 + (((x >> 16) & 255) as usize);
+        let e = 768 + ((x >> 24) as usize);
+        bins[a] = bins[a] +% 1;
+        bins[b] = bins[b] +% 1;
+        bins[c] = bins[c] +% 1;
+        bins[e] = bins[e] +% 1;
+        i = i + 1;
+    }
+}
+
+// Replace counts by write cursors. Omit a digit if it has one value.
+fn digit_plan(bins: &mut [usize], digits: &mut [usize]) -> usize
+    requires bins.len() == 1024 && digits.len() == 4
+    ensures result <= 4
+{
+    let mut count = 0usize;
+    let mut d = 0usize;
+    while d < 4
+        invariant count <= d && d <= 4
+        decreases 4 - d
+    {
+        let mut used = 0usize;
+        let mut next = 0usize;
+        let mut k = 0usize;
+        while k < 256
+            invariant k <= 256 && used <= k
+            decreases 256 - k
+        {
+            let pos = 256 * d + k;
+            let n = bins[pos];
+            bins[pos] = next;
+            if n != 0 {
+                used = used + 1;
+            }
+            next = next +% n;
+            k = k + 1;
+        }
+        if used > 1 {
+            digits[count] = d;
+            count = count + 1;
+        }
+        d = d + 1;
+    }
+    count
+}
+
+// Visit IDs in ascending order for the first scatter. Stability keeps the
+// low half of every packed key in ID order regardless of duplicate values.
+fn scatter_rows(
+    rows: &[[u32; 4]],
+    base: usize,
+    d: usize,
+    digit: usize,
+    bins: &mut [usize],
+    a: &mut [u64],
+    b: &mut [u64],
+) -> bool
+    requires rows.len() == 50000 && base <= 50000 && d < 4 && digit < 4
+    requires bins.len() == 1024 && a.len() == 50000 && b.len() == 50000
+{
+    let shift = (8 * digit) as u32;
+    let mut i = 0usize;
+    while i < 50000
+        invariant i <= 50000
+        decreases 50000 - i
+    {
+        let row = rows[i];
+        let x = row[d];
+        let idx = 256 * digit + (((x >> shift) & 255) as usize);
+        let at = bins[idx];
+        if at >= 100000 {
+            return false;
+        }
+        bins[idx] = at + 1;
+        let key = ((x as u64) << 32) | ((i + base) as u64);
+        posting_set(&mut a, &mut b, at, key);
+        i = i + 1;
+    }
+    true
+}
+
+fn scatter_keys(
+    keys: &[u64],
+    digit: usize,
+    bins: &mut [usize],
+    a: &mut [u64],
+    b: &mut [u64],
+) -> bool
+    requires keys.len() == 50000 && digit < 4
+    requires bins.len() == 1024 && a.len() == 50000 && b.len() == 50000
+{
+    let shift = (32 + 8 * digit) as u32;
+    let mut i = 0usize;
+    while i < 50000
+        invariant i <= 50000
+        decreases 50000 - i
+    {
+        let key = keys[i];
+        let idx = 256 * digit + (((key >> shift) & 255) as usize);
+        let at = bins[idx];
+        if at >= 100000 {
+            return false;
+        }
+        bins[idx] = at + 1;
+        posting_set(&mut a, &mut b, at, key);
+        i = i + 1;
+    }
+    true
+}
+
+fn radix_field(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    d: usize,
+    a: &mut [u64],
+    b: &mut [u64],
+    left: &mut [u64],
+    right: &mut [u64],
+) -> bool
+    requires rows.len() == 50000 && tail.len() == 50000 && d < 4
+    requires a.len() == 50000 && b.len() == 50000
+    requires left.len() == 50000 && right.len() == 50000
+{
+    let mut bins = [0usize; 1024];
+    count_digits(&rows, d, &mut bins);
+    count_digits(&tail, d, &mut bins);
+    let mut digits = [0usize; 4];
+    let active = digit_plan(&mut bins, &mut digits);
+    // For a constant field, a single scatter emits ascending IDs.
+    let passes = if active == 0 { 1usize } else { active };
+    let mut k = 0usize;
+    while k < passes
+        invariant k <= passes
+        decreases passes - k
+    {
+        let digit = digits[k];
+        if digit >= 4 {
+            return false;
+        }
+        // Choose the first destination by parity to finish in (a, b).
+        let final_bank = (passes - k) % 2 == 1;
+        let mut first = false;
+        let mut second = false;
+        if k == 0 {
+            if final_bank {
+                first = scatter_rows(&rows, 0, d, digit, &mut bins, &mut a, &mut b);
+                second = scatter_rows(&tail, 50000, d, digit, &mut bins, &mut a, &mut b);
+            } else {
+                first = scatter_rows(&rows, 0, d, digit, &mut bins, &mut left, &mut right);
+                second = scatter_rows(&tail, 50000, d, digit, &mut bins, &mut left, &mut right);
+            }
+        } else if final_bank {
+            first = scatter_keys(&left, digit, &mut bins, &mut a, &mut b);
+            second = scatter_keys(&right, digit, &mut bins, &mut a, &mut b);
+        } else {
+            first = scatter_keys(&a, digit, &mut bins, &mut left, &mut right);
+            second = scatter_keys(&b, digit, &mut bins, &mut left, &mut right);
+        }
+        if !first || !second {
+            return false;
+        }
+        k = k + 1;
+    }
+    true
+}
+
+fn build_postings(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &mut [[u64; 50000]],
+    b: &mut [[u64; 50000]],
+    n: usize,
+) -> bool
+    requires rows.len() == 50000 && tail.len() == 50000
+    requires a.len() == 4 && b.len() == 4 && n <= 4
+{
+    let mut left = [0u64; 50000];
+    let mut right = [0u64; 50000];
+    let mut d = 0usize;
+    while d < n
+        invariant d <= n
+        decreases n - d
+    {
+        let ok = radix_field(&rows, &tail, d, &mut a[d], &mut b[d], &mut left, &mut right);
+        if !ok {
+            return false;
+        }
+        d = d + 1;
+    }
+    true
+}
+
+// Prepare identical requests outside all timing. Scenario 17 uses distinct
+// point hits on the first full-width mixed field of scenario 12.
+// Scenarios 18..25 reuse F142's layouts 12..19 and all 16 queries as-is.
+fn race_request(rows: &[[u32; 4]], tail: &[[u32; 4]], s: usize, k: usize) -> [u32; 8]
+    requires rows.len() == 50000 && tail.len() == 50000 && k < 64
+{
+    if s >= 18 {
+        return other_query(k, s - 6);
+    }
+    if s < 15 {
+        return request(k, s);
+    }
+    let j = (7919 * k + 431) % 100000;
+    let at = if s == 16 { (66959 * j + 726) % 100000 } else { j };
+    let v = if at < 50000 { rows[at] } else { tail[at - 50000] };
+    if s == 17 {
+        return [v[0], v[0], 0, 0, 0, 0, 0, 0];
+    }
+    let radius = [100u32, 45, 5, 100];
+    let mut q = [0u32; 8];
+    let mut d = 0usize;
+    while d < 4
+        invariant d <= 4
+        decreases 4 - d
+    {
+        q[2 * d] = if v[d] < radius[d] { 0u32 } else { v[d] - radius[d] };
+        q[2 * d + 1] = v[d] +% radius[d];
+        d = d + 1;
+    }
+    q
+}
+
+fn write_work(t: &[u64])
+    uses io
+    requires t.len() == 9
+{
+    let mut i = 0usize;
+    while i < 9
+        invariant i <= 9
+        decreases 9 - i
+    {
+        column(t[i]);
+        i = i + 1;
+    }
+    println();
+}
+
+// Arm 0 audits all three arms against a full scan. Timed passes reset the
+// directory unconditionally. Prior planes in the workspace are unreachable.
+// Totals are hits (audit only), online rows, build rows, final plane count,
+// evictions, bitmap postings, driver postings, driver rows and mask digest.
+fn sequence(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    n: usize,
+    qs: &[[u32; 8]],
+    arm: usize,
+    s: usize,
+    phase: usize,
+    detail: bool,
+    pool: &mut [[u64; 1563]],
+    totals: &mut [u64],
+) -> bool
+    uses io
+    requires rows.len() == 50000 && tail.len() == 50000
+    requires a.len() == 4 && b.len() == 4 && n >= 1 && n <= 4
+    requires qs.len() == 32 && totals.len() == 9
+{
+    let mut state = [[0u32; 40]; 4];
+    let mut mask = [0u64; 1563];
+    let mut expected = [0u64; 1563];
+    let models = [[0u32; 294]; 4];
+    let tree = [[0u32; 10]; 128];
+    let mut stamp = 0u64;
+    let mut k = 0usize;
+    let count_queries = if s >= 18 { 16usize } else { 32usize };
+    while k < count_queries
+        invariant k <= count_queries
+        decreases count_queries - k
+    {
+        let q = qs[k];
+        let mut t = [0u64; 9];
+        if arm == 0 {
+            let mut scan_stats = [0u64; 5];
+            let scanned = execute(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                &models,
+                &tree,
+                &tree,
+                n,
+                q,
+                0,
+                &mut expected,
+                &mut scan_stats,
+            );
+            if !scanned || scan_stats[0] != 100000 || (expected[1562] >> 32) != 0 {
+                return false;
+            }
+        }
+        let plans = [3usize, 4, 8];
+        let count = if arm == 0 { 3usize } else { 1usize };
+        let mut p = 0usize;
+        while p < count
+            invariant p <= count
+            decreases count - p
+        {
+            let plan = if arm == 0 { plans[p] } else { arm };
+            // No audit arm may inherit its predecessor's correct answer.
+            if arm == 0 {
+                let mut word = 0usize;
+                while word < 1563
+                    invariant word <= 1563
+                    decreases 1563 - word
+                {
+                    mask[word] = expected[word] ^ u64::MAX;
+                    word = word + 1;
+                }
+            }
+            if plan == 8 {
+                let mut work = [0u64; 4];
+                let ok = online::select(
+                    &rows,
+                    &tail,
+                    n,
+                    q,
+                    &mut state,
+                    &mut pool,
+                    &mut mask,
+                    &mut work,
+                );
+                if !ok {
+                    return false;
+                }
+                t[1] = work[0];
+                t[2] = work[1];
+                t[3] = work[2];
+                t[4] = work[3];
+            } else {
+                let mut stats = [0u64; 5];
+                let ok = execute(
+                    &rows,
+                    &tail,
+                    &a,
+                    &b,
+                    &models,
+                    &tree,
+                    &tree,
+                    n,
+                    q,
+                    plan,
+                    &mut mask,
+                    &mut stats,
+                );
+                if !ok {
+                    return false;
+                }
+                if plan == 3 {
+                    t[5] = stats[1];
+                } else {
+                    t[6] = stats[1];
+                    t[7] = stats[0];
+                }
+            }
+            if arm == 0 {
+                let mut i = 0usize;
+                while i < 1563
+                    invariant i <= 1563
+                    decreases 1563 - i
+                {
+                    if mask[i] != expected[i] {
+                        return false;
+                    }
+                    i = i + 1;
+                }
+            }
+            p = p + 1;
+        }
+        let mut i = 0usize;
+        while i < 1563
+            invariant i <= 1563
+            decreases 1563 - i
+        {
+            if arm == 0 {
+                t[0] = t[0] +% hits(mask[i]);
+            }
+            stamp = stamp *% 37 +% mask[i];
+            i = i + 1;
+        }
+        t[8] = stamp;
+        if detail {
+            print_uint(s as u64);
+            column(phase as u64);
+            column(k as u64);
+            write_work(&t);
+        }
+        let mut j = 0usize;
+        while j < 8
+            invariant j <= 8
+            decreases 8 - j
+        {
+            totals[j] = totals[j] +% t[j];
+            j = j + 1;
+        }
+        totals[3] = t[3];
+        totals[8] = stamp;
+        k = k + 1;
+    }
+    true
+}
+
+fn checked(arm: usize, t: &[u64], audit: &[u64]) -> bool
+    requires t.len() == 9 && audit.len() == 9
+{
+    if t[8] != audit[8] {
+        return false;
+    }
+    if arm == 3 {
+        return t[5] == audit[5];
+    }
+    if arm == 4 {
+        return t[6] == audit[6] && t[7] == audit[7];
+    }
+    t[1] == audit[1] && t[2] == audit[2] && t[3] == audit[3] && t[4] == audit[4]
+}
+
+fn race_phase(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &mut [[u64; 50000]],
+    b: &mut [[u64; 50000]],
+    n: usize,
+    s: usize,
+    phase: usize,
+    trials: usize,
+    passes: usize,
+    pool: &mut [[u64; 1563]],
+) -> bool
+    uses io, time
+    requires rows.len() == 50000 && tail.len() == 50000
+    requires a.len() == 4 && b.len() == 4 && n >= 1 && n <= 4 && phase <= 1
+{
+    let mut qs = [[0u32; 8]; 32];
+    let mut k = 0usize;
+    let count_queries = if s >= 18 { 16usize } else { 32usize };
+    while k < count_queries
+        invariant k <= count_queries
+        decreases count_queries - k
+    {
+        qs[k] = race_request(&rows, &tail, s, 32 * phase + k);
+        k = k + 1;
+    }
+    let mut audit = [0u64; 9];
+    let exact = sequence(
+        &rows,
+        &tail,
+        &a,
+        &b,
+        n,
+        &qs,
+        0,
+        s,
+        phase,
+        trials == 0,
+        &mut pool,
+        &mut audit,
+    );
+    if !exact {
+        return false;
+    }
+    let arms = [3usize, 4, 8];
+    let order = [[0usize, 1, 2], [1, 2, 0], [2, 0, 1], [0, 2, 1], [2, 1, 0], [1, 0, 2]];
+    let mut trial = 0usize;
+    while trial < trials
+        invariant trial <= trials
+        decreases trials - trial
+    {
+        let mut elapsed = [0u64; 3];
+        // Each online pass pays its own organization. Measure one fresh
+        // conventional construction per pass separately, for both plans.
+        let start = os_steady_ms();
+        let mut built = 0usize;
+        while built < passes
+            invariant built <= passes
+            decreases passes - built
+        {
+            let ok = build_postings(&rows, &tail, &mut a, &mut b, n);
+            if !ok {
+                return false;
+            }
+            built = built + 1;
+        }
+        let stop = os_steady_ms();
+        if stop < start || start < 0 {
+            return false;
+        }
+        let build_ms = (stop - start) as u64;
+        let permutation = order[trial % 6];
+        let mut slot = 0usize;
+        while slot < 3
+            invariant slot <= 3
+            decreases 3 - slot
+        {
+            let idx = permutation[slot];
+            if idx >= 3 {
+                return false;
+            }
+            let arm = arms[idx];
+            let begin = os_steady_ms();
+            let mut pass = 0usize;
+            while pass < passes
+                invariant pass <= passes
+                decreases passes - pass
+            {
+                let mut t = [0u64; 9];
+                let ok = sequence(
+                    &rows,
+                    &tail,
+                    &a,
+                    &b,
+                    n,
+                    &qs,
+                    arm,
+                    s,
+                    phase,
+                    false,
+                    &mut pool,
+                    &mut t,
+                );
+                if !ok || !checked(arm, &t, &audit) {
+                    return false;
+                }
+                pass = pass + 1;
+            }
+            let end = os_steady_ms();
+            if end < begin || begin < 0 {
+                return false;
+            }
+            elapsed[idx] = (end - begin) as u64;
+            slot = slot + 1;
+        }
+        print_uint(s as u64);
+        column(phase as u64);
+        column(trial as u64);
+        column(passes as u64);
+        column(build_ms);
+        column(elapsed[0]);
+        column(elapsed[1]);
+        column(elapsed[2]);
+        write_work(&audit);
+        trial = trial + 1;
+    }
+    true
+}
+
+fn race_case(s: usize, trials: usize, passes: usize) -> bool
+    uses fs, env, io, time
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    if s == 15 || s == 16 {
+        let loaded = load(&mut rows, &mut tail, s == 16);
+        if !loaded {
+            return false;
+        }
+    } else {
+        let mut i = 0usize;
+        while i < 100000
+            invariant i <= 100000
+            decreases 100000 - i
+        {
+            let row = if s >= 18 {
+                other_record(i, s - 6)
+            } else {
+                record(i, if s == 17 { 12usize } else { s })
+            };
+            if i < 50000 {
+                rows[i] = row;
+            } else {
+                tail[i - 50000] = row;
+            }
+            i = i + 1;
+        }
+    }
+    let n = if s >= 18 {
+        other_dimensions(s - 6)
+    } else if s == 17 {
+        1usize
+    } else if s >= 12 {
+        4usize
+    } else {
+        dimensions(s)
+    };
+    if n < 1 || n > 4 {
+        return false;
+    }
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let built = build_postings(&rows, &tail, &mut a, &mut b, n);
+    if !built {
+        return false;
+    }
+    let mut pool = [[0u64; 1563]; 40];
+    let cap = if s == 14 { 16usize } else { 40usize };
+    let groups = if s == 6 || (s >= 11 && s <= 16) { 2usize } else { 1usize };
+    let mut phase = 0usize;
+    while phase < groups
+        invariant phase <= groups
+        decreases groups - phase
+    {
+        let ok = race_phase(
+            &rows,
+            &tail,
+            &mut a,
+            &mut b,
+            n,
+            s,
+            phase,
+            trials,
+            passes,
+            &mut pool[0..cap],
+        );
+        if !ok {
+            return false;
+        }
+        phase = phase + 1;
+    }
+    true
+}
+
+// Optional one- or two-digit decimal arguments. 100 signals malformed input.
+fn race_arg(index: usize, fallback: usize) -> usize
+    uses env
+{
+    let mut arg = [0u8; 4];
+    let len = os_arg(index, &mut arg);
+    if len <= 0 {
+        return fallback;
+    }
+    if len > 2 || arg[0] < 48 || arg[0] > 57 {
+        return 100;
+    }
+    let high = (arg[0] - 48) as usize;
+    if len == 1 {
+        return high;
+    }
+    if arg[1] < 48 || arg[1] > 57 {
+        return 100;
+    }
+    high * 10 + ((arg[1] - 48) as usize)
+}
+
+// slicerace covtype.data [trials=18] [first=0] [last=17] [passes]
+// Zero trials emits a per-request audit instead of paired timings.
+// Extra passes on the point-heavy cases limit millisecond timer noise.
+fn main() -> u8
+    uses fs, env, io, time
+{
+    let trials = race_arg(2, 18);
+    let first = race_arg(3, 0);
+    let last = race_arg(4, 17);
+    if trials > 99 || first > last || last > 25 {
+        return 1;
+    }
+    if trials == 0 {
+        print_str(
+            "scenario,phase,query,hits,rows,build_rows,planes,evicted,bitmap_postings,driver_postings,driver_rows,digest",
+        );
+    } else {
+        print_str(
+            "scenario,phase,trial,passes,build_batch_ms,bitmap_ms,driver_ms,online_ms,hits,rows,build_rows,planes,evicted,bitmap_postings,driver_postings,driver_rows,digest",
+        );
+    }
+    println();
+    let mut s = first;
+    while s <= last
+        invariant s <= last + 1
+        decreases last + 1 - s
+    {
+        let default_passes = if s == 0 || s == 5 || s == 17 {
+            32usize
+        } else if s <= 10 || s >= 18 {
+            16usize
+        } else {
+            4usize
+        };
+        let passes = race_arg(5, default_passes);
+        if passes < 1 || passes > 99 {
+            return 1;
+        }
+        if !race_case(s, trials, passes) {
+            return 10 + (s as u8);
+        }
+        s = s + 1;
+    }
+    0
+}

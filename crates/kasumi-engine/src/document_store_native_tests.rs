@@ -709,7 +709,7 @@ fn reopening(
         TENANT,
         &incarnation(),
     )?;
-    builder.compare_published(fixture.stores.application(), TENANT, &incarnation())?;
+    builder.compare_published(fixture.stores.application(), TENANT, &incarnation(), None)?;
     builder.limit_resident_names_for_test(resident_names);
     for document in documents {
         builder.push(document)?;
@@ -834,7 +834,7 @@ async fn document_store_native_reopen_compares_published_objects_instead_of_stag
     )?;
     assert!(
         foreign
-            .compare_published(store, "another-tenant", &incarnation())
+            .compare_published(store, "another-tenant", &incarnation(), None)
             .is_err()
     );
     drop(foreign);
@@ -984,6 +984,163 @@ fn leader_snapshot(
         snapshot_id: uuid::Uuid::new_v4().to_string(),
     };
     Ok((meta, SnapshotImage::freeze(spool)?))
+}
+
+/// Use mismatched physical, outer and inner frame sizes so a logical
+/// position must cross both kinds of gaps and multiple encrypted rows.
+fn pinned_received(store: &Arc<kasumi_store::TenantStore>, bundle: &[u8]) -> Result<SnapshotImage> {
+    const NS: &str = "fixture.received";
+    const FRAME: usize = 31_777;
+    const CHUNK: usize = 19_919;
+    const GAP: usize = 9;
+    let mut encoded = vec![0x9a; 11];
+    for part in bundle.chunks(FRAME) {
+        encoded.extend_from_slice(&[0xa3; GAP]);
+        encoded.extend_from_slice(part);
+    }
+    let operations: Vec<_> = encoded
+        .chunks(CHUNK)
+        .enumerate()
+        .map(|(ordinal, chunk)| WriteOp::put(NS, (ordinal as u64).to_be_bytes(), chunk))
+        .collect();
+    store.write_batch(&operations)?;
+    SnapshotImage::from_stored_frames(
+        store.read_view()?,
+        kasumi_store::StoredSnapshotLayout {
+            namespace: NS,
+            prefix: Vec::new(),
+            encoded_bytes: encoded.len() as u64,
+            chunk_bytes: CHUNK as u64,
+            payload_start: 11 + GAP as u64,
+            payload_bytes: bundle.len() as u64,
+            frame_bytes: FRAME as u64,
+            gap_bytes: GAP as u64,
+        },
+        &|| store.check_access(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(
+    clippy::result_large_err,
+    reason = "The physical fixture retains the original native failure custody."
+)]
+async fn document_store_native_pinned_install_stages_only_after_verification_and_releases_the_image()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    use kasumi_raft::{SnapshotRestoreContext, SnapshotRestoreMode, StateMachineBackend as _};
+    let leader = OrdinaryFixture::new().await?;
+    let follower = OrdinaryFixture::replica(&leader).await?;
+    commit(&leader, Operation::CreateCollection(definition()))?;
+    // A historical version exists only in the feed. Two different live
+    // identities share a manifest and chunks across correction batches.
+    commit(&leader, put("history", "one", hex::encode(proof())))?;
+    let shared = STANDARD.encode(proof());
+    commit(
+        &leader,
+        put_all(
+            "current",
+            [("one".into(), shared.clone()), ("two".into(), shared)],
+        ),
+    )?;
+    let (meta, image) = leader_snapshot(&leader)?;
+    let bundle = image.read_bounded(4 << 20)?;
+    let context = SnapshotRestoreContext {
+        mode: SnapshotRestoreMode::Install,
+        backend_sha256: image.sha256().to_owned(),
+        meta,
+    };
+    let store = follower.fixture.stores.application();
+    let before = follower.engine.generation()?;
+    let pinned = pinned_received(store, &bundle)?;
+    let (summary, frames) = crate::state::snapshot_bundle::InstallFrames::inspect(&pinned)?;
+    let logical = leader
+        .engine
+        .logical_snapshot(image.disk())?
+        .read_bounded(4 << 20)?;
+    assert_eq!(summary.bytes, logical.len() as u64);
+    let mut actual = vec![0; logical.len() - 17];
+    frames.read_at(&pinned, 17, &mut actual, &|| store.check_access())?;
+    assert_eq!(actual, &logical[17..]);
+    assert!(
+        frames
+            .read_at(&pinned, summary.bytes, &mut [0], &|| Ok(()))
+            .is_err()
+    );
+
+    // Simulate rejection by custody between prepare and stage.
+    let rejected = follower.engine.prepare_restore_image(&context, &pinned)?;
+    assert!(published_objects(store)?.is_empty());
+    drop(rejected);
+    pinned.close()?;
+    assert!(Arc::ptr_eq(&before, &follower.engine.generation()?));
+    assert!(published_objects(store)?.is_empty());
+
+    let pinned = pinned_received(store, &bundle)?;
+    let prepared = follower.engine.prepare_restore_image(&context, &pinned)?;
+    assert!(published_objects(store)?.is_empty());
+    // The latest native root no longer contains the original first row.
+    // Staging must read the very same immutable root as validation.
+    store.write_batch(&[WriteOp::delete("fixture.received", 0u64.to_be_bytes())])?;
+    prepared.stage_application()?;
+    pinned.close()?;
+    assert!(!prepared.application_writes().is_empty());
+    assert_eq!(
+        published_objects(store)?,
+        published_objects(leader.fixture.stores.application())?
+    );
+    // Abandon before the paired publication. New objects are unselected
+    // even after a physical restart.
+    drop(prepared);
+    assert!(Arc::ptr_eq(&before, &follower.engine.generation()?));
+    let revision = before.state.revision;
+    drop(before);
+    let follower = follower.reopen().await?;
+    assert_eq!(follower.engine.generation()?.state.revision, revision);
+    follower.close().await?;
+    leader.close().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(
+    clippy::result_large_err,
+    reason = "The physical fixture retains the original native failure custody."
+)]
+async fn document_store_native_pinned_install_rejects_wrong_digest_and_invalid_terminal()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    use kasumi_raft::{SnapshotRestoreContext, SnapshotRestoreMode, StateMachineBackend as _};
+    let leader = OrdinaryFixture::new().await?;
+    let follower = OrdinaryFixture::replica(&leader).await?;
+    commit(&leader, Operation::CreateCollection(definition()))?;
+    commit(&leader, put("body", "one", hex::encode(proof())))?;
+    let (meta, image) = leader_snapshot(&leader)?;
+    let store = follower.fixture.stores.application();
+    let mut bundle = image.read_bounded(4 << 20)?;
+    let pinned = pinned_received(store, &bundle)?;
+    let mut context = SnapshotRestoreContext {
+        mode: SnapshotRestoreMode::Install,
+        backend_sha256: "ab".repeat(32),
+        meta,
+    };
+    assert!(
+        follower
+            .engine
+            .prepare_restore_image(&context, &pinned)
+            .is_err()
+    );
+    pinned.close()?;
+    *bundle.last_mut().unwrap() ^= 1;
+    let corrupt = pinned_received(store, &bundle)?;
+    context.backend_sha256 = corrupt.sha256().to_owned();
+    assert!(
+        follower
+            .engine
+            .prepare_restore_image(&context, &corrupt)
+            .is_err()
+    );
+    corrupt.close()?;
+    assert!(published_objects(store)?.is_empty());
+    follower.close().await?;
+    leader.close().await
 }
 
 /// Install the leader's snapshot through the follower's actual state machine,
@@ -1708,5 +1865,259 @@ async fn unchanged_snapshot_reconciles_without_a_correction_buffer()
     assert!(published_objects(store)?.is_empty());
     drop(admitted);
     drop(empty);
+    fixture.close().await
+}
+
+fn pinned_bootstrap(fixture: &Fixture) -> Result<SnapshotImage> {
+    let store = fixture.stores.application();
+    let pinned = SnapshotImage::from_stored_frames(
+        store.read_view()?,
+        kasumi_store::StoredSnapshotLayout {
+            namespace: crate::bootstrap::NS,
+            prefix: Vec::new(),
+            encoded_bytes: fixture.image.len(),
+            chunk_bytes: crate::bootstrap::CHUNK as u64,
+            payload_start: 0,
+            payload_bytes: fixture.image.len(),
+            frame_bytes: crate::bootstrap::CHUNK as u64,
+            gap_bytes: 0,
+        },
+        &|| store.check_access(),
+    )?;
+    assert_eq!(pinned.sha256(), fixture.image.sha256());
+    Ok(pinned)
+}
+
+/// The document and retained-feed classes are copied verbatim into a target
+/// with a longer header. Real encrypted bootstrap rows span two chunk keys.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(
+    clippy::result_large_err,
+    reason = "The physical fixture retains the original native failure custody."
+)]
+async fn indexed_bootstrap_lends_rebound_frames_and_preserves_selection()
+-> crate::test_fixture_failure::FixtureResult<()> {
+    use crate::{
+        document_restore::{BootstrapDocuments, Builder},
+        snapshot_codec::{self, Encoder, Record, WireChangeRecord},
+    };
+    use kasumi_types::{DocumentSlot, OwnedDocument};
+    let mut inputs: Vec<_> = (0..9)
+        .map(|n| document(&format!("d-{n:02}"), n + 1, reopen_text(n)))
+        .collect();
+    // One repeated body with a distinct identity, plus a feed-only version.
+    let mut alias = inputs[0].clone();
+    alias.id = "z-alias".into();
+    alias.version = 119;
+    inputs.push(alias);
+    inputs.push(document("feed", 73, hex::encode(proof())));
+    let encode = |name: &str| -> Result<Vec<u8>> {
+        let engine = TenantEngine::new(TENANT.into(), name.into(), policy(), Limits::default())?;
+        let generation = engine.generation()?;
+        let mut bytes = vec![];
+        let mut encoder = Encoder::new(&mut bytes)?;
+        for header in snapshot_codec::records(&generation.state, 0, None)? {
+            encoder.record(header?)?;
+        }
+        for input in &inputs[..inputs.len() - 1] {
+            encoder.record(Record::Document(
+                "docs".into(),
+                OwnedDocument::Pending(Arc::new(input.clone())),
+            ))?;
+        }
+        let feed = inputs.last().unwrap();
+        encoder.record(Record::ChangeItem(
+            1,
+            0,
+            WireChangeRecord {
+                collection: "docs".into(),
+                id: feed.id.clone(),
+                document: Some(OwnedDocument::Pending(Arc::new(feed.clone()))),
+            },
+        ))?;
+        encoder.finish()?;
+        Ok(bytes)
+    };
+    let scratch = crate::codec_fixture::ScratchScope::new(
+        kasumi_store::test_utils::TestDiskMemory::new(128 << 20, 128),
+    )?;
+    let image = SnapshotImage::from_bytes(&scratch.disk, &encode(&incarnation())?)?;
+    assert!(image.len() > crate::bootstrap::CHUNK as u64);
+    let fixture = Fixture::with_bootstrap(1, Some(&image)).await?;
+    let disk = fixture.image.disk();
+    let store = fixture.stores.application();
+    let initial_files = disk.snapshot().live_files;
+    let bytes = encode("source")?;
+    let mut replay = kasumi_store::SnapshotReplay::new(disk, bytes.len() as u64, 64 << 10)?;
+    for chunk in bytes.chunks(64 << 10) {
+        replay.push(chunk)?;
+    }
+    let source = replay.finish(
+        move |ordinal| {
+            let start = usize::try_from(ordinal)? * (64 << 10);
+            Ok(zeroize::Zeroizing::new(
+                bytes[start..bytes.len().min(start + (64 << 10))].to_vec(),
+            ))
+        },
+        || Ok(()),
+    )?;
+    let summary = snapshot_codec::inspect(&mut source.reader())?;
+    assert_ne!(
+        summary.kind_offset(3)?,
+        snapshot_codec::inspect(&mut fixture.image.reader())?.kind_offset(3)?
+    );
+    let before_tables = disk.snapshot().live_files;
+    let ordinary = Builder::new(disk, 128 << 20, TENANT, &incarnation())?;
+    let both = disk.snapshot().live_files;
+    drop(ordinary);
+    assert_eq!(disk.snapshot().live_files, before_tables);
+    let mut builder = Builder::for_snapshot(
+        disk,
+        128 << 20,
+        TENANT,
+        &incarnation(),
+        Some(snapshot_codec::IndexedRows::bootstrap(&source, &summary)),
+    )?;
+    let indexed = disk.snapshot().live_files;
+    assert!(before_tables < indexed && indexed < both);
+    assert!(
+        builder
+            .compare_published(store, TENANT, &incarnation(), None)
+            .is_err()
+    );
+    let mut descriptors = Vec::new();
+    snapshot_codec::visit::<anyhow::Error>(&mut source.reader(), |position, record| {
+        match record {
+            Record::Document(_, doc) => descriptors.push(builder.push_at(&doc, 3, position)?),
+            Record::ChangeItem(_, _, change) => descriptors.push(builder.push_at(
+                change.document.as_deref().unwrap(),
+                10,
+                position,
+            )?),
+            _ => {}
+        }
+        Ok(())
+    })?;
+    let staged = builder.finish()?;
+    assert_eq!(descriptors.len(), inputs.len());
+    assert_eq!(descriptors[0].body_object, descriptors[9].body_object);
+    assert!(staged.bootstrap_workspace()? > crate::bootstrap::CHUNK as u64);
+    let quote = |descriptor: &kasumi_types::StoredDocument| {
+        staged.bootstrap_target_workspace(
+            "docs",
+            &descriptor.id,
+            &DocumentSlot::Stored(Box::new(descriptor.clone())),
+            None,
+        )
+    };
+    // A feed-only body can back a new live ID. Its loan must not pay the
+    // unrelated half-MiB frames in the live class.
+    let feed_quote = quote(descriptors.last().unwrap())?;
+    assert!(feed_quote > crate::bootstrap::CHUNK as u64);
+    assert!(feed_quote < staged.bootstrap_workspace()?);
+    assert_eq!(quote(&descriptors[0])?, quote(&descriptors[9])?);
+    let located = kasumi_types::LocatedDocument::of(&descriptors[0]).unwrap();
+    assert!(
+        staged
+            .bootstrap_target_workspace(
+                "docs",
+                &descriptors[0].id,
+                &DocumentSlot::Located(located),
+                None,
+            )
+            .is_err()
+    );
+    assert!(staged.write_missing(store).is_err());
+    assert!(staged.reconcile(store).is_err());
+    assert!(published_objects(store)?.is_empty());
+    let initial = fixture.select()?;
+    assert!(
+        BootstrapDocuments::new(
+            staged.clone(),
+            fixture.roots.clone(),
+            initial.clone(),
+            TENANT,
+            &incarnation()
+        )
+        .is_err()
+    );
+    for (descriptor, original) in descriptors.iter().zip(&inputs) {
+        assert_eq!(descriptor.load(&staged)?.as_ref(), original);
+    }
+    let mut forged = descriptors[0].clone();
+    forged.body_manifest_work += 1;
+    assert!(quote(&forged).is_err());
+    assert!(forged.load(&staged).is_err());
+    assert!(
+        descriptors[0]
+            .load(&staged.checked(&|| anyhow::bail!("cancelled")))
+            .is_err()
+    );
+    let pinned = pinned_bootstrap(&fixture)?;
+    staged.bind_bootstrap(&pinned)?;
+    source.close()?;
+    pinned.close()?;
+    assert!(staged.bind_bootstrap(&fixture.image).is_err());
+    assert!(descriptors[0].load(&staged).is_err());
+    let resolver = BootstrapDocuments::new(
+        staged.clone(),
+        fixture.roots.clone(),
+        initial.clone(),
+        TENANT,
+        &incarnation(),
+    )?;
+    let shared = resolver
+        .shared_read()?
+        .context("indexed bootstrap reader absent")?;
+    for (descriptor, original) in descriptors.iter().zip(&inputs) {
+        assert_eq!(descriptor.load(&resolver)?.as_ref(), original);
+        assert_eq!(descriptor.load(shared.as_ref())?.as_ref(), original);
+    }
+    assert!(forged.load(shared.as_ref()).is_err());
+    shared.finish()?;
+    let newer = document("later", 1, "native".into());
+    let mut prepared = PreparedDocuments::new(&fixture.roots, &initial, TENANT, &incarnation())?;
+    let new = prepared.stage(&newer)?;
+    let (_, selected) = publish(&fixture, None, prepared.writes())?;
+    drop(prepared);
+    let updated = BootstrapDocuments::new(
+        staged.clone(),
+        fixture.roots.clone(),
+        selected,
+        TENANT,
+        &incarnation(),
+    )?;
+    assert_eq!(new.load(&updated)?.as_ref(), &newer);
+    assert_eq!(quote(&new)?, 0);
+    assert!(new.load(&resolver).is_err());
+    assert_eq!(descriptors[7].load(&updated)?.as_ref(), &inputs[7]);
+    // Force both native and borrowed membership sets to spill to the same
+    // encrypted table. Only borrowed addresses named in this particular
+    // snapshot are available to validation, including a feed-only body.
+    let mut reopening = Builder::new(disk, 128 << 20, TENANT, &incarnation())?;
+    reopening.compare_published(store, TENANT, &incarnation(), Some(Arc::new(resolver)))?;
+    reopening.limit_resident_names_for_test(0);
+    for index in [0, 9, 10] {
+        assert_eq!(reopening.push(&inputs[index])?, descriptors[index]);
+    }
+    assert_eq!(reopening.push(&newer)?, new);
+    let reopened = reopening.finish()?;
+    assert_eq!(reopened.object_counts()?, (0, 0));
+    for index in [0, 9, 10] {
+        assert!(reopened.contains(&descriptors[index])?);
+        assert_eq!(descriptors[index].load(&reopened)?.as_ref(), &inputs[index]);
+    }
+    assert_eq!(new.load(&reopened)?.as_ref(), &newer);
+    assert!(!reopened.contains(&descriptors[7])?);
+    assert!(descriptors[7].load(&reopened).is_err());
+    assert!(forged.load(&reopened).is_err());
+    let native = published_objects(store)?;
+    reopened.reconcile(store)?;
+    assert_eq!(published_objects(store)?, native);
+    drop(reopened);
+    drop(updated);
+    drop(initial);
+    drop(staged);
+    assert_eq!(disk.snapshot().live_files, initial_files);
     fixture.close().await
 }

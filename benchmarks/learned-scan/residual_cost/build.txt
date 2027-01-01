@@ -1,0 +1,73 @@
+kamotsu 0.1.0 (stage S0, build sha256:5137a4f219525bced93229d3693d7a7352f1da85e8ee28a498ef46cb2f729645)
+machdep.cpu.brand_string: Apple M2 Ultra
+hw.ncpu: 24
+hw.cachelinesize: 128
+hw.pagesize: 16384
+
+All release builds used --unreviewed. The benchmark used a 32768 KiB stack.
+
+     Makotoc  front end checked resfit 0.1.0 (23 source files; Core sha256:25d47f88efc042913178ab884546d7bc8caf169b3ea290207252e53d36723929)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 3308 goals
+          cc  built 103864 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+     Makotoc  front end checked resbench 0.1.0 (23 source files; Core sha256:7046866551549fcc569ffdd953e2f3228b7089917ab805cf8129734e421caaa0)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 3704 goals
+          cc  built 134744 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+     Makotoc  front end checked holdout 0.1.0 (2 source files; Core sha256:00eaab4f4890cd493f5df0ca53129b20b94c1a7189d61c156e0828e7abe2642d)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 211 goals
+          cc  built 33640 bytes under recipe cc-macos-arm64/1 (sha256:8df9d07dc6596db59129f162571fa96c2e4ce5ccd8aac7bb0c74d5fbce383aa0); a second build reproduced the bytes
+
+     Makotoc  front end checked resstats 0.1.0 (2 source files; Core sha256:056218f55cdd2dc50f28a0705425e914cc4081de644030e22903e8d0c192d7fd)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 269 goals
+          cc  built 70520 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+     Makotoc  front end checked respair 0.1.0 (2 source files; Core sha256:e4861fdc247a2861bfb0f90ed9d52a0ea511c1410def46b173ced13ecefde21e)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 344 goals
+          cc  built 70408 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+     Makotoc  front end checked ovaggregate 0.1.0 (2 source files; Core sha256:0e610470774de01e222a758ce399536eb48bb9b82344983dba8d46bddd8c4cd4)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 208 goals
+          cc  built 70440 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+     Makotoc  front end checked routerverify 0.1.0 (2 source files; Core sha256:cf5200daee5877be97260086206dc6b93febf6d5b9af338c2c4a077e4984a6e7)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 277 goals
+          cc  built 70536 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+     Makotoc  front end checked resmore 0.1.0 (23 source files; Core sha256:861faf770a57e87df6d1bbfb686a008855a9702edb761bc33e39987906b08c42)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 3385 goals
+          cc  built 103848 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+     Makotoc  front end checked resacross 0.1.0 (23 source files; Core sha256:d97a11a06217f443b257225f77dd55b8f6bace82691c957070b8aa3fffe13ee6)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 3823 goals
+          cc  built 151320 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+     Makotoc  front end checked resterms 0.1.0 (2 source files; Core sha256:787f0c50a0e9c9c0746f32bc4e347cc1184e018859a18a653dc62879a8e0307e)
+    Kotowari  unreviewed local rehearsal. No specification approval.
+      Saniwa  makoto-linear/4 replay accepted evidence for all 249 goals
+          cc  built 53928 bytes under recipe cc-macos-arm64/2 (sha256:0e0e2978e753042e3e4379ad5ccb5412edd130984b37a724819959a64db7d9bf); a second build reproduced the bytes
+
+Initial diagnostics and recovery
+The compiler needed a separate checked posting access and a reporting helper
+to verify index bounds. All recorded release builds discharged their goals.
+The default 8176 KiB process stack hit its guard during the first audit.
+The complete run restarted on a 32768 KiB stack. No partial result was used.
+A staging attempt read an incomplete extra fit before the trainer finished.
+The final build used the entire file after successful exit.
+The source files were restaged from the two saved packages. Formatted
+benchmark and training entry points matched the compiled sources exactly.
+Malformed inputs
+resfit rejected a shortened training file before emitting parameters.
+resstats rejected a 127-query choices table before emitting any report.
+Both refits reproduced their archived parameters. Reassembly and replay
+reproduced all choices, traces, paired summaries, fixed-time summaries,
+predicate-order diagnostics and price sensitivity reports byte for byte.

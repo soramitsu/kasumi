@@ -16,6 +16,9 @@ The Python tooling requires Python 3.11 or newer (including the standard-library
 `tomllib` module). Check `python3 --version` before running the gate; macOS's
 Xcode-provided Python may be older. Use an installed `python3.12` or newer
 explicitly when necessary.
+The package and OCI tests run real loopback TLS probes. Use Python linked
+with [OpenSSL 3.5+ and `X25519MLKEM768` enabled](docs/operations.md#tls-compatibility).
+Check with `python3 -c 'import ssl; print(ssl.OPENSSL_VERSION)'`.
 
 Run focused tests while developing, then the complete gate:
 

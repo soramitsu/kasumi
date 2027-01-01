@@ -14,14 +14,15 @@
 //! identity, and each store's tenant audit cache placement (through the
 //! store's own relocation), in a child process of the test binary so that
 //! the runtime installs the first persistent disk owner over the copy in
-//! this one. The filesystem backup destination names its
-//! directory by inode and cannot follow a copy; it is left out of the copy's
-//! configuration.
+//! this one. After capturing both bootstrap manifests, the child replaces
+//! the copy's classical CA and runs the stopped certificate rotation. The
+//! filesystem backup destination names its directory by inode and cannot
+//! follow a copy, so it is left out of the copy's configuration.
 use super::*;
 use crate::{
     auth::AuthKeySource, local_auth::LocalCredentials, serving_runtime::TenantServingConfig,
 };
-use kasumi_store::{FilesystemAuditArchive, StorageAccess, WriteOp};
+use kasumi_store::{FilesystemAuditArchive, StorageAccess, WriteOp, private_files};
 use kasumi_types::{
     CollectionDefinition, MutationBatch, Operation, QueryRequest, QueryRow, ReadPolicyLimits,
     RequestAuthorization,
@@ -207,6 +208,11 @@ fn install(source: Source<'_>) -> Result<Copy> {
     config.native.listen = listeners[1].local_addr()?;
     config.admin.listen = listeners[2].local_addr()?;
     drop(listeners);
+    // The stopped operator and the serving runtime must use the same copy.
+    private_files::replace(
+        &root.join("kasumi.json"),
+        &serde_json::to_vec_pretty(&config)?,
+    )?;
     let storage =
         crate::runtime_memory::RuntimeStorage::isolated_installation(config.admission.clone())?;
     Ok(Copy {
@@ -226,7 +232,7 @@ const REBIND_OUTPUT: &str = "KASUMI_DEPLOYED_FORMAT_REBIND_OUTPUT";
 /// Rebind the copy in a child process of this test binary. A process keeps
 /// the persistent disk owner it installed over the copy's directories, and
 /// the runtime this test serves must be the first to install one.
-fn rebind_in_child(copy: &Copy) -> Result<BTreeMap<String, Vec<u8>>> {
+fn rebind_in_child(copy: &mut Copy) -> Result<BTreeMap<String, Vec<u8>>> {
     let output = copy.root.with_file_name("bootstraps.json");
     let status = std::process::Command::new(std::env::current_exe()?)
         .args([
@@ -240,6 +246,8 @@ fn rebind_in_child(copy: &Copy) -> Result<BTreeMap<String, Vec<u8>>> {
         .env(REBIND_OUTPUT, &output)
         .status()?;
     ensure!(status.success(), "rebinding the copy failed: {status}");
+    // Rotation publishes new listener paths and retires the old files.
+    copy.config = RuntimeConfig::load(copy.root.join("kasumi.json"))?;
     let stored: BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(&output)?)?;
     stored
         .into_iter()
@@ -284,13 +292,11 @@ fn rebind_a_copy_in_this_process() {
 /// Move the bindings that name the installation's directory to the copy, and
 /// return each group's bootstrap manifest as the deployed build stored it.
 async fn rebind(root: &Path, original: &str) -> Result<BTreeMap<String, Vec<u8>>> {
-    let mut config = RuntimeConfig::load(root.join("kasumi.json"))?;
-    config.backup_destinations.clear();
-    let config = &config;
+    let config = RuntimeConfig::load(root.join("kasumi.json"))?;
     let current = root.to_str().context("temporary path is not UTF-8")?;
     let storage =
         crate::runtime_memory::RuntimeStorage::isolated_installation(config.admission.clone())?;
-    let _admission = storage.facade(&config.admission)?;
+    let admission = storage.facade(&config.admission)?;
     let disk = crate::persistent_disk::open(&config.persistent_disk, &storage)?;
     let scratch = storage.open_scratch(&config.scratch_disk)?;
     let node = NodeStore::open_existing(
@@ -388,9 +394,21 @@ async fn rebind(root: &Path, original: &str) -> Result<BTreeMap<String, Vec<u8>>
         stores.shutdown().await?;
         drop(stores);
     }
-    // Close the database before the runtime opens the same files.
+    // Close the database before the stopped operator opens the same files.
     node.shutdown().await?;
-    drop(node);
+    drop((node, disk, admission));
+
+    // Replace only the CA pair on the extracted copy. The real operator
+    // rotates listeners, Control's MCP pin and the installed client profiles.
+    // These builds issued unbound credentials, so all five original statuses
+    // must still match their manifests, including the revoked family.
+    let (ca, key) = crate::standalone::generate_ca()?;
+    private_files::replace(&root.join("tls/ca.pem"), ca.pem().as_bytes())?;
+    private_files::replace(
+        &root.join("operator/ca-key.pem"),
+        key.serialize_pem().as_bytes(),
+    )?;
+    crate::standalone::rotate_certificates_with_storage(&root.join("kasumi.json"), storage).await?;
     Ok(bootstraps)
 }
 
@@ -893,9 +911,8 @@ async fn serve_deployed_copy(source: Source<'_>) -> Result<()> {
         Source::Packed(_, fixture) => Some(*fixture),
         Source::Directory(_) => None,
     };
-    let copy = install(source)?;
-    let manifest = &copy.manifest;
-    let killed = !manifest["in_flight"].is_null();
+    let mut copy = install(source)?;
+    let killed = !copy.manifest["in_flight"].is_null();
     ensure!(killed == (fixture == Some(FIRST_KILLED)) || fixture.is_none());
     if !killed {
         // The copy is exactly what the deployed build left.
@@ -905,7 +922,7 @@ async fn serve_deployed_copy(source: Source<'_>) -> Result<()> {
             "a clean stop left garbage"
         );
     }
-    let bootstraps = rebind_in_child(&copy)?;
+    let bootstraps = rebind_in_child(&mut copy)?;
 
     // Each phase returns its original evidence after its serving owner joins.
     let serving = Serving::start(&copy).await?;
@@ -1269,8 +1286,8 @@ fn run(
 #[test]
 fn a_failed_deployed_read_joins_its_owner_before_reopening_the_installation() {
     run("deployed failed read", FIRST_CLEAN, async |source| {
-        let copy = install(source)?;
-        rebind_in_child(&copy)?;
+        let mut copy = install(source)?;
+        rebind_in_child(&mut copy)?;
         let serving = Serving::start(&copy).await?;
         let original = kasumi_types::Error::new(
             kasumi_types::ErrorCode::AuditUnavailable,

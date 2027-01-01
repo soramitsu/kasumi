@@ -7,6 +7,8 @@ FILES = {
     'point': 'crates/kasumi-engine/src/point_read.rs', 'index': 'crates/kasumi-engine/src/index_source.rs',
     'records': 'crates/kasumi-engine/src/application_records.rs',
     'source': 'crates/kasumi-engine/src/application_source_reader.rs',
+    'selection': 'crates/kasumi-engine/src/application_sources.rs',
+    'documents': 'crates/kasumi-engine/src/document_store.rs',
     'service': 'crates/kasumi-engine/src/service.rs', 'types': 'crates/kasumi-types/src/lib.rs',
     'proto': 'crates/kasumi-client/proto/kasumi.proto',
 }
@@ -23,12 +25,28 @@ REVIEWED = {
     ('api', 'fn database'): 'cf9b24eccd1d4044d5a61c689e33c6ce919ad571e7e795bf1c14220ecb603e1f',
     ('point', 'fn get'): '12dadd0a87afd2b8c2ff89296e4f86c9eff1f1d74176f4bdbeb4724c59bc0fdc',
     ('point', 'fn owned'): '0c68f802af9f4a9f41955073538f6bbe2beef71e7f936c848373bd3edc114281',
-    ('point', 'fn read_native'): '4f8e29c12b11758b579a22751473fde9d0c6072236f69691952e49eef0d75da3',
-    ('point', 'fn read_document'): '29230127258c9fb21a091fb168d547f500bd65894b6232e3d0fde51135b8f609',
-    ('point', 'fn primary'): '49a36991f6a227bd1acecc606ad86a0939151118016a3b7fa80daf1ad86078fa',
+    # Get.selectPoint and the live branch of Get.fetch now share one worker.
+    # read_document still fetches archives and checks release on all three paths.
+    ('point', 'fn read_native'): '4810abcf58c3cb0c516dc863662f7c8e6c5a774f699756496edc71e46cee6b76',
+    ('point', 'fn read_document'): '1077735e8b5171982f49261161e1869f20f93e3d4bdd3773f3180bf7053dc832',
+    ('point', 'fn lookup_primary'): '9fd6062ccbe8ad682cb00433fcf07c1c4ccc2fa80e8df06f0960b87769171830',
+    ('point', 'fn retain_charge'): '78e4bf9c7651b5d8f99213ea5ec65c70612eb7362ba7e829bbaf8badac8533fa',
     ('records', 'fn resident'): '53ecb3ee866388ac1221cfb01f480db1a2b22a332399c477a71ff820d43cc520',
     ('records', 'fn snapshot_point'): 'dde754a9886c7663da7f4eb0385f04f7e8b14f3d6af8ceb94c564f462c7fa62b',
     ('source', 'fn primary_point'): 'ef14cad0326a4b17712960b40b49b7187cf185952c3d2171590d5bcb17c85504',
+    # Get.Collection.pinned can reuse the ordinary root verified on this
+    # selection. Every lookup still owns a checked reader of that exact cell.
+    ('selection', 'fn matches_primary_boundary'): 'af44e939d45c10f1b2c6a650a31d2b09f9ce0c2479c755fe2350925bae12fed9',
+    ('selection', 'fn cell_bytes'): 'eedb64bc07b8df6d3f4e3359cd0927092452d1cef129455a594054ecf6e8d5ec',
+    ('documents', 'fn with_directory_reader'): '0e364854aa0e129d38d4545507f13083de795109c3b1beb01b1a2f4bf4570218',
+    ('source', 'fn same_selection'): '3407f89a558b7c712316185e19da6d35c3ec7326bb4b949a0aed67658b334581',
+    ('source', 'fn open_selected_reader'): 'd22032a6844eb42876e5069eccf6659dde860f2891b81749afbb5e0b6165cb8a',
+    ('source', 'fn with_record_reader'): 'b72ca13b41ffc09827300d349991f1f452b9fe6b2301273673fa2aa7c6b07120',
+    ('source', 'fn with_fresh_record_reader'): 'eaf6df5d0e931dcb9840f3f5b2263756353cd2ee50538038a713eb760fa24cda',
+    ('source', 'fn current_primary_manifest'): 'f2dcac8cd09a4b83a901e2d8ccf4152afb7a2c56af8aaf84aa960527dd24a2ea',
+    ('source', 'fn with_current_primary'): '41ca475305385fa556d38036e0e568b6d9b7ee54fc89ec3f8a1fd525b736d031',
+    ('source', 'fn from_current'): 'aae4be1065e9fd84424f70b0b35b433c9384704e23628a2b4fa56d9f1fecda05',
+    ('source', 'fn root_at'): '6fa60199259b45525a09bfb824b71b4953cff86cf2f7fd7ae2e22e00a389c836',
     ('service', 'fn audit_result'): '3157945676f38877b729a9b706b22fcc7861c37dc3c4cfa0f431da876b0a4ecf',
     ('service', 'fn release'): 'f1f328b6a69843af2eaf7acc05bd3eccf76d8f43386691e606bfc4fb1a146841',
     ('service', 'fn release_event'): 'f89d7a405a7ac244da6adcb45a98878a5102213a837a208d5befc317a55440d1',
@@ -72,8 +90,18 @@ def generate():
     src = {k: read(p) for k, p in FILES.items()}
     for (file, decl), digest in REVIEWED.items():
         reviewed_body(src[file], decl, digest)
-    # The embedded shared handle uses the same registered read with a different materializer.
+    # Both the borrowed root and the manifest fallback require the same tenant.
+    seek(body(src['source'], 'fn root_at'), 'state.tenant.as_ref() != domain')
+    seek(body(src['source'], 'fn current_primary_manifest'), 'manifest.tenant == state.tenant.as_ref()')
     from mutation import exactly
+    # Only the absence of a directory permits fallback. Lookup errors and misses stand.
+    exactly(body(src['point'], 'fn resident('), """
+        let state = &generation.state;
+        let selected = state.collections.get(collection)
+            .ok_or_else(|| Error::new(ErrorCode::NotFound, "collection not found"))?;
+        PrimaryPoint::resident(selected, id, state.revision, generation.document_resolver())
+    """)
+    # The embedded shared handle uses the same registered read with a different materializer.
     exactly(body(src['point'], 'pub async fn get_shared('), """
         let result = self.read_document(context, collection, id, PointRead::shared).await;
         self.audit_result(context, result).await.map(|output| output.response)

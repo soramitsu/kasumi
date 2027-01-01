@@ -1,7 +1,7 @@
 //! Typed, bounded Control recovery observations. Each call uses the caller's
 //! current credential. Responses remain historical state and grant no phase
 //! authority; ambiguous operations retain their original semantic identity.
-use crate::{ClientError, KasumiClientConfig, encode, proto};
+use crate::{ClientError, KasumiClientConfig, proto};
 use kasumi_types::*;
 use tonic::transport::Channel;
 
@@ -14,21 +14,8 @@ impl KasumiRecoveryClient {
     pub(crate) fn set_deadline(&mut self, deadline: tokio::time::Instant) {
         self.deadline = Some(deadline);
     }
-    fn authorized<T>(
-        &self,
-        bearer: &str,
-        value: T,
-    ) -> std::result::Result<tonic::Request<T>, ClientError> {
-        crate::authorized_until(bearer, value, self.deadline)
-    }
     pub async fn connect(config: &KasumiClientConfig) -> std::result::Result<Self, ClientError> {
-        let channel = kasumi_transport::grpc_channel(
-            &config.endpoint,
-            &config.identity,
-            &config.trusted_ca_pem,
-            config.server_certificate_pins.clone(),
-        )
-        .await?;
+        let channel = config.channel().await?;
         Ok(Self {
             deadline: None,
             inner: proto::kasumi_recovery_control_client::KasumiRecoveryControlClient::new(channel)
@@ -73,11 +60,7 @@ impl KasumiRecoveryClient {
         bearer: &str,
         request: &RecoveryResume,
     ) -> std::result::Result<RecoveryRecord, ClientError> {
-        if !(1..=16).contains(&request.max_steps) {
-            return Err(
-                anyhow::anyhow!("recovery resume work limit is one to sixteen phases").into(),
-            );
-        }
+        validate_resume(request)?;
         let response = self
             .inner
             .resume(self.wire(bearer, request)?)
@@ -160,13 +143,16 @@ impl KasumiRecoveryClient {
         if staged_digest(value).map_err(anyhow::Error::from)?.1 > MAX_RECOVERY_RECORD_BYTES {
             return Err(ClientError::RequestTooLarge);
         }
-        self.authorized(
-            bearer,
-            proto::ControlJsonRequest {
-                request_json: encode(value)?,
-            },
-        )
+        crate::control_request(bearer, value, self.deadline)
     }
+}
+
+pub(crate) fn validate_resume(request: &RecoveryResume) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        (1..=16).contains(&request.max_steps),
+        "recovery resume work limit is one to sixteen phases"
+    );
+    Ok(())
 }
 
 fn decode<T: serde::de::DeserializeOwned>(

@@ -41,16 +41,7 @@ impl StorageAdmission for EffectAdmission {
         self.inner.owner_failed();
     }
 
-    fn quote_cache_memory(&self, bytes: u64) -> Result<crate::CacheMemoryQuote, AdmissionError> {
-        crate::cache_test::quote::<Self>(bytes)
-    }
-
-    fn reserve_cache_memory(
-        self: Arc<Self>,
-        bytes: u64,
-    ) -> Result<crate::CacheMemoryLease, AdmissionError> {
-        crate::cache_test::reserve(self, bytes)
-    }
+    crate::cache_test::cache_memory_methods!(crate::cache_test);
 }
 
 impl crate::cache_test::Provider for EffectAdmission {

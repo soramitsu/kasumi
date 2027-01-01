@@ -12,7 +12,7 @@ use crate::core::ResidentLease;
 use crate::core::{
     AdmittedValue, BackendCloseEntry, BackendCloseOutcome, BackendNativeDisposition, Core,
     CoreError, MAX_BATCH_BYTES, MAX_KEY_BYTES, MAX_VALUE_BYTES, NativeResidentLease, Operation,
-    ReadSnapshot, ScanDirection, StorageAdmission,
+    ReadSnapshot, ScanDirection, ScanLeaf, StorageAdmission,
 };
 use crate::core::{CacheWarmup, CacheWarmupStatus};
 use crate::group::SegmentGroupBackend;
@@ -1351,26 +1351,26 @@ impl ReadableDatabase for Database {
     }
 }
 
-fn check_table_type<K: TableCodec, V: TableCodec>(
+fn check_existing_type<K: TableCodec, V: TableCodec>(
     core: &Core,
     snapshot: &ReadSnapshot,
     definition: TableDefinition<K, V>,
 ) -> Result<(), TableError> {
     let name = definition.name();
-    if name == TABLE_TYPES || name.is_empty() || name.len() > 128 {
-        return Err(TableError::TypeMismatch(name.to_owned()));
-    }
-    if !snapshot.table_exists(name)? {
-        return Err(TableError::DoesNotExist(name.to_owned()));
-    }
-    if !snapshot.table_exists(TABLE_TYPES)? {
-        return Err(TableError::TypeMismatch(name.to_owned()));
-    }
-    let actual = core
-        .get_admitted(snapshot, TABLE_TYPES, name.as_bytes(), 2)?
-        .map(AdmittedValue::into_parts);
-    if actual.as_ref().map(|(bytes, _lease)| bytes.as_slice()) != Some(definition.tags().as_slice())
-    {
+    // get_admitted checks the marker and the row on this exact pin.
+    let actual = match core.get_admitted(snapshot, TABLE_TYPES, name.as_bytes(), 2) {
+        Ok(value) => value,
+        Err(error)
+            if matches!(
+                error.rejected_cause(),
+                Some(crate::CoreErrorCause::MissingTable)
+            ) =>
+        {
+            None
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if actual.as_ref().map(AdmittedValue::as_bytes) != Some(definition.tags().as_slice()) {
         return Err(TableError::TypeMismatch(name.to_owned()));
     }
     Ok(())
@@ -1639,11 +1639,18 @@ impl ReadTransaction {
         &self,
         definition: TableDefinition<K, V>,
     ) -> Result<ReadOnlyTable<K, V>, TableError> {
-        check_table_type(&self.inner.core, &self.snapshot, definition)?;
+        let name = definition.name();
+        if name == TABLE_TYPES || name.is_empty() || name.len() > 128 {
+            return Err(TableError::TypeMismatch(name.to_owned()));
+        }
+        if !self.snapshot.table_exists(name)? {
+            return Err(TableError::DoesNotExist(name.to_owned()));
+        }
+        check_existing_type(&self.inner.core, &self.snapshot, definition)?;
         Ok(ReadOnlyTable {
             inner: self.inner.clone(),
             snapshot: self.snapshot.clone(),
-            name: SharedTableName::new(&self.inner.core, definition.name())?,
+            name: SharedTableName::new(&self.inner.core, name)?,
             _codec: PhantomData,
         })
     }
@@ -1654,7 +1661,7 @@ impl ReadTransaction {
         &self,
         max_value_bytes: usize,
     ) -> Result<crate::PreparedPointRead, CoreError> {
-        self.inner.core.prepare_point_read(max_value_bytes)
+        self.snapshot.prepare_point_read(max_value_bytes)
     }
 
     pub fn point_length_prepared(
@@ -1689,6 +1696,18 @@ impl ReadTransaction {
         self.inner
             .core
             .get_admitted(&self.snapshot, table, key, max_value_bytes)
+    }
+
+    /// The retained reader has already read this table through this pin.
+    pub(crate) fn get_bytes_in_open_table(
+        &self,
+        table: &str,
+        key: &[u8],
+        max_value_bytes: usize,
+    ) -> Result<Option<AdmittedValue>, CoreError> {
+        self.inner
+            .core
+            .get_in_open_table(&self.snapshot, table, key, max_value_bytes)
     }
 
     pub fn key_exists(&self, table: &str, key: &[u8]) -> Result<bool, CoreError> {
@@ -1802,6 +1821,10 @@ struct Discarded {
 }
 
 struct Pending {
+    // The writer owns one immutable snapshot. Existing table types cannot be
+    // staged or removed. Keep one successful check inline in PendingBacking's
+    // charge, independent of the page cache and of any returned table handle.
+    checked: Option<(&'static str, [u8; 2])>,
     created: BTreeMap<SharedTableName, [u8; 2]>,
     writes: StagedRows,
     credit: StagingCredit,
@@ -1864,6 +1887,7 @@ impl Drop for SharedPending {
 impl Pending {
     fn new(writer: WriterLease) -> Self {
         Self {
+            checked: None,
             created: BTreeMap::new(),
             writes: BTreeMap::new(),
             credit: StagingCredit::default(),
@@ -2039,13 +2063,19 @@ impl WriteTransaction {
                 .as_ref()
                 .ok_or(CoreError::new(crate::CoreErrorCause::Closed))?;
             self.inner.core.check_read_owner()?;
-            let create = if let Some(tags) = pending.created.get(name) {
+            let checked = pending.checked.filter(|(table, _)| *table == name);
+            let create = if let Some(tags) = pending
+                .created
+                .get(name)
+                .or_else(|| checked.as_ref().map(|(_, tags)| tags))
+            {
                 if *tags != definition.tags() {
                     return Err(TableError::TypeMismatch(name.to_string()));
                 }
                 None
             } else if snapshot.table_exists(name)? {
-                check_table_type(&self.inner.core, snapshot, definition)?;
+                check_existing_type(&self.inner.core, snapshot, definition)?;
+                pending.checked = Some((name, definition.tags()));
                 None
             } else {
                 // Its creation and type row; the batch's first creation also
@@ -2304,13 +2334,13 @@ impl<K: TableCodec, V: TableCodec> Table<K, V> {
 
     pub fn get(&self, key: K::Input<'_>) -> Result<Option<AccessGuard<V>>, TableError> {
         check_key_bound::<K>(key)?;
-        self.step(|| {
-            K::with_encoded(key, |key| {
-                current_bytes(&self.inner, &self.snapshot, &self.staged, &self.name, key)
-            })?
+        self.step(|| K::with_encoded(key, |key| self.current_value(key)))
+    }
+
+    fn current_value(&self, key: &[u8]) -> Result<Option<AccessGuard<V>>, TableError> {
+        current_bytes(&self.inner, &self.snapshot, &self.staged, &self.name, key)?
             .map(|parts| AccessGuard::decode_parts(parts, &self.snapshot))
             .transpose()
-        })
     }
 
     pub fn insert(
@@ -2320,20 +2350,31 @@ impl<K: TableCodec, V: TableCodec> Table<K, V> {
     ) -> Result<Option<AccessGuard<V>>, TableError> {
         check_key_bound::<K>(key)?;
         check_value_bound::<V>(value)?;
+        self.stage_and_return_old(key, Some(value))
+    }
+
+    pub fn remove(&mut self, key: K::Input<'_>) -> Result<Option<AccessGuard<V>>, TableError> {
+        check_key_bound::<K>(key)?;
+        self.stage_and_return_old(key, None)
+    }
+
+    fn stage_and_return_old(
+        &mut self,
+        key: K::Input<'_>,
+        value: Option<V::Input<'_>>,
+    ) -> Result<Option<AccessGuard<V>>, TableError> {
         self.step(|| {
-            let charge = staged_row_charge(K::encoded_len(key), V::encoded_len(value))?;
+            let charge = staged_row_charge(K::encoded_len(key), value.map_or(0, V::encoded_len))?;
             {
                 let mut pending = lock(&self.staged);
                 pending.ensure_active()?;
                 pending.reserve_row(&self.inner.core, &self.name, charge)?;
             }
             let key = K::encode(key);
-            let old = current_bytes(&self.inner, &self.snapshot, &self.staged, &self.name, &key)?
-                .map(|parts| AccessGuard::decode_parts(parts, &self.snapshot))
-                .transpose()?;
+            let old = self.current_value(&key)?;
             let mut pending = lock(&self.staged);
             pending.ensure_active()?;
-            pending.stage(&self.name, key, Some(V::encode(value)));
+            pending.stage(&self.name, key, value.map(V::encode));
             Ok(old)
         })
     }
@@ -2343,48 +2384,28 @@ impl<K: TableCodec, V: TableCodec> Table<K, V> {
     pub fn put(&mut self, key: K::Input<'_>, value: V::Input<'_>) -> Result<(), TableError> {
         check_key_bound::<K>(key)?;
         check_value_bound::<V>(value)?;
-        self.step(|| {
-            let charge = staged_row_charge(K::encoded_len(key), V::encoded_len(value))?;
-            self.inner.core.check_read_owner()?;
-            let mut pending = lock(&self.staged);
-            pending.ensure_active()?;
-            pending.reserve_row(&self.inner.core, &self.name, charge)?;
-            pending.stage(&self.name, K::encode(key), Some(V::encode(value)));
-            Ok(())
-        })
-    }
-
-    pub fn remove(&mut self, key: K::Input<'_>) -> Result<Option<AccessGuard<V>>, TableError> {
-        check_key_bound::<K>(key)?;
-        self.step(|| {
-            let charge = staged_row_charge(K::encoded_len(key), 0)?;
-            {
-                let mut pending = lock(&self.staged);
-                pending.ensure_active()?;
-                pending.reserve_row(&self.inner.core, &self.name, charge)?;
-            }
-            let key = K::encode(key);
-            let old = current_bytes(&self.inner, &self.snapshot, &self.staged, &self.name, &key)?
-                .map(|parts| AccessGuard::decode_parts(parts, &self.snapshot))
-                .transpose()?;
-            let mut pending = lock(&self.staged);
-            pending.ensure_active()?;
-            pending.stage(&self.name, key, None);
-            Ok(old)
-        })
+        self.stage_without_read(key, Some(value))
     }
 
     /// Stage a tombstone without reading or admitting the prior value. This
     /// is idempotent for an absent key; the caller does not receive old bytes.
     pub fn delete_key(&mut self, key: K::Input<'_>) -> Result<(), TableError> {
         check_key_bound::<K>(key)?;
+        self.stage_without_read(key, None)
+    }
+
+    fn stage_without_read(
+        &mut self,
+        key: K::Input<'_>,
+        value: Option<V::Input<'_>>,
+    ) -> Result<(), TableError> {
         self.step(|| {
-            let charge = staged_row_charge(K::encoded_len(key), 0)?;
+            let charge = staged_row_charge(K::encoded_len(key), value.map_or(0, V::encoded_len))?;
             self.inner.core.check_read_owner()?;
             let mut pending = lock(&self.staged);
             pending.ensure_active()?;
             pending.reserve_row(&self.inner.core, &self.name, charge)?;
-            pending.stage(&self.name, K::encode(key), None);
+            pending.stage(&self.name, K::encode(key), value.map(V::encode));
             Ok(())
         })
     }
@@ -2511,7 +2532,7 @@ pub struct TableRange<K: TableCodec, V: TableCodec> {
     snapshot: SnapshotHandle,
     staged: Option<SharedPending>,
     table: SharedTableName,
-    reverse: Vec<crate::directory::ReverseLeafCursor>,
+    cursor: RangeCursor,
     start: OwnedKeyBytes,
     start_exclusive: bool,
     end: Bound<OwnedKeyBytes>,
@@ -2520,6 +2541,12 @@ pub struct TableRange<K: TableCodec, V: TableCodec> {
     after: Option<OwnedKeyBytes>,
     done: bool,
     _codec: PhantomData<fn() -> (K, V)>,
+}
+
+enum RangeCursor {
+    Forward(Option<crate::directory::ForwardLeafCursor>),
+    Reverse(Vec<crate::directory::ReverseLeafCursor>),
+    Seek,
 }
 
 // Continuations own only their admitted bytes and original opaque grant. Vec
@@ -2568,8 +2595,8 @@ impl<K: TableCodec, V: TableCodec> TableRange<K, V> {
         }
         inner.core.check_read_owner()?;
         let stream_reverse = staged.is_none() && direction == ScanDirection::Descending;
-        // At most one read-only cursor, kept out of every forward iterator's
-        // inline layout. The start grant owns its slot until the Vec drops.
+        // The start grant owns the reverse cursor's slot until the Vec drops.
+        // A forward cursor admits its workspace lazily on the first step.
         let cursor_charge = if stream_reverse {
             size_of::<crate::directory::ReverseLeafCursor>() + 64
         } else {
@@ -2601,8 +2628,10 @@ impl<K: TableCodec, V: TableCodec> TableRange<K, V> {
             Excluded(end) => start.bytes >= end.bytes,
             Unbounded => false,
         };
-        let mut reverse = Vec::new();
-        if stream_reverse && !done {
+        let cursor = if staged.is_some() || done {
+            RangeCursor::Seek
+        } else if stream_reverse {
+            let mut reverse = Vec::new();
             reverse
                 .try_reserve_exact(1)
                 .map_err(|_| CoreError::new(crate::CoreErrorCause::CapacityDenied))?;
@@ -2619,13 +2648,16 @@ impl<K: TableCodec, V: TableCodec> TableRange<K, V> {
                 lower,
                 end.as_ref().map(OwnedKeyBytes::as_bytes),
             )?);
-        }
+            RangeCursor::Reverse(reverse)
+        } else {
+            RangeCursor::Forward(None)
+        };
         Ok(Self {
             inner,
             snapshot,
             staged,
             table,
-            reverse,
+            cursor,
             start,
             start_exclusive,
             end,
@@ -2662,24 +2694,67 @@ impl<K: TableCodec, V: TableCodec> TableRange<K, V> {
         Ok(())
     }
 
+    fn next_snapshot_row(&mut self) -> Result<Option<OwnedByteRow>, TableError> {
+        let lower = if self.start_exclusive {
+            Bound::Excluded(self.start.as_bytes())
+        } else {
+            Bound::Included(self.start.as_bytes())
+        };
+        let upper = self.end.as_ref().map(OwnedKeyBytes::as_bytes);
+        let next = |leaf| {
+            self.snapshot
+                .next_in_leaf(&self.table, lower, upper, MAX_TABLE_VALUE_BYTES, leaf)
+        };
+        match &mut self.cursor {
+            RangeCursor::Reverse(leaves) => return Ok(next(ScanLeaf::Descending(&mut leaves[0]))?),
+            RangeCursor::Forward(slot) => match next(ScanLeaf::Ascending(slot)) {
+                Ok(Some((key, value))) => {
+                    // Save the last successful key for a pressure fallback.
+                    // Fixed-width keys can reuse the exact admitted backing.
+                    let bytes = key.as_bytes();
+                    if let Some(after) = &mut self.after
+                        && after.bytes.len() == bytes.len()
+                    {
+                        after.bytes.copy_from_slice(bytes);
+                    } else if let Err(error) = self.advance(bytes) {
+                        if !error.is_capacity_denied() {
+                            return Err(error);
+                        }
+                        self.cursor = RangeCursor::Seek;
+                        self.advance(bytes)?;
+                    }
+                    return Ok(Some((key, value)));
+                }
+                Ok(None) => return Ok(None),
+                Err(error) if error.is_capacity_denied() => {
+                    // A seek releases traversal workspace before admitting the
+                    // value. Drop the optional leaf and resume strictly after
+                    // the last row delivered to the caller.
+                    self.cursor = RangeCursor::Seek;
+                }
+                Err(error) => return Err(error.into()),
+            },
+            RangeCursor::Seek => {}
+        }
+        let (lower, upper) = self.bounds();
+        let row = self.snapshot.seek_admitted(
+            &self.table,
+            lower,
+            upper,
+            self.direction,
+            MAX_TABLE_VALUE_BYTES,
+        )?;
+        if let Some((key, _)) = &row {
+            self.advance(key.as_bytes())?;
+        }
+        Ok(row)
+    }
+
     fn next_entry(&mut self) -> Result<Option<TableRow<K, V>>, TableError> {
         loop {
             self.inner.core.check_read_owner()?;
-            if let Some(leaf) = self.reverse.first_mut() {
-                let lower = if self.start_exclusive {
-                    Bound::Excluded(self.start.as_bytes())
-                } else {
-                    Bound::Included(self.start.as_bytes())
-                };
-                let upper = self.end.as_ref().map(OwnedKeyBytes::as_bytes);
-                let Some((key, value)) = self.snapshot.next_descending(
-                    &self.table,
-                    lower,
-                    upper,
-                    MAX_TABLE_VALUE_BYTES,
-                    leaf,
-                )?
-                else {
+            if self.staged.is_none() && !self.prefix_only {
+                let Some((key, value)) = self.next_snapshot_row()? else {
                     return Ok(None);
                 };
                 return Ok(Some((
@@ -2688,23 +2763,6 @@ impl<K: TableCodec, V: TableCodec> TableRange<K, V> {
                 )));
             }
             let (lower, upper) = self.bounds();
-            if self.staged.is_none() && !self.prefix_only {
-                let Some((key, value)) = self.snapshot.seek_admitted(
-                    &self.table,
-                    lower,
-                    upper,
-                    self.direction,
-                    MAX_TABLE_VALUE_BYTES,
-                )?
-                else {
-                    return Ok(None);
-                };
-                self.advance(key.as_bytes())?;
-                return Ok(Some((
-                    AccessGuard::decode_admitted(key, &self.snapshot)?,
-                    AccessGuard::decode_admitted(value, &self.snapshot)?,
-                )));
-            }
             let new_table = self
                 .staged
                 .as_ref()
@@ -2790,7 +2848,11 @@ impl<K: TableCodec, V: TableCodec> Iterator for TableRange<K, V> {
         if self.done {
             return None;
         }
-        match self.next_entry() {
+        let entry = self.next_entry();
+        if !matches!(entry, Ok(Some(_))) && matches!(self.cursor, RangeCursor::Forward(_)) {
+            self.cursor = RangeCursor::Seek;
+        }
+        match entry {
             Ok(Some(row)) => Some(Ok(row)),
             Ok(None) => {
                 self.done = true;
@@ -2813,6 +2875,7 @@ impl<K: TableCodec, V: TableCodec> Iterator for TableRange<K, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache_test::UnlimitedAdmission;
     use crate::group::{FaultTiming, GroupFile, GroupOp, InMemoryGroup};
     use crate::root::{ROOT_SLOT_BYTES, RootSlot};
     use std::ffi::OsStr;
@@ -2822,6 +2885,11 @@ mod tests {
 
     const BYTES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("records");
     const INTEGERS: TableDefinition<u64, u64> = TableDefinition::new("records");
+
+    mod forward {
+        use super::*;
+        include!("table_forward_tests.rs");
+    }
 
     struct UnprovedCloseBackend {
         inner: InMemoryGroup,
@@ -2898,7 +2966,7 @@ mod tests {
     #[test]
     fn unproved_consuming_close_never_drops_its_backend_implicitly() {
         let drops = Arc::new(AtomicUsize::new(0));
-        let database = Database::builder(Arc::new(AllowAll), GROUP, CacheConfig::default())
+        let database = builder()
             .create_with_backend(UnprovedCloseBackend {
                 inner: InMemoryGroup::new(),
                 drops: drops.clone(),
@@ -2953,81 +3021,9 @@ mod tests {
             self.failed.store(true, Ordering::Release);
         }
 
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
+        crate::cache_test::cache_memory_methods!(crate::cache_test);
     }
-    impl crate::cache_test::Provider for FailableAdmission {
-        fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
-            let _ = first;
-            let _ = bytes;
-            Ok(())
-        }
-        fn release_cache(&self, bytes: u64, last: bool) {
-            let _ = (bytes, last);
-        }
-    }
-
-    struct AllowAll;
-
-    impl StorageAdmission for AllowAll {
-        fn check_owner(&self) -> Result<(), crate::core::OwnerFailed> {
-            Ok(())
-        }
-
-        fn reserve_workspace(
-            &self,
-            _bytes: u64,
-        ) -> Result<Box<dyn ResidentLease>, crate::core::AdmissionError> {
-            Ok(Box::new(()))
-        }
-
-        fn reserve_growth(
-            &self,
-            _current: u64,
-            _requested: u64,
-        ) -> Result<(), crate::core::AdmissionError> {
-            Ok(())
-        }
-
-        fn settle_growth(&self, _actual: u64) -> Result<(), crate::core::OwnerFailed> {
-            Ok(())
-        }
-
-        fn owner_failed(&self) {}
-
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
-    }
-    impl crate::cache_test::Provider for AllowAll {
-        fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
-            let _ = first;
-            let _ = bytes;
-            Ok(())
-        }
-        fn release_cache(&self, bytes: u64, last: bool) {
-            let _ = (bytes, last);
-        }
-    }
+    impl crate::cache_test::Provider for FailableAdmission {}
 
     struct WorkspaceCeiling {
         limit: AtomicU64,
@@ -3070,18 +3066,7 @@ mod tests {
 
         fn owner_failed(&self) {}
 
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
+        crate::cache_test::cache_memory_methods!(crate::cache_test);
     }
     impl crate::cache_test::Provider for WorkspaceCeiling {
         fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
@@ -3092,15 +3077,86 @@ mod tests {
                 Ok(())
             }
         }
-        fn release_cache(&self, bytes: u64, last: bool) {
-            let _ = (bytes, last);
-        }
+    }
+
+    fn builder() -> Builder {
+        Database::builder(Arc::new(UnlimitedAdmission), GROUP, CacheConfig::default())
     }
 
     fn database(backend: InMemoryGroup) -> Database {
-        Database::builder(Arc::new(AllowAll), GROUP, CacheConfig::default())
-            .create_with_backend(backend)
+        builder().create_with_backend(backend).unwrap()
+    }
+
+    #[test]
+    fn opening_an_existing_table_checks_each_marker_once_and_reads_the_tags() {
+        let db = database(InMemoryGroup::new());
+        let write = db.begin_write().unwrap();
+        write.open_table(BYTES).unwrap();
+        write.commit().unwrap();
+        let write = db.begin_write().unwrap();
+        let before = db.cache_stats().unwrap().uncached_loads;
+        write.open_table(BYTES).unwrap();
+        // One table marker, the shared type marker/row leaf, and its value.
+        assert_eq!(db.cache_stats().unwrap().uncached_loads - before, 3);
+        assert!(matches!(
+            write.open_table(INTEGERS),
+            Err(TableError::TypeMismatch(_))
+        ));
+    }
+
+    #[test]
+    fn table_without_a_type_catalog_still_fails_as_a_type_mismatch() {
+        let db = database(InMemoryGroup::new());
+        db.inner
+            .core
+            .commit(&[Operation::create_table(BYTES.name())])
+            .unwrap();
+        assert!(matches!(
+            db.begin_read().unwrap().open_table(BYTES),
+            Err(TableError::TypeMismatch(_))
+        ));
+        assert!(matches!(
+            db.begin_write().unwrap().open_table(BYTES),
+            Err(TableError::TypeMismatch(_))
+        ));
+    }
+
+    #[test]
+    fn writer_reuses_only_a_validated_type_from_its_own_snapshot() {
+        let admission = Arc::new(FailableAdmission::default());
+        let db = Database::builder(admission.clone(), GROUP, CacheConfig::default())
+            .create_with_backend(InMemoryGroup::new())
+            .unwrap();
+        let create = db.begin_write().unwrap();
+        create.open_table(BYTES).unwrap();
+        create.commit().unwrap();
+
+        let write = db.begin_write().unwrap();
+        let before = db.cache_stats().unwrap().loads;
+        write.open_table(BYTES).unwrap();
+        let checked = db.cache_stats().unwrap().loads;
+        assert!(checked > before);
+        assert!(matches!(
+            write.open_table(INTEGERS),
+            Err(TableError::TypeMismatch(_))
+        ));
+        write
+            .open_table(BYTES)
             .unwrap()
+            .put(b"key", b"value")
+            .unwrap();
+        assert_eq!(db.cache_stats().unwrap().loads, checked);
+        write.commit().unwrap();
+
+        let next = db.begin_write().unwrap();
+        let before = db.cache_stats().unwrap().loads;
+        next.open_table(BYTES).unwrap();
+        assert!(db.cache_stats().unwrap().loads > before);
+        admission.failed.store(true, Ordering::Release);
+        assert!(matches!(
+            next.open_table(BYTES),
+            Err(TableError::Storage(_))
+        ));
     }
 
     #[test]
@@ -3410,9 +3466,7 @@ mod tests {
                 (GroupOp::RootSync, 1, FaultTiming::AfterEffect, true),
             ] {
                 let backend = InMemoryGroup::new();
-                let database = Database::builder(Arc::new(AllowAll), GROUP, CacheConfig::default())
-                    .create_with_backend(backend.clone())
-                    .unwrap();
+                let database = database(backend.clone());
                 let write = database.begin_write().unwrap();
                 write
                     .open_table(BYTES)
@@ -3440,9 +3494,7 @@ mod tests {
                     "{operation:?} {nth} {timing:?}: {error:?}"
                 );
                 assert!(database.inner.core.is_fenced());
-                let reopened = Database::builder(Arc::new(AllowAll), GROUP, CacheConfig::default())
-                    .open_with_backend(backend.crash())
-                    .unwrap();
+                let reopened = builder().open_with_backend(backend.crash()).unwrap();
                 let read = reopened.begin_read().unwrap();
                 let table = read.open_table(BYTES).unwrap();
                 assert_eq!(
@@ -3557,9 +3609,7 @@ mod tests {
         write.commit().unwrap();
         first.close().unwrap();
 
-        let reopened = Database::builder(Arc::new(AllowAll), GROUP, CacheConfig::default())
-            .open_with_backend(backend.crash())
-            .unwrap();
+        let reopened = builder().open_with_backend(backend.crash()).unwrap();
         let read = reopened.begin_read().unwrap();
         assert!(matches!(
             read.open_table(BYTES),
@@ -3624,9 +3674,7 @@ mod tests {
         write.commit().unwrap();
         first.close().unwrap();
 
-        let reopened = Database::builder(Arc::new(AllowAll), GROUP, CacheConfig::default())
-            .open_with_backend(backend.crash())
-            .unwrap();
+        let reopened = builder().open_with_backend(backend.crash()).unwrap();
         let read = reopened.begin_read().unwrap();
         let base = read.open_table(INTEGERS).unwrap();
         let pairs = |rows: TableRange<u64, u64>| {

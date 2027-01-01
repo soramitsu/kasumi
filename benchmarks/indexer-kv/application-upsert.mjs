@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {fileSha256, footprint, hashRow, livePages} from './checks.mjs';
 import {durableRocksWriter} from './rocks-durable.mjs';
 
 function loadSync(trial, dep) {
@@ -12,16 +13,11 @@ function loadSync(trial, dep) {
   const headers = process.env.NODE_INCLUDE || path.resolve(path.dirname(process.execPath), '../include/node');
   if (!process.env.INDEXER_KV_SYNC) execFileSync(process.env.CC || 'cc', ['-O2','-shared','-fPIC',...(process.platform === 'darwin' ? ['-undefined','dynamic_lookup'] : []),
     '-I',headers,fileURLToPath(new URL('./sync.c', import.meta.url)), '-o',out]);
-  return {syncFile:dep(out), digest:createHash('sha256').update(fs.readFileSync(out)).digest('hex')};
+  return {syncFile:dep(out), digest:fileSha256(out)};
 }
 
 function allocated(directory) {
-  let bytes = 0;
-  for (const name of fs.readdirSync(directory, {recursive:true})) {
-    const stat = fs.lstatSync(path.join(directory, name));
-    if (stat.isFile()) bytes += stat.blocks * 512;
-  }
-  return bytes;
+  return footprint(directory, {ignoreNonFiles: true}).allocated;
 }
 
 function stageTransactions(db, reads, encoder, toBufferKey, unpack, receipts) {
@@ -74,9 +70,8 @@ function stageTransactions(db, reads, encoder, toBufferKey, unpack, receipts) {
 function verifyRaw(rocks, live, expected, unpack) {
   const hash = createHash('sha256');
   const cursor = rocks.getRange()[Symbol.iterator]();
-  let start, rows = 0, payloads = 0;
-  do {
-    const page = live.range({start, startExclusive:start !== undefined, limit:256});
+  let rows = 0, payloads = 0;
+  for (const page of livePages(live, {start:undefined, startExclusive:false})) {
     for (const row of page) {
       const reference = cursor.next();
       assert(!reference.done && row.key.equals(reference.value.key), 'physical key mismatch');
@@ -88,15 +83,10 @@ function verifyRaw(rocks, live, expected, unpack) {
         assert.deepEqual(unpack(row.value), unpack(fixtureValue), 'application value differs from fixture');
         payloads++;
       }
-      for (const bytes of [row.key, row.value]) {
-        const length = Buffer.allocUnsafe(4);
-        length.writeUInt32BE(bytes.length);
-        hash.update(length).update(bytes);
-      }
+      hashRow(hash, row.key, row.value);
       rows++;
     }
-    start = page.length === 256 ? page.at(-1).key : undefined;
-  } while (start !== undefined);
+  }
   assert(cursor.next().done, 'extra Rocks rows');
   assert.equal(payloads, expected.size);
   return {physical_rows:rows, fixture_rows:payloads, state_sha256:hash.digest('hex')};

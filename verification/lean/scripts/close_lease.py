@@ -32,9 +32,11 @@ def generate():
       .parse().map_err(|_| ClientError::Authorization)?; authorization.set_sensitive(true);
       request.metadata_mut().insert("authorization",authorization); Ok(request)''')
     c.done()
-    exact(body(client, 'impl KasumiClient'), 'fn authorized<T>', '''
+    exact(body(client, 'impl KasumiClient'), 'fn authorized<T>',
+          'authorized_until(bearer, value, self.deadline)')
+    exact(client, 'fn authorized_until<T>', '''
         let mut request = authorized(bearer, value)?;
-        if let Some(deadline) = self.deadline {
+        if let Some(deadline) = deadline {
           let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
           if remaining.is_zero() { return Err(tonic::Status::deadline_exceeded("native operation deadline elapsed").into(),); }
           request.set_timeout(remaining); } Ok(request)''')

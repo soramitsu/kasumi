@@ -290,6 +290,21 @@ pub enum BoundedReadError {
     Storage(StorageError),
 }
 
+impl BoundedReadError {
+    fn from_storage(error: CoreError) -> Self {
+        Self::Storage(error.into())
+    }
+
+    // Only reads that fetch a value translate native input rejections into
+    // a bound failure. Metadata and workspace operations keep the cause.
+    fn from_value_read(error: CoreError) -> Self {
+        match error.rejected_cause() {
+            Some(crate::CoreErrorCause::InvalidInput(_)) => Self::BoundExceeded,
+            _ => Self::from_storage(error),
+        }
+    }
+}
+
 impl fmt::Display for BoundedReadError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -310,6 +325,9 @@ pub struct BoundedReadRow {
 
 #[must_use]
 pub struct RetainedReadTransaction {
+    // This reader never changes its pin. Remember only a static table name,
+    // never a page or row. A fork or a later snapshot starts unverified.
+    verified_table: OnceLock<&'static str>,
     retirement_observer: Option<crate::tables::read_retirement::ReadRetirementObserver>,
     native_retirement: Attempt<StorageError>,
     transaction: Option<ReadTransaction>,
@@ -350,6 +368,7 @@ impl ReadCloseReport<'_> {
 impl ReadTransaction {
     pub fn retain(self) -> RetainedReadTransaction {
         RetainedReadTransaction {
+            verified_table: OnceLock::new(),
             retirement_observer: None,
             native_retirement: Attempt::Pending,
             transaction: Some(self),
@@ -450,14 +469,8 @@ impl RetainedReadTransaction {
     /// owner's mutable close; an enclosing registered reader must preserve
     /// that serialization while installing its child before invoking fork.
     pub fn fork(&self) -> Result<Self, ReadAcquisitionFailure> {
-        if self.settlement != ReadCloseSettlement::Open {
-            return Err(ReadAcquisitionFailure::unproven(
-                StorageError::DatabaseClosed.into(),
-            ));
-        }
-        self.transaction
-            .as_ref()
-            .ok_or_else(|| ReadAcquisitionFailure::unproven(StorageError::DatabaseClosed.into()))?
+        self.readable()
+            .map_err(|_| ReadAcquisitionFailure::unproven(StorageError::DatabaseClosed.into()))?
             .fork()
             .map(ReadTransaction::retain)
             .map_err(ReadAcquisitionFailure::after_native_return)
@@ -475,22 +488,26 @@ impl RetainedReadTransaction {
         self.transaction.as_ref().ok_or(BoundedReadError::Closed)
     }
 
-    fn table_name(
+    const MAX_READ_KEY_BYTES: usize = 8192;
+
+    // Check the retained facade's limits before consulting the reader or the core.
+    fn check_bounds(
         definition: TableDefinition<&[u8], &[u8]>,
+        key: &[u8],
+        max_value_bytes: usize,
     ) -> Result<&'static str, BoundedReadError> {
-        let name = definition.name();
-        if name.len() > 128 {
-            Err(BoundedReadError::BoundExceeded)
-        } else {
-            Ok(name)
+        let table = definition.name();
+        if table.len() > 128 || key.len() > Self::MAX_READ_KEY_BYTES || max_value_bytes > 64 << 20 {
+            return Err(BoundedReadError::BoundExceeded);
         }
+        Ok(table)
     }
 
     pub fn check_bytes_table(
         &self,
         definition: TableDefinition<&[u8], &[u8]>,
     ) -> Result<(), BoundedReadError> {
-        Self::table_name(definition)?;
+        Self::check_bounds(definition, &[], 0)?;
         self.readable()?
             .open_table(definition)
             .map_err(BoundedReadError::Table)?;
@@ -504,23 +521,20 @@ impl RetainedReadTransaction {
         key: &[u8],
         max_value_bytes: usize,
     ) -> Result<Option<AdmittedValue>, BoundedReadError> {
-        let table = Self::table_name(definition)?;
-        if key.len() > 8192 || max_value_bytes > 64 << 20 {
-            return Err(BoundedReadError::BoundExceeded);
-        }
-        self.readable()?
-            .get_bytes(table, key, max_value_bytes)
-            .map_err(|error| match error {
-                error
-                    if matches!(
-                        error.rejected_cause(),
-                        Some(crate::CoreErrorCause::InvalidInput(_))
-                    ) =>
-                {
-                    BoundedReadError::BoundExceeded
-                }
-                other => BoundedReadError::Storage(other.into()),
-            })
+        let table = Self::check_bounds(definition, key, max_value_bytes)?;
+        let reader = self.readable()?;
+        let result = if self.verified_table.get().copied() == Some(table) {
+            reader.get_bytes_in_open_table(table, key, max_value_bytes)
+        } else {
+            let result = reader.get_bytes(table, key, max_value_bytes);
+            if result.is_ok() {
+                // A missing row also proves that the table exists. A
+                // missing table or a refused read never creates a proof.
+                let _ = self.verified_table.set(table);
+            }
+            result
+        };
+        result.map_err(BoundedReadError::from_value_read)
     }
 
     pub fn prepare_point_read(
@@ -529,7 +543,7 @@ impl RetainedReadTransaction {
     ) -> Result<crate::PreparedPointRead, BoundedReadError> {
         self.readable()?
             .prepare_point_read(max_value_bytes)
-            .map_err(|error| BoundedReadError::Storage(error.into()))
+            .map_err(BoundedReadError::from_storage)
     }
 
     pub fn point_length_prepared(
@@ -538,13 +552,10 @@ impl RetainedReadTransaction {
         key: &[u8],
         workspace: &mut crate::PreparedPointRead,
     ) -> Result<Option<usize>, BoundedReadError> {
-        let table = Self::table_name(definition)?;
-        if key.len() > 8192 {
-            return Err(BoundedReadError::BoundExceeded);
-        }
+        let table = Self::check_bounds(definition, key, 0)?;
         self.readable()?
             .point_length_prepared(table, key, workspace)
-            .map_err(|error| BoundedReadError::Storage(error.into()))
+            .map_err(BoundedReadError::from_storage)
     }
 
     pub fn get_bytes_prepared<'workspace>(
@@ -554,23 +565,10 @@ impl RetainedReadTransaction {
         max_value_bytes: usize,
         workspace: &'workspace mut crate::PreparedPointRead,
     ) -> Result<Option<&'workspace [u8]>, BoundedReadError> {
-        let table = Self::table_name(definition)?;
-        if key.len() > 8192 || max_value_bytes > 64 << 20 {
-            return Err(BoundedReadError::BoundExceeded);
-        }
+        let table = Self::check_bounds(definition, key, max_value_bytes)?;
         self.readable()?
             .get_bytes_prepared(table, key, max_value_bytes, workspace)
-            .map_err(|error| match error {
-                error
-                    if matches!(
-                        error.rejected_cause(),
-                        Some(crate::CoreErrorCause::InvalidInput(_))
-                    ) =>
-                {
-                    BoundedReadError::BoundExceeded
-                }
-                other => BoundedReadError::Storage(other.into()),
-            })
+            .map_err(BoundedReadError::from_value_read)
     }
 
     /// Consult the pinned disk root without materializing a value or exposing a
@@ -580,13 +578,10 @@ impl RetainedReadTransaction {
         definition: TableDefinition<&[u8], &[u8]>,
         key: &[u8],
     ) -> Result<bool, BoundedReadError> {
-        let table = Self::table_name(definition)?;
-        if key.len() > 8192 {
-            return Err(BoundedReadError::BoundExceeded);
-        }
+        let table = Self::check_bounds(definition, key, 0)?;
         self.readable()?
             .key_exists(table, key)
-            .map_err(|error| BoundedReadError::Storage(error.into()))
+            .map_err(BoundedReadError::from_storage)
     }
 
     pub fn prefix_exists(
@@ -594,13 +589,10 @@ impl RetainedReadTransaction {
         definition: TableDefinition<&[u8], &[u8]>,
         prefix: &[u8],
     ) -> Result<bool, BoundedReadError> {
-        let table = Self::table_name(definition)?;
-        if prefix.len() > 8192 {
-            return Err(BoundedReadError::BoundExceeded);
-        }
+        let table = Self::check_bounds(definition, prefix, 0)?;
         self.readable()?
             .prefix_exists(table, prefix)
-            .map_err(|error| BoundedReadError::Storage(error.into()))
+            .map_err(BoundedReadError::from_storage)
     }
 
     /// Both returned byte strings retain their resident admissions.
@@ -611,27 +603,15 @@ impl RetainedReadTransaction {
         after: Option<&[u8]>,
         max_value_bytes: usize,
     ) -> Result<Option<BoundedReadRow>, BoundedReadError> {
-        let table = Self::table_name(definition)?;
-        if prefix.len() > 8192
-            || after.is_some_and(|key| key.len() > 8192 || !key.starts_with(prefix))
-            || max_value_bytes > 64 << 20
+        let table = Self::check_bounds(definition, prefix, max_value_bytes)?;
+        if after.is_some_and(|key| key.len() > Self::MAX_READ_KEY_BYTES || !key.starts_with(prefix))
         {
             return Err(BoundedReadError::BoundExceeded);
         }
         self.readable()?
             .next_bytes(table, prefix, after, max_value_bytes)
             .map(|row| row.map(|(key, value)| BoundedReadRow { key, value }))
-            .map_err(|error| match error {
-                error
-                    if matches!(
-                        error.rejected_cause(),
-                        Some(crate::CoreErrorCause::InvalidInput(_))
-                    ) =>
-                {
-                    BoundedReadError::BoundExceeded
-                }
-                other => BoundedReadError::Storage(other.into()),
-            })
+            .map_err(BoundedReadError::from_value_read)
     }
 
     pub fn report(&self) -> ReadCloseReport<'_> {
@@ -996,6 +976,9 @@ impl SegmentGroupBackend for SharedBackend {
     }
     fn read(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<()> {
         self.0.read(file, at, out)
+    }
+    fn read_with_len(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<Option<u64>> {
+        self.0.read_with_len(file, at, out)
     }
     fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()> {
         self.0.write(file, at, bytes)
@@ -1453,55 +1436,15 @@ impl RetainedDatabaseOpening {
 mod tests {
     use super::*;
     use crate::cache::CacheConfig;
+    use crate::cache_test::UnlimitedAdmission;
     use crate::group::InMemoryGroup;
 
-    struct Permit;
-
-    impl StorageAdmission for Permit {
-        fn check_owner(&self) -> Result<(), OwnerFailed> {
-            Ok(())
-        }
-
-        fn reserve_workspace(&self, _: u64) -> Result<Box<dyn ResidentLease>, AdmissionError> {
-            Ok(Box::new(()))
-        }
-
-        fn reserve_growth(&self, _: u64, _: u64) -> Result<(), AdmissionError> {
-            Ok(())
-        }
-
-        fn settle_growth(&self, _: u64) -> Result<(), OwnerFailed> {
-            Ok(())
-        }
-
-        fn owner_failed(&self) {}
-
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
-    }
-    impl crate::cache_test::Provider for Permit {
-        fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
-            let _ = first;
-            let _ = bytes;
-            Ok(())
-        }
-        fn release_cache(&self, bytes: u64, last: bool) {
-            let _ = (bytes, last);
-        }
-    }
-
     fn builder() -> Builder {
-        Database::builder(Arc::new(Permit), [61; 16], CacheConfig::default())
+        Database::builder(
+            Arc::new(UnlimitedAdmission),
+            [61; 16],
+            CacheConfig::default(),
+        )
     }
 
     /// A database shared by many tenants keeps one snapshot pin per open
@@ -1622,6 +1565,18 @@ mod tests {
         assert!(old.prefix_exists(rows, b"app/").unwrap());
         assert!(!old.prefix_exists(rows, b"peer/").unwrap());
 
+        // The same six-byte value cannot fit a five-byte bound on any read path.
+        let mut workspace = old.prepare_point_read(6).unwrap();
+        for error in [
+            old.get_bytes(rows, b"app/old", 5).err(),
+            old.get_bytes_prepared(rows, b"app/old", 5, &mut workspace)
+                .err(),
+            old.next_bytes(rows, b"app/", None, 5).err(),
+        ] {
+            assert!(matches!(error, Some(BoundedReadError::BoundExceeded)));
+        }
+        drop(workspace);
+
         let writer = opening.database().unwrap().begin_write().unwrap();
         let mut table = writer.open_table(rows).unwrap();
         table.remove(b"app/old".as_slice()).unwrap();
@@ -1647,6 +1602,14 @@ mod tests {
                 reader.close(database).settlement(),
                 ReadCloseSettlement::Settled
             );
+            assert!(matches!(
+                reader.key_exists(rows, &[0; 8193]),
+                Err(BoundedReadError::BoundExceeded)
+            ));
+            assert!(matches!(
+                reader.key_exists(rows, &[0; 8192]),
+                Err(BoundedReadError::Closed)
+            ));
             assert_eq!(
                 reader.dispose_settled(database).settlement(),
                 ReadCloseSettlement::Disposed
@@ -1655,83 +1618,20 @@ mod tests {
         assert_eq!(opening.close().settlement(), DatabaseOpenSettlement::Closed);
     }
 
-    struct ReopenableBackend {
-        inner: InMemoryGroup,
-        closes: Arc<AtomicUsize>,
-    }
-
-    impl SegmentGroupBackend for ReopenableBackend {
-        fn reserve_transaction(
-            &self,
-            plan: &crate::TransactionSpacePlan,
-        ) -> std::result::Result<(), crate::TransactionReserveError> {
-            self.inner.reserve_transaction(plan)
-        }
-        fn finish_transaction(&self, group_id: [u8; 16], batch_seq: u64) -> std::io::Result<()> {
-            self.inner.finish_transaction(group_id, batch_seq)
-        }
-        fn cancel_transaction(&self, group_id: [u8; 16], batch_seq: u64) -> std::io::Result<()> {
-            self.inner.cancel_transaction(group_id, batch_seq)
-        }
-
-        fn read_root(&self, slot: RootSlot, out: &mut [u8; ROOT_SLOT_BYTES]) -> io::Result<()> {
-            self.inner.read_root(slot, out)
-        }
-        fn write_root(&self, slot: RootSlot, bytes: &[u8; ROOT_SLOT_BYTES]) -> io::Result<()> {
-            self.inner.write_root(slot, bytes)
-        }
-        fn sync_root(&self) -> io::Result<()> {
-            self.inner.sync_root()
-        }
-        fn visit_entries(
-            &self,
-            visitor: &mut dyn FnMut(&OsStr) -> io::Result<()>,
-        ) -> io::Result<()> {
-            self.inner.visit_entries(visitor)
-        }
-        fn exists(&self, file: GroupFile) -> io::Result<bool> {
-            self.inner.exists(file)
-        }
-        fn create(&self, file: GroupFile) -> io::Result<()> {
-            self.inner.create(file)
-        }
-        fn len(&self, file: GroupFile) -> io::Result<u64> {
-            self.inner.len(file)
-        }
-        fn read(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<()> {
-            self.inner.read(file, at, out)
-        }
-        fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()> {
-            self.inner.write(file, at, bytes)
-        }
-        fn set_len(&self, file: GroupFile, length: u64) -> io::Result<()> {
-            self.inner.set_len(file, length)
-        }
-        fn sync(&self, file: GroupFile) -> io::Result<()> {
-            self.inner.sync(file)
-        }
-        fn unlink(&self, file: GroupFile) -> io::Result<()> {
-            self.inner.unlink(file)
-        }
-        fn sync_names(&self) -> io::Result<()> {
-            self.inner.sync_names()
-        }
-        fn close(&self) -> BackendCloseOutcome {
-            self.closes.fetch_add(1, Ordering::AcqRel);
-            self.inner.close()
-        }
-    }
-
     #[test]
     fn retained_reader_waits_for_exact_table_range_and_guards_before_restart() {
         let group = InMemoryGroup::new();
         let closes = Arc::new(AtomicUsize::new(0));
-        let backend = || ReopenableBackend {
-            inner: group.clone(),
-            closes: closes.clone(),
+        let backend = |inner| {
+            Box::new(CountedBackend {
+                inner,
+                closes: closes.clone(),
+                close_behavior: CloseBehavior::Normal,
+            })
         };
         let rows: TableDefinition<&[u8], &[u8]> = TableDefinition::new("held-rows");
-        let mut opening = builder().retain_backend(Box::new(backend()), DatabaseOpenMode::Create);
+        let mut opening =
+            builder().retain_backend(backend(group.clone()), DatabaseOpenMode::Create);
         assert_eq!(opening.open().settlement(), DatabaseOpenSettlement::Ready);
         let writer = opening.database().unwrap().begin_write().unwrap();
         writer
@@ -1804,13 +1704,8 @@ mod tests {
         assert_eq!(opening.close().settlement(), DatabaseOpenSettlement::Closed);
         assert_eq!(closes.load(Ordering::Acquire), 1);
 
-        let mut restarted = builder().retain_backend(
-            Box::new(ReopenableBackend {
-                inner: group.crash(),
-                closes: closes.clone(),
-            }),
-            DatabaseOpenMode::Existing,
-        );
+        let mut restarted =
+            builder().retain_backend(backend(group.crash()), DatabaseOpenMode::Existing);
         assert_eq!(restarted.open().settlement(), DatabaseOpenSettlement::Ready);
         let snapshot = restarted.database().unwrap().begin_read().unwrap();
         let table = snapshot.open_table(rows).unwrap();
@@ -1825,6 +1720,88 @@ mod tests {
             DatabaseOpenSettlement::Closed
         );
         assert_eq!(closes.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn retained_points_verify_one_table_once_per_pinned_reader() {
+        let mut opening =
+            builder().retain_backend(Box::new(InMemoryGroup::new()), DatabaseOpenMode::Create);
+        assert_eq!(opening.open().settlement(), DatabaseOpenSettlement::Ready);
+        let db = opening.database().unwrap();
+        db.configure_cache(CacheConfig { byte_limit: 0 }).unwrap();
+        let rows: TableDefinition<&[u8], &[u8]> = TableDefinition::new("rows");
+        let later: TableDefinition<&[u8], &[u8]> = TableDefinition::new("later");
+        let write = db.begin_write().unwrap();
+        {
+            // Enough rows that the last ones lie in another leaf than the marker.
+            let mut table = write.open_table(rows).unwrap();
+            for id in 0..1024u16 {
+                table.insert(&id.to_be_bytes()[..], &b"old"[..]).unwrap();
+            }
+        }
+        write.commit().unwrap();
+        let mut old = db.begin_read_retained().unwrap();
+        assert!(old.get_bytes(later, b"x", 8).is_err());
+        assert!(old.verified_table.get().is_none());
+        let loads = || db.cache_stats().unwrap().loads;
+        // Compare both paths on the same pin and keys, with no page cache.
+        {
+            let direct = old.readable().unwrap();
+            let before = loads();
+            for key in 0..=u8::MAX {
+                assert!(direct.get_bytes(rows.name(), &[0xff, key], 8).unwrap().is_none());
+            }
+            assert_eq!(
+                loads() - before,
+                3 * 256,
+                "the branch, marker leaf and row leaf per direct read"
+            );
+        }
+        let before = loads();
+        assert!(old.get_bytes(rows, &[0xff, 0], 8).unwrap().is_none());
+        let first = loads();
+        assert_eq!(first - before, 3, "the branch, marker leaf and row leaf");
+        for key in 1..=u8::MAX {
+            assert!(old.get_bytes(rows, &[0xff, key], 8).unwrap().is_none());
+        }
+        assert_eq!(loads() - first, 2 * 255, "only the row's own descent");
+        let mut fork = old.fork().unwrap();
+        assert!(fork.verified_table.get().is_none());
+        let write = db.begin_write().unwrap();
+        write.open_table(later).unwrap();
+        write
+            .open_table(rows)
+            .unwrap()
+            .insert(&b"x"[..], &b"value"[..])
+            .unwrap();
+        write.commit().unwrap();
+        assert!(old.get_bytes(later, b"x", 8).is_err());
+        assert!(old.get_bytes(rows, b"x", 8).unwrap().is_none());
+        assert!(fork.get_bytes(rows, b"x", 8).unwrap().is_none());
+        let mut new = db.begin_read_retained().unwrap();
+        assert!(new.verified_table.get().is_none());
+        assert_eq!(
+            new.get_bytes(rows, b"x", 8).unwrap().unwrap().as_bytes(),
+            b"value"
+        );
+        assert!(new.get_bytes(rows, b"x", 4).is_err());
+        assert!(new.get_bytes(later, b"x", 8).unwrap().is_none());
+        let owner = opening.retained_database().unwrap();
+        for reader in [&mut old, &mut fork, &mut new] {
+            assert_eq!(
+                reader.close(owner).settlement(),
+                ReadCloseSettlement::Settled
+            );
+            assert!(matches!(
+                reader.get_bytes(rows, b"x", 8),
+                Err(BoundedReadError::Closed)
+            ));
+            assert_eq!(
+                reader.dispose_settled(owner).settlement(),
+                ReadCloseSettlement::Disposed
+            );
+        }
+        assert_eq!(opening.close().settlement(), DatabaseOpenSettlement::Closed);
     }
 
     #[test]
@@ -1906,11 +1883,16 @@ mod tests {
         assert_eq!(opening.close().settlement(), DatabaseOpenSettlement::Closed);
     }
 
+    enum CloseBehavior {
+        Normal,
+        Uncertain,
+        WouldBlock,
+    }
+
     struct CountedBackend {
         inner: InMemoryGroup,
         closes: Arc<AtomicUsize>,
-        native_uncertain: bool,
-        entered_would_block: bool,
+        close_behavior: CloseBehavior,
     }
 
     impl SegmentGroupBackend for CountedBackend {
@@ -1954,6 +1936,15 @@ mod tests {
         fn read(&self, file: GroupFile, at: u64, out: &mut [u8]) -> io::Result<()> {
             self.inner.read(file, at, out)
         }
+        fn read_with_len(
+            &self,
+            file: GroupFile,
+            at: u64,
+            out: &mut [u8],
+        ) -> io::Result<Option<u64>> {
+            self.inner.read(file, at, out)?;
+            self.inner.len(file).map(Some)
+        }
         fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()> {
             self.inner.write(file, at, bytes)
         }
@@ -1971,15 +1962,33 @@ mod tests {
         }
         fn close(&self) -> BackendCloseOutcome {
             self.closes.fetch_add(1, Ordering::SeqCst);
-            if self.entered_would_block {
-                return BackendCloseOutcome::retained(io::ErrorKind::WouldBlock.into());
-            }
-            if self.native_uncertain {
-                BackendCloseOutcome::retained_result(Ok(()))
-            } else {
-                self.inner.close()
+            match self.close_behavior {
+                CloseBehavior::Normal => self.inner.close(),
+                CloseBehavior::Uncertain => BackendCloseOutcome::retained_result(Ok(())),
+                CloseBehavior::WouldBlock => {
+                    BackendCloseOutcome::retained(io::ErrorKind::WouldBlock.into())
+                }
             }
         }
+    }
+
+    #[test]
+    fn retained_backend_forwards_verified_length_and_read_errors() {
+        let file = GroupFile::segment(1);
+        let backend = CountedBackend {
+            inner: InMemoryGroup::new(),
+            closes: Arc::new(AtomicUsize::new(0)),
+            close_behavior: CloseBehavior::Normal,
+        };
+        backend.create(file).unwrap();
+        backend.write(file, 0, &[3, 4, 5]).unwrap();
+        let mut opening = builder().retain_backend(Box::new(backend), DatabaseOpenMode::Create);
+        let shared = opening.backend.as_ref().unwrap();
+        let mut out = [0];
+        assert_eq!(shared.read_with_len(file, 1, &mut out).unwrap(), Some(3));
+        assert_eq!(out, [4]);
+        assert!(shared.read_with_len(file, 3, &mut out).is_err());
+        assert_eq!(opening.close().settlement(), DatabaseOpenSettlement::Closed);
     }
 
     #[test]
@@ -2011,8 +2020,7 @@ mod tests {
             Box::new(CountedBackend {
                 inner: InMemoryGroup::new(),
                 closes: closes.clone(),
-                native_uncertain: true,
-                entered_would_block: false,
+                close_behavior: CloseBehavior::Uncertain,
             }),
             DatabaseOpenMode::Create,
         );
@@ -2045,8 +2053,7 @@ mod tests {
             Box::new(CountedBackend {
                 inner: InMemoryGroup::new(),
                 closes: retained_calls.clone(),
-                native_uncertain: false,
-                entered_would_block: true,
+                close_behavior: CloseBehavior::WouldBlock,
             }),
             DatabaseOpenMode::Create,
         );
@@ -2080,8 +2087,7 @@ mod tests {
             .create_with_backend(CountedBackend {
                 inner: InMemoryGroup::new(),
                 closes: consuming_calls.clone(),
-                native_uncertain: false,
-                entered_would_block: true,
+                close_behavior: CloseBehavior::WouldBlock,
             })
             .unwrap();
         assert!(matches!(
@@ -2102,8 +2108,7 @@ mod tests {
             Box::new(CountedBackend {
                 inner: backend,
                 closes: closes.clone(),
-                native_uncertain: false,
-                entered_would_block: false,
+                close_behavior: CloseBehavior::Normal,
             }),
             DatabaseOpenMode::Create,
         );

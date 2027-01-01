@@ -12,7 +12,71 @@ import tempfile
 import time
 import uuid
 
-from verify_release_acceptance import BACKUP_SESSION_FLOOR
+from verify_release_acceptance import BACKUP_SESSION_FLOOR, exact, require, uint
+
+
+FILE_SIZES = (0, 1, 4095, 4096, 65536, 65537, 131072, 1 << 20, 2 << 20, 32 << 20)
+
+
+def check_profile(profile, probe, *, output=None):
+    """Reject impossible full cohorts using the retained filesystem measurement.
+
+    Only the launching host can check live capacity. Replay may run on another
+    device and binds the original installation through its cold census.
+    """
+    exact(profile, {"device", "probe_sha256", "directory_policy", "file_allocation_policy",
+                    "max_persistent_files", "max_persistent_subdirectories", "complete_interval"},
+          "backup session profile")
+    require(isinstance(probe, dict) and probe.get("status") == "passed",
+            "backup session filesystem probe did not pass")
+    device = uint(profile["device"], "profile device")
+    unit = uint(probe.get("unit"), "filesystem unit", 1)
+    require(uint(probe.get("device"), "probe device") == device, "session profile and probe devices differ")
+    interval = profile["complete_interval"]
+    require(interval is None or 2 <= uint(interval, "completion interval") <= 256,
+            "session completion interval must be between 2 and 256")
+    directory, file = profile["directory_policy"], profile["file_allocation_policy"]
+    exact(directory, {"extent_bytes", "max_entries"}, "session directory policy")
+    exact(file, {"maximum_extra_extent_bytes"}, "session file policy")
+    extent = uint(directory["extent_bytes"], "directory extent", 1)
+    extra = uint(file["maximum_extra_extent_bytes"], "extra file extent")
+    count = uint(probe.get("namespace_entries"), "probed namespace entries")
+    require(BACKUP_SESSION_FLOOR + 4 <= uint(directory["max_entries"], "session directory entries") <= count,
+            "measured directory cannot hold all sessions and boundary records")
+    rows = probe.get("files")
+    require(isinstance(rows, list) and len(rows) == len(FILE_SIZES), "incomplete session file probe")
+    for row, size in zip(rows, FILE_SIZES, strict=True):
+        exact(row, {"allocated", "logical", "excess"}, "session file probe")
+        allocated = uint(row["allocated"], "file allocation")
+        rounded = (size + unit - 1) // unit * unit
+        require(uint(row["logical"], "file size") == size
+                and uint(row["excess"], "file excess") == max(0, allocated - rounded),
+                "session file allocation measurement differs")
+    excess = max(row["excess"] for row in rows)
+    require(directory == probe.get("fixture_directory_policy") and file == probe.get("fixture_file_policy")
+            and uint(probe.get("max_observed_file_extra"), "measured file excess") == excess
+            and extra >= excess and extent >= uint(probe.get("max_observed_directory"), "measured directory"),
+            "session policies differ from the measured filesystem")
+
+    # backup_sessions_fs creates a session directory, objects/ and both
+    # terminal files even for aborts. The three record-boundary IDs persist
+    # beside the cohort under sessions/. Extra objects and stores cost more.
+    files = 2 * (BACKUP_SESSION_FLOOR + 3)
+    directories = files + 1
+    require(uint(profile["max_persistent_files"], "file limit") >= files
+            and uint(profile["max_persistent_subdirectories"], "directory limit") >= directories,
+            "session namespace cannot retain both terminal files and both directories per session")
+    minimum = directories * extent + files * (unit + (extra + unit - 1) // unit * unit)
+    # The installed 200 GiB budget protects 1 GiB for maintenance. Backup
+    # namespace admission uses DiskWork::Foreground.
+    require(minimum <= ((200 - 1) << 30),
+            f"permanent session namespace requires at least {minimum} bytes, exceeding the foreground disk budget")
+    if output is not None:
+        fs = os.statvfs(output)
+        require(output.stat().st_dev == device and fs.f_frsize == unit,
+                "measure the filesystem hosting the session output")
+        require(fs.f_bavail * unit >= minimum and (not fs.f_files or fs.f_favail >= files + directories),
+                f"session output needs at least {minimum} available bytes and {files + directories} inodes")
 
 
 def write(path, value):
@@ -55,7 +119,7 @@ def measure(directory, count, unit):
         high = max(high, objects.stat().st_blocks * 512)
     high = max(high, synced_directory_extent(objects), synced_directory_extent(one))
     rows = []
-    for size in (0, 1, 4095, 4096, 65536, 65537, 131072, 1 << 20, 2 << 20, 32 << 20):
+    for size in FILE_SIZES:
         part = one / "part"
         data = os.urandom(min(65536, size))
         with part.open("xb") as stream:

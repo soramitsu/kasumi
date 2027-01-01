@@ -45,8 +45,8 @@ const ID_FRAME: &[u8] = b"kasumi.private-evidence.id.v1\0";
 const BATCH_FRAME: &[u8] = b"kasumi.private-evidence.batch.v1\0";
 const BATCH_KEY_PREFIX: &str = "private-evidence/batch/";
 const RETRY_KEY_PREFIX: &str = "private-evidence/quota-retry/";
-/// Lifetime recovery budget per exact original batch, in addition to its original
-/// attempt. A call creates at most one new attempt per exact batch; durable refusals remain.
+/// Ordered numeric successor keys already used by installed clients. After they
+/// are exhausted, each observed tenant policy epoch authorizes one further key.
 const MAX_QUOTA_RETRIES: usize = 64;
 /// Documents in one append batch, inside Kasumi's per-batch operation limit.
 const MAX_APPEND_BATCH_DOCUMENTS: usize = 128;
@@ -377,13 +377,12 @@ fn append_batch_key(operations: &[Mutation]) -> String {
     format!("{BATCH_KEY_PREFIX}{}", hex::encode(digest.finalize()))
 }
 
-/// Bind the bounded attempt number to the complete original batch, including every
-/// byte and target. Scope is also present in each immutable evidence document.
-fn quota_retry_key(original: &MutationBatch, attempt: usize) -> Result<String> {
+/// Bind every successor to the complete original batch, including its base key.
+fn quota_retry_prefix(original: &MutationBatch) -> Result<String> {
     let digest = original
         .digest()
         .map_err(|_| CustodyError::Invalid("batch digest"))?;
-    Ok(format!("{RETRY_KEY_PREFIX}{digest}/{attempt}"))
+    Ok(format!("{RETRY_KEY_PREFIX}{digest}/"))
 }
 
 fn valid_append_key(batch: &MutationBatch) -> bool {
@@ -391,21 +390,27 @@ fn valid_append_key(batch: &MutationBatch) -> bool {
     if batch.idempotency_key == base_key {
         return true;
     }
-    let Some(suffix) = batch.idempotency_key.strip_prefix(RETRY_KEY_PREFIX) else {
+    let Some((_, suffix)) = batch
+        .idempotency_key
+        .strip_prefix(RETRY_KEY_PREFIX)
+        .and_then(|key| key.split_once('/'))
+    else {
         return false;
     };
-    let Some((_, number)) = suffix.split_once('/') else {
-        return false;
+    let (number, range) = match suffix.strip_prefix("epoch/") {
+        Some(epoch) => (epoch, 0..=u64::MAX),
+        None => (suffix, 1..=MAX_QUOTA_RETRIES as u64),
     };
-    let Ok(attempt) = number.parse::<usize>() else {
-        return false;
-    };
-    if !(1..=MAX_QUOTA_RETRIES).contains(&attempt) || number != attempt.to_string() {
+    if !number
+        .parse::<u64>()
+        .is_ok_and(|n| range.contains(&n) && number == n.to_string())
+    {
         return false;
     }
     let mut original = batch.clone();
     original.idempotency_key = base_key;
-    quota_retry_key(&original, attempt).is_ok_and(|key| key == batch.idempotency_key)
+    quota_retry_prefix(&original)
+        .is_ok_and(|prefix| batch.idempotency_key == format!("{prefix}{suffix}"))
 }
 
 fn append_batch(documents: &[PendingDocument]) -> Result<MutationBatch> {
@@ -477,6 +482,12 @@ pub fn validate_append_batch(batch: &MutationBatch, manifests: &str, chunks: &st
     Ok(())
 }
 
+/// Ordered document rows and the tenant policy epoch of their authenticated snapshot.
+pub struct CustodySnapshot {
+    pub policy_epoch: u64,
+    pub documents: Vec<Option<Document>>,
+}
+
 #[async_trait]
 pub trait CustodyBackend: Send {
     async fn mutate(
@@ -495,7 +506,7 @@ pub trait CustodyBackend: Send {
         collection: &str,
         ids: &[String],
         timeout: Duration,
-    ) -> anyhow::Result<Vec<Option<Document>>>;
+    ) -> anyhow::Result<CustodySnapshot>;
 }
 
 /// The expected profile digest and identity must come from a signed owner
@@ -659,7 +670,7 @@ impl CustodyBackend for KasumiBackend {
         collection: &str,
         ids: &[String],
         timeout: Duration,
-    ) -> anyhow::Result<Vec<Option<Document>>> {
+    ) -> anyhow::Result<CustodySnapshot> {
         let deadline = Instant::now()
             .checked_add(timeout)
             .context("invalid custody read timeout")?;
@@ -685,7 +696,7 @@ impl CustodyBackend for KasumiBackend {
             response.documents.len() == ids.len(),
             "custody snapshot omitted a document"
         );
-        response
+        let documents = response
             .documents
             .iter()
             .zip(ids)
@@ -696,8 +707,25 @@ impl CustodyBackend for KasumiBackend {
                 );
                 Ok(row.document.clone())
             })
-            .collect()
+            .collect::<anyhow::Result<_>>()?;
+        Ok(CustodySnapshot {
+            policy_epoch: response.policy_epoch,
+            documents,
+        })
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttemptKind {
+    Original,
+    NumericSuccessor,
+    PolicyEpoch,
+}
+
+enum AttemptOutcome {
+    Missing,
+    QuotaRefused,
+    Committed(WriteReceipt),
 }
 
 pub struct PrivateEvidenceCustody<B> {
@@ -753,8 +781,8 @@ impl<B: CustodyBackend> PrivateEvidenceCustody<B> {
         collection: &str,
         id: String,
         deadline: Instant,
-    ) -> Result<Option<Document>> {
-        let rows = self
+    ) -> Result<(u64, Option<Document>)> {
+        let snapshot = self
             .backend
             .read_records(
                 collection,
@@ -762,13 +790,13 @@ impl<B: CustodyBackend> PrivateEvidenceCustody<B> {
                 Self::remaining(deadline)?,
             )
             .await?;
-        match rows.as_slice() {
+        match snapshot.documents.as_slice() {
             [document]
                 if document
                     .as_ref()
                     .is_none_or(|record| record.id == id && record.version > 0) =>
             {
-                Ok(document.clone())
+                Ok((snapshot.policy_epoch, document.clone()))
             }
             _ => Err(CustodyError::Inconsistent),
         }
@@ -817,7 +845,8 @@ impl<B: CustodyBackend> PrivateEvidenceCustody<B> {
             let rows = self
                 .backend
                 .read_records(&self.manifest_collection, &ids, Self::remaining(deadline)?)
-                .await?;
+                .await?
+                .documents;
             if rows.len() != ids.len() {
                 return Err(CustodyError::Inconsistent);
             }
@@ -876,7 +905,8 @@ impl<B: CustodyBackend> PrivateEvidenceCustody<B> {
             let rows = self
                 .backend
                 .read_records(&self.chunk_collection, &ids, Self::remaining(deadline)?)
-                .await?;
+                .await?
+                .documents;
             if rows.len() != ids.len() {
                 return Err(CustodyError::Inconsistent);
             }
@@ -949,7 +979,7 @@ impl<B: CustodyBackend> PrivateEvidenceCustody<B> {
         proposed: serde_json::Value,
         deadline: Instant,
     ) -> Result<AppendOutcome> {
-        if let Some(existing) = self.one(collection, id.clone(), deadline).await? {
+        if let (_, Some(existing)) = self.one(collection, id.clone(), deadline).await? {
             return if existing.body == proposed {
                 Ok(AppendOutcome::AlreadyPresent)
             } else {
@@ -962,7 +992,7 @@ impl<B: CustodyBackend> PrivateEvidenceCustody<B> {
             .one(collection, id.clone(), deadline)
             .await
             .map_err(|_| CustodyError::UnknownOutcome(id.clone()))?;
-        match after {
+        match after.1 {
             Some(document)
                 if document.body == proposed
                     && receipt
@@ -1105,12 +1135,13 @@ impl<B: CustodyBackend> PrivateEvidenceCustody<B> {
 
     /// Exact readback after a proven refusal. Never changes a document identity or
     /// body. A partial concurrent append is handled by append_many's subset retry.
-    async fn refused_batch_present(
+    async fn refused_batch_epoch(
         &mut self,
         batch: &MutationBatch,
         deadline: Instant,
-    ) -> Result<bool> {
+    ) -> Result<Option<u64>> {
         let mut present = 0;
+        let mut last_epoch = 0;
         for operation in &batch.operations {
             let Mutation::Put {
                 collection,
@@ -1121,7 +1152,9 @@ impl<B: CustodyBackend> PrivateEvidenceCustody<B> {
             else {
                 return Err(CustodyError::Invalid("evidence append batch"));
             };
-            if let Some(document) = self.one(collection, id.clone(), deadline).await? {
+            let (epoch, document) = self.one(collection, id.clone(), deadline).await?;
+            last_epoch = epoch;
+            if let Some(document) = document {
                 if document.body != *body {
                     return Err(CustodyError::Conflict);
                 }
@@ -1131,77 +1164,131 @@ impl<B: CustodyBackend> PrivateEvidenceCustody<B> {
         if present > 0 && present < batch.operations.len() {
             return Err(CustodyError::Rejected);
         }
-        Ok(present == batch.operations.len())
+        Ok((present != batch.operations.len()).then_some(last_epoch))
     }
 
-    /// Resolve each exact candidate before dispatch. Only a retained, authenticated
-    /// quota refusal allows a successor. A newly refused attempt ends this call,
-    /// so a continuing outage cannot burn the entire retry budget in one request.
-    /// Missing/unknown receipts always retry the same candidate, never advance it.
+    /// Only a retained, scope- and digest-checked quota refusal authorizes advancing.
+    async fn resolve_attempt(
+        &mut self,
+        batch: &MutationBatch,
+        timeout: Duration,
+    ) -> Result<AttemptOutcome> {
+        let retained = self
+            .backend
+            .resolve(&self.scope, batch, timeout)
+            .await
+            .map_err(|_| CustodyError::UnknownOutcome(batch.idempotency_key.clone()))?;
+        let Some(resolution) = retained else {
+            return Ok(AttemptOutcome::Missing);
+        };
+        match self.checked_resolution(batch, resolution)? {
+            Ok(receipt) => {
+                Self::checked_write(batch, &receipt)?;
+                Ok(AttemptOutcome::Committed(receipt))
+            }
+            Err(error) if error.code == ErrorCode::QuotaExceeded => {
+                Ok(AttemptOutcome::QuotaRefused)
+            }
+            Err(_) => Err(CustodyError::Rejected),
+        }
+    }
+
+    async fn dispatch_attempt(
+        &mut self,
+        batch: &MutationBatch,
+        deadline: Instant,
+        kind: AttemptKind,
+    ) -> Result<(Option<WriteReceipt>, bool)> {
+        match self.backend.mutate(batch, Self::remaining(deadline)?).await {
+            Ok(receipt) => {
+                Self::checked_write(batch, &receipt)?;
+                Ok((Some(receipt), kind != AttemptKind::Original))
+            }
+            Err(_) => {
+                let unknown = || CustodyError::UnknownOutcome(batch.idempotency_key.clone());
+                let timeout = Self::remaining(deadline).map_err(|_| unknown())?;
+                match self.resolve_attempt(batch, timeout).await? {
+                    AttemptOutcome::Committed(receipt) => Ok((Some(receipt), true)),
+                    AttemptOutcome::Missing => Err(unknown()),
+                    AttemptOutcome::QuotaRefused if kind == AttemptKind::PolicyEpoch => {
+                        Err(CustodyError::RetryLimitReached)
+                    }
+                    AttemptOutcome::QuotaRefused => Err(CustodyError::Rejected),
+                }
+            }
+        }
+    }
+
     async fn put_batch(
         &mut self,
         original: &MutationBatch,
         deadline: Instant,
     ) -> Result<(Option<WriteReceipt>, bool)> {
-        let mut batch = original.clone();
-        let mut checked_refused_documents = false;
-        for attempt in 0..=MAX_QUOTA_RETRIES {
-            let unknown = || CustodyError::UnknownOutcome(batch.idempotency_key.clone());
-            let retained = self
-                .backend
-                .resolve(&self.scope, &batch, Self::remaining(deadline)?)
-                .await
-                .map_err(|_| unknown())?;
-            if let Some(resolution) = retained {
-                match self.checked_resolution(&batch, resolution)? {
-                    Ok(receipt) => {
-                        Self::checked_write(&batch, &receipt)?;
-                        return Ok((Some(receipt), true));
-                    }
-                    Err(error) if error.code == ErrorCode::QuotaExceeded => {
-                        if !checked_refused_documents {
-                            if self.refused_batch_present(&batch, deadline).await? {
-                                return Ok((None, true));
-                            }
-                            // Every successor has the same document bodies and
-                            // targets. Read them once for the entire retained
-                            // refusal chain; absent-only writes still arbitrate
-                            // any concurrent append after this readback.
-                            checked_refused_documents = true;
-                        }
-                        if attempt == MAX_QUOTA_RETRIES {
-                            return Err(CustodyError::RetryLimitReached);
-                        }
-                        batch.idempotency_key = quota_retry_key(original, attempt + 1)?;
-                        continue;
-                    }
-                    Err(_) => return Err(CustodyError::Rejected),
-                }
+        match self
+            .resolve_attempt(original, Self::remaining(deadline)?)
+            .await?
+        {
+            AttemptOutcome::Missing => {
+                return self
+                    .dispatch_attempt(original, deadline, AttemptKind::Original)
+                    .await;
             }
-            let (receipt, recovered) = match self
-                .backend
-                .mutate(&batch, Self::remaining(deadline)?)
-                .await
-            {
-                Ok(receipt) => (receipt, attempt > 0),
-                Err(_) => {
-                    let remaining = Self::remaining(deadline).map_err(|_| unknown())?;
-                    let resolution = self
-                        .backend
-                        .resolve(&self.scope, &batch, remaining)
-                        .await
-                        .map_err(|_| unknown())?
-                        .ok_or_else(unknown)?;
-                    let receipt = self
-                        .checked_resolution(&batch, resolution)?
-                        .map_err(|_| CustodyError::Rejected)?;
-                    (receipt, true)
-                }
-            };
-            Self::checked_write(&batch, &receipt)?;
-            return Ok((Some(receipt), recovered));
+            AttemptOutcome::Committed(receipt) => return Ok((Some(receipt), true)),
+            AttemptOutcome::QuotaRefused => {}
         }
-        Err(CustodyError::RetryLimitReached)
+        // A different grouping or an earlier epoch may already have committed
+        // these immutable document IDs. Check every target once before recovery.
+        let Some(epoch) = self.refused_batch_epoch(original, deadline).await? else {
+            return Ok((None, true));
+        };
+        let prefix = quota_retry_prefix(original)?;
+        let mut batch = original.clone();
+        batch.idempotency_key = format!("{prefix}{MAX_QUOTA_RETRIES}");
+        match self
+            .resolve_attempt(&batch, Self::remaining(deadline)?)
+            .await?
+        {
+            AttemptOutcome::Committed(receipt) => return Ok((Some(receipt), true)),
+            AttemptOutcome::QuotaRefused => {
+                // Original receipts carry no epoch. Bind this additional attempt
+                // to the observed policy so a continuing refusal can allocate only
+                // one new receipt per epoch, including across client restarts.
+                batch.idempotency_key = format!("{prefix}epoch/{epoch}");
+                return match self
+                    .resolve_attempt(&batch, Self::remaining(deadline)?)
+                    .await?
+                {
+                    AttemptOutcome::Committed(receipt) => Ok((Some(receipt), true)),
+                    AttemptOutcome::QuotaRefused => Err(CustodyError::RetryLimitReached),
+                    AttemptOutcome::Missing => {
+                        self.dispatch_attempt(&batch, deadline, AttemptKind::PolicyEpoch)
+                            .await
+                    }
+                };
+            }
+            AttemptOutcome::Missing => {}
+        }
+        // Only a retained quota refusal permits dispatch of n+1. Receipts never
+        // expire, so a retained successor proves its predecessors were refused.
+        // A concurrent client can fill a missing slot during this search. Reusing
+        // its exact candidate makes dispatch safe even when that observation ages.
+        let mut refused = 0;
+        let mut missing = MAX_QUOTA_RETRIES;
+        while missing - refused > 1 {
+            let mid = refused + (missing - refused) / 2;
+            batch.idempotency_key = format!("{prefix}{mid}");
+            match self
+                .resolve_attempt(&batch, Self::remaining(deadline)?)
+                .await?
+            {
+                AttemptOutcome::Missing => missing = mid,
+                AttemptOutcome::QuotaRefused => refused = mid,
+                AttemptOutcome::Committed(receipt) => return Ok((Some(receipt), true)),
+            }
+        }
+        batch.idempotency_key = format!("{prefix}{missing}");
+        self.dispatch_attempt(&batch, deadline, AttemptKind::NumericSuccessor)
+            .await
     }
 
     /// The documents of a refused batch that are not stored yet, read in groups within
@@ -1233,7 +1320,8 @@ impl<B: CustodyBackend> PrivateEvidenceCustody<B> {
             let rows = self
                 .backend
                 .read_records(&collection, &ids, Self::remaining(deadline)?)
-                .await?;
+                .await?
+                .documents;
             if rows.len() != ids.len() {
                 return Err(CustodyError::Inconsistent);
             }
@@ -1559,7 +1647,7 @@ mod tests {
             collection: &str,
             ids: &[String],
             _: Duration,
-        ) -> anyhow::Result<Vec<Option<Document>>> {
+        ) -> anyhow::Result<CustodySnapshot> {
             self.read_calls.push((collection.into(), ids.to_vec()));
             let mut rows: Vec<_> = ids
                 .iter()
@@ -1568,7 +1656,10 @@ mod tests {
             if self.reverse_reads {
                 rows.reverse();
             }
-            Ok(rows)
+            Ok(CustodySnapshot {
+                policy_epoch: 1,
+                documents: rows,
+            })
         }
     }
 

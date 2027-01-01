@@ -228,6 +228,61 @@ fn machine<'a>(
 }
 
 #[test]
+fn activation_and_inspection_require_the_committed_position_and_completion() -> Result<()> {
+    use LifecyclePhase::{Activate, InspectTarget};
+    let origin = origin();
+    let original = attempt(&origin, None, 3, 1, 200, 500);
+    let completed = completion(&original);
+    let revision = completed.revision + 1;
+    let activation = TargetActivationFact {
+        position: position(3),
+        intent: intent(&origin, Activate, "88".repeat(32), 4, 600, 900),
+        issuer_receipt_sha256: "99".repeat(32),
+        completion_sha256: completed.digest()?,
+        admitted_at_ms: 601,
+        revision,
+    };
+    let mut state = TargetExecutionState {
+        origin: origin.clone(),
+        completion: Some(completed.clone()),
+        activation: Some(activation.clone()),
+    };
+    state.validate()?;
+    state.activation.as_mut().unwrap().position.leader_node_id = 4;
+    assert!(state.validate().is_err());
+
+    let mut observed = TargetActivationObservation {
+        completion: completed.clone(),
+        activation: activation.clone(),
+        observer_node_id: 2,
+        observed_revision: revision,
+        observed_term: 1,
+    };
+    observed.validate()?;
+    observed.activation.position.index = u64::MAX;
+    assert!(observed.validate().is_err());
+
+    let input = TargetInspectionInput {
+        quorum: original.input.quorum,
+        original_phase: activation.intent.clone(),
+        predecessor: original.input.predecessor,
+    };
+    let mut inspection = TargetInspectionObservation {
+        inspection_intent: intent(&origin, InspectTarget, input.digest()?, 5, 1000, 2000),
+        input,
+        completion: completed,
+        activation: Some(activation),
+        observer_node_id: 3,
+        observed_revision: revision,
+        observed_term: 1,
+    };
+    inspection.validate()?;
+    inspection.activation.as_mut().unwrap().completion_sha256 = "aa".repeat(32);
+    assert!(inspection.validate().is_err());
+    Ok(())
+}
+
+#[test]
 fn exact_preparation_replays_after_completion_without_replacing_its_reservation() {
     let origin = origin();
     let original = attempt(&origin, None, 3, 1, 200, 500);

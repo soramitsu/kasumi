@@ -1,0 +1,71 @@
+Compiler patches 0006, 0006a and 0007 applied to the Makoto working tree, UNCOMMITTED
+Applied 2026-12-24 00:50:51 JST by the coordinator with git apply, in this order, on HEAD:
+1543acadd6cd0a7fe8129739a8278625fcecfb2bf17dffda48a0a9f1eb91678f
+
+Patches (sha256):
+70b92cf60beec07d0699628ecdd348b1b8e3806aeaf76172ac4e452c2c6960f2  /Users/mtakemiya/dev/kasumi/docs/makoto-port-compiler-patches/patches/tie-load/0006-load-the-tail-word-only-on-a-tie.patch
+0b6576f8acfeebaceccba59a3db5519bf3f9c8cb0bd0dff6e0b5b368c19d867c  /Users/mtakemiya/dev/kasumi/docs/makoto-port-compiler-patches/review-0006/0006a-late-words-of-every-type.patch
+0f33078ffc4611ba200dc8f12a9ef901843e2255692b9277133bad65c85842a1  /Users/mtakemiya/dev/kasumi/docs/makoto-port-compiler-patches/patches/clear-registers/0007-omit-cleared-functions-from-inline-rust.patch
+
+What each is:
+  0006   inline-Rust ordering entry lazy_ordering_X: second words through a closure run only on a tie.
+         Author's notes patches/tie-load/NOTES.txt; independent review review-0006/REVIEW.md (ACCEPT WITH CHANGES).
+  0006a  tests only, from the reviewer: kills the 11 behavioural mutants that 0006's own tests let survive.
+  0007   leaves functions marked #[clear_registers], and functions that reach one, out of the inline-Rust file (D-212).
+         Findings patches/clear-registers/FINDINGS.md. Written by the reviewer of 0006; the coordinator read the two code hunks and the spec sentence.
+
+Before applying (coordinator's run, private copy of HEAD with the three patches, own target directory,
+load average 143-223, log landing-1543acad-suite.log):
+  cargo test --locked --offline -p makoto-cgen : 305 passed, 0 failed, 1 ignored (lib 250/0/1, behavior 39, boolean_masks 3,
+      crc16_kernel 1, crc64_kernel 1, fixed_names 5, refusals 4, type_names 1, utf8_kernel 1)
+  cargo test --locked --offline -p makotoc     : 17 passed, 0 failed, 1 ignored
+  cargo test --locked --offline -p kamotsu --test byte_loops --test byte_order --test word_order : 3 passed, 0 failed
+The emitter sources of makoto-cgen at HEAD equal the tree the reviewer worked on (2388a218 + 0004 + 0005 + 0005a);
+only the test files emission_tests/core02.rs and extra_reads.rs differ, from the merge of origin/master.
+Not run on this HEAD: the reviewer's accept.sh and differential runs (run on the older base), the rest of the kamotsu suite,
+the AGENTS.md proof audits, other platforms. No release compiler has been built from this HEAD yet.
+
+git status --short before:
+ M libraries/patches/iroha_core_zk-2b585e26-port.patch
+ M libraries/patches/ports.toml
+?? libraries/patches/iroha_core-02a08d34-port.patch
+?? libraries/patches/iroha_plonk-af8671eb-port.patch
+
+git status --short after (the libraries/patches entries are the owner's own edits, untouched):
+ M crates/makoto-cgen/src/emission_tests.rs
+ M crates/makoto-cgen/src/emission_tests/scalar_order.rs
+ M crates/makoto-cgen/src/rust_inline.rs
+ M crates/makoto-cgen/src/scalar_order.rs
+ M kotowari/05-toolchain.md
+ M libraries/patches/iroha_core_zk-2b585e26-port.patch
+ M libraries/patches/ports.toml
+?? crates/kamotsu/tests/word_order.rs
+?? crates/makoto-cgen/src/emission_tests/cleared_inline.rs
+?? libraries/patches/iroha_core-02a08d34-port.patch
+?? libraries/patches/iroha_plonk-af8671eb-port.patch
+
+All seven touched paths were compared byte for byte with the tested tree after applying.
+Undo: git apply -R 0007, then 0006a, then 0006. Committing is the owner's decision.
+
+2026-12-24 12:19:58 JST: 0008 and 0008a applied to the shared working tree, uncommitted.
+  patches/request-prefix/0008-let-the-optimizer-inline-the-prefix-comparison.patch
+    sha256 d040a9a5b3757dcb4a9d30db781f929db113c01a41d066a4bee326d141f0cc03
+  review-0008/0008a-test-the-arms-and-parameters-of-a-guarded-prefix.patch
+    sha256 a14d929af6298112e76918b7e6a9847ebd4b584819ce5019aaed3f513cf8cab0
+Before applying: HEAD 1543acad; seven paths changed outside libraries/, each byte-identical to a
+private copy of HEAD + 0006 + 0006a + 0007; the three files 0008 edits that were not already
+changed (guarded_predicate.rs, emission_tests/predicate.rs, word_prefix.rs) had no edits.
+Independent review: review-0008/REVIEW.md, ACCEPT WITH CHANGES (the change is 0008a).
+Coordinator's own run on the private copy with both patches (debug profile, own target
+directory, load 237-260): makoto-cgen 307 passed, 0 failed, 1 ignored; makotoc 17 passed,
+1 ignored; kamotsu byte_loops, byte_order, word_order, word_prefix 4 passed.
+Log: scratch landing3/SUMMARY.txt and landing3/logs/.
+After applying: all ten changed or new paths outside libraries/ compared byte for byte with
+the tested tree, 0 differences. Paths added by this landing:
+  M crates/makoto-cgen/src/guarded_predicate.rs
+  M crates/makoto-cgen/src/emission_tests/predicate.rs
+  ?? crates/kamotsu/tests/word_prefix.rs
+  (kotowari/05-toolchain.md was already modified by 0006/0007)
+Not run: the rest of the kamotsu suite; the AGENTS.md proof audits (no proof file is touched).
+Undo: git apply -R 0008a, then 0008 (then 0007, 0006a, 0006). Committing is the owner's decision.
+Kasumi is unchanged: its generated files still come from compiler v3.

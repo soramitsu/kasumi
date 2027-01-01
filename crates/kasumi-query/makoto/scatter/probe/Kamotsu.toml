@@ -1,0 +1,13 @@
+[package]
+name = "scatterprobe"
+version = "0.1.0"
+edition = "2027"
+strict_dependencies = true
+
+[toolchain]
+makoto = "0.2.0"
+proof_profile = "makoto-linear/4"
+
+[capabilities]
+io = true
+time = true

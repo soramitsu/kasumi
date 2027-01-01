@@ -8,6 +8,17 @@ theorem count_fields (field : Bool) (xs : List Field) (start : Nat) :
   | nil => simp
   | cons v tail ih => cases field <;> cases v <;> simp [countStep,ih] <;> omega
 
+/-- The presence posting contains all nonmissing rows, including explicit
+nulls. Subtracting the null posting agrees with the document counter. -/
+theorem indexed_count (xs : List Field) :
+    (xs.filter (· != .missing)).length - xs.count .null = xs.foldl (countStep true) 0 := by
+  have present : (xs.filter (· != .missing)).length = xs.count .present + xs.count .null := by
+    induction xs with
+    | nil => rfl
+    | cons x xs ih => cases x <;> simp [ih] <;> omega
+  rw [present, count_fields]
+  simp
+
 def countWord (field : Bool) (n : UInt64) (v : Field) : UInt64 :=
   if !field || v == .present then n+1 else n
 

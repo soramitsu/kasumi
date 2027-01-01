@@ -1,0 +1,43 @@
+317 cases in the report, 317 mine, 317 common
+joint_fold_rows               52 report 1.088 mine 1.088  largest difference of a case 0.012
+joint_safe_fold_rows          52 report 1.020 mine 1.020  largest difference of a case 0.010
+joint_fold_classes            44 report 1.086 mine 1.085  largest difference of a case 0.015
+joint_safe_fold_classes       44 report 0.960 mine 0.960  largest difference of a case 0.011
+cutoff_query_joint             5 report 1.002 mine 1.003  largest difference of a case 0.006
+joint_update_batch            28 report 0.884 mine 0.884  largest difference of a case 0.019
+joint_safe_update_batch       28 report 0.946 mine 0.944  largest difference of a case 0.027
+joint_update_published        28 report 1.001 mine 1.035  largest difference of a case 0.232
+joint_safe_update_published   28 report 0.967 mine 0.975  largest difference of a case 0.027
+joint_write                    6 report 0.987 mine 0.988  largest difference of a case 0.006
+joint_build                    2 report 0.986 mine 0.989  largest difference of a case 0.003
+outside my range of processes and more than 1.5 percent from my median:
+  joint_update_published_32x7_insert         report 0.908 mine 1.119 [0.927 1.170] -
+  joint_update_published_32x7_class          report 0.896 mine 1.075 [0.901 1.119] -
+  joint_update_published_32x7_row            report 0.973 mine 1.137 [0.994 1.177] -
+  joint_update_published_8x3_insert          report 1.016 mine 1.056 [1.020 1.078] faster
+  joint_update_published_8x3_class           report 0.912 mine 0.947 [0.932 0.973] slower
+  joint_update_published_3x2_new_class       report 1.017 mine 1.049 [1.037 1.132] faster
+  joint_update_published_8x3_row             report 0.990 mine 1.020 [0.999 1.034] faster
+  joint_update_published_32x7_new_class      report 1.198 mine 1.231 [1.213 1.284] faster
+  joint_safe_update_published_8x3_class      report 0.873 mine 0.897 [0.881 0.951] slower
+  joint_safe_update_batch_32x7_class         report 0.867 mine 0.845 [0.838 0.860] slower
+  joint_update_published_3x2_class_to_new    report 1.004 mine 1.024 [1.008 1.118] faster
+  joint_safe_update_published_8x3_new_last_row report 0.973 mine 0.992 [0.975 1.050] -
+  joint_update_published_32x7_class_to_new   report 1.163 mine 1.185 [1.183 1.245] faster
+  joint_fold_classes_32x8_not_one            report 1.131 mine 1.114 [1.109 1.120] faster
+other side of 1:
+  joint_safe_fold_rows_64x3_all              report 1.000 mine 0.999 [0.998 1.000] -
+  cutoff_query_joint_eq                      report 1.000 mine 0.998 [0.997 1.006] -
+  cutoff_query_joint_in_8                    report 0.998 mine 1.004 [0.997 1.010] faster
+  joint_update_published_3x2_row             report 0.989 mine 1.002 [0.959 1.042] -
+  joint_update_published_8x3_row             report 0.990 mine 1.020 [0.999 1.034] faster
+  joint_safe_update_published_8x3_new_class  report 0.988 mine 1.005 [0.981 1.063] faster
+  joint_safe_update_published_8x3_class_to_new report 0.984 mine 1.001 [0.979 1.061] -
+  joint_update_published_8x3_new_last_row    report 0.994 mine 1.000 [0.988 1.017] -
+  joint_update_published_32x7_class          report 0.896 mine 1.075 [0.901 1.119] -
+  joint_update_published_32x7_row            report 0.973 mine 1.137 [0.994 1.177] -
+  joint_update_published_32x7_insert         report 0.908 mine 1.119 [0.927 1.170] -
+  joint_safe_update_published_32x7_new_class report 0.991 mine 1.009 [0.982 1.043] -
+  joint_safe_update_published_32x7_class_to_new report 0.992 mine 1.002 [0.988 1.030] -
+  joint_update_published_63x7_row            report 0.978 mine 1.015 [0.755 1.379] -
+  joint_safe_update_published_63x7_row       report 0.992 mine 1.000 [0.992 1.100] -

@@ -1,0 +1,73 @@
+pub fn lower(a: u32, b: u32) -> u32
+    ensures a <= b ==> result == a
+    ensures a > b ==> result == b;
+
+pub fn upper(a: u32, b: u32) -> u32
+    ensures a >= b ==> result == a
+    ensures a < b ==> result == b;
+
+/// Saturating width, excluding one endpoint. A singleton has width zero.
+pub fn gap(lo: u32, hi: u32) -> u32
+    ensures lo <= hi ==> result == hi - lo
+    ensures lo > hi ==> result == 0;
+
+pub fn span(lo: u32, hi: u32) -> u32
+    ensures lo <= hi ==> result == hi - lo
+    ensures lo > hi ==> result == 0;
+
+/// A shared endpoint counts as a hit. An inverted range is empty.
+pub fn overlap(lo: u32, hi: u32, query_lo: u32, query_hi: u32) -> u32
+    ensures lo <= hi && query_lo <= query_hi && query_lo <= hi && lo <= query_hi ==> result == 1
+    ensures lo > hi || query_lo > query_hi || hi < query_lo || query_hi < lo ==> result == 0;
+
+/// Distance to the nearest endpoint outside an inclusive interval.
+pub fn distance(id: u32, lo: u32, hi: u32) -> u32
+    ensures lo > hi ==> result == 0
+    ensures lo <= hi && id < lo ==> result == lo - id
+    ensures lo <= id && id <= hi ==> result == 0
+    ensures lo <= hi && id > hi ==> result == id - hi;
+
+example lower(7, 5) admits 5;
+example lower(0, 4294967295) forbids 4294967295;
+example upper(1, 4294967295) admits 4294967295;
+example upper(9, 4) forbids 4;
+example gap(2, 7) admits 5;
+example gap(42, 1) forbids 41;
+example span(0, 4294967295) admits 4294967295;
+example span(4294967295, 0) admits 0;
+example span(9, 9) forbids 1;
+example overlap(5, 9, 9, 10) admits 1;
+example overlap(0, 10, 6, 5) forbids 1;
+example overlap(9, 11, 1, 8) admits 0;
+example overlap(4294967295, 4294967295, 0, 4294967295) admits 1;
+example distance(0, 4294967295, 4294967295) admits 4294967295;
+example distance(4294967295, 0, 1) admits 4294967294;
+example distance(9, 8, 9) forbids 1;
+example distance(2, 8, 7) admits 0;
+
+/// Cost of replacing two ID intervals with their enclosing interval.
+pub fn merge_cost(left_lo: u32, left_hi: u32, right_lo: u32, right_hi: u32) -> u32
+    ensures left_lo <= right_lo && left_hi >= right_hi && left_lo <= left_hi
+        ==> result == left_hi - left_lo
+    ensures left_lo <= right_lo && left_hi < right_hi && left_lo <= right_hi
+        ==> result == right_hi - left_lo
+    ensures left_lo > right_lo && left_hi >= right_hi && right_lo <= left_hi
+        ==> result == left_hi - right_lo
+    ensures left_lo > right_lo && left_hi < right_hi && right_lo <= right_hi
+        ==> result == right_hi - right_lo;
+
+/// An outlier lies over 4,096 IDs and over four widths outside the interval.
+pub fn outlier(id: u32, lo: u32, hi: u32) -> u32
+    ensures lo > hi ==> result == 0
+    ensures lo <= id && id <= hi ==> result == 0
+    ensures id < lo && lo <= hi && lo - id > 4096 && lo - id > 4 * (hi - lo) ==> result == 1
+    ensures id > hi && lo <= hi && id - hi > 4096 && id - hi > 4 * (hi - lo) ==> result == 1
+    ensures lo <= hi && lo - id <= 4096 && id - hi <= 4096 ==> result == 0
+    ensures lo <= hi && lo - id <= 4 * (hi - lo) && id - hi <= 4 * (hi - lo) ==> result == 0;
+
+example merge_cost(0, 10, 5, 20) admits 20;
+example merge_cost(12, 19, 9, 18) forbids 9;
+example outlier(4096, 0, 0) forbids 1;
+example outlier(4097, 0, 0) admits 1;
+example outlier(0, 40000, 50000) admits 0;
+example outlier(0, 40001, 50000) admits 1;

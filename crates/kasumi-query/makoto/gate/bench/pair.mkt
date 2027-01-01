@@ -1,0 +1,453 @@
+// Compare complete 16-query batches. Only query bounds are precomputed.
+// Every visit repeats the choice, execution and full bitmap consumption.
+fn pair_batch(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    queries: &[[u32; 8]],
+    start: usize,
+    stride: usize,
+    cycles: usize,
+    policy: usize,
+) -> [u64; 2]
+    uses time
+    requires rows.len() == 50000
+        && tail.len() == 50000
+        && a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4 && queries.len() == 16
+    requires start < 16
+        && cycles >= 1
+        && cycles <= 4096
+        && policy < 4
+        && (stride == 1 || stride == 15)
+{
+    let mut mask = [0u64; 1563];
+    let mut stats = [0u64; 5];
+    let mut digest = 1u64;
+    let mut i = 0usize;
+    let begin = os_steady_ms();
+    while i < 16 * cycles
+        invariant i <= 16 * cycles
+        decreases 16 * cycles - i
+    {
+        let q = queries[(start + i *% stride) % 16];
+        let arm = routed(&a, &b, &models, &fixed, &tree, n, q, policy);
+        if arm >= 8 {
+            return [0, 0];
+        }
+        let ok = execute(
+            &rows,
+            &tail,
+            &a,
+            &b,
+            &models,
+            &fixed,
+            &tree,
+            n,
+            q,
+            arm,
+            &mut mask,
+            &mut stats,
+        );
+        if !ok {
+            return [0, 0];
+        }
+        let mut k = 0usize;
+        while k < 1563
+            invariant k <= 1563
+            decreases 1563 - k
+        {
+            digest = digest *% 37 +% mask[k];
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    let end = os_steady_ms();
+    if begin < 0 || end < begin {
+        return [0, 0];
+    }
+    // Reserve zero for failures, including on systems with a coarse clock.
+    let elapsed = 1u64 +% ((end - begin) as u64);
+    [elapsed, digest]
+}
+
+// Independent full-scan bitmaps check each policy before measurements.
+fn pair_validate(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    queries: &[[u32; 8]],
+) -> bool
+    requires rows.len() == 50000
+        && tail.len() == 50000
+        && a.len() == 4
+        && b.len() == 4
+        && models.len() == 4
+    requires fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4 && queries.len() == 16
+{
+    let mut full = [0u64; 1563];
+    let mut mask = [0u64; 1563];
+    let mut stats = [0u64; 5];
+    let mut i = 0usize;
+    while i < 16
+        invariant i <= 16
+        decreases 16 - i
+    {
+        let q = queries[i];
+        let ok = execute(
+            &rows,
+            &tail,
+            &a,
+            &b,
+            &models,
+            &fixed,
+            &tree,
+            n,
+            q,
+            0,
+            &mut full,
+            &mut stats,
+        );
+        if !ok {
+            return false;
+        }
+        let mut j = 0usize;
+        while j < 4
+            invariant j <= 4
+            decreases 4 - j
+        {
+            let policy = j;
+            let arm = routed(&a, &b, &models, &fixed, &tree, n, q, policy);
+            if arm >= 8 {
+                return false;
+            }
+            let passed = execute(
+                &rows,
+                &tail,
+                &a,
+                &b,
+                &models,
+                &fixed,
+                &tree,
+                n,
+                q,
+                arm,
+                &mut mask,
+                &mut stats,
+            );
+            if !passed || mask != full {
+                return false;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+// Fourth and seventh order statistics of thirteen observations.
+fn pair_quantiles(values: [u64; 13]) -> [u64; 2] {
+    let mut work = [0u64; 13];
+    let mut i = 0usize;
+    while i < 13
+        invariant i <= 13
+        decreases 13 - i
+    {
+        let mut j = i;
+        while j > 0 && work[j - 1] > values[i]
+            invariant j <= i
+            decreases j
+        {
+            work[j] = work[j - 1];
+            j = j - 1;
+        }
+        work[j] = values[i];
+        i = i + 1;
+    }
+    let summary = [work[3], work[6]];
+    summary
+}
+
+// Durations for each call, in nanoseconds. Each trial row holds a common
+// cycle count followed by elapsed ms for always, blind, gate and rule.
+fn pair_times(raw: &[u64], policy: usize) -> [u64; 2]
+    requires raw.len() == 65 && policy < 4
+{
+    let mut calls_ns = [0u64; 13];
+    let mut i = 0usize;
+    while i < 13
+        invariant i <= 13
+        decreases 13 - i
+    {
+        let cycles = raw[5 * i];
+        let ms = raw[5 * i + 1 + policy];
+        if cycles < 8 || cycles > 4096 || ms < 4 || ms > 1000000 {
+            return [0, 0];
+        }
+        let count = 16 * cycles;
+        calls_ns[i] = (ms * 1000000 + count / 2) / count;
+        i = i + 1;
+    }
+    pair_quantiles(calls_ns)
+}
+
+// Compare the gate with the same reference twice. A ratio of quantiles
+// compares distributions. The paired median compares times within a trial.
+// Ratios are reference / gate x 100, so larger than 100 favors the gate.
+fn pair_contrast(raw: &[u64], policy: usize, gate: [u64; 2], reference: [u64; 2]) -> bool
+    uses io
+    requires raw.len() == 65 && policy < 4
+{
+    if gate[0] == 0 || gate[1] == 0 || reference[0] == 0 || reference[1] == 0 {
+        return false;
+    }
+    let mut wins = 0u64;
+    let mut ties = 0u64;
+    let mut ratios = [0u64; 13];
+    let mut i = 0usize;
+    while i < 13
+        invariant i <= 13
+        decreases 13 - i
+    {
+        let left = raw[5 * i + 3];
+        let right = raw[5 * i + 1 + policy];
+        if left < 4 || right < 4 || left > 1000000 || right > 1000000 {
+            return false;
+        }
+        ratios[i] = (right * 100 + left / 2) / left;
+        if left < right {
+            wins = wins +% 1;
+        } else if left == right {
+            ties = ties +% 1;
+        }
+        i = i + 1;
+    }
+    let paired = pair_quantiles(ratios);
+    column((reference[0] *% 100 +% gate[0] / 2) / gate[0]);
+    column((reference[1] *% 100 +% gate[1] / 2) / gate[1]);
+    column(paired[1]);
+    column(wins);
+    column(ties);
+    column(13u64 -% wins -% ties);
+    true
+}
+
+fn pair_report(s: usize, raw: [u64; 65], stamp: u64) -> bool
+    uses io
+{
+    let always = pair_times(&raw, 0);
+    let blind = pair_times(&raw, 1);
+    let gate = pair_times(&raw, 2);
+    let rule = pair_times(&raw, 3);
+    if always[0] == 0 || blind[0] == 0 || gate[0] == 0 || rule[0] == 0 {
+        return false;
+    }
+    print_uint(s as u64);
+    column(always[0]);
+    column(blind[0]);
+    column(gate[0]);
+    column(rule[0]);
+    column(always[1]);
+    column(blind[1]);
+    column(gate[1]);
+    column(rule[1]);
+    let a = pair_contrast(&raw, 3, gate, rule);
+    let b = pair_contrast(&raw, 0, gate, always);
+    let c = pair_contrast(&raw, 1, gate, blind);
+    if !a || !b || !c {
+        return false;
+    }
+    column(stamp);
+    let mut k = 0usize;
+    while k < 65
+        invariant k <= 65
+        decreases 65 - k
+    {
+        column(raw[k]);
+        k = k + 1;
+    }
+    println();
+    true
+}
+
+// A Williams design balances the four policies' position and immediate
+// predecessors in every four trials. Consecutive trial pairs reverse order.
+// The last extra order rotates across layouts.
+fn pair_order(s: usize, trial: usize, j: usize) -> usize
+    requires s >= 12 && s < 20 && trial < 13 && j < 4
+    ensures result < 4
+{
+    let row = [0usize, 1, 3, 2];
+    let shift = if trial % 4 < 2 { 0usize } else { 1usize };
+    let pos = if trial % 2 == 0 { j } else { 3 - j };
+    (s +% shift +% row[pos]) % 4
+}
+
+fn pair_layout(s: usize, fresh: bool) -> bool
+    uses io, time
+    requires s >= 12 && s < 20
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let n = if fresh { fresh_dimensions(s) } else { dimensions(s) };
+    if n < 1 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, if fresh { s + 20 } else { s }, n);
+    let base = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let learned = regions::fit(&rows, &tail, n, true, &mut tree);
+    if base != 128 || learned != 128 {
+        return false;
+    }
+    if !validate(&rows, &tail, &fixed) || !validate(&rows, &tail, &tree) {
+        return false;
+    }
+    let mut queries = [[0u32; 8]; 16];
+    let mut i = 0usize;
+    while i < 16
+        invariant i <= 16
+        decreases 16 - i
+    {
+        queries[i] = if fresh { fresh_query(i, s) } else { other_query(i, s) };
+        i = i + 1;
+    }
+    if !pair_validate(&rows, &tail, &a, &b, &models, &fixed, &tree, n, &queries) {
+        return false;
+    }
+    let mut trial = 0usize;
+    let mut raw = [0u64; 65];
+    let mut stamp = 1u64;
+    let mut cycles = 8usize;
+    while trial < 13
+        invariant trial <= 13 && cycles >= 8 && cycles <= 4096
+        decreases 13 - trial
+    {
+        let start = (s + 5 * trial) % 16;
+        let stride = if trial % 2 == 0 { 1usize } else { 15usize };
+        let mut observed = [0u64; 4];
+        let mut digest = 0u64;
+        // If any batch is short, rerun all four with twice the cycles.
+        while cycles <= 4096
+            invariant cycles >= 8 && cycles <= 8192
+            decreases 8192 - cycles
+        {
+            let mut j = 0usize;
+            while j < 4
+                invariant j <= 4
+                decreases 4 - j
+            {
+                let policy = pair_order(s, trial, j);
+                let timed = pair_batch(
+                    &rows,
+                    &tail,
+                    &a,
+                    &b,
+                    &models,
+                    &fixed,
+                    &tree,
+                    n,
+                    &queries,
+                    start,
+                    stride,
+                    cycles,
+                    policy,
+                );
+                if timed[0] == 0 {
+                    return false;
+                }
+                if j == 0 {
+                    digest = timed[1];
+                } else if timed[1] != digest {
+                    return false;
+                }
+                observed[policy] = timed[0] - 1;
+                j = j + 1;
+            }
+            if observed[0] >= 4 && observed[1] >= 4 && observed[2] >= 4 && observed[3] >= 4 {
+                break;
+            }
+            cycles = cycles * 2;
+        }
+        if cycles > 4096 {
+            return false;
+        }
+        stamp = stamp *% 131 +% digest;
+        raw[5 * trial] = cycles as u64;
+        raw[5 * trial + 1] = observed[0];
+        raw[5 * trial + 2] = observed[1];
+        raw[5 * trial + 3] = observed[2];
+        raw[5 * trial + 4] = observed[3];
+        trial = trial + 1;
+    }
+    pair_report(s, raw, stamp)
+}
+
+fn main() -> u8
+    uses io, time, env
+{
+    let mut flag = [0u8; 8];
+    let len = os_arg(1, &mut flag);
+    let fresh = len == 1 && flag[0] == 102;
+    if len > 0 && !fresh {
+        return 1;
+    }
+    print_str(
+        "scenario,always_q1_ns,blind_q1_ns,gate_q1_ns,rule_q1_ns,always_median_ns,blind_median_ns,gate_median_ns,rule_median_ns",
+    );
+    print_str(
+        ",rule_gate_q1_x100,rule_gate_median_x100,rule_gate_paired_x100,gate_wins_rule,ties_rule,rule_wins",
+    );
+    print_str(
+        ",always_gate_q1_x100,always_gate_median_x100,always_gate_paired_x100,gate_wins_always,ties_always,always_wins",
+    );
+    print_str(
+        ",blind_gate_q1_x100,blind_gate_median_x100,blind_gate_paired_x100,gate_wins_blind,ties_blind,blind_wins,digest",
+    );
+    let mut i = 0usize;
+    while i < 13
+        invariant i <= 13
+        decreases 13 - i
+    {
+        print_str(",cycles");
+        print_uint(i as u64);
+        print_str(",always_ms");
+        print_uint(i as u64);
+        print_str(",blind_ms");
+        print_uint(i as u64);
+        print_str(",gate_ms");
+        print_uint(i as u64);
+        print_str(",rule_ms");
+        print_uint(i as u64);
+        i = i + 1;
+    }
+    println();
+    let mut s = 12usize;
+    while s < 20
+        invariant s >= 12 && s <= 20
+        decreases 20 - s
+    {
+        let ok = pair_layout(s, fresh);
+        if !ok {
+            return s as u8;
+        }
+        s = s + 1;
+    }
+    0
+}

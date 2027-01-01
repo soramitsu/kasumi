@@ -1,0 +1,598 @@
+7000349a44bc8892830022b7aadfaa3d40adf921e861b11824c617fa93e056bf  /private/tmp/claude-501/s/929253801893/scratchpad/m63/campaign2/bin/live-bench-shipping-on
+e5bd1b6654638ac144dd49caaa56d5f71f7c8769c889a9f6156e95093e57c67e  /private/tmp/claude-501/s/929253801893/scratchpad/m63/campaign2/bin/live-bench-shipping-off
+e5bd1b6654638ac144dd49caaa56d5f71f7c8769c889a9f6156e95093e57c67e  /private/tmp/claude-501/s/929253801893/scratchpad/m63/campaign2/bin/live-bench-shipping-control
+0db1a599cdcd19d6a5ec4f40f6012ec74c9fc71f995ea9820dba9ee43bb2259d  /private/tmp/claude-501/s/929253801893/scratchpad/m63/campaign2/bin/cold-lookup-shipping-on
+9f73891a9992e4bf75cccff0711c45d3bb1f7f2c00ee6c17877362636b625ebe  /private/tmp/claude-501/s/929253801893/scratchpad/m63/campaign2/bin/cold-lookup-shipping-off
+9f73891a9992e4bf75cccff0711c45d3bb1f7f2c00ee6c17877362636b625ebe  /private/tmp/claude-501/s/929253801893/scratchpad/m63/campaign2/bin/cold-lookup-shipping-control
+CASE import-lz4 side=on round=1 start=07:35:30 averages: 81.92 85.98 80.44
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.78,"elapsed_seconds":2.36}
+TIME 2.61 real 1.63 user 0.15 sys; 4751360 maximum resident set size; 15628242429 instructions retired; 4685335930 cycles elapsed; exit 0
+CASE import-lz4 side=off round=1 start=07:35:32 averages: 81.92 85.98 80.44
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.80,"elapsed_seconds":3.01}
+TIME 3.26 real 1.65 user 0.14 sys; 4669440 maximum resident set size; 15278526507 instructions retired; 4669961388 cycles elapsed; exit 0
+CASE import-lz4 side=control round=1 start=07:35:36 averages: 80.80 85.68 80.37
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.81,"elapsed_seconds":2.88}
+TIME 2.97 real 1.68 user 0.12 sys; 4751360 maximum resident set size; 15268872810 instructions retired; 4668758068 cycles elapsed; exit 0
+CASE import-zstd side=on round=1 start=07:35:39 averages: 81.54 85.75 80.42
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":4.12,"elapsed_seconds":6.19}
+TIME 6.25 real 3.94 user 0.17 sys; 8028160 maximum resident set size; 36347922339 instructions retired; 10800648477 cycles elapsed; exit 0
+CASE import-zstd side=off round=1 start=07:35:45 averages: 82.22 85.82 80.48
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.95,"elapsed_seconds":6.34}
+TIME 6.39 real 3.77 user 0.17 sys; 8454144 maximum resident set size; 35911723327 instructions retired; 10474957375 cycles elapsed; exit 0
+CASE import-zstd side=control round=1 start=07:35:51 averages: 86.68 86.69 80.82
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":4.24,"elapsed_seconds":5.45}
+TIME 5.51 real 4.08 user 0.16 sys; 8863744 maximum resident set size; 35914154224 instructions retired; 10935411045 cycles elapsed; exit 0
+CASE load side=on round=1 start=07:35:57 averages: 86.47 86.64 80.83
+{"rows":400000,"build_ns":7827884750}
+TIME 8.03 real 3.67 user 1.09 sys; 92241920 maximum resident set size; 28655900589 instructions retired; 12315910403 cycles elapsed; exit 0
+CASE load side=off round=1 start=07:36:05 averages: 86.08 86.57 80.88
+{"rows":400000,"build_ns":8395310459}
+TIME 8.63 real 3.69 user 1.19 sys; 100876288 maximum resident set size; 28561253627 instructions retired; 12671794768 cycles elapsed; exit 0
+CASE load side=control round=1 start=07:36:14 averages: 88.84 87.13 81.14
+{"rows":400000,"build_ns":9202237834}
+TIME 9.26 real 3.54 user 1.13 sys; 90423296 maximum resident set size; 28500430845 instructions retired; 12380720580 cycles elapsed; exit 0
+FILES lz4 on=3 off=3 equal=0 different=['.kasumi-06f3497e58fb4e0cb0f5844402c1dd3c-run-1-63', '.kasumi-06f3497e58fb4e0cb0f5844402c1dd3c-wal-1-63', '.kasumi-ea0e0543382d455da9fc01557f6ce7c4-run-1-63', '.kasumi-ea0e0543382d455da9fc01557f6ce7c4-wal-1-63', 'MANIFEST']
+FILES zstd on=3 off=3 equal=0 different=['.kasumi-80032c1ceea841b98fc2c207cbbf6a28-run-1-63', '.kasumi-80032c1ceea841b98fc2c207cbbf6a28-wal-1-63', '.kasumi-bb682a9151134456bdb4f1d7932d5476-run-1-63', '.kasumi-bb682a9151134456bdb4f1d7932d5476-wal-1-63', 'MANIFEST']
+FILES live on=3 off=3 equal=0 different=['.kasumi-79d8054da51a497cb5d7e6b8df136651-run-196-6', '.kasumi-79d8054da51a497cb5d7e6b8df136651-wal-196-6', '.kasumi-adb624e1bc2f4a02b08fc32fb97f88b7-run-196-6', '.kasumi-adb624e1bc2f4a02b08fc32fb97f88b7-wal-196-6', 'MANIFEST']
+CASE commit side=on round=1 start=07:36:28 averages: 87.75 86.96 81.15
+{"blocks":6000,"durability":"interval","commit_p50_ns":7542,"commit_p95_ns":20125,"commit_p99_ns":31084,"commit_mean_ns":21239,"total_ns":127438792,"cpu_ns":105527416,"checkpoint_ns":27309333,"sync_ns":6074583,"file_syncs":21}
+TIME 0.22 real 0.12 user 0.06 sys; 31752192 maximum resident set size; 1290687149 instructions retired; 542846372 cycles elapsed; exit 0
+CASE commit side=off round=1 start=07:36:28 averages: 87.75 86.96 81.15
+{"blocks":6000,"durability":"interval","commit_p50_ns":7167,"commit_p95_ns":26750,"commit_p99_ns":77375,"commit_mean_ns":47542,"total_ns":285254250,"cpu_ns":115090500,"checkpoint_ns":74607125,"sync_ns":14119416,"file_syncs":21}
+TIME 0.46 real 0.12 user 0.08 sys; 32292864 maximum resident set size; 1298128001 instructions retired; 605569491 cycles elapsed; exit 0
+CASE commit side=control round=1 start=07:36:28 averages: 87.75 86.96 81.15
+{"blocks":6000,"durability":"interval","commit_p50_ns":6875,"commit_p95_ns":22750,"commit_p99_ns":54042,"commit_mean_ns":31499,"total_ns":188995083,"cpu_ns":106998834,"checkpoint_ns":48969625,"sync_ns":15318875,"file_syncs":21}
+TIME 0.35 real 0.12 user 0.08 sys; 31784960 maximum resident set size; 1300983504 instructions retired; 569007455 cycles elapsed; exit 0
+CASE cold-lz4 side=on round=1 start=07:36:29 averages: 85.21 86.44 81.00
+{"round":0,"cpu_us_per_lookup":45.0,"elapsed_us_per_lookup":106.6,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":46.2,"elapsed_us_per_lookup":123.3,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":45.8,"elapsed_us_per_lookup":113.4,"value_bytes":18296896}
+TIME 10.33 real 3.53 user 0.58 sys; 7258112 maximum resident set size; 23368116266 instructions retired; 12301262421 cycles elapsed; exit 0
+CASE cold-lz4 side=off round=1 start=07:36:39 averages: 83.29 86.00 80.91
+{"round":0,"cpu_us_per_lookup":46.9,"elapsed_us_per_lookup":113.5,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":45.8,"elapsed_us_per_lookup":109.8,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":44.5,"elapsed_us_per_lookup":108.0,"value_bytes":18296896}
+TIME 9.97 real 3.54 user 0.58 sys; 6602752 maximum resident set size; 23231194493 instructions retired; 12288363480 cycles elapsed; exit 0
+CASE cold-lz4 side=control round=1 start=07:36:49 averages: 81.32 85.49 80.79
+{"round":0,"cpu_us_per_lookup":42.7,"elapsed_us_per_lookup":115.6,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":45.2,"elapsed_us_per_lookup":156.3,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":45.9,"elapsed_us_per_lookup":121.7,"value_bytes":18296896}
+TIME 11.83 real 3.48 user 0.55 sys; 7290880 maximum resident set size; 23225236010 instructions retired; 12135954195 cycles elapsed; exit 0
+CASE cold-zstd side=on round=1 start=07:37:01 averages: 82.16 85.53 80.86
+{"round":0,"cpu_us_per_lookup":58.0,"elapsed_us_per_lookup":132.1,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":55.9,"elapsed_us_per_lookup":149.7,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":58.4,"elapsed_us_per_lookup":152.8,"value_bytes":18296896}
+TIME 13.05 real 4.68 user 0.49 sys; 6864896 maximum resident set size; 50846478369 instructions retired; 15924201622 cycles elapsed; exit 0
+CASE cold-zstd side=off round=1 start=07:37:14 averages: 80.52 85.00 80.75
+{"round":0,"cpu_us_per_lookup":62.6,"elapsed_us_per_lookup":168.5,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":63.7,"elapsed_us_per_lookup":162.4,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":58.7,"elapsed_us_per_lookup":158.2,"value_bytes":18296896}
+TIME 14.69 real 5.00 user 0.56 sys; 6799360 maximum resident set size; 50758912714 instructions retired; 16513698350 cycles elapsed; exit 0
+CASE cold-zstd side=control round=1 start=07:37:29 averages: 78.04 84.22 80.54
+{"round":0,"cpu_us_per_lookup":58.9,"elapsed_us_per_lookup":144.8,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":60.6,"elapsed_us_per_lookup":151.5,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":59.5,"elapsed_us_per_lookup":168.5,"value_bytes":18296896}
+TIME 13.98 real 4.87 user 0.50 sys; 6766592 maximum resident set size; 50713072099 instructions retired; 16179338100 cycles elapsed; exit 0
+CASE read-4-mib side=on round=1 start=07:37:43 averages: 79.27 84.27 80.60
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":503000,"warmup_cpu_ns":741997125,"point_p50_ns":30500,"point_p95_ns":92792,"point_p99_ns":131958,"point_mean_ns":117700,"point_cpu_mean_ns":36996,"scan_ns":[323649334,334110791],"scan_cpu_ns":[116629458,120367000],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56328192}
+TIME 26.78 real 7.97 user 0.63 sys; 56344576 maximum resident set size; 83178265243 instructions retired; 25664943535 cycles elapsed; exit 0
+CASE read-4-mib side=off round=1 start=07:38:10 averages: 84.03 84.94 80.97
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":210292,"warmup_cpu_ns":790514500,"point_p50_ns":30750,"point_p95_ns":93209,"point_p99_ns":124250,"point_mean_ns":103236,"point_cpu_mean_ns":37360,"scan_ns":[356558875,363096250],"scan_cpu_ns":[119849625,127700250],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56442880}
+TIME 24.42 real 8.07 user 0.66 sys; 56475648 maximum resident set size; 82814464724 instructions retired; 25909621419 cycles elapsed; exit 0
+CASE read-4-mib side=control round=1 start=07:38:34 averages: 83.46 84.71 81.00
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":398041,"warmup_cpu_ns":750059416,"point_p50_ns":30833,"point_p95_ns":95375,"point_p99_ns":173417,"point_mean_ns":116375,"point_cpu_mean_ns":37584,"scan_ns":[322938584,400034833],"scan_cpu_ns":[127471333,123973042],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56426496}
+TIME 26.26 real 8.04 user 0.68 sys; 56459264 maximum resident set size; 82843672886 instructions retired; 25946156780 cycles elapsed; exit 0
+CASE read-64-mib side=on round=1 start=07:39:01 averages: 87.79 85.53 81.40
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":463291,"warmup_cpu_ns":263157875,"point_p50_ns":2084,"point_p95_ns":47500,"point_p99_ns":57833,"point_mean_ns":38881,"point_cpu_mean_ns":11037,"scan_ns":[443188042,306156125],"scan_cpu_ns":[121571917,112101917],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":133758976}
+TIME 9.90 real 2.67 user 0.28 sys; 133758976 maximum resident set size; 24568018559 instructions retired; 9004904075 cycles elapsed; exit 0
+CASE read-64-mib side=off round=1 start=07:39:10 averages: 88.87 85.82 81.55
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":244834,"warmup_cpu_ns":286228083,"point_p50_ns":2083,"point_p95_ns":32875,"point_p99_ns":57333,"point_mean_ns":34022,"point_cpu_mean_ns":10943,"scan_ns":[456730750,139542042],"scan_cpu_ns":[115517333,123867791],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":133906432}
+TIME 9.07 real 2.66 user 0.28 sys; 133922816 maximum resident set size; 24515893436 instructions retired; 8997069733 cycles elapsed; exit 0
+CASE read-64-mib side=control round=1 start=07:39:20 averages: 91.07 86.39 81.80
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":197292,"warmup_cpu_ns":284209416,"point_p50_ns":2041,"point_p95_ns":32875,"point_p99_ns":57167,"point_mean_ns":33023,"point_cpu_mean_ns":10911,"scan_ns":[365014917,199641208],"scan_cpu_ns":[123845708,113293292],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":133890048}
+TIME 8.90 real 2.66 user 0.28 sys; 133906432 maximum resident set size; 24518522879 instructions retired; 8976147790 cycles elapsed; exit 0
+CASE import-lz4 side=on round=2 start=07:39:30 averages: 92.97 86.95 82.05
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.75,"elapsed_seconds":3.68}
+TIME 3.75 real 1.57 user 0.17 sys; 4931584 maximum resident set size; 15617095377 instructions retired; 4671960157 cycles elapsed; exit 0
+CASE import-lz4 side=control round=2 start=07:39:34 averages: 92.97 86.95 82.05
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.57,"elapsed_seconds":3.49}
+TIME 3.54 real 1.42 user 0.15 sys; 4800512 maximum resident set size; 15284723710 instructions retired; 4352744704 cycles elapsed; exit 0
+CASE import-lz4 side=off round=2 start=07:39:37 averages: 93.53 87.17 82.16
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.64,"elapsed_seconds":3.32}
+TIME 3.38 real 1.50 user 0.14 sys; 4833280 maximum resident set size; 15284882883 instructions retired; 4446658742 cycles elapsed; exit 0
+CASE import-zstd side=on round=2 start=07:39:41 averages: 94.29 87.43 82.28
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.95,"elapsed_seconds":6.31}
+TIME 6.37 real 3.76 user 0.20 sys; 9420800 maximum resident set size; 36308008610 instructions retired; 10578174756 cycles elapsed; exit 0
+CASE import-zstd side=control round=2 start=07:39:47 averages: 93.54 87.39 82.30
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.75,"elapsed_seconds":6.91}
+TIME 7.00 real 3.54 user 0.20 sys; 8224768 maximum resident set size; 36042968565 instructions retired; 10266622645 cycles elapsed; exit 0
+CASE import-zstd side=off round=2 start=07:39:54 averages: 94.64 87.84 82.51
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.87,"elapsed_seconds":6.67}
+TIME 6.76 real 3.67 user 0.19 sys; 8601600 maximum resident set size; 35996981447 instructions retired; 10412039648 cycles elapsed; exit 0
+CASE load side=on round=2 start=07:40:01 averages: 95.79 88.19 82.67
+{"rows":400000,"build_ns":12237841500}
+TIME 12.26 real 3.40 user 1.14 sys; 95895552 maximum resident set size; 28633884484 instructions retired; 12337662984 cycles elapsed; exit 0
+CASE load side=control round=2 start=07:40:13 averages: 98.15 88.93 82.99
+{"rows":400000,"build_ns":13255450625}
+TIME 13.28 real 3.48 user 1.03 sys; 92585984 maximum resident set size; 28280495043 instructions retired; 12048848068 cycles elapsed; exit 0
+CASE load side=off round=2 start=07:40:26 averages: 97.20 89.19 83.19
+{"rows":400000,"build_ns":11472182166}
+TIME 11.50 real 3.63 user 1.17 sys; 95682560 maximum resident set size; 28406007430 instructions retired; 12569663128 cycles elapsed; exit 0
+CASE commit side=on round=2 start=07:40:38 averages: 97.36 89.48 83.36
+{"blocks":6000,"durability":"interval","commit_p50_ns":6083,"commit_p95_ns":16917,"commit_p99_ns":31416,"commit_mean_ns":43179,"total_ns":259079333,"cpu_ns":98182000,"checkpoint_ns":140910625,"sync_ns":4622458,"file_syncs":21}
+TIME 0.46 real 0.11 user 0.06 sys; 32161792 maximum resident set size; 1291800824 instructions retired; 504217046 cycles elapsed; exit 0
+CASE commit side=control round=2 start=07:40:38 averages: 97.36 89.48 83.36
+{"blocks":6000,"durability":"interval","commit_p50_ns":6375,"commit_p95_ns":18000,"commit_p99_ns":31667,"commit_mean_ns":54012,"total_ns":324075250,"cpu_ns":105476334,"checkpoint_ns":177898208,"sync_ns":5919583,"file_syncs":21}
+TIME 0.57 real 0.12 user 0.07 sys; 32292864 maximum resident set size; 1289590064 instructions retired; 558345360 cycles elapsed; exit 0
+CASE commit side=off round=2 start=07:40:39 averages: 102.13 90.60 83.79
+{"blocks":6000,"durability":"interval","commit_p50_ns":6417,"commit_p95_ns":18834,"commit_p99_ns":30083,"commit_mean_ns":63146,"total_ns":378881333,"cpu_ns":108384708,"checkpoint_ns":34529666,"sync_ns":9253583,"file_syncs":21}
+TIME 0.48 real 0.13 user 0.07 sys; 31965184 maximum resident set size; 1287553259 instructions retired; 558165906 cycles elapsed; exit 0
+CASE cold-lz4 side=on round=2 start=07:40:40 averages: 102.13 90.60 83.79
+{"round":0,"cpu_us_per_lookup":44.4,"elapsed_us_per_lookup":148.8,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":43.0,"elapsed_us_per_lookup":122.5,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":44.0,"elapsed_us_per_lookup":141.1,"value_bytes":18296896}
+TIME 12.40 real 3.40 user 0.54 sys; 6602752 maximum resident set size; 23353759991 instructions retired; 12086675541 cycles elapsed; exit 0
+CASE cold-lz4 side=control round=2 start=07:40:52 averages: 102.96 91.17 84.08
+{"round":0,"cpu_us_per_lookup":45.8,"elapsed_us_per_lookup":127.3,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":44.5,"elapsed_us_per_lookup":136.6,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":44.2,"elapsed_us_per_lookup":181.6,"value_bytes":18296896}
+TIME 13.38 real 3.47 user 0.56 sys; 6553600 maximum resident set size; 23233631341 instructions retired; 12202090612 cycles elapsed; exit 0
+CASE cold-lz4 side=off round=2 start=07:41:05 averages: 106.15 92.40 84.64
+{"round":0,"cpu_us_per_lookup":44.0,"elapsed_us_per_lookup":169.7,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":44.6,"elapsed_us_per_lookup":213.2,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":45.6,"elapsed_us_per_lookup":170.6,"value_bytes":18296896}
+TIME 16.63 real 3.47 user 0.56 sys; 7307264 maximum resident set size; 23229276015 instructions retired; 12196822261 cycles elapsed; exit 0
+CASE cold-zstd side=on round=2 start=07:41:22 averages: 111.80 94.36 85.47
+{"round":0,"cpu_us_per_lookup":56.1,"elapsed_us_per_lookup":192.3,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":62.1,"elapsed_us_per_lookup":252.1,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":62.6,"elapsed_us_per_lookup":240.4,"value_bytes":18296896}
+TIME 20.56 real 4.88 user 0.55 sys; 7602176 maximum resident set size; 50882954885 instructions retired; 16401848341 cycles elapsed; exit 0
+CASE cold-zstd side=control round=2 start=07:41:43 averages: 116.30 96.53 86.46
+{"round":0,"cpu_us_per_lookup":59.2,"elapsed_us_per_lookup":208.0,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":56.5,"elapsed_us_per_lookup":184.6,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":61.4,"elapsed_us_per_lookup":235.8,"value_bytes":18296896}
+TIME 19.36 real 4.80 user 0.52 sys; 7651328 maximum resident set size; 50758337657 instructions retired; 16188476797 cycles elapsed; exit 0
+CASE cold-zstd side=off round=2 start=07:42:03 averages: 118.53 98.27 87.31
+{"round":0,"cpu_us_per_lookup":60.6,"elapsed_us_per_lookup":197.5,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":64.0,"elapsed_us_per_lookup":231.5,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":62.7,"elapsed_us_per_lookup":200.3,"value_bytes":18296896}
+TIME 18.90 real 5.06 user 0.57 sys; 7585792 maximum resident set size; 50758544152 instructions retired; 16633499710 cycles elapsed; exit 0
+CASE read-4-mib side=on round=2 start=07:42:22 averages: 113.17 98.41 87.62
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":147250,"warmup_cpu_ns":703558833,"point_p50_ns":30750,"point_p95_ns":94250,"point_p99_ns":194458,"point_mean_ns":139218,"point_cpu_mean_ns":37319,"scan_ns":[406568125,163087625],"scan_cpu_ns":[109799542,116281459],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56000512}
+TIME 31.31 real 7.94 user 0.69 sys; 56016896 maximum resident set size; 83222205537 instructions retired; 25889307930 cycles elapsed; exit 0
+CASE read-4-mib side=control round=2 start=07:42:53 averages: 113.62 99.75 88.47
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":262500,"warmup_cpu_ns":780514833,"point_p50_ns":30667,"point_p95_ns":89833,"point_p99_ns":129041,"point_mean_ns":158524,"point_cpu_mean_ns":35558,"scan_ns":[435506791,314198917],"scan_cpu_ns":[114753334,116922041],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56049664}
+TIME 36.88 real 7.72 user 0.66 sys; 56082432 maximum resident set size; 82829682430 instructions retired; 25520811672 cycles elapsed; exit 0
+CASE read-4-mib side=off round=2 start=07:43:31 averages: 127.58 104.95 90.88
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":270834,"warmup_cpu_ns":754550208,"point_p50_ns":30667,"point_p95_ns":92000,"point_p99_ns":128833,"point_mean_ns":170619,"point_cpu_mean_ns":36776,"scan_ns":[539767417,466516625],"scan_cpu_ns":[118742083,115393000],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56295424}
+TIME 39.72 real 7.92 user 0.66 sys; 56328192 maximum resident set size; 82797432623 instructions retired; 25724978430 cycles elapsed; exit 0
+CASE read-64-mib side=on round=2 start=07:44:11 averages: 141.95 111.33 93.85
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":154541,"warmup_cpu_ns":309943958,"point_p50_ns":2166,"point_p95_ns":32292,"point_p99_ns":58292,"point_mean_ns":53088,"point_cpu_mean_ns":10984,"scan_ns":[340490000,688482875],"scan_cpu_ns":[119759917,123087958],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":134004736}
+TIME 14.28 real 2.67 user 0.29 sys; 134004736 maximum resident set size; 24571090511 instructions retired; 9095654842 cycles elapsed; exit 0
+CASE read-64-mib side=control round=2 start=07:44:25 averages: 146.02 113.72 95.01
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":212208,"warmup_cpu_ns":299361833,"point_p50_ns":2375,"point_p95_ns":51625,"point_p99_ns":59458,"point_mean_ns":39579,"point_cpu_mean_ns":11441,"scan_ns":[358327417,334600333],"scan_cpu_ns":[106971958,112944750],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":133906432}
+TIME 11.02 real 2.75 user 0.30 sys; 133922816 maximum resident set size; 24518084073 instructions retired; 9271526985 cycles elapsed; exit 0
+CASE read-64-mib side=off round=2 start=07:44:37 averages: 141.36 113.78 95.25
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":249708,"warmup_cpu_ns":291416292,"point_p50_ns":2541,"point_p95_ns":53875,"point_p99_ns":65583,"point_mean_ns":46546,"point_cpu_mean_ns":12107,"scan_ns":[508367416,551606833],"scan_cpu_ns":[118693375,126092584],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":133955584}
+TIME 11.98 real 2.85 user 0.32 sys; 133971968 maximum resident set size; 24521880364 instructions retired; 9434101776 cycles elapsed; exit 0
+CASE import-lz4 side=control round=3 start=07:44:49 averages: 140.59 114.99 96.01
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.85,"elapsed_seconds":34.62}
+TIME 34.75 real 1.43 user 0.42 sys; 4800512 maximum resident set size; 15513924309 instructions retired; 5360122285 cycles elapsed; exit 0
+CASE import-lz4 side=on round=3 start=07:45:24 averages: 139.63 117.59 97.72
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.91,"elapsed_seconds":34.01}
+TIME 34.16 real 1.39 user 0.51 sys; 4816896 maximum resident set size; 15876569142 instructions retired; 5627016214 cycles elapsed; exit 0
+CASE import-lz4 side=off round=3 start=07:45:58 averages: 134.89 118.59 98.77
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.73,"elapsed_seconds":26.07}
+TIME 26.21 real 1.36 user 0.37 sys; 4767744 maximum resident set size; 15449483470 instructions retired; 5050962714 cycles elapsed; exit 0
+CASE import-zstd side=control round=3 start=07:46:25 averages: 125.98 117.83 99.18
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.68,"elapsed_seconds":16.95}
+TIME 17.08 real 3.44 user 0.23 sys; 8175616 maximum resident set size; 36033004418 instructions retired; 10313078029 cycles elapsed; exit 0
+CASE import-zstd side=on round=3 start=07:46:42 averages: 125.80 118.17 99.62
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.82,"elapsed_seconds":16.03}
+TIME 16.12 real 3.57 user 0.25 sys; 7897088 maximum resident set size; 36383577685 instructions retired; 10568102285 cycles elapsed; exit 0
+CASE import-zstd side=off round=3 start=07:46:58 averages: 126.73 118.75 100.15
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.81,"elapsed_seconds":15.46}
+TIME 15.56 real 3.55 user 0.25 sys; 9338880 maximum resident set size; 36110395784 instructions retired; 10571946207 cycles elapsed; exit 0
+CASE load side=control round=3 start=07:47:14 averages: 126.75 119.13 100.61
+{"rows":400000,"build_ns":58341259583}
+TIME 58.36 real 3.42 user 1.73 sys; 94191616 maximum resident set size; 28625782534 instructions retired; 14673665965 cycles elapsed; exit 0
+CASE load side=on round=3 start=07:48:12 averages: 118.24 118.87 101.82
+{"rows":400000,"build_ns":22976603042}
+TIME 22.99 real 3.44 user 1.35 sys; 91406336 maximum resident set size; 28497464782 instructions retired; 13163885926 cycles elapsed; exit 0
+CASE load side=off round=3 start=07:48:35 averages: 105.82 115.91 101.24
+{"rows":400000,"build_ns":18042207459}
+TIME 18.06 real 3.40 user 1.25 sys; 90521600 maximum resident set size; 28356081306 instructions retired; 12746662559 cycles elapsed; exit 0
+CASE commit side=control round=3 start=07:48:53 averages: 113.00 117.01 101.89
+{"blocks":6000,"durability":"interval","commit_p50_ns":6500,"commit_p95_ns":17000,"commit_p99_ns":73458,"commit_mean_ns":63410,"total_ns":380460541,"cpu_ns":101087041,"checkpoint_ns":104197875,"sync_ns":13625041,"file_syncs":21}
+TIME 0.60 real 0.12 user 0.07 sys; 32292864 maximum resident set size; 1293269601 instructions retired; 541334612 cycles elapsed; exit 0
+CASE commit side=on round=3 start=07:48:54 averages: 113.00 117.01 101.89
+{"blocks":6000,"durability":"interval","commit_p50_ns":5542,"commit_p95_ns":12459,"commit_p99_ns":42959,"commit_mean_ns":49314,"total_ns":295884833,"cpu_ns":90327541,"checkpoint_ns":165346958,"sync_ns":7009958,"file_syncs":21}
+TIME 0.54 real 0.11 user 0.06 sys; 31883264 maximum resident set size; 1301055718 instructions retired; 527340511 cycles elapsed; exit 0
+CASE commit side=off round=3 start=07:48:54 averages: 113.72 117.09 102.01
+{"blocks":6000,"durability":"interval","commit_p50_ns":6833,"commit_p95_ns":20791,"commit_p99_ns":1371084,"commit_mean_ns":108527,"total_ns":651165042,"cpu_ns":107629208,"checkpoint_ns":155338959,"sync_ns":10594417,"file_syncs":21}
+TIME 0.91 real 0.12 user 0.07 sys; 31834112 maximum resident set size; 1306441214 instructions retired; 576876754 cycles elapsed; exit 0
+CASE cold-lz4 side=control round=3 start=07:48:55 averages: 113.72 117.09 102.01
+{"round":0,"cpu_us_per_lookup":43.5,"elapsed_us_per_lookup":131.7,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":42.9,"elapsed_us_per_lookup":141.9,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":44.4,"elapsed_us_per_lookup":162.7,"value_bytes":18296896}
+TIME 13.12 real 3.39 user 0.53 sys; 6569984 maximum resident set size; 23222324873 instructions retired; 12022370985 cycles elapsed; exit 0
+CASE cold-lz4 side=on round=3 start=07:49:09 averages: 112.12 116.64 102.03
+{"round":0,"cpu_us_per_lookup":43.4,"elapsed_us_per_lookup":146.6,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":43.7,"elapsed_us_per_lookup":152.4,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":44.0,"elapsed_us_per_lookup":201.3,"value_bytes":18296896}
+TIME 15.03 real 3.39 user 0.54 sys; 7274496 maximum resident set size; 23356087338 instructions retired; 12069781198 cycles elapsed; exit 0
+CASE cold-lz4 side=off round=3 start=07:49:24 averages: 113.02 116.57 102.25
+{"round":0,"cpu_us_per_lookup":45.1,"elapsed_us_per_lookup":176.6,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":43.3,"elapsed_us_per_lookup":159.2,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":39.3,"elapsed_us_per_lookup":92.7,"value_bytes":18296896}
+TIME 12.89 real 3.32 user 0.51 sys; 6569984 maximum resident set size; 23226183968 instructions retired; 11930740584 cycles elapsed; exit 0
+CASE cold-zstd side=control round=3 start=07:49:37 averages: 113.98 116.62 102.52
+{"round":0,"cpu_us_per_lookup":60.1,"elapsed_us_per_lookup":228.3,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":60.0,"elapsed_us_per_lookup":250.6,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":59.7,"elapsed_us_per_lookup":222.1,"value_bytes":18296896}
+TIME 21.07 real 4.86 user 0.53 sys; 6111232 maximum resident set size; 50737776172 instructions retired; 16281626679 cycles elapsed; exit 0
+CASE cold-zstd side=on round=3 start=07:49:58 averages: 113.36 116.30 102.74
+{"round":0,"cpu_us_per_lookup":61.9,"elapsed_us_per_lookup":210.3,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":60.0,"elapsed_us_per_lookup":187.4,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":59.5,"elapsed_us_per_lookup":183.0,"value_bytes":18296896}
+TIME 17.49 real 4.92 user 0.52 sys; 6848512 maximum resident set size; 50852301823 instructions retired; 16280745406 cycles elapsed; exit 0
+CASE cold-zstd side=off round=3 start=07:50:15 averages: 110.15 115.39 102.72
+{"round":0,"cpu_us_per_lookup":60.0,"elapsed_us_per_lookup":168.8,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":59.7,"elapsed_us_per_lookup":184.2,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":60.1,"elapsed_us_per_lookup":191.7,"value_bytes":18296896}
+TIME 16.36 real 4.88 user 0.52 sys; 7618560 maximum resident set size; 50726055516 instructions retired; 16220905915 cycles elapsed; exit 0
+CASE read-4-mib side=control round=3 start=07:50:32 averages: 109.32 114.97 102.80
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":157250,"warmup_cpu_ns":751499209,"point_p50_ns":29875,"point_p95_ns":55291,"point_p99_ns":103125,"point_mean_ns":84736,"point_cpu_mean_ns":31345,"scan_ns":[262619250,125680458],"scan_cpu_ns":[106667084,105179917],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56475648}
+TIME 19.99 real 6.92 user 0.55 sys; 56508416 maximum resident set size; 82878656042 instructions retired; 23982373554 cycles elapsed; exit 0
+CASE read-4-mib side=on round=3 start=07:50:52 averages: 104.07 113.38 102.50
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":249500,"warmup_cpu_ns":673958417,"point_p50_ns":29625,"point_p95_ns":54792,"point_p99_ns":72625,"point_mean_ns":78396,"point_cpu_mean_ns":30786,"scan_ns":[153014709,159607500],"scan_cpu_ns":[109642500,107875917],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56377344}
+TIME 18.52 real 6.74 user 0.52 sys; 56393728 maximum resident set size; 83213934650 instructions retired; 23596539803 cycles elapsed; exit 0
+CASE read-4-mib side=off round=3 start=07:51:11 averages: 102.28 112.38 102.40
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":145791,"warmup_cpu_ns":706287208,"point_p50_ns":29709,"point_p95_ns":54875,"point_p99_ns":67959,"point_mean_ns":88202,"point_cpu_mean_ns":30841,"scan_ns":[311742042,300843083],"scan_cpu_ns":[105814583,104682792],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56426496}
+TIME 21.02 real 6.78 user 0.52 sys; 56459264 maximum resident set size; 82801225600 instructions retired; 23677517167 cycles elapsed; exit 0
+CASE read-64-mib side=control round=3 start=07:51:32 averages: 101.62 111.61 102.36
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":156375,"warmup_cpu_ns":292439292,"point_p50_ns":1958,"point_p95_ns":49334,"point_p99_ns":57708,"point_mean_ns":32700,"point_cpu_mean_ns":11003,"scan_ns":[478387583,362655375],"scan_cpu_ns":[122463250,122231208],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":134070272}
+TIME 9.12 real 2.69 user 0.28 sys; 134086656 maximum resident set size; 24511925087 instructions retired; 8988101978 cycles elapsed; exit 0
+CASE read-64-mib side=on round=3 start=07:51:41 averages: 100.56 111.05 102.27
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":232375,"warmup_cpu_ns":274273750,"point_p50_ns":2083,"point_p95_ns":53125,"point_p99_ns":59750,"point_mean_ns":43878,"point_cpu_mean_ns":11540,"scan_ns":[478249291,346143000],"scan_cpu_ns":[123960625,116998959],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":134037504}
+TIME 10.88 real 2.73 user 0.31 sys; 134037504 maximum resident set size; 24553231540 instructions retired; 9115239909 cycles elapsed; exit 0
+CASE read-64-mib side=off round=3 start=07:51:52 averages: 99.67 110.51 102.17
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":230709,"warmup_cpu_ns":294405250,"point_p50_ns":1750,"point_p95_ns":30417,"point_p99_ns":53750,"point_mean_ns":28617,"point_cpu_mean_ns":9838,"scan_ns":[327487667,226689125],"scan_cpu_ns":[122498000,121050208],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":134053888}
+TIME 7.93 real 2.45 user 0.27 sys; 134070272 maximum resident set size; 24532374257 instructions retired; 8630903154 cycles elapsed; exit 0
+CASE import-lz4 side=control round=4 start=07:52:00 averages: 99.56 110.14 102.14
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.48,"elapsed_seconds":4.71}
+TIME 4.81 real 1.32 user 0.16 sys; 4767744 maximum resident set size; 15311084056 instructions retired; 4224789046 cycles elapsed; exit 0
+CASE import-lz4 side=off round=4 start=07:52:05 averages: 102.07 110.49 102.31
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.54,"elapsed_seconds":4.26}
+TIME 4.35 real 1.40 user 0.14 sys; 4816896 maximum resident set size; 15255952175 instructions retired; 4277898653 cycles elapsed; exit 0
+CASE import-lz4 side=on round=4 start=07:52:10 averages: 101.83 110.30 102.29
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.58,"elapsed_seconds":3.87}
+TIME 3.93 real 1.44 user 0.14 sys; 4702208 maximum resident set size; 15617569203 instructions retired; 4345551948 cycles elapsed; exit 0
+CASE import-zstd side=control round=4 start=07:52:14 averages: 101.83 110.30 102.29
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.74,"elapsed_seconds":6.20}
+TIME 6.25 real 3.57 user 0.17 sys; 8404992 maximum resident set size; 35957082749 instructions retired; 10173944747 cycles elapsed; exit 0
+CASE import-zstd side=off round=4 start=07:52:20 averages: 102.16 110.08 102.31
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.93,"elapsed_seconds":11.06}
+TIME 11.11 real 3.71 user 0.21 sys; 8241152 maximum resident set size; 36006675074 instructions retired; 10553600497 cycles elapsed; exit 0
+CASE import-zstd side=on round=4 start=07:52:31 averages: 105.41 110.48 102.54
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":4.16,"elapsed_seconds":8.10}
+TIME 8.15 real 3.97 user 0.18 sys; 9371648 maximum resident set size; 36235386770 instructions retired; 10913911130 cycles elapsed; exit 0
+CASE load side=control round=4 start=07:52:39 averages: 110.72 111.44 102.97
+{"rows":400000,"build_ns":19560184291}
+TIME 19.58 real 3.42 user 1.21 sys; 82116608 maximum resident set size; 28308617336 instructions retired; 12823170668 cycles elapsed; exit 0
+CASE load side=off round=4 start=07:52:59 averages: 118.41 113.07 103.70
+{"rows":400000,"build_ns":26623732625}
+TIME 26.64 real 3.30 user 1.37 sys; 90882048 maximum resident set size; 28485479184 instructions retired; 13149746442 cycles elapsed; exit 0
+CASE load side=on round=4 start=07:53:26 averages: 127.31 115.97 105.09
+{"rows":400000,"build_ns":24200171250}
+TIME 24.21 real 3.36 user 1.26 sys; 96403456 maximum resident set size; 28511604471 instructions retired; 12795925496 cycles elapsed; exit 0
+CASE commit side=control round=4 start=07:53:50 averages: 123.43 116.01 105.42
+{"blocks":6000,"durability":"interval","commit_p50_ns":6792,"commit_p95_ns":23083,"commit_p99_ns":1233000,"commit_mean_ns":121350,"total_ns":728101666,"cpu_ns":108403625,"checkpoint_ns":112596417,"sync_ns":5506000,"file_syncs":21}
+TIME 0.96 real 0.11 user 0.08 sys; 33046528 maximum resident set size; 1310399509 instructions retired; 585056344 cycles elapsed; exit 0
+CASE commit side=off round=4 start=07:53:51 averages: 123.43 116.01 105.42
+{"blocks":6000,"durability":"interval","commit_p50_ns":7333,"commit_p95_ns":21875,"commit_p99_ns":296708,"commit_mean_ns":90143,"total_ns":540859375,"cpu_ns":106928708,"checkpoint_ns":124888833,"sync_ns":11299875,"file_syncs":21}
+TIME 0.73 real 0.11 user 0.07 sys; 32407552 maximum resident set size; 1302137548 instructions retired; 569037006 cycles elapsed; exit 0
+CASE commit side=on round=4 start=07:53:52 averages: 123.43 116.01 105.42
+{"blocks":6000,"durability":"interval","commit_p50_ns":7542,"commit_p95_ns":23083,"commit_p99_ns":98542,"commit_mean_ns":50573,"total_ns":303439375,"cpu_ns":112723417,"checkpoint_ns":224579500,"sync_ns":12844000,"file_syncs":21}
+TIME 0.61 real 0.12 user 0.08 sys; 32522240 maximum resident set size; 1298125816 instructions retired; 582176806 cycles elapsed; exit 0
+CASE cold-lz4 side=control round=4 start=07:53:52 averages: 123.43 116.01 105.42
+{"round":0,"cpu_us_per_lookup":45.7,"elapsed_us_per_lookup":164.4,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":46.4,"elapsed_us_per_lookup":175.6,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":45.4,"elapsed_us_per_lookup":148.0,"value_bytes":18296896}
+TIME 14.70 real 3.51 user 0.61 sys; 7340032 maximum resident set size; 23239217272 instructions retired; 12406445684 cycles elapsed; exit 0
+CASE cold-lz4 side=off round=4 start=07:54:07 averages: 126.91 117.13 106.00
+{"round":0,"cpu_us_per_lookup":41.8,"elapsed_us_per_lookup":126.3,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":39.9,"elapsed_us_per_lookup":98.8,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":40.5,"elapsed_us_per_lookup":104.8,"value_bytes":18296896}
+TIME 9.96 real 3.14 user 0.52 sys; 7307264 maximum resident set size; 23245726398 instructions retired; 11899646218 cycles elapsed; exit 0
+CASE cold-lz4 side=on round=4 start=07:54:17 averages: 130.63 118.28 106.54
+{"round":0,"cpu_us_per_lookup":45.3,"elapsed_us_per_lookup":161.0,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":44.8,"elapsed_us_per_lookup":176.4,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":44.9,"elapsed_us_per_lookup":168.9,"value_bytes":18296896}
+TIME 15.21 real 3.46 user 0.59 sys; 6537216 maximum resident set size; 23358758776 instructions retired; 12267322458 cycles elapsed; exit 0
+CASE cold-zstd side=control round=4 start=07:54:33 averages: 131.71 119.12 107.05
+{"round":0,"cpu_us_per_lookup":60.1,"elapsed_us_per_lookup":184.4,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":57.4,"elapsed_us_per_lookup":195.5,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":57.6,"elapsed_us_per_lookup":223.1,"value_bytes":18296896}
+TIME 18.13 real 4.73 user 0.53 sys; 7618560 maximum resident set size; 50728309000 instructions retired; 16124811637 cycles elapsed; exit 0
+CASE cold-zstd side=off round=4 start=07:54:51 averages: 132.65 120.07 107.66
+{"round":0,"cpu_us_per_lookup":60.4,"elapsed_us_per_lookup":252.9,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":58.5,"elapsed_us_per_lookup":215.7,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":59.8,"elapsed_us_per_lookup":200.7,"value_bytes":18296896}
+TIME 20.10 real 4.82 user 0.55 sys; 6848512 maximum resident set size; 50724638378 instructions retired; 16297310347 cycles elapsed; exit 0
+CASE cold-zstd side=on round=4 start=07:55:11 averages: 133.16 121.02 108.29
+{"round":0,"cpu_us_per_lookup":58.8,"elapsed_us_per_lookup":217.6,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":58.8,"elapsed_us_per_lookup":224.5,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":56.9,"elapsed_us_per_lookup":208.1,"value_bytes":18296896}
+TIME 19.53 real 4.72 user 0.51 sys; 6897664 maximum resident set size; 50857965846 instructions retired; 16057731177 cycles elapsed; exit 0
+CASE read-4-mib side=control round=4 start=07:55:30 averages: 135.30 122.22 109.01
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":257417,"warmup_cpu_ns":700495541,"point_p50_ns":30958,"point_p95_ns":92917,"point_p99_ns":131834,"point_mean_ns":175322,"point_cpu_mean_ns":37224,"scan_ns":[239108083,647800334],"scan_cpu_ns":[121803125,114573750],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56508416}
+TIME 39.23 real 7.90 user 0.70 sys; 56541184 maximum resident set size; 82813167916 instructions retired; 25850693536 cycles elapsed; exit 0
+CASE read-4-mib side=off round=4 start=07:56:10 averages: 142.89 125.74 110.91
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":155083,"warmup_cpu_ns":740176000,"point_p50_ns":30917,"point_p95_ns":92625,"point_p99_ns":149042,"point_mean_ns":146282,"point_cpu_mean_ns":36814,"scan_ns":[289621458,299992125],"scan_cpu_ns":[106297750,114599583],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56410112}
+TIME 33.60 real 7.85 user 0.71 sys; 56442880 maximum resident set size; 82814097716 instructions retired; 25806564729 cycles elapsed; exit 0
+CASE read-4-mib side=on round=4 start=07:56:45 averages: 134.89 125.80 111.53
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":253042,"warmup_cpu_ns":740385625,"point_p50_ns":31042,"point_p95_ns":97833,"point_p99_ns":544250,"point_mean_ns":141325,"point_cpu_mean_ns":38014,"scan_ns":[514157250,454931042],"scan_cpu_ns":[133949583,127961959],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56344576}
+TIME 31.84 real 8.08 user 0.74 sys; 56360960 maximum resident set size; 83210311698 instructions retired; 26256887917 cycles elapsed; exit 0
+CASE read-64-mib side=control round=4 start=07:57:17 averages: 156.06 131.68 114.15
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":246750,"warmup_cpu_ns":304784709,"point_p50_ns":2333,"point_p95_ns":53583,"point_p99_ns":61416,"point_mean_ns":41410,"point_cpu_mean_ns":11893,"scan_ns":[289266000,313823708],"scan_cpu_ns":[106446333,117338500],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":133857280}
+TIME 10.79 real 2.83 user 0.32 sys; 133873664 maximum resident set size; 24524772898 instructions retired; 9359249774 cycles elapsed; exit 0
+CASE read-64-mib side=off round=4 start=07:57:28 averages: 163.91 134.16 115.23
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":259875,"warmup_cpu_ns":298764000,"point_p50_ns":2334,"point_p95_ns":53792,"point_p99_ns":67209,"point_mean_ns":45694,"point_cpu_mean_ns":11936,"scan_ns":[521221000,408684041],"scan_cpu_ns":[132828416,131760583],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":133890048}
+TIME 11.29 real 2.83 user 0.34 sys; 133906432 maximum resident set size; 24540868755 instructions retired; 9383561830 cycles elapsed; exit 0
+CASE read-64-mib side=on round=4 start=07:57:40 averages: 170.03 136.42 116.25
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":214375,"warmup_cpu_ns":306241375,"point_p50_ns":2125,"point_p95_ns":40250,"point_p99_ns":61333,"point_mean_ns":33486,"point_cpu_mean_ns":11168,"scan_ns":[114370667,646307125],"scan_cpu_ns":[112849208,128287208],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":134135808}
+TIME 9.13 real 2.71 user 0.32 sys; 134135808 maximum resident set size; 24576646787 instructions retired; 9172957709 cycles elapsed; exit 0
+CASE import-lz4 side=off round=5 start=07:57:49 averages: 187.79 141.35 118.24
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.85,"elapsed_seconds":31.68}
+TIME 31.83 real 1.43 user 0.42 sys; 4718592 maximum resident set size; 15533132182 instructions retired; 5368007322 cycles elapsed; exit 0
+CASE import-lz4 side=control round=5 start=07:58:21 averages: 191.87 147.69 121.49
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.58,"elapsed_seconds":6.33}
+TIME 6.40 real 1.36 user 0.21 sys; 4751360 maximum resident set size; 15404622274 instructions retired; 4489651827 cycles elapsed; exit 0
+CASE import-lz4 side=on round=5 start=07:58:27 averages: 192.52 148.56 121.95
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.57,"elapsed_seconds":5.88}
+TIME 5.96 real 1.37 user 0.20 sys; 4800512 maximum resident set size; 15781361025 instructions retired; 4483748435 cycles elapsed; exit 0
+CASE import-zstd side=off round=5 start=07:58:33 averages: 192.80 149.35 122.39
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.69,"elapsed_seconds":12.32}
+TIME 12.41 real 3.46 user 0.22 sys; 8470528 maximum resident set size; 36073520505 instructions retired; 10244211539 cycles elapsed; exit 0
+CASE import-zstd side=control round=5 start=07:58:46 averages: 196.91 152.45 123.97
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.76,"elapsed_seconds":9.18}
+TIME 9.25 real 3.52 user 0.23 sys; 8404992 maximum resident set size; 36072380562 instructions retired; 10337035758 cycles elapsed; exit 0
+CASE import-zstd side=on round=5 start=07:58:55 averages: 198.97 154.33 124.97
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.85,"elapsed_seconds":11.31}
+TIME 11.38 real 3.60 user 0.25 sys; 8552448 maximum resident set size; 36379531240 instructions retired; 10485351256 cycles elapsed; exit 0
+CASE load side=off round=5 start=07:59:06 averages: 197.94 155.60 125.76
+{"rows":400000,"build_ns":32820594833}
+TIME 32.84 real 3.44 user 1.50 sys; 91275264 maximum resident set size; 28581097512 instructions retired; 13769024684 cycles elapsed; exit 0
+CASE load side=control round=5 start=07:59:39 averages: 199.76 160.20 128.47
+{"rows":400000,"build_ns":15773440042}
+TIME 15.79 real 3.50 user 1.17 sys; 101597184 maximum resident set size; 28307249533 instructions retired; 12553783112 cycles elapsed; exit 0
+CASE load side=on round=5 start=07:59:55 averages: 211.57 165.38 131.06
+{"rows":400000,"build_ns":11755087417}
+TIME 11.77 real 3.39 user 1.04 sys; 97026048 maximum resident set size; 28535926508 instructions retired; 12011076512 cycles elapsed; exit 0
+CASE commit side=off round=5 start=08:00:07 averages: 213.60 167.34 132.16
+{"blocks":6000,"durability":"interval","commit_p50_ns":5916,"commit_p95_ns":14334,"commit_p99_ns":23791,"commit_mean_ns":49883,"total_ns":299301500,"cpu_ns":99882833,"checkpoint_ns":198821875,"sync_ns":49672292,"file_syncs":21}
+TIME 0.63 real 0.11 user 0.06 sys; 31801344 maximum resident set size; 1292228413 instructions retired; 529642413 cycles elapsed; exit 0
+CASE commit side=control round=5 start=08:00:08 averages: 213.60 167.34 132.16
+{"blocks":6000,"durability":"interval","commit_p50_ns":5458,"commit_p95_ns":13709,"commit_p99_ns":31959,"commit_mean_ns":49255,"total_ns":295535833,"cpu_ns":85467750,"checkpoint_ns":87592833,"sync_ns":8716917,"file_syncs":21}
+TIME 0.46 real 0.11 user 0.06 sys; 32096256 maximum resident set size; 1291734934 instructions retired; 503058534 cycles elapsed; exit 0
+CASE commit side=on round=5 start=08:00:08 averages: 213.60 167.34 132.16
+{"blocks":6000,"durability":"interval","commit_p50_ns":5250,"commit_p95_ns":11417,"commit_p99_ns":22709,"commit_mean_ns":19243,"total_ns":115460084,"cpu_ns":93245791,"checkpoint_ns":33136625,"sync_ns":12208333,"file_syncs":21}
+TIME 0.23 real 0.12 user 0.06 sys; 32227328 maximum resident set size; 1293888292 instructions retired; 528124271 cycles elapsed; exit 0
+CASE cold-lz4 side=off round=5 start=08:00:08 averages: 213.60 167.34 132.16
+{"round":0,"cpu_us_per_lookup":44.0,"elapsed_us_per_lookup":143.5,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":43.1,"elapsed_us_per_lookup":165.3,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":42.4,"elapsed_us_per_lookup":137.5,"value_bytes":18296896}
+TIME 13.41 real 3.29 user 0.60 sys; 6520832 maximum resident set size; 23474926073 instructions retired; 12221403621 cycles elapsed; exit 0
+CASE cold-lz4 side=control round=5 start=08:00:22 averages: 222.88 171.65 134.31
+{"round":0,"cpu_us_per_lookup":45.7,"elapsed_us_per_lookup":173.3,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":44.2,"elapsed_us_per_lookup":118.9,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":44.9,"elapsed_us_per_lookup":153.7,"value_bytes":18296896}
+TIME 13.45 real 3.45 user 0.60 sys; 6553600 maximum resident set size; 23251369248 instructions retired; 12322868871 cycles elapsed; exit 0
+CASE cold-lz4 side=on round=5 start=08:00:35 averages: 226.85 174.98 136.15
+{"round":0,"cpu_us_per_lookup":43.7,"elapsed_us_per_lookup":114.3,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":42.9,"elapsed_us_per_lookup":146.2,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":46.4,"elapsed_us_per_lookup":181.8,"value_bytes":18296896}
+TIME 13.29 real 3.40 user 0.59 sys; 7290880 maximum resident set size; 23374872971 instructions retired; 12250038914 cycles elapsed; exit 0
+CASE cold-zstd side=off round=5 start=08:00:49 averages: 227.02 176.73 137.22
+{"round":0,"cpu_us_per_lookup":60.0,"elapsed_us_per_lookup":198.7,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":62.2,"elapsed_us_per_lookup":236.6,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":61.4,"elapsed_us_per_lookup":197.1,"value_bytes":18296896}
+TIME 19.00 real 4.88 user 0.63 sys; 7585792 maximum resident set size; 50951563543 instructions retired; 16701668691 cycles elapsed; exit 0
+CASE cold-zstd side=control round=5 start=08:01:08 averages: 218.03 178.03 138.61
+{"round":0,"cpu_us_per_lookup":62.4,"elapsed_us_per_lookup":204.0,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":63.6,"elapsed_us_per_lookup":225.6,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":62.7,"elapsed_us_per_lookup":208.6,"value_bytes":18296896}
+TIME 19.66 real 5.04 user 0.62 sys; 6897664 maximum resident set size; 50791576365 instructions retired; 16790507754 cycles elapsed; exit 0
+CASE cold-zstd side=on round=5 start=08:01:28 averages: 210.26 178.84 139.81
+{"round":0,"cpu_us_per_lookup":61.2,"elapsed_us_per_lookup":197.0,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":63.1,"elapsed_us_per_lookup":315.8,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":60.5,"elapsed_us_per_lookup":258.8,"value_bytes":18296896}
+TIME 23.21 real 4.92 user 0.62 sys; 7602176 maximum resident set size; 50927446234 instructions retired; 16678508450 cycles elapsed; exit 0
+CASE read-4-mib side=off round=5 start=08:01:51 averages: 234.82 187.11 143.92
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":1084208,"warmup_cpu_ns":658904125,"point_p50_ns":30542,"point_p95_ns":89792,"point_p99_ns":143000,"point_mean_ns":131933,"point_cpu_mean_ns":35383,"scan_ns":[344957208,363990750],"scan_cpu_ns":[106358416,112085834],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56393728}
+TIME 29.79 real 7.49 user 0.68 sys; 56426496 maximum resident set size; 82897569460 instructions retired; 25218036098 cycles elapsed; exit 0
+CASE read-4-mib side=control round=5 start=08:02:21 averages: 246.62 194.48 148.08
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":687542,"warmup_cpu_ns":755994875,"point_p50_ns":30500,"point_p95_ns":91500,"point_p99_ns":126666,"point_mean_ns":127953,"point_cpu_mean_ns":36167,"scan_ns":[548241459,445685667],"scan_cpu_ns":[124602667,122818209],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56475648}
+TIME 31.20 real 7.77 user 0.69 sys; 56508416 maximum resident set size; 82841876623 instructions retired; 25614325417 cycles elapsed; exit 0
+CASE read-4-mib side=on round=5 start=08:02:52 averages: 239.08 197.81 150.91
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":889750,"warmup_cpu_ns":760927125,"point_p50_ns":30625,"point_p95_ns":92417,"point_p99_ns":122417,"point_mean_ns":124990,"point_cpu_mean_ns":36592,"scan_ns":[321556666,380378125],"scan_cpu_ns":[121732084,112251625],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":55984128}
+TIME 28.79 real 7.81 user 0.71 sys; 56000512 maximum resident set size; 83228945296 instructions retired; 25749264836 cycles elapsed; exit 0
+CASE read-64-mib side=off round=5 start=08:03:21 averages: 235.77 200.82 153.62
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":1007459,"warmup_cpu_ns":318069042,"point_p50_ns":2250,"point_p95_ns":53083,"point_p99_ns":59625,"point_mean_ns":33577,"point_cpu_mean_ns":11569,"scan_ns":[483897166,401385500],"scan_cpu_ns":[140688125,122798000],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":133873664}
+TIME 9.40 real 2.78 user 0.33 sys; 133890048 maximum resident set size; 24553611197 instructions retired; 9339436508 cycles elapsed; exit 0
+CASE read-64-mib side=control round=5 start=08:03:31 averages: 236.39 202.08 154.62
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":859417,"warmup_cpu_ns":303465167,"point_p50_ns":2291,"point_p95_ns":53917,"point_p99_ns":63375,"point_mean_ns":36784,"point_cpu_mean_ns":11736,"scan_ns":[259292084,279794750],"scan_cpu_ns":[108487875,109898500],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":133906432}
+TIME 9.47 real 2.77 user 0.33 sys; 133922816 maximum resident set size; 24552030282 instructions retired; 9322009449 cycles elapsed; exit 0
+CASE read-64-mib side=on round=5 start=08:03:40 averages: 236.55 203.23 155.58
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":2054167,"warmup_cpu_ns":313716125,"point_p50_ns":2166,"point_p95_ns":48875,"point_p99_ns":65583,"point_mean_ns":27251,"point_cpu_mean_ns":11324,"scan_ns":[307438666,279642625],"scan_cpu_ns":[127108834,131905000],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":133693440}
+TIME 7.84 real 2.67 user 0.41 sys; 133693440 maximum resident set size; 24667180797 instructions retired; 9450672667 cycles elapsed; exit 0
+CASE import-lz4 side=off round=6 start=08:03:48 averages: 239.15 204.32 156.24
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.68,"elapsed_seconds":17.52}
+TIME 17.62 real 1.36 user 0.31 sys; 4784128 maximum resident set size; 15470247732 instructions retired; 4899243847 cycles elapsed; exit 0
+CASE import-lz4 side=on round=6 start=08:04:06 averages: 260.10 211.47 159.93
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.75,"elapsed_seconds":34.30}
+TIME 34.45 real 1.38 user 0.37 sys; 4407296 maximum resident set size; 15831400670 instructions retired; 5172329966 cycles elapsed; exit 0
+CASE import-lz4 side=control round=6 start=08:04:41 averages: 264.90 217.86 164.32
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.76,"elapsed_seconds":31.02}
+TIME 31.26 real 1.39 user 0.37 sys; 4653056 maximum resident set size; 15495838824 instructions retired; 5138935648 cycles elapsed; exit 0
+CASE import-zstd side=off round=6 start=08:05:12 averages: 257.23 220.45 167.11
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.99,"elapsed_seconds":30.47}
+TIME 30.71 real 3.45 user 0.54 sys; 9437184 maximum resident set size; 36289802651 instructions retired; 11451889468 cycles elapsed; exit 0
+CASE import-zstd side=on round=6 start=08:05:43 averages: 259.59 224.55 170.45
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":4.02,"elapsed_seconds":30.74}
+TIME 30.87 real 3.54 user 0.48 sys; 8945664 maximum resident set size; 36659800686 instructions retired; 11398511872 cycles elapsed; exit 0
+CASE import-zstd side=control round=6 start=08:06:14 averages: 249.43 225.36 172.61
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.90,"elapsed_seconds":28.80}
+TIME 28.98 real 3.48 user 0.42 sys; 8503296 maximum resident set size; 36248628174 instructions retired; 11100573264 cycles elapsed; exit 0
+CASE load side=off round=6 start=08:06:43 averages: 252.23 228.16 175.44
+{"rows":400000,"build_ns":127383050959}
+TIME 127.43 real 3.45 user 2.68 sys; 97337344 maximum resident set size; 29275301756 instructions retired; 18180678696 cycles elapsed; exit 0
+CASE load side=on round=6 start=08:08:50 averages: 249.25 237.15 186.63
+{"rows":400000,"build_ns":172256303000}
+TIME 172.29 real 3.51 user 3.77 sys; 87818240 maximum resident set size; 29863383803 instructions retired; 21841775631 cycles elapsed; exit 0
+CASE load side=control round=6 start=08:11:43 averages: 210.20 223.55 190.09
+{"rows":400000,"build_ns":166660330834}
+TIME 166.69 real 3.51 user 3.95 sys; 95436800 maximum resident set size; 29882638079 instructions retired; 22475208531 cycles elapsed; exit 0
+CASE commit side=off round=6 start=08:14:30 averages: 172.54 210.57 191.23
+{"blocks":6000,"durability":"interval","commit_p50_ns":15500,"commit_p95_ns":8093625,"commit_p99_ns":15611834,"commit_mean_ns":2525879,"total_ns":15155278458,"cpu_ns":437050750,"checkpoint_ns":1284348417,"sync_ns":7661167,"file_syncs":34}
+TIME 16.62 real 0.16 user 0.41 sys; 32571392 maximum resident set size; 1485130191 instructions retired; 1766145425 cycles elapsed; exit 0
+CASE commit side=on round=6 start=08:14:46 averages: 152.83 203.59 189.17
+{"blocks":6000,"durability":"interval","commit_p50_ns":10000,"commit_p95_ns":6702458,"commit_p99_ns":8619291,"commit_mean_ns":1169438,"total_ns":7016628833,"cpu_ns":250096875,"checkpoint_ns":5281543042,"sync_ns":11729958,"file_syncs":28}
+TIME 12.46 real 0.13 user 0.24 sys; 32653312 maximum resident set size; 1420799110 instructions retired; 1171416347 cycles elapsed; exit 0
+CASE commit side=control round=6 start=08:14:59 averages: 147.60 200.81 188.36
+{"blocks":6000,"durability":"interval","commit_p50_ns":9583,"commit_p95_ns":6646084,"commit_p99_ns":12465375,"commit_mean_ns":1191037,"total_ns":7146226125,"cpu_ns":279500458,"checkpoint_ns":1109507667,"sync_ns":17750083,"file_syncs":28}
+TIME 8.42 real 0.14 user 0.26 sys; 32342016 maximum resident set size; 1420055772 instructions retired; 1239907700 cycles elapsed; exit 0
+CASE cold-lz4 side=off round=6 start=08:15:07 averages: 144.66 198.43 187.66
+{"round":0,"cpu_us_per_lookup":48.8,"elapsed_us_per_lookup":159.6,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":45.2,"elapsed_us_per_lookup":136.0,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":45.8,"elapsed_us_per_lookup":132.6,"value_bytes":18296896}
+TIME 12.89 real 3.50 user 0.70 sys; 6537216 maximum resident set size; 23517443650 instructions retired; 12721003855 cycles elapsed; exit 0
+CASE cold-lz4 side=on round=6 start=08:15:20 averages: 138.29 195.29 186.67
+{"round":0,"cpu_us_per_lookup":45.0,"elapsed_us_per_lookup":108.0,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":40.5,"elapsed_us_per_lookup":74.4,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":40.1,"elapsed_us_per_lookup":89.1,"value_bytes":18296896}
+TIME 8.68 real 3.22 user 0.55 sys; 7356416 maximum resident set size; 23401697374 instructions retired; 12018951736 cycles elapsed; exit 0
+CASE cold-lz4 side=control round=6 start=08:15:30 averages: 135.56 192.79 185.88
+{"round":0,"cpu_us_per_lookup":46.0,"elapsed_us_per_lookup":118.0,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":46.6,"elapsed_us_per_lookup":119.5,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":47.3,"elapsed_us_per_lookup":129.0,"value_bytes":18296896}
+TIME 11.05 real 3.56 user 0.64 sys; 6520832 maximum resident set size; 23283941190 instructions retired; 12567418215 cycles elapsed; exit 0
+CASE cold-zstd side=off round=6 start=08:15:41 averages: 136.67 190.24 185.09
+{"round":0,"cpu_us_per_lookup":64.7,"elapsed_us_per_lookup":348.6,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":62.6,"elapsed_us_per_lookup":263.3,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":61.6,"elapsed_us_per_lookup":226.7,"value_bytes":18296896}
+TIME 25.32 real 5.03 user 0.64 sys; 6832128 maximum resident set size; 50942097055 instructions retired; 16918651193 cycles elapsed; exit 0
+CASE cold-zstd side=on round=6 start=08:16:07 averages: 140.00 186.77 183.99
+{"round":0,"cpu_us_per_lookup":54.1,"elapsed_us_per_lookup":71.7,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":53.1,"elapsed_us_per_lookup":67.7,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":52.6,"elapsed_us_per_lookup":71.0,"value_bytes":18296896}
+TIME 6.33 real 4.28 user 0.51 sys; 6864896 maximum resident set size; 50948511779 instructions retired; 15657706286 cycles elapsed; exit 0
+CASE cold-zstd side=control round=6 start=08:16:14 averages: 142.00 186.41 183.88
+{"round":0,"cpu_us_per_lookup":61.0,"elapsed_us_per_lookup":248.4,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":61.4,"elapsed_us_per_lookup":276.4,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":60.5,"elapsed_us_per_lookup":254.8,"value_bytes":18296896}
+TIME 23.43 real 4.91 user 0.58 sys; 7602176 maximum resident set size; 50787476545 instructions retired; 16574300216 cycles elapsed; exit 0
+CASE read-4-mib side=off round=6 start=08:16:37 averages: 149.17 184.58 183.29
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":253958,"warmup_cpu_ns":762976625,"point_p50_ns":30791,"point_p95_ns":91250,"point_p99_ns":150458,"point_mean_ns":131926,"point_cpu_mean_ns":35937,"scan_ns":[318525792,671914209],"scan_cpu_ns":[129980083,132480458],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56426496}
+TIME 31.83 real 7.72 user 0.72 sys; 56459264 maximum resident set size; 82843195315 instructions retired; 25699736873 cycles elapsed; exit 0
+CASE read-4-mib side=on round=6 start=08:17:09 averages: 179.00 188.38 184.71
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":153041,"warmup_cpu_ns":765003125,"point_p50_ns":30583,"point_p95_ns":71500,"point_p99_ns":123917,"point_mean_ns":126365,"point_cpu_mean_ns":34921,"scan_ns":[124067417,109792958],"scan_cpu_ns":[111780958,107358500],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56442880}
+TIME 29.43 real 7.52 user 0.69 sys; 56459264 maximum resident set size; 83217110643 instructions retired; 25321245019 cycles elapsed; exit 0
+CASE read-4-mib side=control round=6 start=08:17:39 averages: 210.07 194.94 187.21
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":170667,"warmup_cpu_ns":736843041,"point_p50_ns":30209,"point_p95_ns":55667,"point_p99_ns":104083,"point_mean_ns":107259,"point_cpu_mean_ns":32054,"scan_ns":[366358334,220771459],"scan_cpu_ns":[107739542,108851292],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":55951360}
+TIME 27.19 real 7.00 user 0.59 sys; 55984128 maximum resident set size; 82799183387 instructions retired; 24282077291 cycles elapsed; exit 0
+CASE read-64-mib side=off round=6 start=08:18:06 averages: 219.20 198.93 188.94
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":190084,"warmup_cpu_ns":316882625,"point_p50_ns":2375,"point_p95_ns":54042,"point_p99_ns":61792,"point_mean_ns":51053,"point_cpu_mean_ns":11942,"scan_ns":[370259542,286419666],"scan_cpu_ns":[129210708,109479583],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":133824512}
+TIME 13.02 real 2.84 user 0.33 sys; 133840896 maximum resident set size; 24535235163 instructions retired; 9421614435 cycles elapsed; exit 0
+CASE read-64-mib side=on round=6 start=08:18:19 averages: 221.14 199.99 189.44
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":155208,"warmup_cpu_ns":302772792,"point_p50_ns":2250,"point_p95_ns":53292,"point_p99_ns":60584,"point_mean_ns":41493,"point_cpu_mean_ns":11699,"scan_ns":[579971208,471205542],"scan_cpu_ns":[126021084,117429833],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":134004736}
+TIME 11.61 real 2.80 user 0.32 sys; 134004736 maximum resident set size; 24567009267 instructions retired; 9302928645 cycles elapsed; exit 0
+CASE read-64-mib side=control round=6 start=08:18:31 averages: 219.72 200.73 189.89
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":181541,"warmup_cpu_ns":290739667,"point_p50_ns":2333,"point_p95_ns":54041,"point_p99_ns":68791,"point_mean_ns":46128,"point_cpu_mean_ns":11902,"scan_ns":[361751292,455135667],"scan_cpu_ns":[124719666,126093916],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":133939200}
+TIME 12.01 real 2.81 user 0.33 sys; 133955584 maximum resident set size; 24523836868 instructions retired; 9369046264 cycles elapsed; exit 0
+CASE import-lz4 side=on round=7 start=08:18:43 averages: 220.41 201.50 190.29
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.78,"elapsed_seconds":22.10}
+TIME 22.25 real 1.40 user 0.37 sys; 4653056 maximum resident set size; 15880402079 instructions retired; 5172765715 cycles elapsed; exit 0
+CASE import-lz4 side=off round=7 start=08:19:05 averages: 221.22 202.83 191.02
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.60,"elapsed_seconds":17.99}
+TIME 18.11 real 1.32 user 0.28 sys; 4685824 maximum resident set size; 15426660772 instructions retired; 4677335751 cycles elapsed; exit 0
+CASE import-lz4 side=control round=7 start=08:19:23 averages: 221.67 204.20 191.79
+{"imported_rows":200000,"block_codec":"Lz4","cpu_seconds":1.51,"elapsed_seconds":8.47}
+TIME 8.57 real 1.29 user 0.21 sys; 4751360 maximum resident set size; 15345317380 instructions retired; 4377615848 cycles elapsed; exit 0
+CASE import-zstd side=on round=7 start=08:19:32 averages: 222.50 204.96 192.20
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":4.14,"elapsed_seconds":12.49}
+TIME 12.57 real 3.91 user 0.23 sys; 8650752 maximum resident set size; 36410320225 instructions retired; 10966918912 cycles elapsed; exit 0
+CASE import-zstd side=off round=7 start=08:19:45 averages: 226.37 206.36 192.85
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.92,"elapsed_seconds":8.60}
+TIME 8.66 real 3.70 user 0.21 sys; 8847360 maximum resident set size; 35994058843 instructions retired; 10510536586 cycles elapsed; exit 0
+CASE import-zstd side=control round=7 start=08:19:54 averages: 226.35 206.98 193.22
+{"imported_rows":200000,"block_codec":"Zstd","cpu_seconds":3.79,"elapsed_seconds":7.43}
+TIME 7.50 real 3.57 user 0.22 sys; 9338880 maximum resident set size; 36032193869 instructions retired; 10322536791 cycles elapsed; exit 0
+CASE load side=on round=7 start=08:20:01 averages: 228.73 208.10 193.78
+{"rows":400000,"build_ns":25265857291}
+TIME 25.28 real 3.42 user 1.45 sys; 98975744 maximum resident set size; 28626254157 instructions retired; 13555018106 cycles elapsed; exit 0
+CASE load side=off round=7 start=08:20:26 averages: 233.75 210.98 195.23
+{"rows":400000,"build_ns":25235362875}
+TIME 25.25 real 3.35 user 1.30 sys; 93995008 maximum resident set size; 28525782593 instructions retired; 13031068607 cycles elapsed; exit 0
+CASE load side=control round=7 start=08:20:52 averages: 231.71 212.32 196.17
+{"rows":400000,"build_ns":16588811917}
+TIME 16.60 real 3.43 user 1.19 sys; 98533376 maximum resident set size; 28579407592 instructions retired; 12604278248 cycles elapsed; exit 0
+CASE commit side=on round=7 start=08:21:08 averages: 241.33 215.48 197.59
+{"blocks":6000,"durability":"interval","commit_p50_ns":5500,"commit_p95_ns":13375,"commit_p99_ns":22167,"commit_mean_ns":26804,"total_ns":160829792,"cpu_ns":93718208,"checkpoint_ns":82680292,"sync_ns":6911917,"file_syncs":21}
+TIME 0.31 real 0.12 user 0.06 sys; 32079872 maximum resident set size; 1294560962 instructions retired; 528510970 cycles elapsed; exit 0
+CASE commit side=off round=7 start=08:21:09 averages: 241.33 215.48 197.59
+{"blocks":6000,"durability":"interval","commit_p50_ns":7166,"commit_p95_ns":20208,"commit_p99_ns":60000,"commit_mean_ns":43573,"total_ns":261439167,"cpu_ns":110914958,"checkpoint_ns":156799625,"sync_ns":11095584,"file_syncs":21}
+TIME 0.49 real 0.12 user 0.07 sys; 31850496 maximum resident set size; 1298087907 instructions retired; 567055992 cycles elapsed; exit 0
+CASE commit side=control round=7 start=08:21:09 averages: 241.33 215.48 197.59
+{"blocks":6000,"durability":"interval","commit_p50_ns":6333,"commit_p95_ns":18542,"commit_p99_ns":105541,"commit_mean_ns":65914,"total_ns":395486792,"cpu_ns":102288833,"checkpoint_ns":23061666,"sync_ns":8022000,"file_syncs":21}
+TIME 0.51 real 0.11 user 0.07 sys; 32112640 maximum resident set size; 1303217883 instructions retired; 534759443 cycles elapsed; exit 0
+CASE cold-lz4 side=on round=7 start=08:21:10 averages: 241.33 215.48 197.59
+{"round":0,"cpu_us_per_lookup":44.5,"elapsed_us_per_lookup":135.6,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":45.1,"elapsed_us_per_lookup":146.8,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":46.8,"elapsed_us_per_lookup":243.3,"value_bytes":18296896}
+TIME 15.83 real 3.47 user 0.62 sys; 7323648 maximum resident set size; 23365267950 instructions retired; 12380690613 cycles elapsed; exit 0
+CASE cold-lz4 side=off round=7 start=08:21:26 averages: 247.50 218.48 199.07
+{"round":0,"cpu_us_per_lookup":45.6,"elapsed_us_per_lookup":146.9,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":44.7,"elapsed_us_per_lookup":157.6,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":46.5,"elapsed_us_per_lookup":155.9,"value_bytes":18296896}
+TIME 13.84 real 3.48 user 0.62 sys; 6586368 maximum resident set size; 23251510131 instructions retired; 12424017669 cycles elapsed; exit 0
+CASE cold-lz4 side=control round=7 start=08:21:40 averages: 251.49 220.31 199.95
+{"round":0,"cpu_us_per_lookup":48.3,"elapsed_us_per_lookup":129.9,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":47.8,"elapsed_us_per_lookup":157.6,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":45.8,"elapsed_us_per_lookup":195.4,"value_bytes":18296896}
+TIME 14.51 real 3.50 user 0.76 sys; 7290880 maximum resident set size; 23326453245 instructions retired; 12939647505 cycles elapsed; exit 0
+CASE cold-zstd side=on round=7 start=08:21:54 averages: 259.92 223.66 201.50
+{"round":0,"cpu_us_per_lookup":58.2,"elapsed_us_per_lookup":201.4,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":61.4,"elapsed_us_per_lookup":240.6,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":60.7,"elapsed_us_per_lookup":216.5,"value_bytes":18296896}
+TIME 19.78 real 4.79 user 0.63 sys; 7569408 maximum resident set size; 51037983481 instructions retired; 16472127245 cycles elapsed; exit 0
+CASE cold-zstd side=off round=7 start=08:22:14 averages: 259.52 226.01 202.86
+{"round":0,"cpu_us_per_lookup":60.7,"elapsed_us_per_lookup":164.6,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":61.8,"elapsed_us_per_lookup":210.7,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":63.0,"elapsed_us_per_lookup":228.5,"value_bytes":18296896}
+TIME 18.14 real 4.93 user 0.64 sys; 7553024 maximum resident set size; 50787721900 instructions retired; 16733421574 cycles elapsed; exit 0
+CASE cold-zstd side=control round=7 start=08:22:32 averages: 253.68 226.82 203.69
+{"round":0,"cpu_us_per_lookup":58.3,"elapsed_us_per_lookup":176.1,"value_bytes":18296548}
+{"round":1,"cpu_us_per_lookup":59.8,"elapsed_us_per_lookup":183.1,"value_bytes":18296816}
+{"round":2,"cpu_us_per_lookup":57.6,"elapsed_us_per_lookup":157.0,"value_bytes":18296896}
+TIME 15.51 real 4.73 user 0.55 sys; 7553024 maximum resident set size; 50740515275 instructions retired; 16166307554 cycles elapsed; exit 0
+CASE read-4-mib side=on round=7 start=08:22:48 averages: 245.38 226.28 203.90
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":984875,"warmup_cpu_ns":727855750,"point_p50_ns":30916,"point_p95_ns":91709,"point_p99_ns":123792,"point_mean_ns":92602,"point_cpu_mean_ns":36350,"scan_ns":[344154083,427193792],"scan_cpu_ns":[120240417,132957542],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56344576}
+TIME 21.57 real 7.75 user 0.73 sys; 56360960 maximum resident set size; 83245335810 instructions retired; 25711941798 cycles elapsed; exit 0
+CASE read-4-mib side=off round=7 start=08:23:10 averages: 233.00 224.69 203.85
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":745000,"warmup_cpu_ns":760194834,"point_p50_ns":31250,"point_p95_ns":94500,"point_p99_ns":217292,"point_mean_ns":114307,"point_cpu_mean_ns":37834,"scan_ns":[386337875,412816375],"scan_cpu_ns":[132468708,127392125],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56426496}
+TIME 26.19 real 8.04 user 0.78 sys; 56459264 maximum resident set size; 82825506785 instructions retired; 26235396688 cycles elapsed; exit 0
+CASE read-4-mib side=control round=7 start=08:23:36 averages: 216.78 221.71 203.50
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":4,"open_ns":876459,"warmup_cpu_ns":691140709,"point_p50_ns":31083,"point_p95_ns":92167,"point_p99_ns":311750,"point_mean_ns":99754,"point_cpu_mean_ns":36352,"scan_ns":[446275083,391651000],"scan_cpu_ns":[129988958,121058458],"scan_bytes":206612263,"cache_charged_bytes":4179798,"max_rss_bytes":56475648}
+TIME 23.34 real 7.69 user 0.75 sys; 56508416 maximum resident set size; 82831047528 instructions retired; 25732017228 cycles elapsed; exit 0
+CASE read-64-mib side=on round=7 start=08:23:59 averages: 206.92 219.22 203.03
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":199958,"warmup_cpu_ns":272447750,"point_p50_ns":2333,"point_p95_ns":51833,"point_p99_ns":66167,"point_mean_ns":27114,"point_cpu_mean_ns":11618,"scan_ns":[330100834,343317084],"scan_cpu_ns":[131328250,133834917],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":134070272}
+TIME 7.13 real 2.69 user 0.38 sys; 134070272 maximum resident set size; 24611997745 instructions retired; 9405848463 cycles elapsed; exit 0
+CASE read-64-mib side=off round=7 start=08:24:06 averages: 202.21 217.81 202.72
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":282542,"warmup_cpu_ns":332837125,"point_p50_ns":2583,"point_p95_ns":54833,"point_p99_ns":69791,"point_mean_ns":27900,"point_cpu_mean_ns":12219,"scan_ns":[225065375,231470084],"scan_cpu_ns":[129194792,130767792],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":133840896}
+TIME 7.28 real 2.89 user 0.38 sys; 133857280 maximum resident set size; 24550864545 instructions retired; 9684266305 cycles elapsed; exit 0
+CASE read-64-mib side=control round=7 start=08:24:14 averages: 200.03 217.10 202.56
+{"rows":400000,"points":200000,"warmup":20000,"cache_mib":64,"open_ns":226250,"warmup_cpu_ns":297038834,"point_p50_ns":2625,"point_p95_ns":54542,"point_p99_ns":65667,"point_mean_ns":25550,"point_cpu_mean_ns":12154,"scan_ns":[343011416,414599125],"scan_cpu_ns":[132886000,130856958],"scan_bytes":206612263,"cache_charged_bytes":67099810,"max_rss_bytes":134103040}
+TIME 6.65 real 2.83 user 0.37 sys; 134119424 maximum resident set size; 24532770688 instructions retired; 9591478161 cycles elapsed; exit 0
+done averages: 196.51 216.08 202.28

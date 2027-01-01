@@ -328,6 +328,14 @@ pub(crate) struct ReplyOwner {
     _owner: Arc<dyn Any + Send + Sync>,
 }
 impl ReplyOwner {
+    #[cfg(test)]
+    pub(crate) fn observe_mutation_workspace(&self) -> impl Fn() -> Option<u64> + use<> {
+        self._owner
+            .downcast_ref::<ResponseFence<'static>>()
+            .expect("a mutation receipt owns its response fence")
+            .observe_fixture_workspace()
+    }
+
     pub(crate) fn new<T: Any + Send + Sync>(value: T) -> Self {
         Self {
             _owner: Arc::new(value),

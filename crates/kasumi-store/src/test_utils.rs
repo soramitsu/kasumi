@@ -17,6 +17,9 @@ use zeroize::Zeroizing;
 use crate::{GeneratedKey, KeyProvider, SecretKey, WrappedKey, decrypt, encrypt};
 use kasumi_clock::LeaseClock;
 
+#[cfg(feature = "sync-trace")]
+pub use crate::sync_trace::sync_trace_snapshot;
+
 use kasumi_kv as cache_types;
 #[path = "test_utils_fixed_diagnostic.rs"]
 mod fixed_diagnostic;
@@ -825,18 +828,7 @@ impl kasumi_kv::StorageAdmission for FixtureStorageAdmission {
         self.failed.store(true, Ordering::Release);
     }
 
-    fn quote_cache_memory(
-        &self,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryQuote, kasumi_kv::AdmissionError> {
-        crate::test_utils::cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: std::sync::Arc<Self>,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryLease, kasumi_kv::AdmissionError> {
-        crate::test_utils::cache_test::reserve(self, bytes)
-    }
+    crate::test_utils::cache_test::cache_memory_methods!(crate::test_utils::cache_test);
 }
 impl crate::test_utils::cache_test::Provider for FixtureStorageAdmission {
     fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), kasumi_kv::AdmissionError> {
@@ -856,6 +848,26 @@ impl crate::test_utils::cache_test::Provider for FixtureStorageAdmission {
 
 pub fn storage_admission() -> std::sync::Arc<dyn kasumi_kv::StorageAdmission> {
     std::sync::Arc::new(FixtureStorageAdmission::default())
+}
+
+/// Hold the same key writer as rotation across one synchronous test poll.
+/// A blocking regression fails at a bounded deadline instead of hanging.
+pub fn with_key_writer_held(store: &crate::TenantStore, poll: impl FnOnce()) {
+    std::thread::scope(|scope| {
+        let (ready, entered) = std::sync::mpsc::channel();
+        let (release, waiter) = std::sync::mpsc::channel();
+        let deadline = Duration::from_secs(5);
+        scope.spawn(move || {
+            let _writer = store.state.write();
+            ready.send(()).unwrap();
+            waiter
+                .recv_timeout(deadline)
+                .expect("poll waited for the key writer");
+        });
+        entered.recv_timeout(deadline).unwrap();
+        poll();
+        release.send(()).unwrap();
+    });
 }
 
 /// Install the explicit local-replica-only tenant audit placement that a

@@ -1,0 +1,16 @@
+# kasumi-bench database workload, makoto-pages off (kb-rust, kbi-rust) and on (kb-makoto, kbi-makoto); native cache 0; host LOADED by other sessions
+# 2026-12-25 06:22:23 loaded kb-rust+kb-makoto,kbi-makoto+kbi-rust,kb-rust,kb-makoto,kbi-makoto,kbi-rust --budget 1200 load (387.5322265625, 360.62890625, 339.62939453125)
+2026-12-25 06:28:51 001-kb-rust kb-rust exit 0 388.2s load 388->358 mean 360 our builds 2.0
+2026-12-25 06:28:55 001-kb-makoto kb-makoto exit 0 391.2s load 388->357 mean 360 our builds 2.0
+2026-12-25 06:34:25 002-kbi-makoto kbi-makoto exit 0 330.5s load 357->330 mean 350 our builds 2.0
+2026-12-25 06:34:43 002-kbi-rust kbi-rust exit 0 348.2s load 357->329 mean 349 our builds 2.0
+2026-12-25 06:40:00 003-kb-rust kb-rust exit 0 317.7s load 329->325 mean 335 our builds 2.0
+2026-12-25 06:45:45 004-kb-makoto kb-makoto exit 0 345.0s load 325->312 mean 317 our builds 2.0
+budget reached before kbi-makoto
+# 2026-12-25 06:45:45 end load (312.0654296875, 322.4970703125, 332.38623046875)
+loaded 001-kb-rust ok el 388 cpu 34.6 Gi 235.6 Gc 100.6 load 388/360/388 | write - (syncs in it -, decode -ms) wl 3.85 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded 001-kb-makoto ok el 391 cpu 34.9 Gi 237.1 Gc 101.3 load 388/360/388 | write - (syncs in it -, decode -ms) wl 4.66 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded 002-kbi-makoto ok el 330 cpu 34.1 Gi 238.2 Gc 99.4 load 357/350/370 | write 3.54 (syncs in it 0.11, decode 53.8ms) wl 3.54 commit 1.46 sync 0.34 n 476/2088 sum 18 | pages 36594 dec 2152ms parse 453.5ms | docs None 
+loaded 002-kbi-rust ok el 348 cpu 34.8 Gi 240.0 Gc 100.7 load 357/349/370 | write 3.51 (syncs in it 0.47, decode 0.2ms) wl 3.15 commit 1.49 sync 0.51 n 476/2088 sum 22 | pages 36594 dec 2461ms parse 343.2ms | docs None 
+loaded 003-kb-rust ok el 318 cpu 33.2 Gi 236.1 Gc 96.8 load 329/335/344 | write - (syncs in it -, decode -ms) wl 3.09 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 
+loaded 004-kb-makoto ok el 345 cpu 35.2 Gi 236.8 Gc 101.8 load 325/317/332 | write - (syncs in it -, decode -ms) wl 4.43 commit - sync - n None/None sum - | pages None dec -ms parse -ms | docs None 

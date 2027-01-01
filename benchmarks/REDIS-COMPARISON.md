@@ -87,7 +87,9 @@ scans exactly 50 rows, and writes a successful receipt or `EXEC` reply.
 
 ## Running it
 
-Build the server, the driver, and install Redis:
+The comparison driver requires `X25519MLKEM768` on both connections. Use a
+Redis build with a TLS library that enables this hybrid group. Historical
+results below predate this requirement.
 
 ```sh
 brew install redis   # or the distribution package; needs TLS support

@@ -1,0 +1,330 @@
+
+## all pairs: 119 cases
+case                                      ratio  after  ctl b ctl a   Makoto ns      after   chg     Rust ns      after   chg  n
+word_key_tiny                             1.006  1.003  0.999 0.999        1.50       1.48  0.99        1.51       1.47  0.98  7/7 
+word_key_fixed4                           0.995  0.997  0.999 1.001        1.25       1.29  1.03        1.25       1.29  1.03  7/7 TIME
+word_key_fixed5                           0.998  0.997  0.996 0.998        1.29       1.37  1.06        1.28       1.34  1.05  7/7 TIME
+word_key_fixed6                           0.999  0.998  1.002 1.001        1.39       1.40  1.01        1.39       1.40  1.01  7/7 
+word_key_fixed7                           0.998  0.998  1.002 1.003        1.32       1.37  1.04        1.31       1.39  1.06  7/7 TIME
+word_key_short8                           1.088  0.931  0.996 0.999        1.37       1.55  1.13        1.51       1.43  0.95  7/7 RATIO TIME
+word_key_overlap                          0.999  0.945  0.999 1.000        1.68       1.79  1.07        1.68       1.68  1.00  7/7 RATIO TIME
+word_key_short16                          0.998  0.945  1.000 1.000        1.80       1.78  0.99        1.77       1.68  0.95  7/7 RATIO 
+word_key_mismatch                         1.003  1.003  1.001 1.003        3.79       3.75  0.99        3.81       3.76  0.99  7/7 
+word_key_suffix                           0.998  0.998  0.999 1.001        1.83       1.84  1.01        1.83       1.84  1.01  7/7 
+word_key_prefix                           1.002  1.001  0.997 1.001        2.48       2.55  1.03        2.48       2.56  1.03  7/7 TIME
+word_lookup_tiny3                         1.001  1.002  0.999 1.001       84.80      87.95  1.04       85.00      88.09  1.04  7/7 TIME
+word_classify_tiny3                       1.000  1.000  0.999 1.000    11161.50   11422.00  1.02    11177.00   11427.00  1.02  7/7 TIME
+word_query_tiny3                          1.001  1.000  1.000 1.000    13593.75   13541.62  1.00    13614.62   13531.25  0.99  7/7 
+word_lookup_fixed7                        1.000  1.002  1.001 1.001       78.91      80.13  1.02       78.93      81.79  1.04  7/7 
+word_classify_fixed7                      0.985  1.002  0.999 1.000     9000.00    9395.75  1.04     8984.38    9302.00  1.04  7/7 TIME
+word_query_fixed7                         0.988  0.985  1.001 1.001    11390.62   11364.62  1.00    11104.12   11244.75  1.01  7/7 
+word_lookup_short8                        1.026  1.029  1.002 1.004       75.95      77.25  1.02       78.52      79.75  1.02  7/7 
+word_classify_short8                      1.216  1.250  1.000 1.000     3114.75    3114.50  1.00     3765.62    3895.88  1.03  7/7 
+word_query_short8                         1.119  1.135  1.000 0.998     5489.50    5395.88  0.98     6187.62    6260.50  1.01  7/7 
+word_lookup_overlap9                      0.887  1.000  1.002 0.999       85.84      76.01  0.89       75.81      76.35  1.01  7/7 
+word_classify_overlap9                    0.982  0.947  1.000 1.000    10583.25   11239.50  1.06    11005.12   10474.00  0.95  7/7 RATIO TIME
+word_query_overlap9                       0.995  0.961  1.000 1.000    12541.62   13406.25  1.07    12651.00   12635.38  1.00  7/7 RATIO TIME
+word_lookup_overlap15                     0.893  1.003  1.002 0.999       86.83      76.76  0.88       76.72      77.06  1.00  7/7 
+word_classify_overlap15                   1.007  0.946  1.001 1.000    10255.25   11427.00  1.11    10713.50   10802.00  1.01  7/7 RATIO TIME
+word_query_overlap15                      1.013  0.959  1.000 1.002    12531.25   13489.62  1.08    12802.00   12994.88  1.02  7/7 RATIO TIME
+word_lookup_pair16                        0.888  1.000  1.000 1.001       86.01      75.51  0.88       76.36      75.96  0.99  7/7 
+word_classify_pair16                      0.998  0.941  1.000 1.000    10494.75   11218.75  1.07    10750.00   10479.00  0.97  7/7 RATIO TIME
+word_query_pair16                         0.995  0.955  0.999 0.999    12848.88   13593.88  1.06    12947.75   12984.38  1.00  7/7 RATIO TIME
+word_lookup_mixed15                       0.966  1.004  1.000 1.000       83.80      80.16  0.96       81.09      80.42  0.99  7/7 
+word_classify_mixed15                     1.011  0.962  1.000 0.999    11979.25   12484.38  1.04    12046.88   11562.50  0.96  7/7 RATIO TIME
+word_query_mixed15                        0.984  0.959  1.000 1.002    14166.62   14249.88  1.01    14161.38   13708.38  0.97  7/7 RATIO 
+word_lookup_prefix_tie                    0.998  0.997  0.996 0.994       97.16      96.82  1.00       97.21      96.83  1.00  7/7 
+word_classify_prefix_tie                  0.992  0.979  1.000 0.999    20307.25   20437.50  1.01    20093.75   20046.88  1.00  7/7 
+word_query_prefix_tie                     0.991  0.982  1.000 1.001    22619.75   22635.50  1.00    22406.25   22224.00  0.99  7/7 
+word_join                                 1.000  1.000  0.999 1.001        0.42       1.12  2.67        0.42       1.12  2.66  7/7 TIME
+word_c_join                               0.453  0.453  0.996 1.000        0.92       0.93  1.00        0.42       0.42  1.00  7/7 
+word_single                               1.000  1.000  1.000 1.001        0.47       0.46  0.99        0.46       0.46  1.00  7/7 
+word_c_single                             0.500  0.501  0.999 0.999        0.92       0.93  1.00        0.46       0.47  1.00  7/7 
+word_pair                                 1.149  1.149  1.000 1.000        0.81       0.81  1.00        0.93       0.93  1.00  7/7 
+word_c_pair                               0.822  0.824  1.000 1.000        1.13       1.12  0.99        0.93       0.93  1.00  7/7 
+word_pair_tied                            1.149  1.149  1.000 1.000        0.81       0.81  1.00        0.93       0.93  1.00  7/7 
+word_c_pair_tied                          0.823  0.824  1.000 1.000        1.13       1.12  1.00        0.93       0.93  1.00  7/7 
+word_pair_mixed                           1.147  1.150  1.001 1.000        0.81       0.81  1.00        0.93       0.93  1.00  7/7 
+word_c_pair_mixed                         0.822  0.822  1.000 1.000        1.13       1.13  1.00        0.93       0.93  1.00  7/7 
+word_pair_mixed32k                        1.129  1.142  1.000 1.000        0.84       0.82  0.97        0.95       0.93  0.98  7/7 
+word_c_pair_mixed32k                      0.819  0.819  1.001 1.000        1.15       1.13  0.99        0.94       0.93  0.99  7/7 
+request_keys_unlimited                    1.056  1.000  0.999 0.886        1.17       1.15  0.98        1.15       1.15  0.99  7/7 RATIO 
+request_keys_none                         0.773  1.000  1.000 0.991        0.65       1.27  1.96        0.50       1.27  2.54  7/7 TIME
+request_keys_short                        0.538  1.001  1.000 1.000        1.23       0.70  0.57        0.66       0.70  1.05  7/7 
+request_keys_group                        0.569  1.000  1.003 1.000        1.54       0.90  0.59        0.88       0.90  1.02  7/7 
+request_keys_value                        0.569  1.000  1.001 1.000        1.54       0.88  0.57        0.88       0.88  1.00  7/7 
+request_keys_second                       0.573  1.000  1.001 1.000        1.54       0.88  0.57        0.89       0.88  0.99  7/7 
+request_ranks_unlimited                   0.997  0.995  0.990 0.994        0.48       0.47  0.99        0.47       0.47  0.99  7/7 
+request_c_ranks_unlimited                 0.509  0.506  1.001 1.020        0.93       0.93  1.00        0.48       0.47  0.98  7/7 
+request_ranks_group                       0.998  0.999  1.008 0.994        0.48       0.47  0.98        0.47       0.47  1.01  7/7 
+request_c_ranks_group                     0.507  0.507  1.003 1.001        0.92       0.92  1.00        0.47       0.47  1.00  7/7 
+request_ranks_value                       1.002  1.000  1.005 1.005        0.48       0.47  1.00        0.48       0.47  0.98  7/7 
+request_c_ranks_value                     0.508  0.507  0.994 1.003        0.93       0.92  1.00        0.47       0.47  1.00  7/7 
+request_ranks_mixed                       1.004  1.000  1.004 1.002        0.47       0.47  1.00        0.47       0.48  1.02  7/7 
+request_c_ranks_mixed                     0.507  0.507  1.001 0.999        0.92       0.93  1.01        0.47       0.47  1.00  7/7 
+request_complete_zero                     1.001  1.001  1.000 0.999        0.47       0.47  0.99        0.47       0.47  1.00  7/7 
+request_c_complete_zero                   0.578  0.507  1.001 0.999        0.94       0.92  0.98        0.55       0.47  0.86  7/7 RATIO 
+request_complete_whole                    1.000  1.000  1.004 1.000        1.16       0.56  0.48        1.16       0.74  0.63  7/7 
+request_c_complete_whole                  0.505  0.505  0.998 0.997        0.93       0.92  1.00        0.47       0.47  1.00  7/7 
+request_complete_partial                  1.000  1.000  0.999 0.998        0.50       0.47  0.94        0.50       0.47  0.93  7/7 
+request_c_complete_partial                0.505  0.505  1.000 1.001        0.93       0.92  1.00        0.47       0.47  1.00  7/7 
+request_complete_mixed                    1.000  0.999  1.000 1.001        0.47       0.47  1.00        0.47       0.47  1.00  7/7 
+request_c_complete_mixed                  0.506  0.505  0.999 0.999        0.92       0.93  1.00        0.47       0.47  1.00  7/7 
+request_within_equal                      1.004  1.000  1.000 1.000        0.55       0.40  0.73        0.54       0.40  0.74  7/7 
+request_c_within_equal                    0.564  0.471  1.001 0.999        0.92       0.92  1.00        0.52       0.45  0.86  7/7 RATIO 
+request_within_over                       1.000  1.000  0.991 0.998        0.40       0.40  0.99        0.40       0.40  0.99  7/7 
+request_c_within_over                     0.430  0.430  0.788 1.021        0.92       0.92  1.00        0.40       0.40  1.00  7/7 
+request_within_mixed                      1.000  1.000  0.987 1.000        0.40       0.53  1.34        0.40       0.56  1.41  7/7 TIME
+request_c_within_mixed                    0.430  0.486  1.000 0.981        0.92       0.93  1.00        0.40       0.45  1.13  7/7 
+request_selective_half                    1.000  1.000  0.990 1.062        0.47       0.75  1.61        0.47       0.75  1.61  7/7 TIME
+request_c_selective_half                  0.900  0.939  0.951 1.056        0.93       0.92  1.00        0.87       0.90  1.04  7/7 
+request_selective_over                    1.000  0.999  0.640 1.022        0.68       0.90  1.32        0.67       0.85  1.27  7/7 TIME
+request_c_selective_over                  0.959  0.934  0.990 1.000        0.93       0.93  1.00        0.89       0.93  1.05  7/7 RATIO 
+request_selective_unranked                0.999  1.000  1.002 0.929        0.47       0.75  1.61        0.47       0.78  1.67  7/7 TIME
+request_c_selective_unranked              0.956  0.961  0.998 1.123        0.95       0.93  0.97        0.95       0.91  0.96  7/7 
+request_selective_mixed                   1.000  0.999  0.956 1.027        0.47       0.47  1.02        0.47       0.47  1.01  7/7 
+request_c_selective_mixed                 0.941  0.931  0.937 0.943        0.93       0.92  0.99        0.95       0.86  0.90  7/7 
+request_plan_empty                        0.969  0.876  1.000 1.000        2.46       2.47  1.01        2.38       2.16  0.91  7/7 RATIO 
+request_only_plan_empty                   0.969  0.875  0.999 1.000        2.46       2.47  1.01        2.38       2.16  0.91  7/7 RATIO 
+request_plan_whole                        0.969  0.875  0.999 1.000        2.46       2.46  1.00        2.38       2.15  0.90  7/7 RATIO 
+request_only_plan_whole                   0.969  0.875  1.001 1.000        2.47       2.46  1.00        2.39       2.15  0.90  7/7 RATIO 
+request_plan_ordered_equal                1.067  1.088  1.000 1.000        3.42       3.19  0.93        3.65       3.48  0.95  7/7 
+request_only_plan_ordered_equal           1.115  1.160  1.001 1.000        3.43       3.20  0.93        3.82       3.70  0.97  7/7 
+request_plan_ordered_over                 1.083  1.094  1.000 1.001        3.69       3.40  0.92        4.00       3.73  0.93  7/7 
+request_only_plan_ordered_over            1.094  1.157  1.000 1.000        3.69       3.39  0.92        4.04       3.94  0.97  7/7 
+request_plan_classify_ready               1.157  1.191  1.000 0.999        4.75       4.46  0.94        5.52       5.32  0.96  7/7 
+request_only_plan_classify_ready          1.147  1.174  1.000 1.000        4.73       4.46  0.94        5.44       5.25  0.97  7/7 
+request_plan_classify_deferred            1.153  1.187  1.000 1.000        4.78       4.47  0.94        5.50       5.32  0.97  7/7 
+request_only_plan_classify_deferred       1.147  1.182  1.000 1.000        4.73       4.47  0.95        5.43       5.26  0.97  7/7 
+request_plan_count_first                  1.060  1.173  1.001 1.000        5.60       4.94  0.88        5.93       5.80  0.98  7/7 
+request_only_plan_count_first             1.045  1.168  1.000 1.000        5.61       4.94  0.88        5.87       5.78  0.99  7/7 
+request_plan_group_first                  0.975  1.107  0.999 1.000        4.61       4.06  0.88        4.49       4.53  1.01  7/7 
+request_only_plan_group_first             1.039  1.148  1.001 1.000        4.58       4.07  0.89        4.80       4.68  0.97  7/7 
+request_plan_unsupported                  1.074  1.143  1.001 0.997        4.83       4.31  0.89        5.21       4.93  0.95  7/7 
+request_only_plan_unsupported             1.068  1.172  0.997 1.000        4.83       4.32  0.89        5.16       5.09  0.99  7/7 
+request_plan_saturated                    1.056  1.030  1.000 1.000        3.50       3.39  0.97        3.70       3.50  0.95  7/7 RATIO 
+request_only_plan_saturated               1.103  1.093  1.001 1.002        3.47       3.39  0.98        3.83       3.71  0.97  7/7 
+request_query_joint_ready                 1.000  0.998  1.000 1.000     3093.75    2979.12  0.96     3093.75    2979.12  0.96  7/7 
+request_only_query_joint_ready            0.998  0.998  1.000 1.003     3073.00    2989.75  0.97     3083.25    2984.38  0.97  7/7 
+request_query_joint_count                 1.000  1.000  1.000 1.005     1989.50    1947.75  0.98     1979.25    1937.50  0.98  7/7 
+request_only_query_joint_count            1.000  1.000  1.000 1.000     1979.12    1947.88  0.98     1979.25    1937.50  0.98  7/7 
+request_query_joint_group                 1.000  1.000  0.999 1.000    10281.25   10135.50  0.99    10270.75   10151.12  0.99  7/7 
+request_only_query_joint_group            0.999  1.000  0.999 1.000    10276.00   10151.00  0.99    10276.12   10166.50  0.99  7/7 
+request_query_joint_deferred              1.059  1.062  1.001 1.000     6395.88    6437.50  1.01     6760.25    6849.00  1.01  7/7 
+request_only_query_joint_deferred         1.000  0.999  1.001 1.000     6416.62    6432.38  1.00     6421.88    6427.00  1.00  7/7 
+request_query_joint_ordered               1.000  1.000  1.000 1.000     1750.00    1635.50  0.93     1739.62    1635.50  0.94  7/7 
+request_only_query_joint_ordered          1.001  1.000  1.000 1.000     1781.25    1635.50  0.92     1791.75    1635.25  0.91  7/7 
+request_query_selective_unlimited         1.001  0.999  1.001 1.000    38369.75   37947.88  0.99    38427.12   38010.38  0.99  7/7 
+request_only_query_selective_unlimited    0.999  1.000  0.999 0.999    38427.12   38015.62  0.99    38510.38   38005.25  0.99  7/7 
+request_query_selective_count             1.000  1.000  1.001 1.000    31697.88   30963.62  0.98    31697.88   30932.38  0.98  7/7 
+request_only_query_selective_count        0.999  1.001  1.000 1.000    31364.50   31343.62  1.00    31468.75   31338.50  1.00  7/7 
+request_query_selective_group             1.000  1.001  1.000 0.999    26911.38   26760.38  0.99    26932.25   26786.50  0.99  7/7 
+request_only_query_selective_group        1.000  1.000  1.001 1.000    26770.88   26614.50  0.99    26765.75   26671.88  1.00  7/7 
+groups:
+  word_key         11  ratio 1.007 -> 0.983 (after 0.931-1.003)  Makoto time x1.030
+  word_lookup       8  ratio 0.956 -> 1.005 (after 0.997-1.029)  Makoto time x0.957
+  word_c           14  ratio 0.861 -> 0.850 (after 0.453-1.250)  Makoto time x1.024
+  word_query        8  ratio 1.010 -> 0.991 (after 0.955-1.135)  Makoto time x1.023
+  word              6  ratio 1.093 -> 1.096 (after 1.000-1.150)  Makoto time x1.168
+  request_keys      6  ratio 0.658 -> 1.000 (after 1.000-1.001)  Makoto time x0.768
+  request          29  ratio 1.023 -> 1.031 (after 0.875-1.182)  Makoto time x1.013
+  request_c        19  ratio 0.663 -> 0.656 (after 0.430-1.001)  Makoto time x0.955
+  request_plan     10  ratio 1.054 -> 1.070 (after 0.875-1.191)  Makoto time x0.935
+  request_query     8  ratio 1.007 -> 1.007 (after 0.998-1.062)  Makoto time x0.978
+slower:
+  word_key_fixed4 ratio x1.002 Makoto x1.028 Rust x1.030
+  word_key_fixed5 ratio x0.999 Makoto x1.065 Rust x1.047
+  word_key_fixed7 ratio x1.000 Makoto x1.036 Rust x1.057
+  word_key_short8 ratio x0.856 Makoto x1.132 Rust x0.949
+  word_key_overlap ratio x0.946 Makoto x1.067 Rust x1.002
+  word_key_short16 ratio x0.947 Makoto x0.988 Rust x0.947
+  word_key_prefix ratio x0.999 Makoto x1.027 Rust x1.030
+  word_lookup_tiny3 ratio x1.001 Makoto x1.037 Rust x1.036
+  word_classify_tiny3 ratio x1.000 Makoto x1.023 Rust x1.022
+  word_classify_fixed7 ratio x1.017 Makoto x1.044 Rust x1.035
+  word_classify_overlap9 ratio x0.964 Makoto x1.062 Rust x0.952
+  word_query_overlap9 ratio x0.966 Makoto x1.069 Rust x0.999
+  word_classify_overlap15 ratio x0.939 Makoto x1.114 Rust x1.008
+  word_query_overlap15 ratio x0.947 Makoto x1.076 Rust x1.015
+  word_classify_pair16 ratio x0.943 Makoto x1.069 Rust x0.975
+  word_query_pair16 ratio x0.960 Makoto x1.058 Rust x1.003
+  word_classify_mixed15 ratio x0.952 Makoto x1.042 Rust x0.960
+  word_query_mixed15 ratio x0.975 Makoto x1.006 Rust x0.968
+  word_join ratio x1.000 Makoto x2.668 Rust x2.662
+  request_keys_unlimited ratio x0.947 Makoto x0.980 Rust x0.995
+  request_keys_none ratio x1.294 Makoto x1.957 Rust x2.538
+  request_c_complete_zero ratio x0.877 Makoto x0.982 Rust x0.859
+  request_c_within_equal ratio x0.835 Makoto x1.000 Rust x0.863
+  request_within_mixed ratio x1.000 Makoto x1.343 Rust x1.407
+  request_selective_half ratio x1.000 Makoto x1.606 Rust x1.608
+  request_selective_over ratio x0.999 Makoto x1.321 Rust x1.267
+  request_c_selective_over ratio x0.974 Makoto x1.002 Rust x1.047
+  request_selective_unranked ratio x1.001 Makoto x1.607 Rust x1.669
+  request_plan_empty ratio x0.904 Makoto x1.005 Rust x0.908
+  request_only_plan_empty ratio x0.903 Makoto x1.005 Rust x0.908
+  request_plan_whole ratio x0.903 Makoto x1.000 Rust x0.902
+  request_only_plan_whole ratio x0.903 Makoto x0.996 Rust x0.902
+  request_plan_saturated ratio x0.975 Makoto x0.969 Rust x0.947
+
+## P cores: 119 cases
+case                                      ratio  after  ctl b ctl a   Makoto ns      after   chg     Rust ns      after   chg  n
+word_key_tiny                             1.005  1.001  0.999 0.999        1.49       1.47  0.98        1.50       1.47  0.98  7/7 
+word_key_fixed4                           0.994  0.996  0.999 1.002        1.25       1.25  0.99        1.25       1.24  1.00  7/6 
+word_key_fixed5                           0.998  0.996  0.996 1.001        1.29       1.32  1.03        1.28       1.32  1.03  7/7 TIME
+word_key_fixed6                           0.999  0.998  1.002 1.001        1.39       1.32  0.96        1.39       1.32  0.95  7/7 
+word_key_fixed7                           0.998  0.998  1.002 1.002        1.29       1.35  1.05        1.28       1.36  1.06  7/7 TIME
+word_key_short8                           1.093  0.931  0.996 0.999        1.37       1.55  1.13        1.51       1.43  0.95  7/7 RATIO TIME
+word_key_overlap                          0.999  0.950  0.999 1.000        1.68       1.79  1.07        1.68       1.68  1.00  7/7 RATIO TIME
+word_key_short16                          0.998  0.946  1.000 0.999        1.80       1.78  0.99        1.77       1.68  0.95  7/7 RATIO 
+word_key_mismatch                         1.003  1.003  1.001 1.002        3.78       3.74  0.99        3.79       3.76  0.99  7/7 
+word_key_suffix                           0.999  0.999  0.999 1.002        1.82       1.84  1.01        1.82       1.84  1.01  7/7 
+word_key_prefix                           1.002  1.001  0.997 1.001        2.48       2.52  1.01        2.48       2.52  1.01  7/7 
+word_lookup_tiny3                         1.000  1.000  1.000 1.001       84.66      87.62  1.03       84.94      87.67  1.03  7/7 TIME
+word_classify_tiny3                       1.000  1.000  0.999 1.000    11099.00   11395.75  1.03    11104.12   11385.50  1.03  7/7 TIME
+word_query_tiny3                          1.001  1.000  1.001 1.000    13479.25   13536.44  1.00    13510.50   13526.00  1.00  7/6 
+word_lookup_fixed7                        0.999  1.000  1.001 1.001       77.69      79.75  1.03       77.75      79.74  1.03  7/7 TIME
+word_query_fixed7                         0.976  0.985  1.001 1.001    11390.62   11364.62  1.00    11057.25   11244.75  1.02  7/7 
+word_lookup_short8                        1.029  1.029  1.002 1.001       75.68      77.25  1.02       77.87      79.25  1.02  7/7 TIME
+word_query_short8                         1.135  1.159  1.000 0.998     5375.00    5395.88  1.00     6098.88    6187.62  1.01  6/5 
+word_lookup_overlap9                      0.887  1.000  1.002 1.000       85.49      75.80  0.89       75.62      76.21  1.01  7/7 
+word_classify_overlap9                    1.073  0.933  1.000 1.000    10250.00   11125.12  1.09    10979.00   10385.44  0.95  7/6 RATIO TIME
+word_query_overlap9                       0.995  0.951  1.000 1.000    12541.62   13299.44  1.06    12651.00   12630.19  1.00  7/6 RATIO TIME
+word_lookup_overlap15                     0.891  1.002  1.002 0.999       85.12      75.97  0.89       75.58      76.81  1.02  7/7 
+word_classify_overlap15                   1.041  0.940  1.001 1.000    10182.31   11289.00  1.11    10684.94   10460.88  0.98  6/6 RATIO TIME
+word_query_overlap15                      1.015  0.959  1.000 1.002    12473.94   13489.62  1.08    12708.31   12994.88  1.02  6/7 RATIO TIME
+word_lookup_pair16                        0.887  1.000  1.001 1.001       85.80      75.44  0.88       76.13      75.79  1.00  7/7 
+word_classify_pair16                      1.008  0.937  1.000 1.000    10322.88   11197.88  1.08    10690.06   10468.75  0.98  6/6 RATIO TIME
+word_query_pair16                         1.001  0.946  0.998 0.999    12708.38   13593.88  1.07    12833.25   12916.75  1.01  7/7 RATIO TIME
+word_lookup_mixed15                       0.962  1.005  1.000 1.003       83.59      79.69  0.95       80.38      80.01  1.00  7/7 
+word_classify_mixed15                     1.011  0.955  1.000 0.999    11979.25   12135.38  1.01    12046.88   11437.50  0.95  7/7 RATIO 
+word_query_mixed15                        0.984  0.959  1.000 1.002    14166.62   14249.88  1.01    14161.38   13635.50  0.96  7/7 RATIO 
+word_lookup_prefix_tie                    0.998  0.998  0.998 1.002       96.25      96.41  1.00       95.96      96.11  1.00  7/7 
+word_classify_prefix_tie                  0.993  0.978  1.001 1.000    20239.50   20268.31  1.00    20072.88   19825.56  0.99  7/6 
+word_query_prefix_tie                     0.987  0.982  1.000 1.001    22599.00   22635.50  1.00    22406.25   22151.00  0.99  7/7 
+word_join                                 1.000  0.998  0.999 1.001        0.42       0.43  1.02        0.42       0.43  1.03  5/3 TIME
+word_c_join                               0.453  0.452  0.996 0.999        0.92       0.92  1.00        0.42       0.42  1.00  7/6 
+word_single                               1.000  0.999  1.000 1.001        0.47       0.46  0.99        0.46       0.46  1.00  6/7 
+word_c_single                             0.500  0.500  0.998 0.999        0.92       0.92  1.00        0.46       0.46  1.00  7/7 
+word_pair                                 1.149  1.149  1.000 1.000        0.81       0.81  1.00        0.93       0.93  1.00  6/7 
+word_c_pair                               0.823  0.824  1.001 1.000        1.13       1.12  0.99        0.93       0.93  1.00  7/7 
+word_pair_tied                            1.149  1.149  1.000 1.000        0.81       0.81  1.00        0.93       0.93  1.00  6/7 
+word_c_pair_tied                          0.823  0.825  1.000 1.000        1.13       1.12  1.00        0.93       0.93  1.00  7/6 
+word_pair_mixed                           1.147  1.150  1.001 1.000        0.81       0.81  1.00        0.93       0.93  1.00  7/7 
+word_c_pair_mixed                         0.822  0.823  1.000 1.000        1.13       1.13  1.00        0.93       0.93  1.00  7/7 
+word_pair_mixed32k                        1.142  1.142  1.000 1.000        0.82       0.82  1.00        0.93       0.93  1.00  7/7 
+word_c_pair_mixed32k                      0.823  0.821  1.001 1.000        1.13       1.13  1.00        0.93       0.93  1.00  7/7 
+request_keys_unlimited                    1.522  1.000  0.998 0.683        0.42       0.65  1.53        0.65       0.65  1.00  4/4 RATIO TIME
+request_keys_none                         0.771  1.000  1.000 1.000        0.65       0.50  0.78        0.50       0.51  1.01  5/3 
+request_keys_short                        0.538  1.001  1.000 1.000        1.23       0.69  0.56        0.66       0.69  1.05  7/7 
+request_keys_group                        0.568  1.000  1.001 1.000        1.54       0.90  0.59        0.88       0.90  1.03  7/7 
+request_keys_value                        0.569  1.000  1.001 1.000        1.54       0.88  0.57        0.88       0.88  1.00  6/7 
+request_keys_second                       0.573  1.000  1.001 1.000        1.54       0.88  0.57        0.89       0.88  0.99  7/7 
+request_ranks_unlimited                   1.000  0.995  0.988 0.994        0.48       0.47  0.99        0.47       0.47  0.99  7/7 
+request_c_ranks_unlimited                 0.507  0.506  1.001 1.020        0.93       0.92  1.00        0.47       0.47  1.00  7/7 
+request_ranks_group                       0.998  0.999  1.008 0.994        0.48       0.47  0.98        0.47       0.47  1.01  7/7 
+request_c_ranks_group                     0.507  0.507  1.003 1.001        0.92       0.92  1.00        0.47       0.47  1.00  7/7 
+request_ranks_value                       1.002  1.003  1.005 1.005        0.48       0.47  0.99        0.48       0.47  0.98  7/7 
+request_c_ranks_value                     0.507  0.507  0.994 1.003        0.92       0.92  1.00        0.47       0.47  1.00  7/7 
+request_ranks_mixed                       1.004  1.000  1.004 1.011        0.47       0.47  1.00        0.47       0.48  1.02  7/7 
+request_c_ranks_mixed                     0.507  0.507  1.001 0.999        0.92       0.92  1.00        0.47       0.47  1.00  7/7 
+request_complete_zero                     1.001  1.001  1.000 1.000        0.47       0.47  1.00        0.47       0.47  1.00  7/7 
+request_c_complete_whole                  0.505  0.504  0.997 0.998        0.92       0.92  1.00        0.47       0.47  1.00  6/6 
+request_complete_mixed                    1.000  0.999  1.000 0.999        0.47       0.47  1.00        0.47       0.47  1.00  7/7 
+request_c_complete_mixed                  0.505  0.504  0.999 1.000        0.92       0.93  1.00        0.47       0.47  1.00  7/7 
+request_within_equal                      1.004  0.999  1.183 1.000        0.48       0.40  0.84        0.54       0.40  0.74  6/7 
+request_c_within_equal                    0.434  0.431  1.000 0.999        0.92       0.92  1.00        0.40       0.40  1.00  6/7 
+request_within_over                       1.000  1.000  0.991 1.000        0.40       0.40  0.99        0.40       0.40  0.99  7/7 
+request_c_within_over                     0.430  0.430  0.893 1.021        0.92       0.92  1.00        0.40       0.40  1.00  6/7 
+request_within_mixed                      1.000  1.000  0.987 0.999        0.40       0.40  1.01        0.40       0.40  1.01  7/7 
+request_c_within_mixed                    0.429  0.431  0.998 0.908        0.92       0.92  1.00        0.40       0.40  1.00  7/6 
+request_selective_half                    1.000  0.999  0.935 1.068        0.47       0.68  1.46        0.47       0.53  1.13  7/7 TIME
+request_c_selective_half                  0.861  0.907  0.951 1.099        0.92       0.92  1.00        0.79       0.84  1.06  7/7 
+request_selective_over                    1.000  1.000  0.596 1.041        0.47       0.86  1.85        0.47       0.85  1.82  6/7 TIME
+request_c_selective_over                  0.959  0.860  0.955 1.007        0.92       0.92  1.00        0.89       0.80  0.91  7/7 RATIO 
+request_selective_unranked                0.999  1.000  1.002 0.764        0.47       0.75  1.61        0.47       0.77  1.65  7/7 TIME
+request_c_selective_unranked              0.889  0.961  0.773 1.123        0.92       0.93  1.00        0.82       0.89  1.08  7/7 
+request_selective_mixed                   1.000  0.999  0.956 1.027        0.47       0.47  1.01        0.47       0.47  1.01  7/7 
+request_c_selective_mixed                 0.902  0.931  0.937 0.943        0.92       0.92  1.00        0.84       0.86  1.02  7/7 
+request_plan_empty                        0.969  0.875  1.000 1.000        2.46       2.46  1.00        2.38       2.16  0.91  7/7 RATIO 
+request_only_plan_empty                   0.969  0.875  0.999 1.000        2.46       2.47  1.01        2.38       2.16  0.91  7/7 RATIO 
+request_plan_whole                        0.969  0.875  0.999 1.000        2.46       2.46  1.00        2.38       2.15  0.90  7/7 RATIO 
+request_only_plan_whole                   0.969  0.875  1.001 1.000        2.47       2.46  1.00        2.39       2.15  0.90  7/7 RATIO 
+request_plan_ordered_equal                1.068  1.090  1.000 1.000        3.42       3.19  0.93        3.65       3.48  0.95  7/7 
+request_only_plan_ordered_equal           1.116  1.160  1.001 1.000        3.43       3.19  0.93        3.82       3.70  0.97  7/7 
+request_plan_ordered_over                 1.083  1.095  1.000 1.001        3.69       3.40  0.92        4.00       3.72  0.93  7/7 
+request_only_plan_ordered_over            1.095  1.159  1.000 1.000        3.69       3.39  0.92        4.04       3.93  0.97  7/7 
+request_plan_classify_ready               1.149  1.191  1.000 0.999        4.72       4.45  0.94        5.42       5.30  0.98  7/7 
+request_only_plan_classify_ready          1.147  1.176  1.000 1.000        4.73       4.44  0.94        5.43       5.25  0.97  7/7 
+request_plan_classify_deferred            1.147  1.188  1.000 1.001        4.72       4.45  0.94        5.46       5.31  0.97  7/7 
+request_only_plan_classify_deferred       1.148  1.182  1.000 1.000        4.72       4.45  0.94        5.43       5.25  0.97  7/7 
+request_plan_count_first                  1.059  1.174  1.000 0.999        5.58       4.94  0.89        5.92       5.79  0.98  7/7 
+request_only_plan_count_first             1.046  1.170  1.000 1.000        5.60       4.93  0.88        5.85       5.77  0.99  7/7 
+request_plan_group_first                  0.976  1.111  1.000 1.000        4.61       4.05  0.88        4.48       4.51  1.01  7/7 
+request_only_plan_group_first             1.043  1.149  1.004 0.999        4.57       4.06  0.89        4.77       4.67  0.98  7/7 
+request_plan_unsupported                  1.074  1.143  1.001 0.997        4.83       4.31  0.89        5.19       4.93  0.95  7/7 
+request_only_plan_unsupported             1.068  1.173  0.997 1.000        4.83       4.31  0.89        5.16       5.06  0.98  7/7 
+request_plan_saturated                    1.056  1.027  1.000 0.999        3.46       3.38  0.98        3.66       3.48  0.95  7/7 RATIO 
+request_only_plan_saturated               1.103  1.093  1.001 1.002        3.47       3.38  0.97        3.82       3.70  0.97  7/7 
+request_query_joint_ready                 1.000  0.998  1.000 1.000     3093.75    2979.12  0.96     3093.75    2979.12  0.96  7/7 
+request_only_query_joint_ready            0.998  0.998  1.000 1.003     3073.00    2989.75  0.97     3083.25    2984.38  0.97  7/7 
+request_query_joint_count                 1.000  1.000  1.000 1.005     1989.50    1947.75  0.98     1979.25    1937.50  0.98  7/7 
+request_only_query_joint_count            1.000  1.000  1.000 1.000     1979.12    1942.69  0.98     1979.25    1932.38  0.98  7/6 
+request_query_joint_group                 1.000  1.000  0.999 1.000    10281.25   10125.00  0.98    10270.75   10151.12  0.99  7/7 
+request_only_query_joint_deferred         1.000  0.999  0.998 1.000     6393.25    6432.38  1.01     6390.56    6427.00  1.01  6/7 
+request_query_joint_ordered               1.000  1.000  0.997 1.000     1739.50    1635.38  0.94     1739.56    1630.25  0.94  6/6 
+request_only_query_joint_ordered          1.006  1.002  1.000 0.997     1744.88    1630.25  0.93     1750.00    1630.12  0.93  5/6 
+request_query_selective_unlimited         1.001  0.999  1.001 1.000    38369.75   37947.88  0.99    38427.12   38010.38  0.99  7/7 
+request_only_query_selective_unlimited    1.001  1.000  0.999 1.000    38374.88   37963.50  0.99    38338.50   38005.25  0.99  7/7 
+request_query_selective_count             1.000  1.000  1.001 1.000    31697.88   30963.62  0.98    31697.88   30932.38  0.98  7/7 
+request_only_query_selective_count        1.001  1.000  1.001 1.000    31343.75   31343.62  1.00    31322.88   31338.50  1.00  7/7 
+request_query_selective_group             1.000  1.001  0.999 0.998    26828.12   26500.12  0.99    26802.25   26520.88  0.99  7/7 
+request_only_query_selective_group        1.000  1.000  1.001 1.000    26755.12   26463.50  0.99    26718.75   26484.38  0.99  7/7 
+word_classify_fixed7                      0.992  1.000  1.000 1.000     8942.75    9374.94  1.05     8893.25    9291.62  1.04  6/6 TIME
+word_classify_short8                      1.231  1.264  1.000 1.000     3062.50    3098.88  1.01     3750.00    3895.75  1.04  5/5 
+request_c_complete_zero                   0.505  0.504  1.000 0.999        0.93       0.92  1.00        0.47       0.47  0.99  6/6 
+request_complete_whole                    1.003  1.000  1.112 1.001        0.47       0.47  1.00        0.47       0.47  0.99  4/4 
+request_complete_partial                  0.999  1.000  0.990 0.998        0.48       0.47  0.98        0.48       0.47  0.97  5/7 
+request_c_complete_partial                0.504  0.504  0.999 1.000        0.92       0.92  1.00        0.47       0.47  1.00  5/6 
+request_only_query_joint_group            1.000  1.000  0.999 1.000    10273.38   10151.00  0.99    10257.94   10145.88  0.99  6/7 
+request_query_joint_deferred              1.059  1.062  1.002 1.000     6390.69    6437.50  1.01     6749.88    6849.00  1.01  6/7 
+groups:
+  word_key         11  ratio 1.008 -> 0.983 (after 0.931-1.003)  Makoto time x1.018
+  word_lookup       8  ratio 0.955 -> 1.004 (after 0.998-1.029)  Makoto time x0.960
+  word_c           14  ratio 0.870 -> 0.849 (after 0.452-1.264)  Makoto time x1.025
+  word_query        8  ratio 1.011 -> 0.991 (after 0.946-1.159)  Makoto time x1.028
+  word              6  ratio 1.096 -> 1.096 (after 0.998-1.150)  Makoto time x1.001
+  request_keys      6  ratio 0.699 -> 1.000 (after 1.000-1.001)  Makoto time x0.709
+  request          29  ratio 1.024 -> 1.031 (after 0.875-1.182)  Makoto time x1.016
+  request_c        19  ratio 0.643 -> 0.645 (after 0.430-1.001)  Makoto time x0.999
+  request_plan     10  ratio 1.053 -> 1.071 (after 0.875-1.191)  Makoto time x0.936
+  request_query     8  ratio 1.007 -> 1.007 (after 0.998-1.062)  Makoto time x0.978
+slower:
+  word_key_fixed5 ratio x0.998 Makoto x1.030 Rust x1.034
+  word_key_fixed7 ratio x1.000 Makoto x1.051 Rust x1.064
+  word_key_short8 ratio x0.852 Makoto x1.132 Rust x0.949
+  word_key_overlap ratio x0.951 Makoto x1.067 Rust x1.002
+  word_key_short16 ratio x0.948 Makoto x0.988 Rust x0.947
+  word_lookup_tiny3 ratio x1.000 Makoto x1.035 Rust x1.032
+  word_classify_tiny3 ratio x1.000 Makoto x1.027 Rust x1.025
+  word_lookup_fixed7 ratio x1.001 Makoto x1.026 Rust x1.026
+  word_lookup_short8 ratio x1.000 Makoto x1.021 Rust x1.018
+  word_classify_overlap9 ratio x0.870 Makoto x1.085 Rust x0.946
+  word_query_overlap9 ratio x0.956 Makoto x1.060 Rust x0.998
+  word_classify_overlap15 ratio x0.903 Makoto x1.109 Rust x0.979
+  word_query_overlap15 ratio x0.945 Makoto x1.081 Rust x1.023
+  word_classify_pair16 ratio x0.930 Makoto x1.085 Rust x0.979
+  word_query_pair16 ratio x0.945 Makoto x1.070 Rust x1.007
+  word_classify_mixed15 ratio x0.945 Makoto x1.013 Rust x0.949
+  word_query_mixed15 ratio x0.975 Makoto x1.006 Rust x0.963
+  word_join ratio x0.998 Makoto x1.022 Rust x1.026
+  request_keys_unlimited ratio x0.657 Makoto x1.528 Rust x1.002
+  request_selective_half ratio x0.999 Makoto x1.460 Rust x1.126
+  request_selective_over ratio x1.000 Makoto x1.852 Rust x1.820
+  request_c_selective_over ratio x0.897 Makoto x0.999 Rust x0.907
+  request_selective_unranked ratio x1.001 Makoto x1.607 Rust x1.651
+  request_plan_empty ratio x0.903 Makoto x1.001 Rust x0.905
+  request_only_plan_empty ratio x0.903 Makoto x1.005 Rust x0.908
+  request_plan_whole ratio x0.903 Makoto x1.000 Rust x0.902
+  request_only_plan_whole ratio x0.903 Makoto x0.996 Rust x0.902
+  request_plan_saturated ratio x0.973 Makoto x0.976 Rust x0.952
+  word_classify_fixed7 ratio x1.008 Makoto x1.048 Rust x1.045

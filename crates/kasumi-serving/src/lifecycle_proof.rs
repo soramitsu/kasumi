@@ -1,13 +1,10 @@
 //! Live phase capabilities retain a pre-dispatch suspend-aware anchor. Wire
 //! signatures prove immutable issuer facts; decoding cannot create elapsed time.
-use crate::*;
+use crate::{proof::BootClock, *};
 use anyhow::{Context, Result, ensure};
 use kasumi_clock::{LeaseClock, SystemLeaseClock};
 use kasumi_types::{ControlIntentCommitment, ControlSigningRoot};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
 
 impl AuthorityTrust {
@@ -118,8 +115,7 @@ pub struct LifecycleBoot {
     trust: AuthorityTrust,
     node: NodeIdentity,
     boot_id: Uuid,
-    clock: Arc<dyn LeaseClock>,
-    last: Arc<Mutex<Option<Duration>>>,
+    clock: Arc<BootClock>,
 }
 impl LifecycleBoot {
     pub fn authority(&self) -> &AuthorityTrust {
@@ -138,27 +134,17 @@ impl LifecycleBoot {
             node.verifier == trust.verifier_identity()?,
             "lifecycle boot physical verifier differs from installed live owner"
         );
-        let now = clock.now();
+        let clock = BootClock::new(
+            clock,
+            "phase clock poisoned",
+            "phase elapsed clock regressed; original boot closed",
+        );
         Ok(Self {
             trust,
             node,
             boot_id: Uuid::new_v4(),
             clock,
-            last: Arc::new(Mutex::new(Some(now))),
         })
-    }
-    fn now(&self) -> Result<Duration> {
-        let mut previous = self
-            .last
-            .lock()
-            .map_err(|_| anyhow::anyhow!("phase clock poisoned"))?;
-        let now = self.clock.now();
-        if previous.is_none_or(|value| now < value) {
-            *previous = None;
-            anyhow::bail!("phase elapsed clock regressed; original boot closed");
-        }
-        *previous = Some(now);
-        Ok(now)
     }
     pub fn begin(&self, intent: &VerifiedControlIntent) -> Result<LifecycleAttempt> {
         let request = LifecycleAuthorityRequest::AcceptIntent(Box::new(intent.signed().clone()));
@@ -185,7 +171,7 @@ impl LifecycleBoot {
         );
         Ok(LifecycleAttempt {
             boot: self.clone(),
-            start: self.now()?,
+            start: self.clock.now()?,
             request: LifecycleLeaseRequest {
                 authority_manifest_sha256: self.trust.digest().to_owned(),
                 reference: request.reference(),
@@ -264,14 +250,12 @@ impl VerifiedLifecycleLease {
     }
     pub fn remaining(&self) -> Result<Duration> {
         self.signer.check()?;
-        let now = self.boot.now()?;
+        let now = self.boot.clock.now()?;
         ensure!(now < self.deadline, "phase grant expired");
         Ok(self.deadline - now)
     }
     pub fn check(&self) -> Result<()> {
-        self.signer.check()?;
-        ensure!(self.boot.now()? < self.deadline, "phase grant expired");
-        Ok(())
+        self.remaining().map(|_| ())
     }
     pub fn authority(&self) -> &AuthorityTrust {
         &self.boot.trust

@@ -1,0 +1,208 @@
+0008: let the Rust optimizer inline the comparison of a guarded prefix
+Date: 2026-12-24. Not reviewed. Not applied anywhere.
+
+WHAT CHANGES
+  guarded_predicate.rs, form Prefix (`flag == 0 || word == K`). The private
+  helper `matches` inside the emitted `prefix_X` was `#[inline(never)]`. It is
+  now `#[inline]`. The emitted text is otherwise the same. Recognition, the
+  other forms, the C backend and the byte exports do not change.
+  Also one sentence in kotowari/05-toolchain.md, two tests in
+  emission_tests/predicate.rs and a new kamotsu test, tests/word_prefix.rs.
+  No proof rule, goal translation, kernel, wire decoder, frontend or
+  interpreter file is touched. AUDITED_CORE_DIGEST is not affected.
+
+BASE
+  Makoto 1543acad + 0006 + 0006a + 0007. The seven changed paths, and the two
+  existing source files this patch edits, equal the shared working tree byte for
+  byte (raw/base-hashes.txt). The patch applies there with `git apply`.
+
+SOUNDNESS
+  An inlining attribute cannot change a result. The tests still compare the
+  entry with the interpreter, the C export, the byte entry and the old emission.
+
+WHY THIS FORM
+  Two benchmarks of the lab (lab/gen.py) test 256 requests in a loop. One
+  stores each answer as a byte, as the project's benchmark does. The other
+  counts the hits. Ten forms, 7 processes, P cores, Rust time / Makoto time.
+  Shipping profile, answers stored (lab/table-shipping.txt):
+                 unlimited  none  short  group value second  mixed mostly
+    never (old)    1.518   0.779  0.536  0.571 0.571 0.569   0.738 1.222
+    #[inline]      1.000   1.000  1.000  1.000 1.000 1.000   1.000 1.000
+    no attribute   1.000   1.000  1.002  0.999 1.000 1.000   1.002 1.000
+    always         1.000   1.002  1.000  1.000 1.000 1.000   1.000 1.000
+    no helper      1.000   1.000  1.000  1.000 1.000 1.000   1.002 1.000
+    starts_with    1.000   1.000  0.961  0.996 0.996 0.991   1.001 0.998
+    cold miss      1.518   0.777  0.715  0.999 0.999 1.000   0.924 1.518
+    cold_path()    1.000   1.000  1.000  1.000 1.000 1.000   0.999 1.000
+      on the comparison; on the bypass: the same to 0.002
+    word or zero   1.000   0.998  1.000  1.002 1.000 1.000   1.000 1.000
+  mixed: five kinds at random. mostly: 7 of 8 without a limit. "cold miss" puts
+  only the absent or short key into a cold, outlined function.
+
+  Where the old form gained. The lead of `unlimited` comes from the order of two
+  one-instruction blocks, not from a smaller bypass. The loop needs `true` for
+  the bypass and `false` for a miss. One of them can stand in front of the loop's
+  end, the other needs a second jump, 0.22 ns. The inlined form favors the miss,
+  as Rust's own code does. The old form and "cold miss" favor the bypass. (Read
+  from the disassembly of three forms in the lab.) Rust's own expression can
+  land on either side: in the ship-coldmiss binary its two copies of the loop
+  differ by 0.683 for this case. No form tried has both. When
+  the loop counts the hits, the old form's lead is gone (0.099 us per 256
+  against 0.094) and its losses stay (0.53-0.68 except none 1.00 and mostly
+  0.82, lab/table-shipping-count.txt).
+  So the gain could only be kept by "cold miss", at 0.77 for no key, 0.72 for a
+  short one and 0.92 for the mixture. The compiler cannot know that a missing
+  key is rare, so I did not choose it.
+  Established profile (lab/table-established.txt): #[inline] 0.657 for
+  unlimited, 1.30-3.88 for the rest. Old: 0.998 and 1.00-2.20.
+
+  Among the forms with equal code I chose the hint. `always` would force a copy
+  into callers where the optimizer declines, and no attribute leaves it to rustc
+  whether other codegen units see the body. In a file with 40 callers all of
+  them inline at -O2, -O3, -Os and -Oz; the text grows from 3,128 to 3,740 bytes
+  (15 per caller, at -Oz 52 in total). In both kasumi-query binaries built with
+  the change (shipping and established) the helper's symbol is gone.
+
+OTHER INLINING ATTRIBUTES OF THE EMITTER
+  #[inline(never)] occurs in two more places, both in rust_inline.rs and both
+  for the common byte prefix: `mismatch` in the suffix past 48 bytes, and
+  `mismatch` in `bounded_X`. lab/gen-common-prefix.py exchanges each for a hint
+  (5 processes, shipping, lab/table-common-prefix.txt):
+    suffix:  the hint loses on short inputs, 2.95 -> 1.96 for 8 equal bytes,
+             5.28 -> 3.76 for 24, and gains nothing on long ones.
+    bounded: the hint loses when the whole bound matches, 1.37 -> 1.10,
+             4.43 -> 3.31, 6.77 -> 5.59, the case the form is made for. It gains
+             2-9% where a difference is found, 0-21% if a loop narrows the bound.
+  Both stay. In passing: `bounded_X` is slower than a byte loop when the first
+  byte differs, 0.25 with either attribute, because it compares the whole range
+  first. Not part of this patch.
+  #[inline(always)] stands on every exported entry and on the methods of the
+  counter and slot types (24 lines in 6 files: guarded_predicate, scalar_order,
+  checked_decrement, scalar_select, bounded_counter, rust_inline). They cannot
+  cause a call. To see whether forcing costs anything I exchanged all of them for
+  #[inline] in the generated files of kasumi-query and ran the whole suite in the
+  shipping profile (two processes of each, raw/all-entries-hinted.txt). Over
+  3,415 inline cases the median change is 1.000
+  and 97% stay within 5%. Outside that it goes both ways. Hinted is slower in
+  window_endpoints_short (206 -> 323 ns) and window_control_short (200 -> 324),
+  faster in learned_plan_random (59 -> 48) and medium_last_49 (6.4 -> 5.6). Most
+  others take about 1 ns and have controls far from 1. I did not look into any
+  of them and changed none.
+
+MEASUREMENTS ON KASUMI
+  kasumi-query test binaries from a private copy of the live tree (frozen 10:05),
+  before: the checked-in files. after: only request/inline.rs exchanged for the
+  regenerated one. Apple M2 Ultra, rustc 1.97.1. Paired thread CPU time, 4
+  warm-up and 30 measured pairs, seven processes of each, alternating, one at a
+  time. Median over processes of the paired ratio Rust/Makoto on P cores.
+  Commands and load for every process: raw/load.txt. All exited 0. It also lists
+  two rounds whose output I replaced by later ones: one shipping pair at 10:34 to
+  time the run, and an established run at 10:56 without the placement control.
+  Controls of the rows below: 0.997-1.002.
+
+  Shipping (thin LTO, 1 unit), load 33-43 (shipping-request.txt, 72 cases):
+                              before          after        Makoto ns
+    request_keys_unlimited     1.526          1.000       0.42 -> 0.65  slower
+    request_keys_none          0.771          1.000       0.65 -> 0.50
+    request_keys_short         0.538          0.999       1.23 -> 0.70
+    request_keys_group         0.569          1.000       1.54 -> 0.88
+    request_keys_value         0.607          1.000       1.54 -> 0.88
+    request_keys_second        0.625          1.001       1.54 -> 0.88
+    plan_ordered_*, 4 cases    1.075-1.133    1.101-1.170   -6 to -8%
+    plan_classify_*, 4 cases   1.157-1.166    1.160-1.185   -5 to -6%
+    plan_count_first, only_    1.079, 1.064   1.172, 1.165  -11%
+    plan_group_first, only_    0.982, 1.048   1.112, 1.151  -11%
+    plan_unsupported, only_    1.074, 1.070   1.143, 1.171  -10%
+    plan_saturated, only_      1.061, 1.121   1.041, 1.102  -2%
+    plan_empty, plan_whole and both only_  0.969 -> 0.875   2.46, unchanged
+    12 queries joint, 6 selective  0.997-1.056 -> 0.998-1.078
+  A second run at load 9-13, with a third binary, gives the same
+  (shipping-request-second-run.txt). keys_unlimited had P pairs in only 2 of 7
+  processes before and 4 of 7 after in the first run, 6 and 7 in the second:
+  1.524 -> 1.000.
+
+  Slower or lower in shipping:
+  - request_keys_unlimited, explained above.
+  - plan_empty, plan_whole and their only_ forms: the ratio falls from 0.969 to
+    0.875, Makoto's time does not change (2.46 ns). Rust's falls from 2.38 to
+    2.15. Both sides are paths of one function and now run 51 instructions
+    instead of 55. Why Makoto's path does not gain is open. "cold miss" gives
+    0.875 too, so it follows from inlining and not from this form of it.
+  - query_selective_group and its only_ form: both sides 6% slower in time
+    (26.6 -> 28.3 us, and 25.5 -> 26.9 in the second run), ratio 1.000, equal
+    instruction counts. In the second run the "cold miss" binary has it too
+    (26.7). The cause is open. The placement test used for the established
+    profile below failed here: the linker dropped the unrelated function and the
+    binary was identical to `after`. In the established profile: +1%.
+  - request_c_selective_unranked: 0.961 -> 0.920, controls 0.99 and 1.18, noise.
+
+  Established (no LTO, 16 units), load 14-23 (established-request.txt):
+    request_keys_unlimited     1.000          0.658       0.43 -> 0.65  slower
+    request_keys_none          1.000          1.295       0.65 -> 0.50
+    request_keys_short         1.000          1.852       1.23 -> 0.67
+    request_keys_group         1.996          3.463       1.54 -> 0.88
+    request_keys_value         2.196          3.881       1.54 -> 0.86
+    request_keys_second        1.998          3.123       1.54 -> 0.96
+  Slower there, both runs: plan_empty, plan_whole and only_ (10.8 -> 12.0 ns,
+  0.742 -> 0.667 and 0.943 -> 0.850), plan_ordered_over (+6%),
+  plan_classify_* (+6%), count_first and group_first (+3%), and
+  c_within_* (0.92 -> 1.23 ns), which is C code that did not change.
+  This is placement: the same change with one unrelated function added
+  (raw/variant-afterpad-request-inline.rs) runs plan_empty in 10.7, ordered_over
+  in 16.9, count_first in 23.6 and c_within in 0.92 ns. Left over are 1% on
+  classify_* and keys_unlimited (established-request-second-run.txt, 5 processes, load 20-35).
+
+REGENERATION
+  All 35 generator modules of the four crates, with the patched binaries
+  (kamotsu 283c9353, makotoc bf44984d) and private caches: 35 passed, controls
+  included (raw/regeneration-summary.txt). Against the checked-in tree two files
+  differ:
+    crates/kasumi-query/makoto/request/inline.rs  a2f8fb24 -> d7eeb9a3  one line
+    crates/kasumi-query/makoto/words/inline.rs    8f1414a8 -> a2aaf661
+  The second is patch 0006: the base compiler (kamotsu 6f86cf41, makotoc
+  138bb699) writes the same a2aaf661. No C file, header, goal or proof differs.
+  The logs of request and words with the base and patched compilers are equal
+  except for hashes and times: request 65 obligations, 10 controls.
+  The base compiler was also run on 34 of the 35 modules (field was still running
+  at the end): same files, same control counts (raw/regeneration-summary-base.txt).
+  kasumi-regenerated-not-applied.patch holds the one changed line. It applies to
+  the live tree (git apply --check).
+
+ADOPTION IN KASUMI (not done)
+  verification/lean/scripts/group_request.py line 24 compares the helper's text,
+  `#[inline(never)]`, and refuses the new file. With `#[inline]` there it passes
+  (tried in a private copy, --check). It is an exact comparison, not a digest.
+  group_run_page.py reads the same file and passes unchanged. No digest of the
+  generated file was found in the verification scripts. The file lists under
+  docs/makoto-port-compiler-patches that name its hash are records of earlier
+  runs. The full verification/lean/check.py was not run.
+
+TESTS (raw/suite-summary.txt), debug profile, private target directories
+  makoto-cgen 307 passed, 0 failed, 1 ignored (base 305 and the same 1).
+  kamotsu word_prefix, word_order, byte_order, byte_loops: 4 passed.
+  makotoc 17 passed, 1 ignored. The rest of the kamotsu suite was not run.
+  New:
+  - guarded_prefix_only_hints_at_inlining_its_comparison: the exact text of the
+    entry for 16, 32 and 64 bits.
+  - guarded_prefix_requires_a_leading_byte_flag_and_one_nonzero_word: 23 near
+    shapes and the other two guarded forms get no prefix entry.
+  - kamotsu tests/word_prefix.rs: nine keys of three widths. The interpreter's
+    answers against the C export (-O2, and ASan with UBSan), the byte entry, the
+    prefix entry and the old out-of-line emission (Rust at 0, 3 and s), for
+    missing slices, every length from 0 to nine past the word, every one-bit
+    neighbor of the key and 200 pseudorandom words, at an odd offset.
+  Mutants: 23 (raw/mutants.py, raw/mutants.out). 21 killed. R6 (any type of
+  flag) is equivalent, the literal's type check refuses the same functions. R3
+  (value stored by the taken arm not checked) survives. It is in the recognizer,
+  which this patch does not change. I added a shape with `false` in that arm, but
+  it lowers without the temporary and is refused for that reason. A1-A5 change
+  the attribute and are killed by the exact text only. That is expected, since
+  they do not change a result. word_prefix was run for A1, A2, E1-E3, E6, E10 and
+  E12 and killed each; for the rest only the makoto-cgen tests were run.
+
+NOT DONE
+  Not reviewed, not applied. Not measured: x86-64, efficiency cores on their
+  own, callers in cold code, and the production build without the reference switch.
+  bounded_X's cost for an early difference, the 0.875 of plan_empty, the 6% of
+  query_selective_group, and the
+  other findings of the diagnosis stay open.

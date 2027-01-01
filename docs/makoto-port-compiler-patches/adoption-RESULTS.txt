@@ -1,0 +1,63 @@
+Adoption step 2: regeneration of every Kasumi package with the compiler candidate. Nothing was written into the Kasumi checkout.
+
+COMPILER (scratchpad/compiler-v2, see its SOURCE.txt; the runs used the identical copy in scratchpad/cgen/frozen/candidate)
+44f17058950ed7db5c85acb3fe5d785ff1300d2a1c0e16f050567f622cea8ebc  kamotsu
+335b98c13317a4117310e1c2e5294eb9dc5a7c68c58562f85a75042c00b3f75d  makotoc
+
+SOURCE  /private/tmp/claude-501/s/487294313792/scratchpad/m54c/kasumi-frozen, copied to /private/tmp/claude-501/s/487294313792/scratchpad/cgen/kf
+
+COMMANDS
+export XDG_CACHE_HOME=/private/tmp/claude-501/s/487294313792/scratchpad/cgen/xdg TMPDIR=/private/tmp/claude-501/s/487294313792/scratchpad/cgen/tmp
+python3 -B /private/tmp/claude-501/s/487294313792/scratchpad/cgen/snap/kregen.py /private/tmp/claude-501/s/487294313792/scratchpad/cgen/kf /private/tmp/claude-501/s/487294313792/scratchpad/cgen/kfout /private/tmp/claude-501/s/487294313792/scratchpad/cgen/frozen/candidate MODULE...
+The wrapper calls the regenerate() function of each package's own regenerate.py with the candidate on PATH, compares every
+returned file with the checked-in one and saves it in kfout. It is not the command line of regenerate.py, which stops at the
+first file that differs. regenerate() runs the format check, proofs and examples (check), mutation controls, native tests,
+release, verify, locked rebuild and emission. "passed" means that all of these passed. Logs: logs/kf/a.log to g.log.
+
+PACKAGES: 32 of 32 passed, 0 failed
+  model       passed 12 s
+  tuple       passed 23 s
+  decimal     passed 25 s
+  exact       passed 22 s
+  rank        passed 26 s
+  cost        passed 32 s
+  packed      passed 24 s
+  words       passed 14 s
+  cursor      passed 13 s
+  cutoff      passed 25 s
+  bounds      passed 23 s
+  winner      passed 13 s
+  lowest      passed 10 s
+  admission   passed 13 s
+  remaining   passed 12 s
+  direction   passed 12 s
+  request     passed 14 s
+  intake      passed 13 s
+  tally       passed 11 s
+  histogram   passed 12 s
+  residual    passed 18 s
+  offset      passed 12 s
+  eligibility passed 12 s
+  tiny        passed 11 s
+  schedule    passed 15 s
+  sample      passed 11 s
+  ordinal     passed 13 s
+  sparse      passed 24 s
+  posting     passed 41 s
+  primary     passed 103 s
+  field       passed 501 s
+  pages       passed 153 s
+
+CHECKED-IN GENERATED FILES THAT WOULD CHANGE (63 compared)
+inline.rs: none
+C:
+  crates/kasumi-query/makoto/offset/offset.c
+  crates/kasumi-store/makoto/pages/page.c
+  offset.c gains the comparison helpers and a common-prefix skip before its loop.
+  page.c gains the same helpers, and the skip replaces the earlier word loop for the 16-byte comparison.
+  These are the differences of the candidate against the checked-in files, not of 0004 or 0005 alone.
+
+STEP 3 WAS NOT DONE. /private/tmp/claude-501/s/487294313792/scratchpad/cgen/kfp is a second copy with benchmarks/makoto-port/pages-plain.patch applied, and nothing
+was regenerated, tested or measured there. For whoever continues: with that patch two mutation controls of kasumi-store's
+regenerate.py no longer find their text in page.mkt ("same" and "last", which belong to the removed word comparison), so the
+script stops until they are removed or replaced.

@@ -1,0 +1,868 @@
+##### own established operations process 1
+Thu Dec 24 02:49:18 JST 2026
+ 2:49  up 6 days, 16:41, 5 users, load averages: 50.18 61.57 90.37
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN operations seed=1 variants=off,on,off2,on2,l1,l2
+SHAPE leaf-counter mean_entries=281
+CASE validate/leaf-counter n=64 rounds=36 fast=24 rust_ns=6925.1 makoto_ns=3118.5 ratio=2.228 cycle_ratio=2.223 rust_control=0.998 makoto_control=1.000 l1_ns=5575.5 l1_ratio=1.789 l2_ns=4878.3 l2_ratio=1.570 rust_ins=132530 makoto_ins=74310
+CASE floor-hit/leaf-counter n=1024 rounds=36 fast=28 rust_ns=633.3 makoto_ns=266.9 ratio=2.402 cycle_ratio=2.396 rust_control=1.001 makoto_control=0.991 l1_ns=485.8 l1_ratio=1.830 l2_ns=432.4 l2_ratio=1.644 rust_ins=10877 makoto_ins=5692
+CASE floor-miss/leaf-counter n=1024 rounds=36 fast=32 rust_ns=647.6 makoto_ns=266.8 ratio=2.422 cycle_ratio=2.419 rust_control=1.002 makoto_control=1.000 l1_ns=493.4 l1_ratio=1.862 l2_ns=439.0 l2_ratio=1.651 rust_ins=11177 makoto_ins=5818
+CASE nth/leaf-counter n=2048 rounds=36 fast=29 rust_ns=345.0 makoto_ns=137.6 ratio=2.511 cycle_ratio=2.509 rust_control=0.999 makoto_control=1.000 l1_ns=233.7 l1_ratio=1.717 l2_ns=142.1 l2_ratio=1.042 rust_ins=6271 makoto_ins=729
+CASE range/leaf-counter n=2048 rounds=36 fast=33 rust_ns=57.8 makoto_ns=21.6 ratio=2.679 cycle_ratio=2.644 rust_control=1.005 makoto_control=1.006 l1_ns=44.0 l1_ratio=2.032 l2_ns=22.1 l2_ratio=1.018 rust_ins=891 makoto_ins=337
+SHAPE leaf-uuid mean_entries=229
+CASE validate/leaf-uuid n=64 rounds=36 fast=36 rust_ns=5507.5 makoto_ns=2487.0 ratio=2.218 cycle_ratio=2.212 rust_control=1.000 makoto_control=1.000 l1_ns=4395.2 l1_ratio=1.767 l2_ns=3777.7 l2_ratio=1.519 rust_ins=114546 makoto_ins=60795
+CASE floor-hit/leaf-uuid n=1024 rounds=36 fast=33 rust_ns=525.6 makoto_ns=231.0 ratio=2.271 cycle_ratio=2.266 rust_control=0.999 makoto_control=1.003 l1_ns=358.5 l1_ratio=1.546 l2_ns=329.7 l2_ratio=1.431 rust_ins=9611 makoto_ins=4751
+CASE floor-miss/leaf-uuid n=1024 rounds=36 fast=35 rust_ns=536.4 makoto_ns=232.6 ratio=2.299 cycle_ratio=2.293 rust_control=0.999 makoto_control=0.999 l1_ns=366.4 l1_ratio=1.573 l2_ns=335.8 l2_ratio=1.442 rust_ins=9875 makoto_ins=4876
+CASE nth/leaf-uuid n=2048 rounds=36 fast=34 rust_ns=314.9 makoto_ns=118.0 ratio=2.671 cycle_ratio=2.664 rust_control=1.003 makoto_control=0.996 l1_ns=193.1 l1_ratio=1.636 l2_ns=122.8 l2_ratio=1.035 rust_ins=5632 makoto_ins=615
+CASE range/leaf-uuid n=2048 rounds=36 fast=35 rust_ns=58.1 makoto_ns=20.1 ratio=2.968 cycle_ratio=2.941 rust_control=1.005 makoto_control=1.006 l1_ns=41.7 l1_ratio=2.059 l2_ns=20.5 l2_ratio=1.008 rust_ins=954 makoto_ins=338
+SHAPE leaf-path mean_entries=201
+CASE validate/leaf-path n=64 rounds=36 fast=36 rust_ns=6453.5 makoto_ns=2584.0 ratio=2.504 cycle_ratio=2.497 rust_control=0.997 makoto_control=1.004 l1_ns=5404.9 l1_ratio=2.096 l2_ns=3893.6 l2_ratio=1.510 rust_ins=102161 makoto_ins=55144
+CASE floor-hit/leaf-path n=1024 rounds=36 fast=34 rust_ns=625.3 makoto_ns=219.4 ratio=2.865 cycle_ratio=2.858 rust_control=1.000 makoto_control=1.003 l1_ns=357.2 l1_ratio=1.634 l2_ns=336.9 l2_ratio=1.540 rust_ins=8560 makoto_ins=4356
+CASE floor-miss/leaf-path n=1024 rounds=36 fast=33 rust_ns=653.3 makoto_ns=227.1 ratio=2.867 cycle_ratio=2.861 rust_control=1.002 makoto_control=1.000 l1_ns=370.8 l1_ratio=1.634 l2_ns=351.1 l2_ratio=1.544 rust_ins=8889 makoto_ins=4520
+CASE nth/leaf-path n=2048 rounds=36 fast=33 rust_ns=377.7 makoto_ns=114.8 ratio=3.265 cycle_ratio=3.259 rust_control=1.005 makoto_control=0.996 l1_ns=182.9 l1_ratio=1.597 l2_ns=118.3 l2_ratio=1.030 rust_ins=4622 makoto_ins=556
+CASE range/leaf-path n=2048 rounds=36 fast=33 rust_ns=62.6 makoto_ns=24.6 ratio=2.509 cycle_ratio=2.479 rust_control=1.008 makoto_control=1.015 l1_ns=46.2 l1_ratio=1.903 l2_ns=26.3 l2_ratio=1.080 rust_ins=953 makoto_ins=352
+SHAPE leaf-tables mean_entries=244
+CASE validate/leaf-tables n=64 rounds=36 fast=36 rust_ns=7122.4 makoto_ns=3749.7 ratio=1.911 cycle_ratio=1.907 rust_control=0.998 makoto_control=1.000 l1_ns=5897.1 l1_ratio=1.577 l2_ns=5867.8 l2_ratio=1.570 rust_ins=125341 makoto_ins=72454
+CASE floor-hit/leaf-tables n=1024 rounds=36 fast=33 rust_ns=983.0 makoto_ns=436.8 ratio=2.230 cycle_ratio=2.228 rust_control=0.997 makoto_control=0.999 l1_ns=509.3 l1_ratio=1.161 l2_ns=465.8 l2_ratio=1.063 rust_ins=16922 makoto_ins=8118
+CASE floor-miss/leaf-tables n=1024 rounds=36 fast=29 rust_ns=607.6 makoto_ns=291.1 ratio=2.101 cycle_ratio=2.096 rust_control=0.997 makoto_control=1.005 l1_ns=336.3 l1_ratio=1.156 l2_ns=312.7 l2_ratio=1.076 rust_ins=9761 makoto_ins=4628
+CASE nth/leaf-tables n=2048 rounds=36 fast=30 rust_ns=425.3 makoto_ns=124.9 ratio=3.375 cycle_ratio=3.367 rust_control=0.994 makoto_control=0.998 l1_ns=207.3 l1_ratio=1.653 l2_ns=131.7 l2_ratio=1.043 rust_ins=6399 makoto_ins=647
+CASE range/leaf-tables n=2048 rounds=36 fast=34 rust_ns=76.9 makoto_ns=26.9 ratio=2.864 cycle_ratio=2.841 rust_control=0.999 makoto_control=0.995 l1_ns=56.6 l1_ratio=2.084 l2_ns=26.8 l2_ratio=0.967 rust_ins=1042 makoto_ins=331
+SHAPE leaf-longtable mean_entries=130
+CASE validate/leaf-longtable n=64 rounds=36 fast=23 rust_ns=6135.1 makoto_ns=1701.2 ratio=3.601 cycle_ratio=3.583 rust_control=0.999 makoto_control=1.002 l1_ns=5257.2 l1_ratio=3.077 l2_ns=2331.1 l2_ratio=1.375 rust_ins=115787 makoto_ins=37971
+CASE floor-hit/leaf-longtable n=1024 rounds=36 fast=31 rust_ns=717.7 makoto_ns=172.6 ratio=4.197 cycle_ratio=4.183 rust_control=0.998 makoto_control=1.005 l1_ns=242.1 l1_ratio=1.420 l2_ns=231.9 l2_ratio=1.354 rust_ins=12510 makoto_ins=3202
+CASE floor-miss/leaf-longtable n=1024 rounds=36 fast=30 rust_ns=759.8 makoto_ns=173.7 ratio=4.333 cycle_ratio=4.313 rust_control=1.004 makoto_control=0.994 l1_ns=251.5 l1_ratio=1.419 l2_ns=241.5 l2_ratio=1.360 rust_ins=13103 makoto_ins=3354
+CASE nth/leaf-longtable n=2048 rounds=36 fast=29 rust_ns=490.8 makoto_ns=85.4 ratio=5.758 cycle_ratio=5.733 rust_control=0.999 makoto_control=0.988 l1_ns=138.2 l1_ratio=1.602 l2_ns=87.6 l2_ratio=1.031 rust_ins=8424 makoto_ins=405
+CASE range/leaf-longtable n=2048 rounds=36 fast=35 rust_ns=144.2 makoto_ns=24.5 ratio=6.071 cycle_ratio=5.980 rust_control=0.996 makoto_control=0.997 l1_ns=84.4 l1_ratio=3.499 l2_ns=23.9 l2_ratio=0.986 rust_ins=2336 makoto_ins=380
+SHAPE leaf-small mean_entries=11
+CASE validate/leaf-small n=64 rounds=36 fast=29 rust_ns=5126.0 makoto_ns=381.5 ratio=13.562 cycle_ratio=13.136 rust_control=1.002 makoto_control=0.996 l1_ns=594.4 l1_ratio=1.558 l2_ns=564.8 l2_ratio=1.495 rust_ins=83409 makoto_ins=6680
+CASE floor-hit/leaf-small n=1024 rounds=36 fast=30 rust_ns=116.8 makoto_ns=68.3 ratio=1.705 cycle_ratio=1.697 rust_control=1.000 makoto_control=1.001 l1_ns=85.0 l1_ratio=1.245 l2_ns=80.2 l2_ratio=1.171 rust_ins=1940 makoto_ins=1097
+CASE floor-miss/leaf-small n=1024 rounds=36 fast=30 rust_ns=127.6 makoto_ns=70.2 ratio=1.833 cycle_ratio=1.825 rust_control=0.999 makoto_control=1.001 l1_ns=90.5 l1_ratio=1.297 l2_ns=87.1 l2_ratio=1.232 rust_ins=2225 makoto_ins=1239
+CASE nth/leaf-small n=2048 rounds=36 fast=31 rust_ns=25.6 makoto_ns=19.7 ratio=1.296 cycle_ratio=1.293 rust_control=0.992 makoto_control=0.984 l1_ns=20.9 l1_ratio=1.043 l2_ns=17.9 l2_ratio=0.904 rust_ins=225 makoto_ins=123
+CASE range/leaf-small n=2048 rounds=36 fast=34 rust_ns=59.2 makoto_ns=21.2 ratio=2.796 cycle_ratio=2.757 rust_control=1.004 makoto_control=0.995 l1_ns=42.8 l1_ratio=2.049 l2_ns=22.3 l2_ratio=1.034 rust_ins=956 makoto_ins=338
+SHAPE branch-counter mean_entries=189
+CASE validate/branch-counter n=64 rounds=36 fast=26 rust_ns=4606.1 makoto_ns=1870.8 ratio=2.466 cycle_ratio=2.458 rust_control=0.999 makoto_control=1.001 l1_ns=3381.8 l1_ratio=1.810 l2_ns=2933.6 l2_ratio=1.558 rust_ins=85436 makoto_ins=42359
+CASE floor-hit/branch-counter n=1024 rounds=36 fast=29 rust_ns=452.1 makoto_ns=200.0 ratio=2.277 cycle_ratio=2.272 rust_control=1.000 makoto_control=0.997 l1_ns=345.4 l1_ratio=1.727 l2_ns=312.4 l2_ratio=1.563 rust_ins=7599 makoto_ins=3953
+CASE floor-miss/branch-counter n=1024 rounds=36 fast=27 rust_ns=474.2 makoto_ns=208.8 ratio=2.288 cycle_ratio=2.283 rust_control=1.001 makoto_control=1.006 l1_ns=361.6 l1_ratio=1.738 l2_ns=329.1 l2_ratio=1.580 rust_ins=7934 makoto_ins=4132
+CASE child/branch-counter n=1024 rounds=36 fast=31 rust_ns=1455.9 makoto_ns=253.9 ratio=5.739 cycle_ratio=5.724 rust_control=0.997 makoto_control=0.996 l1_ns=344.7 l1_ratio=1.352 l2_ns=326.4 l2_ratio=1.283 rust_ins=25015 makoto_ins=4730
+CASE nth/branch-counter n=2048 rounds=36 fast=27 rust_ns=243.0 makoto_ns=109.5 ratio=2.212 cycle_ratio=2.206 rust_control=1.007 makoto_control=0.989 l1_ns=176.7 l1_ratio=1.591 l2_ns=114.7 l2_ratio=1.032 rust_ins=4218 makoto_ins=534
+CASE range/branch-counter n=2048 rounds=36 fast=32 rust_ns=57.9 makoto_ns=21.8 ratio=2.633 cycle_ratio=2.611 rust_control=0.996 makoto_control=1.020 l1_ns=43.5 l1_ratio=2.004 l2_ns=22.4 l2_ratio=1.005 rust_ins=891 makoto_ins=337
+SHAPE branch-path mean_entries=150
+CASE validate/branch-path n=64 rounds=36 fast=24 rust_ns=4726.2 makoto_ns=1660.2 ratio=2.844 cycle_ratio=2.834 rust_control=0.999 makoto_control=1.002 l1_ns=3692.7 l1_ratio=2.217 l2_ns=2583.0 l2_ratio=1.554 rust_ins=72932 makoto_ins=34678
+CASE floor-hit/branch-path n=1024 rounds=36 fast=28 rust_ns=496.3 makoto_ns=191.2 ratio=2.615 cycle_ratio=2.608 rust_control=0.999 makoto_control=0.995 l1_ns=289.4 l1_ratio=1.534 l2_ns=275.8 l2_ratio=1.462 rust_ins=6592 makoto_ins=3341
+CASE floor-miss/branch-path n=1024 rounds=36 fast=21 rust_ns=518.1 makoto_ns=195.7 ratio=2.629 cycle_ratio=2.621 rust_control=0.998 makoto_control=1.019 l1_ns=305.1 l1_ratio=1.553 l2_ns=293.0 l2_ratio=1.472 rust_ins=6898 makoto_ins=3489
+CASE child/branch-path n=1024 rounds=36 fast=21 rust_ns=1650.4 makoto_ns=266.2 ratio=6.177 cycle_ratio=6.159 rust_control=0.998 makoto_control=0.992 l1_ns=328.1 l1_ratio=1.228 l2_ns=315.0 l2_ratio=1.183 rust_ins=21702 makoto_ins=4131
+CASE nth/branch-path n=2048 rounds=36 fast=27 rust_ns=287.4 makoto_ns=96.9 ratio=2.950 cycle_ratio=2.940 rust_control=1.000 makoto_control=0.990 l1_ns=154.4 l1_ratio=1.583 l2_ns=99.4 l2_ratio=1.020 rust_ins=3443 makoto_ins=448
+CASE range/branch-path n=2048 rounds=36 fast=28 rust_ns=66.3 makoto_ns=29.2 ratio=2.347 cycle_ratio=2.329 rust_control=1.011 makoto_control=1.009 l1_ns=51.0 l1_ratio=1.798 l2_ns=29.1 l2_ratio=1.025 rust_ins=952 makoto_ins=353
+SHAPE branch-tables mean_entries=171
+CASE validate/branch-tables n=64 rounds=36 fast=26 rust_ns=4612.6 makoto_ns=2365.9 ratio=1.940 cycle_ratio=1.936 rust_control=1.000 makoto_control=0.998 l1_ns=3493.5 l1_ratio=1.467 l2_ns=3527.4 l2_ratio=1.477 rust_ins=81073 makoto_ins=43313
+CASE floor-hit/branch-tables n=1024 rounds=36 fast=33 rust_ns=729.7 makoto_ns=343.3 ratio=2.123 cycle_ratio=2.120 rust_control=0.997 makoto_control=0.996 l1_ns=393.9 l1_ratio=1.151 l2_ns=365.7 l2_ratio=1.069 rust_ins=12222 makoto_ins=5870
+CASE floor-miss/branch-tables n=1024 rounds=36 fast=35 rust_ns=473.0 makoto_ns=238.2 ratio=1.998 cycle_ratio=1.994 rust_control=0.998 makoto_control=1.000 l1_ns=273.0 l1_ratio=1.155 l2_ns=259.2 l2_ratio=1.092 rust_ins=7195 makoto_ins=3393
+CASE child/branch-tables n=1024 rounds=36 fast=26 rust_ns=1383.3 makoto_ns=303.8 ratio=4.528 cycle_ratio=4.519 rust_control=1.000 makoto_control=0.981 l1_ns=289.0 l1_ratio=0.944 l2_ns=277.2 l2_ratio=0.912 rust_ins=23188 makoto_ins=4067
+CASE nth/branch-tables n=2048 rounds=36 fast=29 rust_ns=308.1 makoto_ns=100.8 ratio=3.043 cycle_ratio=3.035 rust_control=1.002 makoto_control=0.991 l1_ns=160.0 l1_ratio=1.586 l2_ns=103.7 l2_ratio=1.032 rust_ins=4469 makoto_ins=492
+CASE range/branch-tables n=2048 rounds=36 fast=29 rust_ns=77.7 makoto_ns=26.9 ratio=2.887 cycle_ratio=2.860 rust_control=0.997 makoto_control=0.985 l1_ns=55.6 l1_ratio=2.064 l2_ns=25.8 l2_ratio=0.962 rust_ins=1043 makoto_ins=329
+SHAPE branch-small mean_entries=7
+CASE validate/branch-small n=64 rounds=36 fast=36 rust_ns=5099.3 makoto_ns=324.2 ratio=15.708 cycle_ratio=15.136 rust_control=1.000 makoto_control=1.001 l1_ns=534.2 l1_ratio=1.650 l2_ns=499.3 l2_ratio=1.548 rust_ins=81376 makoto_ins=5364
+CASE floor-hit/branch-small n=1024 rounds=36 fast=32 rust_ns=110.1 makoto_ns=59.7 ratio=1.827 cycle_ratio=1.823 rust_control=0.999 makoto_control=0.996 l1_ns=75.3 l1_ratio=1.240 l2_ns=71.1 l2_ratio=1.180 rust_ins=1343 makoto_ins=814
+CASE floor-miss/branch-small n=1024 rounds=36 fast=33 rust_ns=125.6 makoto_ns=67.9 ratio=1.852 cycle_ratio=1.845 rust_control=1.002 makoto_control=0.999 l1_ns=85.3 l1_ratio=1.255 l2_ns=81.8 l2_ratio=1.213 rust_ins=1598 makoto_ins=946
+CASE child/branch-small n=1024 rounds=36 fast=29 rust_ns=171.6 makoto_ns=126.4 ratio=1.347 cycle_ratio=1.345 rust_control=1.000 makoto_control=0.987 l1_ns=117.6 l1_ratio=0.923 l2_ns=114.7 l2_ratio=0.911 rust_ins=1998 makoto_ins=1545
+CASE nth/branch-small n=2048 rounds=36 fast=27 rust_ns=18.6 makoto_ns=15.4 ratio=1.184 cycle_ratio=1.177 rust_control=1.007 makoto_control=0.996 l1_ns=16.1 l1_ratio=1.029 l2_ns=15.3 l2_ratio=0.981 rust_ins=129 makoto_ins=98
+CASE range/branch-small n=2048 rounds=36 fast=31 rust_ns=63.6 makoto_ns=25.9 ratio=2.505 cycle_ratio=2.486 rust_control=1.010 makoto_control=1.008 l1_ns=48.1 l1_ratio=1.859 l2_ns=27.9 l2_ratio=1.088 rust_ins=952 makoto_ins=351
+exit 0
+ 2:49  up 6 days, 16:41, 5 users, load averages: 48.39 60.60 89.52
+Thu Dec 24 02:49:34 JST 2026
+##### own established operations process 2
+Thu Dec 24 02:49:57 JST 2026
+ 2:49  up 6 days, 16:41, 5 users, load averages: 52.15 60.49 88.64
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN operations seed=2 variants=off,on,off2,on2,l1,l2
+SHAPE leaf-counter mean_entries=279
+CASE validate/leaf-counter n=64 rounds=36 fast=36 rust_ns=6904.0 makoto_ns=3077.8 ratio=2.246 cycle_ratio=2.241 rust_control=0.998 makoto_control=1.001 l1_ns=5508.1 l1_ratio=1.788 l2_ns=4809.6 l2_ratio=1.564 rust_ins=132204 makoto_ins=73857
+CASE floor-hit/leaf-counter n=1024 rounds=36 fast=28 rust_ns=628.9 makoto_ns=266.9 ratio=2.377 cycle_ratio=2.372 rust_control=0.997 makoto_control=0.995 l1_ns=486.0 l1_ratio=1.843 l2_ns=430.2 l2_ratio=1.623 rust_ins=10733 makoto_ins=5616
+CASE floor-miss/leaf-counter n=1024 rounds=36 fast=25 rust_ns=653.4 makoto_ns=275.4 ratio=2.368 cycle_ratio=2.363 rust_control=1.001 makoto_control=0.992 l1_ns=498.4 l1_ratio=1.806 l2_ns=448.3 l2_ratio=1.621 rust_ins=11124 makoto_ins=5814
+CASE nth/leaf-counter n=2048 rounds=36 fast=31 rust_ns=343.1 makoto_ns=137.0 ratio=2.465 cycle_ratio=2.460 rust_control=1.002 makoto_control=0.995 l1_ns=234.2 l1_ratio=1.693 l2_ns=141.0 l2_ratio=1.029 rust_ins=6238 makoto_ins=726
+CASE range/leaf-counter n=2048 rounds=36 fast=33 rust_ns=57.8 makoto_ns=22.7 ratio=2.578 cycle_ratio=2.557 rust_control=0.997 makoto_control=1.006 l1_ns=43.3 l1_ratio=1.963 l2_ns=22.3 l2_ratio=1.011 rust_ins=891 makoto_ins=337
+SHAPE leaf-uuid mean_entries=230
+CASE validate/leaf-uuid n=64 rounds=36 fast=31 rust_ns=5571.0 makoto_ns=2567.1 ratio=2.175 cycle_ratio=2.168 rust_control=0.999 makoto_control=1.000 l1_ns=4478.8 l1_ratio=1.751 l2_ns=3848.6 l2_ratio=1.498 rust_ins=114889 makoto_ins=61144
+CASE floor-hit/leaf-uuid n=1024 rounds=36 fast=29 rust_ns=534.2 makoto_ns=238.5 ratio=2.231 cycle_ratio=2.227 rust_control=1.002 makoto_control=1.011 l1_ns=367.9 l1_ratio=1.542 l2_ns=339.1 l2_ratio=1.420 rust_ins=9607 makoto_ins=4744
+CASE floor-miss/leaf-uuid n=1024 rounds=36 fast=29 rust_ns=546.8 makoto_ns=241.6 ratio=2.258 cycle_ratio=2.255 rust_control=0.999 makoto_control=0.998 l1_ns=377.3 l1_ratio=1.541 l2_ns=347.8 l2_ratio=1.434 rust_ins=9984 makoto_ins=4930
+CASE nth/leaf-uuid n=2048 rounds=36 fast=27 rust_ns=322.1 makoto_ns=126.0 ratio=2.561 cycle_ratio=2.554 rust_control=1.010 makoto_control=0.994 l1_ns=200.3 l1_ratio=1.592 l2_ns=129.4 l2_ratio=1.022 rust_ins=5673 makoto_ins=618
+CASE range/leaf-uuid n=2048 rounds=36 fast=33 rust_ns=62.2 makoto_ns=22.3 ratio=2.761 cycle_ratio=2.732 rust_control=1.009 makoto_control=1.028 l1_ns=44.6 l1_ratio=2.028 l2_ns=23.2 l2_ratio=1.021 rust_ins=954 makoto_ins=338
+SHAPE leaf-path mean_entries=201
+CASE validate/leaf-path n=64 rounds=36 fast=32 rust_ns=6453.8 makoto_ns=2594.4 ratio=2.481 cycle_ratio=2.473 rust_control=1.000 makoto_control=1.000 l1_ns=5402.4 l1_ratio=2.088 l2_ns=3927.7 l2_ratio=1.512 rust_ins=102109 makoto_ins=54780
+CASE floor-hit/leaf-path n=1024 rounds=36 fast=24 rust_ns=637.0 makoto_ns=223.9 ratio=2.842 cycle_ratio=2.834 rust_control=0.997 makoto_control=1.000 l1_ns=361.3 l1_ratio=1.616 l2_ns=341.5 l2_ratio=1.530 rust_ins=8584 makoto_ins=4368
+CASE floor-miss/leaf-path n=1024 rounds=36 fast=28 rust_ns=659.1 makoto_ns=233.0 ratio=2.792 cycle_ratio=2.785 rust_control=0.998 makoto_control=1.013 l1_ns=375.4 l1_ratio=1.601 l2_ns=358.0 l2_ratio=1.516 rust_ins=8809 makoto_ins=4485
+CASE nth/leaf-path n=2048 rounds=36 fast=29 rust_ns=378.4 makoto_ns=112.2 ratio=3.367 cycle_ratio=3.357 rust_control=0.998 makoto_control=1.000 l1_ns=180.4 l1_ratio=1.618 l2_ns=117.6 l2_ratio=1.044 rust_ins=4607 makoto_ins=555
+CASE range/leaf-path n=2048 rounds=36 fast=32 rust_ns=65.7 makoto_ns=26.9 ratio=2.448 cycle_ratio=2.425 rust_control=1.006 makoto_control=0.994 l1_ns=49.9 l1_ratio=1.844 l2_ns=28.4 l2_ratio=1.050 rust_ins=953 makoto_ins=352
+SHAPE leaf-tables mean_entries=244
+CASE validate/leaf-tables n=64 rounds=36 fast=31 rust_ns=7166.0 makoto_ns=3750.0 ratio=1.916 cycle_ratio=1.912 rust_control=0.989 makoto_control=1.001 l1_ns=5906.9 l1_ratio=1.576 l2_ns=5860.0 l2_ratio=1.566 rust_ins=125184 makoto_ins=72426
+CASE floor-hit/leaf-tables n=1024 rounds=36 fast=31 rust_ns=991.4 makoto_ns=452.0 ratio=2.205 cycle_ratio=2.203 rust_control=0.999 makoto_control=1.002 l1_ns=527.3 l1_ratio=1.161 l2_ns=478.9 l2_ratio=1.068 rust_ins=17017 makoto_ins=8220
+CASE floor-miss/leaf-tables n=1024 rounds=36 fast=26 rust_ns=606.2 makoto_ns=289.5 ratio=2.086 cycle_ratio=2.082 rust_control=1.001 makoto_control=1.001 l1_ns=335.2 l1_ratio=1.151 l2_ns=314.3 l2_ratio=1.078 rust_ins=9778 makoto_ins=4618
+CASE nth/leaf-tables n=2048 rounds=36 fast=26 rust_ns=430.9 makoto_ns=130.5 ratio=3.316 cycle_ratio=3.308 rust_control=0.992 makoto_control=0.987 l1_ns=210.3 l1_ratio=1.630 l2_ns=134.8 l2_ratio=1.036 rust_ins=6426 makoto_ins=651
+CASE range/leaf-tables n=2048 rounds=36 fast=31 rust_ns=80.9 makoto_ns=28.7 ratio=2.815 cycle_ratio=2.787 rust_control=0.992 makoto_control=1.016 l1_ns=58.3 l1_ratio=2.058 l2_ns=27.8 l2_ratio=0.969 rust_ins=1045 makoto_ins=330
+SHAPE leaf-longtable mean_entries=131
+CASE validate/leaf-longtable n=64 rounds=36 fast=30 rust_ns=6155.3 makoto_ns=1717.4 ratio=3.579 cycle_ratio=3.561 rust_control=1.000 makoto_control=1.005 l1_ns=5277.7 l1_ratio=3.064 l2_ns=2362.6 l2_ratio=1.375 rust_ins=115902 makoto_ins=38110
+CASE floor-hit/leaf-longtable n=1024 rounds=36 fast=27 rust_ns=723.9 makoto_ns=175.1 ratio=4.172 cycle_ratio=4.152 rust_control=0.998 makoto_control=1.000 l1_ns=249.5 l1_ratio=1.421 l2_ns=237.0 l2_ratio=1.352 rust_ins=12559 makoto_ins=3212
+CASE floor-miss/leaf-longtable n=1024 rounds=36 fast=26 rust_ns=760.6 makoto_ns=174.4 ratio=4.370 cycle_ratio=4.350 rust_control=1.001 makoto_control=1.005 l1_ns=252.0 l1_ratio=1.431 l2_ns=240.2 l2_ratio=1.368 rust_ins=13110 makoto_ins=3351
+CASE nth/leaf-longtable n=2048 rounds=36 fast=25 rust_ns=498.1 makoto_ns=89.2 ratio=5.637 cycle_ratio=5.618 rust_control=0.997 makoto_control=0.994 l1_ns=142.3 l1_ratio=1.620 l2_ns=91.5 l2_ratio=1.032 rust_ins=8477 makoto_ins=407
+CASE range/leaf-longtable n=2048 rounds=36 fast=24 rust_ns=155.2 makoto_ns=32.3 ratio=5.018 cycle_ratio=4.975 rust_control=0.981 makoto_control=1.000 l1_ns=92.0 l1_ratio=2.975 l2_ns=30.7 l2_ratio=0.988 rust_ins=2336 makoto_ins=380
+SHAPE leaf-small mean_entries=11
+CASE validate/leaf-small n=64 rounds=36 fast=28 rust_ns=5126.0 makoto_ns=382.8 ratio=13.462 cycle_ratio=13.183 rust_control=1.001 makoto_control=0.997 l1_ns=595.7 l1_ratio=1.572 l2_ns=577.5 l2_ratio=1.513 rust_ins=83425 makoto_ins=6708
+CASE floor-hit/leaf-small n=1024 rounds=36 fast=33 rust_ns=117.9 makoto_ns=67.4 ratio=1.749 cycle_ratio=1.743 rust_control=1.004 makoto_control=1.005 l1_ns=86.2 l1_ratio=1.266 l2_ns=79.9 l2_ratio=1.183 rust_ins=1965 makoto_ins=1109
+CASE floor-miss/leaf-small n=1024 rounds=36 fast=32 rust_ns=132.5 makoto_ns=76.4 ratio=1.763 cycle_ratio=1.757 rust_control=1.001 makoto_control=0.999 l1_ns=96.5 l1_ratio=1.301 l2_ns=93.8 l2_ratio=1.238 rust_ins=2226 makoto_ins=1238
+CASE nth/leaf-small n=2048 rounds=36 fast=24 rust_ns=28.8 makoto_ns=21.5 ratio=1.300 cycle_ratio=1.294 rust_control=0.991 makoto_control=0.979 l1_ns=21.0 l1_ratio=1.008 l2_ns=18.5 l2_ratio=0.905 rust_ins=226 makoto_ins=124
+CASE range/leaf-small n=2048 rounds=36 fast=31 rust_ns=61.5 makoto_ns=22.5 ratio=2.736 cycle_ratio=2.703 rust_control=1.016 makoto_control=1.009 l1_ns=47.0 l1_ratio=2.080 l2_ns=24.1 l2_ratio=1.069 rust_ins=954 makoto_ins=338
+SHAPE branch-counter mean_entries=188
+CASE validate/branch-counter n=64 rounds=36 fast=33 rust_ns=4576.2 makoto_ns=1796.9 ratio=2.529 cycle_ratio=2.517 rust_control=1.000 makoto_control=1.001 l1_ns=3330.1 l1_ratio=1.846 l2_ns=2860.0 l2_ratio=1.587 rust_ins=85421 makoto_ins=42407
+CASE floor-hit/branch-counter n=1024 rounds=36 fast=28 rust_ns=451.6 makoto_ns=195.9 ratio=2.298 cycle_ratio=2.294 rust_control=1.001 makoto_control=1.004 l1_ns=343.3 l1_ratio=1.742 l2_ns=308.0 l2_ratio=1.571 rust_ins=7570 makoto_ins=3938
+CASE floor-miss/branch-counter n=1024 rounds=36 fast=29 rust_ns=468.0 makoto_ns=205.0 ratio=2.293 cycle_ratio=2.288 rust_control=0.998 makoto_control=0.996 l1_ns=366.3 l1_ratio=1.755 l2_ns=323.8 l2_ratio=1.586 rust_ins=7777 makoto_ins=4049
+CASE child/branch-counter n=1024 rounds=36 fast=31 rust_ns=1450.5 makoto_ns=249.6 ratio=5.785 cycle_ratio=5.766 rust_control=1.000 makoto_control=1.001 l1_ns=341.3 l1_ratio=1.363 l2_ns=323.3 l2_ratio=1.291 rust_ins=24954 makoto_ins=4639
+CASE nth/branch-counter n=2048 rounds=36 fast=28 rust_ns=242.2 makoto_ns=110.3 ratio=2.219 cycle_ratio=2.214 rust_control=0.994 makoto_control=0.997 l1_ns=175.8 l1_ratio=1.599 l2_ns=113.8 l2_ratio=1.031 rust_ins=4170 makoto_ins=528
+CASE range/branch-counter n=2048 rounds=36 fast=33 rust_ns=56.3 makoto_ns=21.4 ratio=2.688 cycle_ratio=2.660 rust_control=1.007 makoto_control=1.012 l1_ns=42.5 l1_ratio=2.080 l2_ns=22.0 l2_ratio=1.014 rust_ins=891 makoto_ins=337
+SHAPE branch-path mean_entries=151
+CASE validate/branch-path n=64 rounds=36 fast=24 rust_ns=4773.4 makoto_ns=1750.0 ratio=2.762 cycle_ratio=2.752 rust_control=0.993 makoto_control=0.993 l1_ns=3780.0 l1_ratio=2.191 l2_ns=2645.2 l2_ratio=1.548 rust_ins=72757 makoto_ins=35008
+CASE floor-hit/branch-path n=1024 rounds=36 fast=27 rust_ns=497.9 makoto_ns=189.4 ratio=2.624 cycle_ratio=2.617 rust_control=1.000 makoto_control=1.002 l1_ns=294.6 l1_ratio=1.554 l2_ns=278.2 l2_ratio=1.473 rust_ins=6650 makoto_ins=3377
+CASE floor-miss/branch-path n=1024 rounds=36 fast=33 rust_ns=521.9 makoto_ns=194.1 ratio=2.674 cycle_ratio=2.666 rust_control=0.997 makoto_control=1.000 l1_ns=303.6 l1_ratio=1.566 l2_ns=288.4 l2_ratio=1.483 rust_ins=6941 makoto_ins=3512
+CASE child/branch-path n=1024 rounds=36 fast=27 rust_ns=1633.8 makoto_ns=264.1 ratio=6.105 cycle_ratio=6.086 rust_control=1.006 makoto_control=1.005 l1_ns=325.8 l1_ratio=1.247 l2_ns=311.1 l2_ratio=1.179 rust_ins=21761 makoto_ins=4161
+CASE nth/branch-path n=2048 rounds=36 fast=22 rust_ns=288.3 makoto_ns=97.6 ratio=2.947 cycle_ratio=2.939 rust_control=0.997 makoto_control=0.993 l1_ns=155.2 l1_ratio=1.578 l2_ns=100.0 l2_ratio=1.023 rust_ins=3471 makoto_ins=449
+CASE range/branch-path n=2048 rounds=36 fast=23 rust_ns=64.8 makoto_ns=25.9 ratio=2.542 cycle_ratio=2.530 rust_control=0.981 makoto_control=0.987 l1_ns=48.5 l1_ratio=1.848 l2_ns=28.1 l2_ratio=1.087 rust_ins=952 makoto_ins=352
+SHAPE branch-tables mean_entries=171
+CASE validate/branch-tables n=64 rounds=36 fast=27 rust_ns=4638.0 makoto_ns=2407.6 ratio=1.927 cycle_ratio=1.921 rust_control=0.999 makoto_control=1.001 l1_ns=3535.8 l1_ratio=1.464 l2_ns=3556.3 l2_ratio=1.471 rust_ins=81108 makoto_ins=43831
+CASE floor-hit/branch-tables n=1024 rounds=36 fast=28 rust_ns=734.1 makoto_ns=347.1 ratio=2.118 cycle_ratio=2.115 rust_control=0.998 makoto_control=0.998 l1_ns=401.8 l1_ratio=1.156 l2_ns=370.9 l2_ratio=1.071 rust_ins=12093 makoto_ins=5830
+CASE floor-miss/branch-tables n=1024 rounds=36 fast=32 rust_ns=472.7 makoto_ns=235.4 ratio=1.991 cycle_ratio=1.986 rust_control=0.995 makoto_control=1.001 l1_ns=274.6 l1_ratio=1.156 l2_ns=260.8 l2_ratio=1.096 rust_ins=7199 makoto_ins=3393
+CASE child/branch-tables n=1024 rounds=36 fast=22 rust_ns=1398.5 makoto_ns=317.8 ratio=4.607 cycle_ratio=4.596 rust_control=1.000 makoto_control=0.974 l1_ns=290.3 l1_ratio=0.934 l2_ns=280.6 l2_ratio=0.914 rust_ins=23210 makoto_ins=4074
+CASE nth/branch-tables n=2048 rounds=36 fast=25 rust_ns=316.4 makoto_ns=108.0 ratio=2.959 cycle_ratio=2.953 rust_control=0.993 makoto_control=0.984 l1_ns=166.2 l1_ratio=1.565 l2_ns=109.2 l2_ratio=1.042 rust_ins=4490 makoto_ins=493
+CASE range/branch-tables n=2048 rounds=36 fast=26 rust_ns=80.7 makoto_ns=30.0 ratio=2.719 cycle_ratio=2.699 rust_control=1.027 makoto_control=0.987 l1_ns=57.8 l1_ratio=2.083 l2_ns=30.4 l2_ratio=0.965 rust_ins=1037 makoto_ins=329
+SHAPE branch-small mean_entries=7
+CASE validate/branch-small n=64 rounds=36 fast=25 rust_ns=5119.8 makoto_ns=360.7 ratio=14.353 cycle_ratio=13.943 rust_control=1.001 makoto_control=1.006 l1_ns=567.1 l1_ratio=1.589 l2_ns=540.4 l2_ratio=1.472 rust_ins=81374 makoto_ins=5362
+CASE floor-hit/branch-small n=1024 rounds=36 fast=26 rust_ns=109.4 makoto_ns=60.1 ratio=1.806 cycle_ratio=1.799 rust_control=1.000 makoto_control=0.997 l1_ns=75.9 l1_ratio=1.259 l2_ns=71.5 l2_ratio=1.185 rust_ins=1342 makoto_ins=817
+CASE floor-miss/branch-small n=1024 rounds=36 fast=27 rust_ns=125.2 makoto_ns=67.7 ratio=1.852 cycle_ratio=1.840 rust_control=1.008 makoto_control=1.003 l1_ns=86.1 l1_ratio=1.268 l2_ns=82.1 l2_ratio=1.210 rust_ins=1611 makoto_ins=951
+CASE child/branch-small n=1024 rounds=36 fast=33 rust_ns=170.4 makoto_ns=125.8 ratio=1.356 cycle_ratio=1.354 rust_control=1.001 makoto_control=0.995 l1_ns=117.3 l1_ratio=0.936 l2_ns=114.9 l2_ratio=0.914 rust_ins=2007 makoto_ins=1549
+CASE nth/branch-small n=2048 rounds=36 fast=29 rust_ns=18.0 makoto_ns=15.0 ratio=1.197 cycle_ratio=1.192 rust_control=1.007 makoto_control=0.990 l1_ns=15.6 l1_ratio=1.042 l2_ns=14.7 l2_ratio=0.982 rust_ins=129 makoto_ins=98
+CASE range/branch-small n=2048 rounds=36 fast=30 rust_ns=61.9 makoto_ns=25.5 ratio=2.473 cycle_ratio=2.451 rust_control=1.002 makoto_control=0.993 l1_ns=46.5 l1_ratio=1.902 l2_ns=27.2 l2_ratio=1.090 rust_ins=953 makoto_ins=352
+exit 0
+ 2:50  up 6 days, 16:42, 5 users, load averages: 54.62 60.56 88.01
+Thu Dec 24 02:50:17 JST 2026
+##### own established operations process 3
+Thu Dec 24 02:50:43 JST 2026
+ 2:50  up 6 days, 16:42, 5 users, load averages: 57.78 60.82 87.31
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN operations seed=3 variants=off,on,off2,on2,l1,l2
+SHAPE leaf-counter mean_entries=279
+CASE validate/leaf-counter n=64 rounds=36 fast=28 rust_ns=6867.2 makoto_ns=3064.5 ratio=2.242 cycle_ratio=2.236 rust_control=1.003 makoto_control=0.999 l1_ns=5487.6 l1_ratio=1.791 l2_ns=4816.4 l2_ratio=1.568 rust_ins=132069 makoto_ins=73673
+CASE floor-hit/leaf-counter n=1024 rounds=36 fast=28 rust_ns=630.7 makoto_ns=260.1 ratio=2.416 cycle_ratio=2.412 rust_control=0.999 makoto_control=0.997 l1_ns=483.6 l1_ratio=1.849 l2_ns=429.3 l2_ratio=1.643 rust_ins=10804 makoto_ins=5671
+CASE floor-miss/leaf-counter n=1024 rounds=36 fast=21 rust_ns=649.0 makoto_ns=276.5 ratio=2.391 cycle_ratio=2.387 rust_control=1.000 makoto_control=0.996 l1_ns=501.1 l1_ratio=1.829 l2_ns=451.1 l2_ratio=1.643 rust_ins=11099 makoto_ins=5801
+CASE nth/leaf-counter n=2048 rounds=36 fast=30 rust_ns=335.8 makoto_ns=134.0 ratio=2.505 cycle_ratio=2.499 rust_control=1.003 makoto_control=0.998 l1_ns=228.0 l1_ratio=1.700 l2_ns=136.8 l2_ratio=1.027 rust_ins=6169 makoto_ins=721
+CASE range/leaf-counter n=2048 rounds=36 fast=32 rust_ns=55.2 makoto_ns=21.2 ratio=2.604 cycle_ratio=2.575 rust_control=0.998 makoto_control=0.956 l1_ns=41.5 l1_ratio=1.948 l2_ns=20.2 l2_ratio=0.952 rust_ins=892 makoto_ins=337
+SHAPE leaf-uuid mean_entries=229
+CASE validate/leaf-uuid n=64 rounds=36 fast=29 rust_ns=5562.5 makoto_ns=2528.6 ratio=2.201 cycle_ratio=2.195 rust_control=0.999 makoto_control=0.996 l1_ns=4436.2 l1_ratio=1.751 l2_ns=3803.7 l2_ratio=1.512 rust_ins=114651 makoto_ins=60981
+CASE floor-hit/leaf-uuid n=1024 rounds=36 fast=33 rust_ns=520.3 makoto_ns=227.8 ratio=2.284 cycle_ratio=2.279 rust_control=0.998 makoto_control=1.002 l1_ns=355.2 l1_ratio=1.560 l2_ns=327.3 l2_ratio=1.429 rust_ins=9565 makoto_ins=4732
+CASE floor-miss/leaf-uuid n=1024 rounds=36 fast=34 rust_ns=544.9 makoto_ns=240.5 ratio=2.275 cycle_ratio=2.270 rust_control=0.999 makoto_control=1.003 l1_ns=374.7 l1_ratio=1.566 l2_ns=346.5 l2_ratio=1.440 rust_ins=9917 makoto_ins=4902
+CASE nth/leaf-uuid n=2048 rounds=36 fast=31 rust_ns=316.1 makoto_ns=120.6 ratio=2.621 cycle_ratio=2.614 rust_control=0.995 makoto_control=0.994 l1_ns=194.0 l1_ratio=1.619 l2_ns=123.4 l2_ratio=1.027 rust_ins=5624 makoto_ins=614
+CASE range/leaf-uuid n=2048 rounds=36 fast=30 rust_ns=58.8 makoto_ns=20.4 ratio=2.864 cycle_ratio=2.840 rust_control=1.013 makoto_control=1.012 l1_ns=42.7 l1_ratio=2.085 l2_ns=20.3 l2_ratio=1.001 rust_ins=954 makoto_ins=338
+SHAPE leaf-path mean_entries=201
+CASE validate/leaf-path n=64 rounds=36 fast=28 rust_ns=6451.5 makoto_ns=2577.5 ratio=2.503 cycle_ratio=2.494 rust_control=0.998 makoto_control=1.002 l1_ns=5399.1 l1_ratio=2.101 l2_ns=3880.5 l2_ratio=1.509 rust_ins=102016 makoto_ins=54871
+CASE floor-hit/leaf-path n=1024 rounds=36 fast=32 rust_ns=625.6 makoto_ns=216.9 ratio=2.882 cycle_ratio=2.875 rust_control=1.000 makoto_control=1.002 l1_ns=354.1 l1_ratio=1.635 l2_ns=337.7 l2_ratio=1.547 rust_ins=8526 makoto_ins=4335
+CASE floor-miss/leaf-path n=1024 rounds=36 fast=27 rust_ns=659.1 makoto_ns=237.5 ratio=2.762 cycle_ratio=2.758 rust_control=0.998 makoto_control=0.996 l1_ns=379.5 l1_ratio=1.600 l2_ns=361.2 l2_ratio=1.521 rust_ins=8844 makoto_ins=4507
+CASE nth/leaf-path n=2048 rounds=36 fast=32 rust_ns=377.7 makoto_ns=112.7 ratio=3.379 cycle_ratio=3.369 rust_control=1.001 makoto_control=0.995 l1_ns=179.8 l1_ratio=1.620 l2_ns=115.2 l2_ratio=1.033 rust_ins=4605 makoto_ins=554
+CASE range/leaf-path n=2048 rounds=36 fast=33 rust_ns=62.5 makoto_ns=25.3 ratio=2.599 cycle_ratio=2.571 rust_control=1.000 makoto_control=1.004 l1_ns=45.0 l1_ratio=1.896 l2_ns=27.0 l2_ratio=1.073 rust_ins=951 makoto_ins=351
+SHAPE leaf-tables mean_entries=243
+CASE validate/leaf-tables n=64 rounds=36 fast=34 rust_ns=7149.8 makoto_ns=3740.9 ratio=1.912 cycle_ratio=1.908 rust_control=0.994 makoto_control=0.997 l1_ns=5903.7 l1_ratio=1.573 l2_ns=5859.4 l2_ratio=1.566 rust_ins=125208 makoto_ins=72574
+CASE floor-hit/leaf-tables n=1024 rounds=36 fast=27 rust_ns=985.1 makoto_ns=446.5 ratio=2.202 cycle_ratio=2.199 rust_control=1.002 makoto_control=0.999 l1_ns=529.6 l1_ratio=1.169 l2_ns=479.1 l2_ratio=1.068 rust_ins=16905 makoto_ins=8125
+CASE floor-miss/leaf-tables n=1024 rounds=36 fast=33 rust_ns=608.9 makoto_ns=290.5 ratio=2.103 cycle_ratio=2.102 rust_control=0.999 makoto_control=1.000 l1_ns=336.3 l1_ratio=1.159 l2_ns=313.6 l2_ratio=1.084 rust_ins=9737 makoto_ins=4616
+CASE nth/leaf-tables n=2048 rounds=36 fast=33 rust_ns=422.7 makoto_ns=125.3 ratio=3.396 cycle_ratio=3.388 rust_control=0.998 makoto_control=0.999 l1_ns=207.8 l1_ratio=1.665 l2_ns=132.8 l2_ratio=1.044 rust_ins=6387 makoto_ins=646
+CASE range/leaf-tables n=2048 rounds=36 fast=35 rust_ns=76.7 makoto_ns=27.0 ratio=2.820 cycle_ratio=2.789 rust_control=0.994 makoto_control=1.014 l1_ns=58.0 l1_ratio=2.122 l2_ns=26.9 l2_ratio=0.974 rust_ins=1041 makoto_ins=331
+SHAPE leaf-longtable mean_entries=130
+CASE validate/leaf-longtable n=64 rounds=36 fast=31 rust_ns=6085.3 makoto_ns=1671.9 ratio=3.646 cycle_ratio=3.624 rust_control=1.001 makoto_control=1.000 l1_ns=5210.3 l1_ratio=3.118 l2_ns=2312.5 l2_ratio=1.384 rust_ins=115794 makoto_ins=37992
+CASE floor-hit/leaf-longtable n=1024 rounds=36 fast=28 rust_ns=728.2 makoto_ns=178.3 ratio=4.089 cycle_ratio=4.073 rust_control=1.001 makoto_control=1.013 l1_ns=250.8 l1_ratio=1.424 l2_ns=243.0 l2_ratio=1.365 rust_ins=12485 makoto_ins=3196
+CASE floor-miss/leaf-longtable n=1024 rounds=36 fast=26 rust_ns=766.2 makoto_ns=179.9 ratio=4.318 cycle_ratio=4.304 rust_control=0.995 makoto_control=0.984 l1_ns=252.6 l1_ratio=1.434 l2_ns=241.3 l2_ratio=1.367 rust_ins=13142 makoto_ins=3358
+CASE nth/leaf-longtable n=2048 rounds=36 fast=24 rust_ns=492.6 makoto_ns=88.2 ratio=5.598 cycle_ratio=5.572 rust_control=1.003 makoto_control=0.993 l1_ns=140.0 l1_ratio=1.579 l2_ns=90.5 l2_ratio=1.036 rust_ins=8417 makoto_ins=405
+CASE range/leaf-longtable n=2048 rounds=36 fast=25 rust_ns=147.9 makoto_ns=26.9 ratio=5.643 cycle_ratio=5.568 rust_control=0.996 makoto_control=0.959 l1_ns=88.0 l1_ratio=3.351 l2_ns=30.0 l2_ratio=0.948 rust_ins=2336 makoto_ins=380
+SHAPE leaf-small mean_entries=11
+CASE validate/leaf-small n=64 rounds=36 fast=30 rust_ns=5192.7 makoto_ns=415.0 ratio=12.500 cycle_ratio=12.253 rust_control=0.998 makoto_control=0.985 l1_ns=621.1 l1_ratio=1.514 l2_ns=580.7 l2_ratio=1.437 rust_ins=83420 makoto_ins=6676
+CASE floor-hit/leaf-small n=1024 rounds=36 fast=30 rust_ns=114.6 makoto_ns=65.3 ratio=1.757 cycle_ratio=1.749 rust_control=1.000 makoto_control=1.005 l1_ns=82.3 l1_ratio=1.255 l2_ns=76.3 l2_ratio=1.167 rust_ins=1927 makoto_ins=1090
+CASE floor-miss/leaf-small n=1024 rounds=36 fast=26 rust_ns=126.9 makoto_ns=69.4 ratio=1.822 cycle_ratio=1.813 rust_control=0.997 makoto_control=0.999 l1_ns=90.3 l1_ratio=1.288 l2_ns=87.5 l2_ratio=1.245 rust_ins=2200 makoto_ins=1226
+CASE nth/leaf-small n=2048 rounds=36 fast=26 rust_ns=25.8 makoto_ns=19.6 ratio=1.326 cycle_ratio=1.322 rust_control=0.990 makoto_control=0.988 l1_ns=20.4 l1_ratio=1.027 l2_ns=17.6 l2_ratio=0.886 rust_ins=223 makoto_ins=123
+CASE range/leaf-small n=2048 rounds=36 fast=27 rust_ns=62.0 makoto_ns=21.5 ratio=2.829 cycle_ratio=2.786 rust_control=0.991 makoto_control=1.018 l1_ns=44.6 l1_ratio=2.014 l2_ns=23.4 l2_ratio=1.032 rust_ins=955 makoto_ins=338
+SHAPE branch-counter mean_entries=189
+CASE validate/branch-counter n=64 rounds=36 fast=27 rust_ns=4672.5 makoto_ns=1947.3 ratio=2.402 cycle_ratio=2.390 rust_control=1.000 makoto_control=0.993 l1_ns=3421.9 l1_ratio=1.771 l2_ns=2973.0 l2_ratio=1.533 rust_ins=85434 makoto_ins=42124
+CASE floor-hit/branch-counter n=1024 rounds=36 fast=28 rust_ns=456.5 makoto_ns=201.4 ratio=2.269 cycle_ratio=2.265 rust_control=1.000 makoto_control=0.994 l1_ns=348.6 l1_ratio=1.724 l2_ns=312.6 l2_ratio=1.558 rust_ins=7575 makoto_ins=3943
+CASE floor-miss/branch-counter n=1024 rounds=36 fast=22 rust_ns=483.2 makoto_ns=215.2 ratio=2.262 cycle_ratio=2.259 rust_control=1.006 makoto_control=1.000 l1_ns=363.9 l1_ratio=1.691 l2_ns=328.3 l2_ratio=1.567 rust_ins=7926 makoto_ins=4125
+CASE child/branch-counter n=1024 rounds=36 fast=20 rust_ns=1468.3 makoto_ns=267.5 ratio=5.425 cycle_ratio=5.411 rust_control=0.998 makoto_control=0.987 l1_ns=350.8 l1_ratio=1.330 l2_ns=331.4 l2_ratio=1.272 rust_ins=25166 makoto_ins=4714
+CASE nth/branch-counter n=2048 rounds=36 fast=24 rust_ns=252.8 makoto_ns=112.5 ratio=2.229 cycle_ratio=2.224 rust_control=0.990 makoto_control=0.998 l1_ns=178.6 l1_ratio=1.591 l2_ns=120.7 l2_ratio=1.031 rust_ins=4189 makoto_ins=530
+CASE range/branch-counter n=2048 rounds=36 fast=29 rust_ns=57.3 makoto_ns=22.2 ratio=2.644 cycle_ratio=2.634 rust_control=1.003 makoto_control=1.004 l1_ns=43.9 l1_ratio=1.978 l2_ns=22.0 l2_ratio=1.000 rust_ins=890 makoto_ins=337
+SHAPE branch-path mean_entries=150
+CASE validate/branch-path n=64 rounds=36 fast=25 rust_ns=4819.0 makoto_ns=1753.9 ratio=2.746 cycle_ratio=2.737 rust_control=0.999 makoto_control=1.001 l1_ns=3806.6 l1_ratio=2.158 l2_ns=2681.0 l2_ratio=1.526 rust_ins=72859 makoto_ins=34740
+CASE floor-hit/branch-path n=1024 rounds=36 fast=27 rust_ns=495.0 makoto_ns=187.2 ratio=2.650 cycle_ratio=2.642 rust_control=1.000 makoto_control=0.996 l1_ns=290.5 l1_ratio=1.534 l2_ns=275.0 l2_ratio=1.462 rust_ins=6630 makoto_ins=3358
+CASE floor-miss/branch-path n=1024 rounds=36 fast=30 rust_ns=526.1 makoto_ns=196.7 ratio=2.666 cycle_ratio=2.657 rust_control=0.997 makoto_control=0.995 l1_ns=306.3 l1_ratio=1.554 l2_ns=289.3 l2_ratio=1.479 rust_ins=6921 makoto_ins=3493
+CASE child/branch-path n=1024 rounds=36 fast=23 rust_ns=1643.1 makoto_ns=276.9 ratio=5.965 cycle_ratio=5.948 rust_control=1.001 makoto_control=0.971 l1_ns=333.0 l1_ratio=1.219 l2_ns=324.5 l2_ratio=1.178 rust_ins=21681 makoto_ins=4135
+CASE nth/branch-path n=2048 rounds=36 fast=34 rust_ns=284.5 makoto_ns=95.1 ratio=3.018 cycle_ratio=3.009 rust_control=1.002 makoto_control=0.996 l1_ns=151.3 l1_ratio=1.605 l2_ns=97.2 l2_ratio=1.023 rust_ins=3426 makoto_ins=446
+CASE range/branch-path n=2048 rounds=36 fast=34 rust_ns=66.0 makoto_ns=26.4 ratio=2.420 cycle_ratio=2.399 rust_control=0.996 makoto_control=0.999 l1_ns=48.5 l1_ratio=1.812 l2_ns=29.5 l2_ratio=1.065 rust_ins=953 makoto_ins=352
+SHAPE branch-tables mean_entries=172
+CASE validate/branch-tables n=64 rounds=36 fast=36 rust_ns=4599.0 makoto_ns=2374.4 ratio=1.933 cycle_ratio=1.928 rust_control=1.002 makoto_control=0.998 l1_ns=3485.0 l1_ratio=1.473 l2_ns=3508.5 l2_ratio=1.482 rust_ins=81060 makoto_ins=43381
+CASE floor-hit/branch-tables n=1024 rounds=36 fast=30 rust_ns=749.7 makoto_ns=348.1 ratio=2.138 cycle_ratio=2.135 rust_control=0.994 makoto_control=1.000 l1_ns=404.2 l1_ratio=1.157 l2_ns=375.1 l2_ratio=1.074 rust_ins=12239 makoto_ins=5883
+CASE floor-miss/branch-tables n=1024 rounds=36 fast=26 rust_ns=471.5 makoto_ns=239.3 ratio=1.983 cycle_ratio=1.979 rust_control=1.004 makoto_control=1.005 l1_ns=278.0 l1_ratio=1.157 l2_ns=260.2 l2_ratio=1.092 rust_ins=7252 makoto_ins=3415
+CASE child/branch-tables n=1024 rounds=36 fast=24 rust_ns=1394.9 makoto_ns=304.9 ratio=4.543 cycle_ratio=4.534 rust_control=0.996 makoto_control=0.982 l1_ns=292.0 l1_ratio=0.948 l2_ns=279.4 l2_ratio=0.917 rust_ins=23168 makoto_ins=4077
+CASE nth/branch-tables n=2048 rounds=36 fast=36 rust_ns=318.1 makoto_ns=107.5 ratio=2.961 cycle_ratio=2.954 rust_control=1.001 makoto_control=0.991 l1_ns=168.3 l1_ratio=1.552 l2_ns=110.6 l2_ratio=1.022 rust_ins=4495 makoto_ins=493
+CASE range/branch-tables n=2048 rounds=36 fast=36 rust_ns=76.1 makoto_ns=26.0 ratio=2.923 cycle_ratio=2.897 rust_control=0.999 makoto_control=0.998 l1_ns=56.1 l1_ratio=2.149 l2_ns=25.8 l2_ratio=0.967 rust_ins=1048 makoto_ins=332
+SHAPE branch-small mean_entries=7
+CASE validate/branch-small n=64 rounds=36 fast=36 rust_ns=5105.1 makoto_ns=349.9 ratio=14.535 cycle_ratio=14.081 rust_control=0.997 makoto_control=0.996 l1_ns=564.1 l1_ratio=1.602 l2_ns=532.9 l2_ratio=1.511 rust_ins=81368 makoto_ins=5371
+CASE floor-hit/branch-small n=1024 rounds=36 fast=36 rust_ns=108.8 makoto_ns=60.0 ratio=1.820 cycle_ratio=1.810 rust_control=0.999 makoto_control=0.995 l1_ns=74.3 l1_ratio=1.235 l2_ns=70.3 l2_ratio=1.167 rust_ins=1341 makoto_ins=817
+CASE floor-miss/branch-small n=1024 rounds=36 fast=36 rust_ns=126.7 makoto_ns=69.8 ratio=1.827 cycle_ratio=1.815 rust_control=1.001 makoto_control=1.001 l1_ns=87.2 l1_ratio=1.250 l2_ns=83.6 l2_ratio=1.196 rust_ins=1608 makoto_ins=952
+CASE child/branch-small n=1024 rounds=36 fast=36 rust_ns=171.2 makoto_ns=126.3 ratio=1.357 cycle_ratio=1.355 rust_control=1.009 makoto_control=0.994 l1_ns=117.8 l1_ratio=0.933 l2_ns=115.2 l2_ratio=0.914 rust_ins=2009 makoto_ins=1552
+CASE nth/branch-small n=2048 rounds=36 fast=36 rust_ns=18.9 makoto_ns=16.4 ratio=1.184 cycle_ratio=1.181 rust_control=1.003 makoto_control=0.990 l1_ns=16.5 l1_ratio=1.025 l2_ns=15.6 l2_ratio=0.972 rust_ins=129 makoto_ins=98
+CASE range/branch-small n=2048 rounds=36 fast=36 rust_ns=67.0 makoto_ns=27.8 ratio=2.418 cycle_ratio=2.396 rust_control=1.005 makoto_control=1.043 l1_ns=53.4 l1_ratio=1.891 l2_ns=31.0 l2_ratio=1.083 rust_ins=953 makoto_ins=352
+exit 0
+ 2:51  up 6 days, 16:42, 5 users, load averages: 58.06 60.74 86.82
+Thu Dec 24 02:51:00 JST 2026
+##### own established operations process 4
+Thu Dec 24 02:51:37 JST 2026
+ 2:51  up 6 days, 16:43, 5 users, load averages: 60.15 60.78 85.63
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN operations seed=4 variants=off,on,off2,on2,l1,l2
+SHAPE leaf-counter mean_entries=281
+CASE validate/leaf-counter n=64 rounds=36 fast=33 rust_ns=6893.9 makoto_ns=3080.7 ratio=2.233 cycle_ratio=2.229 rust_control=1.000 makoto_control=1.000 l1_ns=5507.2 l1_ratio=1.787 l2_ns=4821.0 l2_ratio=1.561 rust_ins=132606 makoto_ins=74415
+CASE floor-hit/leaf-counter n=1024 rounds=36 fast=31 rust_ns=626.7 makoto_ns=261.2 ratio=2.396 cycle_ratio=2.391 rust_control=1.001 makoto_control=1.000 l1_ns=483.7 l1_ratio=1.856 l2_ns=429.4 l2_ratio=1.641 rust_ins=10812 makoto_ins=5654
+CASE floor-miss/leaf-counter n=1024 rounds=36 fast=30 rust_ns=655.5 makoto_ns=273.1 ratio=2.390 cycle_ratio=2.386 rust_control=0.998 makoto_control=0.994 l1_ns=496.3 l1_ratio=1.823 l2_ns=446.7 l2_ratio=1.643 rust_ins=11107 makoto_ins=5808
+CASE nth/leaf-counter n=2048 rounds=36 fast=23 rust_ns=343.8 makoto_ns=138.8 ratio=2.472 cycle_ratio=2.471 rust_control=0.995 makoto_control=0.987 l1_ns=233.4 l1_ratio=1.687 l2_ns=141.5 l2_ratio=1.027 rust_ins=6254 makoto_ins=729
+CASE range/leaf-counter n=2048 rounds=36 fast=36 rust_ns=55.3 makoto_ns=19.9 ratio=2.765 cycle_ratio=2.738 rust_control=0.994 makoto_control=1.082 l1_ns=41.0 l1_ratio=2.054 l2_ns=20.1 l2_ratio=1.003 rust_ins=890 makoto_ins=337
+SHAPE leaf-uuid mean_entries=229
+CASE validate/leaf-uuid n=64 rounds=36 fast=33 rust_ns=5572.9 makoto_ns=2549.5 ratio=2.186 cycle_ratio=2.179 rust_control=1.000 makoto_control=1.000 l1_ns=4460.0 l1_ratio=1.749 l2_ns=3831.4 l2_ratio=1.505 rust_ins=114657 makoto_ins=60989
+CASE floor-hit/leaf-uuid n=1024 rounds=36 fast=29 rust_ns=525.0 makoto_ns=232.1 ratio=2.254 cycle_ratio=2.250 rust_control=1.000 makoto_control=1.001 l1_ns=360.0 l1_ratio=1.551 l2_ns=332.8 l2_ratio=1.429 rust_ins=9620 makoto_ins=4754
+CASE floor-miss/leaf-uuid n=1024 rounds=36 fast=31 rust_ns=544.2 makoto_ns=239.1 ratio=2.265 cycle_ratio=2.260 rust_control=0.997 makoto_control=0.999 l1_ns=372.2 l1_ratio=1.552 l2_ns=343.8 l2_ratio=1.430 rust_ins=9918 makoto_ins=4912
+CASE nth/leaf-uuid n=2048 rounds=36 fast=27 rust_ns=318.3 makoto_ns=123.7 ratio=2.569 cycle_ratio=2.563 rust_control=0.995 makoto_control=0.997 l1_ns=199.3 l1_ratio=1.612 l2_ns=128.2 l2_ratio=1.040 rust_ins=5638 makoto_ins=616
+CASE range/leaf-uuid n=2048 rounds=36 fast=29 rust_ns=61.6 makoto_ns=23.6 ratio=2.739 cycle_ratio=2.713 rust_control=0.989 makoto_control=1.040 l1_ns=44.9 l1_ratio=1.968 l2_ns=24.0 l2_ratio=1.011 rust_ins=954 makoto_ins=338
+SHAPE leaf-path mean_entries=201
+CASE validate/leaf-path n=64 rounds=36 fast=31 rust_ns=6479.8 makoto_ns=2590.5 ratio=2.524 cycle_ratio=2.518 rust_control=0.999 makoto_control=1.002 l1_ns=5395.8 l1_ratio=2.104 l2_ns=3904.3 l2_ratio=1.519 rust_ins=102060 makoto_ins=54947
+CASE floor-hit/leaf-path n=1024 rounds=36 fast=29 rust_ns=632.5 makoto_ns=221.7 ratio=2.834 cycle_ratio=2.826 rust_control=1.000 makoto_control=0.997 l1_ns=359.7 l1_ratio=1.614 l2_ns=341.3 l2_ratio=1.530 rust_ins=8581 makoto_ins=4343
+CASE floor-miss/leaf-path n=1024 rounds=36 fast=27 rust_ns=650.1 makoto_ns=229.2 ratio=2.823 cycle_ratio=2.816 rust_control=1.002 makoto_control=1.001 l1_ns=373.5 l1_ratio=1.621 l2_ns=351.5 l2_ratio=1.537 rust_ins=8851 makoto_ins=4499
+CASE nth/leaf-path n=2048 rounds=36 fast=30 rust_ns=375.8 makoto_ns=111.8 ratio=3.370 cycle_ratio=3.360 rust_control=0.998 makoto_control=0.995 l1_ns=179.1 l1_ratio=1.619 l2_ns=115.2 l2_ratio=1.035 rust_ins=4623 makoto_ins=555
+CASE range/leaf-path n=2048 rounds=36 fast=33 rust_ns=61.2 makoto_ns=23.8 ratio=2.619 cycle_ratio=2.598 rust_control=0.989 makoto_control=1.023 l1_ns=45.1 l1_ratio=1.915 l2_ns=25.5 l2_ratio=1.078 rust_ins=952 makoto_ins=352
+SHAPE leaf-tables mean_entries=243
+CASE validate/leaf-tables n=64 rounds=36 fast=26 rust_ns=7248.0 makoto_ns=3823.2 ratio=1.902 cycle_ratio=1.899 rust_control=0.990 makoto_control=0.999 l1_ns=5989.9 l1_ratio=1.565 l2_ns=5945.3 l2_ratio=1.553 rust_ins=125505 makoto_ins=72933
+CASE floor-hit/leaf-tables n=1024 rounds=36 fast=23 rust_ns=1005.1 makoto_ns=466.0 ratio=2.186 cycle_ratio=2.183 rust_control=0.997 makoto_control=0.993 l1_ns=532.4 l1_ratio=1.159 l2_ns=496.6 l2_ratio=1.065 rust_ins=17234 makoto_ins=8269
+CASE floor-miss/leaf-tables n=1024 rounds=36 fast=28 rust_ns=600.3 makoto_ns=286.7 ratio=2.106 cycle_ratio=2.102 rust_control=0.999 makoto_control=1.001 l1_ns=330.9 l1_ratio=1.156 l2_ns=308.9 l2_ratio=1.080 rust_ins=9707 makoto_ins=4626
+CASE nth/leaf-tables n=2048 rounds=36 fast=28 rust_ns=420.3 makoto_ns=127.0 ratio=3.318 cycle_ratio=3.310 rust_control=1.003 makoto_control=0.996 l1_ns=208.7 l1_ratio=1.637 l2_ns=131.9 l2_ratio=1.038 rust_ins=6379 makoto_ins=645
+CASE range/leaf-tables n=2048 rounds=36 fast=26 rust_ns=79.7 makoto_ns=28.7 ratio=2.764 cycle_ratio=2.740 rust_control=1.003 makoto_control=1.017 l1_ns=59.8 l1_ratio=2.087 l2_ns=28.4 l2_ratio=0.971 rust_ins=1038 makoto_ins=331
+SHAPE leaf-longtable mean_entries=129
+CASE validate/leaf-longtable n=64 rounds=36 fast=24 rust_ns=6114.6 makoto_ns=1655.0 ratio=3.697 cycle_ratio=3.678 rust_control=1.001 makoto_control=1.003 l1_ns=5169.3 l1_ratio=3.143 l2_ns=2297.5 l2_ratio=1.388 rust_ins=115465 makoto_ins=37693
+CASE floor-hit/leaf-longtable n=1024 rounds=36 fast=31 rust_ns=712.7 makoto_ns=165.3 ratio=4.306 cycle_ratio=4.288 rust_control=0.998 makoto_control=0.998 l1_ns=235.1 l1_ratio=1.429 l2_ns=225.4 l2_ratio=1.364 rust_ins=12415 makoto_ins=3176
+CASE floor-miss/leaf-longtable n=1024 rounds=36 fast=28 rust_ns=759.9 makoto_ns=175.1 ratio=4.296 cycle_ratio=4.276 rust_control=1.001 makoto_control=0.993 l1_ns=250.9 l1_ratio=1.429 l2_ns=241.4 l2_ratio=1.369 rust_ins=12989 makoto_ins=3321
+CASE nth/leaf-longtable n=2048 rounds=36 fast=25 rust_ns=492.5 makoto_ns=87.1 ratio=5.675 cycle_ratio=5.652 rust_control=0.998 makoto_control=0.982 l1_ns=137.1 l1_ratio=1.601 l2_ns=87.4 l2_ratio=1.036 rust_ins=8299 makoto_ins=402
+CASE range/leaf-longtable n=2048 rounds=36 fast=28 rust_ns=148.4 makoto_ns=26.7 ratio=5.499 cycle_ratio=5.433 rust_control=1.005 makoto_control=1.022 l1_ns=88.1 l1_ratio=3.186 l2_ns=26.2 l2_ratio=0.972 rust_ins=2336 makoto_ins=380
+SHAPE leaf-small mean_entries=11
+CASE validate/leaf-small n=64 rounds=36 fast=34 rust_ns=5156.2 makoto_ns=374.7 ratio=13.774 cycle_ratio=13.458 rust_control=1.001 makoto_control=0.991 l1_ns=582.0 l1_ratio=1.570 l2_ns=554.7 l2_ratio=1.491 rust_ins=83410 makoto_ins=6680
+CASE floor-hit/leaf-small n=1024 rounds=36 fast=31 rust_ns=116.9 makoto_ns=66.8 ratio=1.733 cycle_ratio=1.722 rust_control=1.002 makoto_control=0.994 l1_ns=83.6 l1_ratio=1.255 l2_ns=77.8 l2_ratio=1.157 rust_ins=1943 makoto_ins=1099
+CASE floor-miss/leaf-small n=1024 rounds=36 fast=30 rust_ns=128.9 makoto_ns=71.0 ratio=1.806 cycle_ratio=1.799 rust_control=0.999 makoto_control=0.996 l1_ns=91.9 l1_ratio=1.286 l2_ns=87.7 l2_ratio=1.231 rust_ins=2232 makoto_ins=1241
+CASE nth/leaf-small n=2048 rounds=36 fast=29 rust_ns=25.2 makoto_ns=19.6 ratio=1.296 cycle_ratio=1.290 rust_control=0.999 makoto_control=0.969 l1_ns=20.0 l1_ratio=1.024 l2_ns=17.0 l2_ratio=0.880 rust_ins=225 makoto_ins=123
+CASE range/leaf-small n=2048 rounds=36 fast=27 rust_ns=60.0 makoto_ns=21.2 ratio=2.736 cycle_ratio=2.723 rust_control=1.007 makoto_control=1.027 l1_ns=42.7 l1_ratio=2.012 l2_ns=21.8 l2_ratio=1.017 rust_ins=955 makoto_ins=338
+SHAPE branch-counter mean_entries=191
+CASE validate/branch-counter n=64 rounds=36 fast=28 rust_ns=4526.7 makoto_ns=1814.8 ratio=2.488 cycle_ratio=2.475 rust_control=1.002 makoto_control=1.003 l1_ns=3354.2 l1_ratio=1.837 l2_ns=2881.5 l2_ratio=1.581 rust_ins=85440 makoto_ins=42675
+CASE floor-hit/branch-counter n=1024 rounds=36 fast=30 rust_ns=458.7 makoto_ns=199.8 ratio=2.307 cycle_ratio=2.302 rust_control=1.002 makoto_control=1.001 l1_ns=345.4 l1_ratio=1.734 l2_ns=313.7 l2_ratio=1.582 rust_ins=7690 makoto_ins=4005
+CASE floor-miss/branch-counter n=1024 rounds=36 fast=30 rust_ns=470.0 makoto_ns=203.2 ratio=2.308 cycle_ratio=2.304 rust_control=1.002 makoto_control=1.000 l1_ns=354.8 l1_ratio=1.741 l2_ns=321.4 l2_ratio=1.581 rust_ins=7967 makoto_ins=4139
+CASE child/branch-counter n=1024 rounds=36 fast=27 rust_ns=1470.9 makoto_ns=248.0 ratio=5.868 cycle_ratio=5.851 rust_control=1.001 makoto_control=0.999 l1_ns=339.2 l1_ratio=1.364 l2_ns=322.0 l2_ratio=1.284 rust_ins=25407 makoto_ins=4727
+CASE nth/branch-counter n=2048 rounds=36 fast=28 rust_ns=246.7 makoto_ns=110.3 ratio=2.224 cycle_ratio=2.218 rust_control=0.998 makoto_control=0.993 l1_ns=176.3 l1_ratio=1.592 l2_ns=113.6 l2_ratio=1.034 rust_ins=4251 makoto_ins=536
+CASE range/branch-counter n=2048 rounds=36 fast=34 rust_ns=55.4 makoto_ns=20.6 ratio=2.752 cycle_ratio=2.710 rust_control=1.001 makoto_control=1.065 l1_ns=41.6 l1_ratio=2.043 l2_ns=20.3 l2_ratio=0.994 rust_ins=891 makoto_ins=337
+SHAPE branch-path mean_entries=151
+CASE validate/branch-path n=64 rounds=36 fast=27 rust_ns=4701.2 makoto_ns=1659.5 ratio=2.831 cycle_ratio=2.817 rust_control=0.998 makoto_control=0.995 l1_ns=3690.1 l1_ratio=2.218 l2_ns=2587.2 l2_ratio=1.554 rust_ins=72828 makoto_ins=35032
+CASE floor-hit/branch-path n=1024 rounds=36 fast=32 rust_ns=498.1 makoto_ns=187.3 ratio=2.646 cycle_ratio=2.639 rust_control=0.999 makoto_control=0.998 l1_ns=289.3 l1_ratio=1.545 l2_ns=274.5 l2_ratio=1.485 rust_ins=6659 makoto_ins=3366
+CASE floor-miss/branch-path n=1024 rounds=36 fast=34 rust_ns=521.0 makoto_ns=197.8 ratio=2.643 cycle_ratio=2.637 rust_control=0.996 makoto_control=0.994 l1_ns=303.5 l1_ratio=1.550 l2_ns=289.6 l2_ratio=1.462 rust_ins=6945 makoto_ins=3511
+CASE child/branch-path n=1024 rounds=36 fast=27 rust_ns=1641.3 makoto_ns=264.5 ratio=6.219 cycle_ratio=6.201 rust_control=1.000 makoto_control=1.003 l1_ns=324.7 l1_ratio=1.228 l2_ns=308.1 l2_ratio=1.187 rust_ins=21789 makoto_ins=4147
+CASE nth/branch-path n=2048 rounds=36 fast=27 rust_ns=288.1 makoto_ns=95.1 ratio=3.004 cycle_ratio=2.994 rust_control=0.999 makoto_control=0.996 l1_ns=152.4 l1_ratio=1.605 l2_ns=98.1 l2_ratio=1.023 rust_ins=3464 makoto_ins=450
+CASE range/branch-path n=2048 rounds=36 fast=33 rust_ns=63.1 makoto_ns=26.3 ratio=2.405 cycle_ratio=2.384 rust_control=0.998 makoto_control=0.993 l1_ns=47.0 l1_ratio=1.810 l2_ns=27.8 l2_ratio=1.058 rust_ins=951 makoto_ins=351
+SHAPE branch-tables mean_entries=172
+CASE validate/branch-tables n=64 rounds=36 fast=22 rust_ns=4636.1 makoto_ns=2430.3 ratio=1.915 cycle_ratio=1.910 rust_control=0.999 makoto_control=1.002 l1_ns=3549.8 l1_ratio=1.468 l2_ns=3556.6 l2_ratio=1.472 rust_ins=81079 makoto_ins=44133
+CASE floor-hit/branch-tables n=1024 rounds=36 fast=26 rust_ns=733.4 makoto_ns=349.0 ratio=2.120 cycle_ratio=2.117 rust_control=0.999 makoto_control=0.997 l1_ns=400.2 l1_ratio=1.151 l2_ns=370.4 l2_ratio=1.068 rust_ins=12257 makoto_ins=5896
+CASE floor-miss/branch-tables n=1024 rounds=36 fast=33 rust_ns=479.1 makoto_ns=242.8 ratio=1.971 cycle_ratio=1.968 rust_control=0.998 makoto_control=0.996 l1_ns=278.1 l1_ratio=1.154 l2_ns=263.5 l2_ratio=1.103 rust_ins=7236 makoto_ins=3405
+CASE child/branch-tables n=1024 rounds=36 fast=22 rust_ns=1413.6 makoto_ns=321.7 ratio=4.365 cycle_ratio=4.356 rust_control=1.001 makoto_control=0.962 l1_ns=307.8 l1_ratio=0.933 l2_ns=310.6 l2_ratio=0.935 rust_ins=23434 makoto_ins=4081
+CASE nth/branch-tables n=2048 rounds=36 fast=23 rust_ns=321.5 makoto_ns=111.7 ratio=2.949 cycle_ratio=2.956 rust_control=1.003 makoto_control=0.995 l1_ns=170.6 l1_ratio=1.591 l2_ns=114.1 l2_ratio=1.023 rust_ins=4508 makoto_ins=495
+CASE range/branch-tables n=2048 rounds=36 fast=29 rust_ns=82.3 makoto_ns=30.1 ratio=2.816 cycle_ratio=2.780 rust_control=1.000 makoto_control=1.008 l1_ns=56.7 l1_ratio=2.029 l2_ns=29.7 l2_ratio=0.967 rust_ins=1043 makoto_ins=330
+SHAPE branch-small mean_entries=7
+CASE validate/branch-small n=64 rounds=36 fast=34 rust_ns=5133.8 makoto_ns=346.4 ratio=14.805 cycle_ratio=14.366 rust_control=0.999 makoto_control=1.004 l1_ns=575.5 l1_ratio=1.623 l2_ns=521.8 l2_ratio=1.496 rust_ins=81364 makoto_ins=5382
+CASE floor-hit/branch-small n=1024 rounds=36 fast=28 rust_ns=109.5 makoto_ns=61.7 ratio=1.797 cycle_ratio=1.789 rust_control=1.007 makoto_control=1.024 l1_ns=79.0 l1_ratio=1.281 l2_ns=74.1 l2_ratio=1.187 rust_ins=1350 makoto_ins=819
+CASE floor-miss/branch-small n=1024 rounds=36 fast=30 rust_ns=129.8 makoto_ns=70.6 ratio=1.800 cycle_ratio=1.789 rust_control=0.997 makoto_control=0.992 l1_ns=88.3 l1_ratio=1.241 l2_ns=84.7 l2_ratio=1.187 rust_ins=1612 makoto_ins=954
+CASE child/branch-small n=1024 rounds=36 fast=25 rust_ns=184.2 makoto_ns=135.9 ratio=1.356 cycle_ratio=1.354 rust_control=0.994 makoto_control=0.992 l1_ns=122.2 l1_ratio=0.902 l2_ns=119.5 l2_ratio=0.906 rust_ins=2014 makoto_ins=1553
+CASE nth/branch-small n=2048 rounds=36 fast=30 rust_ns=20.4 makoto_ns=17.0 ratio=1.202 cycle_ratio=1.195 rust_control=0.970 makoto_control=0.965 l1_ns=16.8 l1_ratio=1.011 l2_ns=16.0 l2_ratio=0.983 rust_ins=130 makoto_ins=98
+CASE range/branch-small n=2048 rounds=36 fast=34 rust_ns=74.3 makoto_ns=32.3 ratio=2.304 cycle_ratio=2.286 rust_control=1.013 makoto_control=0.990 l1_ns=50.2 l1_ratio=1.787 l2_ns=30.7 l2_ratio=1.040 rust_ins=952 makoto_ins=351
+exit 0
+ 2:51  up 6 days, 16:43, 5 users, load averages: 61.84 61.12 85.31
+Thu Dec 24 02:51:55 JST 2026
+##### own established operations process 5
+Thu Dec 24 02:52:19 JST 2026
+ 2:52  up 6 days, 16:44, 5 users, load averages: 55.80 59.82 84.15
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN operations seed=5 variants=off,on,off2,on2,l1,l2
+SHAPE leaf-counter mean_entries=278
+CASE validate/leaf-counter n=64 rounds=36 fast=28 rust_ns=6972.0 makoto_ns=3136.4 ratio=2.226 cycle_ratio=2.221 rust_control=1.000 makoto_control=1.000 l1_ns=5539.7 l1_ratio=1.772 l2_ns=4829.4 l2_ratio=1.552 rust_ins=131990 makoto_ins=73865
+CASE floor-hit/leaf-counter n=1024 rounds=36 fast=29 rust_ns=625.5 makoto_ns=260.2 ratio=2.416 cycle_ratio=2.412 rust_control=1.003 makoto_control=1.002 l1_ns=480.6 l1_ratio=1.853 l2_ns=426.2 l2_ratio=1.640 rust_ins=10817 makoto_ins=5658
+CASE floor-miss/leaf-counter n=1024 rounds=36 fast=27 rust_ns=660.2 makoto_ns=280.6 ratio=2.357 cycle_ratio=2.353 rust_control=0.997 makoto_control=1.018 l1_ns=517.6 l1_ratio=1.829 l2_ns=458.7 l2_ratio=1.623 rust_ins=11137 makoto_ins=5819
+CASE nth/leaf-counter n=2048 rounds=36 fast=27 rust_ns=338.9 makoto_ns=136.4 ratio=2.480 cycle_ratio=2.476 rust_control=1.000 makoto_control=0.994 l1_ns=228.9 l1_ratio=1.683 l2_ns=139.5 l2_ratio=1.022 rust_ins=6180 makoto_ins=720
+CASE range/leaf-counter n=2048 rounds=36 fast=35 rust_ns=59.4 makoto_ns=24.2 ratio=2.497 cycle_ratio=2.476 rust_control=1.018 makoto_control=1.051 l1_ns=45.2 l1_ratio=1.910 l2_ns=23.7 l2_ratio=1.018 rust_ins=891 makoto_ins=337
+SHAPE leaf-uuid mean_entries=229
+CASE validate/leaf-uuid n=64 rounds=36 fast=26 rust_ns=5630.9 makoto_ns=2608.7 ratio=2.166 cycle_ratio=2.162 rust_control=0.999 makoto_control=1.003 l1_ns=4530.6 l1_ratio=1.751 l2_ns=3925.8 l2_ratio=1.510 rust_ins=114631 makoto_ins=60950
+CASE floor-hit/leaf-uuid n=1024 rounds=36 fast=30 rust_ns=539.1 makoto_ns=245.6 ratio=2.242 cycle_ratio=2.238 rust_control=0.997 makoto_control=1.002 l1_ns=364.3 l1_ratio=1.524 l2_ns=342.1 l2_ratio=1.412 rust_ins=9562 makoto_ins=4736
+CASE floor-miss/leaf-uuid n=1024 rounds=36 fast=30 rust_ns=556.2 makoto_ns=256.0 ratio=2.175 cycle_ratio=2.172 rust_control=1.000 makoto_control=1.020 l1_ns=385.6 l1_ratio=1.503 l2_ns=370.1 l2_ratio=1.437 rust_ins=9876 makoto_ins=4879
+CASE nth/leaf-uuid n=2048 rounds=36 fast=27 rust_ns=342.0 makoto_ns=138.0 ratio=2.537 cycle_ratio=2.531 rust_control=0.985 makoto_control=1.028 l1_ns=222.3 l1_ratio=1.633 l2_ns=143.4 l2_ratio=1.024 rust_ins=5666 makoto_ins=619
+CASE range/leaf-uuid n=2048 rounds=36 fast=31 rust_ns=73.3 makoto_ns=31.3 ratio=2.445 cycle_ratio=2.449 rust_control=0.992 makoto_control=1.022 l1_ns=54.8 l1_ratio=1.792 l2_ns=29.8 l2_ratio=0.970 rust_ins=955 makoto_ins=338
+SHAPE leaf-path mean_entries=201
+CASE validate/leaf-path n=64 rounds=36 fast=26 rust_ns=6513.0 makoto_ns=2676.4 ratio=2.461 cycle_ratio=2.453 rust_control=0.996 makoto_control=0.992 l1_ns=5505.2 l1_ratio=2.073 l2_ns=3975.9 l2_ratio=1.493 rust_ins=101967 makoto_ins=54558
+CASE floor-hit/leaf-path n=1024 rounds=36 fast=27 rust_ns=633.0 makoto_ns=226.6 ratio=2.835 cycle_ratio=2.827 rust_control=0.998 makoto_control=0.997 l1_ns=365.5 l1_ratio=1.615 l2_ns=345.6 l2_ratio=1.524 rust_ins=8566 makoto_ins=4354
+CASE floor-miss/leaf-path n=1024 rounds=36 fast=26 rust_ns=669.8 makoto_ns=259.0 ratio=2.610 cycle_ratio=2.609 rust_control=1.008 makoto_control=0.992 l1_ns=395.1 l1_ratio=1.505 l2_ns=376.1 l2_ratio=1.426 rust_ins=8800 makoto_ins=4480
+CASE nth/leaf-path n=2048 rounds=36 fast=32 rust_ns=378.3 makoto_ns=117.1 ratio=3.318 cycle_ratio=3.321 rust_control=0.998 makoto_control=0.998 l1_ns=187.2 l1_ratio=1.613 l2_ns=121.4 l2_ratio=1.035 rust_ins=4622 makoto_ins=555
+CASE range/leaf-path n=2048 rounds=36 fast=28 rust_ns=82.2 makoto_ns=38.6 ratio=2.084 cycle_ratio=2.072 rust_control=1.016 makoto_control=0.981 l1_ns=64.4 l1_ratio=1.638 l2_ns=34.6 l2_ratio=0.939 rust_ins=953 makoto_ins=353
+SHAPE leaf-tables mean_entries=242
+CASE validate/leaf-tables n=64 rounds=36 fast=35 rust_ns=7228.5 makoto_ns=3776.7 ratio=1.917 cycle_ratio=1.913 rust_control=0.990 makoto_control=0.997 l1_ns=5937.8 l1_ratio=1.575 l2_ns=5907.5 l2_ratio=1.558 rust_ins=125502 makoto_ins=71277
+CASE floor-hit/leaf-tables n=1024 rounds=36 fast=19 rust_ns=1017.0 makoto_ns=480.1 ratio=2.124 cycle_ratio=2.122 rust_control=0.988 makoto_control=1.004 l1_ns=549.9 l1_ratio=1.133 l2_ns=513.1 l2_ratio=1.062 rust_ins=16585 makoto_ins=7960
+CASE floor-miss/leaf-tables n=1024 rounds=36 fast=27 rust_ns=627.7 makoto_ns=313.4 ratio=1.991 cycle_ratio=1.990 rust_control=1.004 makoto_control=0.996 l1_ns=361.3 l1_ratio=1.146 l2_ns=336.6 l2_ratio=1.076 rust_ins=9714 makoto_ins=4609
+CASE nth/leaf-tables n=2048 rounds=36 fast=27 rust_ns=429.2 makoto_ns=131.5 ratio=3.270 cycle_ratio=3.264 rust_control=1.000 makoto_control=0.992 l1_ns=211.6 l1_ratio=1.635 l2_ns=137.4 l2_ratio=1.043 rust_ins=6407 makoto_ins=646
+CASE range/leaf-tables n=2048 rounds=36 fast=33 rust_ns=86.5 makoto_ns=31.8 ratio=2.690 cycle_ratio=2.665 rust_control=0.979 makoto_control=0.993 l1_ns=68.2 l1_ratio=2.042 l2_ns=31.4 l2_ratio=0.977 rust_ins=1044 makoto_ins=328
+SHAPE leaf-longtable mean_entries=131
+CASE validate/leaf-longtable n=64 rounds=36 fast=31 rust_ns=6172.5 makoto_ns=1770.8 ratio=3.523 cycle_ratio=3.506 rust_control=0.998 makoto_control=0.986 l1_ns=5340.2 l1_ratio=3.018 l2_ns=2369.1 l2_ratio=1.338 rust_ins=115714 makoto_ins=37940
+CASE floor-hit/leaf-longtable n=1024 rounds=36 fast=30 rust_ns=732.6 makoto_ns=178.5 ratio=4.200 cycle_ratio=4.182 rust_control=0.995 makoto_control=0.985 l1_ns=250.7 l1_ratio=1.399 l2_ns=238.9 l2_ratio=1.350 rust_ins=12545 makoto_ins=3210
+CASE floor-miss/leaf-longtable n=1024 rounds=36 fast=28 rust_ns=775.9 makoto_ns=198.5 ratio=3.972 cycle_ratio=3.967 rust_control=0.997 makoto_control=1.008 l1_ns=269.4 l1_ratio=1.430 l2_ns=251.3 l2_ratio=1.355 rust_ins=13151 makoto_ins=3362
+CASE nth/leaf-longtable n=2048 rounds=36 fast=23 rust_ns=502.4 makoto_ns=91.5 ratio=5.607 cycle_ratio=5.584 rust_control=0.997 makoto_control=0.977 l1_ns=147.4 l1_ratio=1.612 l2_ns=94.1 l2_ratio=1.034 rust_ins=8477 makoto_ins=407
+CASE range/leaf-longtable n=2048 rounds=36 fast=35 rust_ns=165.8 makoto_ns=35.9 ratio=4.877 cycle_ratio=4.868 rust_control=0.964 makoto_control=1.001 l1_ns=93.4 l1_ratio=2.766 l2_ns=32.9 l2_ratio=0.954 rust_ins=2336 makoto_ins=380
+SHAPE leaf-small mean_entries=11
+CASE validate/leaf-small n=64 rounds=36 fast=24 rust_ns=5257.2 makoto_ns=455.7 ratio=11.746 cycle_ratio=11.513 rust_control=0.999 makoto_control=0.994 l1_ns=672.5 l1_ratio=1.484 l2_ns=644.5 l2_ratio=1.432 rust_ins=83434 makoto_ins=6724
+CASE floor-hit/leaf-small n=1024 rounds=36 fast=31 rust_ns=118.0 makoto_ns=69.6 ratio=1.730 cycle_ratio=1.722 rust_control=0.995 makoto_control=0.996 l1_ns=85.9 l1_ratio=1.245 l2_ns=79.3 l2_ratio=1.169 rust_ins=1957 makoto_ins=1107
+CASE floor-miss/leaf-small n=1024 rounds=36 fast=27 rust_ns=131.6 makoto_ns=75.6 ratio=1.767 cycle_ratio=1.759 rust_control=0.994 makoto_control=0.992 l1_ns=95.0 l1_ratio=1.271 l2_ns=93.8 l2_ratio=1.226 rust_ins=2244 makoto_ins=1249
+CASE nth/leaf-small n=2048 rounds=36 fast=23 rust_ns=31.4 makoto_ns=24.6 ratio=1.258 cycle_ratio=1.246 rust_control=1.024 makoto_control=0.905 l1_ns=24.9 l1_ratio=0.955 l2_ns=22.4 l2_ratio=0.886 rust_ins=228 makoto_ins=124
+CASE range/leaf-small n=2048 rounds=36 fast=28 rust_ns=73.3 makoto_ns=31.3 ratio=2.389 cycle_ratio=2.380 rust_control=0.999 makoto_control=1.024 l1_ns=58.1 l1_ratio=1.855 l2_ns=30.6 l2_ratio=0.984 rust_ins=954 makoto_ins=338
+SHAPE branch-counter mean_entries=190
+CASE validate/branch-counter n=64 rounds=36 fast=29 rust_ns=4663.4 makoto_ns=1938.1 ratio=2.433 cycle_ratio=2.423 rust_control=1.000 makoto_control=1.001 l1_ns=3468.1 l1_ratio=1.797 l2_ns=3029.6 l2_ratio=1.563 rust_ins=85444 makoto_ins=42654
+CASE floor-hit/branch-counter n=1024 rounds=36 fast=23 rust_ns=454.9 makoto_ns=204.5 ratio=2.205 cycle_ratio=2.203 rust_control=1.004 makoto_control=0.985 l1_ns=353.3 l1_ratio=1.686 l2_ns=321.6 l2_ratio=1.532 rust_ins=7597 makoto_ins=3955
+CASE floor-miss/branch-counter n=1024 rounds=36 fast=22 rust_ns=495.7 makoto_ns=230.2 ratio=2.176 cycle_ratio=2.178 rust_control=0.988 makoto_control=0.971 l1_ns=378.7 l1_ratio=1.664 l2_ns=351.9 l2_ratio=1.556 rust_ins=7931 makoto_ins=4093
+CASE child/branch-counter n=1024 rounds=36 fast=25 rust_ns=1471.5 makoto_ns=277.2 ratio=5.432 cycle_ratio=5.416 rust_control=0.999 makoto_control=0.997 l1_ns=367.0 l1_ratio=1.356 l2_ns=353.6 l2_ratio=1.334 rust_ins=25028 makoto_ins=4702
+CASE nth/branch-counter n=2048 rounds=36 fast=25 rust_ns=255.3 makoto_ns=120.6 ratio=2.141 cycle_ratio=2.138 rust_control=0.997 makoto_control=0.989 l1_ns=184.6 l1_ratio=1.576 l2_ns=122.4 l2_ratio=1.053 rust_ins=4226 makoto_ins=534
+CASE range/branch-counter n=2048 rounds=36 fast=26 rust_ns=61.5 makoto_ns=26.2 ratio=2.329 cycle_ratio=2.316 rust_control=1.028 makoto_control=1.056 l1_ns=52.9 l1_ratio=1.852 l2_ns=29.0 l2_ratio=0.998 rust_ins=891 makoto_ins=337
+SHAPE branch-path mean_entries=149
+CASE validate/branch-path n=64 rounds=36 fast=21 rust_ns=4836.6 makoto_ns=1792.6 ratio=2.699 cycle_ratio=2.687 rust_control=1.003 makoto_control=0.983 l1_ns=3802.1 l1_ratio=2.123 l2_ns=2697.3 l2_ratio=1.513 rust_ins=72959 makoto_ins=34631
+CASE floor-hit/branch-path n=1024 rounds=36 fast=27 rust_ns=502.2 makoto_ns=208.4 ratio=2.496 cycle_ratio=2.489 rust_control=0.997 makoto_control=0.989 l1_ns=295.1 l1_ratio=1.477 l2_ns=281.7 l2_ratio=1.420 rust_ins=6640 makoto_ins=3368
+CASE floor-miss/branch-path n=1024 rounds=36 fast=25 rust_ns=534.5 makoto_ns=222.2 ratio=2.462 cycle_ratio=2.457 rust_control=1.005 makoto_control=0.992 l1_ns=320.4 l1_ratio=1.449 l2_ns=314.8 l2_ratio=1.431 rust_ins=6896 makoto_ins=3501
+CASE child/branch-path n=1024 rounds=36 fast=36 rust_ns=1690.2 makoto_ns=294.6 ratio=5.775 cycle_ratio=5.754 rust_control=1.001 makoto_control=0.999 l1_ns=344.9 l1_ratio=1.205 l2_ns=333.3 l2_ratio=1.157 rust_ins=21626 makoto_ins=4148
+CASE nth/branch-path n=2048 rounds=36 fast=36 rust_ns=295.6 makoto_ns=99.3 ratio=3.059 cycle_ratio=3.051 rust_control=0.998 makoto_control=1.032 l1_ns=161.5 l1_ratio=1.639 l2_ns=102.7 l2_ratio=1.036 rust_ins=3433 makoto_ins=446
+CASE range/branch-path n=2048 rounds=36 fast=36 rust_ns=69.0 makoto_ns=29.8 ratio=2.373 cycle_ratio=2.367 rust_control=1.019 makoto_control=1.035 l1_ns=53.7 l1_ratio=1.774 l2_ns=31.1 l2_ratio=1.074 rust_ins=953 makoto_ins=352
+SHAPE branch-tables mean_entries=173
+CASE validate/branch-tables n=64 rounds=36 fast=36 rust_ns=4730.8 makoto_ns=2461.9 ratio=1.918 cycle_ratio=1.911 rust_control=0.994 makoto_control=1.000 l1_ns=3612.6 l1_ratio=1.472 l2_ns=3635.1 l2_ratio=1.477 rust_ins=81142 makoto_ins=44554
+CASE floor-hit/branch-tables n=1024 rounds=36 fast=36 rust_ns=752.2 makoto_ns=359.6 ratio=2.097 cycle_ratio=2.094 rust_control=1.007 makoto_control=0.994 l1_ns=414.0 l1_ratio=1.158 l2_ns=386.3 l2_ratio=1.077 rust_ins=12263 makoto_ins=5886
+CASE floor-miss/branch-tables n=1024 rounds=36 fast=36 rust_ns=494.7 makoto_ns=250.9 ratio=1.952 cycle_ratio=1.949 rust_control=1.006 makoto_control=0.995 l1_ns=290.2 l1_ratio=1.157 l2_ns=270.6 l2_ratio=1.094 rust_ins=7316 makoto_ins=3445
+CASE child/branch-tables n=1024 rounds=36 fast=36 rust_ns=1409.3 makoto_ns=316.3 ratio=4.475 cycle_ratio=4.466 rust_control=1.000 makoto_control=0.976 l1_ns=302.4 l1_ratio=0.961 l2_ns=291.1 l2_ratio=0.931 rust_ins=23331 makoto_ins=4122
+CASE nth/branch-tables n=2048 rounds=36 fast=36 rust_ns=320.0 makoto_ns=105.7 ratio=3.009 cycle_ratio=3.000 rust_control=1.003 makoto_control=0.990 l1_ns=170.6 l1_ratio=1.605 l2_ns=111.0 l2_ratio=1.038 rust_ins=4533 makoto_ins=498
+CASE range/branch-tables n=2048 rounds=36 fast=36 rust_ns=82.5 makoto_ns=29.2 ratio=2.819 cycle_ratio=2.807 rust_control=0.978 makoto_control=0.993 l1_ns=62.9 l1_ratio=2.139 l2_ns=28.1 l2_ratio=0.961 rust_ins=1044 makoto_ins=331
+SHAPE branch-small mean_entries=7
+CASE validate/branch-small n=64 rounds=36 fast=36 rust_ns=5116.9 makoto_ns=347.0 ratio=14.923 cycle_ratio=14.497 rust_control=0.999 makoto_control=0.992 l1_ns=556.0 l1_ratio=1.650 l2_ns=518.9 l2_ratio=1.505 rust_ins=81369 makoto_ins=5369
+CASE floor-hit/branch-small n=1024 rounds=36 fast=36 rust_ns=106.4 makoto_ns=58.6 ratio=1.822 cycle_ratio=1.815 rust_control=1.003 makoto_control=1.004 l1_ns=73.2 l1_ratio=1.248 l2_ns=68.6 l2_ratio=1.171 rust_ins=1343 makoto_ins=816
+CASE floor-miss/branch-small n=1024 rounds=36 fast=36 rust_ns=124.5 makoto_ns=67.0 ratio=1.853 cycle_ratio=1.840 rust_control=0.998 makoto_control=0.996 l1_ns=84.9 l1_ratio=1.270 l2_ns=80.2 l2_ratio=1.196 rust_ins=1606 makoto_ins=951
+CASE child/branch-small n=1024 rounds=36 fast=36 rust_ns=164.7 makoto_ns=120.5 ratio=1.375 cycle_ratio=1.373 rust_control=0.998 makoto_control=1.001 l1_ns=112.2 l1_ratio=0.931 l2_ns=109.3 l2_ratio=0.905 rust_ins=2005 makoto_ins=1550
+CASE nth/branch-small n=2048 rounds=36 fast=36 rust_ns=16.8 makoto_ns=13.8 ratio=1.210 cycle_ratio=1.209 rust_control=0.997 makoto_control=0.994 l1_ns=14.2 l1_ratio=1.029 l2_ns=13.3 l2_ratio=0.962 rust_ins=130 makoto_ins=98
+CASE range/branch-small n=2048 rounds=36 fast=36 rust_ns=63.3 makoto_ns=26.8 ratio=2.400 cycle_ratio=2.397 rust_control=1.020 makoto_control=0.989 l1_ns=47.2 l1_ratio=1.790 l2_ns=28.8 l2_ratio=1.085 rust_ins=953 makoto_ins=353
+exit 0
+ 2:52  up 6 days, 16:44, 5 users, load averages: 52.89 59.06 83.45
+Thu Dec 24 02:52:36 JST 2026
+##### own established operations process 6
+Thu Dec 24 02:52:56 JST 2026
+ 2:52  up 6 days, 16:44, 5 users, load averages: 49.76 57.94 82.48
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN operations seed=6 variants=off,on,off2,on2,l1,l2
+SHAPE leaf-counter mean_entries=277
+CASE validate/leaf-counter n=64 rounds=36 fast=26 rust_ns=6906.9 makoto_ns=3081.4 ratio=2.251 cycle_ratio=2.248 rust_control=0.999 makoto_control=0.999 l1_ns=5493.5 l1_ratio=1.778 l2_ns=4810.9 l2_ratio=1.564 rust_ins=131661 makoto_ins=73807
+CASE floor-hit/leaf-counter n=1024 rounds=36 fast=31 rust_ns=631.0 makoto_ns=273.2 ratio=2.369 cycle_ratio=2.362 rust_control=1.003 makoto_control=1.005 l1_ns=488.8 l1_ratio=1.849 l2_ns=435.1 l2_ratio=1.627 rust_ins=10757 makoto_ins=5616
+CASE floor-miss/leaf-counter n=1024 rounds=36 fast=22 rust_ns=659.3 makoto_ns=286.5 ratio=2.286 cycle_ratio=2.284 rust_control=0.998 makoto_control=0.990 l1_ns=510.5 l1_ratio=1.812 l2_ns=452.5 l2_ratio=1.610 rust_ins=11157 makoto_ins=5810
+CASE nth/leaf-counter n=2048 rounds=36 fast=26 rust_ns=345.1 makoto_ns=149.9 ratio=2.413 cycle_ratio=2.409 rust_control=1.014 makoto_control=0.949 l1_ns=231.8 l1_ratio=1.631 l2_ns=142.7 l2_ratio=1.021 rust_ins=6187 makoto_ins=721
+CASE range/leaf-counter n=2048 rounds=36 fast=28 rust_ns=59.8 makoto_ns=25.5 ratio=2.590 cycle_ratio=2.573 rust_control=1.003 makoto_control=0.997 l1_ns=45.5 l1_ratio=1.930 l2_ns=27.0 l2_ratio=1.017 rust_ins=892 makoto_ins=337
+SHAPE leaf-uuid mean_entries=229
+CASE validate/leaf-uuid n=64 rounds=36 fast=32 rust_ns=5626.3 makoto_ns=2619.8 ratio=2.178 cycle_ratio=2.174 rust_control=0.998 makoto_control=1.000 l1_ns=4525.4 l1_ratio=1.739 l2_ns=3914.1 l2_ratio=1.506 rust_ins=114829 makoto_ins=61288
+CASE floor-hit/leaf-uuid n=1024 rounds=36 fast=36 rust_ns=532.7 makoto_ns=237.9 ratio=2.242 cycle_ratio=2.240 rust_control=1.002 makoto_control=1.000 l1_ns=363.0 l1_ratio=1.542 l2_ns=340.6 l2_ratio=1.431 rust_ins=9660 makoto_ins=4758
+CASE floor-miss/leaf-uuid n=1024 rounds=36 fast=36 rust_ns=548.6 makoto_ns=242.2 ratio=2.249 cycle_ratio=2.246 rust_control=1.008 makoto_control=0.998 l1_ns=381.1 l1_ratio=1.570 l2_ns=346.2 l2_ratio=1.429 rust_ins=9906 makoto_ins=4888
+CASE nth/leaf-uuid n=2048 rounds=36 fast=36 rust_ns=321.7 makoto_ns=125.1 ratio=2.610 cycle_ratio=2.605 rust_control=1.003 makoto_control=0.995 l1_ns=199.5 l1_ratio=1.609 l2_ns=130.0 l2_ratio=1.042 rust_ins=5657 makoto_ins=620
+CASE range/leaf-uuid n=2048 rounds=36 fast=36 rust_ns=59.2 makoto_ns=21.3 ratio=2.924 cycle_ratio=2.887 rust_control=1.002 makoto_control=0.995 l1_ns=41.4 l1_ratio=2.111 l2_ns=21.7 l2_ratio=1.004 rust_ins=953 makoto_ins=338
+SHAPE leaf-path mean_entries=199
+CASE validate/leaf-path n=64 rounds=36 fast=36 rust_ns=6444.3 makoto_ns=2545.6 ratio=2.542 cycle_ratio=2.537 rust_control=0.999 makoto_control=0.997 l1_ns=5370.4 l1_ratio=2.104 l2_ns=3836.6 l2_ratio=1.518 rust_ins=101997 makoto_ins=54419
+CASE floor-hit/leaf-path n=1024 rounds=36 fast=36 rust_ns=644.1 makoto_ns=234.3 ratio=2.779 cycle_ratio=2.773 rust_control=0.997 makoto_control=0.997 l1_ns=373.0 l1_ratio=1.612 l2_ns=349.2 l2_ratio=1.518 rust_ins=8509 makoto_ins=4330
+CASE floor-miss/leaf-path n=1024 rounds=36 fast=36 rust_ns=660.4 makoto_ns=246.4 ratio=2.742 cycle_ratio=2.722 rust_control=0.994 makoto_control=0.992 l1_ns=374.0 l1_ratio=1.607 l2_ns=363.3 l2_ratio=1.519 rust_ins=8786 makoto_ins=4462
+CASE nth/leaf-path n=2048 rounds=36 fast=36 rust_ns=381.9 makoto_ns=117.8 ratio=3.251 cycle_ratio=3.241 rust_control=1.004 makoto_control=0.983 l1_ns=183.4 l1_ratio=1.580 l2_ns=119.0 l2_ratio=1.030 rust_ins=4577 makoto_ins=553
+CASE range/leaf-path n=2048 rounds=36 fast=36 rust_ns=66.9 makoto_ns=28.7 ratio=2.380 cycle_ratio=2.344 rust_control=1.009 makoto_control=1.067 l1_ns=59.8 l1_ratio=1.907 l2_ns=33.2 l2_ratio=1.110 rust_ins=952 makoto_ins=351
+SHAPE leaf-tables mean_entries=241
+CASE validate/leaf-tables n=64 rounds=36 fast=36 rust_ns=7217.8 makoto_ns=3774.8 ratio=1.916 cycle_ratio=1.913 rust_control=0.994 makoto_control=1.003 l1_ns=5939.8 l1_ratio=1.578 l2_ns=5893.2 l2_ratio=1.559 rust_ins=124662 makoto_ins=71533
+CASE floor-hit/leaf-tables n=1024 rounds=36 fast=36 rust_ns=997.1 makoto_ns=471.6 ratio=2.160 cycle_ratio=2.158 rust_control=1.001 makoto_control=0.997 l1_ns=536.9 l1_ratio=1.161 l2_ns=490.0 l2_ratio=1.051 rust_ins=16832 makoto_ins=8150
+CASE floor-miss/leaf-tables n=1024 rounds=36 fast=36 rust_ns=611.8 makoto_ns=298.3 ratio=2.074 cycle_ratio=2.070 rust_control=0.999 makoto_control=1.000 l1_ns=341.6 l1_ratio=1.157 l2_ns=321.2 l2_ratio=1.074 rust_ins=9676 makoto_ins=4604
+CASE nth/leaf-tables n=2048 rounds=36 fast=28 rust_ns=421.2 makoto_ns=127.2 ratio=3.374 cycle_ratio=3.368 rust_control=0.998 makoto_control=1.000 l1_ns=211.8 l1_ratio=1.657 l2_ns=132.5 l2_ratio=1.044 rust_ins=6363 makoto_ins=643
+CASE range/leaf-tables n=2048 rounds=36 fast=36 rust_ns=76.9 makoto_ns=27.1 ratio=2.866 cycle_ratio=2.849 rust_control=0.994 makoto_control=0.998 l1_ns=57.1 l1_ratio=2.123 l2_ns=27.1 l2_ratio=0.957 rust_ins=1048 makoto_ins=330
+SHAPE leaf-longtable mean_entries=129
+CASE validate/leaf-longtable n=64 rounds=36 fast=36 rust_ns=6019.9 makoto_ns=1594.1 ratio=3.768 cycle_ratio=3.760 rust_control=1.000 makoto_control=0.999 l1_ns=5106.8 l1_ratio=3.197 l2_ns=2227.5 l2_ratio=1.397 rust_ins=115500 makoto_ins=37752
+CASE floor-hit/leaf-longtable n=1024 rounds=36 fast=36 rust_ns=696.8 makoto_ns=163.0 ratio=4.319 cycle_ratio=4.305 rust_control=1.000 makoto_control=1.002 l1_ns=234.7 l1_ratio=1.447 l2_ns=222.1 l2_ratio=1.361 rust_ins=12465 makoto_ins=3190
+CASE floor-miss/leaf-longtable n=1024 rounds=36 fast=36 rust_ns=768.0 makoto_ns=178.3 ratio=4.314 cycle_ratio=4.305 rust_control=0.999 makoto_control=0.992 l1_ns=257.9 l1_ratio=1.431 l2_ns=244.9 l2_ratio=1.369 rust_ins=13085 makoto_ins=3345
+CASE nth/leaf-longtable n=2048 rounds=36 fast=36 rust_ns=499.6 makoto_ns=91.4 ratio=5.457 cycle_ratio=5.470 rust_control=0.989 makoto_control=0.965 l1_ns=139.5 l1_ratio=1.538 l2_ns=91.1 l2_ratio=1.007 rust_ins=8364 makoto_ins=404
+CASE range/leaf-longtable n=2048 rounds=36 fast=36 rust_ns=148.7 makoto_ns=26.8 ratio=5.647 cycle_ratio=5.593 rust_control=0.997 makoto_control=1.013 l1_ns=88.8 l1_ratio=3.234 l2_ns=28.1 l2_ratio=0.993 rust_ins=2338 makoto_ins=380
+SHAPE leaf-small mean_entries=11
+CASE validate/leaf-small n=64 rounds=36 fast=36 rust_ns=5128.6 makoto_ns=366.9 ratio=14.050 cycle_ratio=13.661 rust_control=1.000 makoto_control=0.992 l1_ns=579.1 l1_ratio=1.581 l2_ns=553.7 l2_ratio=1.515 rust_ins=83424 makoto_ins=6712
+CASE floor-hit/leaf-small n=1024 rounds=36 fast=36 rust_ns=116.3 makoto_ns=66.7 ratio=1.763 cycle_ratio=1.753 rust_control=1.003 makoto_control=1.000 l1_ns=83.6 l1_ratio=1.257 l2_ns=77.7 l2_ratio=1.169 rust_ins=1968 makoto_ins=1111
+CASE floor-miss/leaf-small n=1024 rounds=36 fast=36 rust_ns=128.7 makoto_ns=71.7 ratio=1.810 cycle_ratio=1.799 rust_control=1.001 makoto_control=0.996 l1_ns=92.5 l1_ratio=1.293 l2_ns=89.7 l2_ratio=1.246 rust_ins=2242 makoto_ins=1248
+CASE nth/leaf-small n=2048 rounds=36 fast=36 rust_ns=26.5 makoto_ns=20.9 ratio=1.290 cycle_ratio=1.285 rust_control=1.001 makoto_control=0.965 l1_ns=21.3 l1_ratio=1.023 l2_ns=19.2 l2_ratio=0.884 rust_ins=228 makoto_ins=124
+CASE range/leaf-small n=2048 rounds=36 fast=36 rust_ns=65.1 makoto_ns=25.5 ratio=2.663 cycle_ratio=2.632 rust_control=1.001 makoto_control=1.011 l1_ns=48.2 l1_ratio=1.994 l2_ns=25.4 l2_ratio=1.023 rust_ins=954 makoto_ins=338
+SHAPE branch-counter mean_entries=188
+CASE validate/branch-counter n=64 rounds=36 fast=36 rust_ns=4598.6 makoto_ns=1824.9 ratio=2.512 cycle_ratio=2.503 rust_control=0.999 makoto_control=0.999 l1_ns=3349.6 l1_ratio=1.832 l2_ns=2885.4 l2_ratio=1.575 rust_ins=85420 makoto_ins=42075
+CASE floor-hit/branch-counter n=1024 rounds=36 fast=36 rust_ns=450.3 makoto_ns=195.4 ratio=2.302 cycle_ratio=2.297 rust_control=1.001 makoto_control=0.998 l1_ns=341.0 l1_ratio=1.759 l2_ns=306.5 l2_ratio=1.575 rust_ins=7594 makoto_ins=3949
+CASE floor-miss/branch-counter n=1024 rounds=36 fast=36 rust_ns=472.4 makoto_ns=207.2 ratio=2.315 cycle_ratio=2.309 rust_control=0.996 makoto_control=1.001 l1_ns=361.3 l1_ratio=1.753 l2_ns=326.0 l2_ratio=1.581 rust_ins=7897 makoto_ins=4105
+CASE child/branch-counter n=1024 rounds=36 fast=36 rust_ns=1472.9 makoto_ns=266.0 ratio=5.563 cycle_ratio=5.545 rust_control=1.002 makoto_control=0.995 l1_ns=351.9 l1_ratio=1.350 l2_ns=336.5 l2_ratio=1.287 rust_ins=25093 makoto_ins=4717
+CASE nth/branch-counter n=2048 rounds=36 fast=36 rust_ns=241.3 makoto_ns=111.2 ratio=2.200 cycle_ratio=2.198 rust_control=1.009 makoto_control=0.991 l1_ns=174.8 l1_ratio=1.586 l2_ns=112.9 l2_ratio=1.030 rust_ins=4175 makoto_ins=530
+CASE range/branch-counter n=2048 rounds=36 fast=36 rust_ns=54.9 makoto_ns=20.1 ratio=2.738 cycle_ratio=2.724 rust_control=0.994 makoto_control=0.997 l1_ns=40.7 l1_ratio=2.046 l2_ns=19.8 l2_ratio=1.000 rust_ins=891 makoto_ins=337
+SHAPE branch-path mean_entries=152
+CASE validate/branch-path n=64 rounds=36 fast=36 rust_ns=4751.0 makoto_ns=1724.6 ratio=2.785 cycle_ratio=2.775 rust_control=1.000 makoto_control=1.004 l1_ns=3794.6 l1_ratio=2.195 l2_ns=2661.1 l2_ratio=1.543 rust_ins=72777 makoto_ins=35134
+CASE floor-hit/branch-path n=1024 rounds=36 fast=36 rust_ns=524.4 makoto_ns=201.9 ratio=2.601 cycle_ratio=2.599 rust_control=0.993 makoto_control=0.998 l1_ns=313.0 l1_ratio=1.552 l2_ns=302.0 l2_ratio=1.471 rust_ins=6695 makoto_ins=3382
+CASE floor-miss/branch-path n=1024 rounds=36 fast=36 rust_ns=533.9 makoto_ns=198.8 ratio=2.683 cycle_ratio=2.676 rust_control=1.000 makoto_control=1.000 l1_ns=313.7 l1_ratio=1.575 l2_ns=294.6 l2_ratio=1.471 rust_ins=6989 makoto_ins=3538
+CASE child/branch-path n=1024 rounds=36 fast=36 rust_ns=1666.8 makoto_ns=278.8 ratio=6.028 cycle_ratio=5.990 rust_control=1.002 makoto_control=0.990 l1_ns=334.0 l1_ratio=1.231 l2_ns=324.8 l2_ratio=1.185 rust_ins=21927 makoto_ins=4169
+CASE nth/branch-path n=2048 rounds=36 fast=36 rust_ns=289.2 makoto_ns=99.5 ratio=2.966 cycle_ratio=2.955 rust_control=1.004 makoto_control=0.990 l1_ns=153.9 l1_ratio=1.580 l2_ns=100.1 l2_ratio=1.025 rust_ins=3476 makoto_ins=450
+CASE range/branch-path n=2048 rounds=36 fast=36 rust_ns=62.4 makoto_ns=25.0 ratio=2.551 cycle_ratio=2.540 rust_control=1.002 makoto_control=1.006 l1_ns=46.4 l1_ratio=1.879 l2_ns=26.6 l2_ratio=1.100 rust_ins=952 makoto_ins=352
+SHAPE branch-tables mean_entries=173
+CASE validate/branch-tables n=64 rounds=36 fast=36 rust_ns=4682.3 makoto_ns=2436.8 ratio=1.924 cycle_ratio=1.916 rust_control=0.992 makoto_control=0.994 l1_ns=3557.9 l1_ratio=1.471 l2_ns=3590.8 l2_ratio=1.471 rust_ins=81070 makoto_ins=43970
+CASE floor-hit/branch-tables n=1024 rounds=36 fast=36 rust_ns=733.2 makoto_ns=340.9 ratio=2.142 cycle_ratio=2.139 rust_control=1.000 makoto_control=1.001 l1_ns=394.7 l1_ratio=1.156 l2_ns=367.5 l2_ratio=1.068 rust_ins=12347 makoto_ins=5924
+CASE floor-miss/branch-tables n=1024 rounds=36 fast=36 rust_ns=486.3 makoto_ns=240.2 ratio=2.011 cycle_ratio=2.006 rust_control=0.986 makoto_control=0.996 l1_ns=282.3 l1_ratio=1.160 l2_ns=264.0 l2_ratio=1.095 rust_ins=7324 makoto_ins=3423
+CASE child/branch-tables n=1024 rounds=36 fast=36 rust_ns=1401.3 makoto_ns=299.2 ratio=4.697 cycle_ratio=4.686 rust_control=0.997 makoto_control=0.999 l1_ns=287.1 l1_ratio=0.956 l2_ns=275.5 l2_ratio=0.928 rust_ins=23431 makoto_ins=4095
+CASE nth/branch-tables n=2048 rounds=36 fast=36 rust_ns=322.7 makoto_ns=108.9 ratio=3.028 cycle_ratio=3.021 rust_control=0.993 makoto_control=0.980 l1_ns=167.2 l1_ratio=1.562 l2_ns=108.2 l2_ratio=1.019 rust_ins=4523 makoto_ins=498
+CASE range/branch-tables n=2048 rounds=36 fast=36 rust_ns=78.5 makoto_ns=28.2 ratio=2.776 cycle_ratio=2.765 rust_control=0.992 makoto_control=1.002 l1_ns=56.3 l1_ratio=2.072 l2_ns=27.7 l2_ratio=0.969 rust_ins=1030 makoto_ins=330
+SHAPE branch-small mean_entries=7
+CASE validate/branch-small n=64 rounds=36 fast=36 rust_ns=5108.1 makoto_ns=339.2 ratio=15.063 cycle_ratio=14.703 rust_control=1.001 makoto_control=0.996 l1_ns=552.4 l1_ratio=1.612 l2_ns=518.2 l2_ratio=1.505 rust_ins=81367 makoto_ins=5375
+CASE floor-hit/branch-small n=1024 rounds=36 fast=36 rust_ns=109.5 makoto_ns=60.8 ratio=1.795 cycle_ratio=1.785 rust_control=1.002 makoto_control=1.003 l1_ns=75.7 l1_ratio=1.249 l2_ns=70.7 l2_ratio=1.170 rust_ins=1346 makoto_ins=817
+CASE floor-miss/branch-small n=1024 rounds=36 fast=36 rust_ns=128.8 makoto_ns=71.1 ratio=1.820 cycle_ratio=1.812 rust_control=1.000 makoto_control=1.003 l1_ns=90.0 l1_ratio=1.267 l2_ns=86.0 l2_ratio=1.194 rust_ins=1609 makoto_ins=953
+CASE child/branch-small n=1024 rounds=36 fast=36 rust_ns=174.6 makoto_ns=130.0 ratio=1.351 cycle_ratio=1.350 rust_control=1.001 makoto_control=0.989 l1_ns=119.9 l1_ratio=0.935 l2_ns=117.0 l2_ratio=0.906 rust_ins=2010 makoto_ins=1553
+CASE nth/branch-small n=2048 rounds=36 fast=36 rust_ns=17.7 makoto_ns=14.8 ratio=1.196 cycle_ratio=1.191 rust_control=1.003 makoto_control=0.991 l1_ns=15.2 l1_ratio=1.027 l2_ns=14.4 l2_ratio=0.974 rust_ins=128 makoto_ins=98
+CASE range/branch-small n=2048 rounds=36 fast=36 rust_ns=64.2 makoto_ns=26.9 ratio=2.420 cycle_ratio=2.404 rust_control=1.052 makoto_control=0.995 l1_ns=49.4 l1_ratio=1.862 l2_ns=28.3 l2_ratio=1.050 rust_ins=952 makoto_ins=352
+exit 0
+ 2:53  up 6 days, 16:45, 5 users, load averages: 48.63 57.08 81.60
+Thu Dec 24 02:53:12 JST 2026
+##### own established operations process 7
+Thu Dec 24 02:53:29 JST 2026
+ 2:53  up 6 days, 16:45, 5 users, load averages: 43.60 55.57 80.64
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN operations seed=7 variants=off,on,off2,on2,l1,l2
+SHAPE leaf-counter mean_entries=279
+CASE validate/leaf-counter n=64 rounds=36 fast=36 rust_ns=6857.8 makoto_ns=3039.4 ratio=2.260 cycle_ratio=2.255 rust_control=1.001 makoto_control=0.999 l1_ns=5447.9 l1_ratio=1.796 l2_ns=4757.8 l2_ratio=1.569 rust_ins=132078 makoto_ins=73661
+CASE floor-hit/leaf-counter n=1024 rounds=36 fast=29 rust_ns=619.9 makoto_ns=256.9 ratio=2.433 cycle_ratio=2.428 rust_control=0.998 makoto_control=1.001 l1_ns=482.4 l1_ratio=1.871 l2_ns=422.0 l2_ratio=1.647 rust_ins=10783 makoto_ins=5635
+CASE floor-miss/leaf-counter n=1024 rounds=36 fast=26 rust_ns=642.5 makoto_ns=268.4 ratio=2.390 cycle_ratio=2.386 rust_control=1.003 makoto_control=0.999 l1_ns=497.4 l1_ratio=1.840 l2_ns=442.1 l2_ratio=1.635 rust_ins=11079 makoto_ins=5783
+CASE nth/leaf-counter n=2048 rounds=36 fast=22 rust_ns=343.8 makoto_ns=138.0 ratio=2.482 cycle_ratio=2.477 rust_control=0.998 makoto_control=0.994 l1_ns=236.2 l1_ratio=1.686 l2_ns=145.6 l2_ratio=1.025 rust_ins=6196 makoto_ins=721
+CASE range/leaf-counter n=2048 rounds=36 fast=34 rust_ns=55.5 makoto_ns=21.3 ratio=2.655 cycle_ratio=2.628 rust_control=1.015 makoto_control=1.004 l1_ns=41.4 l1_ratio=2.038 l2_ns=20.7 l2_ratio=0.983 rust_ins=891 makoto_ins=337
+SHAPE leaf-uuid mean_entries=228
+CASE validate/leaf-uuid n=64 rounds=36 fast=33 rust_ns=5500.0 makoto_ns=2484.4 ratio=2.216 cycle_ratio=2.211 rust_control=1.001 makoto_control=0.999 l1_ns=4382.8 l1_ratio=1.764 l2_ns=3752.6 l2_ratio=1.513 rust_ins=114534 makoto_ins=60782
+CASE floor-hit/leaf-uuid n=1024 rounds=36 fast=36 rust_ns=514.4 makoto_ns=224.9 ratio=2.288 cycle_ratio=2.283 rust_control=0.999 makoto_control=1.000 l1_ns=350.1 l1_ratio=1.557 l2_ns=321.7 l2_ratio=1.430 rust_ins=9517 makoto_ins=4702
+CASE floor-miss/leaf-uuid n=1024 rounds=36 fast=33 rust_ns=541.5 makoto_ns=237.6 ratio=2.290 cycle_ratio=2.285 rust_control=0.999 makoto_control=0.999 l1_ns=371.8 l1_ratio=1.570 l2_ns=338.7 l2_ratio=1.441 rust_ins=9895 makoto_ins=4888
+CASE nth/leaf-uuid n=2048 rounds=36 fast=35 rust_ns=313.2 makoto_ns=119.0 ratio=2.624 cycle_ratio=2.621 rust_control=0.999 makoto_control=0.996 l1_ns=193.1 l1_ratio=1.630 l2_ns=122.1 l2_ratio=1.031 rust_ins=5614 makoto_ins=613
+CASE range/leaf-uuid n=2048 rounds=36 fast=36 rust_ns=57.7 makoto_ns=19.3 ratio=3.014 cycle_ratio=2.989 rust_control=0.997 makoto_control=1.027 l1_ns=39.9 l1_ratio=2.089 l2_ns=19.0 l2_ratio=0.998 rust_ins=954 makoto_ins=338
+SHAPE leaf-path mean_entries=199
+CASE validate/leaf-path n=64 rounds=36 fast=36 rust_ns=6434.9 makoto_ns=2482.8 ratio=2.592 cycle_ratio=2.585 rust_control=0.986 makoto_control=0.998 l1_ns=5272.5 l1_ratio=2.124 l2_ns=3772.5 l2_ratio=1.523 rust_ins=101888 makoto_ins=54456
+CASE floor-hit/leaf-path n=1024 rounds=36 fast=36 rust_ns=618.8 makoto_ns=212.5 ratio=2.898 cycle_ratio=2.892 rust_control=0.999 makoto_control=1.001 l1_ns=349.8 l1_ratio=1.642 l2_ns=329.8 l2_ratio=1.549 rust_ins=8506 makoto_ins=4324
+CASE floor-miss/leaf-path n=1024 rounds=36 fast=35 rust_ns=649.5 makoto_ns=227.6 ratio=2.853 cycle_ratio=2.853 rust_control=1.001 makoto_control=1.001 l1_ns=370.5 l1_ratio=1.624 l2_ns=347.6 l2_ratio=1.533 rust_ins=8868 makoto_ins=4505
+CASE nth/leaf-path n=2048 rounds=36 fast=36 rust_ns=366.4 makoto_ns=108.2 ratio=3.393 cycle_ratio=3.387 rust_control=0.999 makoto_control=0.997 l1_ns=174.0 l1_ratio=1.615 l2_ns=111.7 l2_ratio=1.034 rust_ins=4556 makoto_ins=551
+CASE range/leaf-path n=2048 rounds=36 fast=36 rust_ns=60.7 makoto_ns=23.1 ratio=2.610 cycle_ratio=2.596 rust_control=1.003 makoto_control=1.006 l1_ns=44.6 l1_ratio=1.916 l2_ns=25.2 l2_ratio=1.089 rust_ins=952 makoto_ins=351
+SHAPE leaf-tables mean_entries=245
+CASE validate/leaf-tables n=64 rounds=36 fast=36 rust_ns=7153.0 makoto_ns=3749.0 ratio=1.911 cycle_ratio=1.909 rust_control=0.991 makoto_control=1.001 l1_ns=5903.0 l1_ratio=1.576 l2_ns=5858.4 l2_ratio=1.566 rust_ins=125144 makoto_ins=72379
+CASE floor-hit/leaf-tables n=1024 rounds=36 fast=34 rust_ns=986.7 makoto_ns=446.2 ratio=2.222 cycle_ratio=2.221 rust_control=1.002 makoto_control=1.000 l1_ns=522.2 l1_ratio=1.159 l2_ns=475.5 l2_ratio=1.063 rust_ins=16921 makoto_ins=8136
+CASE floor-miss/leaf-tables n=1024 rounds=36 fast=35 rust_ns=602.0 makoto_ns=282.4 ratio=2.123 cycle_ratio=2.120 rust_control=0.998 makoto_control=1.000 l1_ns=328.6 l1_ratio=1.157 l2_ns=305.9 l2_ratio=1.079 rust_ins=9755 makoto_ins=4638
+CASE nth/leaf-tables n=2048 rounds=36 fast=33 rust_ns=424.1 makoto_ns=125.0 ratio=3.390 cycle_ratio=3.385 rust_control=1.000 makoto_control=0.997 l1_ns=205.4 l1_ratio=1.654 l2_ns=130.4 l2_ratio=1.044 rust_ins=6429 makoto_ins=648
+CASE range/leaf-tables n=2048 rounds=36 fast=35 rust_ns=74.7 makoto_ns=24.9 ratio=2.998 cycle_ratio=2.977 rust_control=1.002 makoto_control=1.023 l1_ns=54.1 l1_ratio=2.179 l2_ns=24.1 l2_ratio=0.971 rust_ins=1043 makoto_ins=328
+SHAPE leaf-longtable mean_entries=129
+CASE validate/leaf-longtable n=64 rounds=36 fast=36 rust_ns=6058.9 makoto_ns=1623.7 ratio=3.737 cycle_ratio=3.720 rust_control=1.001 makoto_control=0.998 l1_ns=5126.6 l1_ratio=3.177 l2_ns=2257.8 l2_ratio=1.393 rust_ins=115392 makoto_ins=37594
+CASE floor-hit/leaf-longtable n=1024 rounds=36 fast=36 rust_ns=713.8 makoto_ns=163.9 ratio=4.352 cycle_ratio=4.336 rust_control=1.001 makoto_control=0.998 l1_ns=235.1 l1_ratio=1.434 l2_ns=223.6 l2_ratio=1.363 rust_ins=12453 makoto_ins=3188
+CASE floor-miss/leaf-longtable n=1024 rounds=36 fast=34 rust_ns=758.3 makoto_ns=168.5 ratio=4.464 cycle_ratio=4.451 rust_control=1.000 makoto_control=1.000 l1_ns=243.5 l1_ratio=1.449 l2_ns=231.6 l2_ratio=1.375 rust_ins=13068 makoto_ins=3343
+CASE nth/leaf-longtable n=2048 rounds=36 fast=34 rust_ns=483.7 makoto_ns=81.4 ratio=5.945 cycle_ratio=5.924 rust_control=1.000 makoto_control=0.995 l1_ns=134.3 l1_ratio=1.647 l2_ns=84.0 l2_ratio=1.032 rust_ins=8354 makoto_ins=403
+CASE range/leaf-longtable n=2048 rounds=36 fast=36 rust_ns=143.1 makoto_ns=22.1 ratio=6.462 cycle_ratio=6.391 rust_control=1.003 makoto_control=1.026 l1_ns=83.6 l1_ratio=3.771 l2_ns=22.1 l2_ratio=0.999 rust_ins=2335 makoto_ins=380
+SHAPE leaf-small mean_entries=11
+CASE validate/leaf-small n=64 rounds=36 fast=36 rust_ns=5108.1 makoto_ns=373.0 ratio=13.701 cycle_ratio=13.384 rust_control=1.000 makoto_control=1.001 l1_ns=590.5 l1_ratio=1.585 l2_ns=565.8 l2_ratio=1.510 rust_ins=83431 makoto_ins=6714
+CASE floor-hit/leaf-small n=1024 rounds=36 fast=33 rust_ns=115.4 makoto_ns=64.8 ratio=1.771 cycle_ratio=1.762 rust_control=1.001 makoto_control=1.002 l1_ns=81.7 l1_ratio=1.262 l2_ns=75.9 l2_ratio=1.173 rust_ins=1956 makoto_ins=1106
+CASE floor-miss/leaf-small n=1024 rounds=36 fast=30 rust_ns=127.9 makoto_ns=69.8 ratio=1.826 cycle_ratio=1.820 rust_control=0.997 makoto_control=0.999 l1_ns=90.2 l1_ratio=1.300 l2_ns=88.2 l2_ratio=1.264 rust_ins=2235 makoto_ins=1243
+CASE nth/leaf-small n=2048 rounds=36 fast=35 rust_ns=25.1 makoto_ns=19.4 ratio=1.314 cycle_ratio=1.307 rust_control=1.003 makoto_control=0.990 l1_ns=20.0 l1_ratio=1.027 l2_ns=17.7 l2_ratio=0.897 rust_ins=226 makoto_ins=124
+CASE range/leaf-small n=2048 rounds=36 fast=34 rust_ns=55.3 makoto_ns=18.2 ratio=3.037 cycle_ratio=3.006 rust_control=1.000 makoto_control=1.031 l1_ns=39.1 l1_ratio=2.135 l2_ns=19.4 l2_ratio=1.044 rust_ins=953 makoto_ins=338
+SHAPE branch-counter mean_entries=190
+CASE validate/branch-counter n=64 rounds=36 fast=33 rust_ns=4509.1 makoto_ns=1803.4 ratio=2.499 cycle_ratio=2.491 rust_control=1.002 makoto_control=0.996 l1_ns=3317.7 l1_ratio=1.839 l2_ns=2846.4 l2_ratio=1.579 rust_ins=85437 makoto_ins=42551
+CASE floor-hit/branch-counter n=1024 rounds=36 fast=31 rust_ns=449.8 makoto_ns=195.6 ratio=2.309 cycle_ratio=2.304 rust_control=1.000 makoto_control=1.002 l1_ns=342.3 l1_ratio=1.757 l2_ns=306.9 l2_ratio=1.576 rust_ins=7661 makoto_ins=3989
+CASE floor-miss/branch-counter n=1024 rounds=36 fast=34 rust_ns=463.6 makoto_ns=198.7 ratio=2.346 cycle_ratio=2.342 rust_control=0.999 makoto_control=1.000 l1_ns=352.2 l1_ratio=1.776 l2_ns=315.3 l2_ratio=1.598 rust_ins=7880 makoto_ins=4094
+CASE child/branch-counter n=1024 rounds=36 fast=30 rust_ns=1443.6 makoto_ns=245.1 ratio=5.887 cycle_ratio=5.876 rust_control=1.001 makoto_control=0.999 l1_ns=336.3 l1_ratio=1.373 l2_ns=320.3 l2_ratio=1.298 rust_ins=25148 makoto_ins=4684
+CASE nth/branch-counter n=2048 rounds=36 fast=34 rust_ns=240.2 makoto_ns=105.6 ratio=2.262 cycle_ratio=2.257 rust_control=1.000 makoto_control=0.995 l1_ns=170.3 l1_ratio=1.614 l2_ns=109.4 l2_ratio=1.032 rust_ins=4192 makoto_ins=530
+CASE range/branch-counter n=2048 rounds=36 fast=36 rust_ns=55.5 makoto_ns=21.6 ratio=2.655 cycle_ratio=2.639 rust_control=1.001 makoto_control=1.013 l1_ns=41.8 l1_ratio=2.052 l2_ns=21.8 l2_ratio=0.987 rust_ins=891 makoto_ins=337
+SHAPE branch-path mean_entries=150
+CASE validate/branch-path n=64 rounds=36 fast=33 rust_ns=4740.9 makoto_ns=1648.4 ratio=2.880 cycle_ratio=2.867 rust_control=0.989 makoto_control=1.000 l1_ns=3664.7 l1_ratio=2.220 l2_ns=2563.8 l2_ratio=1.561 rust_ins=72812 makoto_ins=34708
+CASE floor-hit/branch-path n=1024 rounds=36 fast=36 rust_ns=489.1 makoto_ns=181.8 ratio=2.693 cycle_ratio=2.687 rust_control=1.000 makoto_control=1.001 l1_ns=285.3 l1_ratio=1.569 l2_ns=269.6 l2_ratio=1.485 rust_ins=6633 makoto_ins=3356
+CASE floor-miss/branch-path n=1024 rounds=36 fast=34 rust_ns=516.9 makoto_ns=190.9 ratio=2.696 cycle_ratio=2.693 rust_control=0.999 makoto_control=1.004 l1_ns=298.5 l1_ratio=1.563 l2_ns=284.9 l2_ratio=1.481 rust_ins=6915 makoto_ins=3496
+CASE child/branch-path n=1024 rounds=36 fast=33 rust_ns=1610.5 makoto_ns=249.6 ratio=6.412 cycle_ratio=6.400 rust_control=1.000 makoto_control=0.998 l1_ns=310.5 l1_ratio=1.247 l2_ns=298.5 l2_ratio=1.193 rust_ins=21551 makoto_ins=4132
+CASE nth/branch-path n=2048 rounds=36 fast=31 rust_ns=279.2 makoto_ns=90.5 ratio=3.118 cycle_ratio=3.111 rust_control=0.999 makoto_control=0.995 l1_ns=146.4 l1_ratio=1.625 l2_ns=92.7 l2_ratio=1.026 rust_ins=3416 makoto_ins=445
+CASE range/branch-path n=2048 rounds=36 fast=35 rust_ns=61.4 makoto_ns=24.0 ratio=2.606 cycle_ratio=2.592 rust_control=1.000 makoto_control=1.017 l1_ns=44.9 l1_ratio=1.912 l2_ns=25.8 l2_ratio=1.089 rust_ins=953 makoto_ins=352
+SHAPE branch-tables mean_entries=172
+CASE validate/branch-tables n=64 rounds=36 fast=36 rust_ns=4551.1 makoto_ns=2316.1 ratio=1.968 cycle_ratio=1.962 rust_control=0.999 makoto_control=0.998 l1_ns=3440.1 l1_ratio=1.485 l2_ns=3467.5 l2_ratio=1.496 rust_ins=81100 makoto_ins=43826
+CASE floor-hit/branch-tables n=1024 rounds=36 fast=35 rust_ns=722.7 makoto_ns=337.2 ratio=2.143 cycle_ratio=2.140 rust_control=1.000 makoto_control=1.001 l1_ns=389.7 l1_ratio=1.160 l2_ns=362.3 l2_ratio=1.074 rust_ins=12271 makoto_ins=5896
+CASE floor-miss/branch-tables n=1024 rounds=36 fast=32 rust_ns=473.6 makoto_ns=234.8 ratio=2.003 cycle_ratio=2.000 rust_control=1.002 makoto_control=1.006 l1_ns=271.4 l1_ratio=1.159 l2_ns=256.7 l2_ratio=1.097 rust_ins=7254 makoto_ins=3416
+CASE child/branch-tables n=1024 rounds=36 fast=29 rust_ns=1367.8 makoto_ns=293.0 ratio=4.683 cycle_ratio=4.681 rust_control=1.000 makoto_control=0.995 l1_ns=278.0 l1_ratio=0.955 l2_ns=266.5 l2_ratio=0.914 rust_ins=23239 makoto_ins=4098
+CASE nth/branch-tables n=2048 rounds=36 fast=35 rust_ns=308.6 makoto_ns=100.5 ratio=3.085 cycle_ratio=3.077 rust_control=0.997 makoto_control=0.995 l1_ns=159.2 l1_ratio=1.599 l2_ns=103.5 l2_ratio=1.032 rust_ins=4523 makoto_ins=495
+CASE range/branch-tables n=2048 rounds=36 fast=33 rust_ns=75.1 makoto_ns=25.2 ratio=2.963 cycle_ratio=2.943 rust_control=0.998 makoto_control=1.004 l1_ns=53.4 l1_ratio=2.114 l2_ns=24.6 l2_ratio=0.971 rust_ins=1037 makoto_ins=328
+SHAPE branch-small mean_entries=7
+CASE validate/branch-small n=64 rounds=36 fast=36 rust_ns=5047.2 makoto_ns=311.2 ratio=16.206 cycle_ratio=15.835 rust_control=0.999 makoto_control=0.996 l1_ns=519.5 l1_ratio=1.680 l2_ns=485.7 l2_ratio=1.576 rust_ins=81367 makoto_ins=5371
+CASE floor-hit/branch-small n=1024 rounds=36 fast=35 rust_ns=106.7 makoto_ns=57.4 ratio=1.857 cycle_ratio=1.850 rust_control=1.000 makoto_control=1.000 l1_ns=72.1 l1_ratio=1.255 l2_ns=68.2 l2_ratio=1.186 rust_ins=1344 makoto_ins=816
+CASE floor-miss/branch-small n=1024 rounds=36 fast=32 rust_ns=124.3 makoto_ns=67.2 ratio=1.860 cycle_ratio=1.856 rust_control=0.997 makoto_control=1.000 l1_ns=85.3 l1_ratio=1.271 l2_ns=82.1 l2_ratio=1.232 rust_ins=1611 makoto_ins=954
+CASE child/branch-small n=1024 rounds=36 fast=36 rust_ns=168.1 makoto_ns=122.7 ratio=1.367 cycle_ratio=1.366 rust_control=1.004 makoto_control=1.002 l1_ns=114.6 l1_ratio=0.935 l2_ns=112.0 l2_ratio=0.914 rust_ins=2009 makoto_ins=1551
+CASE nth/branch-small n=2048 rounds=36 fast=36 rust_ns=17.6 makoto_ns=14.6 ratio=1.209 cycle_ratio=1.199 rust_control=1.002 makoto_control=0.992 l1_ns=15.0 l1_ratio=1.024 l2_ns=14.0 l2_ratio=0.950 rust_ins=129 makoto_ins=98
+CASE range/branch-small n=2048 rounds=36 fast=35 rust_ns=59.6 makoto_ns=23.1 ratio=2.586 cycle_ratio=2.568 rust_control=1.002 makoto_control=1.011 l1_ns=44.1 l1_ratio=1.914 l2_ns=25.3 l2_ratio=1.102 rust_ins=952 makoto_ins=352
+exit 0
+ 2:53  up 6 days, 16:45, 5 users, load averages: 39.60 54.32 79.90
+Thu Dec 24 02:53:40 JST 2026
+##### own established reads process 1
+Thu Dec 24 02:49:34 JST 2026
+ 2:49  up 6 days, 16:41, 5 users, load averages: 48.39 60.60 89.52
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN reads seed=1 variants=off,on,off2,on2,l1,l2
+TREE counter-300k entries=300000 height=3 pages=1233
+CASE get-hit/counter-300k n=512 rounds=36 fast=28 rust_ns=2059.2 makoto_ns=1432.2 ratio=1.443 cycle_ratio=1.442 rust_control=1.005 makoto_control=0.999 l1_ns=1742.9 l1_ratio=1.204 l2_ns=1689.5 l2_ratio=1.170 rust_ins=25538 makoto_ins=16324
+CASE get-miss/counter-300k n=512 rounds=36 fast=29 rust_ns=2052.6 makoto_ns=1393.6 ratio=1.473 cycle_ratio=1.472 rust_control=0.988 makoto_control=0.992 l1_ns=1730.5 l1_ratio=1.231 l2_ns=1673.5 l2_ratio=1.187 rust_ins=25771 makoto_ins=16383
+CASE get-uncached/counter-300k n=24 rounds=36 fast=23 rust_ns=42543.4 makoto_ns=29793.4 ratio=1.430 cycle_ratio=1.430 rust_control=0.994 makoto_control=1.000 l1_ns=34011.3 l1_ratio=1.141 l2_ns=32951.4 l2_ratio=1.110 rust_ins=406340 makoto_ins=214313
+CASE next/counter-300k n=512 rounds=36 fast=20 rust_ns=4780.6 makoto_ns=2127.7 ratio=2.273 cycle_ratio=2.272 rust_control=1.001 makoto_control=0.998 l1_ns=2358.8 l1_ratio=1.118 l2_ns=2294.8 l2_ratio=1.081 rust_ins=72232 makoto_ins=21386
+CASE previous/counter-300k n=512 rounds=36 fast=23 rust_ns=2729.5 makoto_ns=1837.6 ratio=1.472 cycle_ratio=1.472 rust_control=1.002 makoto_control=1.000 l1_ns=2421.8 l1_ratio=1.306 l2_ns=2346.4 l2_ratio=1.277 rust_ins=31405 makoto_ins=19235
+CASE ordinal-after/counter-300k n=512 rounds=36 fast=36 rust_ns=4713.7 makoto_ns=3245.0 ratio=1.455 cycle_ratio=1.455 rust_control=1.001 makoto_control=1.007 l1_ns=4140.1 l1_ratio=1.270 l2_ns=3616.6 l2_ratio=1.118 rust_ins=54531 makoto_ins=30521
+CASE leaf-after/counter-300k n=128 rounds=36 fast=36 rust_ns=14621.9 makoto_ns=6141.9 ratio=2.373 cycle_ratio=2.372 rust_control=1.009 makoto_control=0.997 l1_ns=7540.4 l1_ratio=1.233 l2_ns=7318.4 l2_ratio=1.184 rust_ins=209373 makoto_ins=56268
+CASE descend-100/counter-300k n=16 rounds=36 fast=36 rust_ns=9316.4 makoto_ns=8640.7 ratio=1.082 cycle_ratio=1.082 rust_control=1.004 makoto_control=0.998 l1_ns=7640.6 l1_ratio=0.887 l2_ns=7306.0 l2_ratio=0.852 rust_ins=141161 makoto_ins=132296
+CASE at-ordinal/counter-300k n=512 rounds=36 fast=36 rust_ns=3900.9 makoto_ns=2973.7 ratio=1.315 cycle_ratio=1.315 rust_control=1.003 makoto_control=0.989 l1_ns=3393.3 l1_ratio=1.140 l2_ns=3079.8 l2_ratio=1.029 rust_ins=43192 makoto_ins=22209
+CASE edit/counter-300k n=48 rounds=36 fast=36 rust_ns=95237.0 makoto_ns=89211.8 ratio=1.067 cycle_ratio=1.066 rust_control=0.992 makoto_control=1.002 l1_ns=86129.3 l1_ratio=0.969 l2_ns=87739.6 l2_ratio=0.984 rust_ins=729990 makoto_ins=646904
+TREE path-100k entries=100000 height=3 pages=584
+CASE get-hit/path-100k n=512 rounds=36 fast=36 rust_ns=2034.0 makoto_ns=1293.2 ratio=1.566 cycle_ratio=1.565 rust_control=1.007 makoto_control=1.014 l1_ns=1568.5 l1_ratio=1.199 l2_ns=1457.6 l2_ratio=1.137 rust_ins=22982 makoto_ins=14772
+CASE get-miss/path-100k n=512 rounds=36 fast=36 rust_ns=2001.2 makoto_ns=1246.5 ratio=1.589 cycle_ratio=1.588 rust_control=1.010 makoto_control=0.998 l1_ns=1516.6 l1_ratio=1.212 l2_ns=1427.0 l2_ratio=1.142 rust_ins=23048 makoto_ins=14738
+CASE get-uncached/path-100k n=24 rounds=36 fast=36 rust_ns=41988.7 makoto_ns=29083.3 ratio=1.440 cycle_ratio=1.440 rust_control=1.000 makoto_control=1.004 l1_ns=33550.4 l1_ratio=1.158 l2_ns=31911.4 l2_ratio=1.100 rust_ins=364543 makoto_ins=190756
+CASE next/path-100k n=512 rounds=36 fast=36 rust_ns=4761.8 makoto_ns=1989.8 ratio=2.425 cycle_ratio=2.423 rust_control=1.001 makoto_control=0.995 l1_ns=2176.2 l1_ratio=1.096 l2_ns=2064.7 l2_ratio=1.037 rust_ins=62181 makoto_ins=19824
+CASE previous/path-100k n=512 rounds=36 fast=36 rust_ns=2659.0 makoto_ns=1680.9 ratio=1.587 cycle_ratio=1.586 rust_control=0.988 makoto_control=1.007 l1_ns=2184.0 l1_ratio=1.290 l2_ns=2099.0 l2_ratio=1.246 rust_ins=28412 makoto_ins=17615
+CASE ordinal-after/path-100k n=512 rounds=36 fast=36 rust_ns=4712.8 makoto_ns=3082.0 ratio=1.536 cycle_ratio=1.534 rust_control=1.012 makoto_control=1.004 l1_ns=3801.9 l1_ratio=1.231 l2_ns=3349.0 l2_ratio=1.084 rust_ins=50272 makoto_ins=28497
+CASE leaf-after/path-100k n=128 rounds=36 fast=36 rust_ns=13917.8 makoto_ns=5835.3 ratio=2.384 cycle_ratio=2.382 rust_control=0.999 makoto_control=0.995 l1_ns=6870.0 l1_ratio=1.175 l2_ns=6580.6 l2_ratio=1.136 rust_ins=177660 makoto_ins=53216
+CASE descend-100/path-100k n=16 rounds=36 fast=36 rust_ns=9959.6 makoto_ns=9059.9 ratio=1.091 cycle_ratio=1.090 rust_control=1.006 makoto_control=0.995 l1_ns=7053.4 l1_ratio=0.772 l2_ns=6766.9 l2_ratio=0.742 rust_ins=135767 makoto_ins=126151
+CASE at-ordinal/path-100k n=512 rounds=36 fast=36 rust_ns=3823.0 makoto_ns=2859.2 ratio=1.343 cycle_ratio=1.343 rust_control=1.003 makoto_control=0.989 l1_ns=3145.8 l1_ratio=1.102 l2_ns=2871.1 l2_ratio=1.003 rust_ins=39844 makoto_ins=21791
+CASE edit/path-100k n=48 rounds=36 fast=36 rust_ns=95491.8 makoto_ns=88367.6 ratio=1.075 cycle_ratio=1.075 rust_control=0.995 makoto_control=1.000 l1_ns=85139.3 l1_ratio=0.957 l2_ns=86938.4 l2_ratio=0.980 rust_ins=650864 makoto_ins=567319
+TREE tables-60k entries=60000 height=3 pages=285
+CASE get-hit/tables-60k n=512 rounds=36 fast=36 rust_ns=2322.7 makoto_ns=1387.0 ratio=1.662 cycle_ratio=1.662 rust_control=1.000 makoto_control=1.001 l1_ns=1470.2 l1_ratio=1.061 l2_ns=1369.7 l2_ratio=0.988 rust_ins=31953 makoto_ins=18664
+CASE get-miss/tables-60k n=512 rounds=36 fast=36 rust_ns=1735.5 makoto_ns=1172.5 ratio=1.490 cycle_ratio=1.490 rust_control=1.006 makoto_control=0.999 l1_ns=1248.6 l1_ratio=1.072 l2_ns=1167.6 l2_ratio=0.992 rust_ins=22233 makoto_ins=13645
+CASE get-uncached/tables-60k n=24 rounds=36 fast=36 rust_ns=42494.8 makoto_ns=30760.4 ratio=1.382 cycle_ratio=1.382 rust_control=0.995 makoto_control=1.000 l1_ns=32897.6 l1_ratio=1.074 l2_ns=33653.6 l2_ratio=1.098 rust_ins=399787 makoto_ins=219905
+CASE next/tables-60k n=512 rounds=36 fast=36 rust_ns=4243.8 makoto_ns=1877.6 ratio=2.257 cycle_ratio=2.258 rust_control=0.995 makoto_control=1.014 l1_ns=1934.7 l1_ratio=1.029 l2_ns=1849.5 l2_ratio=0.987 rust_ins=60596 makoto_ins=18779
+CASE previous/tables-60k n=512 rounds=36 fast=36 rust_ns=2389.6 makoto_ns=1663.0 ratio=1.434 cycle_ratio=1.434 rust_control=0.993 makoto_control=0.983 l1_ns=1948.2 l1_ratio=1.163 l2_ns=1821.7 l2_ratio=1.100 rust_ins=26491 makoto_ins=16576
+CASE ordinal-after/tables-60k n=512 rounds=36 fast=33 rust_ns=4165.4 makoto_ns=3046.1 ratio=1.376 cycle_ratio=1.375 rust_control=1.000 makoto_control=1.002 l1_ns=3260.4 l1_ratio=1.071 l2_ns=3083.0 l2_ratio=1.018 rust_ins=45832 makoto_ins=26972
+CASE leaf-after/tables-60k n=128 rounds=36 fast=29 rust_ns=13442.5 makoto_ns=6155.3 ratio=2.173 cycle_ratio=2.171 rust_control=1.006 makoto_control=0.993 l1_ns=7742.8 l1_ratio=1.265 l2_ns=7465.7 l2_ratio=1.223 rust_ins=185441 makoto_ins=57502
+CASE descend-100/tables-60k n=16 rounds=36 fast=31 rust_ns=9036.5 makoto_ns=8536.4 ratio=1.067 cycle_ratio=1.066 rust_control=1.000 makoto_control=0.999 l1_ns=6148.4 l1_ratio=0.721 l2_ns=5778.7 l2_ratio=0.683 rust_ins=128910 makoto_ins=121185
+CASE at-ordinal/tables-60k n=512 rounds=36 fast=29 rust_ns=3775.3 makoto_ns=2730.6 ratio=1.382 cycle_ratio=1.382 rust_control=0.999 makoto_control=1.002 l1_ns=2983.8 l1_ratio=1.084 l2_ns=2683.6 l2_ratio=0.995 rust_ins=40244 makoto_ins=21423
+CASE edit/tables-60k n=48 rounds=36 fast=17 rust_ns=88562.1 makoto_ns=83161.5 ratio=1.075 cycle_ratio=1.075 rust_control=0.998 makoto_control=1.003 l1_ns=79385.4 l1_ratio=0.966 l2_ns=79921.4 l2_ratio=0.963 rust_ins=634899 makoto_ins=551774
+TREE uuid-3k entries=3000 height=2 pages=16
+CASE get-hit/uuid-3k n=512 rounds=36 fast=26 rust_ns=1041.2 makoto_ns=688.4 ratio=1.512 cycle_ratio=1.512 rust_control=1.004 makoto_control=1.005 l1_ns=810.6 l1_ratio=1.184 l2_ns=775.6 l2_ratio=1.133 rust_ins=16107 makoto_ins=10317
+CASE get-miss/uuid-3k n=512 rounds=36 fast=25 rust_ns=1073.2 makoto_ns=709.0 ratio=1.511 cycle_ratio=1.511 rust_control=1.003 makoto_control=1.009 l1_ns=839.9 l1_ratio=1.190 l2_ns=798.4 l2_ratio=1.136 rust_ins=16303 makoto_ins=10330
+CASE get-uncached/uuid-3k n=24 rounds=36 fast=25 rust_ns=27263.9 makoto_ns=18868.0 ratio=1.446 cycle_ratio=1.444 rust_control=1.001 makoto_control=1.004 l1_ns=21074.7 l1_ratio=1.119 l2_ns=20550.4 l2_ratio=1.090 rust_ins=265763 makoto_ins=129050
+CASE next/uuid-3k n=512 rounds=36 fast=24 rust_ns=2683.1 makoto_ns=1249.5 ratio=2.172 cycle_ratio=2.170 rust_control=1.006 makoto_control=1.002 l1_ns=1325.7 l1_ratio=1.079 l2_ns=1308.6 l2_ratio=1.051 rust_ins=43740 makoto_ins=14911
+CASE previous/uuid-3k n=512 rounds=36 fast=36 rust_ns=1478.0 makoto_ns=1034.7 ratio=1.442 cycle_ratio=1.441 rust_control=1.002 makoto_control=0.994 l1_ns=1250.6 l1_ratio=1.221 l2_ns=1215.0 l2_ratio=1.182 rust_ins=20816 makoto_ins=13254
+CASE ordinal-after/uuid-3k n=512 rounds=36 fast=36 rust_ns=2258.0 makoto_ns=1912.2 ratio=1.183 cycle_ratio=1.183 rust_control=1.029 makoto_control=0.998 l1_ns=2178.5 l1_ratio=1.124 l2_ns=2134.0 l2_ratio=1.102 rust_ins=24973 makoto_ins=18843
+CASE leaf-after/uuid-3k n=128 rounds=36 fast=36 rust_ns=8655.6 makoto_ns=3969.1 ratio=2.177 cycle_ratio=2.175 rust_control=1.002 makoto_control=1.002 l1_ns=4882.8 l1_ratio=1.231 l2_ns=4744.0 l2_ratio=1.190 rust_ins=132539 makoto_ins=39511
+CASE descend-100/uuid-3k n=16 rounds=36 fast=36 rust_ns=6954.4 makoto_ns=6786.5 ratio=1.030 cycle_ratio=1.029 rust_control=1.008 makoto_control=0.997 l1_ns=5312.5 l1_ratio=0.788 l2_ns=5053.4 l2_ratio=0.756 rust_ins=125041 makoto_ins=122270
+CASE at-ordinal/uuid-3k n=512 rounds=36 fast=36 rust_ns=1971.3 makoto_ns=1755.9 ratio=1.135 cycle_ratio=1.135 rust_control=1.020 makoto_control=0.994 l1_ns=1957.8 l1_ratio=1.114 l2_ns=1815.2 l2_ratio=1.039 rust_ins=21027 makoto_ins=14524
+CASE edit/uuid-3k n=48 rounds=36 fast=36 rust_ns=61381.9 makoto_ns=57066.8 ratio=1.067 cycle_ratio=1.067 rust_control=0.992 makoto_control=1.001 l1_ns=54428.4 l1_ratio=0.959 l2_ns=55473.5 l2_ratio=0.972 rust_ins=441627 makoto_ins=388957
+exit 0
+ 2:49  up 6 days, 16:41, 5 users, load averages: 52.15 60.49 88.64
+Thu Dec 24 02:49:57 JST 2026
+##### own established reads process 2
+Thu Dec 24 02:50:17 JST 2026
+ 2:50  up 6 days, 16:42, 5 users, load averages: 54.62 60.56 88.01
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN reads seed=2 variants=off,on,off2,on2,l1,l2
+TREE counter-300k entries=300000 height=3 pages=1242
+CASE get-hit/counter-300k n=512 rounds=36 fast=27 rust_ns=2079.9 makoto_ns=1459.8 ratio=1.444 cycle_ratio=1.444 rust_control=0.998 makoto_control=0.997 l1_ns=1794.3 l1_ratio=1.209 l2_ns=1745.0 l2_ratio=1.168 rust_ins=25047 makoto_ins=16082
+CASE get-miss/counter-300k n=512 rounds=36 fast=26 rust_ns=2055.0 makoto_ns=1404.8 ratio=1.464 cycle_ratio=1.463 rust_control=1.005 makoto_control=1.015 l1_ns=1731.1 l1_ratio=1.225 l2_ns=1678.8 l2_ratio=1.181 rust_ins=25154 makoto_ins=16063
+CASE get-uncached/counter-300k n=24 rounds=36 fast=24 rust_ns=42237.9 makoto_ns=29447.9 ratio=1.431 cycle_ratio=1.430 rust_control=1.004 makoto_control=1.005 l1_ns=33726.5 l1_ratio=1.144 l2_ns=32755.2 l2_ratio=1.110 rust_ins=404414 makoto_ins=209611
+CASE next/counter-300k n=512 rounds=36 fast=36 rust_ns=4869.3 makoto_ns=2226.5 ratio=2.219 cycle_ratio=2.218 rust_control=1.014 makoto_control=1.016 l1_ns=2516.9 l1_ratio=1.126 l2_ns=2398.6 l2_ratio=1.070 rust_ins=70634 makoto_ins=21182
+CASE previous/counter-300k n=512 rounds=36 fast=36 rust_ns=2846.1 makoto_ns=1901.4 ratio=1.493 cycle_ratio=1.492 rust_control=0.991 makoto_control=1.012 l1_ns=2522.3 l1_ratio=1.316 l2_ns=2451.3 l2_ratio=1.275 rust_ins=31052 makoto_ins=19057
+CASE ordinal-after/counter-300k n=512 rounds=36 fast=36 rust_ns=4825.7 makoto_ns=3403.4 ratio=1.422 cycle_ratio=1.421 rust_control=1.007 makoto_control=1.004 l1_ns=4273.3 l1_ratio=1.256 l2_ns=3736.7 l2_ratio=1.105 rust_ins=53131 makoto_ins=30329
+CASE leaf-after/counter-300k n=128 rounds=36 fast=36 rust_ns=14904.3 makoto_ns=6446.8 ratio=2.300 cycle_ratio=2.297 rust_control=1.008 makoto_control=0.997 l1_ns=7921.6 l1_ratio=1.207 l2_ns=7611.6 l2_ratio=1.162 rust_ins=208418 makoto_ins=55783
+CASE descend-100/counter-300k n=16 rounds=36 fast=36 rust_ns=9944.0 makoto_ns=8872.4 ratio=1.089 cycle_ratio=1.090 rust_control=0.993 makoto_control=0.996 l1_ns=7886.7 l1_ratio=0.882 l2_ns=7579.4 l2_ratio=0.849 rust_ins=142477 makoto_ins=132142
+CASE at-ordinal/counter-300k n=512 rounds=36 fast=36 rust_ns=3979.2 makoto_ns=3049.8 ratio=1.299 cycle_ratio=1.299 rust_control=0.992 makoto_control=1.005 l1_ns=3537.8 l1_ratio=1.158 l2_ns=3144.1 l2_ratio=1.032 rust_ins=42033 makoto_ins=22031
+CASE edit/counter-300k n=48 rounds=36 fast=36 rust_ns=98507.8 makoto_ns=92550.3 ratio=1.065 cycle_ratio=1.065 rust_control=0.989 makoto_control=0.995 l1_ns=89571.6 l1_ratio=0.961 l2_ns=89917.5 l2_ratio=0.972 rust_ins=724701 makoto_ins=640856
+TREE path-100k entries=100000 height=3 pages=578
+CASE get-hit/path-100k n=512 rounds=36 fast=36 rust_ns=1980.2 makoto_ns=1287.5 ratio=1.537 cycle_ratio=1.537 rust_control=0.995 makoto_control=1.008 l1_ns=1551.7 l1_ratio=1.213 l2_ns=1448.3 l2_ratio=1.140 rust_ins=22197 makoto_ins=14369
+CASE get-miss/path-100k n=512 rounds=36 fast=36 rust_ns=2046.9 makoto_ns=1323.5 ratio=1.550 cycle_ratio=1.550 rust_control=0.995 makoto_control=1.006 l1_ns=1594.1 l1_ratio=1.205 l2_ns=1521.0 l2_ratio=1.143 rust_ins=22411 makoto_ins=14385
+CASE get-uncached/path-100k n=24 rounds=36 fast=36 rust_ns=42395.8 makoto_ns=28825.5 ratio=1.461 cycle_ratio=1.461 rust_control=0.995 makoto_control=1.000 l1_ns=33470.5 l1_ratio=1.148 l2_ns=31743.1 l2_ratio=1.097 rust_ins=366750 makoto_ins=185483
+CASE next/path-100k n=512 rounds=36 fast=36 rust_ns=4736.9 makoto_ns=2135.0 ratio=2.210 cycle_ratio=2.209 rust_control=1.008 makoto_control=0.990 l1_ns=2265.0 l1_ratio=1.068 l2_ns=2249.4 l2_ratio=1.043 rust_ins=59006 makoto_ins=19516
+CASE previous/path-100k n=512 rounds=36 fast=36 rust_ns=2755.5 makoto_ns=1824.5 ratio=1.515 cycle_ratio=1.514 rust_control=1.015 makoto_control=0.995 l1_ns=2266.2 l1_ratio=1.246 l2_ns=2194.1 l2_ratio=1.212 rust_ins=27752 makoto_ins=17340
+CASE ordinal-after/path-100k n=512 rounds=36 fast=36 rust_ns=4660.2 makoto_ns=3226.2 ratio=1.458 cycle_ratio=1.458 rust_control=1.009 makoto_control=0.989 l1_ns=3769.5 l1_ratio=1.174 l2_ns=3431.8 l2_ratio=1.065 rust_ins=46644 makoto_ins=27841
+CASE leaf-after/path-100k n=128 rounds=36 fast=36 rust_ns=13545.2 makoto_ns=6090.0 ratio=2.243 cycle_ratio=2.241 rust_control=1.003 makoto_control=0.990 l1_ns=7034.0 l1_ratio=1.151 l2_ns=6898.3 l2_ratio=1.125 rust_ins=168408 makoto_ins=52405
+CASE descend-100/path-100k n=16 rounds=36 fast=36 rust_ns=9820.3 makoto_ns=9178.4 ratio=1.078 cycle_ratio=1.076 rust_control=1.006 makoto_control=0.998 l1_ns=7168.0 l1_ratio=0.778 l2_ns=6881.5 l2_ratio=0.743 rust_ins=134667 makoto_ins=126079
+CASE at-ordinal/path-100k n=512 rounds=36 fast=36 rust_ns=3815.1 makoto_ns=2909.3 ratio=1.300 cycle_ratio=1.300 rust_control=1.000 makoto_control=1.003 l1_ns=3225.8 l1_ratio=1.102 l2_ns=2947.5 l2_ratio=1.001 rust_ins=37105 makoto_ins=21395
+CASE edit/path-100k n=48 rounds=36 fast=36 rust_ns=95922.7 makoto_ns=90376.3 ratio=1.066 cycle_ratio=1.066 rust_control=0.993 makoto_control=0.999 l1_ns=84783.0 l1_ratio=0.944 l2_ns=86717.0 l2_ratio=0.966 rust_ins=638808 makoto_ins=554936
+TREE tables-60k entries=60001 height=3 pages=285
+CASE get-hit/tables-60k n=512 rounds=36 fast=36 rust_ns=2541.1 makoto_ns=1535.0 ratio=1.658 cycle_ratio=1.657 rust_control=0.999 makoto_control=0.995 l1_ns=1632.0 l1_ratio=1.062 l2_ns=1538.6 l2_ratio=1.005 rust_ins=33210 makoto_ins=19428
+CASE get-miss/tables-60k n=512 rounds=36 fast=36 rust_ns=1876.4 makoto_ns=1283.0 ratio=1.484 cycle_ratio=1.484 rust_control=1.005 makoto_control=1.002 l1_ns=1361.4 l1_ratio=1.059 l2_ns=1272.1 l2_ratio=1.005 rust_ins=22590 makoto_ins=13951
+CASE get-uncached/tables-60k n=24 rounds=36 fast=36 rust_ns=44491.3 makoto_ns=32918.4 ratio=1.359 cycle_ratio=1.358 rust_control=0.997 makoto_control=0.996 l1_ns=34938.4 l1_ratio=1.065 l2_ns=35884.5 l2_ratio=1.087 rust_ins=402985 makoto_ins=230999
+CASE next/tables-60k n=512 rounds=36 fast=36 rust_ns=4469.3 makoto_ns=1926.8 ratio=2.294 cycle_ratio=2.292 rust_control=1.004 makoto_control=0.993 l1_ns=1958.6 l1_ratio=1.026 l2_ns=1946.0 l2_ratio=0.987 rust_ins=62802 makoto_ins=18907
+CASE previous/tables-60k n=512 rounds=36 fast=36 rust_ns=2367.9 makoto_ns=1652.0 ratio=1.442 cycle_ratio=1.441 rust_control=1.003 makoto_control=1.012 l1_ns=1890.8 l1_ratio=1.145 l2_ns=1815.2 l2_ratio=1.088 rust_ins=26798 makoto_ins=16825
+CASE ordinal-after/tables-60k n=512 rounds=36 fast=36 rust_ns=4388.4 makoto_ns=3053.5 ratio=1.425 cycle_ratio=1.424 rust_control=1.009 makoto_control=0.991 l1_ns=3284.5 l1_ratio=1.087 l2_ns=3107.2 l2_ratio=1.032 rust_ins=48594 makoto_ins=27611
+CASE leaf-after/tables-60k n=128 rounds=36 fast=36 rust_ns=13868.3 makoto_ns=6237.0 ratio=2.248 cycle_ratio=2.247 rust_control=0.998 makoto_control=0.990 l1_ns=7663.9 l1_ratio=1.244 l2_ns=7555.0 l2_ratio=1.212 rust_ins=193912 makoto_ins=58412
+CASE descend-100/tables-60k n=16 rounds=36 fast=36 rust_ns=10001.3 makoto_ns=9166.7 ratio=1.075 cycle_ratio=1.073 rust_control=0.992 makoto_control=0.984 l1_ns=6526.0 l1_ratio=0.716 l2_ns=6247.4 l2_ratio=0.685 rust_ins=134299 makoto_ins=125458
+CASE at-ordinal/tables-60k n=512 rounds=36 fast=36 rust_ns=3888.7 makoto_ns=2698.9 ratio=1.434 cycle_ratio=1.434 rust_control=0.997 makoto_control=0.971 l1_ns=3005.6 l1_ratio=1.086 l2_ns=2724.5 l2_ratio=0.991 rust_ins=42440 makoto_ins=21669
+CASE edit/tables-60k n=48 rounds=36 fast=36 rust_ns=92045.6 makoto_ns=86189.7 ratio=1.065 cycle_ratio=1.065 rust_control=0.996 makoto_control=0.998 l1_ns=81294.7 l1_ratio=0.947 l2_ns=81842.9 l2_ratio=0.959 rust_ins=656080 makoto_ins=571182
+TREE uuid-3k entries=3000 height=2 pages=17
+CASE get-hit/uuid-3k n=512 rounds=36 fast=36 rust_ns=1006.7 makoto_ns=676.4 ratio=1.488 cycle_ratio=1.487 rust_control=0.998 makoto_control=0.993 l1_ns=798.0 l1_ratio=1.183 l2_ns=754.6 l2_ratio=1.115 rust_ins=15003 makoto_ins=9515
+CASE get-miss/uuid-3k n=512 rounds=36 fast=36 rust_ns=1002.8 makoto_ns=669.4 ratio=1.499 cycle_ratio=1.499 rust_control=1.004 makoto_control=1.005 l1_ns=790.7 l1_ratio=1.188 l2_ns=754.0 l2_ratio=1.136 rust_ins=15129 makoto_ins=9502
+CASE get-uncached/uuid-3k n=24 rounds=36 fast=36 rust_ns=26954.9 makoto_ns=18668.4 ratio=1.447 cycle_ratio=1.446 rust_control=0.997 makoto_control=0.998 l1_ns=20799.5 l1_ratio=1.110 l2_ns=20303.8 l2_ratio=1.084 rust_ins=264737 makoto_ins=127929
+CASE next/uuid-3k n=512 rounds=36 fast=36 rust_ns=2641.0 makoto_ns=1222.8 ratio=2.136 cycle_ratio=2.134 rust_control=1.014 makoto_control=0.997 l1_ns=1316.9 l1_ratio=1.077 l2_ns=1267.8 l2_ratio=1.038 rust_ins=42784 makoto_ins=14104
+CASE previous/uuid-3k n=512 rounds=36 fast=36 rust_ns=1403.5 makoto_ns=985.2 ratio=1.421 cycle_ratio=1.419 rust_control=0.996 makoto_control=0.990 l1_ns=1175.8 l1_ratio=1.196 l2_ns=1135.6 l2_ratio=1.157 rust_ins=19366 makoto_ins=12394
+CASE ordinal-after/uuid-3k n=512 rounds=36 fast=36 rust_ns=2118.6 makoto_ns=1728.4 ratio=1.225 cycle_ratio=1.225 rust_control=1.022 makoto_control=1.016 l1_ns=1957.4 l1_ratio=1.139 l2_ns=1904.9 l2_ratio=1.098 rust_ins=24670 makoto_ins=17953
+CASE leaf-after/uuid-3k n=128 rounds=36 fast=36 rust_ns=8361.8 makoto_ns=3773.9 ratio=2.204 cycle_ratio=2.202 rust_control=1.006 makoto_control=1.008 l1_ns=4493.0 l1_ratio=1.192 l2_ns=4435.9 l2_ratio=1.167 rust_ins=128476 makoto_ins=37797
+CASE descend-100/uuid-3k n=16 rounds=36 fast=36 rust_ns=6918.0 makoto_ns=6707.1 ratio=1.028 cycle_ratio=1.028 rust_control=1.010 makoto_control=1.000 l1_ns=5247.4 l1_ratio=0.783 l2_ns=5040.3 l2_ratio=0.753 rust_ins=124006 makoto_ins=121509
+CASE at-ordinal/uuid-3k n=512 rounds=36 fast=36 rust_ns=1913.9 makoto_ns=1671.1 ratio=1.145 cycle_ratio=1.145 rust_control=1.031 makoto_control=0.992 l1_ns=1796.5 l1_ratio=1.073 l2_ns=1710.9 l2_ratio=1.021 rust_ins=20943 makoto_ins=14515
+CASE edit/uuid-3k n=48 rounds=36 fast=36 rust_ns=59846.4 makoto_ns=56414.5 ratio=1.064 cycle_ratio=1.064 rust_control=0.996 makoto_control=1.000 l1_ns=53608.9 l1_ratio=0.965 l2_ns=54707.9 l2_ratio=0.977 rust_ins=438230 makoto_ins=382488
+exit 0
+ 2:50  up 6 days, 16:42, 5 users, load averages: 57.78 60.82 87.31
+Thu Dec 24 02:50:43 JST 2026
+##### own established reads process 3
+Thu Dec 24 02:51:00 JST 2026
+ 2:51  up 6 days, 16:42, 5 users, load averages: 58.06 60.74 86.82
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN reads seed=3 variants=off,on,off2,on2,l1,l2
+TREE counter-300k entries=300000 height=3 pages=1224
+CASE get-hit/counter-300k n=512 rounds=36 fast=34 rust_ns=2142.7 makoto_ns=1509.8 ratio=1.457 cycle_ratio=1.457 rust_control=0.998 makoto_control=0.997 l1_ns=1766.5 l1_ratio=1.206 l2_ns=1728.4 l2_ratio=1.186 rust_ins=25622 makoto_ins=16394
+CASE get-miss/counter-300k n=512 rounds=36 fast=24 rust_ns=2195.7 makoto_ns=1457.8 ratio=1.488 cycle_ratio=1.488 rust_control=0.993 makoto_control=1.006 l1_ns=1783.5 l1_ratio=1.211 l2_ns=1745.7 l2_ratio=1.194 rust_ins=25916 makoto_ins=16459
+CASE get-uncached/counter-300k n=24 rounds=36 fast=33 rust_ns=42034.7 makoto_ns=29704.9 ratio=1.415 cycle_ratio=1.415 rust_control=1.006 makoto_control=0.997 l1_ns=33897.6 l1_ratio=1.139 l2_ns=32865.5 l2_ratio=1.105 rust_ins=405658 makoto_ins=214243
+CASE next/counter-300k n=512 rounds=36 fast=30 rust_ns=4783.8 makoto_ns=2006.6 ratio=2.392 cycle_ratio=2.391 rust_control=1.003 makoto_control=1.010 l1_ns=2263.5 l1_ratio=1.143 l2_ns=2218.8 l2_ratio=1.111 rust_ins=73257 makoto_ins=21410
+CASE previous/counter-300k n=512 rounds=36 fast=22 rust_ns=2826.0 makoto_ns=1889.5 ratio=1.520 cycle_ratio=1.520 rust_control=0.986 makoto_control=1.005 l1_ns=2519.2 l1_ratio=1.349 l2_ns=2426.4 l2_ratio=1.309 rust_ins=31705 makoto_ins=19344
+CASE ordinal-after/counter-300k n=512 rounds=36 fast=17 rust_ns=4733.7 makoto_ns=3283.4 ratio=1.454 cycle_ratio=1.454 rust_control=1.004 makoto_control=1.005 l1_ns=4188.1 l1_ratio=1.281 l2_ns=3610.7 l2_ratio=1.111 rust_ins=55056 makoto_ins=30672
+CASE leaf-after/counter-300k n=128 rounds=36 fast=26 rust_ns=14849.6 makoto_ns=6109.1 ratio=2.458 cycle_ratio=2.456 rust_control=1.003 makoto_control=1.006 l1_ns=7561.4 l1_ratio=1.245 l2_ns=7230.1 l2_ratio=1.194 rust_ins=216138 makoto_ins=56584
+CASE descend-100/counter-300k n=16 rounds=36 fast=26 rust_ns=9731.8 makoto_ns=8993.5 ratio=1.083 cycle_ratio=1.082 rust_control=1.003 makoto_control=0.996 l1_ns=7799.5 l1_ratio=0.879 l2_ns=7519.5 l2_ratio=0.843 rust_ins=142710 makoto_ins=133363
+CASE at-ordinal/counter-300k n=512 rounds=36 fast=28 rust_ns=3891.8 makoto_ns=2954.0 ratio=1.327 cycle_ratio=1.327 rust_control=1.003 makoto_control=0.993 l1_ns=3407.1 l1_ratio=1.159 l2_ns=3021.0 l2_ratio=1.024 rust_ins=43672 makoto_ins=22254
+CASE edit/counter-300k n=48 rounds=36 fast=23 rust_ns=93537.8 makoto_ns=89703.6 ratio=1.045 cycle_ratio=1.045 rust_control=1.008 makoto_control=0.987 l1_ns=85380.2 l1_ratio=0.950 l2_ns=86906.7 l2_ratio=0.973 rust_ins=727977 makoto_ins=645039
+TREE path-100k entries=100000 height=3 pages=576
+CASE get-hit/path-100k n=512 rounds=36 fast=30 rust_ns=1897.1 makoto_ns=1184.0 ratio=1.582 cycle_ratio=1.582 rust_control=1.000 makoto_control=1.014 l1_ns=1478.4 l1_ratio=1.225 l2_ns=1371.2 l2_ratio=1.147 rust_ins=21946 makoto_ins=14216
+CASE get-miss/path-100k n=512 rounds=36 fast=29 rust_ns=1931.3 makoto_ns=1209.5 ratio=1.584 cycle_ratio=1.583 rust_control=1.001 makoto_control=0.995 l1_ns=1478.4 l1_ratio=1.216 l2_ns=1401.2 l2_ratio=1.145 rust_ins=22181 makoto_ins=14267
+CASE get-uncached/path-100k n=24 rounds=36 fast=25 rust_ns=41737.8 makoto_ns=28995.7 ratio=1.444 cycle_ratio=1.442 rust_control=1.000 makoto_control=1.003 l1_ns=32819.5 l1_ratio=1.135 l2_ns=31494.8 l2_ratio=1.091 rust_ins=365059 makoto_ins=183963
+CASE next/path-100k n=512 rounds=36 fast=31 rust_ns=4496.3 makoto_ns=1969.0 ratio=2.310 cycle_ratio=2.309 rust_control=0.987 makoto_control=1.005 l1_ns=2144.0 l1_ratio=1.089 l2_ns=2074.0 l2_ratio=1.049 rust_ins=58325 makoto_ins=19300
+CASE previous/path-100k n=512 rounds=36 fast=30 rust_ns=2553.9 makoto_ns=1663.8 ratio=1.537 cycle_ratio=1.536 rust_control=1.006 makoto_control=1.008 l1_ns=2141.9 l1_ratio=1.276 l2_ns=2074.4 l2_ratio=1.230 rust_ins=27391 makoto_ins=17139
+CASE ordinal-after/path-100k n=512 rounds=36 fast=28 rust_ns=4505.8 makoto_ns=3109.7 ratio=1.459 cycle_ratio=1.459 rust_control=0.996 makoto_control=0.997 l1_ns=3710.9 l1_ratio=1.183 l2_ns=3339.8 l2_ratio=1.071 rust_ins=45811 makoto_ins=27517
+CASE leaf-after/path-100k n=128 rounds=36 fast=27 rust_ns=13243.2 makoto_ns=5987.3 ratio=2.239 cycle_ratio=2.237 rust_control=0.999 makoto_control=0.997 l1_ns=6945.0 l1_ratio=1.172 l2_ns=6690.4 l2_ratio=1.123 rust_ins=165354 makoto_ins=51785
+CASE descend-100/path-100k n=16 rounds=36 fast=29 rust_ns=9710.9 makoto_ns=9071.6 ratio=1.068 cycle_ratio=1.068 rust_control=1.004 makoto_control=1.003 l1_ns=6929.7 l1_ratio=0.773 l2_ns=6755.2 l2_ratio=0.741 rust_ins=131255 makoto_ins=124075
+CASE at-ordinal/path-100k n=512 rounds=36 fast=27 rust_ns=3762.0 makoto_ns=2889.8 ratio=1.309 cycle_ratio=1.309 rust_control=0.989 makoto_control=1.003 l1_ns=3161.4 l1_ratio=1.100 l2_ns=2910.8 l2_ratio=1.008 rust_ins=36933 makoto_ins=21325
+CASE edit/path-100k n=48 rounds=36 fast=14 rust_ns=91531.2 makoto_ns=87952.3 ratio=1.041 cycle_ratio=1.041 rust_control=1.020 makoto_control=0.988 l1_ns=82954.0 l1_ratio=0.948 l2_ns=84988.3 l2_ratio=0.969 rust_ins=627284 makoto_ins=547962
+TREE tables-60k entries=60001 height=3 pages=284
+CASE get-hit/tables-60k n=512 rounds=36 fast=29 rust_ns=2462.4 makoto_ns=1480.3 ratio=1.671 cycle_ratio=1.670 rust_control=0.993 makoto_control=0.993 l1_ns=1559.2 l1_ratio=1.059 l2_ns=1480.9 l2_ratio=1.003 rust_ins=33022 makoto_ins=19292
+CASE get-miss/tables-60k n=512 rounds=36 fast=26 rust_ns=1795.4 makoto_ns=1192.3 ratio=1.506 cycle_ratio=1.505 rust_control=1.008 makoto_control=1.029 l1_ns=1301.3 l1_ratio=1.101 l2_ns=1212.4 l2_ratio=1.034 rust_ins=22507 makoto_ins=13858
+CASE get-uncached/tables-60k n=24 rounds=36 fast=22 rust_ns=42671.9 makoto_ns=31595.5 ratio=1.353 cycle_ratio=1.353 rust_control=1.003 makoto_control=0.995 l1_ns=33474.0 l1_ratio=1.061 l2_ns=34432.3 l2_ratio=1.090 rust_ins=401084 makoto_ins=227812
+CASE next/tables-60k n=512 rounds=36 fast=29 rust_ns=4323.7 makoto_ns=1793.7 ratio=2.414 cycle_ratio=2.412 rust_control=0.996 makoto_control=1.010 l1_ns=1847.1 l1_ratio=1.038 l2_ns=1815.3 l2_ratio=1.014 rust_ins=63058 makoto_ins=18659
+CASE previous/tables-60k n=512 rounds=36 fast=24 rust_ns=2210.0 makoto_ns=1550.5 ratio=1.439 cycle_ratio=1.439 rust_control=0.999 makoto_control=1.022 l1_ns=1779.2 l1_ratio=1.158 l2_ns=1700.4 l2_ratio=1.104 rust_ins=26668 makoto_ins=16735
+CASE ordinal-after/tables-60k n=512 rounds=36 fast=22 rust_ns=4203.6 makoto_ns=2907.4 ratio=1.441 cycle_ratio=1.440 rust_control=1.001 makoto_control=1.005 l1_ns=3210.9 l1_ratio=1.112 l2_ns=3005.4 l2_ratio=1.033 rust_ins=48281 makoto_ins=27477
+CASE leaf-after/tables-60k n=128 rounds=36 fast=36 rust_ns=13678.7 makoto_ns=6075.2 ratio=2.245 cycle_ratio=2.242 rust_control=1.007 makoto_control=0.989 l1_ns=7643.6 l1_ratio=1.256 l2_ns=7406.6 l2_ratio=1.221 rust_ins=191656 makoto_ins=58088
+CASE descend-100/tables-60k n=16 rounds=36 fast=36 rust_ns=9376.3 makoto_ns=8708.3 ratio=1.069 cycle_ratio=1.068 rust_control=0.996 makoto_control=1.003 l1_ns=6285.2 l1_ratio=0.731 l2_ns=6011.7 l2_ratio=0.695 rust_ins=131719 makoto_ins=123388
+CASE at-ordinal/tables-60k n=512 rounds=36 fast=35 rust_ns=3924.8 makoto_ns=2709.2 ratio=1.446 cycle_ratio=1.446 rust_control=0.999 makoto_control=1.009 l1_ns=3055.8 l1_ratio=1.133 l2_ns=2698.5 l2_ratio=0.991 rust_ins=42517 makoto_ins=21535
+CASE edit/tables-60k n=48 rounds=36 fast=36 rust_ns=91459.2 makoto_ns=85407.6 ratio=1.066 cycle_ratio=1.066 rust_control=0.997 makoto_control=1.002 l1_ns=80370.2 l1_ratio=0.942 l2_ns=81885.4 l2_ratio=0.965 rust_ins=656253 makoto_ins=571673
+TREE uuid-3k entries=3000 height=2 pages=16
+CASE get-hit/uuid-3k n=512 rounds=36 fast=36 rust_ns=1053.2 makoto_ns=704.1 ratio=1.497 cycle_ratio=1.496 rust_control=1.003 makoto_control=1.003 l1_ns=828.0 l1_ratio=1.179 l2_ns=794.0 l2_ratio=1.133 rust_ins=16118 makoto_ins=10306
+CASE get-miss/uuid-3k n=512 rounds=36 fast=36 rust_ns=1059.5 makoto_ns=694.7 ratio=1.531 cycle_ratio=1.530 rust_control=1.003 makoto_control=1.008 l1_ns=824.5 l1_ratio=1.191 l2_ns=781.6 l2_ratio=1.135 rust_ins=16348 makoto_ins=10331
+CASE get-uncached/uuid-3k n=24 rounds=36 fast=36 rust_ns=27171.9 makoto_ns=19071.2 ratio=1.430 cycle_ratio=1.430 rust_control=1.001 makoto_control=0.996 l1_ns=21079.9 l1_ratio=1.108 l2_ns=20558.1 l2_ratio=1.084 rust_ins=266788 makoto_ins=129954
+CASE next/uuid-3k n=512 rounds=36 fast=36 rust_ns=2682.6 makoto_ns=1241.5 ratio=2.160 cycle_ratio=2.161 rust_control=1.006 makoto_control=0.996 l1_ns=1330.9 l1_ratio=1.073 l2_ns=1287.3 l2_ratio=1.039 rust_ins=43844 makoto_ins=14907
+CASE previous/uuid-3k n=512 rounds=36 fast=36 rust_ns=1476.9 makoto_ns=1004.9 ratio=1.464 cycle_ratio=1.464 rust_control=1.001 makoto_control=1.012 l1_ns=1228.1 l1_ratio=1.223 l2_ns=1192.7 l2_ratio=1.189 rust_ins=20820 makoto_ins=13222
+CASE ordinal-after/uuid-3k n=512 rounds=36 fast=36 rust_ns=2109.7 makoto_ns=1766.7 ratio=1.207 cycle_ratio=1.205 rust_control=1.035 makoto_control=1.033 l1_ns=1946.5 l1_ratio=1.127 l2_ns=1925.1 l2_ratio=1.105 rust_ins=24940 makoto_ins=18825
+CASE leaf-after/uuid-3k n=128 rounds=36 fast=36 rust_ns=8629.9 makoto_ns=3784.0 ratio=2.280 cycle_ratio=2.279 rust_control=1.003 makoto_control=1.017 l1_ns=4683.9 l1_ratio=1.228 l2_ns=4524.4 l2_ratio=1.192 rust_ins=133131 makoto_ins=39418
+CASE descend-100/uuid-3k n=16 rounds=36 fast=36 rust_ns=7141.9 makoto_ns=7019.5 ratio=1.033 cycle_ratio=1.033 rust_control=1.005 makoto_control=0.994 l1_ns=5449.2 l1_ratio=0.787 l2_ns=5289.1 l2_ratio=0.748 rust_ins=125086 makoto_ins=120255
+CASE at-ordinal/uuid-3k n=512 rounds=36 fast=36 rust_ns=1881.3 makoto_ns=1665.6 ratio=1.141 cycle_ratio=1.140 rust_control=1.030 makoto_control=1.053 l1_ns=1824.3 l1_ratio=1.077 l2_ns=1684.6 l2_ratio=1.016 rust_ins=20947 makoto_ins=14505
+CASE edit/uuid-3k n=48 rounds=36 fast=36 rust_ns=60291.7 makoto_ns=56645.0 ratio=1.049 cycle_ratio=1.049 rust_control=1.004 makoto_control=0.995 l1_ns=54379.8 l1_ratio=0.959 l2_ns=55159.3 l2_ratio=0.970 rust_ins=439725 makoto_ins=386825
+exit 0
+ 2:51  up 6 days, 16:43, 5 users, load averages: 60.15 60.78 85.63
+Thu Dec 24 02:51:37 JST 2026
+##### own established reads process 4
+Thu Dec 24 02:51:55 JST 2026
+ 2:51  up 6 days, 16:43, 5 users, load averages: 61.84 61.12 85.31
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN reads seed=4 variants=off,on,off2,on2,l1,l2
+TREE counter-300k entries=300000 height=3 pages=1223
+CASE get-hit/counter-300k n=512 rounds=36 fast=16 rust_ns=2144.4 makoto_ns=1509.9 ratio=1.461 cycle_ratio=1.462 rust_control=0.983 makoto_control=0.998 l1_ns=1811.8 l1_ratio=1.223 l2_ns=1754.0 l2_ratio=1.183 rust_ins=25464 makoto_ins=16273
+CASE get-miss/counter-300k n=512 rounds=36 fast=17 rust_ns=2164.1 makoto_ns=1481.3 ratio=1.454 cycle_ratio=1.454 rust_control=0.979 makoto_control=1.003 l1_ns=1819.6 l1_ratio=1.251 l2_ns=1764.5 l2_ratio=1.224 rust_ins=25654 makoto_ins=16272
+CASE get-uncached/counter-300k n=24 rounds=36 fast=21 rust_ns=42366.3 makoto_ns=29709.2 ratio=1.427 cycle_ratio=1.426 rust_control=0.993 makoto_control=1.001 l1_ns=34124.1 l1_ratio=1.147 l2_ns=32809.0 l2_ratio=1.106 rust_ins=406390 makoto_ins=211741
+CASE next/counter-300k n=512 rounds=36 fast=22 rust_ns=4800.8 makoto_ns=2065.9 ratio=2.333 cycle_ratio=2.334 rust_control=0.997 makoto_control=1.004 l1_ns=2330.1 l1_ratio=1.149 l2_ns=2209.2 l2_ratio=1.079 rust_ins=71655 makoto_ins=21233
+CASE previous/counter-300k n=512 rounds=36 fast=22 rust_ns=2702.8 makoto_ns=1803.0 ratio=1.478 cycle_ratio=1.477 rust_control=1.021 makoto_control=0.999 l1_ns=2420.4 l1_ratio=1.314 l2_ns=2292.2 l2_ratio=1.258 rust_ins=31154 makoto_ins=19141
+CASE ordinal-after/counter-300k n=512 rounds=36 fast=15 rust_ns=4687.9 makoto_ns=3321.1 ratio=1.415 cycle_ratio=1.416 rust_control=1.016 makoto_control=1.000 l1_ns=4096.0 l1_ratio=1.279 l2_ns=3565.0 l2_ratio=1.090 rust_ins=53194 makoto_ins=30301
+CASE leaf-after/counter-300k n=128 rounds=36 fast=20 rust_ns=14897.1 makoto_ns=6276.0 ratio=2.340 cycle_ratio=2.335 rust_control=1.006 makoto_control=1.008 l1_ns=7465.5 l1_ratio=1.191 l2_ns=7324.1 l2_ratio=1.161 rust_ins=210996 makoto_ins=56206
+CASE descend-100/counter-300k n=16 rounds=36 fast=31 rust_ns=9213.5 makoto_ns=8460.9 ratio=1.079 cycle_ratio=1.080 rust_control=1.005 makoto_control=0.993 l1_ns=7451.8 l1_ratio=0.871 l2_ns=7148.4 l2_ratio=0.834 rust_ins=137568 makoto_ins=128688
+CASE at-ordinal/counter-300k n=512 rounds=36 fast=15 rust_ns=3944.3 makoto_ns=3073.2 ratio=1.317 cycle_ratio=1.319 rust_control=0.994 makoto_control=0.989 l1_ns=3470.3 l1_ratio=1.096 l2_ns=3094.0 l2_ratio=1.001 rust_ins=42652 makoto_ins=22144
+CASE edit/counter-300k n=48 rounds=36 fast=9 rust_ns=95367.2 makoto_ns=86944.4 ratio=1.102 cycle_ratio=1.102 rust_control=1.005 makoto_control=1.001 l1_ns=86355.0 l1_ratio=0.997 l2_ns=88471.4 l2_ratio=1.022 rust_ins=725621 makoto_ins=638929
+TREE path-100k entries=100000 height=3 pages=569
+CASE get-hit/path-100k n=512 rounds=36 fast=31 rust_ns=2074.8 makoto_ns=1381.4 ratio=1.515 cycle_ratio=1.515 rust_control=0.996 makoto_control=0.991 l1_ns=1633.7 l1_ratio=1.196 l2_ns=1573.8 l2_ratio=1.147 rust_ins=22397 makoto_ins=14445
+CASE get-miss/path-100k n=512 rounds=36 fast=36 rust_ns=1924.7 makoto_ns=1189.1 ratio=1.599 cycle_ratio=1.598 rust_control=0.996 makoto_control=1.004 l1_ns=1464.5 l1_ratio=1.218 l2_ns=1365.0 l2_ratio=1.151 rust_ins=22546 makoto_ins=14449
+CASE get-uncached/path-100k n=24 rounds=36 fast=36 rust_ns=40902.8 makoto_ns=28125.0 ratio=1.455 cycle_ratio=1.454 rust_control=1.001 makoto_control=1.000 l1_ns=32339.4 l1_ratio=1.149 l2_ns=30644.1 l2_ratio=1.091 rust_ins=365410 makoto_ins=187265
+CASE next/path-100k n=512 rounds=36 fast=36 rust_ns=4440.9 makoto_ns=1738.3 ratio=2.544 cycle_ratio=2.544 rust_control=0.993 makoto_control=0.999 l1_ns=1911.2 l1_ratio=1.097 l2_ns=1806.9 l2_ratio=1.044 rust_ins=60121 makoto_ins=19514
+CASE previous/path-100k n=512 rounds=36 fast=36 rust_ns=2565.6 makoto_ns=1663.5 ratio=1.549 cycle_ratio=1.548 rust_control=1.025 makoto_control=1.023 l1_ns=2099.0 l1_ratio=1.275 l2_ns=2045.3 l2_ratio=1.229 rust_ins=27821 makoto_ins=17334
+CASE ordinal-after/path-100k n=512 rounds=36 fast=36 rust_ns=4600.4 makoto_ns=3113.4 ratio=1.484 cycle_ratio=1.485 rust_control=1.039 makoto_control=1.006 l1_ns=3722.3 l1_ratio=1.195 l2_ns=3313.9 l2_ratio=1.087 rust_ins=47419 makoto_ins=27929
+CASE leaf-after/path-100k n=128 rounds=36 fast=36 rust_ns=13966.3 makoto_ns=5971.8 ratio=2.308 cycle_ratio=2.305 rust_control=0.998 makoto_control=0.997 l1_ns=6975.9 l1_ratio=1.179 l2_ns=6731.3 l2_ratio=1.133 rust_ins=174177 makoto_ins=52514
+CASE descend-100/path-100k n=16 rounds=36 fast=36 rust_ns=10248.7 makoto_ns=9507.8 ratio=1.077 cycle_ratio=1.080 rust_control=1.001 makoto_control=0.994 l1_ns=7394.6 l1_ratio=0.774 l2_ns=6971.3 l2_ratio=0.741 rust_ins=134268 makoto_ins=125730
+CASE at-ordinal/path-100k n=512 rounds=36 fast=36 rust_ns=3746.9 makoto_ns=2859.1 ratio=1.312 cycle_ratio=1.312 rust_control=1.003 makoto_control=0.990 l1_ns=3118.3 l1_ratio=1.088 l2_ns=2803.1 l2_ratio=0.967 rust_ins=37917 makoto_ins=21464
+CASE edit/path-100k n=48 rounds=36 fast=36 rust_ns=94510.4 makoto_ns=88459.6 ratio=1.078 cycle_ratio=1.078 rust_control=0.994 makoto_control=0.994 l1_ns=83684.0 l1_ratio=0.960 l2_ns=84661.5 l2_ratio=0.975 rust_ins=638973 makoto_ins=555279
+TREE tables-60k entries=60001 height=3 pages=282
+CASE get-hit/tables-60k n=512 rounds=36 fast=36 rust_ns=2490.3 makoto_ns=1470.6 ratio=1.693 cycle_ratio=1.692 rust_control=1.026 makoto_control=0.994 l1_ns=1551.0 l1_ratio=1.046 l2_ns=1427.7 l2_ratio=0.976 rust_ins=33805 makoto_ins=19530
+CASE get-miss/tables-60k n=512 rounds=36 fast=36 rust_ns=1747.1 makoto_ns=1130.1 ratio=1.548 cycle_ratio=1.547 rust_control=0.994 makoto_control=0.994 l1_ns=1194.6 l1_ratio=1.066 l2_ns=1118.7 l2_ratio=0.994 rust_ins=23008 makoto_ins=14004
+CASE get-uncached/tables-60k n=24 rounds=36 fast=36 rust_ns=42609.4 makoto_ns=31496.5 ratio=1.359 cycle_ratio=1.358 rust_control=1.000 makoto_control=1.003 l1_ns=33666.7 l1_ratio=1.069 l2_ns=34672.8 l2_ratio=1.103 rust_ins=401101 makoto_ins=233224
+CASE next/tables-60k n=512 rounds=36 fast=36 rust_ns=4456.6 makoto_ns=1867.1 ratio=2.378 cycle_ratio=2.377 rust_control=1.009 makoto_control=0.980 l1_ns=1916.3 l1_ratio=1.012 l2_ns=1798.3 l2_ratio=0.963 rust_ins=64381 makoto_ins=19011
+CASE previous/tables-60k n=512 rounds=36 fast=36 rust_ns=2286.1 makoto_ns=1607.7 ratio=1.452 cycle_ratio=1.451 rust_control=1.001 makoto_control=0.976 l1_ns=1836.8 l1_ratio=1.143 l2_ns=1752.2 l2_ratio=1.111 rust_ins=27203 makoto_ins=16890
+CASE ordinal-after/tables-60k n=512 rounds=36 fast=36 rust_ns=4211.2 makoto_ns=3025.0 ratio=1.425 cycle_ratio=1.425 rust_control=1.025 makoto_control=0.990 l1_ns=3197.9 l1_ratio=1.079 l2_ns=2978.6 l2_ratio=1.003 rust_ins=49347 makoto_ins=27845
+CASE leaf-after/tables-60k n=128 rounds=36 fast=36 rust_ns=13962.6 makoto_ns=6006.2 ratio=2.292 cycle_ratio=2.291 rust_control=1.009 makoto_control=1.001 l1_ns=7689.0 l1_ratio=1.272 l2_ns=7422.9 l2_ratio=1.221 rust_ins=196391 makoto_ins=58558
+CASE descend-100/tables-60k n=16 rounds=36 fast=36 rust_ns=9274.8 makoto_ns=8661.5 ratio=1.078 cycle_ratio=1.077 rust_control=1.002 makoto_control=0.991 l1_ns=6207.0 l1_ratio=0.724 l2_ns=5873.7 l2_ratio=0.683 rust_ins=133652 makoto_ins=124297
+CASE at-ordinal/tables-60k n=512 rounds=36 fast=36 rust_ns=3913.9 makoto_ns=2660.9 ratio=1.479 cycle_ratio=1.479 rust_control=1.004 makoto_control=1.003 l1_ns=3045.6 l1_ratio=1.134 l2_ns=2705.3 l2_ratio=1.019 rust_ins=43864 makoto_ins=21782
+CASE edit/tables-60k n=48 rounds=36 fast=36 rust_ns=90313.8 makoto_ns=85515.2 ratio=1.072 cycle_ratio=1.072 rust_control=0.994 makoto_control=1.003 l1_ns=82077.7 l1_ratio=0.961 l2_ns=81796.4 l2_ratio=0.968 rust_ins=660908 makoto_ins=575822
+TREE uuid-3k entries=3000 height=2 pages=16
+CASE get-hit/uuid-3k n=512 rounds=36 fast=36 rust_ns=1083.9 makoto_ns=722.0 ratio=1.511 cycle_ratio=1.510 rust_control=1.008 makoto_control=1.011 l1_ns=844.8 l1_ratio=1.181 l2_ns=807.2 l2_ratio=1.141 rust_ins=16419 makoto_ins=10473
+CASE get-miss/uuid-3k n=512 rounds=36 fast=36 rust_ns=1075.3 makoto_ns=707.6 ratio=1.512 cycle_ratio=1.511 rust_control=1.008 makoto_control=1.001 l1_ns=836.5 l1_ratio=1.184 l2_ns=800.4 l2_ratio=1.129 rust_ins=16589 makoto_ins=10462
+CASE get-uncached/uuid-3k n=24 rounds=36 fast=36 rust_ns=27377.6 makoto_ns=19217.0 ratio=1.433 cycle_ratio=1.432 rust_control=1.001 makoto_control=0.999 l1_ns=21293.4 l1_ratio=1.116 l2_ns=20763.9 l2_ratio=1.084 rust_ins=267726 makoto_ins=131747
+CASE next/uuid-3k n=512 rounds=36 fast=36 rust_ns=2759.8 makoto_ns=1282.5 ratio=2.158 cycle_ratio=2.157 rust_control=1.013 makoto_control=1.011 l1_ns=1397.7 l1_ratio=1.079 l2_ns=1321.3 l2_ratio=1.037 rust_ins=44296 makoto_ins=15102
+CASE previous/uuid-3k n=512 rounds=36 fast=32 rust_ns=1487.3 makoto_ns=1015.7 ratio=1.447 cycle_ratio=1.446 rust_control=1.001 makoto_control=1.010 l1_ns=1247.8 l1_ratio=1.223 l2_ns=1229.5 l2_ratio=1.190 rust_ins=21124 makoto_ins=13363
+CASE ordinal-after/uuid-3k n=512 rounds=36 fast=20 rust_ns=2254.2 makoto_ns=1880.7 ratio=1.207 cycle_ratio=1.207 rust_control=0.993 makoto_control=0.980 l1_ns=2100.0 l1_ratio=1.138 l2_ns=2121.4 l2_ratio=1.132 rust_ins=25221 makoto_ins=18959
+CASE leaf-after/uuid-3k n=128 rounds=36 fast=23 rust_ns=8823.2 makoto_ns=4108.4 ratio=2.150 cycle_ratio=2.148 rust_control=1.006 makoto_control=0.987 l1_ns=4930.7 l1_ratio=1.211 l2_ns=4840.2 l2_ratio=1.182 rust_ins=133737 makoto_ins=39739
+CASE descend-100/uuid-3k n=16 rounds=36 fast=21 rust_ns=6893.2 makoto_ns=6677.1 ratio=1.033 cycle_ratio=1.032 rust_control=1.010 makoto_control=1.000 l1_ns=5395.8 l1_ratio=0.797 l2_ns=5187.5 l2_ratio=0.759 rust_ins=122464 makoto_ins=118098
+CASE at-ordinal/uuid-3k n=512 rounds=36 fast=19 rust_ns=2004.4 makoto_ns=1745.7 ratio=1.157 cycle_ratio=1.157 rust_control=1.013 makoto_control=0.985 l1_ns=1900.2 l1_ratio=1.090 l2_ns=1845.5 l2_ratio=1.020 rust_ins=21214 makoto_ins=14532
+CASE edit/uuid-3k n=48 rounds=36 fast=8 rust_ns=61232.2 makoto_ns=57370.2 ratio=1.056 cycle_ratio=1.056 rust_control=0.975 makoto_control=0.990 l1_ns=54895.8 l1_ratio=0.954 l2_ns=54424.5 l2_ratio=0.964 rust_ins=447593 makoto_ins=392102
+exit 0
+ 2:52  up 6 days, 16:44, 5 users, load averages: 55.80 59.82 84.15
+Thu Dec 24 02:52:19 JST 2026
+##### own established reads process 5
+Thu Dec 24 02:52:36 JST 2026
+ 2:52  up 6 days, 16:44, 5 users, load averages: 52.89 59.06 83.45
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN reads seed=5 variants=off,on,off2,on2,l1,l2
+TREE counter-300k entries=300000 height=3 pages=1225
+CASE get-hit/counter-300k n=512 rounds=36 fast=36 rust_ns=2273.6 makoto_ns=1551.3 ratio=1.458 cycle_ratio=1.458 rust_control=1.014 makoto_control=1.003 l1_ns=1826.6 l1_ratio=1.195 l2_ns=1784.6 l2_ratio=1.193 rust_ins=25746 makoto_ins=16487
+CASE get-miss/counter-300k n=512 rounds=36 fast=36 rust_ns=2330.8 makoto_ns=1559.2 ratio=1.467 cycle_ratio=1.467 rust_control=1.001 makoto_control=1.043 l1_ns=1933.9 l1_ratio=1.250 l2_ns=1825.9 l2_ratio=1.161 rust_ins=25905 makoto_ins=16474
+CASE get-uncached/counter-300k n=24 rounds=36 fast=36 rust_ns=42351.6 makoto_ns=29784.7 ratio=1.421 cycle_ratio=1.422 rust_control=1.006 makoto_control=1.002 l1_ns=34189.2 l1_ratio=1.143 l2_ns=33181.4 l2_ratio=1.106 rust_ins=407054 makoto_ins=216338
+CASE next/counter-300k n=512 rounds=36 fast=36 rust_ns=4878.1 makoto_ns=2036.6 ratio=2.415 cycle_ratio=2.413 rust_control=1.019 makoto_control=1.027 l1_ns=2299.5 l1_ratio=1.148 l2_ns=2221.2 l2_ratio=1.106 rust_ins=73374 makoto_ins=21352
+CASE previous/counter-300k n=512 rounds=36 fast=36 rust_ns=2783.7 makoto_ns=1868.3 ratio=1.507 cycle_ratio=1.506 rust_control=0.987 makoto_control=0.994 l1_ns=2433.5 l1_ratio=1.324 l2_ns=2355.0 l2_ratio=1.265 rust_ins=31661 makoto_ins=19325
+CASE ordinal-after/counter-300k n=512 rounds=36 fast=29 rust_ns=4821.8 makoto_ns=3280.7 ratio=1.453 cycle_ratio=1.453 rust_control=0.993 makoto_control=1.003 l1_ns=4253.7 l1_ratio=1.301 l2_ns=3685.4 l2_ratio=1.122 rust_ins=55278 makoto_ins=30645
+CASE leaf-after/counter-300k n=128 rounds=36 fast=21 rust_ns=14986.7 makoto_ns=6313.8 ratio=2.382 cycle_ratio=2.381 rust_control=1.000 makoto_control=1.019 l1_ns=7721.4 l1_ratio=1.229 l2_ns=7515.9 l2_ratio=1.185 rust_ins=214087 makoto_ins=56204
+CASE descend-100/counter-300k n=16 rounds=36 fast=30 rust_ns=9613.3 makoto_ns=8933.6 ratio=1.084 cycle_ratio=1.083 rust_control=1.001 makoto_control=1.006 l1_ns=7919.3 l1_ratio=0.885 l2_ns=7578.1 l2_ratio=0.845 rust_ins=138873 makoto_ins=130709
+CASE at-ordinal/counter-300k n=512 rounds=36 fast=36 rust_ns=4019.5 makoto_ns=3050.8 ratio=1.335 cycle_ratio=1.335 rust_control=0.988 makoto_control=0.988 l1_ns=3513.8 l1_ratio=1.156 l2_ns=3010.3 l2_ratio=0.985 rust_ins=43700 makoto_ins=22331
+CASE edit/counter-300k n=48 rounds=36 fast=33 rust_ns=99059.0 makoto_ns=92398.4 ratio=1.057 cycle_ratio=1.058 rust_control=0.982 makoto_control=1.015 l1_ns=88052.9 l1_ratio=0.945 l2_ns=89806.4 l2_ratio=0.977 rust_ins=737530 makoto_ins=653373
+TREE path-100k entries=100000 height=3 pages=579
+CASE get-hit/path-100k n=512 rounds=36 fast=29 rust_ns=2043.7 makoto_ns=1364.6 ratio=1.520 cycle_ratio=1.520 rust_control=1.011 makoto_control=0.994 l1_ns=1577.1 l1_ratio=1.180 l2_ns=1508.9 l2_ratio=1.131 rust_ins=22200 makoto_ins=14317
+CASE get-miss/path-100k n=512 rounds=36 fast=36 rust_ns=2098.6 makoto_ns=1292.0 ratio=1.583 cycle_ratio=1.583 rust_control=0.988 makoto_control=1.012 l1_ns=1610.9 l1_ratio=1.218 l2_ns=1527.5 l2_ratio=1.164 rust_ins=22468 makoto_ins=14382
+CASE get-uncached/path-100k n=24 rounds=36 fast=36 rust_ns=41803.0 makoto_ns=28746.5 ratio=1.445 cycle_ratio=1.444 rust_control=1.010 makoto_control=0.997 l1_ns=32908.9 l1_ratio=1.143 l2_ns=31278.7 l2_ratio=1.085 rust_ins=365343 makoto_ins=185317
+CASE next/path-100k n=512 rounds=36 fast=36 rust_ns=4623.3 makoto_ns=1995.6 ratio=2.302 cycle_ratio=2.301 rust_control=1.001 makoto_control=0.988 l1_ns=2159.6 l1_ratio=1.078 l2_ns=2107.3 l2_ratio=1.046 rust_ins=59110 makoto_ins=19521
+CASE previous/path-100k n=512 rounds=36 fast=36 rust_ns=2457.7 makoto_ns=1560.7 ratio=1.586 cycle_ratio=1.586 rust_control=0.990 makoto_control=0.993 l1_ns=1956.0 l1_ratio=1.289 l2_ns=1931.5 l2_ratio=1.240 rust_ins=27671 makoto_ins=17299
+CASE ordinal-after/path-100k n=512 rounds=36 fast=36 rust_ns=4479.0 makoto_ns=3004.3 ratio=1.489 cycle_ratio=1.489 rust_control=1.026 makoto_control=1.004 l1_ns=3615.8 l1_ratio=1.207 l2_ns=3259.9 l2_ratio=1.081 rust_ins=46940 makoto_ins=27765
+CASE leaf-after/path-100k n=128 rounds=36 fast=36 rust_ns=13535.2 makoto_ns=5928.5 ratio=2.257 cycle_ratio=2.256 rust_control=1.005 makoto_control=1.000 l1_ns=6791.8 l1_ratio=1.152 l2_ns=6620.6 l2_ratio=1.118 rust_ins=170660 makoto_ins=52158
+CASE descend-100/path-100k n=16 rounds=36 fast=29 rust_ns=10171.9 makoto_ns=9319.0 ratio=1.080 cycle_ratio=1.080 rust_control=0.999 makoto_control=0.997 l1_ns=7135.4 l1_ratio=0.768 l2_ns=6854.2 l2_ratio=0.742 rust_ins=133587 makoto_ins=124969
+CASE at-ordinal/path-100k n=512 rounds=36 fast=14 rust_ns=3691.8 makoto_ns=2861.8 ratio=1.294 cycle_ratio=1.295 rust_control=0.988 makoto_control=0.971 l1_ns=3039.8 l1_ratio=1.049 l2_ns=2808.8 l2_ratio=0.986 rust_ins=37287 makoto_ins=21418
+CASE edit/path-100k n=48 rounds=36 fast=21 rust_ns=94152.4 makoto_ns=88085.9 ratio=1.073 cycle_ratio=1.073 rust_control=0.994 makoto_control=0.991 l1_ns=84276.0 l1_ratio=0.952 l2_ns=86003.5 l2_ratio=0.974 rust_ins=634822 makoto_ins=552318
+TREE tables-60k entries=60001 height=3 pages=280
+CASE get-hit/tables-60k n=512 rounds=36 fast=36 rust_ns=2449.8 makoto_ns=1453.4 ratio=1.675 cycle_ratio=1.674 rust_control=1.012 makoto_control=0.993 l1_ns=1549.0 l1_ratio=1.062 l2_ns=1453.3 l2_ratio=0.980 rust_ins=33399 makoto_ins=19553
+CASE get-miss/tables-60k n=512 rounds=36 fast=16 rust_ns=1880.6 makoto_ns=1270.8 ratio=1.510 cycle_ratio=1.508 rust_control=0.986 makoto_control=1.017 l1_ns=1384.7 l1_ratio=1.109 l2_ns=1275.8 l2_ratio=1.030 rust_ins=22646 makoto_ins=13929
+CASE get-uncached/tables-60k n=24 rounds=36 fast=20 rust_ns=42559.0 makoto_ns=31686.6 ratio=1.339 cycle_ratio=1.339 rust_control=1.007 makoto_control=0.997 l1_ns=33515.6 l1_ratio=1.057 l2_ns=34622.4 l2_ratio=1.092 rust_ins=400001 makoto_ins=230685
+CASE next/tables-60k n=512 rounds=36 fast=22 rust_ns=4326.3 makoto_ns=1858.9 ratio=2.341 cycle_ratio=2.340 rust_control=1.018 makoto_control=0.994 l1_ns=1888.0 l1_ratio=1.021 l2_ns=1824.4 l2_ratio=0.985 rust_ins=63622 makoto_ins=18869
+CASE previous/tables-60k n=512 rounds=36 fast=36 rust_ns=2222.1 makoto_ns=1585.3 ratio=1.441 cycle_ratio=1.440 rust_control=1.001 makoto_control=1.002 l1_ns=1845.5 l1_ratio=1.146 l2_ns=1751.1 l2_ratio=1.093 rust_ins=26802 makoto_ins=16832
+CASE ordinal-after/tables-60k n=512 rounds=36 fast=36 rust_ns=4219.4 makoto_ns=2979.4 ratio=1.437 cycle_ratio=1.437 rust_control=1.008 makoto_control=1.000 l1_ns=3294.6 l1_ratio=1.088 l2_ns=3137.5 l2_ratio=1.028 rust_ins=48923 makoto_ins=27724
+CASE leaf-after/tables-60k n=128 rounds=36 fast=36 rust_ns=13798.2 makoto_ns=6220.2 ratio=2.240 cycle_ratio=2.239 rust_control=1.003 makoto_control=1.018 l1_ns=7965.3 l1_ratio=1.275 l2_ns=7602.7 l2_ratio=1.230 rust_ins=192194 makoto_ins=58733
+CASE descend-100/tables-60k n=16 rounds=36 fast=35 rust_ns=9027.3 makoto_ns=8362.0 ratio=1.073 cycle_ratio=1.073 rust_control=1.000 makoto_control=0.995 l1_ns=6125.0 l1_ratio=0.722 l2_ns=5785.2 l2_ratio=0.683 rust_ins=131448 makoto_ins=123484
+CASE at-ordinal/tables-60k n=512 rounds=36 fast=11 rust_ns=3839.3 makoto_ns=2620.8 ratio=1.466 cycle_ratio=1.465 rust_control=0.981 makoto_control=1.018 l1_ns=2957.6 l1_ratio=1.154 l2_ns=2629.2 l2_ratio=0.993 rust_ins=42844 makoto_ins=21664
+CASE edit/tables-60k n=48 rounds=36 fast=5 rust_ns=89219.6 makoto_ns=85801.6 ratio=1.059 cycle_ratio=1.059 rust_control=1.005 makoto_control=0.988 l1_ns=80326.4 l1_ratio=0.952 l2_ns=80974.8 l2_ratio=0.955 rust_ins=659748 makoto_ins=574784
+TREE uuid-3k entries=3000 height=2 pages=16
+CASE get-hit/uuid-3k n=512 rounds=36 fast=28 rust_ns=1056.6 makoto_ns=691.2 ratio=1.514 cycle_ratio=1.514 rust_control=1.004 makoto_control=1.012 l1_ns=821.0 l1_ratio=1.185 l2_ns=784.7 l2_ratio=1.131 rust_ins=16234 makoto_ins=10359
+CASE get-miss/uuid-3k n=512 rounds=36 fast=27 rust_ns=1050.7 makoto_ns=689.8 ratio=1.531 cycle_ratio=1.530 rust_control=1.007 makoto_control=1.017 l1_ns=810.6 l1_ratio=1.192 l2_ns=775.9 l2_ratio=1.135 rust_ins=16389 makoto_ins=10362
+CASE get-uncached/uuid-3k n=24 rounds=36 fast=23 rust_ns=27187.5 makoto_ns=19073.8 ratio=1.426 cycle_ratio=1.425 rust_control=1.003 makoto_control=0.995 l1_ns=21180.5 l1_ratio=1.106 l2_ns=20647.6 l2_ratio=1.084 rust_ins=267606 makoto_ins=130851
+CASE next/uuid-3k n=512 rounds=36 fast=23 rust_ns=2741.7 makoto_ns=1254.5 ratio=2.169 cycle_ratio=2.169 rust_control=1.003 makoto_control=0.986 l1_ns=1345.9 l1_ratio=1.064 l2_ns=1308.8 l2_ratio=1.037 rust_ins=44266 makoto_ins=14958
+CASE previous/uuid-3k n=512 rounds=36 fast=36 rust_ns=1472.5 makoto_ns=1006.8 ratio=1.469 cycle_ratio=1.468 rust_control=1.000 makoto_control=1.008 l1_ns=1236.5 l1_ratio=1.236 l2_ns=1198.2 l2_ratio=1.196 rust_ins=20981 makoto_ins=13288
+CASE ordinal-after/uuid-3k n=512 rounds=36 fast=36 rust_ns=2026.3 makoto_ns=1678.7 ratio=1.194 cycle_ratio=1.194 rust_control=1.061 makoto_control=1.062 l1_ns=1881.8 l1_ratio=1.125 l2_ns=1851.2 l2_ratio=1.085 rust_ins=25062 makoto_ins=18910
+CASE leaf-after/uuid-3k n=128 rounds=36 fast=36 rust_ns=8752.6 makoto_ns=3829.3 ratio=2.285 cycle_ratio=2.287 rust_control=0.998 makoto_control=1.034 l1_ns=4719.4 l1_ratio=1.246 l2_ns=4571.9 l2_ratio=1.188 rust_ins=133597 makoto_ins=39449
+CASE descend-100/uuid-3k n=16 rounds=36 fast=36 rust_ns=7291.7 makoto_ns=6951.8 ratio=1.030 cycle_ratio=1.030 rust_control=1.007 makoto_control=0.999 l1_ns=5539.0 l1_ratio=0.788 l2_ns=5282.6 l2_ratio=0.750 rust_ins=125789 makoto_ins=122600
+CASE at-ordinal/uuid-3k n=512 rounds=36 fast=36 rust_ns=1810.7 makoto_ns=1585.4 ratio=1.142 cycle_ratio=1.142 rust_control=1.040 makoto_control=1.035 l1_ns=1648.5 l1_ratio=1.031 l2_ns=1597.3 l2_ratio=1.009 rust_ins=21081 makoto_ins=14506
+CASE edit/uuid-3k n=48 rounds=36 fast=36 rust_ns=61375.9 makoto_ns=57886.3 ratio=1.046 cycle_ratio=1.046 rust_control=0.999 makoto_control=0.982 l1_ns=55813.8 l1_ratio=0.959 l2_ns=55421.0 l2_ratio=0.961 rust_ins=445488 makoto_ins=392935
+exit 0
+ 2:52  up 6 days, 16:44, 5 users, load averages: 49.76 57.94 82.48
+Thu Dec 24 02:52:56 JST 2026
+##### own established reads process 6
+Thu Dec 24 02:53:12 JST 2026
+ 2:53  up 6 days, 16:45, 5 users, load averages: 48.63 57.08 81.60
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN reads seed=6 variants=off,on,off2,on2,l1,l2
+TREE counter-300k entries=300000 height=3 pages=1230
+CASE get-hit/counter-300k n=512 rounds=36 fast=19 rust_ns=2081.3 makoto_ns=1439.0 ratio=1.462 cycle_ratio=1.461 rust_control=1.009 makoto_control=1.018 l1_ns=1715.3 l1_ratio=1.203 l2_ns=1642.2 l2_ratio=1.156 rust_ins=25288 makoto_ins=16167
+CASE get-miss/counter-300k n=512 rounds=36 fast=18 rust_ns=2061.0 makoto_ns=1405.6 ratio=1.459 cycle_ratio=1.458 rust_control=0.997 makoto_control=0.999 l1_ns=1715.4 l1_ratio=1.209 l2_ns=1665.6 l2_ratio=1.175 rust_ins=25501 makoto_ins=16229
+CASE get-uncached/counter-300k n=24 rounds=36 fast=22 rust_ns=41953.1 makoto_ns=29458.3 ratio=1.434 cycle_ratio=1.434 rust_control=1.001 makoto_control=1.002 l1_ns=33661.5 l1_ratio=1.141 l2_ns=32734.4 l2_ratio=1.110 rust_ins=405256 makoto_ins=212181
+CASE next/counter-300k n=512 rounds=36 fast=12 rust_ns=4714.9 makoto_ns=2004.6 ratio=2.341 cycle_ratio=2.337 rust_control=0.997 makoto_control=0.998 l1_ns=2235.3 l1_ratio=1.107 l2_ns=2168.0 l2_ratio=1.089 rust_ins=71729 makoto_ins=21150
+CASE previous/counter-300k n=512 rounds=36 fast=17 rust_ns=2628.7 makoto_ns=1755.2 ratio=1.510 cycle_ratio=1.510 rust_control=1.009 makoto_control=1.011 l1_ns=2300.6 l1_ratio=1.316 l2_ns=2236.6 l2_ratio=1.280 rust_ins=31095 makoto_ins=19076
+CASE ordinal-after/counter-300k n=512 rounds=36 fast=7 rust_ns=4514.8 makoto_ns=3148.0 ratio=1.437 cycle_ratio=1.436 rust_control=1.014 makoto_control=0.995 l1_ns=3994.4 l1_ratio=1.266 l2_ns=3493.5 l2_ratio=1.113 rust_ins=53447 makoto_ins=30270
+CASE leaf-after/counter-300k n=128 rounds=36 fast=16 rust_ns=14437.2 makoto_ns=5894.2 ratio=2.447 cycle_ratio=2.446 rust_control=1.003 makoto_control=0.985 l1_ns=7251.0 l1_ratio=1.211 l2_ns=7074.5 l2_ratio=1.200 rust_ins=211835 makoto_ins=55812
+CASE descend-100/counter-300k n=16 rounds=36 fast=30 rust_ns=9385.4 makoto_ns=8705.7 ratio=1.088 cycle_ratio=1.087 rust_control=1.006 makoto_control=0.995 l1_ns=7645.9 l1_ratio=0.876 l2_ns=7260.4 l2_ratio=0.838 rust_ins=142544 makoto_ins=133767
+CASE at-ordinal/counter-300k n=512 rounds=36 fast=12 rust_ns=3786.3 makoto_ns=2903.6 ratio=1.316 cycle_ratio=1.317 rust_control=1.033 makoto_control=1.004 l1_ns=3291.4 l1_ratio=1.141 l2_ns=2926.8 l2_ratio=1.003 rust_ins=42719 makoto_ins=22143
+CASE edit/counter-300k n=48 rounds=36 fast=3 rust_ns=95825.1 makoto_ns=89201.4 ratio=1.104 cycle_ratio=1.104 rust_control=1.001 makoto_control=1.010 l1_ns=86503.9 l1_ratio=0.976 l2_ns=88011.3 l2_ratio=0.994 rust_ins=727056 makoto_ins=640789
+TREE path-100k entries=100000 height=3 pages=578
+CASE get-hit/path-100k n=512 rounds=36 fast=24 rust_ns=2017.7 makoto_ns=1300.0 ratio=1.546 cycle_ratio=1.545 rust_control=1.011 makoto_control=1.017 l1_ns=1562.4 l1_ratio=1.201 l2_ns=1464.5 l2_ratio=1.151 rust_ins=22006 makoto_ins=14236
+CASE get-miss/path-100k n=512 rounds=36 fast=22 rust_ns=2058.5 makoto_ns=1317.1 ratio=1.554 cycle_ratio=1.554 rust_control=1.011 makoto_control=0.996 l1_ns=1561.0 l1_ratio=1.178 l2_ns=1534.5 l2_ratio=1.135 rust_ins=22326 makoto_ins=14328
+CASE get-uncached/path-100k n=24 rounds=36 fast=20 rust_ns=41663.2 makoto_ns=28631.9 ratio=1.458 cycle_ratio=1.458 rust_control=1.000 makoto_control=1.002 l1_ns=32739.6 l1_ratio=1.151 l2_ns=31298.6 l2_ratio=1.093 rust_ins=365407 makoto_ins=184561
+CASE next/path-100k n=512 rounds=36 fast=16 rust_ns=4427.9 makoto_ns=1943.0 ratio=2.315 cycle_ratio=2.314 rust_control=1.006 makoto_control=1.013 l1_ns=2130.9 l1_ratio=1.097 l2_ns=2034.2 l2_ratio=1.082 rust_ins=58101 makoto_ins=19297
+CASE previous/path-100k n=512 rounds=36 fast=24 rust_ns=2542.3 makoto_ns=1585.7 ratio=1.590 cycle_ratio=1.589 rust_control=0.987 makoto_control=1.029 l1_ns=2112.3 l1_ratio=1.324 l2_ns=2067.0 l2_ratio=1.261 rust_ins=27484 makoto_ins=17159
+CASE ordinal-after/path-100k n=512 rounds=36 fast=4 rust_ns=4440.2 makoto_ns=3007.0 ratio=1.504 cycle_ratio=1.504 rust_control=1.002 makoto_control=0.980 l1_ns=3565.3 l1_ratio=1.178 l2_ns=3240.3 l2_ratio=1.105 rust_ins=45751 makoto_ins=27585
+CASE leaf-after/path-100k n=128 rounds=36 fast=20 rust_ns=13229.2 makoto_ns=5765.6 ratio=2.286 cycle_ratio=2.284 rust_control=1.004 makoto_control=1.014 l1_ns=6877.6 l1_ratio=1.197 l2_ns=6635.7 l2_ratio=1.145 rust_ins=168353 makoto_ins=52157
+CASE descend-100/path-100k n=16 rounds=36 fast=31 rust_ns=10065.1 makoto_ns=9289.1 ratio=1.076 cycle_ratio=1.075 rust_control=1.005 makoto_control=1.005 l1_ns=7296.9 l1_ratio=0.777 l2_ns=7027.3 l2_ratio=0.744 rust_ins=135074 makoto_ins=126673
+CASE at-ordinal/path-100k n=512 rounds=36 fast=16 rust_ns=3678.0 makoto_ns=2812.5 ratio=1.294 cycle_ratio=1.294 rust_control=1.005 makoto_control=1.020 l1_ns=3069.9 l1_ratio=1.091 l2_ns=2783.8 l2_ratio=0.988 rust_ins=36762 makoto_ins=21272
+CASE edit/path-100k n=48 rounds=36 fast=9 rust_ns=91499.1 makoto_ns=85930.6 ratio=1.056 cycle_ratio=1.056 rust_control=1.004 makoto_control=0.985 l1_ns=82692.7 l1_ratio=0.949 l2_ns=83583.8 l2_ratio=0.975 rust_ins=624059 makoto_ins=543068
+TREE tables-60k entries=60000 height=3 pages=287
+CASE get-hit/tables-60k n=512 rounds=36 fast=19 rust_ns=2388.3 makoto_ns=1453.6 ratio=1.644 cycle_ratio=1.643 rust_control=0.992 makoto_control=0.979 l1_ns=1558.6 l1_ratio=1.053 l2_ns=1432.0 l2_ratio=0.974 rust_ins=31182 makoto_ins=18355
+CASE get-miss/tables-60k n=512 rounds=36 fast=19 rust_ns=1773.5 makoto_ns=1224.9 ratio=1.454 cycle_ratio=1.453 rust_control=0.992 makoto_control=0.992 l1_ns=1264.6 l1_ratio=1.069 l2_ns=1237.6 l2_ratio=1.039 rust_ins=21748 makoto_ins=13441
+CASE get-uncached/tables-60k n=24 rounds=36 fast=22 rust_ns=42906.2 makoto_ns=30803.8 ratio=1.394 cycle_ratio=1.393 rust_control=1.000 makoto_control=0.999 l1_ns=32968.7 l1_ratio=1.070 l2_ns=33653.6 l2_ratio=1.098 rust_ins=399084 makoto_ins=215438
+CASE next/tables-60k n=512 rounds=36 fast=17 rust_ns=4068.5 makoto_ns=1867.2 ratio=2.201 cycle_ratio=2.200 rust_control=1.014 makoto_control=0.998 l1_ns=1911.2 l1_ratio=1.010 l2_ns=1805.7 l2_ratio=0.950 rust_ins=59044 makoto_ins=18583
+CASE previous/tables-60k n=512 rounds=36 fast=29 rust_ns=2145.7 makoto_ns=1505.3 ratio=1.444 cycle_ratio=1.443 rust_control=1.000 makoto_control=1.012 l1_ns=1743.0 l1_ratio=1.150 l2_ns=1591.0 l2_ratio=1.074 rust_ins=25852 makoto_ins=16336
+CASE ordinal-after/tables-60k n=512 rounds=36 fast=36 rust_ns=4102.5 makoto_ns=3050.3 ratio=1.351 cycle_ratio=1.349 rust_control=1.003 makoto_control=0.992 l1_ns=3206.9 l1_ratio=1.044 l2_ns=3011.4 l2_ratio=0.989 rust_ins=44081 makoto_ins=26606
+CASE leaf-after/tables-60k n=128 rounds=36 fast=36 rust_ns=12946.0 makoto_ns=5995.1 ratio=2.166 cycle_ratio=2.165 rust_control=1.007 makoto_control=1.010 l1_ns=7507.6 l1_ratio=1.257 l2_ns=7164.2 l2_ratio=1.189 rust_ins=179778 makoto_ins=56737
+CASE descend-100/tables-60k n=16 rounds=36 fast=36 rust_ns=8915.3 makoto_ns=8359.4 ratio=1.070 cycle_ratio=1.070 rust_control=0.998 makoto_control=1.002 l1_ns=6087.2 l1_ratio=0.729 l2_ns=5622.4 l2_ratio=0.674 rust_ins=128781 makoto_ins=121925
+CASE at-ordinal/tables-60k n=512 rounds=36 fast=36 rust_ns=3713.9 makoto_ns=2687.6 ratio=1.373 cycle_ratio=1.373 rust_control=0.997 makoto_control=1.007 l1_ns=2899.8 l1_ratio=1.071 l2_ns=2643.4 l2_ratio=0.984 rust_ins=38863 makoto_ins=21263
+CASE edit/tables-60k n=48 rounds=36 fast=36 rust_ns=89195.8 makoto_ns=83253.0 ratio=1.066 cycle_ratio=1.066 rust_control=1.003 makoto_control=1.002 l1_ns=80432.3 l1_ratio=0.957 l2_ns=80745.2 l2_ratio=0.971 rust_ins=629720 makoto_ins=548573
+TREE uuid-3k entries=3000 height=2 pages=16
+CASE get-hit/uuid-3k n=512 rounds=36 fast=36 rust_ns=1051.4 makoto_ns=693.3 ratio=1.524 cycle_ratio=1.524 rust_control=1.003 makoto_control=1.000 l1_ns=820.1 l1_ratio=1.193 l2_ns=786.7 l2_ratio=1.135 rust_ins=16397 makoto_ins=10435
+CASE get-miss/uuid-3k n=512 rounds=36 fast=36 rust_ns=1067.4 makoto_ns=689.6 ratio=1.542 cycle_ratio=1.542 rust_control=1.003 makoto_control=1.005 l1_ns=818.6 l1_ratio=1.194 l2_ns=788.1 l2_ratio=1.140 rust_ins=16548 makoto_ins=10445
+CASE get-uncached/uuid-3k n=24 rounds=36 fast=36 rust_ns=27159.7 makoto_ns=18919.3 ratio=1.439 cycle_ratio=1.439 rust_control=1.010 makoto_control=1.003 l1_ns=21105.9 l1_ratio=1.118 l2_ns=20483.5 l2_ratio=1.084 rust_ins=267279 makoto_ins=131016
+CASE next/uuid-3k n=512 rounds=36 fast=36 rust_ns=2731.9 makoto_ns=1257.9 ratio=2.180 cycle_ratio=2.178 rust_control=1.002 makoto_control=0.983 l1_ns=1348.0 l1_ratio=1.077 l2_ns=1307.5 l2_ratio=1.041 rust_ins=44052 makoto_ins=15022
+CASE previous/uuid-3k n=512 rounds=36 fast=36 rust_ns=1467.7 makoto_ns=1004.6 ratio=1.474 cycle_ratio=1.475 rust_control=1.001 makoto_control=1.005 l1_ns=1235.4 l1_ratio=1.233 l2_ns=1201.2 l2_ratio=1.195 rust_ins=21083 makoto_ins=13324
+CASE ordinal-after/uuid-3k n=512 rounds=36 fast=36 rust_ns=2188.3 makoto_ns=1805.4 ratio=1.212 cycle_ratio=1.212 rust_control=1.008 makoto_control=1.029 l1_ns=2066.6 l1_ratio=1.150 l2_ns=1985.8 l2_ratio=1.094 rust_ins=25085 makoto_ins=18959
+CASE leaf-after/uuid-3k n=128 rounds=36 fast=36 rust_ns=8599.3 makoto_ns=3862.8 ratio=2.240 cycle_ratio=2.239 rust_control=1.003 makoto_control=1.008 l1_ns=4758.3 l1_ratio=1.227 l2_ns=4519.4 l2_ratio=1.172 rust_ins=132133 makoto_ins=39564
+CASE descend-100/uuid-3k n=16 rounds=36 fast=36 rust_ns=7030.0 makoto_ns=6829.4 ratio=1.032 cycle_ratio=1.031 rust_control=1.007 makoto_control=0.998 l1_ns=5406.2 l1_ratio=0.794 l2_ns=5126.3 l2_ratio=0.756 rust_ins=123473 makoto_ins=120012
+CASE at-ordinal/uuid-3k n=512 rounds=36 fast=36 rust_ns=1927.2 makoto_ns=1688.5 ratio=1.139 cycle_ratio=1.139 rust_control=0.991 makoto_control=1.059 l1_ns=1821.0 l1_ratio=1.107 l2_ns=1757.1 l2_ratio=1.047 rust_ins=21167 makoto_ins=14521
+CASE edit/uuid-3k n=48 rounds=36 fast=36 rust_ns=58392.8 makoto_ns=54972.6 ratio=1.070 cycle_ratio=1.070 rust_control=0.995 makoto_control=0.996 l1_ns=52833.3 l1_ratio=0.961 l2_ns=53321.6 l2_ratio=0.974 rust_ins=433616 makoto_ins=385936
+exit 0
+ 2:53  up 6 days, 16:45, 5 users, load averages: 43.60 55.57 80.64
+Thu Dec 24 02:53:29 JST 2026
+##### own established reads process 7
+Thu Dec 24 02:53:41 JST 2026
+ 2:53  up 6 days, 16:45, 5 users, load averages: 39.60 54.32 79.90
+f09d613228c149595c87259640a7e3c7eecc67f35be793353aa89f5949369d48  WORK_DIRECTORY/m55bench-established
+RUN reads seed=7 variants=off,on,off2,on2,l1,l2
+TREE counter-300k entries=300000 height=3 pages=1235
+CASE get-hit/counter-300k n=512 rounds=36 fast=26 rust_ns=1935.0 makoto_ns=1289.8 ratio=1.473 cycle_ratio=1.473 rust_control=1.002 makoto_control=1.004 l1_ns=1605.3 l1_ratio=1.225 l2_ns=1542.0 l2_ratio=1.181 rust_ins=25390 makoto_ins=16240
+CASE get-miss/counter-300k n=512 rounds=36 fast=21 rust_ns=1976.6 makoto_ns=1332.6 ratio=1.488 cycle_ratio=1.488 rust_control=0.996 makoto_control=1.002 l1_ns=1646.7 l1_ratio=1.234 l2_ns=1607.2 l2_ratio=1.203 rust_ins=25348 makoto_ins=16200
+CASE get-uncached/counter-300k n=24 rounds=36 fast=31 rust_ns=41850.7 makoto_ns=29214.4 ratio=1.428 cycle_ratio=1.428 rust_control=1.000 makoto_control=0.999 l1_ns=33451.4 l1_ratio=1.144 l2_ns=32299.5 l2_ratio=1.106 rust_ins=405312 makoto_ins=211303
+CASE next/counter-300k n=512 rounds=36 fast=24 rust_ns=4619.8 makoto_ns=1976.5 ratio=2.349 cycle_ratio=2.348 rust_control=1.007 makoto_control=0.986 l1_ns=2207.0 l1_ratio=1.107 l2_ns=2123.7 l2_ratio=1.072 rust_ins=71259 makoto_ins=21258
+CASE previous/counter-300k n=512 rounds=36 fast=36 rust_ns=2409.7 makoto_ns=1554.3 ratio=1.541 cycle_ratio=1.540 rust_control=1.001 makoto_control=1.005 l1_ns=2108.4 l1_ratio=1.354 l2_ns=2024.6 l2_ratio=1.299 rust_ins=31082 makoto_ins=19085
+CASE ordinal-after/counter-300k n=512 rounds=36 fast=36 rust_ns=4466.3 makoto_ns=3087.3 ratio=1.446 cycle_ratio=1.446 rust_control=1.003 makoto_control=0.988 l1_ns=3876.5 l1_ratio=1.257 l2_ns=3387.5 l2_ratio=1.096 rust_ins=53403 makoto_ins=30304
+CASE leaf-after/counter-300k n=128 rounds=36 fast=36 rust_ns=13930.0 makoto_ns=5600.6 ratio=2.478 cycle_ratio=2.476 rust_control=1.004 makoto_control=1.007 l1_ns=6920.9 l1_ratio=1.236 l2_ns=6715.0 l2_ratio=1.195 rust_ins=208597 makoto_ins=55815
+CASE descend-100/counter-300k n=16 rounds=36 fast=36 rust_ns=9125.0 makoto_ns=8342.5 ratio=1.082 cycle_ratio=1.082 rust_control=1.004 makoto_control=0.996 l1_ns=7391.9 l1_ratio=0.879 l2_ns=7059.9 l2_ratio=0.844 rust_ins=142935 makoto_ins=133407
+CASE at-ordinal/counter-300k n=512 rounds=36 fast=36 rust_ns=3690.1 makoto_ns=2810.3 ratio=1.321 cycle_ratio=1.318 rust_control=1.000 makoto_control=1.004 l1_ns=3228.6 l1_ratio=1.148 l2_ns=2823.7 l2_ratio=1.006 rust_ins=42494 makoto_ins=22139
+CASE edit/counter-300k n=48 rounds=36 fast=36 rust_ns=94300.8 makoto_ns=85661.4 ratio=1.100 cycle_ratio=1.100 rust_control=0.986 makoto_control=1.001 l1_ns=84353.7 l1_ratio=0.986 l2_ns=86377.6 l2_ratio=1.010 rust_ins=721052 makoto_ins=636674
+TREE path-100k entries=100000 height=3 pages=568
+CASE get-hit/path-100k n=512 rounds=36 fast=36 rust_ns=1863.6 makoto_ns=1171.9 ratio=1.584 cycle_ratio=1.584 rust_control=1.002 makoto_control=1.002 l1_ns=1428.0 l1_ratio=1.214 l2_ns=1340.8 l2_ratio=1.143 rust_ins=22337 makoto_ins=14407
+CASE get-miss/path-100k n=512 rounds=36 fast=36 rust_ns=1914.3 makoto_ns=1186.9 ratio=1.602 cycle_ratio=1.600 rust_control=0.989 makoto_control=1.005 l1_ns=1467.4 l1_ratio=1.237 l2_ns=1377.4 l2_ratio=1.164 rust_ins=22599 makoto_ins=14472
+CASE get-uncached/path-100k n=24 rounds=36 fast=36 rust_ns=40929.7 makoto_ns=28125.0 ratio=1.456 cycle_ratio=1.455 rust_control=0.999 makoto_control=0.999 l1_ns=32391.5 l1_ratio=1.151 l2_ns=30797.8 l2_ratio=1.094 rust_ins=364784 makoto_ins=187401
+CASE next/path-100k n=512 rounds=36 fast=36 rust_ns=4573.2 makoto_ns=1959.2 ratio=2.383 cycle_ratio=2.382 rust_control=1.006 makoto_control=1.005 l1_ns=2063.8 l1_ratio=1.077 l2_ns=2026.0 l2_ratio=1.035 rust_ins=60085 makoto_ins=19597
+CASE previous/path-100k n=512 rounds=36 fast=36 rust_ns=2544.5 makoto_ns=1612.8 ratio=1.587 cycle_ratio=1.586 rust_control=1.005 makoto_control=1.029 l1_ns=2093.0 l1_ratio=1.278 l2_ns=2006.2 l2_ratio=1.245 rust_ins=27944 makoto_ins=17336
+CASE ordinal-after/path-100k n=512 rounds=36 fast=36 rust_ns=4645.8 makoto_ns=3097.5 ratio=1.489 cycle_ratio=1.488 rust_control=1.014 makoto_control=1.015 l1_ns=3811.6 l1_ratio=1.200 l2_ns=3367.4 l2_ratio=1.068 rust_ins=47852 makoto_ins=28059
+CASE leaf-after/path-100k n=128 rounds=36 fast=36 rust_ns=13825.0 makoto_ns=6075.4 ratio=2.283 cycle_ratio=2.282 rust_control=1.008 makoto_control=1.002 l1_ns=7034.3 l1_ratio=1.166 l2_ns=6902.8 l2_ratio=1.140 rust_ins=172192 makoto_ins=52861
+CASE descend-100/path-100k n=16 rounds=36 fast=36 rust_ns=10335.9 makoto_ns=9298.2 ratio=1.086 cycle_ratio=1.086 rust_control=0.990 makoto_control=0.995 l1_ns=7084.6 l1_ratio=0.762 l2_ns=6903.6 l2_ratio=0.729 rust_ins=135040 makoto_ins=126702
+CASE at-ordinal/path-100k n=512 rounds=36 fast=36 rust_ns=3793.5 makoto_ns=2909.1 ratio=1.319 cycle_ratio=1.319 rust_control=0.999 makoto_control=0.992 l1_ns=3146.3 l1_ratio=1.083 l2_ns=2882.9 l2_ratio=0.991 rust_ins=37862 makoto_ins=21531
+CASE edit/path-100k n=48 rounds=36 fast=36 rust_ns=92680.1 makoto_ns=87125.9 ratio=1.070 cycle_ratio=1.070 rust_control=0.993 makoto_control=1.002 l1_ns=83037.8 l1_ratio=0.956 l2_ns=85047.3 l2_ratio=0.977 rust_ins=640988 makoto_ins=558536
+TREE tables-60k entries=60002 height=3 pages=288
+CASE get-hit/tables-60k n=512 rounds=36 fast=36 rust_ns=2355.3 makoto_ns=1383.0 ratio=1.705 cycle_ratio=1.704 rust_control=0.995 makoto_control=1.008 l1_ns=1481.6 l1_ratio=1.070 l2_ns=1374.9 l2_ratio=0.993 rust_ins=32644 makoto_ins=18952
+CASE get-miss/tables-60k n=512 rounds=36 fast=36 rust_ns=1721.1 makoto_ns=1131.8 ratio=1.514 cycle_ratio=1.513 rust_control=0.996 makoto_control=0.985 l1_ns=1213.0 l1_ratio=1.055 l2_ns=1144.4 l2_ratio=1.006 rust_ins=22316 makoto_ins=13662
+CASE get-uncached/tables-60k n=24 rounds=36 fast=36 rust_ns=42181.4 makoto_ns=30734.4 ratio=1.372 cycle_ratio=1.371 rust_control=1.003 makoto_control=1.001 l1_ns=32836.8 l1_ratio=1.070 l2_ns=33881.9 l2_ratio=1.101 rust_ins=400136 makoto_ins=223035
+CASE next/tables-60k n=512 rounds=36 fast=36 rust_ns=4293.5 makoto_ns=1850.1 ratio=2.354 cycle_ratio=2.353 rust_control=1.006 makoto_control=1.015 l1_ns=1901.2 l1_ratio=1.024 l2_ns=1806.5 l2_ratio=0.978 rust_ins=62089 makoto_ins=18810
+CASE previous/tables-60k n=512 rounds=36 fast=36 rust_ns=2095.5 makoto_ns=1462.3 ratio=1.443 cycle_ratio=1.443 rust_control=1.002 makoto_control=1.000 l1_ns=1669.7 l1_ratio=1.145 l2_ns=1598.9 l2_ratio=1.093 rust_ins=26445 makoto_ins=16556
+CASE ordinal-after/tables-60k n=512 rounds=36 fast=36 rust_ns=4010.7 makoto_ns=2844.1 ratio=1.414 cycle_ratio=1.414 rust_control=1.008 makoto_control=0.996 l1_ns=3108.5 l1_ratio=1.096 l2_ns=2896.3 l2_ratio=1.018 rust_ins=46769 makoto_ins=27090
+CASE leaf-after/tables-60k n=128 rounds=36 fast=36 rust_ns=13395.3 makoto_ns=5982.3 ratio=2.234 cycle_ratio=2.233 rust_control=1.002 makoto_control=1.009 l1_ns=7489.1 l1_ratio=1.254 l2_ns=7298.8 l2_ratio=1.217 rust_ins=187887 makoto_ins=57876
+CASE descend-100/tables-60k n=16 rounds=36 fast=36 rust_ns=9148.4 makoto_ns=8520.8 ratio=1.082 cycle_ratio=1.081 rust_control=0.999 makoto_control=0.995 l1_ns=6143.2 l1_ratio=0.727 l2_ns=5795.6 l2_ratio=0.687 rust_ins=134539 makoto_ins=125723
+CASE at-ordinal/tables-60k n=512 rounds=36 fast=36 rust_ns=3709.7 makoto_ns=2629.3 ratio=1.423 cycle_ratio=1.423 rust_control=1.004 makoto_control=0.996 l1_ns=2926.8 l1_ratio=1.113 l2_ns=2617.7 l2_ratio=0.994 rust_ins=41305 makoto_ins=21528
+CASE edit/tables-60k n=48 rounds=36 fast=36 rust_ns=88706.6 makoto_ns=82075.9 ratio=1.079 cycle_ratio=1.079 rust_control=0.992 makoto_control=1.001 l1_ns=78261.7 l1_ratio=0.959 l2_ns=80097.6 l2_ratio=0.977 rust_ins=639052 makoto_ins=557096
+TREE uuid-3k entries=3000 height=2 pages=17
+CASE get-hit/uuid-3k n=512 rounds=36 fast=36 rust_ns=989.9 makoto_ns=674.5 ratio=1.477 cycle_ratio=1.478 rust_control=1.005 makoto_control=1.002 l1_ns=788.9 l1_ratio=1.190 l2_ns=749.8 l2_ratio=1.126 rust_ins=14827 makoto_ins=9420
+CASE get-miss/uuid-3k n=512 rounds=36 fast=36 rust_ns=990.8 makoto_ns=665.7 ratio=1.495 cycle_ratio=1.494 rust_control=1.005 makoto_control=0.996 l1_ns=784.4 l1_ratio=1.192 l2_ns=748.0 l2_ratio=1.129 rust_ins=14985 makoto_ins=9417
+CASE get-uncached/uuid-3k n=24 rounds=36 fast=36 rust_ns=27116.3 makoto_ns=18724.8 ratio=1.446 cycle_ratio=1.445 rust_control=1.000 makoto_control=1.002 l1_ns=20814.2 l1_ratio=1.111 l2_ns=20347.2 l2_ratio=1.087 rust_ins=263821 makoto_ins=127066
+CASE next/uuid-3k n=512 rounds=36 fast=36 rust_ns=2586.3 makoto_ns=1191.6 ratio=2.154 cycle_ratio=2.154 rust_control=1.011 makoto_control=0.990 l1_ns=1283.3 l1_ratio=1.076 l2_ns=1245.1 l2_ratio=1.045 rust_ins=42252 makoto_ins=13992
+CASE previous/uuid-3k n=512 rounds=36 fast=36 rust_ns=1342.7 makoto_ns=933.9 ratio=1.440 cycle_ratio=1.439 rust_control=0.998 makoto_control=0.994 l1_ns=1131.0 l1_ratio=1.207 l2_ns=1099.9 l2_ratio=1.180 rust_ins=19196 makoto_ins=12316
+CASE ordinal-after/uuid-3k n=512 rounds=36 fast=36 rust_ns=2054.1 makoto_ns=1656.5 ratio=1.243 cycle_ratio=1.243 rust_control=1.011 makoto_control=1.010 l1_ns=1890.5 l1_ratio=1.147 l2_ns=1806.0 l2_ratio=1.096 rust_ins=24719 makoto_ins=17915
+CASE leaf-after/uuid-3k n=128 rounds=36 fast=36 rust_ns=8283.0 makoto_ns=3749.3 ratio=2.233 cycle_ratio=2.231 rust_control=0.998 makoto_control=0.988 l1_ns=4473.0 l1_ratio=1.194 l2_ns=4359.4 l2_ratio=1.166 rust_ins=127039 makoto_ins=37453
+CASE descend-100/uuid-3k n=16 rounds=36 fast=36 rust_ns=6686.2 makoto_ns=6558.6 ratio=1.023 cycle_ratio=1.023 rust_control=1.010 makoto_control=1.000 l1_ns=5155.0 l1_ratio=0.789 l2_ns=4988.3 l2_ratio=0.757 rust_ins=118644 makoto_ins=116350
+CASE at-ordinal/uuid-3k n=512 rounds=36 fast=36 rust_ns=1918.1 makoto_ns=1673.5 ratio=1.163 cycle_ratio=1.163 rust_control=1.005 makoto_control=0.997 l1_ns=1787.1 l1_ratio=1.087 l2_ns=1694.2 l2_ratio=1.009 rust_ins=20991 makoto_ins=14515
+CASE edit/uuid-3k n=48 rounds=36 fast=36 rust_ns=58422.3 makoto_ns=54229.2 ratio=1.076 cycle_ratio=1.076 rust_control=0.989 makoto_control=1.001 l1_ns=52429.3 l1_ratio=0.968 l2_ns=53345.9 l2_ratio=0.983 rust_ins=430508 makoto_ins=377897
+exit 0
+ 2:54  up 6 days, 16:45, 5 users, load averages: 40.11 53.42 78.98
+Thu Dec 24 02:54:00 JST 2026

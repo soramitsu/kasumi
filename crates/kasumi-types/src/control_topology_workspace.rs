@@ -8,7 +8,7 @@
 //! backing allocation is rounded to a power of two with 64 bytes of allocator
 //! policy overhead, as used by other Kasumi typed quotes. Growth includes the
 //! old and new allocation simultaneously. This is not an exact RSS bound.
-use crate::{Error, ErrorCode, Result};
+use crate::{Error, ErrorCode, Result, heap_quote};
 
 // ICU decomposing_next uses 4 length bits plus2 (<=17), with an explicit
 // FDFA18-scalar case. Hangul produces<=3 and special non-starters<=2.
@@ -17,7 +17,6 @@ const MAX_DECOMPOSED_SCALARS: u64 = 18;
 // remainder by at least10. Ten continuations plus one last digit cover u32.
 const MAX_PUNYCODE_DIGITS: u64 = 11;
 const PUNYCODE_DECODE_INPUT: u64 = 2000;
-const ALLOCATION_OVERHEAD: u64 = 64;
 
 fn overflow() -> Error {
     Error::new(ErrorCode::QuotaExceeded, "endpoint workspace size overflow")
@@ -29,16 +28,7 @@ fn mul(a: u64, b: u64) -> Result<u64> {
     a.checked_mul(b).ok_or_else(overflow)
 }
 fn backing(bytes: u64) -> Result<u64> {
-    if bytes == 0 {
-        return Ok(0);
-    }
-    if bytes > isize::MAX as u64 {
-        return Err(overflow());
-    }
-    add(
-        bytes.checked_next_power_of_two().ok_or_else(overflow)?,
-        ALLOCATION_OVERHEAD,
-    )
+    heap_quote::allocation(bytes).ok_or_else(overflow)
 }
 
 // Rust RawVec grows max(2*old, required, min_non_zero), so when every requested
@@ -46,16 +36,19 @@ fn backing(bytes: u64) -> Result<u64> {
 // next-power-of-two growth is bounded by the same expression. Iterators on the
 // quoted paths have sound lower bounds and none reserves a speculative upper
 // bound exceeding the component limits below. Both allocations cover realloc.
-fn growing(items: u64, width: u64, inline: u64) -> Result<u64> {
+fn growing<T>(items: u64, inline: u64) -> Result<u64> {
     if items <= inline {
         return Ok(0);
     }
+    let width = size_of::<T>() as u64;
     let minimum = if width == 1 { 8 } else { 4 };
     let capacity = mul(items, 2)?.max(minimum);
     mul(backing(mul(capacity, width)?)?, 2)
 }
 
-fn sort_scratch(items: u64, width: u64) -> Result<u64> {
+fn sorted<T>(items: u64, inline: u64) -> Result<u64> {
+    let buffer = growing::<T>(items, inline)?;
+    let width = size_of::<T>() as u64;
     // Exact upper branch from pinned stable/driftsort_main. It also covers
     // size-optimized mergesort's floor(n/2) scratch. For small arrays the bound
     // fits the4096-byte stack storage, so no heap is quoted.
@@ -63,9 +56,9 @@ fn sort_scratch(items: u64, width: u64) -> Result<u64> {
         .max(items.min(8_000_000 / width))
         .max(48); // SMALL_SORT_GENERAL_THRESHOLD32 +16
     if scratch <= 4096 / width {
-        return Ok(0);
+        return Ok(buffer);
     }
-    backing(mul(scratch, width)?)
+    add(buffer, backing(mul(scratch, width)?)?)
 }
 
 // Extract only the WHATWG special-scheme host path whose parser branch is
@@ -118,26 +111,28 @@ fn ascii_passthrough_host(host: &str) -> bool {
 #[derive(Clone, Copy)]
 enum HostPath {
     Unclassified,
-    Ascii,
+    Ascii { labels: u64 },
     AsciiAce,
 }
 fn host_path(host: &str) -> HostPath {
-    if !host.is_ascii()
-        || host
-            .bytes()
-            .any(|b| matches!(b, b'%' | b'\t' | b'\r' | b'\n'))
+    if host
+        .bytes()
+        .any(|b| !b.is_ascii() || matches!(b, b'%' | b'\t' | b'\r' | b'\n'))
     {
         return HostPath::Unclassified;
     }
-    if host.split('.').any(|label| {
-        label
+    // At most host.len() + 1 labels, counting empty and trailing labels.
+    let mut labels = 0;
+    for label in host.split('.') {
+        if label
             .get(..4)
             .is_some_and(|p| p.eq_ignore_ascii_case("xn--"))
-    }) {
-        HostPath::AsciiAce
-    } else {
-        HostPath::Ascii
+        {
+            return HostPath::AsciiAce;
+        }
+        labels += 1;
     }
+    HostPath::Ascii { labels }
 }
 
 pub(super) fn quote(endpoint: &str) -> Result<u64> {
@@ -149,41 +144,32 @@ pub(super) fn quote(endpoint: &str) -> Result<u64> {
         if host.is_empty() || ascii_passthrough_host(host) {
             // Only serialization remains. Userinfo/path/query/fragment may
             // percent-expand each original byte by3; syntax adds at most8.
-            return growing(add(mul(n, 3)?, 8)?, 1, 0);
+            return growing::<u8>(add(mul(n, 3)?, 8)?, 0);
         }
         let host_len = u64::try_from(host.len()).map_err(|_| overflow())?;
-        let labels =
-            u64::try_from(host.bytes().filter(|b| *b == b'.').count()).map_err(|_| overflow())?;
-        return general_quote(n, host_len, add(labels, 1)?, host_path(host));
+        return general_quote(n, host_len, host_path(host));
     }
     // Relative/non-special/file spellings are intentionally not parsed here.
-    general_quote(n, n, add(n, 1)?, HostPath::Unclassified)
+    general_quote(n, n, HostPath::Unclassified)
 }
 
-fn general_quote(n: u64, host_len: u64, ascii_labels: u64, path: HostPath) -> Result<u64> {
-    if n == 0 {
-        return Ok(0);
-    }
+fn general_quote(n: u64, host_len: u64, path: HostPath) -> Result<u64> {
     // Mapping can produce an ACE label which is decoded and normalized again.
     // The outer iterator may stay live during the inner one. Plain ASCII without
     // percent/ignored controls cannot hide mapped Unicode or an ACE prefix.
     let (normalized, outer, decoded_label, host_bytes, labels) = match path {
-        HostPath::Ascii => (host_len, 0, 0, host_len, ascii_labels),
+        HostPath::Ascii { labels } => (host_len, 0, 0, host_len, labels),
         HostPath::AsciiAce | HostPath::Unclassified => {
-            let mapped = if matches!(path, HostPath::AsciiAce) {
-                host_len
+            let (mapped, outer) = if matches!(path, HostPath::AsciiAce) {
+                (host_len, 0)
             } else {
-                mul(host_len, MAX_DECOMPOSED_SCALARS)?
+                let mapped = mul(host_len, MAX_DECOMPOSED_SCALARS)?;
+                (mapped, mapped)
             };
             let normalized = mul(mapped, MAX_DECOMPOSED_SCALARS)?;
             let labels = add(normalized, 1)?;
             // Each label adds xn--4, optional basic separator1 and domain dot1.
             let host_bytes = add(mul(normalized, MAX_PUNYCODE_DIGITS)?, mul(labels, 6)?)?;
-            let outer = if matches!(path, HostPath::AsciiAce) {
-                0
-            } else {
-                mapped
-            };
             (
                 normalized,
                 outer,
@@ -198,37 +184,25 @@ fn general_quote(n: u64, host_len: u64, ascii_labels: u64, path: HostPath) -> Re
     let serialized = add(add(mul(n, 3)?, host_bytes)?, 8)?;
     let checked_label = mul(decoded_label, MAX_DECOMPOSED_SCALARS)?;
 
-    let mut total = growing(serialized, 1, 0)?;
-    total = add(total, growing(host_len, 1, 0)?)?; // filtered host String
-    total = add(total, growing(host_len, 1, 0)?)?; // percent-decoded Vec<u8>
-    total = add(total, growing(host_bytes, 1, 0)?)?; // ToASCII/opaque output
+    let mut total = growing::<u8>(serialized, 0)?;
+    // Both the filtered host String and the percent-decoded Vec<u8>.
+    total = add(total, mul(2, growing::<u8>(host_len, 0)?)?)?;
+    total = add(total, growing::<u8>(host_bytes, 0)?)?; // ToASCII/opaque output
     total = add(total, backing(host_bytes)?)?; // owned Host conversion
-    total = add(total, growing(normalized, size_of::<char>() as u64, 253)?)?;
+    total = add(total, growing::<char>(normalized, 253)?)?;
     // Private AlreadyAsciiLabel holds a discriminant and borrowed slice;
     // four pointer words cover layout/alignment on qualified32/64-bit targets.
-    total = add(
-        total,
-        growing(labels, mul(4, size_of::<usize>() as u64)?, 8)?,
-    )?;
-    total = add(total, growing(decoded_label, size_of::<char>() as u64, 59)?)?;
-    total = add(
-        total,
-        growing(decoded_label, size_of::<(usize, char)>() as u64, 59)?,
-    )?;
-    total = add(
-        total,
-        sort_scratch(decoded_label, size_of::<(usize, char)>() as u64)?,
-    )?;
+    total = add(total, growing::<[usize; 4]>(labels, 8)?)?;
+    total = add(total, growing::<char>(decoded_label, 59)?)?;
+    total = add(total, sorted::<(usize, char)>(decoded_label, 59)?)?;
     // Both ICU CharacterAndClass(u32) runs and their stable-sort scratch may
     // overlap when a Unicode-mapped ACE label starts its inner validation.
-    total = add(total, growing(outer, size_of::<u32>() as u64, 17)?)?;
-    total = add(total, sort_scratch(outer, size_of::<u32>() as u64)?)?;
-    total = add(total, growing(checked_label, size_of::<u32>() as u64, 17)?)?;
-    total = add(total, sort_scratch(checked_label, size_of::<u32>() as u64)?)?;
+    total = add(total, sorted::<u32>(outer, 17)?)?;
+    total = add(total, sorted::<u32>(checked_label, 17)?)?;
     // IPv4-looking hosts collect all dot parts before rejecting>4; numbers<=4.
     // Punycode encoding does not add dots inside a label.
-    total = add(total, growing(labels, size_of::<&str>() as u64, 0)?)?;
-    add(total, growing(4, size_of::<u32>() as u64, 0)?)
+    total = add(total, growing::<&str>(labels, 0)?)?;
+    add(total, growing::<u32>(4, 0)?)
 }
 
 #[cfg(test)]
@@ -239,7 +213,7 @@ mod tests {
     fn endpoint_quote_checks_every_size_before_wrapping() {
         assert_eq!(quote(""), Ok(0));
         assert_eq!(
-            general_quote(u64::MAX, u64::MAX, u64::MAX, HostPath::Unclassified)
+            general_quote(u64::MAX, u64::MAX, HostPath::Unclassified)
                 .unwrap_err()
                 .code,
             ErrorCode::QuotaExceeded
@@ -254,8 +228,8 @@ mod tests {
             ErrorCode::QuotaExceeded
         );
         assert!(
-            general_quote(1024, 1024, 1025, HostPath::Unclassified).unwrap()
-                > general_quote(512, 512, 513, HostPath::Unclassified).unwrap()
+            general_quote(1024, 1024, HostPath::Unclassified).unwrap()
+                > general_quote(512, 512, HostPath::Unclassified).unwrap()
         );
     }
     #[test]
@@ -291,6 +265,8 @@ mod tests {
         }
         assert!(ascii_passthrough_host("node-1.example.invalid"));
         assert!(quote("https://node-1.example.invalid:8443/").unwrap() < 1024);
+        assert!(matches!(host_path("A..b."), HostPath::Ascii { labels: 4 }));
+        assert!(matches!(host_path("XN--a.%41"), HostPath::Unclassified));
         assert!(matches!(
             host_path("xn--bcher-kva.invalid"),
             HostPath::AsciiAce

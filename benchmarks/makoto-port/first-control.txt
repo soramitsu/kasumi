@@ -1,0 +1,83 @@
+RUN 1
+KERNEL first_one pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.107 cpu_rust_ns=5.685 cpu_ratio=1.001 wall_makoto_ns=7.690 wall_rust_ns=10.155 wall_ratio=1.000
+KERNEL first_four pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.026 cpu_rust_ns=4.036 cpu_ratio=1.002 wall_makoto_ns=4.040 wall_rust_ns=4.051 wall_ratio=1.001
+KERNEL first_seven pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.008 cpu_rust_ns=4.008 cpu_ratio=1.000 wall_makoto_ns=4.023 wall_rust_ns=4.023 wall_ratio=1.000
+KERNEL first_eight pairs=30 ops_per_batch=16384 cpu_makoto_ns=3.998 cpu_rust_ns=3.846 cpu_ratio=0.962 wall_makoto_ns=4.010 wall_rust_ns=3.858 wall_ratio=0.962
+KERNEL first_nine pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.003 cpu_rust_ns=3.860 cpu_ratio=0.962 wall_makoto_ns=4.016 wall_rust_ns=3.868 wall_ratio=0.963
+KERNEL first_sixteen pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.545 cpu_rust_ns=3.797 cpu_ratio=0.685 wall_makoto_ns=5.558 wall_rust_ns=3.805 wall_ratio=0.686
+KERNEL first_long pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.697 cpu_rust_ns=4.004 cpu_ratio=0.704 wall_makoto_ns=5.706 wall_rust_ns=4.016 wall_ratio=0.704
+KERNEL first_unequal pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.688 cpu_rust_ns=2.786 cpu_ratio=0.490 wall_makoto_ns=5.702 wall_rust_ns=2.792 wall_ratio=0.491
+KERNEL first_mixed pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.628 cpu_rust_ns=4.621 cpu_ratio=0.820 wall_makoto_ns=5.644 wall_rust_ns=4.634 wall_ratio=0.821
+KERNEL first_varied pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.455 cpu_rust_ns=6.414 cpu_ratio=1.176 wall_makoto_ns=5.466 wall_rust_ns=6.429 wall_ratio=1.175
+
+RUN 2
+KERNEL first_one pairs=30 ops_per_batch=16384 cpu_makoto_ns=10.044 cpu_rust_ns=9.959 cpu_ratio=0.992 wall_makoto_ns=10.066 wall_rust_ns=9.983 wall_ratio=0.990
+KERNEL first_four pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.000 cpu_rust_ns=4.000 cpu_ratio=1.000 wall_makoto_ns=4.009 wall_rust_ns=4.012 wall_ratio=1.001
+KERNEL first_seven pairs=30 ops_per_batch=16384 cpu_makoto_ns=10.832 cpu_rust_ns=9.995 cpu_ratio=0.934 wall_makoto_ns=10.916 wall_rust_ns=10.017 wall_ratio=0.929
+KERNEL first_eight pairs=30 ops_per_batch=16384 cpu_makoto_ns=10.281 cpu_rust_ns=9.936 cpu_ratio=0.961 wall_makoto_ns=10.298 wall_rust_ns=9.960 wall_ratio=0.959
+KERNEL first_nine pairs=30 ops_per_batch=16384 cpu_makoto_ns=10.246 cpu_rust_ns=10.009 cpu_ratio=0.961 wall_makoto_ns=10.276 wall_rust_ns=10.033 wall_ratio=0.963
+KERNEL first_sixteen pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.591 cpu_rust_ns=3.836 cpu_ratio=0.687 wall_makoto_ns=5.600 wall_rust_ns=3.850 wall_ratio=0.688
+KERNEL first_long pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.747 cpu_rust_ns=4.047 cpu_ratio=0.705 wall_makoto_ns=5.763 wall_rust_ns=4.059 wall_ratio=0.705
+KERNEL first_unequal pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.805 cpu_rust_ns=2.864 cpu_ratio=0.490 wall_makoto_ns=5.817 wall_rust_ns=2.880 wall_ratio=0.490
+KERNEL first_mixed pairs=30 ops_per_batch=16384 cpu_makoto_ns=13.927 cpu_rust_ns=11.195 cpu_ratio=0.808 wall_makoto_ns=13.949 wall_rust_ns=11.218 wall_ratio=0.809
+KERNEL first_varied pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.602 cpu_rust_ns=5.684 cpu_ratio=1.015 wall_makoto_ns=5.614 wall_rust_ns=5.695 wall_ratio=1.015
+
+RUN 3
+KERNEL first_one pairs=30 ops_per_batch=16384 cpu_makoto_ns=10.120 cpu_rust_ns=10.085 cpu_ratio=0.996 wall_makoto_ns=10.162 wall_rust_ns=10.106 wall_ratio=0.994
+KERNEL first_four pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.056 cpu_rust_ns=4.056 cpu_ratio=0.999 wall_makoto_ns=4.068 wall_rust_ns=4.068 wall_ratio=0.998
+KERNEL first_seven pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.054 cpu_rust_ns=4.058 cpu_ratio=1.003 wall_makoto_ns=4.065 wall_rust_ns=4.065 wall_ratio=1.002
+KERNEL first_eight pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.039 cpu_rust_ns=3.873 cpu_ratio=0.959 wall_makoto_ns=4.049 wall_rust_ns=3.886 wall_ratio=0.960
+KERNEL first_nine pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.005 cpu_rust_ns=3.853 cpu_ratio=0.962 wall_makoto_ns=4.013 wall_rust_ns=3.864 wall_ratio=0.962
+KERNEL first_sixteen pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.567 cpu_rust_ns=3.811 cpu_ratio=0.685 wall_makoto_ns=5.576 wall_rust_ns=3.822 wall_ratio=0.686
+KERNEL first_long pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.699 cpu_rust_ns=4.007 cpu_ratio=0.704 wall_makoto_ns=5.713 wall_rust_ns=4.019 wall_ratio=0.704
+KERNEL first_unequal pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.697 cpu_rust_ns=2.789 cpu_ratio=0.489 wall_makoto_ns=5.712 wall_rust_ns=2.800 wall_ratio=0.489
+KERNEL first_mixed pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.562 cpu_rust_ns=4.565 cpu_ratio=0.821 wall_makoto_ns=5.575 wall_rust_ns=4.578 wall_ratio=0.821
+KERNEL first_varied pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.563 cpu_rust_ns=6.608 cpu_ratio=1.187 wall_makoto_ns=5.578 wall_rust_ns=6.618 wall_ratio=1.186
+
+RUN 4
+KERNEL first_one pairs=30 ops_per_batch=16384 cpu_makoto_ns=10.015 cpu_rust_ns=9.969 cpu_ratio=0.999 wall_makoto_ns=10.040 wall_rust_ns=9.993 wall_ratio=0.999
+KERNEL first_four pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.000 cpu_rust_ns=4.000 cpu_ratio=1.000 wall_makoto_ns=4.016 wall_rust_ns=4.014 wall_ratio=1.000
+KERNEL first_seven pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.009 cpu_rust_ns=4.011 cpu_ratio=1.000 wall_makoto_ns=4.023 wall_rust_ns=4.026 wall_ratio=1.000
+KERNEL first_eight pairs=30 ops_per_batch=16384 cpu_makoto_ns=3.998 cpu_rust_ns=3.845 cpu_ratio=0.962 wall_makoto_ns=4.013 wall_rust_ns=3.858 wall_ratio=0.962
+KERNEL first_nine pairs=30 ops_per_batch=16384 cpu_makoto_ns=3.998 cpu_rust_ns=3.845 cpu_ratio=0.962 wall_makoto_ns=4.009 wall_rust_ns=3.858 wall_ratio=0.962
+KERNEL first_sixteen pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.529 cpu_rust_ns=3.794 cpu_ratio=0.686 wall_makoto_ns=5.539 wall_rust_ns=3.806 wall_ratio=0.687
+KERNEL first_long pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.681 cpu_rust_ns=3.998 cpu_ratio=0.704 wall_makoto_ns=5.689 wall_rust_ns=4.005 wall_ratio=0.704
+KERNEL first_unequal pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.681 cpu_rust_ns=2.778 cpu_ratio=0.489 wall_makoto_ns=5.692 wall_rust_ns=2.789 wall_ratio=0.490
+KERNEL first_mixed pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.550 cpu_rust_ns=4.569 cpu_ratio=0.823 wall_makoto_ns=5.562 wall_rust_ns=4.579 wall_ratio=0.823
+KERNEL first_varied pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.742 cpu_rust_ns=5.676 cpu_ratio=0.988 wall_makoto_ns=5.753 wall_rust_ns=5.688 wall_ratio=0.989
+
+RUN 5
+KERNEL first_one pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.944 cpu_rust_ns=4.946 cpu_ratio=1.000 wall_makoto_ns=4.958 wall_rust_ns=4.957 wall_ratio=1.000
+KERNEL first_four pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.056 cpu_rust_ns=4.150 cpu_ratio=0.998 wall_makoto_ns=4.069 wall_rust_ns=4.159 wall_ratio=0.998
+KERNEL first_seven pairs=30 ops_per_batch=16384 cpu_makoto_ns=10.597 cpu_rust_ns=7.979 cpu_ratio=0.981 wall_makoto_ns=10.707 wall_rust_ns=8.325 wall_ratio=0.981
+KERNEL first_eight pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.013 cpu_rust_ns=3.858 cpu_ratio=0.963 wall_makoto_ns=4.024 wall_rust_ns=3.873 wall_ratio=0.963
+KERNEL first_nine pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.000 cpu_rust_ns=3.845 cpu_ratio=0.962 wall_makoto_ns=4.014 wall_rust_ns=3.858 wall_ratio=0.961
+KERNEL first_sixteen pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.531 cpu_rust_ns=3.792 cpu_ratio=0.685 wall_makoto_ns=5.544 wall_rust_ns=3.807 wall_ratio=0.686
+KERNEL first_long pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.690 cpu_rust_ns=4.004 cpu_ratio=0.704 wall_makoto_ns=5.704 wall_rust_ns=4.017 wall_ratio=0.704
+KERNEL first_unequal pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.731 cpu_rust_ns=2.801 cpu_ratio=0.489 wall_makoto_ns=5.745 wall_rust_ns=2.814 wall_ratio=0.491
+KERNEL first_mixed pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.576 cpu_rust_ns=4.580 cpu_ratio=0.821 wall_makoto_ns=5.590 wall_rust_ns=4.590 wall_ratio=0.822
+KERNEL first_varied pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.377 cpu_rust_ns=6.388 cpu_ratio=1.188 wall_makoto_ns=5.386 wall_rust_ns=6.397 wall_ratio=1.188
+
+RUN 6
+KERNEL first_one pairs=30 ops_per_batch=16384 cpu_makoto_ns=10.033 cpu_rust_ns=9.974 cpu_ratio=0.997 wall_makoto_ns=10.054 wall_rust_ns=9.995 wall_ratio=0.996
+KERNEL first_four pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.000 cpu_rust_ns=4.000 cpu_ratio=1.000 wall_makoto_ns=4.013 wall_rust_ns=4.013 wall_ratio=1.000
+KERNEL first_seven pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.000 cpu_rust_ns=4.003 cpu_ratio=1.001 wall_makoto_ns=4.013 wall_rust_ns=4.016 wall_ratio=1.000
+KERNEL first_eight pairs=30 ops_per_batch=16384 cpu_makoto_ns=3.998 cpu_rust_ns=3.845 cpu_ratio=0.962 wall_makoto_ns=4.012 wall_rust_ns=3.858 wall_ratio=0.962
+KERNEL first_nine pairs=30 ops_per_batch=16384 cpu_makoto_ns=3.995 cpu_rust_ns=3.844 cpu_ratio=0.962 wall_makoto_ns=4.009 wall_rust_ns=3.858 wall_ratio=0.963
+KERNEL first_sixteen pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.533 cpu_rust_ns=3.797 cpu_ratio=0.686 wall_makoto_ns=5.545 wall_rust_ns=3.810 wall_ratio=0.687
+KERNEL first_long pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.690 cpu_rust_ns=4.007 cpu_ratio=0.704 wall_makoto_ns=5.704 wall_rust_ns=4.019 wall_ratio=0.704
+KERNEL first_unequal pairs=30 ops_per_batch=16384 cpu_makoto_ns=17.128 cpu_rust_ns=7.765 cpu_ratio=0.462 wall_makoto_ns=17.150 wall_rust_ns=7.815 wall_ratio=0.464
+KERNEL first_mixed pairs=30 ops_per_batch=16384 cpu_makoto_ns=12.208 cpu_rust_ns=11.204 cpu_ratio=0.818 wall_makoto_ns=12.618 wall_rust_ns=11.222 wall_ratio=0.819
+KERNEL first_varied pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.545 cpu_rust_ns=6.458 cpu_ratio=1.159 wall_makoto_ns=5.558 wall_rust_ns=6.468 wall_ratio=1.158
+
+RUN 7
+KERNEL first_one pairs=30 ops_per_batch=16384 cpu_makoto_ns=10.001 cpu_rust_ns=9.961 cpu_ratio=0.998 wall_makoto_ns=10.021 wall_rust_ns=9.984 wall_ratio=0.997
+KERNEL first_four pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.000 cpu_rust_ns=4.000 cpu_ratio=0.999 wall_makoto_ns=4.013 wall_rust_ns=4.013 wall_ratio=1.000
+KERNEL first_seven pairs=30 ops_per_batch=16384 cpu_makoto_ns=4.016 cpu_rust_ns=4.014 cpu_ratio=1.001 wall_makoto_ns=4.027 wall_rust_ns=4.028 wall_ratio=1.001
+KERNEL first_eight pairs=30 ops_per_batch=16384 cpu_makoto_ns=3.998 cpu_rust_ns=3.845 cpu_ratio=0.961 wall_makoto_ns=4.016 wall_rust_ns=3.859 wall_ratio=0.961
+KERNEL first_nine pairs=30 ops_per_batch=16384 cpu_makoto_ns=3.999 cpu_rust_ns=3.844 cpu_ratio=0.961 wall_makoto_ns=4.013 wall_rust_ns=3.858 wall_ratio=0.962
+KERNEL first_sixteen pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.557 cpu_rust_ns=3.808 cpu_ratio=0.685 wall_makoto_ns=5.572 wall_rust_ns=3.824 wall_ratio=0.686
+KERNEL first_long pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.684 cpu_rust_ns=3.998 cpu_ratio=0.703 wall_makoto_ns=5.699 wall_rust_ns=4.013 wall_ratio=0.704
+KERNEL first_unequal pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.702 cpu_rust_ns=2.797 cpu_ratio=0.489 wall_makoto_ns=5.717 wall_rust_ns=2.811 wall_ratio=0.490
+KERNEL first_mixed pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.554 cpu_rust_ns=4.562 cpu_ratio=0.821 wall_makoto_ns=5.569 wall_rust_ns=4.578 wall_ratio=0.822
+KERNEL first_varied pairs=30 ops_per_batch=16384 cpu_makoto_ns=5.719 cpu_rust_ns=6.388 cpu_ratio=1.064 wall_makoto_ns=5.739 wall_rust_ns=6.399 wall_ratio=1.054

@@ -1,0 +1,733 @@
+//! The rows of a sorted-run block, their front coding, and the search in a
+//! decoded block.
+//!
+//! A plain row is a 16-bit key length, a 32-bit value length, the key and the
+//! value. A coded row is the number of leading key bytes that it shares with the
+//! key before it, the number of other key bytes, the value length, those other
+//! key bytes and the value. All numbers are little-endian.
+//!
+//! Status codes of `encode`, `decode` and `index`. The store maps each code to
+//! the message of its Rust reference. Larger results stand for success.
+//!
+//! 1 a row is truncated
+//! 2 a length exceeds its limit, or a shared prefix the key before it
+//! 3 a row passes the authenticated length
+//! 4 the first key differs, or a key does not sort after the key before it
+//! 5 the plain length differs, or a long block has a second row
+//! 6 the last key differs, or there is no row
+//! 7 a buffer is too short or an input too long
+
+/// Byte `i`, or zero outside of the sequence.
+pub spec fn byte(s: Seq<u8>, i: int) -> int {
+    if i < 0 || i >= s.len() { 0 } else { s[i] as int }
+}
+
+pub spec fn half_at(s: Seq<u8>, i: int) -> int {
+    byte(s, i) + 256 * byte(s, i + 1)
+}
+
+pub spec fn quad_at(s: Seq<u8>, i: int) -> int {
+    half_at(s, i) + 65536 * half_at(s, i + 2)
+}
+
+/// Of `left` byte pairs starting at `a` in `s` and `b` in `t`, the first unequal
+/// pair decides: 0 for a smaller byte in `s`, 2 for a greater one. Equal ranges
+/// leave the decision to `tie`.
+pub spec fn order(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int, tie: int) -> int
+    decreases left
+{
+    if left <= 0 {
+        tie
+    } else if byte(s, a) < byte(t, b) {
+        0
+    } else if byte(s, a) > byte(t, b) {
+        2
+    } else {
+        order(s, a + 1, t, b + 1, left - 1, tie)
+    }
+}
+
+/// How the `an` bytes at `a` sort against the `bn` bytes at `b`: 0 before, 1
+/// equal, 2 after. A proper prefix sorts first.
+pub spec fn rank(s: Seq<u8>, a: int, an: int, t: Seq<u8>, b: int, bn: int) -> int {
+    if an < bn {
+        order(s, a, t, b, an, 0)
+    } else if an == bn {
+        order(s, a, t, b, an, 1)
+    } else {
+        order(s, a, t, b, bn, 2)
+    }
+}
+
+/// The number of equal leading bytes in `left` pairs.
+pub spec fn common(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int) -> int
+    decreases left
+{
+    if left <= 0 {
+        0
+    } else if byte(s, a) != byte(t, b) {
+        0
+    } else {
+        1 + common(s, a + 1, t, b + 1, left - 1)
+    }
+}
+
+pub spec fn least(x: int, y: int) -> int {
+    if x < y { x } else { y }
+}
+
+/// The length of the plain row at `at`.
+pub spec fn row_len(s: Seq<u8>, at: int) -> int {
+    6 + half_at(s, at) + quad_at(s, at + 2)
+}
+
+/// The first failure in the lengths of the plain row at `at`, or zero.
+pub spec fn row_status(s: Seq<u8>, at: int) -> int {
+    if at + 6 > s.len() {
+        1
+    } else if half_at(s, at) > 4096 || quad_at(s, at + 2) > 33554432 {
+        2
+    } else if at + row_len(s, at) > s.len() {
+        1
+    } else {
+        0
+    }
+}
+
+/// Where plain row `j` starts.
+pub spec fn row_at(s: Seq<u8>, j: int) -> int
+    decreases j
+{
+    if j <= 0 { 0 } else { row_at(s, j - 1) + row_len(s, row_at(s, j - 1)) }
+}
+
+/// The number of plain rows from `at` to `end`. A row has at least 6 bytes, so
+/// that the second test only shows that the recursion ends.
+pub spec fn rows_from(s: Seq<u8>, at: int, end: int) -> int
+    decreases end - at
+{
+    if at >= end {
+        0
+    } else if row_len(s, at) <= 0 {
+        0
+    } else {
+        1 + rows_from(s, at + row_len(s, at), end)
+    }
+}
+
+pub spec fn row_count(s: Seq<u8>) -> int {
+    rows_from(s, 0, s.len())
+}
+
+/// The first failure in the lengths of the plain rows from `at` to `end`, or
+/// zero.
+pub spec fn encode_status(s: Seq<u8>, at: int, end: int) -> int
+    decreases end - at
+{
+    if at >= end {
+        0
+    } else if row_status(s, at) != 0 {
+        row_status(s, at)
+    } else if row_len(s, at) <= 0 {
+        1
+    } else {
+        encode_status(s, at + row_len(s, at), end)
+    }
+}
+
+/// The number of leading key bytes that plain row `j` shares with the row before
+/// it.
+pub spec fn kept(s: Seq<u8>, j: int) -> int {
+    if j <= 0 {
+        0
+    } else {
+        common(
+            s,
+            row_at(s, j) + 6,
+            s,
+            row_at(s, j - 1) + 6,
+            least(half_at(s, row_at(s, j)), half_at(s, row_at(s, j - 1))),
+        )
+    }
+}
+
+/// Where the coded form of plain row `j` starts.
+pub spec fn code_at(s: Seq<u8>, j: int) -> int
+    decreases j
+{
+    if j <= 0 {
+        0
+    } else {
+        code_at(s, j - 1)
+            + 8
+            + half_at(s, row_at(s, j - 1))
+            - kept(s, j - 1)
+            + quad_at(s, row_at(s, j - 1) + 2)
+    }
+}
+
+/// Byte `i` of the coded form of plain row `j`.
+pub spec fn code_byte(s: Seq<u8>, j: int, i: int) -> int {
+    if i == 0 {
+        kept(s, j) % 256
+    } else if i == 1 {
+        kept(s, j) / 256
+    } else if i == 2 {
+        (half_at(s, row_at(s, j)) - kept(s, j)) % 256
+    } else if i == 3 {
+        (half_at(s, row_at(s, j)) - kept(s, j)) / 256
+    } else if i < 8 {
+        byte(s, row_at(s, j) + i - 2)
+    } else {
+        byte(s, row_at(s, j) + kept(s, j) + i - 2)
+    }
+}
+
+/// Byte `p` of the coded forms of the first `j` plain rows.
+pub spec fn code(s: Seq<u8>, j: int, p: int) -> int
+    decreases j
+{
+    if j <= 0 {
+        0
+    } else if p >= code_at(s, j - 1) {
+        code_byte(s, j - 1, p - code_at(s, j - 1))
+    } else {
+        code(s, j - 1, p)
+    }
+}
+
+/// Element `k`, or zero outside of the sequence.
+pub spec fn item(o: Seq<u16>, k: int) -> int {
+    if k < 0 || k >= o.len() { 0 } else { o[k] as int }
+}
+
+/// Whether `encode` accepts buffers of these lengths. The output has room for
+/// two more bytes per row.
+pub spec fn encodable(size: int, room: int) -> bool {
+    size <= 65535 && size + 2 * (size / 6) <= room && room <= 67108864
+}
+
+/// The key length of the coded row at `at`.
+pub spec fn width_at(c: Seq<u8>, at: int) -> int {
+    half_at(c, at) + half_at(c, at + 2)
+}
+
+/// The length of the coded row at `at`.
+pub spec fn code_len(c: Seq<u8>, at: int) -> int {
+    8 + half_at(c, at + 2) + quad_at(c, at + 4)
+}
+
+/// Where coded row `j` starts.
+pub spec fn start(c: Seq<u8>, j: int) -> int
+    decreases j
+{
+    if j <= 0 { 0 } else { start(c, j - 1) + code_len(c, start(c, j - 1)) }
+}
+
+/// The number of coded rows from `at` to `end`.
+pub spec fn codes_from(c: Seq<u8>, at: int, end: int) -> int
+    decreases end - at
+{
+    if at >= end {
+        0
+    } else if code_len(c, at) <= 0 {
+        0
+    } else {
+        1 + codes_from(c, at + code_len(c, at), end)
+    }
+}
+
+pub spec fn code_count(c: Seq<u8>) -> int {
+    codes_from(c, 0, c.len())
+}
+
+/// The length of the plain form of the coded row at `at`.
+pub spec fn plain_len(c: Seq<u8>, at: int) -> int {
+    6 + width_at(c, at) + quad_at(c, at + 4)
+}
+
+/// Where the plain form of coded row `j` starts.
+pub spec fn place(c: Seq<u8>, j: int) -> int
+    decreases j
+{
+    if j <= 0 { 0 } else { place(c, j - 1) + plain_len(c, start(c, j - 1)) }
+}
+
+/// Byte `i` of the key and value of coded row `j`. The shared bytes are those of
+/// the row before it.
+pub spec fn letter(c: Seq<u8>, j: int, i: int) -> int
+    decreases j
+{
+    if j < 0 {
+        0
+    } else if i >= half_at(c, start(c, j)) {
+        byte(c, start(c, j) + 8 + i - half_at(c, start(c, j)))
+    } else {
+        letter(c, j - 1, i)
+    }
+}
+
+/// Byte `i` of the plain form of coded row `j`.
+pub spec fn plain_byte(c: Seq<u8>, j: int, i: int) -> int {
+    if i == 0 {
+        width_at(c, start(c, j)) % 256
+    } else if i == 1 {
+        width_at(c, start(c, j)) / 256
+    } else if i < 6 {
+        byte(c, start(c, j) + 2 + i)
+    } else {
+        letter(c, j, i - 6)
+    }
+}
+
+/// Byte `p` of the plain forms of the first `j` coded rows.
+pub spec fn plain(c: Seq<u8>, j: int, p: int) -> int
+    decreases j
+{
+    if j <= 0 {
+        0
+    } else if p >= place(c, j - 1) {
+        plain_byte(c, j - 1, p - place(c, j - 1))
+    } else {
+        plain(c, j - 1, p)
+    }
+}
+
+/// `order` against the bytes of coded row `j` from `b` onwards.
+pub spec fn order_key(s: Seq<u8>, a: int, c: Seq<u8>, j: int, b: int, left: int, tie: int) -> int
+    decreases left
+{
+    if left <= 0 {
+        tie
+    } else if byte(s, a) < letter(c, j, b) {
+        0
+    } else if byte(s, a) > letter(c, j, b) {
+        2
+    } else {
+        order_key(s, a + 1, c, j, b + 1, left - 1, tie)
+    }
+}
+
+/// `rank` against `bn` bytes of coded row `j` from `b` onwards.
+pub spec fn rank_key(s: Seq<u8>, a: int, an: int, c: Seq<u8>, j: int, b: int, bn: int) -> int {
+    if an < bn {
+        order_key(s, a, c, j, b, an, 0)
+    } else if an == bn {
+        order_key(s, a, c, j, b, an, 1)
+    } else {
+        order_key(s, a, c, j, b, bn, 2)
+    }
+}
+
+/// The first failure in the lengths of the coded row at `at`, or zero. The key
+/// before it has `width` bytes.
+pub spec fn code_status(c: Seq<u8>, at: int, width: int) -> int {
+    if at + 8 > c.len() {
+        1
+    } else if half_at(c, at) > width || width_at(c, at) > 4096 || quad_at(c, at + 4) > 33554432 {
+        2
+    } else if at + code_len(c, at) > c.len() {
+        1
+    } else {
+        0
+    }
+}
+
+/// Whether coded row `j` at `at` continues the block: the first key is `first`,
+/// any other sorts strictly after the key before it.
+pub spec fn rises(c: Seq<u8>, first: Seq<u8>, j: int, at: int, width: int) -> bool {
+    if j <= 0 {
+        rank(c, at + 8, half_at(c, at + 2), first, 0, first.len()) == 1
+    } else {
+        rank_key(c, at + 8, half_at(c, at + 2), c, j - 1, half_at(c, at), width - half_at(c, at))
+            == 2
+    }
+}
+
+/// The first failure from coded row `j` to `end`, or zero. That row starts at
+/// `at` and its plain form at `pos`. The key before it has `width` bytes.
+pub spec fn decode_status(
+    c: Seq<u8>,
+    first: Seq<u8>,
+    last: Seq<u8>,
+    raw: int,
+    j: int,
+    at: int,
+    pos: int,
+    width: int,
+    end: int,
+) -> int
+    decreases end - at
+{
+    if at >= end {
+        if pos != raw {
+            5
+        } else if j <= 0 || rank_key(last, 0, last.len(), c, j - 1, 0, width) != 1 {
+            6
+        } else {
+            0
+        }
+    } else if code_status(c, at, width) != 0 {
+        code_status(c, at, width)
+    } else if pos + plain_len(c, at) > raw {
+        3
+    } else if !rises(c, first, j, at, width) {
+        4
+    } else if code_len(c, at) <= 0 {
+        1
+    } else {
+        decode_status(
+            c,
+            first,
+            last,
+            raw,
+            j + 1,
+            at + code_len(c, at),
+            pos + plain_len(c, at),
+            width_at(c, at),
+            end,
+        )
+    }
+}
+
+/// The first failure in a coded block, or zero.
+pub spec fn decoded(c: Seq<u8>, first: Seq<u8>, last: Seq<u8>, raw: int) -> int {
+    decode_status(c, first, last, raw, 0, 0, 0, 0, c.len())
+}
+
+/// Whether `decode` accepts inputs and buffers of these lengths.
+pub spec fn decodable(size: int, first: int, last: int, raw: int, room: int) -> bool {
+    size <= 67108864 && first <= 65535 && last <= 65535 && raw <= 65535 && raw / 6 <= room
+}
+
+/// Whether plain row `at` continues the block: the first key is `first`, any
+/// other sorts strictly after the key before it, `width` bytes at `prior`.
+pub spec fn continues(s: Seq<u8>, first: Seq<u8>, at: int, prior: int, width: int) -> bool {
+    if at <= 0 {
+        rank(s, at + 6, half_at(s, at), first, 0, first.len()) == 1
+    } else {
+        rank(s, at + 6, half_at(s, at), s, prior, width) == 2
+    }
+}
+
+/// The first failure in the plain rows from `at` to `end`, or zero. The key
+/// before them has `width` bytes at `prior`.
+pub spec fn index_status(
+    s: Seq<u8>,
+    first: Seq<u8>,
+    last: Seq<u8>,
+    at: int,
+    prior: int,
+    width: int,
+    end: int,
+) -> int
+    decreases end - at
+{
+    if at >= end {
+        if at <= 0 || rank(s, prior, width, last, 0, last.len()) != 1 { 6 } else { 0 }
+    } else if row_status(s, at) != 0 {
+        row_status(s, at)
+    } else if !continues(s, first, at, prior, width) {
+        4
+    } else if s.len() > 32768 && at + row_len(s, at) < s.len() {
+        5
+    } else if row_len(s, at) <= 0 {
+        1
+    } else {
+        index_status(s, first, last, at + row_len(s, at), at + 6, half_at(s, at), end)
+    }
+}
+
+/// The first failure in a plain block, or zero.
+pub spec fn indexed(s: Seq<u8>, first: Seq<u8>, last: Seq<u8>) -> int {
+    index_status(s, first, last, 0, 0, 0, s.len())
+}
+
+/// Whether `index` accepts inputs and a buffer of these lengths. A block of more
+/// than 32,768 bytes has one row.
+pub spec fn indexable(size: int, first: int, last: int, room: int) -> bool {
+    size <= 67108864
+        && first <= 65535
+        && last <= 65535
+        && if size > 32768 { 1 <= room } else { size / 6 <= room }
+}
+
+/// Checks a plain block and writes where each row starts. The result is a status
+/// or 8 more than the number of rows.
+pub fn index(bytes: &[u8], first: &[u8], last: &[u8], offsets: &mut [u16]) -> u64
+    ensures offsets.len() == old(offsets).len()
+    ensures !indexable(bytes.len(), first.len(), last.len(), offsets.len()) ==> result == 7
+    ensures indexable(bytes.len(), first.len(), last.len(), offsets.len())
+        && indexed(bytes@, first@, last@) != 0
+        ==> result == indexed(bytes@, first@, last@)
+    ensures indexable(bytes.len(), first.len(), last.len(), offsets.len())
+        && indexed(bytes@, first@, last@) == 0
+        ==> result == 8 + row_count(bytes@) && result <= 8 + offsets.len()
+    ensures indexable(bytes.len(), first.len(), last.len(), offsets.len())
+        && indexed(bytes@, first@, last@) == 0
+        ==> forall |k in 0..row_count(bytes@)| item(offsets@, k) == row_at(bytes@, k);
+example index(
+    [1, 0, 0, 0, 0, 0, 97, 2, 0, 0, 0, 0, 0, 97, 98],
+    [97],
+    [97, 98],
+    [0, 0] => [0, 7],
+) == 10;
+example index([], [97], [97], [] => []) == 6;
+example index([], [97], [97], [] => []) != 7;
+
+/// Front-codes plain rows. The result is a status or 8 more than the number of
+/// bytes written.
+pub fn encode(rows: &[u8], out: &mut [u8]) -> u64
+    ensures out.len() == old(out).len()
+    ensures !encodable(rows.len(), old(out).len()) ==> result == 7
+    ensures encodable(rows.len(), old(out).len()) && encode_status(rows@, 0, rows.len()) != 0
+        ==> result == encode_status(rows@, 0, rows.len())
+    ensures encodable(rows.len(), old(out).len()) && encode_status(rows@, 0, rows.len()) == 0
+        ==> result == 8 + code_at(rows@, row_count(rows@)) && result <= 8 + out.len()
+    ensures encodable(rows.len(), old(out).len()) && encode_status(rows@, 0, rows.len()) == 0
+        ==> forall |p in 0..code_at(rows@, row_count(rows@))|
+            byte(out@, p) == code(rows@, row_count(rows@), p);
+example encode(
+    [1, 0, 0, 0, 0, 0, 97, 2, 0, 0, 0, 0, 0, 97, 98],
+    [0u8; 19] => [0, 0, 1, 0, 0, 0, 0, 0, 97, 1, 0, 1, 0, 0, 0, 0, 0, 98, 0],
+) == 26;
+example encode([1, 0, 0, 0, 0], [0u8; 5] => [0u8; 5]) == 1;
+example encode([0, 0, 0, 0, 0, 0], [0u8; 7] => [0u8; 7]) == 7;
+example encode([0, 0, 0, 0, 0, 0], [0u8; 7] => [0u8; 7]) != 0;
+
+/// Expands a front-coded block into `rows`, whose length is the authenticated
+/// one, and writes where each row starts. The result is a status or 8 more than
+/// the number of rows.
+pub fn decode(input: &[u8], first: &[u8], last: &[u8], rows: &mut [u8], offsets: &mut [u16]) -> u64
+    ensures rows.len() == old(rows).len() && offsets.len() == old(offsets).len()
+    ensures !decodable(input.len(), first.len(), last.len(), rows.len(), offsets.len())
+        ==> result == 7
+    ensures decodable(input.len(), first.len(), last.len(), rows.len(), offsets.len())
+        && decoded(input@, first@, last@, rows.len()) != 0
+        ==> result == decoded(input@, first@, last@, rows.len())
+    ensures decodable(input.len(), first.len(), last.len(), rows.len(), offsets.len())
+        && decoded(input@, first@, last@, rows.len()) == 0
+        ==> result == 8 + code_count(input@) && result <= 8 + offsets.len()
+    ensures decodable(input.len(), first.len(), last.len(), rows.len(), offsets.len())
+        && decoded(input@, first@, last@, rows.len()) == 0
+        ==> forall |p in 0..rows.len()| byte(rows@, p) == plain(input@, code_count(input@), p)
+    ensures decodable(input.len(), first.len(), last.len(), rows.len(), offsets.len())
+        && decoded(input@, first@, last@, rows.len()) == 0
+        ==> forall |k in 0..code_count(input@)| item(offsets@, k) == place(input@, k);
+example decode(
+    [0, 0, 1, 0, 0, 0, 0, 0, 97, 1, 0, 1, 0, 0, 0, 0, 0, 98],
+    [97],
+    [97, 98],
+    [0u8; 15] => [1, 0, 0, 0, 0, 0, 97, 2, 0, 0, 0, 0, 0, 97, 98],
+    [0, 0] => [0, 7],
+) == 10;
+example decode(
+    [0, 0, 1, 0, 0, 0, 0],
+    [97],
+    [97],
+    [0u8; 7] => [0u8; 7],
+    [0u16; 1] => [0u16; 1],
+) == 1;
+example decode([], [97], [97], [0u8; 7] => [0u8; 7], [0u16; 1] => [0u16; 1]) == 5;
+example decode([], [97], [97], [0u8; 7] => [0u8; 7], [0u16; 1] => [0u16; 1]) != 6;
+
+/// Whether the plain row at `at` keeps its key in the block.
+pub spec fn fits(s: Seq<u8>, at: int) -> bool {
+    at + 6 <= s.len() && at + 6 + half_at(s, at) <= s.len()
+}
+
+/// The number of leading bytes that the keys of the first and the last row share.
+/// Keys between them share these bytes too.
+pub spec fn outer(s: Seq<u8>, o: Seq<u16>) -> int {
+    common(
+        s,
+        item(o, 0) + 6,
+        s,
+        item(o, o.len() - 1) + 6,
+        least(half_at(s, item(o, 0)), half_at(s, item(o, o.len() - 1))),
+    )
+}
+
+/// Byte `i`, or zero from `end` onwards.
+pub spec fn peek(s: Seq<u8>, i: int, end: int) -> int {
+    if i < end { byte(s, i) } else { 0 }
+}
+
+/// The four bytes from `at`, zero from `end` onwards, as a big-endian number.
+/// Numbers of this form sort like the bytes.
+pub spec fn head_at(s: Seq<u8>, at: int, end: int) -> int {
+    16777216 * peek(s, at, end)
+        + 65536 * peek(s, at + 1, end)
+        + 256 * peek(s, at + 2, end)
+        + peek(s, at + 3, end)
+}
+
+/// The head of the key at `at` after its first `shared` bytes.
+pub spec fn key_head(s: Seq<u8>, at: int, shared: int) -> int {
+    head_at(s, at + 6 + shared, at + 6 + half_at(s, at))
+}
+
+/// Whether every eighth row from group `g` on keeps in the block a key of at
+/// least `shared` bytes.
+pub spec fn sampled(s: Seq<u8>, o: Seq<u16>, shared: int, g: int, groups: int) -> bool
+    decreases groups - g
+{
+    if g >= groups {
+        true
+    } else if !fits(s, item(o, 8 * g + 7)) || half_at(s, item(o, 8 * g + 7)) < shared {
+        false
+    } else {
+        sampled(s, o, shared, g + 1, groups)
+    }
+}
+
+/// Whether `heads` accepts a block, its row starts and an output of this length.
+pub spec fn headable(s: Seq<u8>, o: Seq<u16>, groups: int) -> bool {
+    s.len() <= 65535
+        && 1 <= o.len()
+        && o.len() <= 65535
+        && groups == o.len() / 8
+        && fits(s, item(o, 0))
+        && fits(s, item(o, o.len() - 1))
+        && sampled(s, o, outer(s, o), 0, groups)
+}
+
+/// Element `k`, or zero outside of the sequence.
+pub spec fn entry(h: Seq<u32>, k: int) -> int {
+    if k < 0 || k >= h.len() { 0 } else { h[k] as int }
+}
+
+/// Writes the head of every eighth key after the bytes that all keys share. The
+/// result is the number of those bytes, or 65,536 for a damaged block.
+pub fn heads(bytes: &[u8], offsets: &[u16], out: &mut [u32]) -> u64
+    ensures out.len() == old(out).len()
+    ensures !headable(bytes@, offsets@, out.len()) ==> result == 65536
+    ensures headable(bytes@, offsets@, out.len())
+        ==> result == outer(bytes@, offsets@) && result <= 65535
+    ensures headable(bytes@, offsets@, out.len())
+        ==> forall |g in 0..out.len()|
+            entry(out@, g) == key_head(bytes@, item(offsets@, 8 * g + 7), outer(bytes@, offsets@));
+example heads([1, 0, 0, 0, 0, 0, 97, 2, 0, 0, 0, 0, 0, 97, 98], [0, 7], [] => []) == 1;
+example heads([1, 0, 0, 0, 0, 0, 97, 2, 0, 0, 0, 0, 0, 97, 98], [0, 7], [] => []) != 2;
+example heads([1, 0, 0, 0, 0, 0, 97], [0, 7], [] => []) == 65536;
+
+/// The distance from `low` to the middle of `low..high`.
+pub spec fn below(low: int, high: int) -> int {
+    (high - low) / 2
+}
+
+/// The distance from that middle to `high`.
+pub spec fn above(low: int, high: int) -> int {
+    high - low - (high - low) / 2
+}
+
+/// The first head from `a` to `b` that is not below `head`, by halving. The two
+/// tests of the distances only show that the recursion ends.
+pub spec fn cut(h: Seq<u32>, head: int, a: int, b: int) -> int
+    decreases b - a
+{
+    if a >= b {
+        a
+    } else if below(a, b) < 0 {
+        a
+    } else if above(a, b) <= 0 {
+        a
+    } else if entry(h, a + below(a, b)) < head {
+        cut(h, head, a + below(a, b) + 1, b)
+    } else {
+        cut(h, head, a, b - above(a, b))
+    }
+}
+
+/// The first head from `a` on that differs from `head`, in a block where none of
+/// them is below `head`. Mostly that is `a` or the next one.
+pub spec fn run(h: Seq<u32>, head: int, a: int, groups: int) -> int {
+    if a >= groups || entry(h, a) != head {
+        a
+    } else if a + 1 >= groups || entry(h, a + 1) != head {
+        a + 1
+    } else {
+        cut(h, head + 1, a + 2, groups)
+    }
+}
+
+/// How the key of the row at `at` sorts against `key`, both without their first
+/// `skip` bytes.
+pub spec fn sought(s: Seq<u8>, at: int, key: Seq<u8>, skip: int) -> int {
+    rank(s, at + 6 + skip, half_at(s, at) - skip, key, skip, key.len() - skip)
+}
+
+/// The start of the row with `key` among rows `low` to `high`, by halving. 65,536
+/// means that there is none and 65,537 that a row leaves the block.
+pub spec fn probe(s: Seq<u8>, o: Seq<u16>, key: Seq<u8>, skip: int, low: int, high: int) -> int
+    decreases high - low
+{
+    if low >= high {
+        65536
+    } else if below(low, high) < 0 {
+        65536
+    } else if above(low, high) <= 0 {
+        65536
+    } else if !fits(s, item(o, low + below(low, high)))
+        || half_at(s, item(o, low + below(low, high))) < skip {
+        65537
+    } else if sought(s, item(o, low + below(low, high)), key, skip) == 1 {
+        item(o, low + below(low, high))
+    } else if sought(s, item(o, low + below(low, high)), key, skip) == 0 {
+        probe(s, o, key, skip, low + below(low, high) + 1, high)
+    } else {
+        probe(s, o, key, skip, low, high - above(low, high))
+    }
+}
+
+/// Searches the groups from `a` whose head is `head`, and the group after them. A
+/// group ends with the row whose head is recorded.
+pub spec fn narrow(
+    s: Seq<u8>,
+    o: Seq<u16>,
+    h: Seq<u32>,
+    key: Seq<u8>,
+    skip: int,
+    head: int,
+    a: int,
+) -> int {
+    if 8 * a > o.len() {
+        65537
+    } else {
+        probe(s, o, key, skip, 8 * a, least(8 * (run(h, head, a, h.len()) + 1), o.len()))
+    }
+}
+
+/// The search in the whole block, with heads if there are any.
+pub spec fn seek(s: Seq<u8>, o: Seq<u16>, h: Seq<u32>, key: Seq<u8>, skip: int) -> int {
+    if h.len() == 0 {
+        probe(s, o, key, skip, 0, o.len())
+    } else {
+        narrow(
+            s,
+            o,
+            h,
+            key,
+            skip,
+            head_at(key, skip, key.len()),
+            cut(h, head_at(key, skip, key.len()), 0, h.len()),
+        )
+    }
+}
+
+/// Whether `find` accepts inputs of these lengths.
+pub spec fn searchable(size: int, rows: int, groups: int, shared: int, key: int) -> bool {
+    size <= 65535 && rows <= 65535 && groups <= 8191 && key <= 65535 && shared <= key
+}
+
+/// The start of the row with `key`, whose first `shared` bytes are those that all
+/// keys share. 65,536 means that the block has no such row and 65,537 that an input
+/// is damaged.
+pub fn find(bytes: &[u8], offsets: &[u16], sampled: &[u32], shared: u64, key: &[u8]) -> u64
+    ensures !searchable(bytes.len(), offsets.len(), sampled.len(), shared as int, key.len())
+        ==> result == 65537
+    ensures searchable(bytes.len(), offsets.len(), sampled.len(), shared as int, key.len())
+        ==> result == seek(bytes@, offsets@, sampled@, key@, shared as int);
+example find([1, 0, 0, 0, 0, 0, 97, 2, 0, 0, 0, 0, 0, 97, 98], [0, 7], [], 1, [97, 98]) == 7;
+example find([1, 0, 0, 0, 0, 0, 97, 2, 0, 0, 0, 0, 0, 97, 98], [0, 7], [], 1, [97, 99]) == 65536;
+example find([1, 0, 0, 0, 0, 0, 97, 2, 0, 0, 0, 0, 0, 97, 98], [0, 7], [], 1, [97, 98]) != 0;

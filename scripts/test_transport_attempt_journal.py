@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -77,9 +78,14 @@ class CustodyTransportTests(unittest.TestCase):
     def setUpClass(cls):
         functional = functional_fixture.JournaledFunctionalRunTests("test_development_run_stays_unjournaled")
         independent = independent_fixture.IndependentBuildTests("test_existing_output_is_never_admitted")
-        for fixture in (functional, independent):
-            fixture.setUp()
-            cls.addClassCleanup(fixture.doCleanups)
+        functional.setUp()
+        cls.addClassCleanup(functional.doCleanups)
+        # An ancestor named build/source must not hide an attempt's diagnostics.
+        parent = functional.base / "build/source"
+        parent.mkdir(parents=True)
+        with patch.object(tempfile, "tempdir", str(parent)):
+            independent.setUp()
+        cls.addClassCleanup(independent.doCleanups)
         cls.independent = independent
         cls.base = independent.root
         cls.root = independent.native
@@ -196,8 +202,9 @@ class CustodyTransportTests(unittest.TestCase):
         self.assertIn("exit code 101", failed["error"])
         # Every retained operator input and diagnostic of an unsuccessful build travels with it.
         for name in ("independent-failed", "independent-rejected"):
-            original = {path.relative_to(self.root / name).as_posix() for path in (self.root / name).rglob("*")
-                        if path.is_file() and "build/source" not in path.as_posix()}
+            attempt = self.root / name
+            original = {path.relative_to(attempt).as_posix() for path in attempt.rglob("*")
+                        if path.is_file() and not path.is_relative_to(attempt / "build/source")}
             moved = {path.relative_to(destination / name).as_posix() for path in (destination / name).rglob("*")
                      if path.is_file()}
             self.assertEqual(moved, original)

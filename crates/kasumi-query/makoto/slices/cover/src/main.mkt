@@ -1,0 +1,188 @@
+// Read the first four unsigned measurements from every fifth UCI Covertype
+// row. Skip the remaining columns, including the classification target.
+fn load(rows: &mut [[u32; 4]], tail: &mut [[u32; 4]], shuffled: bool) -> bool
+    uses fs, env
+    requires rows.len() == 50000 && tail.len() == 50000
+{
+    let mut path = [0u8; 4096];
+    let len = os_arg(1, &mut path);
+    if len <= 0 || len > 4096 {
+        return false;
+    }
+    let fd = os_open(&path, len as usize, 0);
+    if fd < 1 {
+        return false;
+    }
+    let mut buf = [0u8; 16384];
+    let mut v = [0u32; 4];
+    let mut line = 0usize;
+    let mut field = 0usize;
+    let mut digit = false;
+    let mut block = 0usize;
+    while block < 8192 && line < 500000
+        invariant block <= 8192 && line <= 500000 && field <= 4
+        decreases 8192 - block
+    {
+        let read = os_read(fd, &mut buf, 0, 16384);
+        if read < 1 || read > 16384 {
+            return false;
+        }
+        let end = read as usize;
+        let mut i = 0usize;
+        while i < end && line < 500000
+            invariant i <= end && line <= 500000 && field <= 4
+            decreases end - i
+        {
+            let c = buf[i];
+            if c == 10 {
+                if field != 4 {
+                    return false;
+                }
+                if line % 5 == 0 {
+                    let j = line / 5;
+                    let id = if shuffled { (66959 * j + 726) % 100000 } else { j };
+                    if id < 50000 {
+                        rows[id] = v;
+                    } else {
+                        tail[id - 50000] = v;
+                    }
+                }
+                line = line + 1;
+                field = 0;
+                v = [0u32; 4];
+            } else if field < 4 {
+                if c == 44 {
+                    if !digit {
+                        return false;
+                    }
+                    digit = false;
+                    field = field + 1;
+                } else {
+                    if c < 48 || c > 57 || v[field] > 9999 {
+                        return false;
+                    }
+                    digit = true;
+                    v[field] = 10 * v[field] + ((c - 48) as u32);
+                }
+            }
+            i = i + 1;
+        }
+        block = block + 1;
+    }
+    let closed = os_close(fd);
+    line == 500000 && closed == 0
+}
+
+fn column(x: u64)
+    uses io
+{
+    print_str(",");
+    print_uint(x);
+}
+
+// Count matches by direct predicate evaluation, comparing each ID bit.
+// The four radii are in meters, degrees, degrees and meters respectively.
+fn run(shuffled: bool) -> bool
+    uses fs, env, io
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let loaded = load(&mut rows, &mut tail, shuffled);
+    if !loaded {
+        return false;
+    }
+    let mut boxes = [[0u32; 10]; 128];
+    let fitted = regions::fit(&rows, &tail, 4, true, &mut boxes);
+    if fitted != 128 {
+        return false;
+    }
+    let mut state = [[0u32; 40]; 4];
+    let mut pool = [[0u64; 1563]; 40];
+    let mut mask = [0u64; 1563];
+    let mut work = [0u64; 4];
+    let mut k = 0usize;
+    while k < 64
+        invariant k <= 64
+        decreases 64 - k
+    {
+        let j = (7919 * k + 431) % 100000;
+        let at = if shuffled { (66959 * j + 726) % 100000 } else { j };
+        let v = if at < 50000 { rows[at] } else { tail[at - 50000] };
+        let radius = [100u32, 45, 5, 100];
+        let mut q = [0u32; 8];
+        let mut d = 0usize;
+        while d < 4
+            invariant d <= 4
+            decreases 4 - d
+        {
+            q[2 * d] = if v[d] < radius[d] { 0u32 } else { v[d] - radius[d] };
+            if v[d] > 99999 {
+                return false;
+            }
+            q[2 * d + 1] = v[d] +% radius[d];
+            d = d + 1;
+        }
+        let ok = planes::select(&rows, &tail, 4, q, &mut state, &mut pool, &mut mask, &mut work);
+        if !ok || (mask[1562] >> 32) != 0 {
+            return false;
+        }
+        let mut hits = 0u64;
+        let mut id = 0usize;
+        while id < 100000
+            invariant id <= 100000
+            decreases 100000 - id
+        {
+            let x = if id < 50000 { rows[id] } else { tail[id - 50000] };
+            let expected = x[0] >= q[0]
+                && x[0] <= q[1]
+                && x[1] >= q[2]
+                && x[1] <= q[3]
+                && x[2] >= q[4]
+                && x[2] <= q[5]
+                && x[3] >= q[6]
+                && x[3] <= q[7];
+            let bit = (mask[id / 64] >> ((id % 64) as u32)) & 1;
+            if expected != (bit == 1) {
+                return false;
+            }
+            hits = hits +% bit;
+            id = id + 1;
+        }
+        let mut reads = 0u64;
+        let mut b = 0usize;
+        while b < 128
+            invariant b <= 128
+            decreases 128 - b
+        {
+            let leaf = boxes[b];
+            if regions::decide(leaf, q, 4) == 1 {
+                reads = reads +% ((leaf[1] -% leaf[0]) as u64);
+            }
+            b = b + 1;
+        }
+        print_uint(if shuffled { 1u64 } else { 0u64 });
+        column(k as u64);
+        column(hits);
+        column(reads);
+        column(work[0]);
+        column(work[1]);
+        column(work[2]);
+        println();
+        k = k + 1;
+    }
+    true
+}
+
+fn main() -> u8
+    uses fs, env, io
+{
+    print_str("shuffled,query,hits,box_rows,rows,build_rows,planes");
+    println();
+    if !run(false) {
+        return 1;
+    }
+    if !run(true) {
+        return 2;
+    }
+    0
+}

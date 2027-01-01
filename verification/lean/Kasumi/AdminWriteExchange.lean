@@ -250,8 +250,8 @@ inductive Change (w : Call) (s : State) (b : Bytes) : Method → State → Prop 
       (auth : Authorized w.subject s none) (valid : LimitsOK w.checks s l feed) (pe : s.policyEpoch ≠ 18446744073709551615) :
       Change w s b .limits {s with limits := l, feed := feed, policyEpoch := s.policyEpoch+1}
 
-private theorem next_ok (e : UInt64) (room : e ≠ 18446744073709551615) : AdminWrite.next e = .ok (e+1) :=
-  if_neg room
+private theorem next_ok (e : UInt64) (room : e ≠ 18446744073709551615) : AdminWrite.next e = .ok (e+1) := by
+  simp [AdminWrite.next,room]
 
 private theorem applied_change (w : Call) (s fresh : State) (b : Bytes) (m : Method)
     (ch : Change w s b m fresh) : ∃ rebuild, attempt w s m b = .ok (fresh,rebuild) := by
@@ -304,9 +304,8 @@ theorem oversized_file (w : Call) (s : State) (m : Method)
     exchange w s m true placement auth hs lengths b = .dispatched (some (s,.exchangeError .request)) := by
   rw [dispatch w s m true placement auth hs lengths b bearer declared]
   have large : maxRequest < (RequestWire.encode .bytes b).length := by
-    by_contra! within
-    have no := (json_request_fits b fileLimit).1 within
-    omega
+    exact Nat.lt_of_not_le fun within =>
+      Nat.not_le_of_gt over ((json_request_fits b fileLimit).mp within)
   simp [serve,too_large _ large,AdminExchange.client]
 
 /-- Selected rejection classes for all four methods. They describe state and

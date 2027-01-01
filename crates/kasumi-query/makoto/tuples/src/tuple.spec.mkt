@@ -1,0 +1,79 @@
+/// A truncated prefix sorts before the logical limit. Include it only at the upper end.
+pub fn inclusive(complete: u8, requested: u8, lower: u8) -> u8
+    ensures complete != 0 ==> result == requested
+    ensures complete == 0 && lower == 0 ==> result == 1
+    ensures complete == 0 && lower != 0 ==> result == 0;
+
+/// Return 0 for less, 1 for equal and 2 for greater.
+pub fn compare(a: &[u8], b: &[u8]) -> u8
+    ensures result <= 2
+    ensures result == 1 ==> a.len() == b.len()
+    ensures result == 1 ==> forall |j in 0..a.len()| a[j] == b[j]
+    ensures a.len() == 0 && b.len() > 0 ==> result == 0
+    ensures a.len() > 0 && b.len() == 0 ==> result == 2
+    ensures a.len() == 0 && b.len() == 0 ==> result == 1;
+
+example inclusive(0, 0, 0) admits 1;
+example inclusive(0, 1, 1) forbids 1;
+example inclusive(1, 1, 0) admits 1;
+example inclusive(1, 0, 1) admits 0;
+example compare([], []) admits 1;
+example compare([2], [2, 0]) admits 0;
+example compare([3, 0], [3]) admits 2;
+example compare([2, 7], [2, 6]) admits 2;
+example compare([0, 255], [1]) admits 0;
+example compare([1], [2]) forbids 1;
+
+/// Modes 0, 1 and 2 mean unbounded, included and excluded. A previously
+/// accepted key cannot be empty, so the first row uses an empty predecessor.
+pub fn valid_row(
+    key: &[u8],
+    lo: &[u8],
+    low: u8,
+    hi: &[u8],
+    high: u8,
+    previous: &[u8],
+    descending: u8,
+) -> u8
+    ensures result <= 1
+    ensures result == 1 ==> 0 < key.len() <= 720
+    ensures low == 0 && high == 0 && previous.len() == 0 && 0 < key.len() <= 720 ==> result == 1;
+
+example valid_row([1], [], 0, [], 0, [], 0) admits 1;
+example valid_row([], [], 0, [], 0, [], 0) forbids 1;
+example valid_row([2], [2], 1, [2], 1, [], 1) admits 1;
+example valid_row([2], [2], 2, [3], 1, [], 0) admits 0;
+example valid_row([2], [1], 1, [2], 2, [], 0) admits 0;
+example valid_row([2], [], 0, [], 0, [3], 1) admits 1;
+example valid_row([2], [], 0, [], 0, [2], 0) admits 0;
+
+pub fn valid_step(key: &[u8], previous: &[u8], descending: u8) -> u8
+    ensures result <= 1
+    ensures result == 1 ==> 0 < key.len() <= 720
+    ensures previous.len() == 0 && 0 < key.len() <= 720 ==> result == 1;
+
+example valid_step([1, 0], [1], 0) admits 1;
+example valid_step([1], [1, 0], 1) admits 1;
+example valid_step([1], [1], 0) admits 0;
+example valid_step([], [1], 1) forbids 1;
+
+/// The caller supplies just the remaining tuple budget. On overflow the
+/// result is zero and the output retains the longest encodable prefix.
+pub fn part(tag: u8, input: &[u8], out: &mut [u8]) -> usize
+    ensures result <= out.len()
+    ensures result >= 3 ==> forall |k in 2..result - 2| out[k - 1] == 0 ==> out[k] == 255
+    ensures result > 3 ==> out[result - 3] != 0
+    ensures result == 0 ==> forall |k in 2..out.len()| out[k - 1] == 0 ==> out[k] == 255
+    ensures out.len() > 0 ==> out[0] == tag
+    ensures result > 0 ==> forall |k in result..out.len()| out[k] == old(out)[k]
+    ensures result >= 3 ==> out[result - 1] == 1 && out[result - 2] == 0
+    ensures out.len() > 0 && tag != 4 && tag != 5 ==> result == 1
+    ensures (tag == 4 || tag == 5) && result != 0
+        ==> input.len() + 3 <= result <= 2 * input.len() + 3
+    ensures (tag == 4 || tag == 5) && result == 0 ==> out.len() < 2 * input.len() + 3;
+
+example part(5, [0, 1], [0, 0, 0, 0, 0, 0] => [5, 0, 255, 1, 0, 1]) == 6;
+example part(4, [0], [0, 0] => [4, 0]) == 0;
+example part(5, [], [0, 8] => [5, 0]) == 0;
+example part(3, [1], [0, 8] => [3, 8]) == 1;
+example part(4, [], [] => []) != 1;

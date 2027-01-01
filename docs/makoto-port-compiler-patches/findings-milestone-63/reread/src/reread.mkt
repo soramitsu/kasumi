@@ -1,0 +1,83 @@
+//! A number is read, tested and then copied. The copy of `wide` reads at the
+//! same 64-bit place as the test, and that of `narrow` at a 32-bit sum.
+
+#[inline(always)]
+fn number(row: &[u8], at: usize) -> u32
+    requires row.len() <= 32768 && at as int + 4 <= row.len()
+{
+    if at + 4 > row.len() {
+        return 0;
+    }
+    let a = row[at] as u32;
+    let b = row[at + 1] as u32;
+    let c = row[at + 2] as u32;
+    let d = row[at + 3] as u32;
+    a | (b << 8) | (c << 16) | (d << 24)
+}
+
+#[inline(always)]
+fn store(out: &mut [u8], pos: usize, a: u8, b: u8, c: u8, d: u8)
+    requires out.len() <= 32768 && pos as int + 4 <= out.len()
+    ensures out.len() == old(out).len()
+{
+    if pos + 4 > out.len() {
+        return;
+    }
+    out[pos] = a;
+    out[pos + 1] = b;
+    out[pos + 2] = c;
+    out[pos + 3] = d;
+}
+
+#[inline(always)]
+fn same(row: &[u8], out: &mut [u8], at: usize, pos: usize)
+    requires row.len() <= 32768 && out.len() <= 32768
+    requires at as int + 4 <= row.len() && pos as int + 4 <= out.len()
+    ensures out.len() == old(out).len()
+{
+    if at + 4 > row.len() {
+        return;
+    }
+    store(&mut out, pos, row[at], row[at + 1], row[at + 2], row[at + 3]);
+}
+
+#[inline(always)]
+fn other(row: &[u8], out: &mut [u8], at: u32, pos: usize)
+    requires row.len() <= 32768 && out.len() <= 32768
+    requires at as int + 4 <= row.len() && pos as int + 4 <= out.len()
+    ensures out.len() == old(out).len()
+{
+    let i = at as usize;
+    if i + 4 > row.len() {
+        return;
+    }
+    store(&mut out, pos, row[i], row[i + 1], row[i + 2], row[i + 3]);
+}
+
+pub fn wide(row: &[u8], out: &mut [u8], at: u32, pos: u32) -> u32 {
+    let i = at as usize;
+    let k = pos as usize;
+    if i + 6 > row.len() || k + 4 > out.len() {
+        return 0;
+    }
+    let n = number(&row, i + 2);
+    if n > 33554432 {
+        return 1;
+    }
+    same(&row, &mut out, i + 2, k);
+    n
+}
+
+pub fn narrow(row: &[u8], out: &mut [u8], at: u32, pos: u32) -> u32 {
+    let i = at as usize;
+    let k = pos as usize;
+    if i + 6 > row.len() || k + 4 > out.len() {
+        return 0;
+    }
+    let n = number(&row, i + 2);
+    if n > 33554432 {
+        return 1;
+    }
+    other(&row, &mut out, at + 2, k);
+    n
+}

@@ -183,6 +183,35 @@ theorem general_order (getKey : Row Atom → String → Scalar) (clauses : List 
     cases ab : compareRows a b <;> simp_all
   · exact fun h k => Std.TransCmp.isLE_trans (cmp := compareRows) h k
 
+/-- A scalar index partitions the selected rows into postings. The requested
+direction orders distinct keys, while each posting keeps ascending IDs. -/
+theorem posting_order (key : Row Atom → String → Scalar) (c : Clause)
+    (rows : List (Row Atom)) (postings : List (List (Row Atom)))
+    (partition : postings.flatten.Perm rows)
+    (unique : ∀ a ∈ rows, ∀ b ∈ rows, a.id = b.id → a = b)
+    (within : ∀ p ∈ postings, p.Pairwise fun a b =>
+      key a c.field = key b c.field ∧ (compare a.id b.id).isLE = true)
+    (across : postings.Pairwise fun p q => ∀ a ∈ p, ∀ b ∈ q, fieldCmp key c a b = .lt) :
+    postings.flatten = ordered key [c] rows := by
+  have sorted : postings.flatten.Pairwise (fun a b => (cmp (·.id) key [c] a b).isLE = true) := by
+    apply List.pairwise_flatten.mpr
+    constructor
+    · intro p hp
+      apply (within p hp).imp
+      intro a b h
+      rw [tie_break _ _ _ _ _ (by simpa using h.1)]
+      exact h.2
+    · apply across.imp
+      intro p q h a ha b hb
+      simp [cmp, h a ha b hb]
+  have heap : (ordered key [c] rows).Perm rows := Heap.permutation _ _
+  refine List.Perm.eq_of_pairwise ?_ sorted (general_order ..) (partition.trans heap.symm)
+  intro a b ha hb ab ba
+  apply unique a (partition.mem_iff.mp ha) b (heap.mem_iff.mp hb)
+  letI := cmp_laws (·.id) key [c]
+  have eq := Std.OrientedCmp.isLE_antisymm ab ba
+  exact Std.compare_eq_iff_eq.mp (Ordering.then_eq_eq.mp eq).2
+
 theorem page_is_sorted (t : QueryProjection.Tree) (p : MergePatch.Value Atom → String → QueryApi.Field)
     (f : QueryApi.Filter) (key : Row Atom → String → Scalar) (first : Clause) (cs : List Clause)
     (rows out tailRows : List (Row Atom)) (measure : QueryProjection.Measure Atom) (budget limit : Nat)

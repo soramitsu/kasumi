@@ -1,0 +1,9 @@
+// Every posting is nonempty. A later singleton loses on tie order.
+pub fn stop(cutoff: u64) -> u8 {
+    if cutoff == 1 { 1 } else { 0 }
+}
+
+// Among postings visited in tie order, only a smaller count can enter.
+pub fn replace(count: u64, cutoff: u64) -> u8 {
+    if count < cutoff { 1 } else { 0 }
+}

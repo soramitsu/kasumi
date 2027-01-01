@@ -1,0 +1,69 @@
+--- a/crates/kasumi-query/src/group_counts/classify.rs
++++ b/crates/kasumi-query/src/group_counts/classify.rs
+@@ -767,10 +767,12 @@
+ /// same word comparisons at each tree level, including overlapping words.
+ pub(super) fn contains(posting: &Posting, id: &str) -> bool {
+     #[cfg(all(test, feature = "makoto-counts"))]
+-    match crate::paired_bench::reference() {
+-        Some(crate::paired_bench::Counts) => return contains_with::<true, true>(posting, id),
+-        Some(crate::paired_bench::CountShort) => return contains_with::<false, true>(posting, id),
+-        _ => {}
++    if crate::paired_bench::Counts.use_rust() {
++        return contains_with::<true, true>(posting, id);
++    }
++    #[cfg(all(test, feature = "makoto-counts"))]
++    if crate::paired_bench::CountShort.use_rust() {
++        return contains_with::<false, true>(posting, id);
+     }
+     contains_with::<USE_RUST, USE_RUST>(posting, id)
+ }
+--- a/crates/kasumi-query/src/group_counts/histogram.rs
++++ b/crates/kasumi-query/src/group_counts/histogram.rs
+@@ -77,7 +77,7 @@
+     #[cfg(all(test, feature = "makoto-counts"))]
+     let rust = {
+         use crate::paired_bench::{CountShared, Counts};
+-        matches!(crate::paired_bench::reference(), Some(Counts | CountShared))
++        Counts.use_rust() || CountShared.use_rust()
+     };
+     #[cfg(not(all(test, feature = "makoto-counts")))]
+     let rust = !cfg!(feature = "makoto-counts");
+@@ -95,7 +95,7 @@
+     #[cfg(all(test, feature = "makoto-counts"))]
+     let rust = {
+         use crate::paired_bench::{CountTail, Counts};
+-        matches!(crate::paired_bench::reference(), Some(Counts | CountTail))
++        Counts.use_rust() || CountTail.use_rust()
+     };
+     #[cfg(not(all(test, feature = "makoto-counts")))]
+     let rust = !cfg!(feature = "makoto-counts");
+--- a/crates/kasumi-query/src/group_counts/runs/schedule.rs
++++ b/crates/kasumi-query/src/group_counts/runs/schedule.rs
+@@ -23,14 +23,12 @@
+     pub(super) fn new() -> Self {
+         #[cfg(all(test, feature = "makoto-counts"))]
+         use crate::paired_bench::{CountSchedule, CountSeed, Counts};
+-        #[cfg(all(test, feature = "makoto-counts"))]
+-        let reference = crate::paired_bench::reference();
+         Self {
+             opportunity: 1,
+             #[cfg(all(test, feature = "makoto-counts"))]
+-            rust_schedule: matches!(reference, Some(Counts | CountSchedule)),
++            rust_schedule: Counts.use_rust() || CountSchedule.use_rust(),
+             #[cfg(all(test, feature = "makoto-counts"))]
+-            rust_seed: matches!(reference, Some(Counts | CountSeed)),
++            rust_seed: Counts.use_rust() || CountSeed.use_rust(),
+         }
+     }
+ 
+--- a/crates/kasumi-query/src/paired_bench.rs
++++ b/crates/kasumi-query/src/paired_bench.rs
+@@ -197,7 +197,7 @@
+ 
+     impl Component {
+         pub(crate) fn use_rust(self) -> bool {
+-            reference() == Some(self)
++            RUST.get() == Some(self)
+         }
+ 
+         pub(crate) fn with_rust<T>(self, rust: bool, run: impl FnOnce() -> T) -> T {

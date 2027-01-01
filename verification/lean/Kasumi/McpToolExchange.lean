@@ -83,6 +83,37 @@ theorem failure_classification (sent : Bool) (e : Code) :
       if sent then .denied 503 .UnknownOutcome else .denied (ApiEntry.challengeStatus e) e := by
   cases sent <;> cases e <;> rfl
 
+/-- A late refusal under the original credential or policy epoch produces the
+actual middleware error. For a dispatched mutation this is HTTP 503 with
+UnknownOutcome. Reads and pre-dispatch refusals keep their database code. -/
+theorem late_refusal (auth : ApiEntry.Auth) (allowed : List String) (origins : List (Option String))
+    (headers : List Bytes) (metadata : McpProtocol.Meta) (tool : Mcp.Method) (id : McpEnvelope.Id)
+    (execute : Mcp.Method → Payload) (g : Gates) (transport : Bytes → Body) (reached : Bool)
+    (ho : ApiEntry.originAllowed allowed origins = true)
+    (ha : ApiEntry.authenticate auth .bearer headers = .ok ())
+    (hv : metadata.requested = some McpProtocol.protocol) (hc : metadata.complete = true)
+    (source fence : Bool) (hs : g.source = .ok source) (hf : g.fence = .ok fence)
+    (hw : g.withheld = .ok none) (marker : g.failedTransport = false) (e : Code)
+    (refused : g.finalCheck fence = .error e) :
+    let wire := envelope id (execute tool).isError (execute tool).json
+    let body := transport wire
+    McpTerminal.headersFit body.headers wire.length →
+    (fence = true → g.reserve wire.length = .ok ()) →
+    McpTerminal.contents body.frames = some wire →
+    call auth allowed origins headers metadata (Mcp.signature tool).1 id execute g transport reached =
+      .dispatched (some (if tool = .mutate ∧ reached then .denied 503 .UnknownOutcome
+                        else .denied (ApiEntry.challengeStatus e) e)) := by
+  intro wire body fit reserve read
+  have failed := McpTerminal.final_refusal g body.headers body.frames wire source fence hs hf hw marker
+    fit reserve read e refused
+  rw [routed auth allowed origins headers metadata tool id execute g transport reached ho ha hv hc]
+  change _ = ApiEntry.Delivery.dispatched (some _)
+  unfold send
+  change ApiEntry.Delivery.dispatched (some (reply (dispatched (Mcp.signature tool).1 reached)
+    (McpTerminal.handoff g body.headers body.frames))) = _
+  rw [failed,failure_classification]
+  cases tool <;> cases reached <;> rfl
+
 /-- Get's structured null refers to an authoritative absence in this
 generation. Other results use their respective admitted serializers. -/
 def getValue (doc : Get.Doc A → Bytes) (err : Code → Bytes)

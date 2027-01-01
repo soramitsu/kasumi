@@ -1,0 +1,261 @@
+// File 1 holds per-query results, files 2..4 are independent native runs.
+// Partition the same 21 batch means by scenario and access path.
+fn collect(file: usize, line: usize, v: &[u64], work: &mut [u64], times: &mut [u64]) -> bool
+    requires file >= 1 && file <= 4 && v.len() == 23 && work.len() == 200 && times.len() == 840
+{
+    if file == 1 {
+        if line >= 1280
+            || v[0] != (line / 160) as u64
+            || v[1] != (line / 5 % 32) as u64
+            || v[2] != (line % 5) as u64 {
+            return false;
+        }
+        let offset = 25 * (line / 160) + 5 * (line % 5);
+        if offset > 195 {
+            return false;
+        }
+        let mut k = 0usize;
+        while k < 5
+            invariant k <= 5
+            decreases 5 - k
+        {
+            if v[k + 3] > 400000 {
+                return false;
+            }
+            work[offset + k] = work[offset + k] +% v[k + 3];
+            k = k + 1;
+        }
+        return true;
+    }
+    if line >= 40 || v[0] != (line / 5) as u64 || v[1] != (line % 5) as u64 {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < 4
+        invariant i <= 4
+        decreases 4 - i
+    {
+        if work[line * 5 + i + 1] != v[i + 3] {
+            return false;
+        }
+        i = i + 1;
+    }
+    let mut j = 0usize;
+    let mut lower = 0usize;
+    let mut higher = 0usize;
+    while j < 7
+        invariant j <= 7 && lower <= j && higher <= j
+        decreases 7 - j
+    {
+        let ms = v[9 + 2 * j];
+        let passes = v[10 + 2 * j];
+        if passes == 0 || passes > 65536 || ms < 32 || ms > 1000000 {
+            return false;
+        }
+        let queries = passes * 32;
+        let ns = (ms * 1000000 + queries / 2) / queries;
+        if ns < v[7] {
+            lower = lower + 1;
+        }
+        if ns > v[7] {
+            higher = higher + 1;
+        }
+        times[21 * line + (file - 2) * 7 + j] = ns;
+        j = j + 1;
+    }
+    lower <= 3 && higher <= 3
+}
+
+fn parse(file: usize, work: &mut [u64], times: &mut [u64]) -> bool
+    uses fs, env
+    requires file >= 1 && file <= 4 && work.len() == 200 && times.len() == 840
+{
+    let mut name = [0u8; 4096];
+    let length = os_arg(file, &mut name);
+    if length <= 0 || length > 4096 {
+        return false;
+    }
+    let fd = os_open(&name, length as usize, 0);
+    if fd < 1 {
+        return false;
+    }
+    let mut b = [0u8; 4096];
+    let mut v = [0u64; 23];
+    let mut row = 0usize;
+    let mut k = 0usize;
+    let mut digit = false;
+    let mut step = 0usize;
+    let last = if file == 1 { 7usize } else { 22usize };
+    let rows = if file == 1 { 1281usize } else { 41usize };
+    while step < 65536
+        invariant step <= 65536 && k < 23 && row <= 1281
+        decreases 65536 - step
+    {
+        let n = os_read(fd, &mut b, 0, 4096);
+        if n < 0 || n > 4096 {
+            return false;
+        }
+        if n == 0 {
+            let closed = os_close(fd);
+            return closed == 0 && row == rows && k == 0 && !digit;
+        }
+        let end = n as usize;
+        let mut i = 0usize;
+        while i < end
+            invariant i <= end && k < 23 && row <= 1281
+            decreases end - i
+        {
+            let c = b[i];
+            if c == 10 || c == 44 {
+                if row > 0 && !digit {
+                    return false;
+                }
+                digit = false;
+                if c == 10 {
+                    if k != last || row >= 1281 {
+                        return false;
+                    }
+                    if row != 0 {
+                        let ok = collect(file, row - 1, &v, &mut work, &mut times);
+                        if !ok {
+                            return false;
+                        }
+                    }
+                    v = [0u64; 23];
+                    row = row + 1;
+                    k = 0;
+                } else {
+                    if k >= 22 {
+                        return false;
+                    }
+                    k = k + 1;
+                }
+            } else if row > 0 {
+                if c < 48 || c > 57 {
+                    return false;
+                }
+                digit = true;
+                // Ignore the rolling digest, which is not a timing field.
+                if k != 8 {
+                    if v[k] > 1000000000000 {
+                        return false;
+                    }
+                    v[k] = 10 * v[k] + ((c - 48) as u64);
+                }
+            }
+            i = i + 1;
+        }
+        step = step + 1;
+    }
+    false
+}
+
+fn column(x: u64)
+    uses io
+{
+    print_str(",");
+    print_uint(x);
+}
+
+fn main() -> u8
+    uses io, fs, env
+{
+    let mut work = [0u64; 200];
+    let mut times = [0u64; 840];
+    let mut file = 1usize;
+    while file <= 4
+        invariant file >= 1 && file <= 5
+        decreases 5 - file
+    {
+        let ok = parse(file, &mut work, &mut times);
+        if !ok {
+            return file as u8;
+        }
+        file = file + 1;
+    }
+    if work[0] != 33576 || work[6] != 117364 || work[11] != 117364 {
+        return 5;
+    }
+    print_str(
+        "scenario,matches,base_reads,joint_reads,saved_bp,full_x100,base_x100,bitmap_x100,driver_x100",
+    );
+    print_str(
+        ",full_q1_ns,full_median_ns,full_q3_ns,base_q1_ns,base_median_ns,base_q3_ns,joint_q1_ns,joint_median_ns,joint_q3_ns",
+    );
+    print_str(
+        ",bitmap_q1_ns,bitmap_median_ns,bitmap_q3_ns,driver_q1_ns,driver_median_ns,driver_q3_ns",
+    );
+    println();
+    let mut s = 0usize;
+    while s < 8
+        invariant s <= 8
+        decreases 8 - s
+    {
+        let mut arm = 0usize;
+        while arm < 5
+            invariant arm <= 5
+            decreases 5 - arm
+        {
+            let start = 105 * s + 21 * arm;
+            if work[25 * s + 5 * arm] != work[25 * s] {
+                return 6;
+            }
+            let mut i = 1usize;
+            while i < 21
+                invariant i >= 1 && i <= 21
+                decreases 21 - i
+            {
+                let x = times[start + i];
+                let mut k = i;
+                while k > 0 && times[start + k - 1] > x
+                    invariant k <= i
+                    decreases k
+                {
+                    times[start + k] = times[start + k - 1];
+                    k = k - 1;
+                }
+                times[start + k] = x;
+                i = i + 1;
+            }
+            arm = arm + 1;
+        }
+        let base = work[25 * s + 6];
+        let joint = work[25 * s + 11];
+        if base == 0 || joint > base {
+            return 7;
+        }
+        print_uint(s as u64);
+        column(work[25 * s]);
+        column(base);
+        column(joint);
+        column(((base - joint) *% 10000 +% base / 2) / base);
+        let now = times[105 * s + 52];
+        if now == 0 {
+            return 8;
+        }
+        let mut i = 0usize;
+        while i < 5
+            invariant i <= 5
+            decreases 5 - i
+        {
+            if i != 2 {
+                column((times[105 * s + 21 * i + 10] *% 100 +% now / 2) / now);
+            }
+            i = i + 1;
+        }
+        let mut j = 0usize;
+        while j < 5
+            invariant j <= 5
+            decreases 5 - j
+        {
+            let b = 105 * s + 21 * j;
+            column(times[b + 5]);
+            column(times[b + 10]);
+            column(times[b + 15]);
+            j = j + 1;
+        }
+        println();
+        s = s + 1;
+    }
+    0
+}

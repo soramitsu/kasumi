@@ -41,6 +41,17 @@ class ConcurrentHistory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"in flight"):
             work.samples("reads-writes", rows)
 
+    def test_late_overlap_orders_ties_and_omits_the_seed(self):
+        def row(index, start, end):
+            return {"id": index, "sent_ns": start, "finished_ns": end}
+
+        rows = {"seed": [row(0, 1, 2)], "write": [row(1, 2, 5), row(2, 10, 17)],
+                "read": [row(1, 5, 7), row(2, 7, 10), row(3, 10, 11)]}
+        self.assertEqual([r["elapsed_ns"] for r in work.samples("reads-writes", rows)], [3, 2, 3, 1, 7])
+        rows["read"].pop()
+        with self.assertRaisesRegex(ValueError, "in flight"):
+            work.samples("reads-writes", rows)
+
     def test_torn_snapshot_and_substituted_write_are_rejected(self):
         rows, replies = self.history("snapshot-writes")
         torn = copy.deepcopy(replies)

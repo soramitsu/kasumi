@@ -1,0 +1,285 @@
+pub fn bounded(matches: u64, universe: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> matches >= 2 && 2 * matches <= universe;
+example bounded(0, 0) == 0;
+example bounded(1, 64) != 1;
+example bounded(2, 3) == 0;
+example bounded(2, 4) == 1;
+example bounded(32, 64) == 1;
+example bounded(32, 65) == 1;
+example bounded(33, 65) == 0;
+example bounded(9223372036854775807, 18446744073709551615) == 1;
+example bounded(9223372036854775808, 18446744073709551615) == 0;
+
+pub fn repeated(entries: u64, universe: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> entries != universe;
+example repeated(0, 0) == 0;
+example repeated(0, 1) == 1;
+example repeated(63, 64) == 1;
+example repeated(64, 64) != 1;
+example repeated(65, 64) == 1;
+example repeated(18446744073709551614, 18446744073709551615) == 1;
+example repeated(18446744073709551615, 18446744073709551615) == 0;
+
+pub fn scalar(kind: u8) -> u8
+    ensures kind <= 3 ==> result == 1
+    ensures kind >= 4 ==> result == 0;
+example scalar(0) == 1;
+example scalar(1) == 1;
+example scalar(2) == 1;
+example scalar(3) == 1;
+example scalar(4) != 1;
+example scalar(5) == 0;
+example scalar(255) == 0;
+
+pub fn covers(rows: u64, matches: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> rows == matches;
+example covers(0, 0) == 1;
+example covers(7, 8) != 1;
+example covers(8, 8) == 1;
+example covers(9, 8) == 0;
+example covers(257, 258) == 0;
+example covers(258, 258) == 1;
+example covers(259, 258) == 0;
+example covers(18446744073709551614, 18446744073709551615) == 0;
+example covers(18446744073709551615, 18446744073709551615) == 1;
+
+pub fn too_many(count: u64, matches: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> 2 * count > matches;
+example too_many(0, 0) == 0;
+example too_many(1, 1) == 1;
+example too_many(4, 8) != 1;
+example too_many(4, 9) == 0;
+example too_many(5, 9) == 1;
+example too_many(128, 256) == 0;
+example too_many(129, 257) == 1;
+example too_many(129, 258) == 0;
+example too_many(9223372036854775807, 18446744073709551615) == 0;
+example too_many(9223372036854775808, 18446744073709551615) == 1;
+
+pub fn full(slot: u64, capacity: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> slot + 1 == capacity;
+example full(0, 0) == 0;
+example full(0, 1) == 1;
+example full(0, 128) == 0;
+example full(126, 128) != 1;
+example full(127, 128) == 1;
+example full(128, 128) == 0;
+example full(127, 129) == 0;
+example full(18446744073709551614, 18446744073709551615) == 1;
+example full(18446744073709551615, 18446744073709551615) == 0;
+example full(18446744073709551615, 0) == 0;
+
+pub fn resume(order: u8) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> order == 0;
+example resume(0) == 1;
+example resume(1) != 1;
+example resume(2) == 0;
+example resume(255) == 0;
+
+pub fn nonempty(matches: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> matches > 0;
+example nonempty(0) == 0;
+example nonempty(1) == 1;
+example nonempty(16) != 0;
+example nonempty(18446744073709551615) == 1;
+
+pub fn smaller(other: u64, matches: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> other <= matches;
+example smaller(0, 0) == 1;
+example smaller(1, 0) == 0;
+example smaller(7, 8) == 1;
+example smaller(8, 8) == 1;
+example smaller(9, 8) != 1;
+example smaller(39, 8) == 0;
+example smaller(40, 8) == 0;
+example smaller(18446744073709551615, 18446744073709551614) == 0;
+example smaller(18446744073709551615, 18446744073709551615) == 1;
+
+pub fn visit(visited: u64, cap: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> visited + 1 <= cap;
+example visit(0, 0) == 0;
+example visit(0, 1) == 1;
+example visit(7, 8) == 1;
+example visit(8, 8) != 1;
+example visit(9, 8) == 0;
+example visit(18446744073709551614, 18446744073709551615) == 1;
+example visit(18446744073709551615, 18446744073709551615) == 0;
+
+pub fn rows(total: u64, length: u64) -> u64
+    ensures total + length <= 18446744073709551615 ==> result == total + length
+    ensures total + length > 18446744073709551615 ==> result == u64::MAX;
+example rows(0, 0) == 0;
+example rows(0, 9) == 9;
+example rows(17, 0) == 17;
+example rows(17, 29) == 46;
+example rows(9223372036854775806, 1) == 9223372036854775807;
+example rows(18446744073709551614, 1) == 18446744073709551615;
+example rows(18446744073709551614, 2) != 0;
+example rows(18446744073709551615, 18446744073709551615) == 18446744073709551615;
+
+pub fn values(total: u64) -> u64
+    ensures total < 18446744073709551615 ==> result == total + 1
+    ensures total == 18446744073709551615 ==> result == total;
+example values(0) == 1;
+example values(1) == 2;
+example values(9223372036854775806) == 9223372036854775807;
+example values(18446744073709551614) == 18446744073709551615;
+example values(18446744073709551615) != 0;
+
+pub fn over(total: u64, cap: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> total > cap;
+example over(0, 0) == 0;
+example over(1, 0) == 1;
+example over(7, 8) == 0;
+example over(8, 8) != 1;
+example over(9, 8) == 1;
+example over(18446744073709551615, 18446744073709551614) == 1;
+example over(18446744073709551615, 18446744073709551615) == 0;
+
+pub fn batch(visited: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> visited < 32;
+example batch(0) == 1;
+example batch(31) == 1;
+example batch(32) == 0;
+example batch(33) != 1;
+example batch(18446744073709551615) == 0;
+
+pub fn route(upper: u8, lower: u8) -> u8
+    ensures result <= 2
+    ensures result == 0 <==> upper != 1 && lower != 1
+    ensures result == 1 <==> upper == 1
+    ensures result == 2 <==> upper != 1 && lower == 1;
+example route(0, 0) == 0;
+example route(1, 0) == 1;
+example route(0, 1) == 2;
+example route(1, 1) == 1;
+example route(1, 1) != 2;
+example route(2, 1) == 2;
+example route(255, 255) == 0;
+
+pub fn edge(visited: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> visited < 8;
+example edge(0) == 1;
+example edge(7) == 1;
+example edge(8) == 0;
+example edge(9) != 1;
+example edge(18446744073709551615) == 0;
+
+pub fn present(order: u8) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> order == 2;
+example present(0) == 0;
+example present(1) != 1;
+example present(2) == 1;
+example present(3) == 0;
+example present(255) == 0;
+
+pub fn net(present: u64, nulls: u64, outside: u64) -> u64
+    ensures nulls + outside <= present ==> result + nulls + outside == present
+    ensures nulls + outside > present ==> result == 0;
+example net(0, 0, 0) == 0;
+example net(16, 0, 0) == 16;
+example net(16, 3, 4) == 9;
+example net(16, 3, 4) != 12;
+example net(16, 3, 13) == 0;
+example net(16, 3, 14) == 0;
+example net(3, 4, 0) == 0;
+example net(18446744073709551615, 1, 1) == 18446744073709551613;
+example net(18446744073709551615, 18446744073709551615, 1) == 0;
+
+pub fn estimate(total: u64, length: u64, universe: u64) -> u64
+    ensures result <= universe
+    ensures total + length <= universe ==> result == total + length
+    ensures total + length > universe ==> result == universe;
+example estimate(0, 0, 0) == 0;
+example estimate(0, 9, 8) == 8;
+example estimate(8, 0, 8) == 8;
+example estimate(3, 4, 8) == 7;
+example estimate(3, 5, 8) == 8;
+example estimate(3, 6, 8) == 8;
+example estimate(7, 7, 8) != 7;
+example estimate(18446744073709551614, 1, 18446744073709551615) == 18446744073709551615;
+example estimate(18446744073709551615, 1, 8) == 8;
+example estimate(
+    18446744073709551615,
+    18446744073709551615,
+    18446744073709551615,
+) == 18446744073709551615;
+
+pub fn replace(total: u64, length: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> total < length;
+example replace(0, 0) == 0;
+example replace(0, 1) == 1;
+example replace(1, 0) == 0;
+example replace(7, 8) == 1;
+example replace(8, 8) != 1;
+example replace(9, 8) == 0;
+example replace(18446744073709551614, 18446744073709551615) == 1;
+example replace(18446744073709551615, 18446744073709551615) == 0;
+
+pub fn minus(universe: u64, excluded: u64) -> u64
+    ensures result <= universe
+    ensures excluded <= universe ==> result + excluded == universe
+    ensures excluded > universe ==> result == 0;
+example minus(0, 0) == 0;
+example minus(0, 1) == 0;
+example minus(1, 0) == 1;
+example minus(8, 7) == 1;
+example minus(8, 8) == 0;
+example minus(8, 9) == 0;
+example minus(8, 9) != 18446744073709551615;
+example minus(18446744073709551615, 0) == 18446744073709551615;
+example minus(18446744073709551615, 18446744073709551614) == 1;
+
+pub fn half(excluded: u64, total: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> 2 * excluded <= total;
+example half(0, 0) == 1;
+example half(1, 1) == 0;
+example half(3, 8) == 1;
+example half(4, 8) == 1;
+example half(4, 9) == 1;
+example half(5, 9) == 0;
+example half(4, 8) != 0;
+example half(9223372036854775807, 18446744073709551615) == 1;
+example half(9223372036854775808, 18446744073709551615) == 0;
+
+pub fn empty(next: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> next == 0;
+example empty(0) == 1;
+example empty(1) == 0;
+example empty(2) != 1;
+example empty(18446744073709551615) == 0;
+
+pub fn by_value(kind: u8) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> kind > 1;
+example by_value(0) == 0;
+example by_value(1) != 1;
+example by_value(2) == 1;
+example by_value(3) == 1;
+example by_value(255) == 1;
+
+pub fn incomplete(available: u8, visited: u8) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> available == 0 && visited > 0;
+example incomplete(0, 0) == 0;
+example incomplete(0, 1) == 1;
+example incomplete(1, 0) == 0;
+example incomplete(1, 1) != 1;
+example incomplete(0, 255) == 1;
+example incomplete(255, 1) == 0;

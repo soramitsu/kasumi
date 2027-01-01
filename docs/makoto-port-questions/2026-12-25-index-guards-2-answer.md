@@ -1,0 +1,1 @@
+No answer. Codex's own content filter refused this question twice on 2026-12-25 (05:04 and 05:12), the second time with only the three files named in it. Not asked again. The first review is in 2026-12-25-index-guards-answer.md.

@@ -1678,6 +1678,15 @@ decoder replaces allocating JSON-pointer token replacement in these query
 paths, preserving validated escape, Unicode, empty-token and array semantics.
 `Number::as_str` also avoids a formatting allocation during scalar preflight.
 
+**Update on snapshot row pages.** The peak-retention measurements below
+describe an earlier implementation. The worker still holds its peak until
+evaluation ends. At handoff it now retains the live request, page vector
+including unused capacity, copied values, output charge and any new pins
+with their source. The cursor and first page share that reservation.
+Continuations retain a separate request and page charge. Aggregate and seek
+outputs keep their provisional allowances. See [admission](admission.md)
+and [runtime measurements](../benchmarks/runtime.md).
+
 Engine pagination quotes the chosen row range and all aggregates before cloning
 them. Fresh queries retain the full result and new page under the same operation
 ledger; cursor handoff preserves its entire physical peak. Continuations keep

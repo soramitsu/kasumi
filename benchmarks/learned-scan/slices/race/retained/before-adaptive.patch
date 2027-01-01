@@ -1,0 +1,269 @@
+--- a/column/src/keycolumn.mkt
++++ b/column/src/keycolumn.mkt
+@@ -252,94 +252,9 @@
+     mask: &mut [u64],
+     work: &mut [u64],
+ ) -> bool {
+-    let ok = select(
+-        &left,
+-        &right,
+-        key,
+-        &mut shape,
+-        &mut first,
+-        &mut second,
+-        &mut mask,
+-        &mut work,
+-        false,
+-    );
+-    ok
+-}
+-
+-// Keep the first scan cheap. A second request promotes the saved tags
+-// into direct chains in the same buffers, without rereading the column.
+-pub fn adaptive(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u16],
+-    second: &mut [u16],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool {
+-    let ok = select(
+-        &left,
+-        &right,
+-        key,
+-        &mut shape,
+-        &mut first,
+-        &mut second,
+-        &mut mask,
+-        &mut work,
+-        true,
+-    );
+-    ok
+-}
+-
+-fn promote(size: usize, table: &mut [u16])
+-    requires size <= 50000 && table.len() == 58192
+-{
+-    if size > 50000 || table.len() != 58192 {
+-        return;
+-    }
+-    let mut heads = [0u16; 8192];
+-    let mut i = 0usize;
+-    while i < size
+-        invariant i <= size
+-        decreases size - i
+-    {
+-        // The tag still contains every bit used to choose the head.
+-        // Only this entry is overwritten, after consuming its tag.
+-        let prior = prepend(table[i] as u32, i, &mut heads);
+-        table[i] = prior as% u16;
+-        i = i + 1;
+-    }
+-    let mut h = 0usize;
+-    while h < 8192
+-        invariant h <= 8192
+-        decreases 8192 - h
+-    {
+-        table[50000 + h] = heads[h];
+-        h = h + 1;
+-    }
+-}
+-
+-fn select(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u16],
+-    second: &mut [u16],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-    adaptive: bool,
+-) -> bool
+-    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+-    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+-    ensures result ==> shape.len() == 2 && work.len() == 2
+-    ensures result ==> first.len() == second.len()
+-{
+     if left.len() > 50000
+         || right.len() > 50000
+         || shape.len() != 2
+-        || (adaptive && first.len() != 58192)
+         || (first.len() != 0 && first.len() != 50000 && first.len() != 58192)
+         || first.len() != second.len()
+         || work.len() != 2 {
+@@ -356,16 +271,10 @@
+         work[0] = a +% b;
+         return true;
+     }
+-    let fresh = shape[0] == 0 && shape[1] == 0;
+-    if first.len() >= 50000
+-        && second.len() >= 50000
+-        && (first.len() == 50000 || (adaptive && fresh)) {
++    if first.len() == 50000 && second.len() == 50000 {
++        let fresh = shape[0] == 0 && shape[1] == 0;
+         // Separate tag state from predecessor state, including empty left banks.
+-        let label = if adaptive {
+-            196608u32 + (left.len() as u32)
+-        } else {
+-            65536u32 + (left.len() as u32)
+-        };
++        let label = 65536u32 + (left.len() as u32);
+         if fresh {
+             shape[0] = label;
+             shape[1] = right.len() as u32;
+@@ -381,20 +290,7 @@
+     if first.len() != 58192 || second.len() != 58192 {
+         return false;
+     }
+-    if adaptive {
+-        if shape[1] as usize != right.len() {
+-            return false;
+-        }
+-        if shape[0] as usize == 196608 + left.len() {
+-            promote(left.len(), &mut first);
+-            promote(right.len(), &mut second);
+-            // Each tag is read once and replaced by a predecessor.
+-            work[1] = size as u64;
+-            shape[0] = 262144u32 + (left.len() as u32);
+-        } else if shape[0] as usize != 262144 + left.len() {
+-            return false;
+-        }
+-    } else if fresh {
++    if shape[0] == 0 && shape[1] == 0 {
+         build(&left, &mut first);
+         build(&right, &mut second);
+         shape[0] = left.len() as u32;
+@@ -404,7 +300,7 @@
+         return false;
+     }
+ 
+-    let h = if adaptive { 50000 + direct_bucket(key) } else { bucket(key) };
++    let h = bucket(key);
+     let mut a = first[h] as usize;
+     let mut b = second[h] as usize;
+     let mut reads = 0u64;
+--- a/column/src/keycolumn.spec.mkt
++++ b/column/src/keycolumn.spec.mkt
+@@ -75,41 +75,3 @@
+     [] => [],
+     [0, 0] => [0, 0],
+ ) != true;
+-
+-// Both tables must have room for tags followed by 8,192 heads.
+-pub fn adaptive(
+-    left: &[u32],
+-    right: &[u32],
+-    key: u32,
+-    shape: &mut [u32],
+-    first: &mut [u16],
+-    second: &mut [u16],
+-    mask: &mut [u64],
+-    work: &mut [u64],
+-) -> bool
+-    ensures result ==> left.len() <= 50000 && right.len() <= 50000
+-    ensures result ==> mask.len() >= 1 && mask.len() <= 1563
+-    ensures result ==> shape.len() == 2 && work.len() == 2
+-    ensures result ==> first.len() == second.len();
+-
+-example adaptive([], [], 0, [] => [], [] => [], [] => [], [] => [], [] => []) == false;
+-example adaptive(
+-    [9],
+-    [],
+-    9,
+-    [0, 0] => [0, 0],
+-    [] => [],
+-    [] => [],
+-    [0] => [0],
+-    [0, 0] => [0, 0],
+-) == false;
+-example adaptive(
+-    [1],
+-    [],
+-    1,
+-    [0, 0] => [0, 0],
+-    [] => [],
+-    [] => [],
+-    [] => [],
+-    [0, 0] => [0, 0],
+-) != true;
+--- a/race/column/src/main.mkt
++++ b/race/column/src/main.mkt
+@@ -1630,7 +1630,6 @@
+     packed_a: &mut [u64],
+     packed_b: &mut [u64],
+     queries: &[[u32; 8]],
+-    adaptive: bool,
+     copy: bool,
+     verify: bool,
+     totals: &mut [u64],
+@@ -1664,19 +1663,7 @@
+                 w = w + 1;
+             }
+         }
+-        let ok = if adaptive {
+-            let found = keycolumn::adaptive(
+-                &xs,
+-                &ys,
+-                key,
+-                &mut state,
+-                &mut first,
+-                &mut second,
+-                &mut mask,
+-                &mut work,
+-            );
+-            found
+-        } else if packed_a.len() != 0 {
++        let ok = if packed_a.len() != 0 {
+             let found = keycolumn::packed(
+                 &xs,
+                 &ys,
+@@ -1734,14 +1721,14 @@
+ 
+ // Length, layout and log2 of independent starts. Even modes use the raw
+ // column. Odd modes also pay for projection. Pairs select scan, folded
+-// links, retained tags, packed direct links and adaptive lookup.
++// links, retained tags and packed direct links, in that order.
+ fn main() -> u8
+     uses env, time, io
+ {
+     let n = race_arg(1, 32);
+     let mode = race_arg(2, 0);
+     let power = race_arg(3, 0);
+-    if n == 0 || n > 32 || mode > 9 || power > 18 {
++    if n == 0 || n > 32 || mode > 7 || power > 18 {
+         return 1;
+     }
+     let passes = 1usize <<% (power as u32);
+@@ -1754,10 +1741,8 @@
+     let copy = mode % 2 == 1;
+     let mut packed_a = [u64::MAX; 14548];
+     let mut packed_b = [u64::MAX; 14548];
+-    let dense = if mode == 6 || mode == 7 { 14548usize } else { 0usize };
+-    let limit = if mode >= 8 {
+-        58192usize
+-    } else if mode >= 6 || mode < 2 {
++    let dense = if mode >= 6 { 14548usize } else { 0usize };
++    let limit = if mode >= 6 || mode < 2 {
+         0usize
+     } else if mode >= 4 {
+         50000usize
+@@ -1799,7 +1784,6 @@
+         &mut packed_a[0..dense],
+         &mut packed_b[0..dense],
+         &qs[0..n],
+-        mode >= 8,
+         copy,
+         true,
+         &mut expected,
+@@ -1824,7 +1808,6 @@
+             &mut packed_a[0..dense],
+             &mut packed_b[0..dense],
+             &qs[0..n],
+-            mode >= 8,
+             copy,
+             false,
+             &mut totals,

@@ -18,16 +18,14 @@ import {createRequire} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {gunzipSync} from 'node:zlib';
+import {driverHashes, fileSha256, footprint} from './checks.mjs';
+import {readBlockBatches} from './fixtures/network-blocks.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
-const FIXTURE = new URL('./fixtures/network-blocks-28280001-28284096.jsonl.gz', import.meta.url);
-const FIXTURE_SHA256 = '7dc977b532aafb42ae07c4c9aa006cc56bb90ae04110f66daef4ea7e342b43dd';
 const now = process.hrtime.bigint;
 const cpu = () => { const u = process.threadCpuUsage(); return (u.user + u.system) * 1000; };
 // The indexer's HIGH_KEY: above every key part it writes.
 const HIGH_KEY = Buffer.from([0xff]);
-const sha = data => createHash('sha256').update(data).digest('hex');
 
 function parseArgs(argv) {
   const out = {};
@@ -40,38 +38,17 @@ function parseArgs(argv) {
 
 function stats(samples) {
   const s = [...samples].sort((a, b) => a - b);
-  const q = p => s[Math.min(s.length - 1, Math.max(0, Math.ceil(s.length * p) - 1))];
+  const q = p => s[Math.ceil(s.length * p) - 1];
   return {n: s.length, median: q(0.5), p95: q(0.95), p99: q(0.99), min: s[0], max: s.at(-1),
     sum: s.reduce((a, b) => a + b, 0)};
 }
 
-function footprint(directory) {
-  let allocated = 0, apparent = 0;
-  for (const name of fs.readdirSync(directory, {recursive: true})) {
-    const stat = fs.lstatSync(path.join(directory, name));
-    if (stat.isFile()) { allocated += stat.blocks * 512; apparent += stat.size; }
-  }
+function storageBytes(directory) {
+  const {allocated, apparent} = footprint(directory, {ignoreNonFiles: true});
   return {allocated, apparent};
 }
 
 // ------------------------------------------------------------------ inputs
-
-async function load(spec) {
-  const adapter = await import(pathToFileURL(spec.adapter));
-  const dep = createRequire(spec.adapter);
-  const {fromBufferKey, toBufferKey} = dep('ordered-binary');
-  const {unpack} = dep('msgpackr');
-  const raw = gunzipSync(fs.readFileSync(FIXTURE));
-  assert.equal(sha(raw), FIXTURE_SHA256);
-  const base = raw.toString('utf8').trimEnd().split('\n').map(line => JSON.parse(line).ops);
-  assert.equal(base.length, 4096);
-  const blocks = base.map(ops => ops.map(([op, key, value]) => {
-    assert.equal(op, 'put');
-    const parts = fromBufferKey(Buffer.from(key, 'hex'));
-    return {key: parts, raw: Buffer.from(toBufferKey(parts)), value: unpack(Buffer.from(value, 'hex'))};
-  }));
-  return {adapter, blocks, fromBufferKey, unpack};
-}
 
 function rocks(spec) {
   const {RocksDatabase} = createRequire(SELF)(spec.rocks);
@@ -96,7 +73,9 @@ function kasumiBinding(spec, durability) {
 
 // ------------------------------------------------------------------ phases
 
-async function write(spec, {blocks, adapter}) {
+async function write(spec, {adapter, fromBufferKey, unpack}) {
+  const blocks = readBlockBatches().map(batch => batch.map(({key, value}) =>
+    ({key: fromBufferKey(key), value: unpack(value)})));
   const directory = spec.directory;
   const report = {engine: spec.engine, blocks: blocks.length};
   let db;
@@ -122,34 +101,29 @@ async function write(spec, {blocks, adapter}) {
   report.cpu_ms = (cpu() - cpuStart) / 1e6;
   report.per_block_ms = stats(latencies);
   if (spec.engine !== 'rocksdb') report.sequence = String(db.sequence());
-  report.footprint_open = footprint(directory);
+  report.footprint_open = storageBytes(directory);
   start = now();
   db.close();
   report.close_ms = Number(now() - start) / 1e6;
-  report.footprint_closed = footprint(directory);
+  report.footprint_closed = storageBytes(directory);
   return report;
 }
 
-async function maintain(spec, {adapter}) {
-  const directory = spec.directory;
-  const report = {engine: spec.engine};
+function maintain(spec) {
+  const {engine, directory} = spec;
+  const report = {engine};
+  const interval = engine === 'kasumi-interval';
   let start = now();
-  if (spec.engine === 'rocksdb') {
-    const db = openRocks(rocks(spec), directory);
-    report.open_ms = Number(now() - start) / 1e6;
+  const db = engine === 'rocksdb'
+    ? openRocks(rocks(spec), directory)
+    : kasumiBinding(spec, interval ? 'interval' : 'commit').LiveDatabase.open(directory);
+  report.open_ms = Number(now() - start) / 1e6;
+  try {
     start = now();
-    db.flushSync();
-    db.compactSync();
-    report.maintenance_ms = Number(now() - start) / 1e6;
-    start = now();
-    db.close();
-  } else {
-    const interval = spec.engine === 'kasumi-interval';
-    const binding = kasumiBinding(spec, interval ? 'interval' : 'commit');
-    const db = binding.LiveDatabase.open(directory);
-    report.open_ms = Number(now() - start) / 1e6;
-    start = now();
-    db.checkpoint();
+    if (engine === 'rocksdb') {
+      db.flushSync();
+      db.compactSync();
+    } else db.checkpoint();
     report.maintenance_ms = Number(now() - start) / 1e6;
     if (interval) {
       // Measure a full sync separately from the checkpoint.
@@ -157,16 +131,17 @@ async function maintain(spec, {adapter}) {
       db.sync();
       report.sync_ms = Number(now() - start) / 1e6;
     }
+  } finally {
     start = now();
     db.close();
+    report.close_ms = Number(now() - start) / 1e6;
   }
-  report.close_ms = Number(now() - start) / 1e6;
-  report.footprint = footprint(directory);
-  void adapter;
+  report.footprint = storageBytes(directory);
   return report;
 }
 
-async function read(spec, {adapter, blocks, fromBufferKey}) {
+function read(spec, {adapter, fromBufferKey}) {
+  const heights = readBlockBatches().map(([{key}]) => fromBufferKey(key)[2]);
   const binding = kasumiBinding(spec, 'commit');
   const kasumi = adapter.KasumiStorage.openExisting(spec.kasumi, binding);
   const rocksDb = openRocks(rocks(spec), spec.rocksdb);
@@ -185,7 +160,6 @@ async function read(spec, {adapter, blocks, fromBufferKey}) {
   } finally {
     interval.close();
   }
-  const heights = blocks.map(ops => ops[0].key[2]);
   // The indexer's rangeForPrefix, forward.
   const prefix = (parts, options = {}) => ({start: parts, end: [...parts, HIGH_KEY], inclusiveEnd: true, ...options});
   const workloads = {
@@ -231,7 +205,6 @@ async function read(spec, {adapter, blocks, fromBufferKey}) {
     report.workloads[name] = Object.fromEntries(Object.entries(samples).map(([engine, s]) =>
       [engine, {wall_ms: stats(s.wall), cpu_ms: stats(s.cpu)}]));
   }
-  void fromBufferKey;
   kasumi.close();
   rocksDb.close();
   return report;
@@ -241,8 +214,11 @@ async function read(spec, {adapter, blocks, fromBufferKey}) {
 
 async function child(phase, specFile) {
   const spec = JSON.parse(fs.readFileSync(specFile, 'utf8'));
-  const inputs = await load(spec);
-  const result = await {write, maintain, read}[phase](spec, inputs);
+  const adapter = await import(pathToFileURL(spec.adapter));
+  const dep = createRequire(spec.adapter);
+  const {fromBufferKey} = dep('ordered-binary');
+  const {unpack} = dep('msgpackr');
+  const result = await {write, maintain, read}[phase](spec, {adapter, fromBufferKey, unpack});
   result.loadavg = os.loadavg();
   process.stdout.write(JSON.stringify(result));
 }
@@ -266,7 +242,8 @@ async function main() {
   const spec = {addon: path.resolve(args.addon), rocks: fs.realpathSync(args.rocks), adapter: fs.realpathSync(args.adapter),
     work, scale: Number(args.scale ?? 1), scans: args.scans, warmup: args.warmup, 'interval-ms': args['interval-ms']};
   const result = {
-    script_sha256: sha(fs.readFileSync(SELF)), addon_sha256: sha(fs.readFileSync(spec.addon)),
+    script_sha256: fileSha256(SELF), addon_sha256: fileSha256(spec.addon),
+    helpers: driverHashes('checks.mjs', 'fixtures/network-blocks.mjs'),
     node: process.version, platform: `${os.platform()} ${os.arch()} ${os.release()}`, cpus: os.cpus()[0]?.model,
     rocksdb_js: JSON.parse(fs.readFileSync(path.join(spec.rocks, 'package.json'))).version,
     scale: spec.scale, interval_ms: Number(args['interval-ms'] ?? 1000), rounds: [],

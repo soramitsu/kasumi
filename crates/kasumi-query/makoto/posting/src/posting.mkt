@@ -1,0 +1,147 @@
+// A reusable filter posting needs at least two candidates. The upper
+// bound is inclusive, even when the collection size is odd.
+pub fn bounded(matches: u64, universe: u64) -> u8 {
+    if matches >= 2 && matches <= universe / 2 { 1 } else { 0 }
+}
+
+// A dictionary with one key per ID cannot save any record reads.
+// Array fields are excluded separately.
+pub fn repeated(entries: u64, universe: u64) -> u8 {
+    if entries != universe { 1 } else { 0 }
+}
+
+// The host projects the four scalar kinds to 0..3 and arrays to 4 and 5.
+pub fn scalar(kind: u8) -> u8 {
+    if kind < 4 { 1 } else { 0 }
+}
+
+// A single equality posting and a completed scalar range must each
+// account for exactly the candidate set's size.
+pub fn covers(rows: u64, matches: u64) -> u8 {
+    if rows == matches { 1 } else { 0 }
+}
+
+// The walk can stop once even the final average would be below two.
+pub fn too_many(count: u64, matches: u64) -> u8 {
+    if count > matches / 2 { 1 } else { 0 }
+}
+
+// The slot is zero-based. Reject out-of-page slots before incrementing.
+pub fn full(slot: u64, capacity: u64) -> u8 {
+    if slot < capacity && slot + 1 == capacity { 1 } else { 0 }
+}
+
+// Only compare keys at the end of a full page. A key strictly before
+// the inclusive upper bound leaves work for the next refill.
+pub fn resume(order: u8) -> u8 {
+    if order == 0 { 1 } else { 0 }
+}
+
+// An empty first range already determines the intersection.
+pub fn nonempty(matches: u64) -> u8 {
+    if matches != 0 { 1 } else { 0 }
+}
+
+// Give the second posting priority on ties, before comparing merge costs.
+pub fn smaller(other: u64, matches: u64) -> u8 {
+    if other <= matches { 1 } else { 0 }
+}
+
+// The next value fits exactly when the zero-based visit index is below
+// the limit. No successor is needed at the largest possible index.
+pub fn visit(visited: u64, cap: u64) -> u8 {
+    if visited < cap { 1 } else { 0 }
+}
+
+// Disjoint postings bound the live sum. Keep the public operations total.
+pub fn rows(total: u64, length: u64) -> u64 {
+    if total > u64::MAX - length {
+        return u64::MAX;
+    }
+    total + length
+}
+
+pub fn values(total: u64) -> u64 {
+    rows(total, 1)
+}
+
+// Row limits are inclusive and apply after adding a complete posting.
+pub fn over(total: u64, cap: u64) -> u8 {
+    if total > cap { 1 } else { 0 }
+}
+
+// Poll and charge after each full batch, or at the end of a short one.
+pub fn batch(visited: u64) -> u8 {
+    if visited < 32 { 1 } else { 0 }
+}
+
+// Probe the opposite edge once. Prefer the low edge if both are usable.
+pub fn route(upper: u8, lower: u8) -> u8 {
+    if upper == 1 {
+        return 1;
+    }
+    if lower == 1 { 2 } else { 0 }
+}
+
+// Missing and null keys consume probe slots but contribute no rows.
+pub fn edge(visited: u64) -> u8 {
+    if visited < 8 { 1 } else { 0 }
+}
+
+pub fn present(order: u8) -> u8 {
+    if order == 2 { 1 } else { 0 }
+}
+
+// Presence includes nulls. All eligible excluded postings are disjoint.
+pub fn net(present: u64, nulls: u64, outside: u64) -> u64 {
+    if nulls > present {
+        return 0;
+    }
+    let rows = present - nulls;
+    if outside > rows {
+        return 0;
+    }
+    rows - outside
+}
+
+// Whole-collection unions can overlap. Charge their upper bound before
+// cloning a posting, clamped to the number of IDs in the collection.
+pub fn estimate(total: u64, length: u64, universe: u64) -> u64 {
+    let sum = rows(total, length);
+    if sum > universe { universe } else { sum }
+}
+
+// Retain the current set on ties so shared IDs keep the same owner.
+pub fn replace(total: u64, length: u64) -> u8 {
+    if total < length { 1 } else { 0 }
+}
+
+// A negation charges the size of its result before building the set.
+pub fn minus(universe: u64, excluded: u64) -> u64 {
+    if excluded > universe {
+        return 0;
+    }
+    universe - excluded
+}
+
+// Removing the exclusions wins ties with scanning the entire universe.
+pub fn half(excluded: u64, total: u64) -> u8 {
+    if excluded <= total / 2 { 1 } else { 0 }
+}
+
+// No later conjunct can restore a candidate.
+pub fn empty(next: u64) -> u8 {
+    if next == 0 { 1 } else { 0 }
+}
+
+// Existence and equality have one ID order. Ranges and IN walk a
+// sequence of scalar values, so the next ID may precede the last one.
+pub fn by_value(kind: u8) -> u8 {
+    if kind >= 2 { 1 } else { 0 }
+}
+
+// A declined posting permits fallback only before the first callback,
+// including callbacks discarded by an earlier conjunct's restriction.
+pub fn incomplete(available: u8, visited: u8) -> u8 {
+    if available == 0 && visited != 0 { 1 } else { 0 }
+}

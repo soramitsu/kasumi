@@ -410,7 +410,7 @@ pub(crate) fn require_runtime_ready(store: &TenantStore) -> Result<()> {
     // Its profiles, pins and Control topology may still name either generation.
     ensure!(
         !crate::standalone::certificate_rotation_pending(store)?,
-        "a certificate rotation is incomplete; rerun `kasumid maintenance rotate-certificates` before serving"
+        "a certificate rotation is incomplete; rerun the original `kasumid maintenance rotate-certificates` or `upgrade-tls` command before serving"
     );
     Ok(())
 }
@@ -418,17 +418,6 @@ pub(crate) fn require_runtime_ready(store: &TenantStore) -> Result<()> {
 /// A point observation under the installed security store's live ownership.
 pub(crate) fn runtime_pending(store: &TenantStore) -> Result<bool> {
     Ok(store.get(INSTALLATION, b"pending")?.is_some())
-}
-
-struct DrainedStatus(LocalRecoveryStatus);
-impl crate::startup_owner::Runtime for DrainedStatus {
-    fn close(
-        &mut self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = kasumi_types::drain::DrainResult> + Send + '_>,
-    > {
-        Box::pin(async { Ok(()) })
-    }
 }
 
 struct Operator {
@@ -624,7 +613,7 @@ pub(crate) async fn start_with_storage(
         crate::startup_owner::open(crate::startup_owner::Kind::LocalOperator, async move {
             start_owned(&configuration, request, storage)
                 .await
-                .map(DrainedStatus)
+                .map(crate::startup_owner::Drained)
         })
         .await?;
     Ok(result.0)
@@ -773,7 +762,7 @@ pub(crate) async fn status_with_storage(
         crate::startup_owner::open(crate::startup_owner::Kind::LocalOperator, async move {
             status_owned(&configuration, operation, storage)
                 .await
-                .map(DrainedStatus)
+                .map(crate::startup_owner::Drained)
         })
         .await?;
     Ok(result.0)
@@ -815,7 +804,7 @@ pub(crate) async fn resume_with_storage(
         crate::startup_owner::open(crate::startup_owner::Kind::LocalOperator, async move {
             resume_owned(&configuration, operation, storage)
                 .await
-                .map(DrainedStatus)
+                .map(crate::startup_owner::Drained)
         })
         .await?;
     Ok(result.0)
@@ -869,7 +858,7 @@ pub(crate) async fn stop_with_storage(
         crate::startup_owner::open(crate::startup_owner::Kind::LocalOperator, async move {
             stop_owned(&configuration, operation, storage)
                 .await
-                .map(DrainedStatus)
+                .map(crate::startup_owner::Drained)
         })
         .await?;
     Ok(result.0)

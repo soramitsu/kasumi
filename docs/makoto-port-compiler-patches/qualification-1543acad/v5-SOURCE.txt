@@ -1,0 +1,13 @@
+CANDIDATE, not the installed toolchain. Release build of the Makoto checkout
+Base     1543acadd6cd0a7fe8129739a8278625fcecfb2bf17dffda48a0a9f1eb91678f (branch std-uint-and-bigint)
+Patches  in order:
+70b92cf60beec07d0699628ecdd348b1b8e3806aeaf76172ac4e452c2c6960f2  /Users/mtakemiya/dev/kasumi/docs/makoto-port-compiler-patches/patches/tie-load/0006-load-the-tail-word-only-on-a-tie.patch
+0b6576f8acfeebaceccba59a3db5519bf3f9c8cb0bd0dff6e0b5b368c19d867c  /Users/mtakemiya/dev/kasumi/docs/makoto-port-compiler-patches/review-0006/0006a-late-words-of-every-type.patch
+0f33078ffc4611ba200dc8f12a9ef901843e2255692b9277133bad65c85842a1  /Users/mtakemiya/dev/kasumi/docs/makoto-port-compiler-patches/patches/clear-registers/0007-omit-cleared-functions-from-inline-rust.patch
+0006, 0006a and 0007 are reviewed and applied, uncommitted, in the Makoto working tree (landing-1543acad.txt). The tree was made with git archive, not from the working tree.
+Tree     /private/tmp/claude-501/s/929253801893/scratchpad/compiler5/src
+Command  CARGO_TARGET_DIR=/private/tmp/claude-501/s/929253801893/scratchpad/compiler5/target-src-release cargo build --release --locked --offline -p kamotsu -p makotoc
+Tools    rustc 1.95.0 (59807616e 2026-04-14), cargo 1.95.0 (f2d3ce0bd 2026-03-21), Apple clang version 21.0.0 (clang-2100.4.1.1)
+Built    Thu Dec 24 02:17:11 JST 2026
+493d1d2d1505ef593477e6106032a6718c6d323d373096b80469bbeec0a650e0  kamotsu
+37adf45d414707fcaa27b63f2d9d085e47852008d4bb26af9b6703a8457c83f3  makotoc

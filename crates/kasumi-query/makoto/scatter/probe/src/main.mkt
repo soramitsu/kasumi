@@ -1,0 +1,395 @@
+fn posting_get(a: &[u64], b: &[u64], i: usize) -> u64
+    requires a.len() == 50000 && b.len() == 50000 && i < 100000
+{
+    if i < 50000 { a[i] } else { b[i - 50000] }
+}
+
+fn posting_set(a: &mut [u64], b: &mut [u64], i: usize, x: u64)
+    requires a.len() == 50000 && b.len() == 50000 && i < 100000
+{
+    if i < 50000 {
+        a[i] = x;
+    } else {
+        b[i - 50000] = x;
+    }
+}
+
+fn mark(mask: &mut [u64], id: u32)
+    requires mask.len() == 1563 && id < 100000
+{
+    let word = (id / 64) as usize;
+    mask[word] = mask[word] | (1u64 << ((id % 64) as u32));
+}
+
+fn accept(v: [u32; 4], q: [u32; 8], n: usize) -> bool {
+    if v[0] < q[0] || v[0] > q[1] {
+        return false;
+    }
+    if n > 1 && (v[1] < q[2] || v[1] > q[3]) {
+        return false;
+    }
+    if n > 2 && (v[2] < q[4] || v[2] > q[5]) {
+        return false;
+    }
+    if n > 3 && (v[3] < q[6] || v[3] > q[7]) {
+        return false;
+    }
+    true
+}
+
+fn clear(mask: &mut [u64]) {
+    let mut i = 0usize;
+    while i < mask.len()
+        invariant i <= mask.len()
+        decreases mask.len() - i
+    {
+        mask[i] = 0;
+        i = i + 1;
+    }
+}
+
+fn column(x: u64)
+    uses io
+{
+    print_str(",");
+    print_uint(x);
+}
+
+fn ranks(v: &[u64]) -> [u64; 2]
+    requires v.len() == 9
+{
+    let mut data = [0u64; 9];
+    let mut i = 0usize;
+    while i < 9
+        invariant i <= 9
+        decreases 9 - i
+    {
+        let mut k = i;
+        while k > 0 && data[k - 1] > v[i]
+            invariant k <= i
+            decreases k
+        {
+            data[k] = data[k - 1];
+            k = k - 1;
+        }
+        data[k] = v[i];
+        i = i + 1;
+    }
+    [data[2], data[4]]
+}
+
+// The low and high banks are independently shuffled unless cross == true.
+// Tile swaps preserve runs of eight IDs. Point swaps shuffle the even and
+// odd subsequences independently, keeping the last predicate's trace fixed.
+fn shuffle(a: &mut [u64], b: &mut [u64], lo: usize, end: usize, tiles: bool) -> bool
+    requires a.len() == 50000 && b.len() == 50000 && lo <= end && end <= 100000
+{
+    let step = if tiles { 8usize } else { 2usize };
+    let runs = if tiles { 1usize } else { 2usize };
+    let width = if tiles { 8usize } else { 1usize };
+    let mut lane = 0usize;
+    let mut state = 1732399705u32 +% (lo as u32);
+    while lane < runs
+        invariant lane <= runs
+        decreases runs - lane
+    {
+        let mut m = (end - lo) / step;
+        while m > 1
+            decreases m
+        {
+            state = state *% 1664525 +% 1013904223;
+            let dest = (((state as u64) *% (m as u64)) >> 32) as% usize;
+            if dest >= m {
+                return false;
+            }
+            m = m - 1;
+            let mut offset = 0usize;
+            while offset < width
+                invariant offset <= width
+                decreases width - offset
+            {
+                let i = lo +% lane +% offset +% step *% m;
+                let j = lo +% lane +% offset +% step *% dest;
+                if i >= end || j >= end {
+                    return false;
+                }
+                let x = posting_get(&a, &b, i);
+                let y = posting_get(&a, &b, j);
+                posting_set(&mut a, &mut b, i, y);
+                posting_set(&mut a, &mut b, j, x);
+                offset = offset + 1;
+            }
+        }
+        lane = lane + 1;
+    }
+    true
+}
+
+// Every posting rank is a physical value in a different column of the
+// same source body. Unvisited rows have values at or above the cut.
+fn build(
+    rows: &mut [[u32; 4]],
+    tail: &mut [[u32; 4]],
+    a: &mut [u64],
+    b: &mut [u64],
+    field: usize,
+    size: usize,
+    cross: bool,
+) -> bool
+    requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 50000 && b.len() == 50000
+    requires field <= 2 && size > 0 && size <= 100000
+{
+    let mut i = 0usize;
+    while i < 100000
+        invariant i <= 100000
+        decreases 100000 - i
+    {
+        posting_set(&mut a, &mut b, i, i as u64);
+        i = i + 1;
+    }
+    if field > 0 {
+        let cut = if cross || size <= 50000 { size } else { 50000usize };
+        let left = shuffle(&mut a, &mut b, 0, cut, field == 1);
+        let right = shuffle(&mut a, &mut b, cut, size, field == 1);
+        if !left || !right {
+            return false;
+        }
+    }
+    let mut rank = 0usize;
+    let mut seen = [0u64; 1563];
+    while rank < 100000
+        invariant rank <= 100000
+        decreases 100000 - rank
+    {
+        let id = posting_get(&a, &b, rank) as% usize;
+        if id >= 100000 || id % 2 != rank % 2 || (id < size) != (rank < size) {
+            return false;
+        }
+        if !cross && id / 50000 != rank / 50000 {
+            return false;
+        }
+        if seen[id / 64] & (1u64 << ((id % 64) as u32)) != 0 {
+            return false;
+        }
+        mark(&mut seen, id as u32);
+        posting_set(&mut a, &mut b, rank, ((rank as u64) << 32) | (id as u64));
+        if id < 50000 {
+            rows[id][field] = rank as u32;
+            rows[id][3] = (id % 2) as u32;
+        } else {
+            tail[id - 50000][field] = rank as u32;
+            tail[id - 50000][3] = (id % 2) as u32;
+        }
+        rank = rank + 1;
+    }
+    true
+}
+
+// F142 drive loop, with the slice already located and counters outside.
+fn execute(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[u64],
+    b: &[u64],
+    size: usize,
+    q: [u32; 8],
+    n: usize,
+    mask: &mut [u64],
+)
+    requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 50000 && b.len() == 50000
+    requires size <= 100000 && mask.len() == 1563
+{
+    clear(&mut mask);
+    let mut i = 0usize;
+    let hi = size;
+    while i < hi
+        invariant i <= hi
+        decreases hi - i
+    {
+        let id = posting_get(&a, &b, i) as% u32;
+        let k = id as usize;
+        if k < 100000 {
+            if n == 1 {
+                mark(&mut mask, id);
+            } else {
+                let body = if k < 50000 { rows[k] } else { tail[k - 50000] };
+                if accept(body, q, n) {
+                    mark(&mut mask, id);
+                }
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn sample(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    order: usize,
+    size: usize,
+    kind: usize,
+    reps: usize,
+) -> [u64; 2]
+    uses time
+    requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 3 && b.len() == 3 && order < 3
+    requires size > 0 && size <= 100000 && reps > 0 && reps <= 4096
+{
+    let hi = (size - 1) as u32;
+    let lim = if kind == 2 { 0u32 } else { 1u32 };
+    let q = [0u32, hi, 0, hi, 0, hi, 0, lim];
+    let n = if kind == 0 { 1usize } else { 4usize };
+    let mut mask = [0u64; 1563];
+    let mut stamp = 1u64;
+    let mut j = 0usize;
+    let start = os_steady_ms();
+    while j < reps
+        invariant j <= reps
+        decreases reps - j
+    {
+        execute(&rows, &tail, &a[order], &b[order], size, q, n, &mut mask);
+        let mut i = 0usize;
+        while i < 1563
+            invariant i <= 1563
+            decreases 1563 - i
+        {
+            stamp = stamp *% 37 +% mask[i];
+            i = i + 1;
+        }
+        j = j + 1;
+    }
+    let end = os_steady_ms();
+    if start < 0 || end <= start {
+        return [0, 0];
+    }
+    let mut expected = [0u64; 1563];
+    let mut id = 0usize;
+    while id < size
+        invariant id <= size
+        decreases size - id
+    {
+        if kind != 2 || id % 2 == 0 {
+            mark(&mut expected, id as u32);
+        }
+        id = id + 1;
+    }
+    if expected != mask {
+        return [0, 0];
+    }
+    let dt = (end - start) as u64;
+    return [dt, stamp];
+}
+
+fn panel(size: usize, cross: bool) -> bool
+    uses io, time
+    requires size >= 4096 && size <= 100000
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 3];
+    let mut b = [[0u64; 50000]; 3];
+    let mut f = 0usize;
+    while f < 3
+        invariant f <= 3
+        decreases 3 - f
+    {
+        let ok = build(&mut rows, &mut tail, &mut a[f], &mut b[f], f, size, cross);
+        if !ok {
+            return false;
+        }
+        f = f + 1;
+    }
+    let reps = 4000000 / size;
+    if reps < 1 || reps > 4096 {
+        return false;
+    }
+    let mut times = [0u64; 81];
+    let mut ms = [0u64; 81];
+    let mut stamps = [0u64; 9];
+    let mut t = 0usize;
+    while t < 9
+        invariant t <= 9
+        decreases 9 - t
+    {
+        let mut j = 0usize;
+        while j < 9
+            invariant j <= 9
+            decreases 9 - j
+        {
+            let plan = (j + 4 * t) % 9;
+            let order = plan % 3;
+            let kind = plan / 3;
+            let batch = sample(&rows, &tail, &a, &b, order, size, kind, reps);
+            if batch[0] == 0 {
+                return false;
+            }
+            let count = reps as u64;
+            times[9 * plan + t] = (batch[0] *% 1000000 +% count / 2) / count;
+            ms[9 * plan + t] = batch[0];
+            stamps[plan] = stamps[plan] *% 131 +% batch[1];
+            j = j + 1;
+        }
+        t = t + 1;
+    }
+    let mut i = 0usize;
+    while i < 9
+        invariant i <= 9
+        decreases 9 - i
+    {
+        let z = i * 9;
+        let first = (i / 3) * 27;
+        let ref_time = ranks(&times[first..first + 9]);
+        let pair = ranks(&times[z..z + 9]);
+        if ref_time[0] == 0 || ref_time[1] == 0 || stamps[i] != stamps[i - i % 3] {
+            return false;
+        }
+        print_uint(size as u64);
+        column(if cross { 1u64 } else { 0u64 });
+        column((i / 3) as u64);
+        column((i % 3) as u64);
+        column(pair[0]);
+        column(pair[1]);
+        column((pair[0] *% 1000 +% ref_time[0] / 2) / ref_time[0]);
+        column((pair[1] *% 1000 +% ref_time[1] / 2) / ref_time[1]);
+        column((pair[0] *% 1000 +% ((size as u64) / 2)) / (size as u64));
+        column(stamps[i]);
+        column(reps as u64);
+        let mut k = 0usize;
+        while k < 9
+            invariant k <= 9
+            decreases 9 - k
+        {
+            column(ms[z + k]);
+            k = k + 1;
+        }
+        println();
+        i = i + 1;
+    }
+    true
+}
+fn main() -> u8
+    uses io, time
+{
+    let sizes = [4096usize, 16384, 32768, 65536, 100000, 100000];
+    print_str(
+        "ids,cross_bank,kind,order,q1_ns,median_ns,q1_ratio_x1000,median_ratio_x1000,q1_ps_per_id,digest,passes,ms0,ms1,ms2,ms3,ms4,ms5,ms6,ms7,ms8",
+    );
+    println();
+    let mut i = 0usize;
+    while i < 6
+        invariant i <= 6
+        decreases 6 - i
+    {
+        let size = sizes[i];
+        if size < 4096 || size > 100000 {
+            return 1;
+        }
+        let ok = panel(size, i == 5);
+        if !ok {
+            return 10 + (i as u8);
+        }
+        i = i + 1;
+    }
+    0
+}

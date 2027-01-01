@@ -1,0 +1,25 @@
+shape,queries,results,full_with_copy,learned_with_copy,joint_with_copy,postings
+0,24,25182,2425182,113205,113205,25182
+1,24,76158,2476158,208119,208119,76158
+2,24,0,2400000,0,0,0
+Per-field checks passed, including 14400 coverage probes and the exception, merge and boundary cases.
+0,0,33576
+1,0,463423
+1,1,579293
+2,0,456510
+2,1,505279
+2,2,484406
+2,3,539989
+3,0,274226
+3,1,356325
+4,0,320032
+4,1,320032
+5,0,85757
+5,1,89202
+6,0,463423
+6,1,579293
+7,0,1699984
+7,1,1720080
+8,0,0
+8,1,0
+All posting bitmap comparisons passed.

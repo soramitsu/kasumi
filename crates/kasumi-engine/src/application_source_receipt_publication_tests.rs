@@ -338,6 +338,17 @@ async fn ordinary_receipts_share_one_native_commit_for_success_rejection_delete_
         assert_eq!(row.receipt.outcome, outcome);
         if expected_rows != 0 {
             assert!(previous.receipts.get(&identity)?.is_none());
+            let digest = row.sha256()?;
+            assert_eq!(selected.state.mutation_receipt_head.sha256, digest);
+            let (_, _, ordinal) = observed
+                .receipt_rows
+                .iter()
+                .find(|(_, key, _)| key.starts_with(b"ordinal/"))
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(ordinal)?,
+                json!({"key": identity, "sha256": digest})
+            );
         }
         if key == "joint-delete" || expected_rows == 0 {
             assert!(
@@ -463,51 +474,61 @@ async fn ordinary_receipt_and_cursor_recover_together_before_and_after_publicati
     clippy::result_large_err,
     reason = "Preserve original native fixture failures inline."
 )]
-async fn ordinary_receipt_above_body_operation_envelope_keeps_original_two_commits()
+async fn ordinary_receipt_joins_up_to_256_body_writes_then_stages_separately()
 -> crate::test_fixture_failure::FixtureResult<()> {
-    let fixture = OrdinaryFixture::new().await?;
-    fixture.apply(
-        &fixture.input(Operation::CreateCollection(definition()))?,
-        || {},
-    )?;
-    let input = fixture.input(Operation::Mutate(MutationBatch {
-        idempotency_key: "outside-joint-envelope".into(),
-        read_set: vec![],
-        operations: (0..33)
-            .map(|n| Mutation::Put {
-                collection: "docs".into(),
-                id: format!("row-{n}"),
-                body: json!({"distinct": n}),
-                expected: Precondition::Absent,
-            })
-            .collect(),
-    }))?;
-    let before = fixture.fixture.node.fixture_native_generation()?;
-    let mut observed = Observation::default();
-    let response = inspect_apply(&fixture, &input, 0, None, &mut observed)?;
-    assert_eq!(observed.calls, 1);
-    assert_eq!(observed.body_writes, 33);
-    assert_eq!(
-        fixture.fixture.node.fixture_native_generation()?,
-        before + 2,
-        "out-of-envelope publication changed the original separate receipt stage"
-    );
-    let outcome: kasumi_types::Result<WriteReceipt> = serde_json::from_slice(&response.data)?;
-    assert_eq!(outcome?.versions.len(), 33);
-    let selected = fixture.engine.generation()?;
-    assert_eq!(selected.state.mutation_receipt_head.count, 1);
-    let key = kasumi_types::staged_digest(&("owner", "outside-joint-envelope"))?.0;
-    assert_eq!(
-        selected
-            .receipts
-            .get(&key)?
-            .unwrap()
-            .receipt
-            .recorded_revision,
-        selected.state.revision
-    );
-    drop(selected);
-    fixture.close().await
+    // One extra external string chunk crosses the physical row bound while
+    // the request still fits the default limit of 256 mutations.
+    for (count, chunk, expected_rows, commits) in
+        [(33, false, 2, 1), (256, false, 2, 1), (256, true, 0, 2)]
+    {
+        let fixture = OrdinaryFixture::new().await?;
+        fixture.apply(
+            &fixture.input(Operation::CreateCollection(definition()))?,
+            || {},
+        )?;
+        let input = fixture.input(Operation::Mutate(MutationBatch {
+            idempotency_key: "joint-envelope".into(),
+            read_set: vec![],
+            operations: (0..count)
+                .map(|n| Mutation::Put {
+                    collection: "docs".into(),
+                    id: format!("row-{n}"),
+                    body: if chunk && n == 0 {
+                        json!({"external": "!".repeat(8192)})
+                    } else {
+                        json!({"distinct": n})
+                    },
+                    expected: Precondition::Absent,
+                })
+                .collect(),
+        }))?;
+        let before = fixture.fixture.node.fixture_native_generation()?;
+        let mut observed = Observation::default();
+        let response = inspect_apply(&fixture, &input, expected_rows, None, &mut observed)?;
+        assert_eq!(observed.calls, 1);
+        assert_eq!(observed.body_writes, count + usize::from(chunk));
+        assert_eq!(
+            fixture.fixture.node.fixture_native_generation()?,
+            before + commits
+        );
+        let outcome: kasumi_types::Result<WriteReceipt> = serde_json::from_slice(&response.data)?;
+        assert_eq!(outcome?.versions.len(), count);
+        let selected = fixture.engine.generation()?;
+        assert_eq!(selected.state.mutation_receipt_head.count, 1);
+        let key = kasumi_types::staged_digest(&("owner", "joint-envelope"))?.0;
+        assert_eq!(
+            selected
+                .receipts
+                .get(&key)?
+                .unwrap()
+                .receipt
+                .recorded_revision,
+            selected.state.revision
+        );
+        drop(selected);
+        fixture.close().await?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -74,6 +74,11 @@ class RedisComparisonFailureTests(unittest.TestCase):
             self.compaction_status(7, 1, 0)])
         self.assertEqual(result["fresh_idle_publications"], 2)
 
+    def test_cached_idle_between_fresh_publications_keeps_the_first_confirmation(self):
+        idle = self.compaction_status(7, 1, 0)
+        stale = idle | {"status_age_seconds": 3600}
+        self.compact_observations([idle, idle, stale, idle])
+
     def test_compact_finish_does_not_count_response_latency_as_publication_freshness(self):
         self.harness.arguments.compact_before = "finish"
         self.harness.arguments.recovery_timeout = 60
@@ -158,6 +163,10 @@ class RedisComparisonFailureTests(unittest.TestCase):
 
         server = MagicMock()
         watchers = [MagicMock(), MagicMock()]
+        stopped = []
+        server.stop.side_effect = lambda: stopped.append("server")
+        watchers[0].wait.side_effect = lambda **kw: stopped.append("default")
+        watchers[1].wait.side_effect = lambda **kw: stopped.append("control")
         for watcher in watchers:
             watcher.poll.return_value = None
         with patch.object(comparison, "Server", return_value=server), \
@@ -168,6 +177,7 @@ class RedisComparisonFailureTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "create-collection failed"):
                 self.harness.setup_system("kasumi")
         server.stop.assert_called_once()
+        self.assertEqual(stopped, ["control", "default", "server"])
         for watcher in watchers:
             watcher.send_signal.assert_called_once_with(comparison.signal.SIGINT)
             watcher.wait.assert_called_once_with(timeout=30)

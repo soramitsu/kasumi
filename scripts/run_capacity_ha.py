@@ -12,7 +12,6 @@ same actions and binds both generations to their original Control publications.
 """
 from __future__ import annotations
 
-import argparse
 import os
 from pathlib import Path
 import sys
@@ -38,8 +37,6 @@ from release_gate import sha256
 
 KIND = "capacity-ha"
 RUNNER = "scripts/run_capacity_ha.py"
-MODULES = (cap.LIBRARY,)
-PARAMETERS = cap.PARAMETERS
 REPLACEMENT = "replacement"
 RESTORES = (("filesystem-restore", "filesystem-backup"), ("s3-restore", "s3-backup"))
 RECOVERY_STEPS = "16"
@@ -429,8 +426,8 @@ def procedure(io, plan_path, attempt):
     limits = cap.admitted_limits(measured_configs, cap.corpus_bytes(corpus))
     io.record(("limits",), limits)
     io.record(("corpus",), corpus)
-    driver = cap.Corpus(io, corpus)
-    driver.measure(profiles["data"])
+    driver = cap.Corpus(io, corpus, profiles["data"], incarnation)
+    driver.measure()
 
     growth = "--storage-compaction-growth-percent=" + str(plan["compaction_growth_percent"])
 
@@ -452,53 +449,13 @@ def procedure(io, plan_path, attempt):
         io, "startup-leader", profiles["control"], status_argv, voters, incarnation, control_voters, cap.READY_POLLS)
     io.enter("measured")
     io.serve("renewal", cap.renewal_argv(io, data_path), interactive=True)
-    io.command("set-limits", [ctl, "--profile", operator, "set-limits", plan["tenant_limits"]])
-    io.command("create-corpus-collection", [ctl, "--profile", operator, "create-collection",
-                                            io.input("inputs/corpus-collection.json",
-                                                     cap.corpus_collection(corpus["collection"]))])
-    io.command("create-churn-collection", [ctl, "--profile", operator, "create-collection",
-                                           io.input("inputs/churn-collection.json", cap.churn_collection())])
-    driver.run("load", "load", "corpus-load", profiles["data"], incarnation)
-    loaded = leader_status(io.command("corpus-status", status_argv), voters, incarnation)
-    corpus_index, corpus_revision = loaded["raft_applied_index"], loaded["revision"]
-    io.record(("corpus_commit",), {"index": corpus_index, "revision": corpus_revision})
-    rounds = plan["churn"]["rounds"]
 
-    def status(step, members=voters):
-        return leader_status(io.command(step, status_argv), members, incarnation)
+    def status(step):
+        return leader_status(io.command(step, status_argv), voters, incarnation)
 
-    def metrics(step, member_profiles):
-        return {member: cap.storage(cap.gauges(io.command(step + "-" + member,
-                                                          [ctl, "--profile", path, "metrics"]).decode()), tenant)
-                for member, path in member_profiles.items()}
-
-    def verify(operation, profile, generation):
-        driver.run(operation + "-verify", "verify", "ops/" + operation, profile, generation, scenario=operation)
-
-    io.mark("snapshot", "started")
-    for index in range(rounds + 1):
-        observed = status(f"snapshot-status-{index}")
-        if observed["raft_snapshot_index"] is not None and observed["raft_snapshot_index"] >= corpus_index:
-            break
-        require(index < rounds, "no Raft snapshot covered the corpus within the churn bound")
-        cap.churn(io, attempt, "snapshot", index, plan, data_path, ctl)
-    io.record(("operations", "snapshot", "snapshot_index"), observed["raft_snapshot_index"])
-    verify("snapshot", profiles["data"], incarnation)
-    io.mark("snapshot", "finished")
-
-    io.mark("compaction", "started")
+    corpus_index, corpus_revision = driver.load(plan, status)
     observer_paths = dict(sorted(plan["observer_profiles"].items()))
-    before = metrics("compaction-metrics-0", observer_paths)
-    for index in range(rounds):
-        cap.churn(io, attempt, "compaction", index, plan, data_path, ctl)
-        after = metrics(f"compaction-metrics-{index + 1}", observer_paths)
-        if all(cap.compacted(before[m], after[m]) for m in observer_paths):
-            break
-    else:
-        raise ValueError("not every data voter completed a compaction cycle within the churn bound")
-    io.record(("operations", "compaction", "storage"), {"before": before, "after": after})
-    verify("compaction", profiles["data"], incarnation)
-    io.mark("compaction", "finished")
+    driver.snapshot_and_compact(plan, attempt, corpus_index, status, observers=observer_paths)
 
     io.mark("restart", "started")
     for node in data:
@@ -508,48 +465,14 @@ def procedure(io, plan_path, attempt):
     io.poll("restart-leader", status_argv, settled_leader(voters, incarnation), cap.READY_POLLS)
     reopened = status("restart-status")
     require(reopened["revision"] >= corpus_revision, "reopened data group lost the committed corpus")
-    verify("restart", profiles["data"], incarnation)
-    io.mark("restart", "finished")
+    driver.verify_and_finish("restart")
 
     io.mark("filesystem-backup", "started")
     filesystem_backup = cap.backup_session(io, "filesystem-backup", plan["filesystem_destination"], kasumid,
                                            operator, tenant, incarnation, corpus_revision)
-    verify("filesystem-backup", profiles["data"], incarnation)
-    io.mark("filesystem-backup", "finished")
+    driver.verify_and_finish("filesystem-backup")
 
-    operation = "retained-read-pressure"
-    io.mark(operation, "started")
-    pressure = plan["pressure"]
-    readers = {f"pressure-reader-{r}": cap.pressure_requests(corpus, pressure, r) for r in range(pressure["readers"])}
-    sessions = {name: ([ctl, "--profile", data_path, "session"], requests) for name, requests in readers.items()}
-    churn = cap.churn_requests(attempt, operation, 0, cap.CHURN_REQUESTS, plan["churn"]["pad_bytes"])
-    sessions["pressure-churn"] = ([ctl, "--profile", data_path, "session"], churn)
-    observed = []
-
-    def during(index):
-        for member, path in observer_paths.items():
-            values = cap.gauges(io.command(f"pressure-metrics-{index}-{member}",
-                                           [ctl, "--profile", path, "metrics"]).decode())
-            observed.append({"member": member, "reserved_bytes": values.get("kasumi_admission_reserved_bytes"),
-                             "storage": cap.storage(values, tenant)})
-
-    replies, count = io.converse(sessions, during)
-    io.record(("operations", operation, "samples"), count)
-    for reply, request in zip(replies["pressure-churn"], churn):
-        cap.churn_reply(reply, request)
-    served = {}
-    for name, requests in readers.items():
-        outcomes = [cap.pressure_reply(reply, request, corpus, incarnation, driver.revisions)
-                    for reply, request in zip(replies[name], requests)]
-        require(any(outcomes), "a retained reader never obtained a coherent snapshot")
-        served[name] = {"served": sum(outcomes), "refused": len(outcomes) - sum(outcomes)}
-    budget = limits["read_retention_budget_bytes"]
-    require(all(isinstance(item["reserved_bytes"], float) and item["reserved_bytes"] <= budget for item in observed),
-            "admitted retained reads exceeded the reservation budget")
-    io.record(("operations", operation, "readers"), served)
-    io.record(("operations", operation, "observations"), observed)
-    verify(operation, profiles["data"], incarnation)
-    io.mark(operation, "finished")
+    driver.retained_read_pressure(plan, attempt, limits, observers=observer_paths)
 
     # Replace a data follower; the new member must catch up the whole corpus.
     operation = "follower-replacement"
@@ -599,13 +522,13 @@ def procedure(io, plan_path, attempt):
     io.record(("operations", operation, "voters"), {"before": voters, "after": new_voters,
                                                     "replaced": replaced["node_id"], "replacement": new_id})
     io.serve("renewal-replacement", cap.renewal_argv(io, spec["data_profile"]), interactive=True)
-    verify(operation, replacement_profiles["data"], incarnation)
+    driver.verify(operation, replacement_profiles["data"], incarnation)
     io.end("renewal-replacement")
     io.mark(operation, "finished")
 
     io.end("renewal-operator")
     running_targets = recover_and_verify(io, plan, attempt, tenant, incarnation, filesystem_backup,
-                                         status_path, target_nodes, controls, native, verify)
+                                         status_path, target_nodes, controls, native, driver.verify)
     io.enter("drain")
     io.end("renewal")
     io.end("renewal-control")
@@ -622,16 +545,7 @@ def execute(run, plan_path):
     target = run.bind()
     require(target == cap.REFERENCE or run.report["qualification"] == domain_run.REHEARSAL,
             "nine-process qualification requires native Linux ARM64")
-    functional = owned.read(run.evidence / "evidence.json")
-    driver, digest = cap.driver_executable(run.evidence, functional)
-    python = functional["python_executable"]
-    paths = {**run.binary_paths, "driver": str(driver), "python": python["path"]}
-    digests = {**run.report["binaries"], "driver": digest, "python": python["sha256"]}
-    io = cap.Live(run, paths, digests, {"target": target, "paths": paths, "digests": digests,
-                                        "functional_sha256": sha256(run.evidence / "evidence.json")})
-    operations, nodes = procedure(io, plan_path, run.attempt_id)
-    io.finish(operations, nodes)
-    run.passed(io.details)
+    cap.run_live(run, plan_path, target, procedure)
 
 
 def gate_details(root, report_path):
@@ -640,49 +554,12 @@ def gate_details(root, report_path):
 
 def verify_domain(root, domain, files, configs, artifacts, candidates):
     """Bind an HA capacity gate to one replayed qualifying nine-process run."""
-    import verify_release_acceptance as acceptance
-
-    root = Path(root).resolve(strict=True)
-    report_path = cap.locate_report(root, domain)
-    located = {**domain, "details": {"report": owned.ref(root, report_path)}}
-    facts = domain_run.verify_run(root, located, files, configs, KIND, RUNNER, MODULES)
-    report, custody = facts["report"], facts["custody"]
-    require(report["target"] == acceptance.REFERENCE and report["invocation"]["parameters"] == PARAMETERS
-            and domain["artifacts"] == {}, "HA capacity ran on another platform or contract")
-    details = report["details"]
-    target = domain["id"].split(":", 1)[1]
-    require(details["digests"] == cap.admitted_digests(root, domain, candidates)
-            and details["target"] == report["target"]
-            and details["functional_sha256"] == candidates[target]["primary"]["functional"]["sha256"],
-            "capacity run used other executables or functional evidence")
-    replay = cap.Replay(facts, details["paths"], details["digests"])
-    operations, nodes = procedure(replay, None, report["attempt_id"])
-    rows = replay.finish(operations, nodes)
-    replay.done()
-    require(domain["topology"] == report["topology"] and len(report["topology"]) == 9,
-            "gate topology differs from the nine original daemons")
-    cap.verify_samples(rows, replay, facts["receipts"])
-    cap.verify_renewals(facts, details)
-    cap.verify_scenarios(facts, operations)
-    require(domain["details"] == gate_details(root, custody / "report.json"),
-            "capacity gate details differ from the original run")
-    return facts["evidence"]
+    return cap.verify_domain(root, domain, files, configs, candidates,
+                             kind=KIND, runner=RUNNER, procedure=procedure)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("evidence", "journal", "output", "plan"):
-        parser.add_argument("--" + name, required=True, type=Path)
-    parser.add_argument("--attempt-id", required=True)
-    args = parser.parse_args()
-    plan_path = args.plan.resolve(strict=True)
-    import package_release as package
-    _, _, target, _ = package.verify_evidence(args.evidence.resolve(strict=True))
-    qualification = cap.qualification(owned.read(plan_path), target)
-    with domain_run.Run(KIND, RUNNER, MODULES, args.evidence, args.output, args.journal, args.attempt_id,
-                        PARAMETERS, qualification) as run:
-        execute(run, plan_path)
-    return 0
+    return cap.run_cli(__doc__, KIND, RUNNER, execute)
 
 
 if __name__ == "__main__":

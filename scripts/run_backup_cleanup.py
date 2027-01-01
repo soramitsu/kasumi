@@ -4,10 +4,8 @@ import argparse
 import json
 import os
 from pathlib import Path
-import socket
 import sys
 import tempfile
-import time
 import uuid
 
 if __name__ == "__main__":
@@ -24,13 +22,13 @@ import domain_run
 from domain_run import require
 import repeatable_assembly as owned
 import run_correctness as libtest
-import run_oci_smoke as install
+import standalone_install as install
 import verify_release_acceptance as acceptance
 from release_gate import sha256
 
 KIND = "backup-cleanup"
 RUNNER = "scripts/run_backup_cleanup.py"
-MODULES = ("scripts/run_correctness.py", "scripts/run_oci_smoke.py", "scripts/oci_image.py")
+MODULES = ("scripts/run_correctness.py", "scripts/standalone_install.py")
 TIMEOUT = 600
 SERVICE_TIMEOUT = 1800
 # Each row is a distinct native operation. Repeated late arrivals and empty
@@ -80,16 +78,11 @@ def validate_checkpoints(created, checkpoint, status, verified, private, *, tena
 
 
 def wait_listeners(port):
-    deadline = time.monotonic() + 90
-    for selected in range(port, port + 3):
-        while True:
-            try:
-                with socket.create_connection(("127.0.0.1", selected), timeout=.5):
-                    break
-            except OSError:
-                require(time.monotonic() < deadline, "installed listener did not start")
-                time.sleep(.1)
-    print(json.dumps({"listeners": list(range(port, port + 3))}))
+    try:
+        result = install.wait_for_listeners(port, 3)
+    except OSError as error:
+        raise ValueError("installed listener did not start") from error
+    print(json.dumps(result))
 
 
 def run_protocol(private, port, python, binaries, source, configs, command, start, stop, checkpoint, bind):
@@ -99,9 +92,7 @@ def run_protocol(private, port, python, binaries, source, configs, command, star
     operator = str(installation / "profiles/operator.json")
     control = str(installation / "profiles/control.json")
     output = str(private / "checkpoint.json")
-    command("initialize", [daemon, "init", "--mode", "standalone", str(installation),
-                           *[arg for key in sorted(configs) for arg in ("--" + key, configs[key])],
-                           "--tenant", install.TENANT], "kasumid")
+    command("initialize", [daemon, *install.init_args(installation, configs)], "kasumid")
     create = previous = None
     cases = {"completed-backup-isolation": [], "completion-uncertainty": []}
     for iteration in (1, 2):
@@ -160,12 +151,7 @@ def execute(run, private, port):
     params = run.report["invocation"]["parameters"]
     require(params == {"private_root": str(private), "base_port": port, "python": python}
             and sha256(python) == functional["python_executable"]["sha256"], "native interpreter differs")
-    configs = {}
-    for name, value in sorted(install.init_inputs(port).items()):
-        path = run.output / (name + ".json")
-        with path.open("x") as stream:
-            json.dump(value, stream, sort_keys=True)
-        configs[name] = str(run.configuration(name, path))
+    configs = install.retain_inputs(run, port, durable=False)
     ids = {**run.report["binaries"], "python": functional["python_executable"]["sha256"]}
     selected = native_targets(run.evidence, functional)
     state = {}
@@ -224,41 +210,15 @@ def verify_domain(root, domain, files, configs, _artifacts, candidates):
     binaries = {item["target"]: str(original / "target" / path) for path, item in production["executables"].items()
                 if item["test"] is False and item["sha256"] == domain["binaries"][item["target"]]}
     hashes = {**domain["binaries"], "python": functional["python_executable"]["sha256"]}
-    settings = install.init_inputs(port)
-    require([entry["id"] for entry in report["configurations"]] == sorted(settings),
-            "backup cleanup configuration roster differs")
-    paths = {}
-    for entry in report["configurations"]:
-        require(acceptance.json_reference(custody, entry["file"]) == settings[entry["id"]],
-                "backup cleanup used different installation settings")
-        paths[entry["id"]] = str(Path(report["custody_root"]) / entry["file"]["path"])
-    inventory = iter(report["processes"])
+    paths = install.replay_inputs(facts, "backup cleanup")
+    processes = domain_run.ProcessReplay(facts, TIMEOUT)
     generations = []
 
-    def take(step):
-        item = next(inventory, None)
-        require(item and item["id"] == step, "backup process missing or reordered: " + step)
-        return item, facts["receipts"][step]["record"]
-
     def command(step, cmd, key):
-        item, record = take(step)
-        require(item["executable"]["sha256"] == hashes.get(key, key)
-                and item["receipt"]["path"] == step + "/process.json" and item["log"]["path"] == step + "/stdout.log",
-                "backup command receipt was substituted")
-        owned.check_owned(custody, {"id": step, "receipt": item["receipt"], "stdout": item["log"],
-                                    "stderr": record["stderr"], "executable": item["executable"]},
-                          cmd, str(source), TIMEOUT)
-        return acceptance.reference(custody, item["log"]).read_bytes()
+        return processes.command(step, cmd, hashes.get(key, key))
 
     def start(i, cmd):
-        step = f"daemon-{i:04}"
-        item, record = take(step)
-        require(record["id"] == step and record["name"] == "daemon" and record["command"] == cmd
-                and record["working_directory"] == str(source) and record["timeout_seconds"] == SERVICE_TIMEOUT
-                and record["executable"] == {"path": cmd[0], "sha256": hashes["kasumid"]}
-                and item["executable"]["sha256"] == hashes["kasumid"]
-                and item["receipt"]["path"] == "services/" + step + ".json" and item["log"]["path"] == "services/" + step + ".log"
-                and facts["receipts"][step]["disposition"] == "clean-stop", "backup daemon was substituted")
+        record, _ = processes.service(f"daemon-{i:04}", cmd, hashes["kasumid"], timeout=SERVICE_TIMEOUT)
         generations.append(record)
 
     saved = acceptance.json_reference(custody, details["checkpoint"])
@@ -270,10 +230,8 @@ def verify_domain(root, domain, files, configs, _artifacts, candidates):
     require(first["finished_elapsed_seconds"] <= second["started_elapsed_seconds"]
             and (first["process_group"], first["leader_birth"]) != (second["process_group"], second["leader_birth"]),
             "backup installation did not stop and start a new daemon")
-    require(next(inventory, None) is None and scenarios == {
-        key: [row["step"] for row in rows] for key, rows in facts["scenarios"].items()
-    } and all(row["expected_exit"] == 0 for rows in facts["scenarios"].values() for row in rows),
-            "backup cleanup outcome or native scenario roster differs")
+    processes.finish()
+    domain_run.check_successful_scenarios(facts, scenarios)
     return facts["evidence"]
 
 

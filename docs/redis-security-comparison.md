@@ -11,7 +11,7 @@ measured in the [Redis comparison](../benchmarks/REDIS-COMPARISON.md).
 
 | Control | Kasumi standalone | Redis 8 (open source) |
 | --- | --- | --- |
-| Transport encryption | TLS 1.3 only on every listener and outbound client, 0-RTT off (`kasumi-transport/src/lib.rs`). No plaintext listener exists. | Optional and configurable; `port 0` disables the plaintext listener. [Redis TLS](https://redis.io/docs/latest/operate/oss_and_stack/management/security/encryption/). |
+| Transport encryption | TLS 1.3 only on every listener and outbound client, with mandatory [hybrid post-quantum key exchange](post-quantum.md) and 0-RTT off (`kasumi-transport/src/policy.rs`). No plaintext listener exists. | Optional and configurable; `port 0` disables the plaintext listener. [Redis TLS](https://redis.io/docs/latest/operate/oss_and_stack/management/security/encryption/). |
 | Client certificates | Required on the native data and administrative listeners, issued by the installation CA and, on new installations, listed in a revocable pin allowlist. MCP uses server TLS plus a bearer token. | Optional (`tls-auth-clients`, default `yes` once TLS is on). |
 | Server identity | Clients pin the server's exact certificate SHA-256 in their profile. | CA verification only; no pinning in the server's protocol. |
 | Token binding | New installations bind each native token to its profile's client certificate (RFC 8705) and give MCP its own audience; a copied token fails from any other certificate and on MCP. | None: `AUTH` passwords work from any connection. |

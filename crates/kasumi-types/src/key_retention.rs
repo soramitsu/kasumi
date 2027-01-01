@@ -3,7 +3,7 @@
 //! report is an observation, never proof that a version is unreferenced and
 //! never a retirement or key-access capability.
 use crate::{
-    AuditArchiveKeyDependency, Error, ErrorCode, Result, staged_digest, validate_name,
+    AuditArchiveKeyDependency, Error, ErrorCode, Result, staged_digest, staged_len, validate_name,
     validate_sha256,
 };
 use serde::{
@@ -33,6 +33,10 @@ pub struct KeyIdentityRef {
 impl KeyIdentityRef {
     pub fn validate(&self) -> Result<()> {
         validate_identity(&self.provider, &self.key_ref)
+    }
+
+    fn matches(&self, provider: &str, key_ref: &str) -> bool {
+        self.provider == provider && self.key_ref == key_ref
     }
 }
 
@@ -64,7 +68,7 @@ impl KeyVersionRef {
 
     /// Exact resource equality; no provider aliasing or key reference folding.
     pub fn is_version_of(&self, identity: &KeyIdentityRef) -> bool {
-        self.provider == identity.provider && self.key_ref == identity.key_ref
+        identity.matches(&self.provider, &self.key_ref)
     }
 }
 
@@ -355,6 +359,10 @@ impl KeyRetentionCursor {
     ) -> Result<()> {
         self.validate()?;
         self.require_scope(scope)?;
+        self.require_position(coverage_revision, membership_epoch)
+    }
+
+    fn require_position(&self, coverage_revision: u64, membership_epoch: u64) -> Result<()> {
         if self.coverage_revision != coverage_revision || self.membership_epoch != membership_epoch
         {
             return Err(Error::new(
@@ -533,7 +541,8 @@ impl KeyRetentionPage {
             self.coverage.membership_epoch(),
         );
         if let Some(cursor) = &request.cursor {
-            cursor.require_current(&request.scope, revision, epoch)?;
+            // The request already validated the cursor and its scope.
+            cursor.require_position(revision, epoch)?;
             if self
                 .entries
                 .first()
@@ -644,6 +653,14 @@ impl KeyRetirementFence {
     pub fn rejects(&self, key: &KeyVersionRef) -> bool {
         self.request.retires(key)
     }
+
+    fn validate_abort(&self, revision: u64) -> Result<()> {
+        self.validate()?;
+        crate::require(
+            revision > self.fence_revision,
+            "key retirement aborted before its fence",
+        )
+    }
 }
 
 /// Permanent completed retirement. Provider actions, such as removing file
@@ -698,13 +715,7 @@ impl KeyRetirementStatus {
             Self::Aborted {
                 fence,
                 aborted_revision,
-            } => {
-                fence.validate()?;
-                if *aborted_revision <= fence.fence_revision {
-                    return Err(invalid("key retirement aborted before its fence"));
-                }
-                Ok(())
-            }
+            } => fence.validate_abort(*aborted_revision),
         }
     }
 
@@ -1019,13 +1030,13 @@ pub struct SignedTargetWriterObservation {
 }
 impl KeyRetirementState {
     pub fn require_writer_catalog(&self, minimums: &KeyDependencySet) -> Result<()> {
-        if minimums.is_empty() || staged_digest(minimums)?.1 > MAX_KEY_RETIREMENT_STATE_BYTES {
+        if minimums.is_empty() || staged_len(minimums)? > MAX_KEY_RETIREMENT_STATE_BYTES {
             return Err(invalid(
                 "target writer physical catalog minimums are absent or too large",
             ));
         }
         for minimum in minimums.versions() {
-            if minimum.version < self.floor(&minimum.identity()) {
+            if minimum.version < self.floor_for(&minimum.provider, &minimum.key_ref) {
                 return Err(conflict(
                     "physical target catalog depends on a retired wrapping version",
                 ));
@@ -1037,11 +1048,15 @@ impl KeyRetirementState {
         self.fence.is_none() && self.completed.is_empty() && self.aborted.is_empty()
     }
 
-    fn retained_fences(&self) -> impl Iterator<Item = &KeyRetirementFence> {
+    fn effective_fences(&self) -> impl Iterator<Item = &KeyRetirementFence> {
         self.fence
             .iter()
-            .chain(self.completed.iter().map(|record| &record.fence))
-            .chain(self.aborted.iter().map(|record| &record.fence))
+            .chain(self.completed.iter().map(|r| &r.fence))
+    }
+
+    fn retained_fences(&self) -> impl Iterator<Item = &KeyRetirementFence> {
+        self.effective_fences()
+            .chain(self.aborted.iter().map(|r| &r.fence))
     }
 
     /// The newest fence survives in the active, completed or recent-abort set
@@ -1090,10 +1105,9 @@ impl KeyRetirementState {
         owns: impl Fn(&KeyRetentionScope) -> bool,
     ) -> Result<()> {
         self.validate()?;
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         for fence in self.retained_fences() {
-            let owned = owns(&fence.request.scope);
-            if !owned
+            if !owns(&fence.request.scope)
                 || fence.fence_revision > revision
                 || !seen.insert(&fence.request.retirement_id)
             {
@@ -1126,10 +1140,7 @@ impl KeyRetirementState {
             record.validate()?;
         }
         for aborted in &self.aborted {
-            aborted.fence.validate()?;
-            if aborted.aborted_revision <= aborted.fence.fence_revision {
-                return Err(invalid("key retirement aborted before its fence"));
-            }
+            aborted.fence.validate_abort(aborted.aborted_revision)?;
         }
         if let Some(fence) = &self.fence {
             fence.validate()?;
@@ -1141,7 +1152,7 @@ impl KeyRetirementState {
     }
 
     fn check_bytes(&self) -> Result<()> {
-        if staged_digest(self)?.1 > MAX_KEY_RETIREMENT_STATE_BYTES {
+        if staged_len(self)? > MAX_KEY_RETIREMENT_STATE_BYTES {
             return Err(Error::new(
                 ErrorCode::QuotaExceeded,
                 "key retirement state exceeds its byte bound",
@@ -1153,10 +1164,15 @@ impl KeyRetirementState {
     /// Versions of the identity strictly below this bound are permanently
     /// retired. Zero means that no retirement of it has completed.
     pub fn floor(&self, identity: &KeyIdentityRef) -> u64 {
+        self.floor_for(&identity.provider, &identity.key_ref)
+    }
+
+    fn floor_for(&self, provider: &str, key_ref: &str) -> u64 {
         self.completed
             .iter()
-            .find(|record| record.fence.request.identity == *identity)
-            .map_or(0, |record| record.fence.request.retire_below_version)
+            .map(|record| &record.fence.request)
+            .find(|request| request.identity.matches(provider, key_ref))
+            .map_or(0, |request| request.retire_below_version)
     }
 
     /// Whether a dependency writer must refuse a new reference to this key:
@@ -1167,18 +1183,10 @@ impl KeyRetirementState {
 
     /// `rejects` for a borrowed catalog identity, without building a reference.
     pub fn rejects_version(&self, provider: &str, key_ref: &str, version: u64) -> bool {
-        let names = |request: &RetireKeyVersionsRequest| {
-            request.identity.provider == provider
-                && request.identity.key_ref == key_ref
-                && version < request.retire_below_version
-        };
-        self.fence
-            .as_ref()
-            .is_some_and(|fence| names(&fence.request))
-            || self
-                .completed
-                .iter()
-                .any(|record| names(&record.fence.request))
+        self.effective_fences().any(|fence| {
+            let request = &fence.request;
+            request.identity.matches(provider, key_ref) && version < request.retire_below_version
+        })
     }
 
     pub fn status(&self, retirement_id: &str) -> Option<KeyRetirementStatus> {
@@ -1208,6 +1216,15 @@ impl KeyRetirementState {
             })
     }
 
+    /// Stage a decision without changing the retained state on validation failure.
+    fn with_fence(&self, fence: Option<KeyRetirementFence>) -> Self {
+        Self {
+            fence,
+            completed: self.completed.clone(),
+            aborted: self.aborted.clone(),
+        }
+    }
+
     /// Commit the fence at `revision`. Nothing changes when this returns an
     /// error or `Repeated`.
     pub fn begin(
@@ -1218,21 +1235,17 @@ impl KeyRetirementState {
         command.validate()?;
         let request = &command.request;
         let request_sha256 = request.request_sha256()?;
-        match self.status(&request.retirement_id) {
-            Some(KeyRetirementStatus::Fenced { fence })
-                if fence.request_sha256 == request_sha256 =>
-            {
-                return Ok(KeyRetirementTransition::Repeated);
-            }
-            Some(KeyRetirementStatus::Completed { record })
-                if record.fence.request_sha256 == request_sha256 =>
-            {
-                return Ok(KeyRetirementTransition::Repeated);
-            }
-            Some(_) => {
-                return Err(conflict("key retirement identity was already used"));
-            }
-            None => {}
+        let same_id =
+            |fence: &KeyRetirementFence| fence.request.retirement_id == request.retirement_id;
+        if let Some(fence) = self.effective_fences().find(|f| same_id(f)) {
+            return if fence.request_sha256 == request_sha256 {
+                Ok(KeyRetirementTransition::Repeated)
+            } else {
+                Err(conflict("key retirement identity was already used"))
+            };
+        }
+        if self.aborted.iter().any(|r| same_id(&r.fence)) {
+            return Err(conflict("key retirement identity was already used"));
         }
         if self.last_ordinal()?.checked_add(1) != Some(retirement_number(&request.retirement_id)?) {
             return Err(conflict(
@@ -1255,33 +1268,17 @@ impl KeyRetirementState {
         if revision == 0 {
             return Err(invalid("key retirement fence lacks a revision"));
         }
-        let mut next = self.clone();
-        next.fence = Some(KeyRetirementFence {
+        let fence = KeyRetirementFence {
             request: request.clone(),
             request_sha256,
             fence_revision: revision,
             membership_epoch: command.membership_epoch,
-        });
+        };
+        let next = self.with_fence(Some(fence.clone()));
         next.check_bytes()?;
-        // Both terminal transitions must still fit after future revision growth.
-        // Trial the actual encodings on copies before publishing the fence.
-        let request_sha256 = request.request_sha256()?;
-        next.clone().complete(
-            &CompleteKeyRetirement {
-                retirement_id: request.retirement_id.clone(),
-                request_sha256: request_sha256.clone(),
-                completed_coverage_sha256: "f".repeat(64),
-                expected_dependency_sha256: command.expected_dependency_sha256.clone(),
-            },
-            u64::MAX,
-        )?;
-        next.clone().abort(
-            &AbortKeyRetirement {
-                retirement_id: request.retirement_id.clone(),
-                request_sha256,
-            },
-            u64::MAX,
-        )?;
+        // Reserve room for either decision at the largest possible revision.
+        self.after_completion(fence.clone(), u64::MAX, "f".repeat(64))?;
+        self.after_abort(fence, u64::MAX)?;
         *self = next;
         Ok(KeyRetirementTransition::Applied)
     }
@@ -1307,27 +1304,36 @@ impl KeyRetirementState {
             }
             _ => return Err(conflict("key retirement does not hold the fence")),
         };
+        *self =
+            self.after_completion(fence, revision, command.completed_coverage_sha256.clone())?;
+        Ok(KeyRetirementTransition::Applied)
+    }
+
+    fn after_completion(
+        &self,
+        fence: KeyRetirementFence,
+        revision: u64,
+        completed_coverage_sha256: String,
+    ) -> Result<Self> {
         if revision <= fence.fence_revision {
             return Err(invalid("key retirement completed before its fence"));
         }
-        let identity = fence.request.identity.clone();
         let record = KeyRetirementRecord {
             fence,
             completed_revision: revision,
-            completed_coverage_sha256: command.completed_coverage_sha256.clone(),
+            completed_coverage_sha256,
         };
-        let mut next = self.clone();
-        next.fence = None;
+        let mut next = self.with_fence(None);
+        let identity = &record.fence.request.identity;
         match next
             .completed
-            .binary_search_by(|existing| existing.fence.request.identity.cmp(&identity))
+            .binary_search_by(|existing| existing.fence.request.identity.cmp(identity))
         {
             Ok(index) => next.completed[index] = record,
             Err(index) => next.completed.insert(index, record),
         }
         next.validate()?;
-        *self = next;
-        Ok(KeyRetirementTransition::Applied)
+        Ok(next)
     }
 
     /// Remove the fence at `revision` and keep the spent identity. Nothing
@@ -1360,11 +1366,15 @@ impl KeyRetirementState {
                 ));
             }
         };
+        *self = self.after_abort(fence, revision)?;
+        Ok(KeyRetirementTransition::Applied)
+    }
+
+    fn after_abort(&self, fence: KeyRetirementFence, revision: u64) -> Result<Self> {
         if revision <= fence.fence_revision {
             return Err(invalid("key retirement aborted before its fence"));
         }
-        let mut next = self.clone();
-        next.fence = None;
+        let mut next = self.with_fence(None);
         if next.aborted.len() == MAX_KEY_RETIREMENT_ABORTS {
             next.aborted.remove(0);
         }
@@ -1373,20 +1383,19 @@ impl KeyRetirementState {
             aborted_revision: revision,
         });
         next.validate()?;
-        *self = next;
-        Ok(KeyRetirementTransition::Applied)
+        Ok(next)
     }
 }
 
-/// Serialize a borrowed iterator once as a sequence, without collecting it.
-struct Each<I>(std::cell::RefCell<Option<I>>);
+/// Stream a fresh sequence of borrowed entries on each serialization.
+struct Each<F>(F);
 
-impl<I: Iterator<Item = T>, T: Serialize> Serialize for Each<I> {
+impl<F: Fn() -> I, I: Iterator<Item = T>, T: Serialize> Serialize for Each<F> {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.borrow_mut().take().into_iter().flatten())
+        serializer.collect_seq((self.0)())
     }
 }
 
@@ -1449,7 +1458,7 @@ impl crate::TenantState {
     /// the exact position its coverage was observed at, so a publication that
     /// commits in between rejects that decision.
     pub fn key_dependency_sha256(&self) -> Result<String> {
-        let history = Each(std::cell::RefCell::new(Some(
+        let history = Each(|| {
             self.history_archives.iter().map(|(id, archive)| {
                 (
                     id,
@@ -1458,14 +1467,14 @@ impl crate::TenantState {
                     &archive.manifest_object_id,
                     &archive.manifest_ciphertext_sha256,
                 )
-            }),
-        )));
-        let recovery = Each(std::cell::RefCell::new(Some(
+            })
+        });
+        let recovery = Each(|| {
             self.recovery_control
                 .operations
                 .iter()
-                .map(|(id, operation)| (id, operation.updated_revision, &operation.request_sha256)),
-        )));
+                .map(|(id, operation)| (id, operation.updated_revision, &operation.request_sha256))
+        });
         Ok(staged_digest(&(
             "kasumi.key-dependency-position.v1",
             &self.tenant,
@@ -2304,6 +2313,52 @@ mod tests {
         let kinds: BTreeSet<_> = references().iter().map(KeyReference::kind).collect();
         assert_eq!(kinds.len(), references().len());
         assert!(references().is_sorted());
+    }
+
+    #[test]
+    fn retirement_decisions_are_atomic_and_repeatable() {
+        use KeyRetirementTransition::{Applied, Repeated};
+        let begin = BeginKeyRetirement {
+            request: retirement(),
+            expected_dependency_sha256: "a".repeat(64),
+            membership_epoch: 1,
+        };
+        let abort = AbortKeyRetirement {
+            retirement_id: begin.request.retirement_id.clone(),
+            request_sha256: begin.request.request_sha256().unwrap(),
+        };
+        let complete = CompleteKeyRetirement {
+            retirement_id: abort.retirement_id.clone(),
+            request_sha256: abort.request_sha256.clone(),
+            completed_coverage_sha256: "b".repeat(64),
+            expected_dependency_sha256: begin.expected_dependency_sha256.clone(),
+        };
+
+        let mut state = KeyRetirementState::default();
+        // Neither decision can have a later revision if the fence is already at MAX.
+        assert!(state.begin(&begin, u64::MAX).is_err());
+        assert!(state.is_empty());
+        assert_eq!(state.begin(&begin, 1).unwrap(), Applied);
+        let pending = state.clone();
+        assert_eq!(state.begin(&begin, 2).unwrap(), Repeated);
+        assert!(state.complete(&complete, 1).is_err());
+        assert!(state.abort(&abort, 1).is_err());
+        assert_eq!(state, pending);
+
+        let mut aborted = pending;
+        assert_eq!(aborted.abort(&abort, 2).unwrap(), Applied);
+        let saved = aborted.clone();
+        assert_eq!(aborted.abort(&abort, 3).unwrap(), Repeated);
+        assert!(aborted.complete(&complete, 3).is_err());
+        assert!(aborted.begin(&begin, 3).is_err());
+        assert_eq!(aborted, saved);
+
+        assert_eq!(state.complete(&complete, 2).unwrap(), Applied);
+        let saved = state.clone();
+        assert_eq!(state.complete(&complete, 3).unwrap(), Repeated);
+        assert_eq!(state.begin(&begin, 3).unwrap(), Repeated);
+        assert!(state.abort(&abort, 3).is_err());
+        assert_eq!(state, saved);
     }
 
     #[test]

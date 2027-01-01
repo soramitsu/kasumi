@@ -1,0 +1,2 @@
+scenario,horizon,consumer,trials,online_ns,bitmap_ns,driver_ns,paired_best_ns,wins,losses,ties,rows,build_rows,total_rows,postings,digest
+17,2,0,3,205688,17624,19264,17624,0,3,0,56,100192,100248,2,8091235323176026112

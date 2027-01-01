@@ -303,6 +303,27 @@ async fn encryption_framing_bound_covers_imported_identifiers_and_future_rotatio
         if rotated {
             store.rotate_data_key().await?;
         }
+        // These 20 small overflow chunks and their leaf fit the buffered
+        // row and byte limits, but each put could repeat the imported ID.
+        // With no journal budget the ordinary staging threshold must refuse.
+        let chunk = [0; ordered_pages::MAX_INLINE_VALUE + 1];
+        let keys: Vec<_> = (0..20u8).map(|i| [i]).collect();
+        let rows: Vec<_> = keys
+            .iter()
+            .map(|key| ordered_pages::Edit::Put(key, &chunk))
+            .collect();
+        let buffered = ordered_pages::edit_tree_buffered_batches(
+            &store,
+            "framing.pages",
+            &ordered_pages::TreeRoot::new_tree(),
+            0,
+            |apply| apply(&rows),
+        );
+        assert!(
+            buffered
+                .err()
+                .is_some_and(|error| error.to_string().contains("staged transaction budget"))
+        );
         store.write_batch(&[WriteOp::put(namespace, key, value)])?;
         let physical = {
             let state = store.state.read();

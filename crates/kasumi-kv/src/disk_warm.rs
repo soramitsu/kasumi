@@ -9,7 +9,9 @@
 
 use super::*;
 use crate::cache::{CacheCandidate, CacheCursor};
-use crate::directory::{DirectoryPageRef, DirectoryReadWorkspace, PageCheck};
+use crate::directory::{
+    DIRECTORY_PAGE_BYTES, DirectoryPageRef, DirectoryReadWorkspace, PageCheck, page_generation,
+};
 use crate::snapshot_pins::SnapshotRoots;
 
 /// Fixed proof scratch that a publisher can admit before preparing records.
@@ -358,26 +360,6 @@ impl DiskState {
         self.cached_identity_reach_from(candidate, roots, workspace)
     }
 
-    /// Like `cached_identity_reach` for an identity the selected root of
-    /// generation `superseded` no longer reached. Every later root descends
-    /// from that one and reaches only its identities or newly appended ones,
-    /// the same reasoning that lets reclamation consult only pins before an
-    /// evacuated generation, so only a captured older root can reach it.
-    pub(super) fn cached_identity_reach_before(
-        &self,
-        candidate: &CacheCandidate<NativeIdentity>,
-        superseded: u64,
-        capture: &SnapshotRoots,
-        workspace: &mut CachedIdentityProofWorkspace,
-    ) -> Result<CachedReach, CoreError> {
-        let roots = capture
-            .roots()
-            .iter()
-            .copied()
-            .filter(|root| root.generation < superseded);
-        self.cached_identity_reach_from(candidate, roots, workspace)
-    }
-
     fn cached_identity_reach_from(
         &self,
         candidate: &CacheCandidate<NativeIdentity>,
@@ -405,7 +387,15 @@ impl DiskState {
                     page_index,
                     sha256,
                 };
-                for root in roots {
+                // No older root holds a page a later publication wrote. The
+                // selected root is never older, and rejects damaged bytes.
+                let bytes = candidate.bytes.as_bytes();
+                let born = if bytes.len() == DIRECTORY_PAGE_BYTES {
+                    page_generation(bytes)
+                } else {
+                    0
+                };
+                for root in roots.filter(|root| root.generation >= born) {
                     // The cache retains only digest-verified page bytes.
                     if reader.contains_page_with_workspace(
                         root,
@@ -448,7 +438,8 @@ impl DiskState {
                     &mut workspace.locator,
                 )?;
                 self.owner.check()?;
-                for root in roots {
+                // No older root holds a version a later batch wrote.
+                for root in roots.filter(|root| root.generation >= logical.logical_batch_seq) {
                     if let Some(DirectoryValue::Row { value, batch_seq }) = reader
                         .get_with_workspace(
                             root,
@@ -515,7 +506,8 @@ impl DiskState {
                 .roots()
                 .iter()
                 .copied()
-                .filter(|&root| root != self.selected),
+                // No older root holds a version a later batch wrote.
+                .filter(|&root| root != self.selected && root.generation >= batch_seq),
         );
         for root in roots {
             if let Some(DirectoryValue::Row {

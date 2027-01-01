@@ -1,0 +1,540 @@
+From a17899b8acf22e77ec5706a7d79a70e228cd96d2 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E6=AD=A6=E5=AE=AE=E8=AA=A0?= <t@soramitsu.co.jp>
+Date: Wed, 23 Dec 2026 11:58:11 +0900
+Subject: [PATCH] Order two byte ranges with memcmp in release C
+
+A loop whose first difference returns one constant for a smaller and
+another for a larger byte is a byte order of two ranges. The skip already
+recognizes it and checks both ranges. It now compares them with memcmp at
+every length instead of its own words up to 32 bytes.
+
+The tie rule, equality, positions, checked C and inline Rust are unchanged.
+If a range leaves its slice, the source loop runs as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/crates/kamotsu/tests/byte_order.rs b/crates/kamotsu/tests/byte_order.rs
+new file mode 100644
+index 00000000..b931c9d8
+--- /dev/null
++++ b/crates/kamotsu/tests/byte_order.rs
+@@ -0,0 +1,305 @@
++//! Loops that compare two byte ranges give the interpreter's results in C and inline Rust.
++//!
++//! The interpreter runs the checked program and is the reference. Every length from 0 to 40
++//! has a difference at every byte, for each pair of bytes around the sign bit.
++mod common;
++use makoto_cgen::{Mode, emit_library_bundle, target::Target};
++use makoto_core::{FnId, IntTy, Program};
++use makoto_front::{LanguageProfile, Options, check_linked_package_as};
++use makoto_interp::{Interpreter, Outcome, Value};
++use std::{collections::BTreeSet, fs, path::Path, process::Command};
++
++const SOURCE: &str = "
++pub fn order(p: &[u8], a: usize, m: usize, b: usize, n: usize) -> usize {
++    let mut i = 0usize;
++    while i < m && i < n decreases m - i {
++        if p[a + i] < p[b + i] { return 0; }
++        if p[a + i] > p[b + i] { return 2; }
++        i += 1;
++    }
++    if i < m { return 2; }
++    if i < n { return 0; }
++    1
++}
++pub fn descending(p: &[u8], a: usize, m: usize, b: usize, n: usize) -> usize {
++    let mut x = a;
++    let mut y = b;
++    let mut left = if m < n { m } else { n };
++    while left > 0 decreases left {
++        if p[y] > p[x] { return 9; }
++        if p[y] != p[x] { return 4; }
++        x += 1;
++        y += 1;
++        left -= 1;
++    }
++    x + y
++}
++pub fn equal(p: &[u8], a: usize, m: usize, b: usize, n: usize) -> usize {
++    if m != n { return 0; }
++    let mut i = 0usize;
++    while i < n decreases n - i {
++        if p[a + i] != p[b + i] { return 0; }
++        i += 1;
++    }
++    1
++}
++fn main() {}
++";
++const NAMES: [&str; 3] = ["order", "descending", "equal"];
++
++/// The bytes of a buffer, and two ranges in it as starts and lengths.
++type Case = (Vec<u8>, [usize; 4]);
++
++fn cases() -> Vec<Case> {
++    let mut cases: Vec<Case> = Vec::new();
++    let edges = [0x00, 0x7f, 0x80, 0xff];
++    for n in 0..=40usize {
++        // The gap moves the second range through every alignment.
++        let start = n + n % 9;
++        let base: Vec<u8> = (0..n).map(|i| edges[(i * 5 + n) % 4]).collect();
++        let mut buffer = base.clone();
++        buffer.resize(start, 0x55);
++        buffer.extend(&base);
++        cases.push((buffer.clone(), [0, n, start, n]));
++        for at in 0..n {
++            for x in edges {
++                for y in edges.into_iter().filter(|y| *y != x) {
++                    let mut p = buffer.clone();
++                    (p[at], p[start + at]) = (x, y);
++                    // The bytes after a difference often have the opposite order.
++                    if at + 1 < n {
++                        (p[at + 1], p[start + at + 1]) = (y, x);
++                    }
++                    cases.push((p, [0, n, start, n]));
++                }
++            }
++            let mut p = buffer.clone();
++            p[start + at] ^= 0x80;
++            // A shorter range can end before the difference, just after it, or be empty.
++            for m in [0, at, at + 1, n - 1] {
++                cases.push((p.clone(), [0, m, start, n]));
++                cases.push((p.clone(), [start, n, 0, m]));
++            }
++            // Ranges that overlap, or are the same.
++            cases.push((p.clone(), [at, p.len() - at, 0, p.len()]));
++            cases.push((p.clone(), [at, n, at, n]));
++            // A limit after the end of the buffer. The difference can still come before it.
++            cases.push((p.clone(), [0, n + 1, start, n + 1]));
++            cases.push((p.clone(), [0, n + 9, start, n + 9]));
++            cases.push((p.clone(), [start, usize::MAX, 0, usize::MAX]));
++        }
++        // Starts outside the buffer, with and without anything to compare.
++        for far in [buffer.len(), buffer.len() + 1, usize::MAX] {
++            cases.push((buffer.clone(), [far, 0, 0, n]));
++            cases.push((buffer.clone(), [0, n, far, n]));
++        }
++    }
++    cases
++}
++
++/// Reads each case and gives the slice exactly its own storage.
++const C_DRIVER: &str = r#"
++#include <stdio.h>
++int main(void) {
++    uint64_t (*const f[])(mk_slice_uint8_t *, uint64_t, uint64_t, uint64_t, uint64_t) = {FUNCTIONS};
++    unsigned long long id, len, a, m, b, n;
++    while (scanf("%llu %llu %llu %llu %llu %llu", &id, &a, &m, &b, &n, &len) == 6) {
++        mk_slice_uint8_t p = {calloc(len + !len, 1), len};
++        for (uint64_t i = 0; i < len; i++) {
++            unsigned byte;
++            if (scanf("%u", &byte) != 1) return 3;
++            p.data[i] = (uint8_t)byte;
++        }
++        printf("%llu\n", (unsigned long long)f[id](&p, a, m, b, n));
++        free(p.data);
++    }
++    return 0;
++}
++"#;
++
++const RUST_DRIVER: &str = r#"
++fn main() {
++    std::panic::set_hook(Box::new(|_| {}));
++    let functions: &[fn(&[u8], usize, usize, usize, usize) -> usize] = &[FUNCTIONS];
++    for line in std::io::stdin().lines() {
++        let words: Vec<usize> = line.unwrap().split(' ').map(|w| w.parse().unwrap()).collect();
++        let bytes: Vec<u8> = words[6..].iter().map(|&b| b as u8).collect();
++        let run = || functions[words[0]](&bytes, words[1], words[2], words[3], words[4]);
++        match std::panic::catch_unwind(run) {
++            Ok(result) => println!("{result}"),
++            Err(_) => println!("fault"),
++        }
++    }
++}
++"#;
++
++fn compile(compiler: &str, args: &[&str], source: &Path, exe: &Path) {
++    let build = Command::new(compiler)
++        .args(args)
++        .arg(source)
++        .arg("-o")
++        .arg(exe)
++        .output()
++        .unwrap();
++    assert!(
++        build.status.success(),
++        "{}",
++        String::from_utf8_lossy(&build.stderr)
++    );
++}
++
++/// Run the cases and compare each line of output with the expected one.
++fn compare(what: &str, exe: &Path, dir: &Path, cases: &[(String, &str)]) {
++    let input = dir.join("cases.txt");
++    fs::write(
++        &input,
++        cases
++            .iter()
++            .map(|(text, _)| format!("{text}\n"))
++            .collect::<String>(),
++    )
++    .unwrap();
++    let out = Command::new(exe)
++        .stdin(fs::File::open(&input).unwrap())
++        .output()
++        .unwrap();
++    assert!(
++        out.status.success(),
++        "{what}: {}",
++        String::from_utf8_lossy(&out.stderr)
++    );
++    let actual = String::from_utf8(out.stdout).unwrap();
++    assert_eq!(actual.lines().count(), cases.len(), "{what}");
++    for (actual, (text, expected)) in actual.lines().zip(cases) {
++        assert_eq!(
++            actual, *expected,
++            "{what}: function, ranges, length and bytes {text}"
++        );
++    }
++}
++
++#[test]
++fn every_difference_in_every_short_range_has_the_interpreters_order() {
++    let p: Program = check_linked_package_as(
++        LanguageProfile::V0_2,
++        &[("src/main.mkt", SOURCE.as_bytes())],
++        &Options {
++            package: "byte-order".into(),
++            granted: None,
++        },
++        &[],
++    )
++    .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}"))
++    .program;
++    let find = |name: &str| FnId(p.fns.iter().position(|f| f.name.name == name).unwrap() as u32);
++    let interpreter = Interpreter::new(&p).unwrap();
++    let cases = cases();
++    let inputs: Vec<(Vec<Value>, Vec<_>)> = cases
++        .iter()
++        .map(|(bytes, ranges)| {
++            let bytes = bytes
++                .iter()
++                .map(|b| Value::Int((*b).into(), IntTy::U8))
++                .collect();
++            let ranges = ranges.iter().map(|n| Value::Int(*n as i128, IntTy::Usize));
++            (
++                [Value::Array(bytes)].into_iter().chain(ranges).collect(),
++                Vec::new(),
++            )
++        })
++        .collect();
++    let mut all = Vec::new();
++    for (id, name) in NAMES.iter().enumerate() {
++        let mut seen = BTreeSet::new();
++        for (run, (bytes, [a, m, b, n])) in interpreter
++            .run_function_batch(find(name), &inputs)
++            .unwrap()
++            .into_iter()
++            .zip(&cases)
++        {
++            let result = match run.outcome {
++                Outcome::Returned(Value::Int(result, _)) => result.to_string(),
++                Outcome::Returned(other) => panic!("{other:?}"),
++                _ => "fault".to_owned(),
++            };
++            let bytes: String = bytes.iter().map(|b| format!(" {b}")).collect();
++            let text = format!(
++                "{id} {a} {m} {b} {n} {}{bytes}",
++                bytes.split(' ').count() - 1
++            );
++            seen.insert(result.clone());
++            all.push((text, result));
++        }
++        assert!(seen.len() > 2 && seen.contains("fault"), "{name}: {seen:?}");
++    }
++    let all: Vec<(String, &str)> = all
++        .iter()
++        .map(|(text, result)| (text.clone(), &result[..]))
++        .collect();
++    let returned: Vec<_> = all
++        .iter()
++        .filter(|(_, result)| *result != "fault")
++        .cloned()
++        .collect();
++    let faults = all.len() - returned.len();
++    assert!(
++        returned.len() > 30_000 && faults > 100,
++        "{} {faults}",
++        returned.len()
++    );
++
++    let library =
++        emit_library_bundle(&p, Mode::Release, &["main".into()].into(), Target::Portable).unwrap();
++    for helper in ["mk_order_bytes(", "mk_same_bytes("] {
++        assert!(library.source.matches(helper).count() > 1, "{helper}");
++    }
++    let dir = common::Dir::new("byte-order");
++    let table = NAMES.map(|n| format!("mk_fn{}", find(n).0)).join(", ");
++    let unit = dir.path().join("case.c");
++    fs::write(
++        &unit,
++        format!(
++            "{}\n{}",
++            library.source,
++            C_DRIVER.replace("FUNCTIONS", &table)
++        ),
++    )
++    .unwrap();
++    let exe = dir.path().join("case");
++    for flags in [["-O2", "-fwrapv"], ["-O1", "-fsanitize=address,undefined"]] {
++        compile(
++            "cc",
++            &[&["-std=c11", "-fno-strict-aliasing"], &flags[..]].concat(),
++            &unit,
++            &exe,
++        );
++        // A fault in the interpreter has no defined result in release C.
++        compare(flags[1], &exe, dir.path(), &returned);
++    }
++
++    let symbols = NAMES.map(|name| {
++        let end = format!("_4main_{name}");
++        library
++            .rust_inline
++            .keys()
++            .find(|k| k.ends_with(&end))
++            .expect(name)
++            .clone()
++    });
++    let mut rust = RUST_DRIVER.replace("FUNCTIONS", &symbols.join(", "));
++    for symbol in &symbols {
++        let inline = &library.rust_inline[symbol];
++        assert!(inline.contains("let shared = "), "{inline}");
++        rust.push_str(inline);
++    }
++    let source = dir.path().join("case.rs");
++    fs::write(&source, rust).unwrap();
++    let exe = dir.path().join("inline");
++    compile(
++        "rustc",
++        &["--edition=2024", "-O", "-Awarnings"],
++        &source,
++        &exe,
++    );
++    compare("inline Rust", &exe, dir.path(), &all);
++}
+diff --git a/crates/makoto-cgen/src/emission_tests.rs b/crates/makoto-cgen/src/emission_tests.rs
+index 682cc6e1..43c34691 100644
+--- a/crates/makoto-cgen/src/emission_tests.rs
++++ b/crates/makoto-cgen/src/emission_tests.rs
+@@ -15,6 +15,7 @@ mod lexicographic;
+ mod loops;
+ mod lowering;
+ mod optimizations;
++mod ordered_ranges;
+ mod predicate;
+ mod reductions;
+ mod rust_inline;
+diff --git a/crates/makoto-cgen/src/emission_tests/ordered_ranges.rs b/crates/makoto-cgen/src/emission_tests/ordered_ranges.rs
+new file mode 100644
+index 00000000..77d17001
+--- /dev/null
++++ b/crates/makoto-cgen/src/emission_tests/ordered_ranges.rs
+@@ -0,0 +1,122 @@
++//! Loops that order two byte ranges call `memcmp` in a release library.
++use super::implementation;
++use crate::{Mode, emit_library_bundle, target::Target};
++
++/// The emitted C of `shape`, and the whole unit.
++fn emit(source: &str, mode: Mode) -> (String, String) {
++    let p = makoto_front::check_linked_package_as(
++        makoto_front::LanguageProfile::V0_2,
++        &[("src/main.mkt", source.as_bytes())],
++        &makoto_front::Options {
++            package: "cgen-tests".into(),
++            granted: None,
++        },
++        &[],
++    )
++    .unwrap_or_else(|diagnostics| panic!("{diagnostics:?}\n{source}"))
++    .program;
++    let unit = emit_library_bundle(&p, mode, &["main".into()].into(), Target::Portable)
++        .unwrap()
++        .source;
++    (implementation(&unit, &p, "shape").to_owned(), unit)
++}
++
++/// `at` is one iteration. It sees two slices of `element`, two starts and an output.
++fn shape(element: &str, at: &str) -> String {
++    format!(
++        "pub fn shape(p: &[{element}], q: &[{element}], a: usize, b: usize, n: usize, w: &mut usize) -> usize {{
++            let mut i = 0usize;
++            while i < n decreases n - i {{
++                {at}
++                i += 1;
++            }}
++            1
++        }}
++        fn main() {{}}"
++    )
++}
++
++const ORDER: &str = "if p[a + i] < q[b + i] { return 0; } if p[a + i] > q[b + i] { return 2; }";
++
++#[test]
++fn an_order_of_two_ranges_calls_memcmp_inside_the_guard() {
++    let source = shape("u8", ORDER);
++    let (c, unit) = emit(&source, Mode::Release);
++    let guard = c.find("if (shared && left <= ").expect(&c);
++    let order = c.find("const int order = mk_order_bytes(").expect(&c);
++    let end = order + c[order..].find("\n        }\n").expect(&c);
++    let around = c.find("for (;;)").expect(&c);
++    assert!(guard < order && end < around, "{c}");
++    // Only a difference returns, by the sign of the comparison.
++    assert_eq!(c[guard..end].matches("return").count(), 1, "{c}");
++    assert!(c.contains("if (order) return order < 0 ? "), "{c}");
++    assert!(
++        unit.contains("int mk_order_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {\n    return memcmp(a, b, n);\n}"),
++        "{unit}"
++    );
++    let (checked, _) = emit(&source, Mode::Checked);
++    assert!(
++        !checked.contains("order") && !checked.contains("memcmp"),
++        "{checked}"
++    );
++}
++
++#[test]
++fn another_order_or_exit_does_not_call_memcmp() {
++    let cases = [
++        // `memcmp` compares unsigned bytes. The others also have another width.
++        ("signed bytes", "i8", ORDER),
++        ("16-bit elements", "u16", ORDER),
++        ("32-bit elements", "u32", ORDER),
++        (
++            "bytes read as signed",
++            "u8",
++            "if (p[a + i] as i8) < (q[b + i] as i8) { return 0; }
++            if (p[a + i] as i8) > (q[b + i] as i8) { return 2; }",
++        ),
++        // One constant is an equality, which needs no order.
++        (
++            "one constant",
++            "u8",
++            "if p[a + i] < q[b + i] { return 0; } if p[a + i] > q[b + i] { return 0; }",
++        ),
++        // The loop leaves with a value that depends on where the ranges differ.
++        ("a position", "u8", "if p[a + i] != q[b + i] { return i; }"),
++        (
++            "an order and a position",
++            "u8",
++            "if p[a + i] < q[b + i] { return 0; } if p[a + i] > q[b + i] { return i; }",
++        ),
++        // The store must see the cursor of the difference.
++        (
++            "a store before the exit",
++            "u8",
++            "if p[a + i] < q[b + i] { w = i; return 0; } if p[a + i] > q[b + i] { return 2; }",
++        ),
++        // Equal ranges would leave the loop, or a difference would stay in it.
++        (
++            "an exit on equality",
++            "u8",
++            "if p[a + i] <= q[b + i] { return 0; } if p[a + i] > q[b + i] { return 2; }",
++        ),
++        (
++            "a difference that continues",
++            "u8",
++            "if p[a + i] < q[b + i] { return 0; }",
++        ),
++        // The order of the second byte pair decides before that of the first.
++        (
++            "ranges read backwards",
++            "u8",
++            "if p[a - i] < q[b - i] { return 0; } if p[a - i] > q[b - i] { return 2; }",
++        ),
++    ];
++    for (name, element, at) in cases {
++        let (c, _) = emit(&shape(element, at), Mode::Release);
++        assert!(
++            !c.contains("mk_order_bytes(") && !c.contains("memcmp("),
++            "{name}\n{c}"
++        );
++        assert!(c.contains("for (;;)"), "{name}\n{c}");
++    }
++}
+diff --git a/crates/makoto-cgen/src/stream_prefix.h b/crates/makoto-cgen/src/stream_prefix.h
+index d41d97a3..1cc6902c 100644
+--- a/crates/makoto-cgen/src/stream_prefix.h
++++ b/crates/makoto-cgen/src/stream_prefix.h
+@@ -1,11 +1,9 @@
+ /* Bytes of two streams compared a word at a time. Every caller has checked that both
+  * streams hold n bytes. A final word can overlap bytes that already compared equal. */
+ #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+-#define MK_BIG_WORD(word) (word)
+ #define MK_LITTLE_WORD(word) __builtin_bswap64(word)
+ #define MK_LITTLE_HALF(word) __builtin_bswap32(word)
+ #else
+-#define MK_BIG_WORD(word) __builtin_bswap64(word)
+ #define MK_LITTLE_WORD(word) (word)
+ #define MK_LITTLE_HALF(word) (word)
+ #endif
+@@ -31,23 +29,10 @@ static inline __attribute__((unused)) uint64_t mk_stream_block(const uint8_t *p,
+     for (unsigned k = 0; k < 32; k += 8) different |= mk_stream_word(p + k) ^ mk_stream_word(q + k);
+     return different;
+ }
+-/* Negative, zero or positive, as the first different bytes are ordered. */
++/* Negative, zero or positive, as the first different bytes are ordered. C compares them as
++ * unsigned char, like the source loop, whose elements are u8. */
+ static inline __attribute__((unused)) int mk_order_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
+-    uint64_t x, y;
+-    if (n < 8) {
+-        x = __builtin_bswap64(mk_stream_tail(a, n));
+-        y = __builtin_bswap64(mk_stream_tail(b, n));
+-    } else {
+-        if (n > 32) return memcmp(a, b, n);
+-        for (uint64_t i = 0;; i = n - i > 16 ? i + 8 : n - 8) {
+-            x = mk_stream_word(a + i);
+-            y = mk_stream_word(b + i);
+-            if (x != y || i == n - 8) break;
+-        }
+-        x = MK_BIG_WORD(x);
+-        y = MK_BIG_WORD(y);
+-    }
+-    return (x > y) - (x < y);
++    return memcmp(a, b, n);
+ }
+ static inline __attribute__((unused)) int mk_same_bytes(const uint8_t *a, const uint8_t *b, uint64_t n) {
+     if (n < 8) return mk_stream_tail(a, n) == mk_stream_tail(b, n);
+diff --git a/crates/makoto-cgen/src/stream_prefix.rs b/crates/makoto-cgen/src/stream_prefix.rs
+index 8e2aebcb..e004c89e 100644
+--- a/crates/makoto-cgen/src/stream_prefix.rs
++++ b/crates/makoto-cgen/src/stream_prefix.rs
+@@ -876,6 +876,10 @@ impl Function<'_, '_> {
+         };
+         let mut skipped = "shared";
+         match exit {
++            // Under the guard, both ranges hold `shared` bytes and no limit ends the loop
++            // within them. A difference returns what the loop would return at it. Without
++            // one, the loop goes on after the ranges. If the guard fails, none of this
++            // runs, and all results and faults are those of the loop.
+             Exit::Constants([less, greater]) => {
+                 let less = self.operand(&Operand::Const(less.clone()), span)?.1;
+                 let greater = self.operand(&Operand::Const(greater.clone()), span)?.1;
+diff --git a/kotowari/05-toolchain.md b/kotowari/05-toolchain.md
+index 9fae9517..589cf015 100644
+--- a/kotowari/05-toolchain.md
++++ b/kotowari/05-toolchain.md
+@@ -2149,8 +2149,9 @@ The emitter is kept small enough to inspect, and obeys:
+   constant right operand that cannot fault. The analysis then evaluates a smaller
+   and a larger left byte. Neither may continue the loop. The smallest distance to
+   a limit at the entry gives the number of bytes to compare. The comparison runs
+-  only if every subscript that it passes over lies within its sequence. It reads
+-  whole words inside the two ranges and uses `memcmp` to order more than 32 bytes.
++  only if every subscript that it passes over lies within its sequence. If a smaller
++  and a larger left byte return different constants, `memcmp` orders the two ranges.
++  Equality and the position of a difference read whole words inside them.
+   If a difference returns constants or the position, and has no other effect,
+   subscript or possible fault, the function returns immediately. Otherwise the
+   cursors move to the first difference. They also do so in a function that

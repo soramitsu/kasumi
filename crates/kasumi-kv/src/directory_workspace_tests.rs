@@ -45,18 +45,7 @@ impl StorageAdmission for WorkspaceAdmission {
         self.inner.owner_failed();
     }
 
-    fn quote_cache_memory(
-        &self,
-        bytes: u64,
-    ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-        crate::cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: std::sync::Arc<Self>,
-        bytes: u64,
-    ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-        crate::cache_test::reserve(self, bytes)
-    }
+    crate::cache_test::cache_memory_methods!(crate::cache_test);
 }
 impl crate::cache_test::Provider for WorkspaceAdmission {
     fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
@@ -492,4 +481,198 @@ fn write_workspace_rejects_an_operation_outside_its_admitted_envelope() {
     mutator.finish(old).unwrap();
     drop(workspace);
     assert_eq!(admission.inner.0.used.load(AtomicOrdering::Relaxed), 0);
+}
+
+fn split_point_rows(backend: &MemoryPages, marker: &str) -> (DirectoryRoot, u8, DirectoryPageRef) {
+    let mut builder = DirectoryBuilder::new(backend, Admission::new(1 << 20), GROUP, 7).unwrap();
+    builder
+        .push(
+            DirectoryKey::table(marker),
+            DirectoryValue::Table { birth_seq: 2 },
+        )
+        .unwrap();
+    for id in (0..200u8).step_by(2) {
+        builder
+            .push(DirectoryKey::row("t", &[id; 256]), value(3, u64::from(id)))
+            .unwrap();
+    }
+    let root = builder.finish().unwrap();
+    assert_eq!(root.height, 2);
+    let pages = backend.pages.lock().unwrap();
+    let branch = root.page.unwrap();
+    let page = &pages[branch.page_index as usize];
+    let info = validate_page(page, root, branch).unwrap();
+    let next = nth_entry(page, info, 1).unwrap();
+    (
+        root,
+        next.key.row.unwrap()[0],
+        DirectoryPageRef::decode(&next.value[..PAGE_REF_BYTES]).unwrap(),
+    )
+}
+
+#[test]
+fn uncached_row_shares_the_branch_and_honors_the_next_separator() {
+    let backend = MemoryPages::default();
+    let (root, separator, second) = split_point_rows(&backend, "t");
+    let admission = WorkspaceAdmission::new();
+    let reader = DirectoryReader::new(&backend, admission.clone());
+    for (id, reads) in [
+        (separator - 2, 2),
+        (separator - 1, 2),
+        (separator, 3),
+        (199, 3),
+    ] {
+        let before = backend.reads.load(AtomicOrdering::Relaxed);
+        let calls = admission.calls.load(AtomicOrdering::Relaxed);
+        assert_eq!(
+            reader.get_row(root, "t", &[id; 256]).unwrap(),
+            id.is_multiple_of(2).then(|| value(3, u64::from(id)))
+        );
+        assert_eq!(backend.reads.load(AtomicOrdering::Relaxed) - before, reads);
+        assert_eq!(admission.calls.load(AtomicOrdering::Relaxed) - calls, 2);
+        assert_eq!(admission.inner.0.used.load(AtomicOrdering::Relaxed), 0);
+    }
+    backend.pages.lock().unwrap()[second.page_index as usize][0] ^= 1;
+    assert!(matches!(
+        reader
+            .get_row(root, "t", &[separator; 256])
+            .unwrap_err()
+            .rejected_cause(),
+        Some(crate::CoreErrorCause::Corrupt(_))
+    ));
+    assert!(
+        reader
+            .get_row(root, "t", &[separator - 1; 256])
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn uncached_row_missing_marker_precedes_an_unreadable_row_leaf() {
+    let backend = MemoryPages::default();
+    let (root, separator, second) = split_point_rows(&backend, "a");
+    backend.pages.lock().unwrap()[second.page_index as usize][0] ^= 1;
+    let reader = DirectoryReader::new(&backend, Admission::new(1 << 20));
+    let before = backend.reads.load(AtomicOrdering::Relaxed);
+    assert!(matches!(
+        reader
+            .get_row(root, "t", &[separator; 256])
+            .unwrap_err()
+            .rejected_cause(),
+        Some(crate::CoreErrorCause::MissingTable)
+    ));
+    assert_eq!(backend.reads.load(AtomicOrdering::Relaxed) - before, 2);
+}
+
+#[test]
+fn uncached_row_falls_back_for_long_separators_and_checks_the_marker_first() {
+    let backend = MemoryPages::default();
+    let mut builder = DirectoryBuilder::new(&backend, Admission::new(1 << 20), GROUP, 7).unwrap();
+    builder
+        .push(
+            DirectoryKey::table("t"),
+            DirectoryValue::Table { birth_seq: 2 },
+        )
+        .unwrap();
+    for id in 0..4 {
+        builder
+            .push(DirectoryKey::row("t", &long_key(id)), value(3, id as u64))
+            .unwrap();
+    }
+    builder
+        .push(DirectoryKey::row("t", &[255]), value(3, 4))
+        .unwrap();
+    let root = builder.finish().unwrap();
+    assert_eq!(root.height, 2);
+    let reader = DirectoryReader::new(&backend, Admission::new(1 << 20));
+    // A short query still needs the full-size sibling minimum.
+    assert_eq!(
+        reader.get_row(root, "t", &[255]).unwrap(),
+        Some(value(3, 4))
+    );
+    let before = backend.reads.load(AtomicOrdering::Relaxed);
+    assert_eq!(
+        reader.get_row(root, "t", &long_key(3)).unwrap(),
+        Some(value(3, 3))
+    );
+    assert_eq!(backend.reads.load(AtomicOrdering::Relaxed) - before, 4);
+    let oversized = [0; MAX_KEY_BYTES + 1];
+    assert!(matches!(
+        reader
+            .get_row(root, "a", &oversized)
+            .unwrap_err()
+            .rejected_cause(),
+        Some(crate::CoreErrorCause::MissingTable)
+    ));
+    assert!(matches!(
+        reader
+            .get_row(root, "t", &oversized)
+            .unwrap_err()
+            .rejected_cause(),
+        Some(crate::CoreErrorCause::InvalidInput(_))
+    ));
+}
+
+#[test]
+fn prepared_points_reuse_only_a_validated_path_of_the_same_root() {
+    let backend = MemoryPages::default();
+    let root = tree(&backend);
+    assert!(root.height >= 3);
+    let owner: Arc<dyn StorageAdmission> = WorkspaceAdmission::new();
+    let reader = DirectoryReader::new(&backend, owner.clone());
+    let mut points = PreparedDirectory::new(&owner).unwrap();
+    let marker = DirectoryKey::table("t");
+    let first = long_key(0);
+    let last = long_key(23);
+    let low = DirectoryKey::row("t", &first);
+    let high = DirectoryKey::row("t", &last);
+    let count = || backend.reads.load(AtomicOrdering::Relaxed);
+    assert_eq!(
+        points.get(&reader, root, marker).unwrap(),
+        Some(DirectoryValue::Table { birth_seq: 2 })
+    );
+    assert_eq!(points.get(&reader, root, low).unwrap(), Some(value(3, 0)));
+    let before = count();
+    assert_eq!(points.get(&reader, root, high).unwrap(), Some(value(3, 23)));
+    assert!(count() > before);
+    let after = count();
+    // Neither the marker nor an exact key on this leaf needs another descent.
+    assert_eq!(
+        points.get(&reader, root, marker).unwrap(),
+        Some(DirectoryValue::Table { birth_seq: 2 })
+    );
+    assert_eq!(points.get(&reader, root, high).unwrap(), Some(value(3, 23)));
+    assert_eq!(count(), after);
+
+    // A failed descent has already overwritten the old buffer. Neither a
+    // stale PageInfo nor a path for the same generation may authorize reuse.
+    let index = root.page.unwrap().page_index as usize;
+    backend.pages.lock().unwrap()[index][0] ^= 1;
+    assert!(
+        matches!(points.get(&reader, root, low), Err(e) if matches!(e.rejected_cause(), Some(crate::CoreErrorCause::Corrupt(_))))
+    );
+    assert!(
+        matches!(points.get(&reader, root, high), Err(e) if matches!(e.rejected_cause(), Some(crate::CoreErrorCause::Corrupt(_))))
+    );
+    backend.pages.lock().unwrap()[index][0] ^= 1;
+    assert_eq!(points.get(&reader, root, high).unwrap(), Some(value(3, 23)));
+    let changed = DirectoryRoot {
+        entries: root.entries + 1,
+        ..root
+    };
+    assert!(
+        matches!(points.get(&reader, changed, marker), Err(e) if matches!(e.rejected_cause(), Some(crate::CoreErrorCause::Corrupt(_))))
+    );
+    assert_eq!(points.get(&reader, root, high).unwrap(), Some(value(3, 23)));
+    let before = count();
+    let foreign = DirectoryReader::new(&backend, WorkspaceAdmission::new());
+    assert!(
+        matches!(points.get(&foreign, root, high), Err(e) if matches!(e.rejected_cause(), Some(crate::CoreErrorCause::InvalidInput(_))))
+    );
+    owner.owner_failed();
+    assert!(
+        matches!(points.get(&reader, root, high), Err(e) if matches!(e.rejected_cause(), Some(crate::CoreErrorCause::OwnerFailed)))
+    );
+    assert_eq!(count(), before);
 }

@@ -67,6 +67,12 @@ pub mod backends {
     pub use crate::group::InMemoryGroup;
 }
 
+#[cfg(all(not(test), feature = "test-utils", feature = "makoto-directory"))]
+#[doc(hidden)]
+pub use directory::bench as directory_bench;
+#[cfg(all(not(test), feature = "test-utils", feature = "makoto-directory"))]
+mod paired_bench;
+
 mod native_backend;
 mod native_owned_arc;
 mod native_resident_lease;

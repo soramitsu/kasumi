@@ -37,7 +37,7 @@ Credentials and keys:
   recover-administrator <configuration.json> <new-private-directory>
   backup-operator-keys <configuration.json> <new-private-directory>
   verify-operator-keys <private-directory>
-  maintenance rotate-wrapping-keys|rotate-signer|rotate-certificates <configuration.json>
+  maintenance rotate-wrapping-keys|rotate-signer|rotate-certificates|upgrade-tls <configuration.json>
   client-certificate list|enable <configuration.json>
   client-certificate enroll <configuration.json> <certificate.pem> <name>
   client-certificate remove <configuration.json> <certificate.pem-or-sha256-pin>

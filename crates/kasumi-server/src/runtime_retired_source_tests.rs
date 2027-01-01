@@ -145,6 +145,30 @@ pub(super) async fn after_open(
     Ok(())
 }
 
+// OpenRaft also uses election_timeout_min as the vote RPC deadline. The
+// embedded 150 ms default can discard every durable vote on a loaded disk.
+// Use the replicated server profile for all three voters. Only the original
+// source campaigns, so leadership cannot migrate between the check and writes.
+fn source_config(id: u64) -> kasumi_raft::Config {
+    kasumi_raft::Config {
+        enable_elect: id == 1,
+        ..kasumi_raft::server_config()
+    }
+}
+
+#[test]
+fn retirement_election_uses_server_timing_and_only_the_source_campaigns() {
+    let server = kasumi_raft::server_config();
+    for id in 1..=3 {
+        let voter = source_config(id).validate().unwrap();
+        assert_eq!(voter.election_timeout_min, server.election_timeout_min);
+        assert_eq!(voter.election_timeout_max, server.election_timeout_max);
+        assert_eq!(voter.heartbeat_interval, server.heartbeat_interval);
+        assert!(voter.enable_tick && voter.enable_heartbeat);
+        assert_eq!(voter.enable_elect, id == 1);
+    }
+}
+
 struct Fixture {
     _root: tempfile::TempDir,
     config: RuntimeConfig,
@@ -221,18 +245,12 @@ impl Fixture {
             let admission = physical.admission.clone();
             let audit =
                 SecurityAudit::initialize(audit_store, Default::default(), admission.clone())?;
-            // The fixture retires the source through replica 1. Only replica 1
-            // campaigns, so a stalled heartbeat on a loaded machine cannot move
-            // that leadership between its leader check and its writes.
             let database = kasumi_engine::test_utils::open_fixture_replicated(
                 id,
                 stores.clone(),
                 &bootstrap,
                 transport.clone(),
-                kasumi_raft::Config {
-                    enable_elect: id == 1,
-                    ..kasumi_raft::Config::default()
-                },
+                source_config(id),
                 audit.clone(),
             )
             .await?;
@@ -250,7 +268,7 @@ impl Fixture {
                     .collect(),
             )
             .await?;
-        replicas[0]
+        let elected = replicas[0]
             .4
             .raft_group()
             .raft()
@@ -258,6 +276,13 @@ impl Fixture {
             .current_leader(1, "retirement fixture source leader")
             .await
             .map_err(anyhow::Error::new)?;
+        assert_eq!(elected.id, 1);
+        assert!(
+            elected
+                .membership_config
+                .voter_ids()
+                .eq(bootstrap.voters.keys().copied())
+        );
         let expected_fingerprint = persisted_replicated_bootstrap_fingerprint(&replicas[0].1)?;
         let binding = replicas[0]
             .1
@@ -330,8 +355,11 @@ impl Fixture {
         }
         let (node, _stores, audit, admission, old) = replicas.remove(0);
         drop(old);
-        drop(replicas);
         drop(transport);
+        for (follower, stores, audit, _, database) in replicas {
+            drop((database, audit, stores));
+            assert!(follower.retire().is_retired());
+        }
         let resident_stores = TenantStorageSet::initialize_catalogs_fixture(
             node.clone(),
             "resident".into(),
@@ -358,8 +386,7 @@ impl Fixture {
             audit.clone(),
         )
         .await?;
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+        let rcgen::CertifiedKey { cert, signing_key } = crate::tls::fixture_identity()?;
         let identity = kasumi_transport::TlsIdentity::from_pem(
             cert.pem().as_bytes(),
             signing_key.serialize_pem().as_bytes(),
@@ -408,7 +435,7 @@ impl Fixture {
             expected_fingerprint,
         })
     }
-    async fn close(self) -> Result<()> {
+    async fn close(self) -> Result<kasumi_store::StorageCensusDisposition> {
         self.network.unregister_group(&self.group)?;
         self.resident.shutdown().await?;
         self.audit.shutdown().await?;
@@ -416,8 +443,39 @@ impl Fixture {
             .drain_initializers()
             .await
             .map_err(|failure| failure.observation())?;
-        Ok(())
+        self.node.shutdown().await?;
+        drop((self.resident, self.audit, self.custody, self.network));
+        Ok(self.node.retire().disposition())
     }
+}
+
+// A paid original-failure inventory retains the exact closed owner until
+// process exit. Exercise that contract in a child so later cluster tests
+// inherit neither its file handles nor its process-lifetime reservations.
+fn run_retained_case(name: &str) -> Result<bool> {
+    const CHILD: &str = "KASUMI_RETIRED_SOURCE_CASE";
+    let exact = format!("runtime::retired_source_tests::{name}");
+    if let Some(selected) = std::env::var_os(CHILD) {
+        assert_eq!(selected, std::ffi::OsStr::new(&exact));
+        assert!(std::env::args().any(|arg| arg == "--exact"));
+        assert!(std::env::args().any(|arg| arg == exact));
+        return Ok(false);
+    }
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", &exact, "--test-threads=1"])
+        .env(CHILD, &exact)
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    anyhow::ensure!(
+        output.status.success()
+            && stdout
+                .lines()
+                .any(|line| line.starts_with("test result: ok. 1 passed;")),
+        "{exact} child exited with {}: {stdout} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(true)
 }
 
 struct Opened(Arc<kasumi_engine::RetiredCustody>);
@@ -436,6 +494,7 @@ impl crate::startup_owner::Runtime for Opened {
 )]
 async fn retired_custody_route_uses_original_bootstrap_without_application_provider()
 -> FixtureResult<()> {
+    let _cluster = lifecycle_tests::LIFECYCLE_GATE.lock().await;
     let fixture = Fixture::new().await?;
     fixture.network.unregister_group(&fixture.group)?;
     let inventory = crate::administration::original_serving_runtime::OriginalRecoveries::new(
@@ -480,7 +539,10 @@ async fn retired_custody_route_uses_original_bootstrap_without_application_provi
         "retired Raft route must close with custody before unregister"
     );
     drop(custody);
-    fixture.close().await?;
+    assert_eq!(
+        fixture.close().await?,
+        kasumi_store::StorageCensusDisposition::Retired
+    );
     Ok(())
 }
 
@@ -491,6 +553,12 @@ async fn retired_custody_route_uses_original_bootstrap_without_application_provi
 )]
 async fn retired_registration_rejection_retains_new_owner_until_cancelled_waiter_drains()
 -> FixtureResult<()> {
+    let _cluster = lifecycle_tests::LIFECYCLE_GATE.lock().await;
+    if run_retained_case(
+        "retired_registration_rejection_retains_new_owner_until_cancelled_waiter_drains",
+    )? {
+        return Ok(());
+    }
     let fixture = Fixture::new().await?;
     let observation = Arc::new(HeldCore::default());
     *observation.context.lock().unwrap() = Some(fixture.context.clone());
@@ -669,7 +737,13 @@ async fn retired_registration_rejection_retains_new_owner_until_cancelled_waiter
     drop(recovered);
     drop(reopened);
     drop(release);
-    fixture.close().await?;
+    assert_eq!(
+        fixture.close().await?,
+        kasumi_store::StorageCensusDisposition::Retained
+    );
+    assert!(observed_inventory.retained().await);
+    assert_eq!(observation.owner.lock().unwrap().as_ptr(), original_owner);
+    assert!(observation.owner.lock().unwrap().upgrade().is_some());
     Ok(())
 }
 
@@ -679,6 +753,10 @@ async fn retired_registration_rejection_retains_new_owner_until_cancelled_waiter
     reason = "preserve the original native custody error inline without an extra allocation"
 )]
 async fn retired_preparation_panic_drains_only_new_custody_owner() -> FixtureResult<()> {
+    let _cluster = lifecycle_tests::LIFECYCLE_GATE.lock().await;
+    if run_retained_case("retired_preparation_panic_drains_only_new_custody_owner")? {
+        return Ok(());
+    }
     let fixture = Fixture::new().await?;
     let fault =
         crate::startup_preparation::install(fixture.config.database_id, "retired-custody-owner");
@@ -742,6 +820,18 @@ async fn retired_preparation_panic_drains_only_new_custody_owner() -> FixtureRes
     fixture.audit.store().check_access()?;
     drop(fault);
     drop(claim);
-    fixture.close().await?;
+    assert_eq!(
+        fixture.close().await?,
+        kasumi_store::StorageCensusDisposition::Retained
+    );
+    assert!(inventory.retained().await);
+    inventory
+        .with_failure(index, |failure| {
+            let owner = failure.retired_source_failure().unwrap();
+            assert!(owner.cleanup().is_none());
+            assert!(!owner.cleanup_observation().unsettled());
+        })
+        .await
+        .unwrap();
     Ok(())
 }

@@ -1,6 +1,11 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use std::{fs::File, ops::Bound, path::Path, sync::Arc};
+use std::{
+    fs::File,
+    ops::{Bound, Range},
+    path::Path,
+    sync::Arc,
+};
 
 /// One directory entry. Its boundary keys stay in the authenticated directory
 /// bytes that the reader retains, so opening a run allocates no key copies.
@@ -96,14 +101,40 @@ std::thread_local! {
     pub(crate) static BLOCK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+impl Default for Decoded {
+    /// A block with no rows, whose buffers the decoder can fill.
+    fn default() -> Self {
+        Self {
+            id: usize::MAX,
+            bytes: Vec::new(),
+            offsets: Vec::new(),
+            heads: Box::default(),
+            shared: 0,
+            point_reads: 0,
+        }
+    }
+}
+
 impl Decoded {
+    fn record(&self, offset: u16) -> &[u8] {
+        #[cfg(test)]
+        ROW_PROBES.with(|count| count.set(count.get() + 1));
+        &self.bytes[offset as usize..]
+    }
+
     fn key(&self, offset: u16) -> &[u8] {
-        let record = &self.bytes[offset as usize..];
+        let record = self.record(offset);
         let len = u16::from_le_bytes(record[..2].try_into().unwrap()) as usize;
         &record[ROW_HEADER..ROW_HEADER + len]
     }
 
     fn build_heads(&mut self) {
+        #[cfg(feature = "makoto-blocks")]
+        if let Some((shared, heads)) = blocks::heads(&self.bytes, &self.offsets) {
+            self.shared = shared;
+            self.heads = heads;
+            return;
+        }
         let first = self.key(self.offsets[0]);
         let last = self.key(*self.offsets.last().unwrap());
         let shared = first.iter().zip(last).take_while(|(a, b)| a == b).count();
@@ -129,6 +160,11 @@ impl Decoded {
                     self.build_heads();
                 }
             }
+        }
+        #[cfg(feature = "makoto-blocks")]
+        if let Some(found) = blocks::find(&self.bytes, &self.offsets, &self.heads, self.shared, key)
+        {
+            return found;
         }
         // Directory routing guarantees first <= key <= last, so the query
         // shares the block's common prefix even for an unsuccessful lookup.
@@ -159,9 +195,7 @@ impl Decoded {
     }
 
     fn row(&self, offset: u16) -> (&[u8], &[u8]) {
-        #[cfg(test)]
-        ROW_PROBES.with(|count| count.set(count.get() + 1));
-        let record = &self.bytes[offset as usize..];
+        let record = self.record(offset);
         let key_len = u16::from_le_bytes(record[..2].try_into().unwrap()) as usize;
         let value_len = u32::from_le_bytes(record[2..6].try_into().unwrap()) as usize;
         let value_at = ROW_HEADER + key_len;
@@ -169,18 +203,6 @@ impl Decoded {
             &record[ROW_HEADER..value_at],
             &record[value_at..value_at + value_len],
         )
-    }
-
-    /// A block with no rows, whose buffers the decoder can fill.
-    pub(crate) fn empty() -> Self {
-        Self {
-            id: usize::MAX,
-            bytes: Vec::new(),
-            offsets: Vec::new(),
-            heads: Box::default(),
-            shared: 0,
-            point_reads: 0,
-        }
     }
 
     /// Record where each canonical row of a decoded block begins, checking
@@ -192,18 +214,27 @@ impl Decoded {
         last: &[u8],
         offsets: &mut Vec<u16>,
     ) -> io::Result<()> {
+        #[cfg(feature = "makoto-blocks")]
+        if let Some(checked) = blocks::index_plain(bytes, first, last, offsets) {
+            return checked;
+        }
         let mut input = bytes;
         let mut previous = None;
         while !input.is_empty() {
             offsets.push((bytes.len() - input.len()) as u16);
-            let key_len = u16_from(&mut input)?;
-            let value_len = u32_from(&mut input)?;
+            let mut header = take(&mut input, ROW_HEADER)?;
+            let key_len = u16_from(&mut header)?;
+            let value_len = u32_from(&mut header)?;
             if key_len > MAX_KEY || value_len > MAX_VALUE {
                 return Err(invalid("sorted-run row exceeds limits"));
             }
-            let key = take(&mut input, key_len)?;
-            take(&mut input, value_len)?;
-            if previous.map_or(key != first, |prior| key <= prior) {
+            let row = take(&mut input, key_len + value_len)?;
+            let key = &row[..key_len];
+            let ordered = match previous {
+                None => key == first,
+                Some(prior) => key > prior,
+            };
+            if !ordered {
                 return Err(invalid("sorted-run keys or first boundary differ"));
             }
             previous = Some(key);
@@ -475,7 +506,7 @@ impl RunIndex {
         target.point_reads = 0;
         target.shared = 0;
         if block.prefix_len != 0 {
-            prefix::decode_into(
+            blocks::decode_into(
                 prefixed,
                 block.raw as usize,
                 first,
@@ -493,7 +524,7 @@ impl RunIndex {
 
     fn load_block(&self, id: usize) -> io::Result<Decoded> {
         let block = &self.blocks[id];
-        let mut decoded = Decoded::empty();
+        let mut decoded = Decoded::default();
         let mut prefixed = Vec::new();
         {
             // Release the packed allocation before expanding prefix-coded rows
@@ -527,6 +558,107 @@ impl RunIndex {
     #[cfg(unix)]
     pub(crate) fn heap_bytes(&self) -> usize {
         self.blocks.capacity() * size_of::<Block>() + self.directory.capacity()
+    }
+}
+
+/// Bounds are always in ascending key order, regardless of traversal direction.
+#[derive(Clone, Copy)]
+pub(crate) struct Scan<'a> {
+    pub(crate) lower: Bound<&'a [u8]>,
+    pub(crate) upper: Bound<&'a [u8]>,
+    pub(crate) reverse: bool,
+}
+
+impl<'a> Scan<'a> {
+    pub(crate) const fn new(lower: Bound<&'a [u8]>, upper: Bound<&'a [u8]>, reverse: bool) -> Self {
+        Self {
+            lower,
+            upper,
+            reverse,
+        }
+    }
+
+    pub(crate) fn next<I: DoubleEndedIterator>(&self, iter: &mut I) -> Option<I::Item> {
+        if self.reverse {
+            iter.next_back()
+        } else {
+            iter.next()
+        }
+    }
+
+    fn below(&self, key: &[u8]) -> bool {
+        match self.lower {
+            Bound::Included(k) => key < k,
+            Bound::Excluded(k) => key <= k,
+            Bound::Unbounded => false,
+        }
+    }
+
+    fn above(&self, key: &[u8]) -> bool {
+        match self.upper {
+            Bound::Included(k) => key > k,
+            Bound::Excluded(k) => key >= k,
+            Bound::Unbounded => false,
+        }
+    }
+}
+
+/// Walk the intersecting blocks in scan order. Only the first and last
+/// blocks in key order can require a binary search within their rows.
+struct ScanBlocks {
+    bounds: Range<usize>,
+    remaining: Range<usize>,
+}
+
+impl ScanBlocks {
+    fn new(index: &RunIndex, scan: Scan<'_>) -> Self {
+        let start = match scan.lower {
+            Bound::Unbounded => 0,
+            _ => index
+                .blocks
+                .partition_point(|b| scan.below(b.last(&index.directory))),
+        };
+        let end = match scan.upper {
+            Bound::Unbounded => index.blocks.len(),
+            _ => index
+                .blocks
+                .partition_point(|b| !scan.above(b.first(&index.directory))),
+        };
+        Self {
+            bounds: start..end,
+            remaining: start..end,
+        }
+    }
+
+    fn next<'a>(
+        &mut self,
+        run: &'a mut FrozenRun,
+        scan: Scan<'_>,
+    ) -> io::Result<Option<(&'a Decoded, Range<usize>)>> {
+        let Some(id) = scan.next(&mut self.remaining) else {
+            return Ok(None);
+        };
+        let index = &run.index;
+        let cut_lower =
+            id == self.bounds.start && scan.below(index.blocks[id].first(&index.directory));
+        let cut_upper =
+            id + 1 == self.bounds.end && scan.above(index.blocks[id].last(&index.directory));
+        let block = run.block(id)?;
+        let lo = if cut_lower {
+            block
+                .offsets
+                .partition_point(|&offset| scan.below(block.key(offset)))
+        } else {
+            0
+        };
+        let hi = if cut_upper {
+            block
+                .offsets
+                .partition_point(|&offset| !scan.above(block.key(offset)))
+        } else {
+            block.offsets.len()
+        };
+        Ok(Some((block, lo..hi)))
     }
 }
 
@@ -609,7 +741,7 @@ impl FrozenRun {
         limit: usize,
         visit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
-        self.visit(lower, upper, limit, false, visit)
+        self.visit(Scan::new(lower, upper, false), limit, visit)
     }
 
     /// Visit up to `limit` rows in descending order, using the same ascending
@@ -621,85 +753,45 @@ impl FrozenRun {
         limit: usize,
         visit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
-        self.visit(lower, upper, limit, true, visit)
+        self.visit(Scan::new(lower, upper, true), limit, visit)
     }
 
-    fn visit(
+    pub(crate) fn visit(
         &mut self,
-        lower: Bound<&[u8]>,
-        upper: Bound<&[u8]>,
+        scan: Scan<'_>,
         limit: usize,
-        reverse: bool,
         mut visit: impl FnMut(&[u8], &[u8]) -> io::Result<()>,
     ) -> io::Result<usize> {
-        let below = |key: &[u8]| match lower {
-            Bound::Included(start) => key < start,
-            Bound::Excluded(start) => key <= start,
-            Bound::Unbounded => false,
-        };
-        let above = |key: &[u8]| match upper {
-            Bound::Included(end) => key > end,
-            Bound::Excluded(end) => key >= end,
-            Bound::Unbounded => false,
-        };
         if limit == 0 {
             return Ok(0);
         }
-        let directory = self.index.directory.as_slice();
-        let start = match lower {
-            Bound::Unbounded => 0,
-            _ => self
-                .index
-                .blocks
-                .partition_point(|b| below(b.last(directory))),
-        };
-        let end = match upper {
-            Bound::Unbounded => self.index.blocks.len(),
-            _ => self
-                .index
-                .blocks
-                .partition_point(|b| !above(b.first(directory))),
-        };
+        let mut blocks = ScanBlocks::new(&self.index, scan);
         let mut seen = 0;
-        for step in 0..end.saturating_sub(start) {
-            if seen == limit {
-                break;
-            }
-            let id = if reverse {
-                end - 1 - step
-            } else {
-                start + step
-            };
-            let cut_lower =
-                id == start && below(self.index.blocks[id].first(&self.index.directory));
-            let cut_upper =
-                id + 1 == end && above(self.index.blocks[id].last(&self.index.directory));
-            let block = self.block(id)?;
-            let lo = if cut_lower {
-                block
-                    .offsets
-                    .partition_point(|&offset| below(block.row(offset).0))
-            } else {
-                0
-            };
-            let hi = if cut_upper {
-                block
-                    .offsets
-                    .partition_point(|&offset| !above(block.row(offset).0))
-            } else {
-                block.offsets.len()
-            };
-            let take = hi.saturating_sub(lo).min(limit - seen);
-            for index in 0..take {
-                let i = if reverse { hi - 1 - index } else { lo + index };
+        while let Some((block, mut rows)) = blocks.next(self, scan)? {
+            while let Some(i) = scan.next(&mut rows) {
                 let (key, value) = block.row(block.offsets[i]);
                 visit(key, value)?;
                 seen += 1;
+                if seen == limit {
+                    return Ok(seen);
+                }
             }
         }
         Ok(seen)
     }
 }
+
+#[cfg(feature = "test-utils")]
+#[path = "blocks_bench.rs"]
+pub mod bench;
+
+#[cfg(all(test, feature = "makoto-blocks"))]
+#[path = "blocks_makoto_shadow.rs"]
+pub(crate) mod shadow;
+
+#[cfg(all(test, feature = "makoto-blocks"))]
+#[path = "blocks_makoto_tests.rs"]
+mod makoto_blocks;
 
 #[cfg(unix)]
 #[path = "read_chunked.rs"]

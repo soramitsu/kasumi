@@ -1,0 +1,20 @@
+// Admit the next ID of a strictly ordered directory. Compare it with the
+// previous one before the candidate limit so corruption takes precedence.
+// A count equal to the allocated slots asks for a larger buffer first.
+pub fn admit(last: &[u8], id: &[u8], count: u64, slots: u64, cap: u64) -> u8 {
+    if count != 0 && posting::resume(rank::id(&last, &id)) == 0 {
+        return 0;
+    }
+    if posting::visit(count, cap) == 0 {
+        return 1;
+    }
+    if count == slots { 2 } else { 3 }
+}
+
+// Double a full result buffer. Start with 32 slots and never allocate more
+// than the candidate limit allows. Comparing with half the limit first
+// gives the saturated result without overflow.
+pub fn grow(slots: u64, cap: u64) -> u64 {
+    let base = if slots < 16 { 16 } else { slots };
+    if base > cap / 2 { cap } else { base * 2 }
+}

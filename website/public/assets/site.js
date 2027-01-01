@@ -1,5 +1,6 @@
 // Kasumi website behaviour: language toggle, hero parallax, section motion,
-// retry explainer and support-plan rendering. No dependencies.
+// retry explainer and support-plan rendering. No dependencies. The landing
+// page's own set pieces (wind, sea, commit simulation) are in motion.js.
 //
 // Text lives in i18n.js (window.KASUMI_STRINGS), keyed by the data-i18n
 // attributes in the HTML. In a string, `backticks` become <code> and | marks
@@ -52,6 +53,19 @@
     else if (mq.addListener) mq.addListener(fn);
   }
   function reduced() { return !!mqReduce.matches; }
+
+  // Change the page inside a view transition; `kind` picks its animation in
+  // site.css (html[data-swap]). Without support, or with reduced motion, the
+  // change just happens.
+  function swap(kind, change) {
+    if (!doc.startViewTransition || reduced() || doc.hidden) { change(); return; }
+    root.setAttribute("data-swap", kind);
+    var run = doc.startViewTransition(change);
+    function done() { if (root.getAttribute("data-swap") === kind) root.removeAttribute("data-swap"); }
+    run.finished.then(done, done);
+    // Hiding the tab cuts a transition short; the change is made either way.
+    run.ready.catch(function () {});
+  }
 
   // ───────────── Language ─────────────
   var LANG_KEY = "kasumi.lang";
@@ -178,7 +192,9 @@
         // Without the dictionary, follow the link to the prerendered /ja or /en.
         if (!hasStrings && isHome()) return;
         event.preventDefault();
-        setLang(a.getAttribute("data-lang"), true);
+        var next = a.getAttribute("data-lang");
+        if (next === lang) return;
+        swap("lang", function () { setLang(next, true); });
       });
     });
     setLang(pickLang(), false);
@@ -216,6 +232,49 @@
     doc.addEventListener("click", function (event) {
       if (toggle.getAttribute("aria-expanded") === "true" && !header.contains(event.target)) setOpen(false);
     });
+  }
+
+  // ───────────── Section marker in the navigation ─────────────
+  // The link of the section being read is marked aria-current, and one bar
+  // slides under it. It follows the pointer or keyboard focus while inside.
+  function initSpy() {
+    var list = $(".site-nav__list");
+    if (!list || !("IntersectionObserver" in win)) return;
+    var links = $$('a[href^="#"]', list).filter(function (a) { return doc.getElementById(a.getAttribute("href").slice(1)); });
+    if (!links.length) return;
+    var bar = el("li", { class: "site-nav__bar", "aria-hidden": "true" });
+    var current = null, shown = {};
+    list.appendChild(bar);
+
+    function moveTo(a) {
+      list.classList.toggle("has-bar", !!a);
+      if (!a) return;
+      bar.style.setProperty("--x", a.parentNode.offsetLeft + "px");
+      bar.style.setProperty("--w", a.offsetWidth + "px");
+    }
+    function rest() { moveTo(current); }
+    function pick() {
+      var next = null;
+      links.forEach(function (a) { if (shown[a.getAttribute("href").slice(1)]) next = a; });
+      if (next === current) return;
+      if (current) current.removeAttribute("aria-current");
+      current = next;
+      if (current) current.setAttribute("aria-current", "true");
+      rest();
+    }
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) { shown[entry.target.id] = entry.isIntersecting; });
+      pick();
+    }, { rootMargin: "-45% 0px -50% 0px" });
+    links.forEach(function (a) {
+      io.observe(doc.getElementById(a.getAttribute("href").slice(1)));
+      a.addEventListener("pointerenter", function () { if (mqFine.matches) moveTo(a); });
+      a.addEventListener("focus", function () { moveTo(a); });
+      a.addEventListener("blur", rest);
+    });
+    list.addEventListener("pointerleave", rest);
+    langListeners.push(rest);
+    if ("ResizeObserver" in win) new ResizeObserver(rest).observe(list);
   }
 
   // ───────────── Hero scene ─────────────
@@ -669,11 +728,24 @@
           if (!input.checked || pending) return;
           state[name] = opt.value;
           renderBody();
+          refs.tiers.classList.add("tiers--changed");
         });
         var text = el("span", { class: "seg__label" }, [opt.label]);
         if (opt.extra) text.appendChild(opt.extra);
         set.appendChild(el("label", null, [input, text]));
       });
+      // A thumb slides to the checked option; .seg--slide hides the static one.
+      var thumb = el("span", { class: "seg__thumb", "aria-hidden": "true" });
+      set.insertBefore(thumb, set.firstChild);
+      function place() {
+        var on = $("input:checked", set);
+        if (!on || !on.parentNode.offsetWidth) return;
+        thumb.style.setProperty("--x", on.parentNode.offsetLeft + "px");
+        thumb.style.setProperty("--w", on.parentNode.offsetWidth + "px");
+        set.classList.add("seg--slide");
+      }
+      set.addEventListener("change", place);
+      if ("ResizeObserver" in win) new ResizeObserver(place).observe(set);
       return set;
     }
 
@@ -979,6 +1051,7 @@
   initLang();
   initPortalLinks();
   initHeader();
+  initSpy();
   initPlans();
   initScene();
   initBands();
@@ -1006,5 +1079,8 @@
   win.KasumiSite = {
     getLang: function () { return lang; },
     setLang: function (next) { setLang(next, true); },
+    text: t,
+    write: setRich,
+    reduced: reduced,
   };
 })();

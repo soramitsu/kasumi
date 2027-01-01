@@ -21,7 +21,10 @@ def generate():
         },
         'kasumi-types/src/restore_lineage.rs': {
             'fn validate(': '088d7b694f33b4b214d1fb09da614cb70a4f08815fe0686acd2b7d647ffe424a',
-            'fn bounded<': '8ce12ece9f12ca5ea516b80f55745dcac07b4ad7e406846720d91c26d1902a54',
+            'fn bounded<': 'c13993b12bcb62807ed6bfd2629ac1a287cf4ce0afbb53a3ccf4838792e15a63',
+        },
+        'kasumi-types/src/canonical_json.rs': {
+            'pub(crate) fn measure(': '6965de4716c2723e51cc9a54270770c4a4329cebc1ae835986cbe864a6c3ab23',
         },
     }
     for file, decls in files.items():

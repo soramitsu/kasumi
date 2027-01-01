@@ -90,7 +90,7 @@ fn config(root: &Path) -> Result<(RuntimeConfig, crate::runtime_memory::RuntimeS
         rcgen::ExtendedKeyUsagePurpose::ServerAuth,
         rcgen::ExtendedKeyUsagePurpose::ClientAuth,
     ];
-    let key = rcgen::KeyPair::generate()?;
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65)?;
     let certificate = params.self_signed(&key)?;
     let tls = TlsFiles {
         certificate: root.join("tls.pem"),

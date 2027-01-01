@@ -23,12 +23,7 @@ impl KasumiAuthorityClient {
         request.validate()?;
         let reply = self
             .inner
-            .signer_coverage(self.authorized(
-                bearer,
-                proto::AuthorityJsonRequest {
-                    request_json: encode(request)?,
-                },
-            )?)
+            .signer_coverage(self.json_request(bearer, request)?)
             .await?
             .into_inner();
         let reply: kasumi_serving::SignerCoverageResponse =
@@ -58,12 +53,7 @@ impl KasumiAuthorityClient {
         }
         let response = self
             .inner
-            .observe_control_signer(self.authorized(
-                bearer,
-                proto::AuthorityJsonRequest {
-                    request_json: encode(request)?,
-                },
-            )?)
+            .observe_control_signer(self.json_request(bearer, request)?)
             .await?
             .into_inner();
         let response: kasumi_serving::ControlSignerObservation =
@@ -93,12 +83,7 @@ impl KasumiAuthorityClient {
             })?;
         let response = self
             .inner
-            .signing_maintenance(self.authorized(
-                bearer,
-                proto::AuthorityJsonRequest {
-                    request_json: encode(request)?,
-                },
-            )?)
+            .signing_maintenance(self.json_request(bearer, request)?)
             .await?
             .into_inner();
         let response: kasumi_serving::AuthoritySigningResponse =
@@ -126,12 +111,7 @@ impl KasumiAuthorityClient {
             .ok_or_else(|| anyhow::anyhow!("signer domain is not independently installed"))?;
         let response = self
             .inner
-            .signer_maintenance(self.authorized(
-                bearer,
-                proto::AuthorityJsonRequest {
-                    request_json: encode(request)?,
-                },
-            )?)
+            .signer_maintenance(self.json_request(bearer, request)?)
             .await?
             .into_inner();
         let response: kasumi_serving::SignerVerifierResponse =
@@ -147,12 +127,7 @@ impl KasumiAuthorityClient {
         request.validate()?;
         let response = self
             .inner
-            .maintenance(self.authorized(
-                bearer,
-                proto::AuthorityJsonRequest {
-                    request_json: encode(request)?,
-                },
-            )?)
+            .maintenance(self.json_request(bearer, request)?)
             .await?
             .into_inner();
         let response: kasumi_serving::AuthorityMaintenanceResponse =
@@ -202,6 +177,17 @@ impl KasumiAuthorityClient {
     pub(crate) fn set_deadline(&mut self, deadline: tokio::time::Instant) {
         self.deadline = Some(deadline);
     }
+    fn json_request(
+        &self,
+        bearer: &str,
+        input: &impl serde::Serialize,
+    ) -> Result<tonic::Request<proto::AuthorityJsonRequest>, ClientError> {
+        let request = proto::AuthorityJsonRequest {
+            request_json: encode(input)?,
+        };
+        self.authorized(bearer, request)
+    }
+
     fn authorized<T>(&self, bearer: &str, value: T) -> Result<tonic::Request<T>, ClientError> {
         let mut request = authorized(bearer, value)?;
         if let Some(deadline) = self.deadline {
@@ -236,12 +222,7 @@ impl KasumiAuthorityClient {
             .verify_lifecycle_request(partition, request)?;
         let response = self
             .inner
-            .execute_lifecycle(self.authorized(
-                bearer,
-                proto::AuthorityJsonRequest {
-                    request_json: encode(request)?,
-                },
-            )?)
+            .execute_lifecycle(self.json_request(bearer, request)?)
             .await?
             .into_inner();
         let signed: kasumi_serving::SignedLifecycleAuthorityReceipt =
@@ -260,12 +241,7 @@ impl KasumiAuthorityClient {
         reference.validate()?;
         let response = self
             .inner
-            .read_lifecycle_receipt(self.authorized(
-                bearer,
-                proto::AuthorityJsonRequest {
-                    request_json: encode(reference)?,
-                },
-            )?)
+            .read_lifecycle_receipt(self.json_request(bearer, reference)?)
             .await?
             .into_inner();
         let signed: Option<kasumi_serving::SignedLifecycleAuthorityReceipt> =
@@ -295,12 +271,7 @@ impl KasumiAuthorityClient {
         };
         let response = self
             .inner
-            .verify_control_stop(self.authorized(
-                bearer,
-                proto::AuthorityJsonRequest {
-                    request_json: encode(&reference)?,
-                },
-            )?)
+            .verify_control_stop(self.json_request(bearer, &reference)?)
             .await?
             .into_inner();
         let signed: kasumi_types::SignedControlEpochStop =
@@ -323,12 +294,7 @@ impl KasumiAuthorityClient {
         }
         let response = self
             .inner
-            .acquire_lifecycle(self.authorized(
-                bearer,
-                proto::AuthorityJsonRequest {
-                    request_json: encode(attempt.request())?,
-                },
-            )?)
+            .acquire_lifecycle(self.json_request(bearer, attempt.request())?)
             .await?
             .into_inner();
         Ok(attempt.verify(serde_json::from_slice(&response.response_json)?)?)
@@ -342,12 +308,7 @@ impl KasumiAuthorityClient {
         query.validate()?;
         let value = self
             .inner
-            .read_issuer_stop(self.authorized(
-                bearer,
-                proto::AuthorityJsonRequest {
-                    request_json: encode(query)?,
-                },
-            )?)
+            .read_issuer_stop(self.json_request(bearer, query)?)
             .await?
             .into_inner();
         let observed: Option<kasumi_types::IssuerStopStatus> =
@@ -375,12 +336,7 @@ impl KasumiAuthorityClient {
         reference.validate()?;
         let response = self
             .inner
-            .verify_target_stop(self.authorized(
-                bearer,
-                proto::AuthorityJsonRequest {
-                    request_json: encode(reference)?,
-                },
-            )?)
+            .verify_target_stop(self.json_request(bearer, reference)?)
             .await?
             .into_inner();
         let signed: kasumi_serving::SignedTargetStop =
@@ -392,13 +348,7 @@ impl KasumiAuthorityClient {
         config: &KasumiClientConfig,
         trust: AuthorityTrust,
     ) -> Result<Self, ClientError> {
-        let channel = kasumi_transport::grpc_channel(
-            &config.endpoint,
-            &config.identity,
-            &config.trusted_ca_pem,
-            config.server_certificate_pins.clone(),
-        )
-        .await?;
+        let channel = config.channel().await?;
         Ok(Self {
             deadline: None,
             inner: proto::kasumi_authority_client::KasumiAuthorityClient::new(channel)
@@ -423,12 +373,7 @@ impl KasumiAuthorityClient {
         }
         let response = self
             .inner
-            .acquire_lease(self.authorized(
-                bearer,
-                proto::AuthorityJsonRequest {
-                    request_json: encode(attempt.request())?,
-                },
-            )?)
+            .acquire_lease(self.json_request(bearer, attempt.request())?)
             .await?
             .into_inner();
         let signed: SignedLease = serde_json::from_slice(&response.response_json)?;
@@ -458,12 +403,7 @@ impl KasumiAuthorityClient {
         if request.node.certificate_sha256 != self.certificate_sha256 {
             return Err(anyhow::anyhow!("discovery differs from client TLS identity").into());
         }
-        let mut rpc = self.authorized(
-            bearer,
-            proto::AuthorityJsonRequest {
-                request_json: encode(request)?,
-            },
-        )?;
+        let mut rpc = self.json_request(bearer, request)?;
         if observe_fence {
             rpc.metadata_mut().insert(
                 kasumi_serving::DISCOVERY_FENCE_METADATA,
@@ -504,12 +444,7 @@ impl KasumiAuthorityClient {
     ) -> Result<SignedAuthorityReceipt, ClientError> {
         let response = self
             .inner
-            .execute(self.authorized(
-                bearer,
-                proto::AuthorityJsonRequest {
-                    request_json: encode(command)?,
-                },
-            )?)
+            .execute(self.json_request(bearer, command)?)
             .await?
             .into_inner();
         let receipt: SignedAuthorityReceipt = serde_json::from_slice(&response.response_json)?;

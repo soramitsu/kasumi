@@ -1,7 +1,10 @@
 use crate::KasumiAdminClient;
 use crate::{
     ClientError, KasumiClientConfig,
-    installed_pool::{InstalledPool, RoutedClient},
+    installed_pool::{
+        Dispatch::{Once, Resolve, Retry},
+        InstalledPool, RoutedClient,
+    },
 };
 use kasumi_transport::credentials::CredentialSource;
 use kasumi_types::*;
@@ -38,9 +41,8 @@ impl KasumiRetirementPool {
         timeout: Duration,
     ) -> std::result::Result<CustodyStatus, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let request = request.clone();
-                Box::pin(async move { client.read_custody(bearer, &request).await })
+            .request(timeout, Retry, request, |client, bearer, request| {
+                Box::pin(client.read_custody(bearer, request))
             })
             .await
     }
@@ -50,16 +52,12 @@ impl KasumiRetirementPool {
         timeout: Duration,
     ) -> std::result::Result<CustodyReceipt, ClientError> {
         self.inner
-            .request_with_resolution(
+            .request_with_probe(
                 timeout,
-                |client, bearer| {
-                    let request = request.clone();
-                    Box::pin(async move { client.read_custody_receipt(bearer, &request).await })
-                },
-                |client, bearer| {
-                    let request = request.clone();
-                    Box::pin(async move { client.execute_custody(bearer, &request).await })
-                },
+                Resolve,
+                request,
+                |client, bearer, request| Box::pin(client.read_custody_receipt(bearer, request)),
+                |client, bearer, request| Box::pin(client.execute_custody(bearer, request)),
             )
             .await
     }
@@ -69,9 +67,8 @@ impl KasumiRetirementPool {
         timeout: Duration,
     ) -> std::result::Result<Option<CustodyReceipt>, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let request = request.clone();
-                Box::pin(async move { client.read_custody_receipt(bearer, &request).await })
+            .request(timeout, Retry, request, |client, bearer, request| {
+                Box::pin(client.read_custody_receipt(bearer, request))
             })
             .await
     }
@@ -81,9 +78,8 @@ impl KasumiRetirementPool {
         timeout: Duration,
     ) -> std::result::Result<crate::VerifiedRetirementReceipt, ClientError> {
         self.inner
-            .request(timeout, false, |client, bearer| {
-                let request = request.clone();
-                Box::pin(async move { client.retire_source(bearer, &request).await })
+            .request(timeout, Once, request, |client, bearer, request| {
+                Box::pin(client.retire_source(bearer, request))
             })
             .await
     }
@@ -93,9 +89,8 @@ impl KasumiRetirementPool {
         timeout: Duration,
     ) -> std::result::Result<Option<RetirementStatus>, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let request = request.clone();
-                Box::pin(async move { client.retirement_status(bearer, &request).await })
+            .request(timeout, Retry, request, |client, bearer, request| {
+                Box::pin(client.retirement_status(bearer, request))
             })
             .await
     }
@@ -105,9 +100,8 @@ impl KasumiRetirementPool {
         timeout: Duration,
     ) -> std::result::Result<crate::VerifiedRetirementResolution, ClientError> {
         self.inner
-            .request(timeout, false, |client, bearer| {
-                let request = request.clone();
-                Box::pin(async move { client.abort_retirement(bearer, &request).await })
+            .request(timeout, Once, request, |client, bearer, request| {
+                Box::pin(client.abort_retirement(bearer, request))
             })
             .await
     }
@@ -117,9 +111,8 @@ impl KasumiRetirementPool {
         timeout: Duration,
     ) -> std::result::Result<crate::VerifiedRetirementReceipt, ClientError> {
         self.inner
-            .request(timeout, true, |client, bearer| {
-                let request = request.clone();
-                Box::pin(async move { client.verify_retirement_receipt(bearer, &request).await })
+            .request(timeout, Retry, request, |client, bearer, request| {
+                Box::pin(client.verify_retirement_receipt(bearer, request))
             })
             .await
     }

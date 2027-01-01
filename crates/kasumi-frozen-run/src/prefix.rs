@@ -6,24 +6,42 @@ pub(super) fn max_encoded_len(raw: usize) -> usize {
     raw + 2 * (raw / ROW_HEADER)
 }
 
-pub(super) fn encode(mut rows: &[u8]) -> io::Result<Vec<u8>> {
-    let mut encoded = Vec::with_capacity(rows.len());
+/// Adjacent index keys often share a long collection or account prefix.
+/// Little-endian words put the first differing byte in the low bits.
+fn shared_prefix(a: &[u8], b: &[u8]) -> usize {
+    let len = a.len().min(b.len());
+    let (left, tail) = a[..len].as_chunks::<8>();
+    let (right, rest) = b[..len].as_chunks::<8>();
+    for (i, (&x, &y)) in left.iter().zip(right).enumerate() {
+        let diff = u64::from_le_bytes(x) ^ u64::from_le_bytes(y);
+        if diff != 0 {
+            return i * 8 + diff.trailing_zeros() as usize / 8;
+        }
+    }
+    len - tail.len() + tail.iter().zip(rest).take_while(|(x, y)| x == y).count()
+}
+
+pub(super) fn encode_into(mut rows: &[u8], encoded: &mut Vec<u8>) -> io::Result<()> {
+    encoded.clear();
+    encoded.reserve_exact(max_encoded_len(rows.len()));
     let mut previous: &[u8] = &[];
     while !rows.is_empty() {
-        let key_len = u16_from(&mut rows)?;
-        let value_len = u32_from(&mut rows)?;
-        let key = take(&mut rows, key_len)?;
-        let value = take(&mut rows, value_len)?;
-        let shared = key.iter().zip(previous).take_while(|(a, b)| a == b).count();
-        let suffix = &key[shared..];
+        let mut header = take(&mut rows, ROW_HEADER)?;
+        let key_len = u16_from(&mut header)?;
+        let value_len = u32_from(&mut header)?;
+        if key_len > MAX_KEY || value_len > MAX_VALUE {
+            return Err(invalid("sorted-run row exceeds limits"));
+        }
+        let row = take(&mut rows, key_len + value_len)?;
+        let key = &row[..key_len];
+        let shared = shared_prefix(key, previous);
         encoded.extend_from_slice(&(shared as u16).to_le_bytes());
-        encoded.extend_from_slice(&(suffix.len() as u16).to_le_bytes());
+        encoded.extend_from_slice(&((key_len - shared) as u16).to_le_bytes());
         encoded.extend_from_slice(&(value_len as u32).to_le_bytes());
-        encoded.extend_from_slice(suffix);
-        encoded.extend_from_slice(value);
+        encoded.extend_from_slice(&row[shared..]);
         previous = key;
     }
-    Ok(encoded)
+    Ok(())
 }
 
 /// Expand, verify and index a prefix-coded block into the caller's buffers.
@@ -41,15 +59,16 @@ pub(super) fn decode_into(
     offsets.clear();
     let mut previous_key = 0..0;
     while !input.is_empty() {
-        let shared = u16_from(&mut input)?;
-        let suffix_len = u16_from(&mut input)?;
-        let value_len = u32_from(&mut input)?;
+        let mut header = take(&mut input, ROW_HEADER + 2)?;
+        let shared = u16_from(&mut header)?;
+        let suffix_len = u16_from(&mut header)?;
+        let value_len = u32_from(&mut header)?;
         let key_len = shared + suffix_len;
         if shared > previous_key.len() || key_len > MAX_KEY || value_len > MAX_VALUE {
             return Err(invalid("invalid sorted-run key prefix or row length"));
         }
-        let suffix = take(&mut input, suffix_len)?;
-        let value = take(&mut input, value_len)?;
+        let tail = take(&mut input, suffix_len + value_len)?;
+        let suffix = &tail[..suffix_len];
         if ROW_HEADER + key_len + value_len > raw_len - rows.len() {
             return Err(invalid(
                 "sorted-run prefix expands past the authenticated length",
@@ -70,8 +89,7 @@ pub(super) fn decode_into(
         rows.extend_from_slice(&(value_len as u32).to_le_bytes());
         let key_start = rows.len();
         rows.extend_from_within(previous_key.start..previous_key.start + shared);
-        rows.extend_from_slice(suffix);
-        rows.extend_from_slice(value);
+        rows.extend_from_slice(tail);
         previous_key = key_start..key_start + key_len;
     }
     if rows.len() != raw_len {
@@ -81,4 +99,19 @@ pub(super) fn decode_into(
         return Err(invalid("sorted-run last boundary differs"));
     }
     Ok(())
+}
+
+#[test]
+fn shared_prefix_handles_every_byte_position_and_partial_words() {
+    let a: Vec<_> = (0..MAX_KEY).map(|i| i as u8).collect();
+    let mut b = a.clone();
+    for n in [0, 1, 7, 8, 9, 15, 16, 17, MAX_KEY] {
+        assert_eq!(shared_prefix(&a[..n], &b), n);
+        assert_eq!(shared_prefix(&a, &b[..n]), n);
+        for i in 0..n {
+            b[i] ^= 0x80;
+            assert_eq!(shared_prefix(&a[..n], &b), i);
+            b[i] ^= 0x80;
+        }
+    }
 }

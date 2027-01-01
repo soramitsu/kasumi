@@ -1,0 +1,47 @@
+package      obligations        examples            native agree  controls     artifact emit.json proofs(changed beyond base)  [v3-dry | v5-dry]
+model        102/102 102/102 | 23 of 23 23 of 23 | 23 23 | 1 1 | passed passed | same | same | goals 0 proofs 0 | searches 95 searches, 96 replays, 1 cache hits 95 searches, 96 replays, 1 cache hits
+tuple        271/271 271/271 | 26 of 26 26 of 26 | 26 26 | 2 2 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 271 replays, 271 cache hits 0 searches, 271 replays, 271 cache hits
+decimal      285/285 285/285 | 41 of 41 41 of 41 | 41 41 | 2 2 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 285 replays, 285 cache hits 0 searches, 285 replays, 285 cache hits
+exact        181/181 181/181 | 29 of 29 29 of 29 | 29 29 | 1 1 | passed passed | same | same | goals 0 proofs 0 | searches 4 searches, 181 replays, 177 cache hits 4 searches, 181 replays, 177 cache hits
+rank         100/100 100/100 | 16 of 16 16 of 16 | 16 16 | 4 4 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 100 replays, 100 cache hits 0 searches, 100 replays, 100 cache hits
+cost         390/390 390/390 | 101 of 101 101 of 101 | 101 101 | 16 16 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 390 replays, 390 cache hits 0 searches, 390 replays, 390 cache hits
+packed       121/121 121/121 | 34 of 34 34 of 34 | 34 34 | 9 9 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 121 replays, 121 cache hits 0 searches, 121 replays, 121 cache hits
+words        49/49 49/49 | 16 of 16 16 of 16 | 16 16 | 5 5 | passed FAILED | same | rust_inline | goals 0 proofs 0 | searches 0 searches, 49 replays, 49 cache hits 0 searches, 49 replays, 49 cache hits
+cursor       74/74 74/74 | 23 of 23 23 of 23 | 23 23 | 8 8 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 74 replays, 74 cache hits 0 searches, 74 replays, 74 cache hits
+cutoff       72/72 72/72 | 22 of 22 22 of 22 | 22 22 | 10 10 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 72 replays, 72 cache hits 0 searches, 72 replays, 72 cache hits
+bounds       63/63 63/63 | 17 of 17 17 of 17 | 17 17 | 5 5 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 63 replays, 63 cache hits 0 searches, 63 replays, 63 cache hits
+winner       33/33 33/33 | 12 of 12 12 of 12 | 12 12 | 6 6 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 33 replays, 33 cache hits 0 searches, 33 replays, 33 cache hits
+lowest       28/28 28/28 | 12 of 12 12 of 12 | 12 12 | 5 5 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 28 replays, 28 cache hits 0 searches, 28 replays, 28 cache hits
+admission    64/64 64/64 | 15 of 15 15 of 15 | 15 15 | 6 6 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 64 replays, 64 cache hits 0 searches, 64 replays, 64 cache hits
+remaining    37/37 37/37 | 12 of 12 12 of 12 | 12 12 | 6 6 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 37 replays, 37 cache hits 0 searches, 37 replays, 37 cache hits
+direction    46/46 46/46 | 15 of 15 15 of 15 | 15 15 | 6 6 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 46 replays, 46 cache hits 0 searches, 46 replays, 46 cache hits
+request      65/65 65/65 | 27 of 27 27 of 27 | 27 27 | 10 10 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 65 replays, 65 cache hits 0 searches, 65 replays, 65 cache hits
+intake       34/34 34/34 | 15 of 15 15 of 15 | 15 15 | 6 6 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 34 replays, 34 cache hits 0 searches, 34 replays, 34 cache hits
+tally        41/41 41/41 | 15 of 15 15 of 15 | 15 15 | 6 6 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 41 replays, 41 cache hits 0 searches, 41 replays, 41 cache hits
+histogram    34/34 34/34 | 13 of 13 13 of 13 | 13 13 | 5 5 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 34 replays, 34 cache hits 0 searches, 34 replays, 34 cache hits
+residual     37/37 37/37 | 12 of 12 12 of 12 | 12 12 | 6 6 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 37 replays, 37 cache hits 0 searches, 37 replays, 37 cache hits
+offset       81/81 81/81 | 23 of 23 23 of 23 | 23 23 | 7 7 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 81 replays, 81 cache hits 0 searches, 81 replays, 81 cache hits
+eligibility  34/34 34/34 | 14 of 14 14 of 14 | 14 14 | 5 5 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 34 replays, 34 cache hits 0 searches, 34 replays, 34 cache hits
+tiny         35/35 35/35 | 15 of 15 15 of 15 | 15 15 | 5 5 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 35 replays, 35 cache hits 0 searches, 35 replays, 35 cache hits
+schedule     56/56 56/56 | 22 of 22 22 of 22 | 22 22 | 9 9 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 56 replays, 56 cache hits 0 searches, 56 replays, 56 cache hits
+sample       49/49 49/49 | 18 of 18 18 of 18 | 18 18 | 8 8 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 49 replays, 49 cache hits 0 searches, 49 replays, 49 cache hits
+ordinal      51/51 51/51 | 20 of 20 20 of 20 | 20 20 | 7 7 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 51 replays, 51 cache hits 0 searches, 51 replays, 51 cache hits
+sparse       256/256 256/256 | 91 of 91 91 of 91 | 91 91 | 34 34 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 256 replays, 256 cache hits 0 searches, 256 replays, 256 cache hits
+posting      432/432 432/432 | 178 of 178 178 of 178 | 178 178 | 74 74 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 432 replays, 432 cache hits 0 searches, 432 replays, 432 cache hits
+primary      587/587 587/587 | 209 of 209 209 of 209 | 209 209 | 18 18 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 587 replays, 587 cache hits 0 searches, 587 replays, 587 cache hits
+field        3049/3049 3049/3049 | 33 of 33 33 of 33 | 33 33 | 38 38 | passed passed | same | same | goals 0 proofs 0 | searches 0 searches, 3049 replays, 3049 cache hits 0 searches, 3049 replays, 3049 cache hits
+pages        1002/1002 1002/1002 | 21 of 21 21 of 21 | 21 21 | 19 19 | passed passed | same | same | goals 0 proofs 0 | searches 940 searches, 1002 replays, 62 cache hits 940 searches, 1002 replays, 62 cache hits
+directory    955/955 955/955 | 20 of 20 20 of 20 | 20 20 | 33 33 | passed passed | same | same | goals 0 proofs 0 | searches 952 searches, 955 replays, 3 cache hits 952 searches, 955 replays, 3 cache hits
+v3-dry {'packages': 33, 'obligations': 8714, 'controls': 382, 'examples': 1160, 'native agree': 1160, 'rejected candidates': 0, 'evidence makoto-linear/3': 758, 'evidence makoto-linear/4': 7956}
+v5-dry {'packages': 33, 'obligations': 8714, 'controls': 382, 'examples': 1160, 'native agree': 1160, 'rejected candidates': 0, 'evidence makoto-linear/3': 758, 'evidence makoto-linear/4': 7956}
+Ofuda fields that differ (packages): {'base': 33, 'toolchain.build': 33, 'toolchain.kernel.build': 33}
+Evidence fields that differ (objects): {'base': 8714}
+  base
+    "sha256:1b392df7bd80760c42c6d0fb70d9553b05f5eee4c0a3cd82bcc28658bd1ba90d"
+    "sha256:7a626c8061ac03a74b45568fb21fa4796a7b02a0f842ea974e45d19e766cb58c"
+  toolchain.build
+    "sha256:99f1e2f1dc394f5186129e18e480a449678aacb585d99dd5abe16813507be463"
+    "sha256:b89bcf1662ad180f3821907fff22a466f1e88b27f490f44f29d02362e1fb5c59"
+  toolchain.kernel.build
+    "sha256:99f1e2f1dc394f5186129e18e480a449678aacb585d99dd5abe16813507be463"
+    "sha256:b89bcf1662ad180f3821907fff22a466f1e88b27f490f44f29d02362e1fb5c59"

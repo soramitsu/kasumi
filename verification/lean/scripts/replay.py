@@ -1,10 +1,30 @@
 #!/usr/bin/env python3
 """Extract Rust's early retained receipt return and observation preparation."""
 from mutation import Fragment, exactly, ident
-from rust_source import body, read, write_or_check
+from rust_source import body, read, reviewed_body, write_or_check
+
+
+def check_collection_authorizer(engine):
+    # The only repeated decision is a success on the same immutable inputs.
+    # Revisit this assumption if the policy checks acquire any live dependencies.
+    reviewed_body(read("crates/kasumi-engine/src/state.rs"), "fn authorize_state(",
+                  "7e0de79eb3975d1132e95373a986cfe33897600f18c9773115128c94f0fc0a64")
+    reviewed_body(read("crates/kasumi-types/src/lib.rs"), "pub fn allows(",
+                  "6c52faef3cba6bed13b02d7ff637e8da6da7be635ad82d108ef0739fe111b1ed")
+    exactly(body(engine, "fn collection_authorizer"), """
+        let mut last = None;
+        #[cfg(test)] let full_scan = policy_tests::FULL_SCAN.get();
+        move |collection| {
+          #[cfg(test)] if full_scan { last = None; }
+          if last == Some(collection) { return authorize_resource(state, context); }
+          authorize_state(state, context, Some(collection), action)?;
+          last = Some(collection); Ok(())
+        }
+    """)
 
 
 def ordered_prefix(engine):
+    check_collection_authorizer(engine)
     p = Fragment(body(engine, "fn prepare_mutation_ordered("))
     p.take("""
         let previous = apply.current(); let revision = applied.revision; let state = &previous.state;
@@ -14,13 +34,13 @@ def ordered_prefix(engine):
           }
           command.context.authorization.check_admitted_at(command.timestamp_ms)?;
           authorize_resource(state, &command.context)?; lifecycle::guard(state, &command.operation)?;
-          for mutation in &batch.operations {
-            authorize_state(state, &command.context, Some(mutation.target().0), Action::Write,)?;
-          }
+          let mut authorize_write = collection_authorizer(state, &command.context, Action::Write);
+          for mutation in &batch.operations { authorize_write(mutation.target().0)?; }
+          let mut authorize_read = collection_authorizer(state, &command.context, Action::Read);
           for assertion in &batch.read_set {
             if let ReadAssertion::Document { collection, .. } | ReadAssertion::Collection { collection, .. }
                  = assertion {
-              authorize_state(state, &command.context, Some(collection), Action::Read)?;
+              authorize_read(collection)?;
             }
           }
           validate_name(&command.context.principal)?; validate_name(&batch.idempotency_key)?;
@@ -35,11 +55,11 @@ def ordered_prefix(engine):
         if let Err(error) = authorization {
           return self.prepare_mutation_observation(previous, command, revision, Err(error)).map_err(Into::into);
         }
-        let (digest, lookup) = kasumi_store::ScratchOperationFailure::ordinary(|| {
+        let (key, digest, batch_bytes, lookup) = kasumi_store::ScratchOperationFailure::ordinary(|| {
           let key = staged_digest(&(&command.context.principal, &batch.idempotency_key))?.0;
-          let digest = batch.digest()?; let lookup = previous.receipts.lookup(&key)?;
+          let (digest, batch_bytes) = staged_digest(batch)?; let lookup = previous.receipts.lookup(&key)?;
           if let Lookup::Found(row) = &lookup { row.validate(state)?; }
-          Ok((digest, lookup))
+          Ok((key, digest, batch_bytes, lookup))
         })?;
     """)
     found = p.take("""

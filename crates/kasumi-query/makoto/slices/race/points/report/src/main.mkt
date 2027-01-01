@@ -1,0 +1,1075 @@
+// Read the two native benchmark CSVs. A short record, missing newline or
+// nonnumeric field fails the replay, including overflow of a u64 digest.
+fn read_csv(file: usize, last: usize, header: &[u8], data: &mut [[u64; 12]]) -> usize
+    uses fs, env
+{
+    let mut path = [0u8; 4096];
+    let len = os_arg(file, &mut path);
+    if len <= 0 || len > 4096 {
+        return 0;
+    }
+    let fd = os_open(&path, len as usize, 0);
+    if fd < 1 {
+        return 0;
+    }
+    let mut buf = [0u8; 4096];
+    let mut values = [0u64; 12];
+    let mut prefix = 0usize;
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut digit = false;
+    let mut step = 0usize;
+    while step < 4096
+        invariant step <= 4096 && col < 12
+        decreases 4096 - step
+    {
+        let n = os_read(fd, &mut buf, 0, 4096);
+        if n < 0 || n > 4096 {
+            return 0;
+        }
+        if n == 0 {
+            let closed = os_close(fd);
+            if closed != 0 || col != 0 || digit {
+                return 0;
+            }
+            return row;
+        }
+        let end = n as usize;
+        let mut i = 0usize;
+        while i < end
+            invariant i <= end && col < 12
+            decreases end - i
+        {
+            let c = buf[i];
+            if prefix < header.len() {
+                if c != header[prefix] {
+                    return 0;
+                }
+                prefix = prefix + 1;
+            } else if c == 10 || c == 44 {
+                if !digit {
+                    return 0;
+                }
+                digit = false;
+                if c == 10 {
+                    if col != last || row >= data.len() {
+                        return 0;
+                    }
+                    data[row] = values;
+                    row = row + 1;
+                    col = 0;
+                    values = [0u64; 12];
+                } else {
+                    if col >= 11 {
+                        return 0;
+                    }
+                    col = col + 1;
+                }
+            } else {
+                if c < 48 || c > 57 {
+                    return 0;
+                }
+                let d = (c - 48) as u64;
+                if values[col] > (u64::MAX - d) / 10 {
+                    return 0;
+                }
+                values[col] = values[col] *% 10 +% d;
+                digit = true;
+            }
+            i = i + 1;
+        }
+        step = step + 1;
+    }
+    0
+}
+
+fn insert(values: &mut [u64], n: usize, x: u64)
+    requires values.len() == 24 && n < 24
+{
+    let mut j = n;
+    while j > 0 && values[j - 1] > x
+        invariant j <= n
+        decreases j
+    {
+        values[j] = values[j - 1];
+        j = j - 1;
+    }
+    values[j] = x;
+}
+
+// Input means are rounded to ns. Round an even midpoint upward too.
+fn median(values: &[u64], n: usize) -> u64
+    requires values.len() == 24 && n >= 1 && n <= 24
+{
+    (values[(n - 1) / 2] +% values[n / 2] +% 1) / 2
+}
+
+// Recompute the fixed pass schedule and batch mean. Each sequence
+// contributes one work vector and one digest independent of repetitions.
+fn valid(v: &[u64], expected: &[u64], trial: usize, arm: u64, sweep: bool) -> bool
+    requires v.len() == 12 && expected.len() == 16
+{
+    if v[0] != expected[0]
+        || v[1] != expected[1]
+        || v[2] != expected[2]
+        || v[3] != trial as u64
+        || v[4] != arm
+        || v[11] != expected[15]
+        || v[1] < 1
+        || v[1] > 2048
+        || v[6] > 1000000 {
+        return false;
+    }
+    let floor = if v[0] == 17 && v[2] == 1 && arm != 8 { 16384u64 } else { 4096u64 };
+    let passes = floor / v[1];
+    let cap = if v[0] == 17 { 64u64 } else { 128u64 };
+    let scheduled = if sweep {
+        if arm != 8 && v[1] == 1 {
+            131072u64
+        } else if arm != 8 && v[1] == 2 {
+            65536u64
+        } else {
+            4096u64
+        }
+    } else if arm == 8 && passes > cap {
+        cap
+    } else {
+        passes
+    };
+    let count = v[5] *% v[1];
+    if v[5] != scheduled
+        || count < 2
+        || count > (if sweep { 131072u64 } else { 16384u64 })
+        || v[7] != (v[6] * 1000000 + count / 2) / count {
+        return false;
+    }
+    if arm == 8 {
+        return v[8] == expected[11] && v[9] == expected[12] && v[10] == 0;
+    }
+    v[8] == 0 && v[9] == 0 && v[10] == expected[14]
+}
+
+// Input rows rotate through all six arm orders. Pair within the same
+// trial after normalization because online and posting pass counts differ.
+fn score(data: &[[u64; 12]], trials: usize, out: &mut [u64], sweep: bool) -> bool
+    requires trials >= 1 && trials <= 24 && data.len() == 3 * trials && out.len() == 16
+{
+    let orders = [[3u64, 4, 8], [4, 8, 3], [8, 3, 4], [3, 8, 4], [8, 4, 3], [4, 3, 8]];
+    let mut bitmap = [0u64; 24];
+    let mut driver = [0u64; 24];
+    let mut online = [0u64; 24];
+    let mut paired = [0u64; 24];
+    let mut t = 0usize;
+    while t < trials
+        invariant t <= trials
+        decreases trials - t
+    {
+        let order = orders[if sweep { (2 * t) % 3 } else { t % 6 }];
+        let mut current = [0u64; 3];
+        let mut j = 0usize;
+        while j < 3
+            invariant j <= 3
+            decreases 3 - j
+        {
+            let v = data[3 * t + j];
+            let arm = order[j];
+            if !valid(&v, &out, t, arm, sweep) {
+                return false;
+            }
+            let slot = if arm == 3 { 0usize } else if arm == 4 { 1usize } else { 2usize };
+            current[slot] = v[7];
+            j = j + 1;
+        }
+        let best = if current[0] < current[1] { current[0] } else { current[1] };
+        let outcome = if current[2] < best {
+            8usize
+        } else if current[2] > best {
+            9usize
+        } else {
+            10usize
+        };
+        out[outcome] = out[outcome] +% 1;
+        insert(&mut bitmap, t, current[0]);
+        insert(&mut driver, t, current[1]);
+        insert(&mut online, t, current[2]);
+        insert(&mut paired, t, best);
+        t = t + 1;
+    }
+    out[4] = median(&online, trials);
+    out[5] = median(&bitmap, trials);
+    out[6] = median(&driver, trials);
+    out[7] = median(&paired, trials);
+    true
+}
+
+// Restore the normal column order for a group of three rotated arms.
+fn rotated(data: &[[u64; 12]], g: usize, row: &mut [u64]) -> bool
+    requires (data.len() == 36 || data.len() == 9) && g < 4 && row.len() == 16
+{
+    let mut samples = [[0u64; 12]; 9];
+    let mut j = 0usize;
+    while j < 9
+        invariant j <= 9
+        decreases 9 - j
+    {
+        let trial = j / 3;
+        let index = (data.len() / 3) * trial + 3 * g + j % 3;
+        if index >= data.len() {
+            return false;
+        }
+        let v = data[index];
+        samples[j] = [v[0], v[1], 0, trial as u64, v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]];
+        j = j + 1;
+    }
+    score(&samples, 3, &mut row, true)
+}
+
+// The main audit records work per query and a cumulative mask digest.
+// Check the two-key diagnostic against that independent full-scan run.
+fn two_keys() -> u8
+    uses io, fs, env
+{
+    let mut data = [[0u64; 12]; 9];
+    let mut audit = [[0u64; 12]; 800];
+    let n = read_csv(
+        1,
+        9,
+        b"scenario,queries,arm,passes,ms,mean_ns,rows,build_rows,postings,digest\n",
+        &mut data,
+    );
+    let m = read_csv(
+        2,
+        11,
+        b"scenario,phase,query,hits,rows,build_rows,planes,evicted,bitmap_postings,driver_postings,driver_rows,digest\n",
+        &mut audit,
+    );
+    if n != 9 || m != 800 {
+        return 9;
+    }
+    let mut row = [17u64, 2, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0];
+    let mut i = 0usize;
+    let mut count = 0usize;
+    while i < 800
+        invariant i <= 800 && count <= 2
+        decreases 800 - i
+    {
+        let q = audit[i];
+        if q[0] == 17 && q[1] == 0 && q[2] < 2 {
+            if count >= 2
+                || q[2] != count as u64
+                || q[3] != 1
+                || q[4] > 100000
+                || q[5] > 100192
+                || q[8] != 1
+                || q[9] != 1
+                || q[10] != 0 {
+                return 10;
+            }
+            row[11] = row[11] +% q[4];
+            row[12] = row[12] +% q[5];
+            row[15] = q[11];
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    row[13] = row[11] +% row[12];
+    if count != 2 {
+        return 10;
+    }
+    let ok = rotated(&data, 0, &mut row);
+    if !ok {
+        return 11;
+    }
+    let table = [row];
+    emit(&table);
+    0
+}
+
+// Validate the serial digest and counters against the corresponding
+// one- or 32-query full-scan checkpoint.
+fn rotations() -> u8
+    uses io, fs, env
+{
+    let mut data = [[0u64; 12]; 36];
+    let mut audit = [[0u64; 12]; 12];
+    let n = read_csv(
+        1,
+        9,
+        b"scenario,queries,arm,passes,ms,mean_ns,rows,build_rows,postings,digest\n",
+        &mut data,
+    );
+    let m = read_csv(
+        2,
+        6,
+        b"scenario,horizon,hits,rows,build_rows,rolling_digest,lanes_digest\n",
+        &mut audit,
+    );
+    if n != 36 || m != 12 {
+        return 9;
+    }
+    let mut table = [[0u64; 16]; 4];
+    let mut g = 0usize;
+    while g < 4
+        invariant g <= 4
+        decreases 4 - g
+    {
+        let a = audit[6 * (g / 2) + 2 * (g % 2)];
+        if a[0] != (if g < 2 { 0u64 } else { 17u64 })
+            || a[1] != (if g % 2 == 0 { 1u64 } else { 32u64 })
+            || a[2] > a[1] *% 100000
+            || a[3] > a[1] *% 100000
+            || a[4] > 400192 {
+            return 10;
+        }
+        let mut row = [a[0], a[1], 0, 3, 0, 0, 0, 0, 0, 0, 0, a[3], a[4], a[3] +% a[4], a[2], a[5]];
+        let ok = rotated(&data, g, &mut row);
+        if !ok {
+            return 11;
+        }
+        table[g] = row;
+        g = g + 1;
+    }
+    emit(&table);
+    0
+}
+
+// The long diagnostic records one macOS time -lp block per process.
+// Its user field has centisecond resolution. Keep this supplemental
+// measurement separate from the selector's own elapsed milliseconds.
+fn read_user(times: &mut [u64]) -> bool
+    uses fs, env
+    requires times.len() == 24
+{
+    let mut path = [0u8; 4096];
+    let len = os_arg(4, &mut path);
+    if len <= 0 || len > 4096 {
+        return false;
+    }
+    let fd = os_open(&path, len as usize, 0);
+    if fd < 1 {
+        return false;
+    }
+    let mut buf = [0u8; 4096];
+    let prefix = b"user ";
+    let mut pos = 0usize;
+    let mut matched = true;
+    let mut dot = 0usize;
+    let mut value = 0u64;
+    let mut count = 0usize;
+    let mut step = 0usize;
+    while step < 256
+        invariant step <= 256 && pos <= 256 && count <= 24
+        decreases 256 - step
+    {
+        let n = os_read(fd, &mut buf, 0, 4096);
+        if n < 0 || n > 4096 {
+            return false;
+        }
+        if n == 0 {
+            let closed = os_close(fd);
+            return closed == 0 && count == 24 && pos == 0;
+        }
+        let end = n as usize;
+        let mut i = 0usize;
+        while i < end
+            invariant i <= end && pos <= 256 && count <= 24
+            decreases end - i
+        {
+            let c = buf[i];
+            if c == 10 {
+                if matched && pos >= 5 {
+                    if dot < 6 || dot > 10 || pos != dot + 3 || count >= 24 {
+                        return false;
+                    }
+                    times[count] = value;
+                    count = count + 1;
+                }
+                pos = 0;
+                matched = true;
+                dot = 0;
+                value = 0;
+            } else {
+                if pos == 256 {
+                    return false;
+                }
+                if pos < 5 {
+                    matched = matched && c == prefix[pos];
+                } else if matched {
+                    if c == 46 && dot == 0 {
+                        dot = pos;
+                    } else if c >= 48 && c <= 57 && pos <= 12 {
+                        value = value *% 10 +% ((c - 48) as u64);
+                    } else {
+                        return false;
+                    }
+                }
+                pos = pos + 1;
+            }
+            i = i + 1;
+        }
+        step = step + 1;
+    }
+    false
+}
+
+// Three competing plans in all six orders, followed each time by an
+// isolated digest of precomputed masks. Only the first three compete.
+fn diagnostic() -> u8
+    uses io, fs, env
+{
+    let mut data = [[0u64; 12]; 24];
+    let mut audit = [[0u64; 12]; 12];
+    let n = read_csv(
+        1,
+        9,
+        b"scenario,queries,arm,passes,ms,mean_ns,rows,build_rows,postings,digest\n",
+        &mut data,
+    );
+    let m = read_csv(
+        2,
+        6,
+        b"scenario,horizon,hits,rows,build_rows,rolling_digest,lanes_digest\n",
+        &mut audit,
+    );
+    let mut times = [0u64; 24];
+    let timed = read_user(&mut times);
+    let a = audit[8];
+    if !timed
+        || n != 24
+        || m != 12
+        || a[0] != 17
+        || a[1] != 32
+        || a[2] != 32
+        || a[3] > 3200000
+        || a[4] > 400192 {
+        return 12;
+    }
+    let orders = [
+        [3u64, 4, 8, 0],
+        [4, 8, 3, 0],
+        [8, 3, 4, 0],
+        [3, 8, 4, 0],
+        [8, 4, 3, 0],
+        [4, 3, 8, 0],
+    ];
+    let mut table = [[0u64; 10]; 6];
+    let mut t = 0usize;
+    while t < 6
+        invariant t <= 6
+        decreases 6 - t
+    {
+        let mut row = [0u64; 10];
+        let order = orders[t];
+        let mut j = 0usize;
+        while j < 4
+            invariant j <= 4
+            decreases 4 - j
+        {
+            let v = data[4 * t + j];
+            let arm = order[j];
+            if v[0] != 17
+                || v[1] != 32
+                || v[2] != arm
+                || v[3] != 16384
+                || v[4] > 1000000
+                || v[5] != (v[4] * 1000000 + 262144) / 524288
+                || v[6] != (if arm == 8 { a[3] } else { 0u64 })
+                || v[7] != (if arm == 8 { a[4] } else { 0u64 })
+                || v[8] != (if arm == 3 || arm == 4 { a[2] } else { 0u64 })
+                || v[9] != a[5] {
+                return 13;
+            }
+            let slot = if arm == 8 {
+                0usize
+            } else if arm == 3 {
+                1usize
+            } else if arm == 4 {
+                2usize
+            } else {
+                4usize
+            };
+            row[slot] = (v[4] * 1000000 + 8192) / 16384;
+            row[slot + 5] = (times[4 * t + j] *% 10000000 +% 8192) / 16384;
+            j = j + 1;
+        }
+        row[3] = if row[1] < row[2] { row[1] } else { row[2] };
+        row[8] = if row[6] < row[7] { row[6] } else { row[7] };
+        table[t] = row;
+        t = t + 1;
+    }
+    print_str(
+        "rotation,online_ns,bitmap_ns,driver_ns,best_ns,digest_only_ns,user_online_ns,user_bitmap_ns,user_driver_ns,user_best_ns,user_digest_only_ns",
+    );
+    println();
+    let mut i = 0usize;
+    while i <= 6
+        invariant i <= 7
+        decreases 7 - i
+    {
+        if i == 6 {
+            print_str("median");
+        } else {
+            print_uint((i + 1) as u64);
+        }
+        let mut k = 0usize;
+        while k < 10
+            invariant k <= 10
+            decreases 10 - k
+        {
+            print_str(",");
+            if i < 6 {
+                print_uint(table[i][k]);
+            } else {
+                let mut values = [0u64; 24];
+                let mut p = 0usize;
+                while p < 6
+                    invariant p <= 6
+                    decreases 6 - p
+                {
+                    insert(&mut values, p, table[p][k]);
+                    p = p + 1;
+                }
+                print_uint(median(&values, 6));
+            }
+            k = k + 1;
+        }
+        println();
+        i = i + 1;
+    }
+    0
+}
+
+// Turn the six one-pass preflights into the same checkpoints as the
+// directory comparison. Both executables must return identical digests
+// for each prefix, even though their candidate counts can differ.
+fn small_audit(audit: &mut [[u64; 12]]) -> bool
+    uses fs, env
+    requires audit.len() == 12
+{
+    let mut checks = [[0u64; 12]; 6];
+    let n = read_csv(
+        2,
+        9,
+        b"scenario,queries,arm,passes,ms,mean_ns,rows,build_rows,postings,digest\n",
+        &mut checks,
+    );
+    if n != 6 {
+        return false;
+    }
+    let mut digest = 0u64;
+    let mut i = 0usize;
+    while i < 6
+        invariant i <= 6
+        decreases 6 - i
+    {
+        let v = checks[i];
+        let keys = if i < 2 { 1u64 } else if i < 4 { 2u64 } else { 32u64 };
+        if v[0] != 17
+            || v[1] != keys
+            || v[2] != 8
+            || v[3] != 1
+            || v[4] > 1000000
+            || v[5] != (v[4] * 1000000 + keys / 2) / keys
+            || v[6] < keys
+            || v[6] > keys * 100000
+            || v[7] != 100192
+            || v[8] != 0
+            || (i % 2 == 1 && v[9] != digest) {
+            return false;
+        }
+        digest = v[9];
+        audit[i] = [v[0], keys, keys, v[6], v[7], v[9], 0, 0, 0, 0, 0, 0];
+        i = i + 1;
+    }
+    true
+}
+
+fn summarize_case(
+    data: &[[u64; 12]],
+    times: &[u64],
+    c: usize,
+    a: [u64; 12],
+    keys: u64,
+    passes: u64,
+    scan: bool,
+    table: &mut [[u64; 4]],
+) -> u8 {
+    if data.len() != 24
+        || times.len() != 24
+        || c >= 6
+        || table.len() != 6
+        || keys == 0
+        || keys > 32
+        || passes == 0
+        || passes > 16384 {
+        return 15;
+    }
+    let count = if keys == 1 { passes } else if keys == 2 { passes * 2 } else { passes * 32 };
+    if (keys != 1 && keys != 2 && keys != 32) || count == 0 || count > 524288 {
+        return 15;
+    }
+    if a[0] != 17 || a[1] != keys || a[2] != keys || a[4] != 100192 {
+        return 15;
+    }
+    let mut elapsed = [0u64; 24];
+    let mut cpu = [0u64; 24];
+    let mut checks = 0u64;
+    let mut t = 0usize;
+    while t < 4
+        invariant t <= 4
+        decreases 4 - t
+    {
+        let i = 6 * t + (if t % 2 == 0 { c } else { 5 - c });
+        let v = data[i];
+        if v[0] != 17
+            || v[1] != keys
+            || v[2] != 8
+            || v[3] != passes
+            || v[4] > 1000000
+            || v[5] != (v[4] * 1000000 + count / 2) / count
+            || v[7] != (if scan { 0u64 } else { a[4] })
+            || v[8] != 0
+            || v[9] != a[5]
+            || (t > 0 && checks != v[6]) {
+            return 16;
+        }
+        checks = v[6];
+        if scan {
+            // With a single hit, only one full block can need a
+            // second visit. A hit in a partial block needs none.
+            let minimum = keys * 100000;
+            if checks < minimum || checks > keys * 100256 || (checks - minimum) % 256 != 0 {
+                return 17;
+            }
+        } else if checks != a[3] {
+            return 18;
+        }
+        insert(&mut elapsed, t, (v[4] * 1000000 + passes / 2) / passes);
+        insert(&mut cpu, t, (times[i] *% 10000000 +% passes / 2) / passes);
+        t = t + 1;
+    }
+    table[c] = [keys, checks, median(&elapsed, 4), median(&cpu, 4)];
+    0
+}
+
+// Both schedules reverse the six cases in alternate rounds. The full
+// workspace comparison includes a zero-slot scan. The smaller workspace
+// compares both revisions at one, two and 32 keys. Normalize per sequence.
+fn opening(small: bool) -> u8
+    uses io, fs, env
+{
+    let mut data = [[0u64; 12]; 24];
+    let mut audit = [[0u64; 12]; 12];
+    let n = read_csv(
+        1,
+        9,
+        b"scenario,queries,arm,passes,ms,mean_ns,rows,build_rows,postings,digest\n",
+        &mut data,
+    );
+    let valid_audit = if small {
+        small_audit(&mut audit)
+    } else {
+        let m = read_csv(
+            2,
+            6,
+            b"scenario,horizon,hits,rows,build_rows,rolling_digest,lanes_digest\n",
+            &mut audit,
+        );
+        m == 12
+    };
+    let mut times = [0u64; 24];
+    let timed = read_user(&mut times);
+    if n != 24 || !valid_audit || !timed {
+        return 14;
+    }
+    let mut table = [[0u64; 4]; 6];
+    let mut c = 0usize;
+    while c < 6
+        invariant c <= 6
+        decreases 6 - c
+    {
+        let a = if small { audit[c] } else if c < 3 { audit[6] } else { audit[8] };
+        let keys = if small {
+            if c < 2 { 1u64 } else if c < 4 { 2u64 } else { 32u64 }
+        } else if c < 3 {
+            1u64
+        } else {
+            32u64
+        };
+        let passes = if small {
+            if c < 4 { 8192u64 } else { 2048u64 }
+        } else if c == 5 {
+            1024u64
+        } else {
+            16384u64
+        };
+        let scan = !small && c % 3 == 2;
+        let status = summarize_case(&data, &times, c, a, keys, passes, scan, &mut table);
+        if status != 0 {
+            return status;
+        }
+        c = c + 1;
+    }
+    print_str("selector,queries,rows,median_elapsed_ns,median_user_ns");
+    println();
+    let mut r = 0usize;
+    while r < 6
+        invariant r <= 6
+        decreases 6 - r
+    {
+        let variant = if small { r % 2 } else { r % 3 };
+        if variant == 0 {
+            print_str("prior");
+        } else if variant == 1 {
+            print_str("current");
+        } else {
+            print_str("scan");
+        }
+        let mut j = 0usize;
+        while j < 4
+            invariant j <= 4
+            decreases 4 - j
+        {
+            print_str(",");
+            print_uint(table[r][j]);
+            j = j + 1;
+        }
+        println();
+        r = r + 1;
+    }
+    0
+}
+
+// Three rounds of all four combinations of representation and access
+// method at both horizons. The second file starts in reverse order.
+fn column_passes(pair: usize, linked: bool, first: bool) -> u64
+    ensures result >= 1024 && result <= 32768
+{
+    if pair == 4 || pair == 5 {
+        if first { 32768u64 } else { 4096u64 }
+    } else if pair == 3 || linked || (pair == 2 && !first) {
+        8192u64
+    } else if first {
+        32768u64
+    } else {
+        1024u64
+    }
+}
+
+// The only setup a projected column adds is one visit per input row.
+fn column_report(reverse: bool, pair: usize) -> u8
+    uses io, fs, env
+{
+    let retained = pair != 0;
+    let adaptive = pair == 2;
+    let fused = pair == 3;
+    let tiles = pair == 4;
+    let ready = pair == 5;
+    let mut data = [[0u64; 12]; 24];
+    let mut audit = [[0u64; 12]; 12];
+    let n = read_csv(
+        1,
+        9,
+        b"scenario,queries,arm,passes,ms,mean_ns,rows,build_rows,postings,digest\n",
+        &mut data,
+    );
+    let m = read_csv(
+        2,
+        6,
+        b"scenario,horizon,hits,rows,build_rows,rolling_digest,lanes_digest\n",
+        &mut audit,
+    );
+    let mut user = [0u64; 24];
+    let ok = read_user(&mut user);
+    if n != 24 || m != 12 || !ok {
+        return 19;
+    }
+    let mut table = [[0u64; 6]; 8];
+    let mut c = 0usize;
+    let mut previous = 0u64;
+    while c < 8
+        invariant c <= 8
+        decreases 8 - c
+    {
+        let mode = c % 4;
+        let linked = mode >= 2;
+        let copy = mode % 2 != 0;
+        let keys = if c < 4 { 1u64 } else { 32u64 };
+        let passes = column_passes(pair, linked, c < 4);
+        let count = if c < 4 { passes } else { passes * 32 };
+        let setup = if (tiles || (adaptive && !linked)) && c >= 4 {
+            // Request two converts every tag to a link or a block membership.
+            if copy { 300000u64 } else { 200000u64 }
+        } else if linked || retained {
+            if copy { 200000u64 } else { 100000u64 }
+        } else if copy {
+            100000u64
+        } else {
+            0u64
+        };
+        let a = if c < 4 { audit[6] } else { audit[8] };
+        if a[0] != 17 || a[1] != keys || a[2] != keys {
+            return 20;
+        }
+        let arm = if ready {
+            if linked { 11 + mode as u64 } else { 23 + mode as u64 }
+        } else if tiles {
+            if linked { 15 + mode as u64 } else { 21 + mode as u64 }
+        } else if fused && !linked {
+            19 + mode as u64
+        } else if adaptive && !linked {
+            17 + mode as u64
+        } else if retained {
+            13 + mode as u64
+        } else {
+            9 + mode as u64
+        };
+        let mut cpu = [0u64; 24];
+        let mut elapsed = [0u64; 24];
+        let mut t = 0usize;
+        while t < 3
+            invariant t <= 3
+            decreases 3 - t
+        {
+            let backwards = (t == 1) != reverse;
+            let at = 8 * t + (if backwards { 7 - c } else { c });
+            let v = data[at];
+            if v[0] != 17
+                || v[1] != keys
+                || v[2] != arm
+                || v[3] != passes
+                || v[4] > 1000000
+                || v[5] != (v[4] * 1000000 + count / 2) / count
+                || v[7] != setup
+                || v[8] != 0
+                || v[9] != a[5]
+                || ((copy || t != 0) && v[6] != previous) {
+                return 21;
+            }
+            let minimum = if c < 4 { 100000u64 } else { 3200000u64 };
+            if ready {
+                let want = if c < 4 { 256u64 } else { 328u64 };
+                if v[6] != want {
+                    return 26;
+                }
+            } else if tiles {
+                // Check block visits and chain candidates for both layouts.
+                let want = if c < 4 { 256u64 } else if linked { 635u64 } else { 197712u64 };
+                if v[6] != want {
+                    return 25;
+                }
+            } else if fused && !linked && c < 4 {
+                if v[6] != 0 {
+                    return 22;
+                }
+            } else if linked || retained {
+                let least = if fused && !linked { 31u64 } else { keys };
+                if v[6] < least || v[6] > minimum {
+                    return 22;
+                }
+            } else {
+                let maximum = if c < 4 { 100512u64 } else { 3216384u64 };
+                if v[6] < minimum || v[6] > maximum || (v[6] - minimum) % 512 != 0 {
+                    return 23;
+                }
+            }
+            previous = v[6];
+            insert(&mut elapsed, t, (v[4] * 1000000 + passes / 2) / passes);
+            insert(&mut cpu, t, (user[at] *% 10000000 +% passes / 2) / passes);
+            t = t + 1;
+        }
+        table[c] = [keys, arm, previous, setup, median(&elapsed, 3), median(&cpu, 3)];
+        c = c + 1;
+    }
+    // Both executions must use the identical chains after request one.
+    if fused && table[4][2] +% table[2][2] != table[6][2] {
+        return 24;
+    }
+    print_str("queries,arm,rows,setup_rows,median_elapsed_ns,median_user_ns");
+    println();
+    let mut i = 0usize;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        let mut j = 0usize;
+        while j < 6
+            invariant j <= 6
+            decreases 6 - j
+        {
+            if j > 0 {
+                print_str(",");
+            }
+            print_uint(table[i][j]);
+            j = j + 1;
+        }
+        println();
+        i = i + 1;
+    }
+    0
+}
+
+// pointreport results.csv [audit.csv] for all six horizons and both
+// consumers. Use pointreport sweep.csv audit.csv s for three rotations.
+// Use pointreport two.csv main-audit.csv 2 for two distinct random keys.
+// Use pointreport long.csv audit.csv d long.time for 32-key diagnostics.
+// Use pointreport cold.csv audit.csv o cold.time for first-call costs.
+// Use pointreport small.csv small-audit.csv f small.time for 16 slots.
+// Use c and C for scan and link runs beginning in forward and reverse order.
+// Use p and P for the corresponding tag and direct bucket runs.
+// Use a and A to compare adaptive lookup with direct buckets.
+// Use b and B to compare collecting the first bitmap during and after insertion.
+// Use t and T for in-place block masks versus promotion to linked lists.
+// Use r and R for read-only probes versus the original low tags.
+fn main() -> u8
+    uses io, fs, env
+{
+    let mut flag = [0u8; 4];
+    let size = os_arg(3, &mut flag);
+    if size > 0 {
+        if size == 1 && (flag[0] == 99 || flag[0] == 67) {
+            return column_report(flag[0] == 67, 0);
+        }
+        if size == 1 && (flag[0] == 112 || flag[0] == 80) {
+            return column_report(flag[0] == 80, 1);
+        }
+        if size == 1 && (flag[0] == 97 || flag[0] == 65) {
+            return column_report(flag[0] == 65, 2);
+        }
+        if size == 1 && (flag[0] == 98 || flag[0] == 66) {
+            return column_report(flag[0] == 66, 3);
+        }
+        if size == 1 && (flag[0] == 114 || flag[0] == 82) {
+            return column_report(flag[0] == 82, 5);
+        }
+        if size == 1 && (flag[0] == 116 || flag[0] == 84) {
+            return column_report(flag[0] == 84, 4);
+        }
+        if size == 1 && (flag[0] == 111 || flag[0] == 102) {
+            return opening(flag[0] == 102);
+        }
+        if size == 1 && flag[0] == 100 {
+            return diagnostic();
+        }
+        if size == 1 && flag[0] == 50 {
+            return two_keys();
+        }
+        if size != 1 || flag[0] != 115 {
+            return 8;
+        }
+        return rotations();
+    }
+    let mut results = [[0u64; 12]; 1728];
+    let mut audit = [[0u64; 12]; 12];
+    let n = read_csv(
+        1,
+        11,
+        b"scenario,horizon,consumer,trial,arm,passes,ms,mean_ns,rows,build_rows,postings,digest\n",
+        &mut results,
+    );
+    let trials = n / 72;
+    if n % 72 != 0 || trials < 1 || trials > 24 {
+        return 1;
+    }
+    let mut path = [0u8; 4096];
+    let len = os_arg(2, &mut path);
+    if len > 0 {
+        let m = read_csv(
+            2,
+            6,
+            b"scenario,horizon,hits,rows,build_rows,rolling_digest,lanes_digest\n",
+            &mut audit,
+        );
+        if m != 12 {
+            return 2;
+        }
+    }
+    let horizons = [1u64, 8, 32, 128, 512, 2048];
+    let mut table = [[0u64; 16]; 24];
+    let mut base = 0usize;
+    let mut g = 0usize;
+    while g < 24
+        invariant g <= 24 && base <= 1728
+        decreases 24 - g
+    {
+        let end = base + 3 * trials;
+        if base > 1725 || end > n || end > 1728 {
+            return 3;
+        }
+        let mode = g % 2;
+        let mut row = [0u64; 16];
+        row[0] = if g < 12 { 0u64 } else { 17u64 };
+        row[1] = horizons[(g / 2) % 6];
+        row[2] = mode as u64;
+        row[3] = trials as u64;
+        // Trial zero always uses 3,4,8. Check these references against
+        // every pass group, both consumers and the optional full scan.
+        let first = results[base];
+        let online = results[base + 2];
+        row[11] = online[8];
+        row[12] = online[9];
+        row[13] = row[11] +% row[12];
+        row[14] = first[10];
+        row[15] = first[11];
+        if row[11] > row[1] *% 100000
+            || row[12] > row[1] *% 400192
+            || row[14] > row[1] *% 100000
+            || (row[0] == 17 && row[14] != row[1]) {
+            return 4;
+        }
+        if mode == 1 && g > 0 {
+            let prior = table[g - 1];
+            if row[11] != prior[11] || row[12] != prior[12] || row[14] != prior[14] {
+                return 5;
+            }
+        }
+        if len > 0 {
+            let a = audit[g / 2];
+            if row[0] != a[0]
+                || row[1] != a[1]
+                || row[14] != a[2]
+                || row[11] != a[3]
+                || row[12] != a[4]
+                || row[15] != a[5 + mode] {
+                return 6;
+            }
+        }
+        let ok = score(&results[base..end], trials, &mut row, false);
+        if !ok {
+            return 7;
+        }
+        table[g] = row;
+        base = end;
+        g = g + 1;
+    }
+    emit(&table);
+    0
+}
+
+fn emit(table: &[[u64; 16]])
+    uses io
+{
+    print_str(
+        "scenario,horizon,consumer,trials,online_ns,bitmap_ns,driver_ns,paired_best_ns,wins,losses,ties,rows,build_rows,total_rows,postings,digest",
+    );
+    println();
+    let mut i = 0usize;
+    while i < table.len()
+        invariant i <= table.len()
+        decreases table.len() - i
+    {
+        let mut j = 0usize;
+        while j < 16
+            invariant j <= 16
+            decreases 16 - j
+        {
+            if j > 0 {
+                print_str(",");
+            }
+            print_uint(table[i][j]);
+            j = j + 1;
+        }
+        println();
+        i = i + 1;
+    }
+}

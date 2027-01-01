@@ -56,7 +56,9 @@ fn mutation_quote_is_its_exact_command_within_the_request_envelope() {
             .upsert("docs", "a", json!({"envelope": "A".repeat(6000)}))
             .upsert("docs", "b", json!({"state": "begun"})),
     );
-    let quoted = command_payload_quote(&context, &operation, &state.limits).unwrap();
+    let quoted = command_payload_quote(&context, &operation, &state.limits)
+        .unwrap()
+        .payload_bytes;
     assert_eq!(quoted, preflight_command_len(&context, &operation).unwrap());
     let input =
         proposal_input::OperationInput::ordinary(operation.clone()).into_command(context.clone());
@@ -66,7 +68,9 @@ fn mutation_quote_is_its_exact_command_within_the_request_envelope() {
     let mut lowered = state.limits.clone();
     lowered.max_batch_bytes = 1024;
     assert_eq!(
-        command_payload_quote(&context, &operation, &lowered).unwrap(),
+        command_payload_quote(&context, &operation, &lowered)
+            .unwrap()
+            .payload_bytes,
         quoted
     );
     assert!(quoted < (8 << 20) / 1000);
@@ -77,10 +81,66 @@ fn mutation_quote_is_its_exact_command_within_the_request_envelope() {
         "a",
         json!({"envelope": "A".repeat(9 << 20)}),
     ));
+    let quote = command_payload_quote(&context, &oversized, &state.limits).unwrap();
+    assert_eq!(quote.payload_bytes, 8 << 20);
+    let uncapped = quote.preflight_bytes.unwrap();
     assert_eq!(
-        command_payload_quote(&context, &oversized, &state.limits).unwrap(),
-        8 << 20
+        uncapped,
+        preflight_command_len(&context, &oversized).unwrap()
     );
+    assert!(uncapped > quote.payload_bytes + (64 << 10));
+}
+
+#[test]
+fn mutation_preflight_matches_wire_for_every_timestamp_width_and_fallback() {
+    let (state, mut context) = merge_patch_workspace_fixture();
+    context.request_id = "Ω\n\t\\\"".into();
+    let operation = Operation::Mutate(
+        MutationBatch::with_key("identity")
+            .insert("docs", "abc", json!({"payload": ["\\\"", "🦀", 0, null]}))
+            .patch("docs", "xyz", json!({"value": true})),
+    );
+    let quote = command_payload_quote(&context, &operation, &state.limits).unwrap();
+    let max_bytes = quote.preflight_bytes.unwrap();
+    let mut input = proposal_input::OperationInput::ordinary(operation).into_command(context);
+    assert_eq!(proposal_input_len(&input.command).unwrap(), max_bytes);
+    // A group falling back to sequential admission may restamp the same
+    // command again, in either direction, without changing its original bound.
+    for timestamp in [u64::MAX, 0, 9, 10]
+        .into_iter()
+        .chain((1..=19).map(|n| 10_u64.pow(n)))
+    {
+        input.command.timestamp_ms = timestamp;
+        let encoded = encode_proposal_input(&input.command, max_bytes).unwrap();
+        assert_eq!(encoded.len(), encoded.capacity());
+        assert_eq!(encoded, serde_json::to_vec(&input.command).unwrap());
+    }
+    assert!(encode_proposal_input(&input.command, max_bytes - 1).is_err());
+    assert!(encode_proposal_input(&input.command, max_bytes + 1).is_err());
+}
+
+#[tokio::test]
+async fn mutation_publication_reuses_wire_bytes_without_charging_a_replica_for_a_journal() {
+    let fixture = CredentialFixture::new().await;
+    let command = Command {
+        context: fixture.context.clone(),
+        operation: Operation::Mutate(credential_batch("quote")),
+        timestamp_ms: 10,
+    };
+    let bytes = serde_json::to_vec(&command).unwrap().len();
+    let engine = fixture.db.engine();
+    let (local, with_journal) = engine
+        .quote_command_publication(&command, bytes, true)
+        .unwrap();
+    let (replicated, without_journal) = engine
+        .quote_command_publication(&command, bytes, false)
+        .unwrap();
+    assert!(local && !replicated);
+    assert_eq!(
+        with_journal - without_journal,
+        2 * bytes as u64 + (256 << 10)
+    );
+    fixture.close().await;
 }
 
 #[test]
@@ -498,4 +558,8 @@ async fn retirement_workspace_rejection_is_definite_and_does_not_poison_custody(
         .await
         .unwrap();
     fixture.close().await;
+}
+
+mod proposal_paths {
+    include!("proposal_path_tests.rs");
 }

@@ -1,4 +1,5 @@
 include!("api_private_evidence_retry_tests.rs");
+include!("api_exhausted_quota_tests.rs");
 
 struct PrivateEvidenceTransportFixture {
     fixture: Fixture,
@@ -63,7 +64,7 @@ async fn private_evidence_transport_fixture_with_admission(
         rcgen::KeyUsagePurpose::KeyCertSign,
         rcgen::KeyUsagePurpose::DigitalSignature,
     ];
-    let key = rcgen::KeyPair::generate().unwrap();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
     let certificate = ca.self_signed(&key).unwrap();
     let issuer = rcgen::Issuer::new(ca, key);
     let identity = || {
@@ -73,7 +74,7 @@ async fn private_evidence_transport_fixture_with_admission(
             rcgen::ExtendedKeyUsagePurpose::ServerAuth,
         ];
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-        let key = rcgen::KeyPair::generate().unwrap();
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ML_DSA_65).unwrap();
         let certificate = params.signed_by(&key, &issuer).unwrap();
         (certificate.pem(), key.serialize_pem())
     };
@@ -457,7 +458,7 @@ impl kasumi_private_evidence::CustodyBackend for RecordingPrivateEvidenceBackend
         collection: &str,
         ids: &[String],
         timeout: std::time::Duration,
-    ) -> anyhow::Result<Vec<Option<kasumi_types::Document>>> {
+    ) -> anyhow::Result<kasumi_private_evidence::CustodySnapshot> {
         let deadline = tokio::time::Instant::now() + timeout;
         self.reads += 1;
         let mut attempt = 0;

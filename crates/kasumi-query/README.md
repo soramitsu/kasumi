@@ -77,8 +77,11 @@ only possible group's count is the number of matching IDs.
 
 `execute_page` copies only the first page: at most `limit` rows and
 `max_result_bytes`. A row that cannot fit alone returns `RESOURCE_EXHAUSTED`;
-select fewer fields or increase the byte limit. Ordering reads sort keys, never
-whole bodies, and unsorted queries do not read the rows after the page at all.
+select fewer fields or increase the byte limit. Unsorted queries can page
+directly in ID order. For a broad query sorted on one indexed scalar, the
+planner can walk the index in result order without reading documents for
+their sort keys. Descending sorts still break ties by ascending ID. More
+selective and multi-field sorts read the matching documents' sort keys.
 The caller receives those remaining rows in result order (the engine pins them
 for its cursor) and `copy_page` later copies each continuation page from them.
 `execute` is the complete form for embedded use: every row, bounded by

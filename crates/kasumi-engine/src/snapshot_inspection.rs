@@ -1,6 +1,9 @@
 //! Fixed-size framing and JSON-work inspection across arbitrary input boundaries.
 //! Semantic decoding independently checks every kind against the authenticated image.
-use super::{MAGIC, StreamSummary, authenticated_summary, record_work::Meter};
+use super::{
+    MAGIC, StreamSummary, authenticated_summary, document_admission::CollectionTail,
+    record_work::Meter,
+};
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 use std::io::{ErrorKind, Read};
@@ -23,6 +26,7 @@ pub(crate) struct StreamInspector {
     kind: u8,
     hash: Sha256,
     work: Meter,
+    collection: CollectionTail,
     summary: StreamSummary,
 }
 
@@ -35,6 +39,7 @@ impl StreamInspector {
             kind: 0,
             hash: Sha256::new(),
             work: Meter::default(),
+            collection: CollectionTail::default(),
             summary: StreamSummary::empty(),
         }
     }
@@ -63,9 +68,15 @@ impl StreamInspector {
             if let Field::Payload(remaining) = self.field {
                 self.hash.update(part);
                 self.work.consume(part)?;
+                if self.kind == 2 {
+                    self.collection.push(part);
+                }
                 self.field = if part.len() == remaining {
                     let work = std::mem::take(&mut self.work).finish()?;
                     self.summary.record_work(self.kind, work)?;
+                    if self.kind == 2 && std::mem::take(&mut self.collection).unindexed() {
+                        self.summary.unindexed_collection()?;
+                    }
                     Field::Length
                 } else {
                     Field::Payload(remaining - part.len())

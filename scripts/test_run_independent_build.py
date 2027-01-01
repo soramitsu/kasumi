@@ -293,6 +293,14 @@ class IndependentBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "selected attempt failed"):
             self.transport({"independent-failed/" + producer.RECORD: "independent-build"})
 
+    def test_unexpected_output_fails_but_keeps_later_valid_binaries(self):
+        self.mode(binaries=["other", "kasumid", "kasumid", "kasumictl"])
+        summary = self.build("independent-unexpected")
+        self.assertEqual(summary["status"], "failed")
+        self.assertEqual(summary["error"].count("unexpected executable"), 2)
+        outcome, _, _ = self.outcome("independent-unexpected")
+        self.assertEqual({item["id"] for item in outcome["products"]}, {"kasumid", "kasumictl"})
+
     def test_fixture_capabilities_fail_the_original_attempt(self):
         self.mode(dependency_features=["std", "test-utils"])
         summary = self.build("independent-fixture")

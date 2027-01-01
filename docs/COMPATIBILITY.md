@@ -35,11 +35,33 @@ published manifests, so a deployed store needs no migration and a build
 without the collector opens a store that has it. Body and blob rows keep
 their keys and bytes.
 
+Raft snapshot transfers retain the existing `KASUMIS3` framing, encrypted
+chunk keys and published manifest format. A receiving replica can store
+an unpublished prefix in `raft.snapshot` under `receive/` followed by one
+binary slot byte. This private marker uses the existing manifest encoding.
+The receiving build removes abandoned prefixes during recovery. An older
+build does not select or reclaim these private prefixes. Before a planned
+rollback, drain all transfers and restart with the receiving build after any
+interruption so it can finish cleanup. The marker never serves as evidence
+of an installed snapshot.
+
 Each `kasumi-server` test serves a copy with the current runtime, compares
 every answer with what the writing build recorded, then writes, snapshots,
 runs a compaction cycle, stops, checks the root, envelope and directory bytes
 it left and reopens. Not covered: a restore of a deployed backup, staged
 transactions, lifecycle and retirement records, and replicated groups.
+
+Persisted format compatibility does not qualify an old TLS identity. A
+classical CA, listener certificate or client certificate cannot authenticate
+a Kasumi connection in this version. See the [migration requirements and
+rollback limits](post-quantum.md#upgrade) before changing a deployed installation.
+
+On 2026-12-26 the [macOS arm64 rehearsals](post-quantum.md#rehearsal)
+used test installations from `a9b35efb`. The standalone installation
+preserved 32 documents across CA replacement and rollback. An existing
+ML-DSA-65 cluster verified backups from both versions after rollback from
+`ad6c9e31`. Neither run used a deployed BOI backup. A separate ECDSA cluster
+could not be upgraded by replacing its certificates and configured pins.
 
 ### Filesystem backup-session terminals
 
@@ -52,7 +74,34 @@ the rename can see either the full record or its exact compact length.
 A later write in the same session authenticates any full v2 record before
 reclaiming its padding. A session with a v1 intent can publish a v2 outcome.
 
+## Release binary checks
+
+On 2026-12-27 (JST), `68ddd81d` passed the [standalone and replicated
+rehearsals](post-quantum.md#rehearsal) on macOS arm64. Two Linux arm64
+builds produced identical server, authority and CLI binaries. The
+[Linux standalone checks](post-quantum.md#platforms-and-builds) passed
+on arm64 and under x86-64 emulation, including a restart and verification
+of a local filesystem backup. Native x86-64 operation and cloud S3 backup
+and restore remain unverified.
+
+The macOS arm64 functional gate on `3515ad02` passed all 22 steps,
+including 4,731 workspace tests (200 ignored), 28 documentation tests
+and strict Clippy. The workspace count excludes six helper invocations.
+The three production binaries matched those from the `68ddd81d`
+rehearsals byte for byte. The changes since those builds were confined
+to tests and documentation.
+
 ## Service compatibility evidence
+
+Outbound HTTPS to Transit, S3 and OAuth JWKS requires [TLS 1.3 with
+`X25519MLKEM768`](operations.md#tls-compatibility) and AES-256-GCM or
+ChaCha20-Poly1305. These providers may use classical certificates and
+handshake signatures. Kasumi listeners require ML-DSA-65.
+
+The September 2026 runs predate the hybrid requirement. The December 15 and 23 runs
+used an earlier hybrid-only client before Kasumi required ML-DSA-65.
+Repeat the checks with the deployed provider, any TLS terminator and the
+candidate binaries.
 
 ### OpenBao Transit
 
@@ -62,6 +111,28 @@ Darwin ARM64. The downloaded archive SHA-256 was
 `4e495376174accc0e014d31e9901f518a974f966850c839f626347eaac05fd52`.
 This verifies the adapter against an actual server. That run used OpenBao's development mode, as described in its
 [installation documentation](https://openbao.org/docs/install/).
+
+On 2026-12-15 the `openbao_live` test passed again on Darwin ARM64 with
+the same verified archive and the hybrid-only TLS client. This local run used
+the unoptimized Cargo development profile and covered a service restart,
+key rotation, backup decryption and revocation on loopback. Release
+qualification on the selected hosts remains separate.
+
+On 2026-12-23 it passed again after the test gained an RSA-2048 Transit key.
+OpenBao issued a data key under that key, and Kasumi refused it because
+[its wrap is not post-quantum](post-quantum.md#data-at-rest).
+
+The same release also served Transit to six Kasumi processes through a
+[three-voter upgrade, key rotation and rollback](post-quantum.md#rehearsal) on
+that day.
+
+On 2026-12-26 OpenBao 2.6.2 served Transit during the six-process
+ML-DSA-65 rehearsal with `ad6c9e31`. The separate `openbao_live` test
+passed on macOS arm64 with the all-features test binary from `cf790d11`.
+It used an isolated loopback server. On 2026-12-27 the same test passed
+with the `68ddd81d` all-features binary. The replicated rehearsal also
+used OpenBao Transit during the upgrade, rotation and rollback. The
+`3515ad02` test binary also passed `openbao_live` on the same host.
 
 ```sh
 bao_binary="$(python3 scripts/fetch_openbao.py)"
@@ -97,6 +168,11 @@ create-only overwrite rejection, wrong credentials, untrusted TLS certificates,
 missing objects and bounded downloads. The temporary local container is capped
 at 512 MiB and one CPU and is removed afterward. That run used tmpfs and establishes
 protocol interoperability, not a remote storage service's durability.
+
+On 2026-12-23 the same test passed with the hybrid-only client and the same
+pinned digest on Linux ARM64. OpenSSL also negotiated `X25519MLKEM768` with
+that server. Docker Hub no longer offers the image, so this run used a mirror
+whose content matched the pinned digest.
 
 Use the explicit local Docker socket/config and pinned-image instructions in
 [the storage README](../crates/kasumi-store/README.md#actual-s3-interoperability):

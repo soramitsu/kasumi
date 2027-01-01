@@ -1,0 +1,13 @@
+// A failure to construct either representation requests fallback (0).
+// Successful calls return the chosen arm, 5 for fixed and 6 for adaptive.
+pub fn fit(rows: &[[u32; 4]], tail: &[[u32; 4]], n: usize, out: &mut [[u32; 10]]) -> u8
+    ensures result == 0 || result == 5 || result == 6
+    ensures out.len() == 0 || out.len() > 128 ==> result == 0;
+
+example fit(
+    [[2, 3, 4, 5]],
+    [],
+    2,
+    [[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]] => [[0, 1, 2, 2, 3, 3, 4, 4, 5, 5]],
+) == 5;
+example fit([[2, 3, 4, 5]], [], 2, [] => []) != 5;

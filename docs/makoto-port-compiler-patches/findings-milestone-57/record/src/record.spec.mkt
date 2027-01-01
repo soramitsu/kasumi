@@ -1,0 +1,25 @@
+//! Reads of a record whose place is bounded by a division.
+
+/// Combines the seven words of record `at`, or gives 0 for an invalid place.
+pub fn divided(words: &[u64], count: u64, at: u64) -> u64
+    ensures at >= count ==> result == 0;
+
+example divided([1, 2, 4, 8, 16, 32, 64], 1, 0) == 127;
+example divided([1], 1, 0) == 0;
+example divided([1, 2, 4, 8, 16, 32, 64], 1, 1) forbids 1;
+
+/// As `divided`.
+pub fn tested(words: &[u64], count: u64, at: u64) -> u64
+    ensures at >= count ==> result == 0;
+
+example tested([1, 2, 4, 8, 16, 32, 64], 1, 0) == 127;
+example tested([1], 1, 0) == 0;
+example tested([1, 2, 4, 8, 16, 32, 64], 1, 1) forbids 1;
+
+/// As `divided`.
+pub fn narrowed(words: &[u64], count: u64, at: u64) -> u64
+    ensures at >= count ==> result == 0;
+
+example narrowed([1, 2, 4, 8, 16, 32, 64], 1, 0) == 127;
+example narrowed([1], 1, 0) == 0;
+example narrowed([1, 2, 4, 8, 16, 32, 64], 1, 1) forbids 1;

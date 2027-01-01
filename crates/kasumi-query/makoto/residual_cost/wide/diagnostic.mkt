@@ -1,0 +1,30 @@
+    // Retain primary sample counts. Method 4 now holds the original
+    // sampled bitmap challenger for a direct comparison on these clocks.
+    let primary = priced;
+    priced = work;
+    independent = work;
+    census = work;
+    if n >= 2 && expand_search(n, info[5]) {
+        let estimates = price_all(
+            &rows,
+            &tail,
+            &a,
+            &b,
+            &models,
+            &fixed,
+            &tree,
+            n,
+            q,
+            cuts,
+            info,
+            0,
+        );
+        let alt = price_all(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, cuts, info, 1);
+        let all = price_all(&rows, &tail, &a, &b, &models, &fixed, &tree, n, q, cuts, info, 2);
+        if estimates[3] == 0 || alt[3] != estimates[3] || all[3] != estimates[3] {
+            return false;
+        }
+        priced = ranked_choice(estimates, work);
+        independent = ranked_choice(alt, work);
+        census = ranked_choice(all, work);
+    }

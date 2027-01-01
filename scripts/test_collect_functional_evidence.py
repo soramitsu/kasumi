@@ -256,6 +256,21 @@ class CollectorTests(unittest.TestCase):
                 collector.collect(**args)
         self.assertFalse((args["output"] / "receipt.json").exists())
 
+    def test_receipt_publication_failure_preserves_existing_files(self):
+        path = self.root / "receipt.json"
+        pending = self.root / "receipt.json.pending"
+        path.write_bytes(b"existing receipt")
+        pending.write_bytes(b"another collector")
+        with self.assertRaises(FileExistsError):
+            collector.publish_receipt(path, {})
+        self.assertEqual(pending.read_bytes(), b"another collector")
+        pending.unlink()
+        with patch.object(Path, "replace", side_effect=OSError("rename failed")):
+            with self.assertRaisesRegex(OSError, "rename failed"):
+                collector.publish_receipt(path, {})
+        self.assertFalse(pending.exists())
+        self.assertEqual(path.read_bytes(), b"existing receipt")
+
     def test_failed_final_receipt_readback_removes_success_marker(self):
         archive, archive_sha, manifest_sha = self.transport()
         args = self.expected(archive, archive_sha, manifest_sha, self.root / "receipt-changed")

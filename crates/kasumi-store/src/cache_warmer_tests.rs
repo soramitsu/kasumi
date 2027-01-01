@@ -1872,11 +1872,9 @@ async fn worker_leaves_a_slow_disk_to_foreground_operations_during_a_compaction_
     assert!(paced.worker_share() <= 0.4, "{paced:?}");
     // So the foreground kept at least three fifths of the database's time,
     // and used it: the reader completed reads at least half again as fast as
-    // with the unpaced worker. In both runs a read waits only while the KV
-    // core lock is held, by a step of the worker or by the staging of the
-    // other tenant's commit, so its rate follows the share of time that lock
-    // is free: about twice to two and a half times that of the unpaced run,
-    // with room left for a loaded machine.
+    // with the unpaced worker. In both runs the worker's steps and commit
+    // preflight and adoption can hold the KV state lock. The other tenant's
+    // private log and directory I/O can overlap reads in either run.
     assert!(paced.reads > 0 && paced.writes > 0, "{paced:?}");
     assert!(
         paced.reads_per_second() >= control.reads_per_second() * 1.5,

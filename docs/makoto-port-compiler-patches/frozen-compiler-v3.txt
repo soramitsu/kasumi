@@ -1,0 +1,43 @@
+FROZEN COMPILER OF THE PORT since 2026-12-23 19:26 JST (established by the coordinator)
+
+Binaries (scratch, not durable): /private/tmp/claude-501/s/929253801893/scratchpad/compiler/v3/kamotsu and makotoc
+CANDIDATE, not the installed toolchain. Release build of the Makoto checkout
+Base     2388a218ee3be01b468c52d540774907f81b65347ef284300b29c8516c4f9e49 (branch std-uint-and-bigint)
+Patches  in order:
+93b7a70d6d5df09145b427bd014813ba28640efc647633b35aadbc00b2b221b1  /Users/mtakemiya/dev/kasumi/docs/makoto-port-compiler-patches/patches/range-order/0004-order-two-byte-ranges-with-memcmp.patch
+9f250c427421ed9b67c3cc9e57eb385cf24476e84e28f04e5cffaf54f15df5f3  /Users/mtakemiya/dev/kasumi/docs/makoto-port-compiler-patches/patches/range-order/0005-compare-sixteen-bytes-inline.patch
+0004 is accepted and held. 0005 was under independent review when this was built.
+Tree     /private/tmp/claude-501/s/929253801893/scratchpad/compiler/src-cand
+Command  CARGO_TARGET_DIR=/private/tmp/claude-501/s/929253801893/scratchpad/compiler/target-src-cand-release cargo build --release --locked --offline -p kamotsu -p makotoc
+Tools    rustc 1.95.0 (59807616e 2026-04-14), cargo 1.95.0 (f2d3ce0bd 2026-03-21), Apple clang version 21.0.0 (clang-2100.4.1.1)
+Built    Wed Dec 23 16:51:31 JST 2026
+f3491b6f98eac45eea22018040897accb6272097fa9f4104bbfb2bd9c1027bf8  kamotsu
+688007d12fb985dee60c1d44e6ee90ef79cacbc358575c39eb0be767123d2d07  makotoc
+
+Source state it corresponds to: Makoto commit 2388a218 on std-uint-and-bigint plus, applied to the working tree UNCOMMITTED on 2026-12-23 19:25 JST:
+93b7a70d6d5df09145b427bd014813ba28640efc647633b35aadbc00b2b221b1  /Users/mtakemiya/dev/kasumi/docs/makoto-port-compiler-patches/patches/range-order/0004-order-two-byte-ranges-with-memcmp.patch
+9f250c427421ed9b67c3cc9e57eb385cf24476e84e28f04e5cffaf54f15df5f3  /Users/mtakemiya/dev/kasumi/docs/makoto-port-compiler-patches/patches/range-order/0005-compare-sixteen-bytes-inline.patch
+95118406b882725cf523e82a430c5c72b40cd7648d6aa82207d7c49af6d5e3f6  /Users/mtakemiya/dev/kasumi/docs/makoto-port-compiler-patches/review-0005/0005a-test-the-guards-of-an-inline-skip.patch
+0005a changes tests only (crates/kamotsu/tests/byte_order.rs, crates/makoto-cgen/src/emission_tests/stream_prefix.rs), so the v3 binaries, built without it, are the compiler of this state.
+
+Paths changed in the Makoto working tree (git status --short):
+ M crates/makoto-cgen/src/emission_tests.rs
+ M crates/makoto-cgen/src/emission_tests/stream_prefix.rs
+ M crates/makoto-cgen/src/rust_inline.rs
+ D crates/makoto-cgen/src/stream_order.rs.txt
+ M crates/makoto-cgen/src/stream_prefix.h
+ M crates/makoto-cgen/src/stream_prefix.rs
+ D crates/makoto-cgen/src/stream_same.rs.txt
+ M kotowari/05-toolchain.md
+?? crates/kamotsu/tests/byte_order.rs
+?? crates/makoto-cgen/src/emission_tests/ordered_ranges.rs
+?? crates/makoto-cgen/src/stream_first.rs.txt
+
+Qualification: qualification-2388a218.txt (86 kamotsu files, makoto-cgen, reproducers, regeneration dry run of 32 Kasumi packages).
+Review: review-0005/REVIEW.md (ACCEPT WITH CHANGES; the change is 0005a).
+Coordinator's run on HEAD + 0004 + 0005 + 0005a before applying (19:13-19:24, load 185-227): makoto-cgen 297 passed, 0 failed, 1 ignored; kamotsu byte_order 1 passed; byte_loops 1 passed. Log: /private/tmp/claude-501/s/929253801893/scratchpad/landing/logs/suite.log
+Every applied file was compared with the tested tree: identical.
+
+To rebuild if the scratch directory is gone: git archive 2388a218, apply 0004 then 0005 (and 0005a), cargo build --release --locked --offline -p kamotsu -p makotoc with a private CARGO_TARGET_DIR. Expect kamotsu f3491b6f..., makotoc 688007d1... only with the same toolchain (rustc 1.95.0, Apple clang 21.0.0).
+To undo the landing: git apply -R 0005a, then 0005, then 0004. Committing is the owner's decision.
+v3a (HEAD + 0004 only) emits byte-identical output for all 32 Kasumi packages.

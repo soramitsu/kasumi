@@ -4,6 +4,8 @@
 //! snapshot's objects in bounded batches. A reopening replica's own snapshot
 //! names objects its store already published: decoding compares each with
 //! that row and stages only an object the store lacks or holds otherwise.
+//! A large local bootstrap instead owns immutable indexed frames. A reopen
+//! may name those same bodies without restaging their manifests or chunks.
 use crate::{
     document_encoding::{self, BLOB_CHUNK_BYTES, BodyManifest},
     document_store::{
@@ -21,6 +23,12 @@ use kasumi_types::{
 };
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+
+#[path = "bootstrap_document_index.rs"]
+mod bootstrap_index;
+#[path = "document_install.rs"]
+mod install;
+pub(crate) use install::Install;
 
 const FLOOR: u64 = 64 << 10;
 /// Operations and copied object bytes in one restore correction batch: one
@@ -134,12 +142,22 @@ pub(crate) fn workspace(maximum_record_bytes: u64, maximum_record_work: u64) -> 
 
 struct TableBacking {
     bodies: EncryptedTable,
-    blobs: EncryptedTable,
+    // Position indexes borrow authenticated frames. Only object staging
+    // needs a second native database for the detached proof chunks.
+    blobs: Option<EncryptedTable>,
+}
+impl TableBacking {
+    fn blobs(&self) -> Result<&EncryptedTable> {
+        self.blobs.as_ref().context("proof blob table absent")
+    }
 }
 struct Tables {
     // Empty authenticated snapshots need scope ownership, not two native
     // databases. A builder always installs both tables before accepting rows.
     backing: Option<TableBacking>,
+    // Standalone bootstraps and pinned installs can read verified frames.
+    // Only the former can bind an index to a permanent selection.
+    index: Option<bootstrap_index::Index>,
     disk: Arc<ScratchDisk>,
     scope: Scope,
     // LAST: table handles and their backing retire before this owner's credit.
@@ -178,8 +196,10 @@ struct Names {
     all: Vec<[u8; 32]>,
     staged: Vec<[u8; 32]>,
     limit: usize,
-    // Once the resident prefix is sealed, count distinct keys in the private
-    // table. Its 32-byte membership keys and 64-byte object keys are disjoint.
+    // Native and borrowed names may share the private body table. Their
+    // 32- and 33-byte membership keys are disjoint from 64-byte objects.
+    bootstrap: bool,
+    // Once the resident prefix is sealed, count distinct keys on disk.
     spill: Option<NameCounts>,
     // LAST: the buffers retire before the credit that admitted them.
     grant: Option<DiskMemoryLease>,
@@ -198,6 +218,19 @@ impl Names {
         }
     }
 
+    fn with_key<T>(
+        &self,
+        digest: &[u8; 32],
+        use_key: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<T> {
+        if !self.bootstrap {
+            return use_key(digest);
+        }
+        let mut key = [0; 33];
+        key[1..].copy_from_slice(digest);
+        use_key(&key)
+    }
+
     fn record(
         &mut self,
         table: &EncryptedTable,
@@ -213,7 +246,9 @@ impl Names {
             self.seal();
             self.spill = Some(NameCounts::default());
         }
-        if self.all.binary_search(&digest).is_err() && batch.put_name(table, digest, staged)? {
+        if self.all.binary_search(&digest).is_err()
+            && self.with_key(&digest, |key| batch.put_name(table, key, staged))?
+        {
             let counts = self.spill.as_mut().expect("sealed name prefix");
             let count = if staged {
                 &mut counts.staged
@@ -288,8 +323,7 @@ impl Names {
         if self.spill.is_none() {
             return Ok(None);
         }
-        table
-            .get(digest)?
+        self.with_key(digest, |key| table.get(key))?
             .map(|value| name_marker(value.as_bytes()))
             .transpose()
     }
@@ -308,6 +342,14 @@ struct Published {
     store: Arc<TenantStore>,
     bodies: Names,
     blobs: Names,
+    bootstrap: Option<BorrowedBootstrap>,
+}
+/// Only addresses actually named in the reopened snapshot may read through
+/// this older selection during validation. The source index itself outlives
+/// publication, while this subset and its old reader retire with staging.
+struct BorrowedBootstrap {
+    owner: Arc<BootstrapDocuments>,
+    names: Names,
 }
 impl Published {
     fn names(&self, body: bool) -> &Names {
@@ -357,6 +399,9 @@ impl Comparing {
         view.close()?;
         published.bodies.seal();
         published.blobs.seal();
+        if let Some(bootstrap) = &mut published.bootstrap {
+            bootstrap.names.seal();
+        }
         Ok(published)
     }
 }
@@ -397,6 +442,7 @@ fn visit_objects(
     table.visit(|key, value| match key.len() {
         64 => visit(key, value),
         32 => name_marker(value).map(|_| ()),
+        33 if key[0] == 0 && value == [0] => Ok(()),
         _ => anyhow::bail!("invalid private document key width"),
     })
 }
@@ -422,11 +468,11 @@ impl ObjectBatch {
             bytes: 0,
         }
     }
-    fn put_name(&mut self, table: &EncryptedTable, digest: [u8; 32], staged: bool) -> Result<bool> {
+    fn put_name(&mut self, table: &EncryptedTable, key: &[u8], staged: bool) -> Result<bool> {
         if self
             .batch
             .as_ref()
-            .is_some_and(|batch| !batch.has_capacity_for(33))
+            .is_some_and(|batch| !batch.has_capacity_for(key.len() + 1))
         {
             self.flush()?;
         }
@@ -436,7 +482,7 @@ impl ObjectBatch {
         self.batch
             .as_mut()
             .expect("opened name batch")
-            .insert_content(&digest, &[u8::from(staged)])
+            .insert_content(key, &[u8::from(staged)])
     }
     fn put(
         &mut self,
@@ -541,13 +587,24 @@ impl ObjectBatch {
 }
 
 impl Builder {
-    /// `max_table_bytes` is each native table's physical cap. Both also consume
-    /// the exact installed ScratchDisk's aggregate space/memory governor.
+    #[cfg(test)]
     pub(crate) fn new(
         disk: &Arc<ScratchDisk>,
         max_table_bytes: u64,
         tenant: &str,
         incarnation: &str,
+    ) -> std::result::Result<Self, kasumi_store::ScratchOperationFailure> {
+        Self::for_snapshot(disk, max_table_bytes, tenant, incarnation, None)
+    }
+
+    /// `max_table_bytes` is each native table's physical cap. All tables also
+    /// consume the installed ScratchDisk's aggregate space/memory governor.
+    pub(crate) fn for_snapshot(
+        disk: &Arc<ScratchDisk>,
+        max_table_bytes: u64,
+        tenant: &str,
+        incarnation: &str,
+        indexed: Option<crate::snapshot_codec::IndexedRows<'_>>,
     ) -> std::result::Result<Self, kasumi_store::ScratchOperationFailure> {
         let scope = kasumi_store::ScratchOperationFailure::ordinary(|| {
             kasumi_types::validate_name(incarnation)?;
@@ -558,20 +615,33 @@ impl Builder {
         // headroom reserve after the enclosing restore has admitted its work.
         let metadata = disk.memory().clone().reserve_installed(FLOOR)?;
         let bodies = EncryptedTable::new(disk, max_table_bytes, disk.native_cache_config())?;
-        let blobs = EncryptedTable::new(disk, max_table_bytes, disk.native_cache_config())?;
-        Ok(Self {
+        let blobs = if indexed.is_none() {
+            Some(EncryptedTable::new(
+                disk,
+                max_table_bytes,
+                disk.native_cache_config(),
+            )?)
+        } else {
+            None
+        };
+        let mut builder = Self {
             bodies: ObjectBatch::new(),
             blobs: ObjectBatch::new(),
             has_bodies: false,
             tables: Arc::new(Tables {
                 backing: Some(TableBacking { bodies, blobs }),
+                index: None,
                 disk: disk.clone(),
                 scope,
                 _metadata: metadata,
             }),
             comparing: None,
             failed: false,
-        })
+        };
+        if let Some(rows) = indexed {
+            builder.index_frames(rows)?;
+        }
+        Ok(builder)
     }
 
     /// For a reopening replica's own snapshot only, before the first push:
@@ -584,20 +654,40 @@ impl Builder {
         store: &Arc<TenantStore>,
         tenant: &str,
         incarnation: &str,
+        bootstrap: Option<Arc<BootstrapDocuments>>,
     ) -> Result<()> {
         ensure!(
-            !self.failed && !self.has_bodies && self.comparing.is_none(),
+            !self.failed
+                && !self.has_bodies
+                && self.comparing.is_none()
+                && self.tables.index.is_none(),
             "document comparison must precede every object"
         );
         ensure!(
             store.tenant() == tenant && Scope::new(tenant, incarnation)? == self.tables.scope,
             "reopened document store scope differs"
         );
+        if let Some(owner) = &bootstrap {
+            ensure!(
+                owner.chunks.is_some()
+                    && owner.selected.belongs_to(store)
+                    && owner.bootstrap.tables.scope == self.tables.scope
+                    && Arc::ptr_eq(&owner.bootstrap.tables.disk, &self.tables.disk),
+                "reopened bootstrap belongs to another document source"
+            );
+        }
         self.comparing = Some(Comparing {
             published: Published {
                 store: store.clone(),
                 bodies: Names::new(RESIDENT_NAMES),
                 blobs: Names::new(RESIDENT_NAMES),
+                bootstrap: bootstrap.map(|owner| BorrowedBootstrap {
+                    owner,
+                    names: Names {
+                        bootstrap: true,
+                        ..Names::new(RESIDENT_NAMES)
+                    },
+                }),
             },
             view: store.read_view()?,
             recent: [None; RECENT],
@@ -615,6 +705,9 @@ impl Builder {
             .published;
         published.bodies.limit = limit;
         published.blobs.limit = limit;
+        if let Some(bootstrap) = &mut published.bootstrap {
+            bootstrap.names.limit = limit;
+        }
     }
 
     /// The caller already owns/admitted this single decoded snapshot record.
@@ -622,6 +715,10 @@ impl Builder {
     pub(crate) fn push(&mut self, document: &Document) -> Result<StoredDocument> {
         ensure!(!self.failed, "document restore builder previously failed");
         self.failed = true;
+        ensure!(
+            self.tables.index.is_none(),
+            "indexed document requires its original position"
+        );
         let measured = DocumentMeasurement::new(document)?;
         let limits = measured.limits();
         let work = measured.workspace()?;
@@ -631,6 +728,33 @@ impl Builder {
             .memory()
             .clone()
             .reserve_document_decode(work)?;
+        if let Some(bootstrap) = self
+            .comparing
+            .as_mut()
+            .and_then(|comparison| comparison.published.bootstrap.as_mut())
+        {
+            // Determine the complete canonical identity before emitting the
+            // first proof chunk. A miss follows ordinary native comparison
+            // below. A conflicting claim fails rather than skipping repair.
+            let descriptor = measured.indexed_descriptor()?;
+            if bootstrap.owner.bootstrap.contains(&descriptor)? {
+                let backing = self
+                    .tables
+                    .backing
+                    .as_ref()
+                    .context("builder tables absent")?;
+                bootstrap.names.record(
+                    &backing.bodies,
+                    &mut self.bodies,
+                    self.tables.disk.memory(),
+                    descriptor.body_object,
+                    false,
+                )?;
+                self.has_bodies = true;
+                self.failed = false;
+                return Ok(descriptor);
+            }
+        }
         let (manifest, wire) = document_encoding::encode_body(&document.body, limits, |object| {
             self.put(false, object)
         })?;
@@ -649,7 +773,7 @@ impl Builder {
         let (table, batch) = if body {
             (&backing.bodies, &mut self.bodies)
         } else {
-            (&backing.blobs, &mut self.blobs)
+            (backing.blobs()?, &mut self.blobs)
         };
         if let Some(comparing) = &mut self.comparing {
             if comparing.recent.contains(&Some((body, digest))) {
@@ -806,6 +930,7 @@ impl StagedDocuments {
         Ok(Self {
             tables: Arc::new(Tables {
                 backing: None,
+                index: None,
                 disk: disk.clone(),
                 scope,
                 _metadata: metadata,
@@ -821,6 +946,34 @@ impl StagedDocuments {
         self.published.is_some()
     }
 
+    /// Retain the immutable positional index only if this reopen used it.
+    /// Never pass a native comparison table or an old selection to a new
+    /// generation. Ordinary installs have no published bootstrap owner.
+    pub(crate) fn reopened_bootstrap(&self) -> Option<Self> {
+        let borrowed = self.published.as_ref()?.bootstrap.as_ref()?;
+        (borrowed.names.counts().held != 0).then(|| borrowed.owner.bootstrap.clone())
+    }
+
+    fn borrowed_owner(&self, descriptor: &StoredDocument) -> Result<Option<&BootstrapDocuments>> {
+        let Some(borrowed) = self.published.as_ref().and_then(|p| p.bootstrap.as_ref()) else {
+            return Ok(None);
+        };
+        let _lookup = self.read_grant(FLOOR)?;
+        let backing = self
+            .tables
+            .backing
+            .as_ref()
+            .context("reopen tables absent")?;
+        match borrowed
+            .names
+            .is_staged(&backing.bodies, &descriptor.body_object)?
+        {
+            Some(false) => Ok(Some(&borrowed.owner)),
+            Some(true) => anyhow::bail!("invalid borrowed bootstrap marker"),
+            None => Ok(None),
+        }
+    }
+
     /// One object this snapshot names: its staged copy, or the published row
     /// a reopened snapshot found with the same bytes. `None` if it names no
     /// such object. A published row is bounded by the object's own length.
@@ -832,7 +985,7 @@ impl StagedDocuments {
         let table = if body {
             &backing.bodies
         } else {
-            &backing.blobs
+            backing.blobs()?
         };
         if let Some(published) = &self.published {
             match published.names(body).is_staged(table, &digest)? {
@@ -867,6 +1020,16 @@ impl StagedDocuments {
         );
         if !self.has_bodies {
             return Ok(false);
+        }
+        if self.tables.index.is_some() {
+            return Ok(self.indexed_position(descriptor)?.is_some());
+        }
+        if let Some(owner) = self.borrowed_owner(descriptor)? {
+            ensure!(
+                owner.bootstrap.contains(descriptor)?,
+                "reopened bootstrap document disappeared"
+            );
+            return Ok(true);
         }
         let _lookup = self.read_grant(FLOOR)?;
         let Some(wire) = self.object(true, descriptor.body_object, expected)? else {
@@ -903,7 +1066,10 @@ impl StagedDocuments {
             ),
             (
                 BLOBS,
-                self.tables.backing.as_ref().map(|backing| &backing.blobs),
+                self.tables
+                    .backing
+                    .as_ref()
+                    .and_then(|backing| backing.blobs.as_ref()),
                 BLOB_CHUNK_BYTES,
             ),
         ]
@@ -915,6 +1081,10 @@ impl StagedDocuments {
     /// rows and keeps every row it does name, so a failure before publication
     /// leaves the previous snapshot whole.
     pub(crate) fn write_missing(&self, store: &Arc<TenantStore>) -> Result<()> {
+        ensure!(
+            self.tables.index.is_none(),
+            "bootstrap index is not object staging"
+        );
         for (namespace, table, _) in self.namespaces() {
             if let Some(table) = table {
                 Correction::new(store, self.tables.disk.memory(), namespace)
@@ -938,6 +1108,10 @@ impl StagedDocuments {
     /// captures the store: replay and later applies check object presence
     /// against that selection.
     pub(crate) fn reconcile(&self, store: &Arc<TenantStore>) -> Result<()> {
+        ensure!(
+            self.tables.index.is_none(),
+            "bootstrap index cannot reconcile object rows"
+        );
         self.clear_chunk_owners(store)?;
         if let Some(published) = &self.published {
             return self.reconcile_published(store, published);
@@ -987,9 +1161,10 @@ impl StagedDocuments {
         correction.flush()
     }
 
-    /// A reopened snapshot's reconciliation. Its store already holds every
-    /// object it names with the same bytes, except the objects decoding
-    /// staged: delete each row it does not name, then write the staged ones.
+    /// A reopened snapshot's reconciliation. Native names exclude all bodies
+    /// lent by immutable bootstrap frames. A shared proof is retained whenever
+    /// a native body still needs it. Delete rows outside this native set, then
+    /// write the corrections staged by decoding.
     /// A named row that changed since decoding fails instead of being kept.
     fn reconcile_published(&self, store: &Arc<TenantStore>, published: &Published) -> Result<()> {
         ensure!(
@@ -1047,7 +1222,7 @@ impl StagedDocuments {
             Ok(())
         })?;
         let mut blobs = 0u64;
-        visit_objects(&backing.blobs, |_, _| {
+        visit_objects(backing.blobs()?, |_, _| {
             blobs += 1;
             Ok(())
         })?;
@@ -1067,7 +1242,7 @@ impl StagedDocuments {
             Ok(())
         })?;
         let mut blobs = 0u64;
-        visit_objects(&backing.blobs, |_, value| {
+        visit_objects(backing.blobs()?, |_, value| {
             blobs = blobs
                 .checked_add(value.len() as u64)
                 .context("blob byte count overflow")?;
@@ -1084,7 +1259,7 @@ impl StagedDocuments {
             .as_ref()
             .context("staged fixture has no proof blob")?;
         let mut first = None;
-        visit_objects(&backing.blobs, |key, value| {
+        visit_objects(backing.blobs()?, |key, value| {
             if first.is_none() {
                 first = Some((key.to_vec(), value.to_vec()));
             }
@@ -1092,19 +1267,64 @@ impl StagedDocuments {
         })?;
         let (key, mut bytes) = first.context("staged fixture has no proof blob")?;
         bytes[0] ^= 1;
-        backing.blobs.set(&key, &bytes)
+        backing.blobs()?.set(&key, &bytes)
     }
 }
 
 /// A generation's two explicit immutable backing owners during bootstrap
-/// reconstruction. Authenticated bootstrap objects remain in encrypted scratch;
-/// later committed objects live in this exact selected native generation.
+/// reconstruction. Authenticated bootstrap objects live in encrypted scratch
+/// or immutable bootstrap rows. Later writes use this exact native selection.
 /// This never retries corruption against another source or opens latest state.
 pub(crate) struct BootstrapDocuments {
     bootstrap: StagedDocuments,
     selected: crate::document_store::SelectedDocuments,
+    // Never shared across selections, including the next application entry.
+    chunks: Option<Arc<bootstrap_index::Chunks>>,
 }
 impl BootstrapDocuments {
+    /// The apply owner pins this generation until publication. Reopen may
+    /// borrow only its bound immutable index, never ordinary object staging.
+    pub(crate) fn for_reopen(
+        current: &crate::state::Generation,
+        roots: &crate::application_sources::SourceRootsRef,
+    ) -> Result<Option<Arc<Self>>> {
+        let Some(bootstrap) = current
+            .staged_documents
+            .as_ref()
+            .filter(|s| s.tables.index.is_some())
+        else {
+            return Ok(None);
+        };
+        let selected = current
+            .application_selection
+            .get()
+            .context("bootstrap selection absent")?;
+        Ok(Some(Arc::new(Self::new(
+            bootstrap.clone(),
+            roots.clone(),
+            selected.clone(),
+            &current.state.tenant,
+            &current.state.incarnation,
+        )?)))
+    }
+
+    fn load_indexed(
+        &self,
+        descriptor: &StoredDocument,
+        chunks: &bootstrap_index::Chunks,
+        check: &(dyn Fn() -> Result<()> + Send + Sync),
+    ) -> Result<Option<SharedDocument>> {
+        self.selected.with_bootstrap_reader(|reader| {
+            self.bootstrap
+                .indexed_position(descriptor)?
+                .map(|position| {
+                    self.bootstrap
+                        .load_selected(descriptor, position, reader, chunks, check)
+                })
+                .transpose()
+        })
+    }
+
     pub(crate) fn new(
         bootstrap: StagedDocuments,
         roots: crate::application_sources::SourceRootsRef,
@@ -1122,8 +1342,10 @@ impl BootstrapDocuments {
             Arc::ptr_eq(bootstrap.tables.disk.memory(), &actual),
             "bootstrap documents and selected source memory owners differ"
         );
+        let chunks = bootstrap.indexed_chunks()?;
         Ok(Self {
             bootstrap,
+            chunks,
             selected: crate::document_store::SelectedDocuments::new(
                 roots,
                 selected,
@@ -1159,6 +1381,12 @@ impl DocumentResolver for BootstrapDocuments {
             // nor a second reader around that native load.
             return self.selected.load(descriptor);
         }
+        if let Some(chunks) = &self.chunks {
+            return match self.load_indexed(descriptor, chunks, &|| Ok(()))? {
+                Some(body) => Ok(body),
+                None => self.selected.load(descriptor),
+            };
+        }
         self.selected.with_source(|| {
             if self.bootstrap.contains(descriptor)? {
                 self.bootstrap.load(descriptor)
@@ -1177,6 +1405,7 @@ impl GenerationDocuments for BootstrapDocuments {
         Ok(Some(if self.bootstrap.has_bodies {
             Box::new(BootstrapRead {
                 bootstrap: self.bootstrap.clone(),
+                chunks: self.chunks.clone(),
                 selected,
             })
         } else {
@@ -1189,6 +1418,7 @@ impl GenerationDocuments for BootstrapDocuments {
 /// access checks around staged bootstrap bodies use one shared selected view.
 struct BootstrapRead {
     bootstrap: StagedDocuments,
+    chunks: Option<Arc<bootstrap_index::Chunks>>,
     selected: SelectedRead,
 }
 impl DocumentResolver for BootstrapRead {
@@ -1201,6 +1431,21 @@ impl DocumentResolver for BootstrapRead {
         self.selected.locate_shared(collection, id, located)
     }
     fn load(&self, descriptor: &StoredDocument) -> Result<SharedDocument> {
+        if let Some(chunks) = &self.chunks {
+            let indexed = self.selected.with_bootstrap_reader(|reader| {
+                self.bootstrap
+                    .indexed_position(descriptor)?
+                    .map(|position| {
+                        self.bootstrap
+                            .load_selected(descriptor, position, reader, chunks, &|| Ok(()))
+                    })
+                    .transpose()
+            })?;
+            return match indexed {
+                Some(body) => Ok(body),
+                None => self.selected.load(descriptor),
+            };
+        }
         self.selected.with_source(|| {
             if self.bootstrap.contains(descriptor)? {
                 self.bootstrap.load(descriptor)
@@ -1263,7 +1508,19 @@ impl StagedDocuments {
         check: &(dyn Fn() -> Result<()> + Send + Sync),
     ) -> Result<SharedDocument> {
         check()?;
+        if self.tables.index.is_some() {
+            return self.load_original(descriptor, check);
+        }
         descriptor.validate()?;
+        if let Some(owner) = self.borrowed_owner(descriptor)? {
+            let chunks = owner
+                .chunks
+                .as_ref()
+                .context("reopened bootstrap index absent")?;
+            return owner
+                .load_indexed(descriptor, chunks, check)?
+                .context("reopened bootstrap document disappeared");
+        }
         let limits = limits(usize::try_from(descriptor.body_bytes)?)?;
         let manifest_bytes = usize::try_from(descriptor.body_object_bytes)?;
         ensure!(

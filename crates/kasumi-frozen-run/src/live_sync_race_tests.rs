@@ -3,6 +3,7 @@ use crate::{BlockCodec, Durability, LIVE_CHECKPOINT_BYTES, LiveDb, LiveOptions, 
 use std::{
     cell::Cell,
     os::unix::fs::MetadataExt,
+    path::Path,
     sync::mpsc::{Receiver, Sender, channel},
     thread,
 };
@@ -21,6 +22,33 @@ pub(super) fn after_write() {
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+fn interval_db(path: &Path, interval: Duration) -> LiveDb {
+    LiveDb::create_with_options(
+        path,
+        LIVE_CHECKPOINT_BYTES,
+        BlockCodec::Lz4,
+        LiveOptions {
+            durability: Durability::Interval(interval),
+            ..LiveOptions::default()
+        },
+    )
+    .unwrap()
+}
+
+fn confirm_first_write(db: &mut LiveDb) -> Arc<Shared> {
+    db.commit(&[WalOp::Put(b"confirmed", b"yes")]).unwrap();
+    assert_eq!(db.sync().unwrap(), 1);
+    db.syncer.as_ref().unwrap().shared.clone()
+}
+
+fn assert_confirmed_after_reopen(path: &Path) {
+    let mut reopened = LiveDb::open(path).unwrap();
+    assert_eq!(
+        reopened.get(b"confirmed").unwrap().as_deref(),
+        Some(&b"yes"[..])
+    );
+}
+
 // Pause the next device sync after it captures its WAL descriptor and sequence.
 fn gate_sync(shared: &Shared) -> (Receiver<u64>, Sender<io::Result<()>>) {
     let (arrived, arrival) = channel();
@@ -37,19 +65,8 @@ fn gate_sync(shared: &Shared) -> (Receiver<u64>, Sender<io::Result<()>>) {
 fn sync_failure_freezes_watermark_and_rejects_inflight_ack() {
     for operation in ["commit", "group", "checkpoint"] {
         let dir = tempdir().unwrap();
-        let mut db = LiveDb::create_with_options(
-            dir.path(),
-            LIVE_CHECKPOINT_BYTES,
-            BlockCodec::Lz4,
-            LiveOptions {
-                durability: Durability::Interval(Duration::from_millis(1)),
-                ..LiveOptions::default()
-            },
-        )
-        .unwrap();
-        db.commit(&[WalOp::Put(b"confirmed", b"yes")]).unwrap();
-        assert_eq!(db.sync().unwrap(), 1);
-        let shared = db.syncer.as_ref().unwrap().shared.clone();
+        let mut db = interval_db(dir.path(), Duration::from_millis(1));
+        let shared = confirm_first_write(&mut db);
         let (worker_entered, fail_worker) = gate_sync(&shared);
         db.commit(&[WalOp::Put(b"pending", b"yes")]).unwrap();
         worker_entered.recv_timeout(TIMEOUT).unwrap();
@@ -89,11 +106,7 @@ fn sync_failure_freezes_watermark_and_rejects_inflight_ack() {
         assert_eq!(shared.lock().syncs, syncs);
         // This test's handle on the worker state still holds the directory.
         drop(shared);
-        let mut reopened = LiveDb::open(dir.path()).unwrap();
-        assert_eq!(
-            reopened.get(b"confirmed").unwrap().as_deref(),
-            Some(&b"yes"[..])
-        );
+        assert_confirmed_after_reopen(dir.path());
     }
 }
 
@@ -101,16 +114,7 @@ fn sync_failure_freezes_watermark_and_rejects_inflight_ack() {
 fn rotation_during_sync_preserves_durable_prefix() {
     for append_after_rotation in [false, true] {
         let dir = tempdir().unwrap();
-        let mut db = LiveDb::create_with_options(
-            dir.path(),
-            LIVE_CHECKPOINT_BYTES,
-            BlockCodec::Lz4,
-            LiveOptions {
-                durability: Durability::Interval(MAX_SYNC_INTERVAL),
-                ..LiveOptions::default()
-            },
-        )
-        .unwrap();
+        let mut db = interval_db(dir.path(), MAX_SYNC_INTERVAL);
         db.load_sorted([Ok((b"a".to_vec(), b"base".to_vec()))])
             .unwrap();
         assert_eq!(db.sync().unwrap(), 1);
@@ -150,20 +154,9 @@ fn rotation_during_sync_preserves_durable_prefix() {
 #[test]
 fn a_fenced_checkpoint_stops_a_finishing_sync_from_advancing_the_watermark() {
     let dir = tempdir().unwrap();
-    let mut db = LiveDb::create_with_options(
-        dir.path(),
-        LIVE_CHECKPOINT_BYTES,
-        BlockCodec::Lz4,
-        LiveOptions {
-            // Long enough that only the explicit barrier below synchronizes.
-            durability: Durability::Interval(MAX_SYNC_INTERVAL),
-            ..LiveOptions::default()
-        },
-    )
-    .unwrap();
-    db.commit(&[WalOp::Put(b"confirmed", b"yes")]).unwrap();
-    assert_eq!(db.sync().unwrap(), 1);
-    let shared = db.syncer.as_ref().unwrap().shared.clone();
+    // Long enough that only the explicit barrier below synchronizes.
+    let mut db = interval_db(dir.path(), MAX_SYNC_INTERVAL);
+    let shared = confirm_first_write(&mut db);
     let (entered, resume) = gate_sync(&shared);
     db.commit(&[WalOp::Put(b"pending", b"yes")]).unwrap();
     let barrier = shared.clone();
@@ -190,30 +183,15 @@ fn a_fenced_checkpoint_stops_a_finishing_sync_from_advancing_the_watermark() {
     drop(db);
     drop(shared);
     // The frame written before the failure is still there to recover.
-    let mut reopened = LiveDb::open(dir.path()).unwrap();
-    assert_eq!(
-        reopened.get(b"confirmed").unwrap().as_deref(),
-        Some(&b"yes"[..])
-    );
+    assert_confirmed_after_reopen(dir.path());
 }
 
 #[test]
 fn a_failed_append_stops_a_finishing_sync_and_the_final_sync_on_drop() {
     for group in [false, true] {
         let dir = tempdir().unwrap();
-        let mut db = LiveDb::create_with_options(
-            dir.path(),
-            LIVE_CHECKPOINT_BYTES,
-            BlockCodec::Lz4,
-            LiveOptions {
-                durability: Durability::Interval(MAX_SYNC_INTERVAL),
-                ..LiveOptions::default()
-            },
-        )
-        .unwrap();
-        db.commit(&[WalOp::Put(b"confirmed", b"yes")]).unwrap();
-        assert_eq!(db.sync().unwrap(), 1);
-        let shared = db.syncer.as_ref().unwrap().shared.clone();
+        let mut db = interval_db(dir.path(), MAX_SYNC_INTERVAL);
+        let shared = confirm_first_write(&mut db);
         let (entered, resume) = gate_sync(&shared);
         // Written but not yet durable; a barrier for it waits in the device.
         db.commit(&[WalOp::Put(b"pending", b"yes")]).unwrap();
@@ -249,10 +227,6 @@ fn a_failed_append_stops_a_finishing_sync_and_the_final_sync_on_drop() {
         );
         assert_eq!(shared.lock().durable, 1);
         drop(shared);
-        let mut reopened = LiveDb::open(dir.path()).unwrap();
-        assert_eq!(
-            reopened.get(b"confirmed").unwrap().as_deref(),
-            Some(&b"yes"[..])
-        );
+        assert_confirmed_after_reopen(dir.path());
     }
 }

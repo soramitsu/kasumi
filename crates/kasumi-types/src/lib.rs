@@ -4,6 +4,7 @@ extern crate self as kasumi_types;
 pub mod control_topology;
 mod control_topology_protocol;
 pub mod drain;
+pub mod heap_quote;
 mod shared_budget_charge;
 pub use control_topology_protocol::*;
 pub use shared_budget_charge::SharedBudgetCharge;
@@ -85,6 +86,18 @@ pub use signing::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+fn invalid(message: &str) -> Error {
+    Error::new(ErrorCode::InvalidArgument, message)
+}
+
+fn require(condition: bool, message: &str) -> Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(invalid(message))
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize, thiserror::Error)]
 #[error("{code:?}: {message}")]
@@ -535,10 +548,8 @@ pub struct CollectionState {
     /// Last committed document-change revision; reads, denials and replays do
     /// not change it. Schema changes are fenced separately by schema_epoch.
     pub data_epoch: u64,
-    #[serde(serialize_with = "serialize_resident_map")]
     // Leaf copy-on-write clones Arc handles, never unrelated JSON bodies.
     pub documents: imbl::OrdMap<String, std::sync::Arc<DocumentSlot>>,
-    #[serde(serialize_with = "serialize_resident_map")]
     pub archived_documents: imbl::OrdMap<String, std::sync::Arc<ArchivedDocument>>,
     pub archived_document_bytes: usize,
 }
@@ -1088,7 +1099,6 @@ pub struct TenantState {
     pub collections: BTreeMap<String, CollectionState>,
     pub mutation_receipt_head: MutationReceiptHead,
     pub backup_binding_head: BackupBindingHead,
-    #[serde(serialize_with = "serialize_resident_map")]
     pub staged_transactions: imbl::OrdMap<String, StagedTransaction>,
     pub active_staged_transactions: BTreeSet<String>,
     /// Exact canonical headers and point identities; uploaded chunks are separate.
@@ -1100,13 +1110,10 @@ pub struct TenantState {
     #[serde(deserialize_with = "crate::require_explicit_option")]
     pub target_completion_head: Option<TargetCompletionHead>,
     pub change_feed: ChangeFeedState,
-    #[serde(serialize_with = "serialize_resident_map")]
     pub history_archives: imbl::OrdMap<String, std::sync::Arc<RetainedHistoryArchive>>,
     pub history_archive_bytes: usize,
-    #[serde(serialize_with = "serialize_resident_map")]
     pub schema_activations: imbl::OrdMap<String, StoredSchemaActivation>,
     pub schema_activation_bytes: u64,
-    #[serde(serialize_with = "serialize_resident_map")]
     pub retirements: imbl::OrdMap<String, StoredRetirement>,
     pub retirement_bytes: u64,
     pub audit_retention: AuditRetentionState,
@@ -1132,15 +1139,6 @@ pub struct TenantState {
 pub struct PendingRestore {
     pub backup_id: String,
     pub source_revision: u64,
-}
-
-/// Hash randomization must not change snapshot identity across replicas. Sort
-/// borrowed map entries while serializing, without cloning document bodies.
-fn serialize_resident_map<V: Serialize + Clone, S: serde::Serializer>(
-    map: &imbl::OrdMap<String, V>,
-    serializer: S,
-) -> std::result::Result<S::Ok, S::Error> {
-    map.serialize(serializer)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

@@ -1,0 +1,305 @@
+######## own harness, ship
+== rust/makoto (7 processes; median over processes of the median paired ratio)
+encode             n=16 geo=1.206 range=0.658-2.995  below 1.00: k33-v33 0.658, rest65 0.660, k64-same0 0.839, mixed 0.850, v64-99 0.854, two-rows 0.876, v300 0.891, v2000 0.998
+decode             n=16 geo=1.367 range=0.893-2.521  below 1.00: two-rows 0.893, v2000 0.982
+index              n=16 geo=0.931 range=0.852-1.074  below 1.00: v2000 0.852, rows12 0.880, k64-same0 0.888, k33-v33 0.896, rest65 0.899, two-rows 0.902, k24-v32 0.909, k64-same56 0.921, v300 0.934, k256-same250 0.949, nested 0.949, mixed 0.951, v64-99 0.954, short-keys 0.968, tail2 0.990
+heads              n=12 geo=1.109 range=0.954-2.628  below 1.00: tail2 0.954, mixed 0.977, nested 0.991, v300 0.994
+find-heads-first   n=12 geo=1.004 range=0.875-1.670  below 1.00: k24-v32 0.875, tail2 0.894, k64-same56 0.904, nested 0.920, rest65 0.928, v64-99 0.933, k33-v33 0.946, v300 0.995
+find-heads-last    n=12 geo=1.276 range=0.991-1.503  below 1.00: tail2 0.991
+find-heads-hit     n=12 geo=1.137 range=1.005-1.464
+find-heads-miss    n=12 geo=1.119 range=0.919-1.401  below 1.00: v64-99 0.919, tail2 0.964, k64-same56 0.973
+find-plain-first   n=15 geo=2.160 range=1.032-3.463
+find-plain-last    n=15 geo=2.456 range=1.321-3.836
+find-plain-hit     n=15 geo=1.242 range=0.956-1.550  below 1.00: v2000 0.956
+find-plain-miss    n=15 geo=1.193 range=1.041-1.471
+all                n=168 geo=1.306 below=42
+== control (7 processes; median over processes of the median paired ratio)
+encode             n=16 geo=1.000 range=0.998-1.003
+decode             n=16 geo=1.000 range=0.998-1.005
+index              n=16 geo=1.000 range=0.999-1.004
+heads              n=12 geo=0.994 range=0.982-1.004
+find-heads-first   n=12 geo=0.998 range=0.982-1.010
+find-heads-last    n=12 geo=1.002 range=0.979-1.014
+find-heads-hit     n=12 geo=1.001 range=0.995-1.006
+find-heads-miss    n=12 geo=0.999 range=0.988-1.005
+find-plain-first   n=15 geo=0.998 range=0.974-1.009
+find-plain-last    n=15 geo=1.000 range=0.992-1.008
+find-plain-hit     n=15 geo=1.001 range=0.987-1.014
+find-plain-miss    n=15 geo=1.001 range=0.992-1.011
+all                n=168 geo=1.000 below=63
+== safe/makoto (7 processes; median over processes of the median paired ratio)
+encode             n=16 geo=0.953 range=0.620-2.206  below 1.00: k64-same56 0.620, tail2 0.742, k24-v32 0.784, k64-same0 0.833, rest65 0.842, k33-v33 0.864, mixed 0.878, rows12 0.891, v64-99 0.904, nested 0.945, short-keys 0.957, v300 0.993
+decode             n=16 geo=0.976 range=0.754-1.299  below 1.00: k64-same0 0.754, rest65 0.828, k33-v33 0.830, mixed 0.861, k256-same250 0.885, v300 0.887, rows12 0.893, k24-v32 0.948, two-rows 0.985, v2000 0.991
+index              n=16 geo=0.976 range=0.808-1.088  below 1.00: short-keys 0.808, k64-same0 0.820, k33-v33 0.875, two-rows 0.908, rows12 0.957, v300 0.970, k256-same250 0.989
+heads              n=12 geo=0.934 range=0.883-1.088  below 1.00: mixed 0.883, k33-v33 0.884, k24-v32 0.885, k64-same56 0.904, short-keys 0.910, rest65 0.913, k64-same0 0.914, nested 0.922, v64-99 0.926, v300 0.967
+find-heads-hit     n=12 geo=0.896 range=0.825-1.011  below 1.00: k33-v33 0.825, rest65 0.827, k64-same0 0.833, k64-same56 0.864, short-keys 0.869, v300 0.881, v64-99 0.912, k24-v32 0.913, tail2 0.919, k256-same250 0.922, mixed 0.996
+find-heads-miss    n=12 geo=0.909 range=0.847-1.024  below 1.00: rest65 0.847, k33-v33 0.858, k64-same56 0.860, k64-same0 0.860, short-keys 0.881, v300 0.884, k24-v32 0.893, tail2 0.931, k256-same250 0.944, v64-99 0.949
+find-plain-hit     n=15 geo=0.964 range=0.707-1.077  below 1.00: k33-v33 0.707, k64-same0 0.736, short-keys 0.872, mixed 0.972, k4000 0.996, k24-v32 0.997
+find-plain-miss    n=15 geo=0.966 range=0.715-1.064  below 1.00: k33-v33 0.715, k64-same0 0.739, short-keys 0.865, nested 0.982, mixed 0.992
+all                n=114 geo=0.950 below=71
+== unsafe/makoto (7 processes; median over processes of the median paired ratio)
+encode             n=16 geo=0.861 range=0.555-1.684  below 1.00: k64-same56 0.555, k24-v32 0.716, tail2 0.725, mixed 0.768, k64-same0 0.821, rest65 0.823, two-rows 0.846, nested 0.850, k33-v33 0.854, v64-99 0.855, rows12 0.873, v300 0.898, short-keys 0.929, k256-same250 0.952, v2000 0.993
+decode             n=16 geo=0.868 range=0.625-1.178  below 1.00: k64-same0 0.625, k33-v33 0.709, rest65 0.710, rows12 0.758, two-rows 0.776, mixed 0.780, v300 0.823, k24-v32 0.838, k256-same250 0.839, tail2 0.863, v2000 0.984
+index              n=16 geo=0.946 range=0.798-1.077  below 1.00: k64-same0 0.798, short-keys 0.805, k33-v33 0.873, two-rows 0.906, v2000 0.929, rows12 0.938, k256-same250 0.970, v64-99 0.975, v300 0.977, k64-same56 0.984, k24-v32 0.986, rest65 0.988, mixed 0.988, tail2 0.995, nested 0.998
+find-heads-hit     n=12 geo=0.879 range=0.796-0.997  below 1.00: rest65 0.796, k33-v33 0.798, k64-same0 0.802, k64-same56 0.839, short-keys 0.863, v300 0.872, k24-v32 0.887, v64-99 0.901, tail2 0.912, k256-same250 0.921, nested 0.990, mixed 0.997
+find-heads-miss    n=12 geo=0.898 range=0.830-0.997  below 1.00: rest65 0.830, k33-v33 0.839, k64-same0 0.844, k64-same56 0.854, short-keys 0.870, k24-v32 0.890, v300 0.891, tail2 0.926, k256-same250 0.934, v64-99 0.940, nested 0.982, mixed 0.997
+find-plain-hit     n=15 geo=0.943 range=0.692-1.048  below 1.00: k33-v33 0.692, k64-same0 0.721, short-keys 0.865, rows12 0.934, mixed 0.956, nested 0.962, v2000 0.979, k64-same56 0.985, k256-same250 0.987, k4000 0.994, k24-v32 0.998
+find-plain-miss    n=15 geo=0.943 range=0.708-1.041  below 1.00: k33-v33 0.708, k64-same0 0.735, short-keys 0.844, rows12 0.944, nested 0.946, mixed 0.964, v2000 0.981, k24-v32 0.984, k64-same56 0.999
+all                n=102 geo=0.905 below=85
+
+######## repo harness, ship
+== rust/makoto (7 processes; median over processes of the median paired ratio)
+encode             n=13 geo=1.399 range=0.859-2.283  below 1.00: one 0.859, documents 0.914, large 0.996
+decode             n=13 geo=1.420 range=0.940-2.489  below 1.00: one 0.940, large 0.991
+index              n=13 geo=0.953 range=0.779-1.071  below 1.00: large 0.779, few 0.857, text 0.893, documents 0.928, shared 0.947, mixed 0.951, deep 0.980, entries 0.987, identifier 0.989
+heads              n=10 geo=1.294 range=0.848-5.620  below 1.00: tiny 0.848, counter 0.934, mixed 0.943
+find-hit           n=12 geo=1.060 range=0.963-1.228  below 1.00: deep 0.963, tiny 0.966, counter 0.987
+find-miss          n=12 geo=1.010 range=0.867-1.190  below 1.00: deep 0.867, identifier 0.915, tiny 0.922, shared 0.928, large 0.939, counter 0.952
+find-first         n=10 geo=1.232 range=1.099-1.312
+all                n=83 geo=1.180 below=26
+== control (7 processes; median over processes of the median paired ratio)
+encode             n=13 geo=1.001 range=0.998-1.004
+decode             n=13 geo=1.000 range=0.994-1.002
+index              n=13 geo=1.000 range=0.994-1.001
+heads              n=10 geo=1.000 range=0.997-1.007
+find-hit           n=12 geo=0.997 range=0.972-1.004
+find-miss          n=12 geo=1.001 range=0.993-1.011
+find-first         n=10 geo=1.001 range=0.984-1.018
+all                n=83 geo=1.000 below=25
+
+######## own harness, est
+== rust/makoto (7 processes; median over processes of the median paired ratio)
+encode             n=16 geo=2.383 range=1.168-7.168
+decode             n=16 geo=2.010 range=1.088-3.679
+index              n=16 geo=2.020 range=1.134-3.156
+heads              n=12 geo=1.376 range=1.114-2.057
+find-heads-first   n=12 geo=1.027 range=0.901-1.660  below 1.00: k24-v32 0.901, tail2 0.905, nested 0.915, v64-99 0.949, k64-same56 0.951, v300 0.983, rest65 0.989, k33-v33 0.993
+find-heads-last    n=12 geo=1.303 range=1.012-1.514
+find-heads-hit     n=12 geo=1.160 range=1.023-1.474
+find-heads-miss    n=12 geo=1.142 range=0.948-1.417  below 1.00: v64-99 0.948, tail2 0.978
+find-plain-first   n=15 geo=2.145 range=1.030-3.442
+find-plain-last    n=15 geo=2.427 range=1.290-3.673
+find-plain-hit     n=15 geo=1.230 range=0.951-1.532  below 1.00: v2000 0.951
+find-plain-miss    n=15 geo=1.185 range=1.011-1.476
+all                n=168 geo=1.585 below=11
+== control (7 processes; median over processes of the median paired ratio)
+encode             n=16 geo=1.000 range=0.997-1.006
+decode             n=16 geo=0.999 range=0.991-1.003
+index              n=16 geo=1.000 range=0.998-1.002
+heads              n=12 geo=0.996 range=0.982-1.005
+find-heads-first   n=12 geo=1.004 range=0.996-1.013
+find-heads-last    n=12 geo=1.006 range=0.997-1.032
+find-heads-hit     n=12 geo=1.004 range=1.000-1.012
+find-heads-miss    n=12 geo=1.005 range=1.000-1.013
+find-plain-first   n=15 geo=0.998 range=0.968-1.014
+find-plain-last    n=15 geo=1.001 range=0.991-1.015
+find-plain-hit     n=15 geo=1.001 range=0.987-1.011
+find-plain-miss    n=15 geo=1.003 range=0.993-1.013
+all                n=168 geo=1.001 below=46
+== safe/makoto (7 processes; median over processes of the median paired ratio)
+encode             n=16 geo=1.319 range=1.026-2.265
+decode             n=16 geo=1.425 range=1.015-2.344
+index              n=16 geo=0.974 range=0.816-1.085  below 1.00: short-keys 0.816, k64-same0 0.842, two-rows 0.871, k33-v33 0.872, rows12 0.938, v300 0.961, v2000 0.975
+heads              n=12 geo=0.967 range=0.922-1.092  below 1.00: short-keys 0.922, k33-v33 0.931, k64-same56 0.933, rest65 0.935, k24-v32 0.937, k64-same0 0.941, nested 0.949, v64-99 0.963, mixed 0.985, v300 0.995
+find-heads-hit     n=12 geo=0.928 range=0.853-1.039  below 1.00: rest65 0.853, k33-v33 0.859, k64-same0 0.869, short-keys 0.900, k64-same56 0.900, v300 0.917, tail2 0.942, k24-v32 0.947, v64-99 0.952, k256-same250 0.962
+find-heads-miss    n=12 geo=0.933 range=0.868-1.019  below 1.00: rest65 0.868, k64-same0 0.881, k33-v33 0.886, k64-same56 0.898, short-keys 0.900, v300 0.925, k24-v32 0.934, tail2 0.955, k256-same250 0.970, v64-99 0.974
+find-plain-hit     n=15 geo=0.960 range=0.712-1.083  below 1.00: k33-v33 0.712, k64-same0 0.735, short-keys 0.868, mixed 0.980, k24-v32 0.986, k64-same56 0.987, v2000 0.992, k256-same250 0.999
+find-plain-miss    n=15 geo=0.962 range=0.714-1.056  below 1.00: k33-v33 0.714, k64-same0 0.742, short-keys 0.864, v2000 0.988, mixed 0.992, nested 0.995, rows12 0.996
+all                n=114 geo=1.058 below=52
+== unsafe/makoto (7 processes; median over processes of the median paired ratio)
+encode             n=16 geo=0.868 range=0.558-1.672  below 1.00: k64-same56 0.558, k24-v32 0.732, tail2 0.739, mixed 0.811, rest65 0.821, k64-same0 0.823, nested 0.850, k33-v33 0.854, v64-99 0.861, rows12 0.866, two-rows 0.872, v300 0.910, short-keys 0.925, k256-same250 0.960, v2000 0.986
+decode             n=16 geo=0.868 range=0.627-1.139  below 1.00: k64-same0 0.627, rest65 0.707, k33-v33 0.711, rows12 0.758, two-rows 0.766, mixed 0.797, k24-v32 0.817, k256-same250 0.839, v300 0.841, tail2 0.913, v2000 0.976, k64-same56 0.994
+index              n=16 geo=0.938 range=0.781-1.060  below 1.00: k64-same0 0.781, short-keys 0.812, two-rows 0.852, k33-v33 0.866, v2000 0.916, rows12 0.934, v300 0.963, k256-same250 0.975, v64-99 0.982, k24-v32 0.984, nested 0.985, rest65 0.986, k64-same56 0.987, mixed 0.988, tail2 0.991
+find-heads-hit     n=12 geo=0.904 range=0.836-1.002  below 1.00: rest65 0.836, k33-v33 0.838, k64-same0 0.841, k64-same56 0.869, short-keys 0.877, v300 0.909, tail2 0.910, k24-v32 0.918, v64-99 0.927, k256-same250 0.940, nested 0.995
+find-heads-miss    n=12 geo=0.918 range=0.854-1.002  below 1.00: rest65 0.854, k33-v33 0.865, k64-same0 0.877, short-keys 0.883, k64-same56 0.885, v300 0.918, k24-v32 0.924, tail2 0.924, k256-same250 0.951, v64-99 0.964, nested 0.988
+find-plain-hit     n=15 geo=0.933 range=0.687-1.040  below 1.00: k33-v33 0.687, k64-same0 0.725, short-keys 0.858, rows12 0.930, mixed 0.957, nested 0.961, v2000 0.966, k64-same56 0.970, k24-v32 0.977, k256-same250 0.984, k4000 0.993
+find-plain-miss    n=15 geo=0.940 range=0.705-1.038  below 1.00: k33-v33 0.705, k64-same0 0.726, short-keys 0.847, nested 0.945, mixed 0.953, rows12 0.955, k24-v32 0.980, v2000 0.982
+all                n=102 geo=0.909 below=83
+
+######## repo harness, est
+== rust/makoto (7 processes; median over processes of the median paired ratio)
+encode             n=13 geo=2.592 range=1.038-4.594
+decode             n=13 geo=2.021 range=1.022-3.565
+index              n=13 geo=1.885 range=1.156-2.992
+heads              n=10 geo=1.605 range=1.141-5.382
+find-hit           n=12 geo=1.084 range=0.969-1.261  below 1.00: tiny 0.969, deep 0.989
+find-miss          n=12 geo=1.058 range=0.933-1.237  below 1.00: deep 0.933, tiny 0.942, identifier 0.957, shared 0.976, counter 0.986
+find-first         n=10 geo=1.282 range=1.130-1.393
+all                n=83 geo=1.593 below=7
+== control (7 processes; median over processes of the median paired ratio)
+encode             n=13 geo=1.000 range=0.994-1.008
+decode             n=13 geo=1.001 range=0.998-1.011
+index              n=13 geo=1.000 range=0.996-1.002
+heads              n=10 geo=1.001 range=0.998-1.004
+find-hit           n=12 geo=1.004 range=0.969-1.044
+find-miss          n=12 geo=0.996 range=0.966-1.008
+find-first         n=10 geo=0.990 range=0.917-1.016
+all                n=83 geo=0.999 below=27
+
+######## own-ship-order1
+== rust/makoto (3 processes; median over processes of the median paired ratio)
+encode             n=16 geo=1.196 range=0.660-2.953  below 1.00: k33-v33 0.660, rest65 0.660, two-rows 0.801, v64-99 0.850, k64-same0 0.852, mixed 0.891, v300 0.901, v2000 0.958
+decode             n=16 geo=1.361 range=0.861-2.505  below 1.00: two-rows 0.861, v300 0.996
+index              n=16 geo=0.930 range=0.857-1.069  below 1.00: v2000 0.857, rows12 0.879, k33-v33 0.894, two-rows 0.899, k64-same0 0.900, rest65 0.905, k24-v32 0.911, k64-same56 0.922, mixed 0.926, v300 0.940, nested 0.946, k256-same250 0.953, v64-99 0.954, short-keys 0.967, tail2 0.984
+heads              n=12 geo=1.106 range=0.936-2.590  below 1.00: tail2 0.936, mixed 0.972, nested 0.983, v300 0.997
+find-heads-first   n=12 geo=0.975 range=0.854-1.479  below 1.00: k24-v32 0.854, tail2 0.885, k64-same56 0.887, v64-99 0.907, rest65 0.909, nested 0.912, v300 0.929, k33-v33 0.932, k256-same250 0.987
+find-heads-last    n=12 geo=1.272 range=1.004-1.491
+find-heads-hit     n=12 geo=1.149 range=1.014-1.432
+find-heads-miss    n=12 geo=1.121 range=0.931-1.389  below 1.00: v64-99 0.931, tail2 0.967, k64-same56 0.986
+find-plain-first   n=15 geo=2.089 range=1.014-3.302
+find-plain-last    n=15 geo=2.438 range=1.301-3.592
+find-plain-hit     n=15 geo=1.243 range=0.990-1.514  below 1.00: v2000 0.990
+find-plain-miss    n=15 geo=1.194 range=1.035-1.466
+all                n=168 geo=1.298 below=42
+== control (3 processes; median over processes of the median paired ratio)
+encode             n=16 geo=0.994 range=0.931-1.018
+decode             n=16 geo=0.998 range=0.985-1.005
+index              n=16 geo=0.996 range=0.966-1.008
+heads              n=12 geo=0.993 range=0.976-1.013
+find-heads-first   n=12 geo=0.976 range=0.927-1.039
+find-heads-last    n=12 geo=0.993 range=0.965-1.023
+find-heads-hit     n=12 geo=0.993 range=0.985-1.009
+find-heads-miss    n=12 geo=0.993 range=0.973-1.011
+find-plain-first   n=15 geo=0.980 range=0.928-1.028
+find-plain-last    n=15 geo=0.999 range=0.959-1.047
+find-plain-hit     n=15 geo=0.990 range=0.955-1.021
+find-plain-miss    n=15 geo=0.990 range=0.964-1.017
+all                n=168 geo=0.992 below=120
+== safe/makoto (3 processes; median over processes of the median paired ratio)
+encode             n=16 geo=0.945 range=0.628-2.226  below 1.00: k64-same56 0.628, tail2 0.756, k24-v32 0.791, rest65 0.830, k64-same0 0.841, k33-v33 0.851, rows12 0.890, v64-99 0.904, mixed 0.905, nested 0.943, short-keys 0.955, v300 0.978, two-rows 0.980
+decode             n=16 geo=0.965 range=0.751-1.292  below 1.00: k64-same0 0.751, k33-v33 0.817, rest65 0.818, mixed 0.854, v300 0.869, rows12 0.882, k256-same250 0.885, two-rows 0.889, k24-v32 0.935
+index              n=16 geo=0.977 range=0.809-1.086  below 1.00: short-keys 0.809, k64-same0 0.859, k33-v33 0.881, two-rows 0.905, rows12 0.956, v300 0.966, mixed 0.972, k256-same250 0.983
+heads              n=12 geo=0.931 range=0.881-1.088  below 1.00: mixed 0.881, k33-v33 0.888, rest65 0.894, k24-v32 0.895, nested 0.895, k64-same0 0.903, v64-99 0.913, k64-same56 0.932, short-keys 0.941, v300 0.958
+find-heads-hit     n=12 geo=0.893 range=0.824-1.002  below 1.00: k33-v33 0.824, rest65 0.827, k64-same0 0.846, short-keys 0.852, v300 0.856, k64-same56 0.869, k24-v32 0.908, tail2 0.911, k256-same250 0.919, v64-99 0.935, mixed 0.991
+find-heads-miss    n=12 geo=0.897 range=0.822-1.008  below 1.00: rest65 0.822, k33-v33 0.828, k64-same56 0.835, k64-same0 0.846, v300 0.860, short-keys 0.875, k24-v32 0.885, tail2 0.934, k256-same250 0.950, v64-99 0.951, mixed 0.995
+find-plain-hit     n=15 geo=0.947 range=0.675-1.072  below 1.00: k33-v33 0.675, k64-same0 0.725, short-keys 0.841, mixed 0.965, rows12 0.971, k64-same56 0.980, k24-v32 0.981, v2000 0.990, k4000 0.991, nested 0.993
+find-plain-miss    n=15 geo=0.951 range=0.703-1.049  below 1.00: k33-v33 0.703, k64-same0 0.744, short-keys 0.836, mixed 0.962, k4000 0.984, nested 0.984, v2000 0.988
+all                n=114 geo=0.941 below=79
+== unsafe/makoto (3 processes; median over processes of the median paired ratio)
+encode             n=16 geo=0.855 range=0.555-1.680  below 1.00: k64-same56 0.555, k24-v32 0.722, tail2 0.737, mixed 0.739, rest65 0.799, two-rows 0.816, k64-same0 0.824, k33-v33 0.835, v64-99 0.841, nested 0.845, rows12 0.871, v300 0.901, short-keys 0.928, k256-same250 0.956, v2000 0.993
+decode             n=16 geo=0.853 range=0.628-1.169  below 1.00: k64-same0 0.628, k33-v33 0.700, rest65 0.703, two-rows 0.710, mixed 0.744, rows12 0.746, k24-v32 0.816, v300 0.816, k256-same250 0.839, tail2 0.863, v2000 0.968, k64-same56 0.976
+index              n=16 geo=0.940 range=0.789-1.071  below 1.00: k64-same0 0.789, short-keys 0.807, k33-v33 0.862, two-rows 0.896, v2000 0.927, rows12 0.935, v300 0.940, mixed 0.960, k256-same250 0.973, v64-99 0.981, k64-same56 0.982, k24-v32 0.984, rest65 0.984, tail2 0.991, nested 0.995
+find-heads-hit     n=12 geo=0.870 range=0.783-0.984  below 1.00: k33-v33 0.783, rest65 0.789, k64-same0 0.797, k64-same56 0.829, v300 0.863, short-keys 0.869, k24-v32 0.878, v64-99 0.898, tail2 0.901, k256-same250 0.904, nested 0.969, mixed 0.984
+find-heads-miss    n=12 geo=0.888 range=0.806-1.004  below 1.00: k33-v33 0.806, rest65 0.815, k64-same0 0.839, k64-same56 0.847, short-keys 0.867, v300 0.872, k24-v32 0.877, k256-same250 0.918, tail2 0.923, v64-99 0.932, nested 0.986
+find-plain-hit     n=15 geo=0.924 range=0.674-1.050  below 1.00: k33-v33 0.674, k64-same0 0.713, short-keys 0.837, rows12 0.880, mixed 0.912, v2000 0.932, nested 0.947, k256-same250 0.979, k64-same56 0.981, k4000 0.985, k24-v32 0.997
+find-plain-miss    n=15 geo=0.932 range=0.694-1.056  below 1.00: k33-v33 0.694, k64-same0 0.726, short-keys 0.834, rows12 0.923, mixed 0.946, nested 0.947, v2000 0.976, k64-same56 0.982, k24-v32 0.984, k4000 0.986, v300 0.999
+all                n=102 geo=0.894 below=87
+
+######## own-ship-order2
+== rust/makoto (3 processes; median over processes of the median paired ratio)
+encode             n=16 geo=1.204 range=0.665-2.973  below 1.00: rest65 0.665, k33-v33 0.680, k64-same0 0.846, v64-99 0.857, two-rows 0.858, mixed 0.896, v300 0.909, v2000 0.995
+decode             n=16 geo=1.362 range=0.884-2.513  below 1.00: two-rows 0.884
+index              n=16 geo=0.935 range=0.872-1.066  below 1.00: v2000 0.872, rows12 0.879, k64-same0 0.896, two-rows 0.896, rest65 0.901, k33-v33 0.902, v300 0.916, k24-v32 0.917, k64-same56 0.925, nested 0.956, v64-99 0.958, k256-same250 0.959, short-keys 0.962, mixed 0.979, tail2 0.993
+heads              n=12 geo=1.112 range=0.971-2.582  below 1.00: tail2 0.971, nested 0.991, mixed 0.993, v300 0.994
+find-heads-first   n=12 geo=1.029 range=0.882-1.711  below 1.00: tail2 0.882, k24-v32 0.887, nested 0.936, v64-99 0.951, k64-same56 0.958, rest65 0.964, k33-v33 0.978
+find-heads-last    n=12 geo=1.286 range=0.995-1.570  below 1.00: tail2 0.995
+find-heads-hit     n=12 geo=1.168 range=1.004-1.482
+find-heads-miss    n=12 geo=1.136 range=0.967-1.386  below 1.00: v64-99 0.967, tail2 0.970, k64-same56 0.992
+find-plain-first   n=15 geo=2.185 range=1.030-3.494
+find-plain-last    n=15 geo=2.444 range=1.288-3.874
+find-plain-hit     n=15 geo=1.258 range=0.972-1.555  below 1.00: v2000 0.972
+find-plain-miss    n=15 geo=1.222 range=1.080-1.470
+all                n=168 geo=1.318 below=40
+== control (3 processes; median over processes of the median paired ratio)
+encode             n=16 geo=1.006 range=0.995-1.032
+decode             n=16 geo=1.000 range=0.987-1.017
+index              n=16 geo=1.003 range=0.984-1.016
+heads              n=12 geo=1.003 range=0.980-1.027
+find-heads-first   n=12 geo=1.022 range=0.971-1.086
+find-heads-last    n=12 geo=1.009 range=0.957-1.038
+find-heads-hit     n=12 geo=1.006 range=0.994-1.017
+find-heads-miss    n=12 geo=1.008 range=0.988-1.038
+find-plain-first   n=15 geo=1.022 range=0.979-1.070
+find-plain-last    n=15 geo=1.004 range=0.958-1.054
+find-plain-hit     n=15 geo=1.013 range=0.978-1.043
+find-plain-miss    n=15 geo=1.018 range=1.000-1.047
+all                n=168 geo=1.009 below=38
+== safe/makoto (3 processes; median over processes of the median paired ratio)
+encode             n=16 geo=0.953 range=0.632-2.177  below 1.00: k64-same56 0.632, tail2 0.752, k24-v32 0.804, rest65 0.836, k64-same0 0.838, k33-v33 0.852, rows12 0.889, v64-99 0.914, mixed 0.917, short-keys 0.958, nested 0.962, v300 0.979
+decode             n=16 geo=0.967 range=0.755-1.292  below 1.00: k64-same0 0.755, rest65 0.818, k33-v33 0.821, mixed 0.857, rows12 0.878, k256-same250 0.887, v300 0.887, two-rows 0.902, k24-v32 0.943
+index              n=16 geo=0.981 range=0.807-1.095  below 1.00: short-keys 0.807, k64-same0 0.831, k33-v33 0.895, two-rows 0.911, v300 0.960, rows12 0.975, v2000 0.993, k256-same250 0.994
+heads              n=12 geo=0.930 range=0.863-1.093  below 1.00: k24-v32 0.863, k64-same0 0.886, k33-v33 0.889, mixed 0.891, k64-same56 0.896, rest65 0.905, nested 0.911, v64-99 0.915, short-keys 0.925, v300 0.956
+find-heads-hit     n=12 geo=0.906 range=0.829-1.028  below 1.00: rest65 0.829, k33-v33 0.830, k64-same0 0.840, short-keys 0.866, v300 0.877, k64-same56 0.888, k256-same250 0.926, tail2 0.926, k24-v32 0.931, v64-99 0.933
+find-heads-miss    n=12 geo=0.906 range=0.832-1.010  below 1.00: rest65 0.832, k33-v33 0.849, k64-same0 0.850, k64-same56 0.852, v300 0.867, short-keys 0.889, k24-v32 0.898, tail2 0.929, k256-same250 0.959, v64-99 0.961, nested 0.998
+find-plain-hit     n=15 geo=0.967 range=0.706-1.089  below 1.00: k33-v33 0.706, k64-same0 0.723, short-keys 0.867, mixed 0.981, k4000 0.993, k64-same56 0.994
+find-plain-miss    n=15 geo=0.974 range=0.717-1.098  below 1.00: k33-v33 0.717, k64-same0 0.734, short-keys 0.871, nested 0.989
+all                n=114 geo=0.951 below=70
+== unsafe/makoto (3 processes; median over processes of the median paired ratio)
+encode             n=16 geo=0.860 range=0.564-1.665  below 1.00: k64-same56 0.564, k24-v32 0.737, tail2 0.740, mixed 0.761, rest65 0.801, k64-same0 0.821, k33-v33 0.835, two-rows 0.838, v64-99 0.850, nested 0.851, rows12 0.863, v300 0.909, short-keys 0.929, k256-same250 0.958, v2000 0.994
+decode             n=16 geo=0.858 range=0.634-1.171  below 1.00: k64-same0 0.634, rest65 0.695, k33-v33 0.705, two-rows 0.730, rows12 0.743, mixed 0.759, k24-v32 0.820, v300 0.832, k256-same250 0.839, tail2 0.866, k64-same56 0.979, v2000 0.981
+index              n=16 geo=0.947 range=0.794-1.074  below 1.00: k64-same0 0.794, short-keys 0.806, k33-v33 0.856, two-rows 0.906, v2000 0.929, rows12 0.943, v300 0.955, k256-same250 0.978, rest65 0.982, v64-99 0.985, k64-same56 0.988, k24-v32 0.989, tail2 0.994
+find-heads-hit     n=12 geo=0.882 range=0.792-1.022  below 1.00: rest65 0.792, k64-same0 0.795, k33-v33 0.800, k64-same56 0.835, v300 0.866, short-keys 0.871, k24-v32 0.888, v64-99 0.905, tail2 0.920, k256-same250 0.925
+find-heads-miss    n=12 geo=0.899 range=0.832-1.008  below 1.00: k64-same0 0.832, rest65 0.835, k33-v33 0.837, k64-same56 0.854, short-keys 0.881, v300 0.888, k24-v32 0.891, k256-same250 0.916, tail2 0.932, v64-99 0.949, nested 0.988
+find-plain-hit     n=15 geo=0.936 range=0.710-1.065  below 1.00: k64-same0 0.710, k33-v33 0.714, short-keys 0.855, rows12 0.897, mixed 0.934, v2000 0.956, nested 0.970, k64-same56 0.984, k256-same250 0.987
+find-plain-miss    n=15 geo=0.955 range=0.711-1.051  below 1.00: k33-v33 0.711, k64-same0 0.740, short-keys 0.866, rows12 0.941, nested 0.966, mixed 0.978, v2000 0.989
+all                n=102 geo=0.905 below=77
+
+######## own-ship-same
+== rust/makoto (3 processes; median over processes of the median paired ratio)
+encode             n=16 geo=1.209 range=0.654-2.991  below 1.00: k33-v33 0.654, rest65 0.667, k64-same0 0.851, v64-99 0.861, mixed 0.871, two-rows 0.883, v300 0.906
+decode             n=16 geo=1.366 range=0.888-2.527  below 1.00: two-rows 0.888, v2000 0.987
+index              n=16 geo=0.929 range=0.846-1.073  below 1.00: v2000 0.846, rows12 0.886, k33-v33 0.887, k64-same0 0.889, two-rows 0.891, rest65 0.895, k24-v32 0.910, k64-same56 0.921, v300 0.934, nested 0.949, k256-same250 0.950, v64-99 0.951, short-keys 0.956, mixed 0.959, tail2 0.991
+heads              n=12 geo=1.110 range=0.935-2.658  below 1.00: tail2 0.935, v300 0.966, mixed 0.977, nested 0.987
+find-heads-first   n=12 geo=1.002 range=0.873-1.590  below 1.00: k24-v32 0.873, tail2 0.895, nested 0.922, k64-same56 0.924, rest65 0.931, v64-99 0.931, k33-v33 0.954, v300 0.983
+find-heads-last    n=12 geo=1.277 range=0.993-1.502  below 1.00: tail2 0.993
+find-heads-hit     n=12 geo=1.141 range=1.001-1.448
+find-heads-miss    n=12 geo=1.123 range=0.937-1.410  below 1.00: v64-99 0.937, k64-same56 0.965, tail2 0.970
+find-plain-first   n=15 geo=2.142 range=1.002-3.380
+find-plain-last    n=15 geo=2.445 range=1.309-3.730
+find-plain-hit     n=15 geo=1.270 range=0.942-1.644  below 1.00: v2000 0.942
+find-plain-miss    n=15 geo=1.219 range=1.038-1.484
+all                n=168 geo=1.310 below=41
+== control (3 processes; median over processes of the median paired ratio)
+encode             n=16 geo=1.001 range=0.992-1.008
+decode             n=16 geo=0.999 range=0.981-1.010
+index              n=16 geo=1.000 range=0.995-1.005
+heads              n=12 geo=1.003 range=0.989-1.021
+find-heads-first   n=12 geo=1.001 range=0.995-1.006
+find-heads-last    n=12 geo=1.002 range=0.990-1.011
+find-heads-hit     n=12 geo=1.002 range=0.994-1.015
+find-heads-miss    n=12 geo=0.997 range=0.953-1.008
+find-plain-first   n=15 geo=1.001 range=0.991-1.028
+find-plain-last    n=15 geo=1.002 range=0.995-1.014
+find-plain-hit     n=15 geo=0.993 range=0.933-1.020
+find-plain-miss    n=15 geo=1.005 range=0.982-1.054
+all                n=168 geo=1.000 below=65
+== safe/makoto (3 processes; median over processes of the median paired ratio)
+encode             n=16 geo=0.957 range=0.618-2.220  below 1.00: k64-same56 0.618, tail2 0.762, k24-v32 0.782, k64-same0 0.845, rest65 0.847, k33-v33 0.863, mixed 0.865, rows12 0.895, v64-99 0.914, short-keys 0.958, nested 0.960, v300 0.998
+decode             n=16 geo=0.979 range=0.754-1.301  below 1.00: k64-same0 0.754, k33-v33 0.830, rest65 0.830, mixed 0.867, k256-same250 0.885, v300 0.891, rows12 0.895, k24-v32 0.949, two-rows 0.977
+index              n=16 geo=0.972 range=0.807-1.081  below 1.00: short-keys 0.807, k64-same0 0.809, k33-v33 0.874, two-rows 0.889, rows12 0.950, v300 0.975, v2000 0.986, k256-same250 0.987
+heads              n=12 geo=0.921 range=0.867-1.076  below 1.00: k64-same56 0.867, k24-v32 0.871, k33-v33 0.873, nested 0.885, mixed 0.886, rest65 0.889, v64-99 0.905, k64-same0 0.909, short-keys 0.919, v300 0.941
+find-heads-hit     n=12 geo=0.893 range=0.819-1.011  below 1.00: rest65 0.819, k33-v33 0.821, k64-same0 0.829, short-keys 0.858, k64-same56 0.864, v300 0.879, k24-v32 0.912, v64-99 0.916, tail2 0.919, k256-same250 0.921, mixed 0.990
+find-heads-miss    n=12 geo=0.909 range=0.841-1.019  below 1.00: rest65 0.841, k64-same56 0.852, k33-v33 0.852, k64-same0 0.854, v300 0.889, short-keys 0.892, k24-v32 0.896, tail2 0.930, k256-same250 0.945, v64-99 0.948
+find-plain-hit     n=15 geo=0.962 range=0.711-1.074  below 1.00: k33-v33 0.711, k64-same0 0.735, short-keys 0.856, mixed 0.962, k24-v32 0.998
+find-plain-miss    n=15 geo=0.971 range=0.733-1.075  below 1.00: k33-v33 0.733, k64-same0 0.745, short-keys 0.867, nested 0.996
+all                n=114 geo=0.949 below=69
+== unsafe/makoto (3 processes; median over processes of the median paired ratio)
+encode             n=16 geo=0.863 range=0.547-1.668  below 1.00: k64-same56 0.547, k24-v32 0.727, tail2 0.746, mixed 0.790, k64-same0 0.816, rest65 0.825, nested 0.848, k33-v33 0.851, two-rows 0.852, v64-99 0.855, rows12 0.869, v300 0.907, short-keys 0.927, k256-same250 0.952, v2000 0.987
+decode             n=16 geo=0.870 range=0.630-1.178  below 1.00: k64-same0 0.630, k33-v33 0.713, rest65 0.713, rows12 0.760, two-rows 0.768, mixed 0.784, k24-v32 0.835, k256-same250 0.837, v300 0.840, tail2 0.863
+index              n=16 geo=0.943 range=0.776-1.075  below 1.00: k64-same0 0.776, short-keys 0.800, k33-v33 0.863, two-rows 0.902, v2000 0.924, rows12 0.941, k256-same250 0.968, v300 0.976, v64-99 0.977, k64-same56 0.984, k24-v32 0.986, rest65 0.987, mixed 0.991, tail2 0.995, nested 0.998
+find-heads-hit     n=12 geo=0.880 range=0.791-1.006  below 1.00: rest65 0.791, k64-same0 0.802, k33-v33 0.804, k64-same56 0.842, v300 0.867, short-keys 0.870, k24-v32 0.889, v64-99 0.900, tail2 0.909, k256-same250 0.917, nested 0.991
+find-heads-miss    n=12 geo=0.894 range=0.833-0.978  below 1.00: k64-same56 0.833, rest65 0.833, k33-v33 0.837, k64-same0 0.844, short-keys 0.864, k24-v32 0.890, v300 0.901, tail2 0.926, k256-same250 0.932, v64-99 0.939, nested 0.973, mixed 0.978
+find-plain-hit     n=15 geo=0.940 range=0.696-1.049  below 1.00: k33-v33 0.696, k64-same0 0.735, short-keys 0.862, mixed 0.938, rows12 0.941, nested 0.965, v2000 0.975, k24-v32 0.977, k256-same250 0.982, k64-same56 0.983, k4000 0.994
+find-plain-miss    n=15 geo=0.943 range=0.694-1.069  below 1.00: k33-v33 0.694, k64-same0 0.725, short-keys 0.848, mixed 0.948, rows12 0.953, nested 0.954, k24-v32 0.985, k4000 0.985, v2000 0.987, k256-same250 0.999
+all                n=102 geo=0.905 below=84
+
+######## repo-ship-safe
+== rust/makoto (3 processes; median over processes of the median paired ratio)
+encode             n=13 geo=0.983 range=0.685-2.317  below 1.00: entries 0.685, border 0.760, counter 0.774, tiny 0.780, identifier 0.785, few 0.883, text 0.906, mixed 0.917
+decode             n=13 geo=0.926 range=0.738-1.065  below 1.00: shared 0.738, identifier 0.804, entries 0.810, text 0.848, mixed 0.881, deep 0.918, few 0.932, documents 0.947, large 0.986
+index              n=13 geo=0.950 range=0.779-1.073  below 1.00: large 0.779, few 0.856, text 0.890, documents 0.906, shared 0.935, mixed 0.951, deep 0.973, entries 0.987, identifier 0.989
+heads              n=10 geo=1.299 range=0.840-5.783  below 1.00: tiny 0.840, counter 0.936, mixed 0.943, text 0.997
+find-hit           n=12 geo=1.064 range=0.964-1.230  below 1.00: tiny 0.964, deep 0.968, counter 0.987
+find-miss          n=12 geo=1.010 range=0.862-1.176  below 1.00: deep 0.862, identifier 0.910, tiny 0.922, large 0.938, shared 0.952, counter 0.954
+find-first         n=10 geo=1.212 range=1.077-1.315
+all                n=83 geo=1.043 below=39
+== control (3 processes; median over processes of the median paired ratio)
+encode             n=13 geo=0.999 range=0.990-1.004
+decode             n=13 geo=0.998 range=0.992-1.001
+index              n=13 geo=1.000 range=0.998-1.003
+heads              n=10 geo=1.000 range=0.996-1.006
+find-hit           n=12 geo=0.999 range=0.982-1.007
+find-miss          n=12 geo=0.998 range=0.985-1.020
+find-first         n=10 geo=1.000 range=0.974-1.019
+all                n=83 geo=0.999 below=39
+

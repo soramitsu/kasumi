@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 #[path = "cache_pool.rs"]
 mod pool;
+#[path = "cache_recent.rs"]
+mod recent;
 
 const NONE: usize = usize::MAX;
 const MIN_SLOTS: usize = 16;
@@ -304,6 +306,7 @@ pub struct NativeCache<K = u64> {
     publication_head: Option<K>,
     publication_marked: usize,
     publication_pending: Option<K>,
+    recent: recent::Recent<K>,
 }
 
 impl<K: Copy + Eq + Hash> NativeCache<K> {
@@ -332,6 +335,7 @@ impl<K: Copy + Eq + Hash> NativeCache<K> {
             publication_head: None,
             publication_marked: 0,
             publication_pending: None,
+            recent: recent::Recent::new(),
         }
     }
 
@@ -431,6 +435,9 @@ impl<K: Copy + Eq + Hash> NativeCache<K> {
             if let Some(pool) = &self.accounting {
                 pool.set_limit(previous_limit);
             }
+        } else if byte_limit != previous_limit {
+            // Its own limit follows from this one.
+            self.recent.clear();
         }
         result
     }
@@ -493,7 +500,22 @@ impl<K: Copy + Eq + Hash> NativeCache<K> {
         self.tail = NONE;
         self.sketch.fill(0);
         self.samples = 0;
+        self.recent.clear();
         self.release_unused_accounting();
+    }
+
+    /// Keep a copy of the bytes a writer just produced or read for `key`,
+    /// which `recent` and every later load of that identity can use instead
+    /// of its loader. Optional, apart from the cache's own budget, entries,
+    /// policy and statistics; only an owner failure is an error.
+    pub(crate) fn remember(&mut self, key: K, bytes: &[u8]) -> Result<(), AdmissionError> {
+        self.recent
+            .insert(&self.admission, self.config.byte_limit, key, bytes)
+    }
+
+    /// Bytes `remember` still keeps for an identity that is not resident.
+    pub(crate) fn recent(&mut self, key: K, len: usize) -> Option<CachedBytes> {
+        self.recent.get(key, len)
     }
 
     /// Remove an identity before its physical address can be reused.
@@ -1040,7 +1062,10 @@ impl<K: Copy + Eq + Hash> NativeCache<K> {
         self.admission
             .check_owner()
             .map_err(|_| AdmissionError::OwnerFailed)?;
-        loader(&mut bytes).map_err(CacheLoadError::Load)?;
+        match self.recent.get(key, len) {
+            Some(recent) => bytes.copy_from_slice(recent.as_bytes()),
+            None => loader(&mut bytes).map_err(CacheLoadError::Load)?,
+        }
         self.admission
             .check_owner()
             .map_err(|_| AdmissionError::OwnerFailed)?;
@@ -1231,6 +1256,7 @@ impl<K: Copy + Eq + Hash> NativeCache<K> {
         if let Some(value) = self.get(key) {
             return Ok(Some(value));
         }
+        let recent = self.recent.get(key, destination.len());
         if let Some(charge) = CachedBytes::charge_for_len(destination.len()) {
             let retain = match self.prepare(key, charge, false) {
                 Ok(retain) => retain,
@@ -1252,7 +1278,10 @@ impl<K: Copy + Eq + Hash> NativeCache<K> {
                     && bytes.capacity() == destination.len()
                 {
                     bytes.resize(destination.len(), 0);
-                    loader(&mut bytes).map_err(CacheLoadError::Load)?;
+                    match &recent {
+                        Some(recent) => bytes.copy_from_slice(recent.as_bytes()),
+                        None => loader(&mut bytes).map_err(CacheLoadError::Load)?,
+                    }
                     self.admission
                         .check_owner_live()
                         .map_err(|_| AdmissionError::OwnerFailed)?;
@@ -1286,12 +1315,14 @@ impl<K: Copy + Eq + Hash> NativeCache<K> {
         self.admission
             .check_owner_live()
             .map_err(|_| AdmissionError::OwnerFailed)?;
-        loader(destination).map_err(CacheLoadError::Load)?;
-        self.admission
-            .check_owner_live()
-            .map_err(|_| AdmissionError::OwnerFailed)?;
+        if recent.is_none() {
+            loader(destination).map_err(CacheLoadError::Load)?;
+            self.admission
+                .check_owner_live()
+                .map_err(|_| AdmissionError::OwnerFailed)?;
+        }
         self.record_uncached_load();
-        Ok(None)
+        Ok(recent)
     }
 
     /// Account for a successful direct read into a caller-owned admitted

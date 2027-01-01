@@ -1,0 +1,251 @@
+pub fn width(x: u64) -> u64 {
+    let mut n = x;
+    let mut count: u64 = 0;
+    while n > 0
+        invariant count <= 64
+        decreases n
+    {
+        if count == 64 {
+            return 64;
+        }
+        n = n / 2;
+        count += 1;
+    }
+    count
+}
+
+fn plus(a: u64, b: u64) -> u64 {
+    if a > u64::MAX - b {
+        return u64::MAX;
+    }
+    a + b
+}
+
+fn times(a: u64, b: u64) -> u64 {
+    // The product of two u64 values always fits u128.
+    let p = (a as u128) *% (b as u128);
+    if p > 18446744073709551615 {
+        return u64::MAX;
+    }
+    p as u64
+}
+
+pub fn intersection(p: u64, n: u64, cost: &mut u64) -> u32 {
+    let posting = times(p, width(n));
+    let candidates = times(n, width(p));
+    let merge = plus(p, n);
+    if posting <= candidates && posting <= merge {
+        cost = posting;
+        return 0;
+    }
+    if candidates <= merge {
+        cost = candidates;
+        return 1;
+    }
+    cost = merge;
+    2
+}
+
+pub fn documents(n: u64, universe: u64) -> u64 {
+    if n == 0 {
+        return 0;
+    }
+    times(n, width(universe) + 32)
+}
+
+pub fn hash_steps(values: u64, n: u64, universe: u64) -> u64 {
+    plus(values, times(plus(n, universe), 4))
+}
+
+pub fn packed(values: u64, n: u64, universe: u64) -> u32 {
+    if values < 3 || values > 256 || n < 1024 {
+        return 0;
+    }
+    if n >= universe / 8 && (n > universe / 8 || universe % 8 == 0) { 1 } else { 0 }
+}
+
+pub fn ordered(values: u64, n: u64, universe: u64) -> u64 {
+    let probes = times(universe, width(n));
+    let merges = plus(universe, times(values, n));
+    plus(values, if probes < merges { probes } else { merges })
+}
+
+// A whole collection uses posting lengths even when empty. Otherwise
+// select documents, try packed membership, consider a selective plan,
+// or compare ordered work directly with a document walk.
+pub fn route(n: u64, universe: u64, whole: u8, ranked: u8, packable: u8) -> u8 {
+    if whole == 1 {
+        return 1;
+    }
+    if n == 0 {
+        return 0;
+    }
+    if ranked == 1 {
+        if packable == 1 {
+            return 2;
+        }
+        if n <= universe / 2 {
+            return 3;
+        }
+    }
+    4
+}
+
+// Zero means classification is unavailable. A discount for short keys
+// halves the probes, keeping the full dictionary setup. The host checks
+// actual key shapes only when the discount would change the decision.
+pub fn alternative(values: u64, classify: u64, hash: u64, budget: u64, upper: u64) -> u8 {
+    if classify > 0 && classify >= values {
+        if classify <= budget && classify < upper {
+            return 2;
+        }
+        let discounted = classify - (classify - values) / 2;
+        if discounted <= budget && discounted < upper {
+            return 3;
+        }
+    }
+    if hash <= budget { 1 } else { 0 }
+}
+
+pub fn lower(values: u64, n: u64, universe: u64) -> u64 {
+    let probes = times(values, width(n));
+    let visited = if n < universe { n } else { universe };
+    plus(values, if probes > visited { probes } else { visited })
+}
+
+// A tie prefers ordered postings to either hash membership or documents.
+// If neither bound decides, request a cancellable walk over posting lengths.
+pub fn decision(lower: u64, upper: u64, cutoff: u64) -> u8 {
+    if lower > cutoff {
+        return 0;
+    }
+    if upper <= cutoff { 1 } else { 2 }
+}
+
+// Return zero if classification is unavailable. With a nonempty dictionary,
+// the average posting is rounded up before counting the bits per probe.
+pub fn classification(values: u64, n: u64, universe: u64) -> u64 {
+    if values == 0 || values > 8 || n > universe || values > universe {
+        return 0;
+    }
+    // 1 <= values <= universe, so this sum never wraps.
+    let average = 1 +% ((universe - 1) / values);
+    // At most nine times 64, rounded up to an integer number of steps.
+    let probes = (values + 1) *% width(average);
+    let per_id = (probes +% 1) / 2;
+    plus(values, times(n, per_id))
+}
+
+// For several disjoint input postings, inspect the endpoints only if
+// halving the probe charge would admit the classifier. Setup costs stay.
+pub fn allowance(values: u64, cost: u64, cutoff: u64) -> u8 {
+    if cost == 0 || cost < values {
+        return 0;
+    }
+    if cost <= cutoff {
+        return 1;
+    }
+    if cost - (cost - values) / 2 <= cutoff { 2 } else { 0 }
+}
+
+// A discount requires matching widths. Beyond two words, the host must
+// additionally compare the common prefix preceding the last word.
+pub fn endpoint(width: u64, other: u64) -> u8 {
+    if width != other {
+        return 0;
+    }
+    if width <= 16 { 1 } else { 2 }
+}
+
+// Choose the dictionary probe for a surviving tail. Prefix inspection
+// reads the extrema of each posting and can fall back to ordinary keys.
+pub fn lookup(first: u64, lo: u64, hi: u64, total: u64) -> u8 {
+    if first <= 7 {
+        if first >= 4 && lo == first && hi == first {
+            return 1;
+        }
+        return 0;
+    }
+    if total >= 64 { 2 } else { 3 }
+}
+
+// Test each key, including interior keys whose width differs from both ends.
+pub fn short_key(length: u64) -> u8 {
+    if length >= 8 && length <= 16 { 1 } else { 0 }
+}
+
+// After the sample, a ranked page can defer the admission of strings.
+// Require at least half the dictionary in that case, otherwise all of it.
+pub fn bins(distinct: u64, remaining: u64, strings: u8, ranked: u8) -> u8 {
+    if distinct > 64 {
+        return 0;
+    }
+    let threshold = if ranked == 1 { (distinct + 1) / 2 } else { distinct };
+    let minimum = if threshold < 8 { 8 } else { threshold };
+    if strings == 1 && remaining >= minimum { 1 } else { 0 }
+}
+
+// The host has already incremented the bin. Missing and null occupy
+// ordinals 64 and 65 and always take their first count in the group map.
+pub fn record(ordinal: u64, count: u64, ranked: u8) -> u8 {
+    if (ranked == 1 && ordinal < 64) || count > 1 { 1 } else { 0 }
+}
+
+// A group in the sample may have no further matches. Subtract the first
+// admission only when it was made during the bin pass.
+pub fn pending(ordinal: u64, count: u64, ranked: u8) -> u64 {
+    if ranked == 1 && ordinal < 64 {
+        return count;
+    }
+    if count > 0 { count - 1 } else { 0 }
+}
+
+// Smaller priorities win. Complementing twice recovers the original count.
+pub fn count_key(count: u64, descending: u8) -> u64 {
+    if descending == 1 { u64::MAX - count } else { count }
+}
+
+pub fn priority(count: u64, ordinal: u8, descending: u8, reverse: u8, tie: &mut u8) -> u64 {
+    tie = if reverse == 1 { u8::MAX - ordinal } else { ordinal };
+    count_key(count, descending)
+}
+
+// Once the heap is full, later ties cannot displace the current winners.
+// Stop if no remaining group can improve, or skip just this posting.
+pub fn frontier(remaining: u64, posting: u64, cutoff: u64, descending: u8) -> u8 {
+    if (descending == 1 && remaining <= cutoff) || (descending != 1 && cutoff == 1) {
+        return 2;
+    }
+    if descending == 1 && posting <= cutoff { 1 } else { 0 }
+}
+
+// Pruning cannot hide a group-budget error, even for a tiny page.
+pub fn rankable(bound: u64, budget: u64, possible: u64, limit: u64) -> u8 {
+    if bound <= budget && limit < possible { 1 } else { 0 }
+}
+
+// In a whole partition with equal counts, tie order alone picks the page.
+// Otherwise look for enough extrema in at most 1/32 of the dictionary.
+pub fn prefix(
+    values: u64,
+    limit: u64,
+    low: u64,
+    high: u64,
+    descending: u8,
+    probe: &mut u64,
+    best: &mut u64,
+) -> u8 {
+    probe = 0;
+    best = 0;
+    if low == high {
+        return 1;
+    }
+    let sample = values / 32;
+    let cap = if sample < 64 { sample } else { 64 };
+    if cap < limit {
+        return 0;
+    }
+    probe = cap;
+    best = if descending == 1 { high } else { low };
+    2
+}

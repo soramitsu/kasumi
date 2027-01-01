@@ -22,12 +22,13 @@ impl DirectoryMutator<'_> {
         generation: u64,
         edits: &[DirectoryEdit<'_>],
     ) -> Result<Option<(DirectoryRoot, usize)>, CoreError> {
-        self.validate_edit_batch(root, generation, edits)?;
+        self.validate_edit_batch(root, generation, edits, 2)?;
         let editor = Editor {
             backend: self.backend,
             admission: self.admission,
         };
-        let (input, output) = self.buffers.split_at_mut(DIRECTORY_PAGE_BYTES);
+        let (input, output) =
+            self.buffers[..2 * DIRECTORY_PAGE_BYTES].split_at_mut(DIRECTORY_PAGE_BYTES);
         let mut output = PendingPage::borrowed(output);
         let result = editor.merge_leaf_batch(root, generation, edits, input, &mut output);
         if result.is_err() {
@@ -40,6 +41,7 @@ impl DirectoryMutator<'_> {
         root: DirectoryRoot,
         generation: u64,
         edits: &[DirectoryEdit<'_>],
+        least: usize,
     ) -> Result<(), CoreError> {
         if self.failed {
             return Err(CoreError::new(crate::CoreErrorCause::OwnerFailed));
@@ -54,7 +56,7 @@ impl DirectoryMutator<'_> {
                 "directory mutation generation is invalid",
             )));
         }
-        if !(2..=MAX_DIRECTORY_BATCH_EDITS).contains(&edits.len()) {
+        if !(least..=MAX_DIRECTORY_BATCH_EDITS).contains(&edits.len()) {
             return Err(CoreError::new(crate::CoreErrorCause::InvalidInput(
                 "directory batch edit count is invalid",
             )));

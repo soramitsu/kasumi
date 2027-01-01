@@ -99,6 +99,8 @@ pub mod application_manifest;
 mod generation_stage;
 pub mod node_store_ids;
 pub mod ordered_pages;
+#[cfg(all(test, feature = "makoto-pages"))]
+mod paired_bench;
 mod plaintext_scan;
 mod point_read_backing;
 pub mod primary_manifest;
@@ -141,7 +143,10 @@ mod file_keys;
 mod live_trust;
 pub mod private_files;
 pub use file_keys::{FileKeyOpenInput, FileKeyProvider};
-pub use spool::{EncryptedSpool, RetainedSpool, SnapshotImage, SnapshotReader, SpoolClosePhase};
+pub use spool::{
+    EncryptedSpool, RetainedSpool, SnapshotAssembly, SnapshotImage, SnapshotReader, SnapshotReplay,
+    SpoolClosePhase, StoredSnapshotLayout,
+};
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 

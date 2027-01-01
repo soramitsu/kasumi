@@ -1,0 +1,93 @@
+pub fn rows(table: &[[u64; 9]], size: u64, sums: &mut [u64; 64]) -> bool {
+    if size == 0 || size > 8 || table.len() > 64 {
+        return false;
+    }
+    let c = (size - 1) as usize;
+    let mut r: usize = 0;
+    while r < table.len()
+        invariant r <= table.len() && table.len() <= 64 && c < 8
+        invariant forall |i in 0..table.len()| table[i].len() == 9
+        decreases table.len() - r
+    {
+        sums[r] = sums[r] +% table[r][c];
+        r = r + 1;
+    }
+    true
+}
+
+pub fn flat(table: &[u64], rows: u64, size: u64, sums: &mut [u64; 64]) -> bool {
+    if size == 0 {
+        return false;
+    }
+    if size > 8 {
+        return false;
+    }
+    if rows > 64 {
+        return false;
+    }
+    if 9 * rows > table.len() as u64 {
+        return false;
+    }
+    let c = (size - 1) as u32;
+    let end = rows as u32;
+    let mut r: u32 = 0;
+    while r < end
+        invariant r <= end && end <= 64 && end as int == rows && c < 8 && 9 * rows <= table.len()
+        decreases end - r
+    {
+        sums[r as usize] = sums[r as usize] +% table[(9 * r + c) as usize];
+        r = r + 1;
+    }
+    true
+}
+
+pub fn checked(table: &[u64], rows: u64, size: u64, sums: &mut [u64; 64]) -> bool {
+    if size == 0 {
+        return false;
+    }
+    if size > 8 {
+        return false;
+    }
+    if rows > 64 {
+        return false;
+    }
+    if 9 * rows > table.len() as u64 {
+        return false;
+    }
+    let c = (size - 1) as u32;
+    let end = rows as u32;
+    let mut r: u32 = 0;
+    while r < end
+        invariant r <= end && end <= 64 && end as int == rows && c < 8 && 9 * rows <= table.len()
+        decreases end - r
+    {
+        let i = (9 * r + c) as usize;
+        if i >= table.len() {
+            return false;
+        }
+        sums[r as usize] = sums[r as usize] +% table[i];
+        r = r + 1;
+    }
+    true
+}
+
+pub fn joined(table: &[u64], rows: u64, size: u64, sums: &mut [u64; 64]) -> bool {
+    if size == 0 || size > 8 || rows > 64 || 9 * (rows % 65) > table.len() as u64 {
+        return false;
+    }
+    let c = (size - 1) as u32;
+    let end = rows as u32;
+    let mut r: u32 = 0;
+    while r < end
+        invariant r <= end && end <= 64 && end as int == rows && c < 8 && 9 * rows <= table.len()
+        decreases end - r
+    {
+        let i = (9 * r + c) as usize;
+        if i >= table.len() {
+            return false;
+        }
+        sums[r as usize] = sums[r as usize] +% table[i];
+        r = r + 1;
+    }
+    true
+}

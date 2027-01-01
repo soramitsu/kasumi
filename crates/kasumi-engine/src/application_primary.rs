@@ -48,6 +48,9 @@ pub(crate) type ChangedIds = BTreeMap<String, BTreeSet<String>>;
 pub(crate) const MAX_REBUILD_IDS: usize = 4096;
 /// Producer keys and descriptors held during an ordinary edit.
 const WINDOW_IDS: usize = 64;
+/// Let a small delta's windows share the same bounded publication. A rebuild
+/// or larger producer retains the original streaming journal policy.
+const BUFFERED_EDIT_IDS: usize = 4 * WINDOW_IDS;
 /// Each staged native transaction owns at most fourteen page/chunk dispositions.
 const MAX_EDIT_BATCHES: u32 = 256;
 /// Encoded key and value bytes of those documents' rows.
@@ -820,12 +823,19 @@ fn edit(
     // A single decision covers pages created and then displaced in this same
     // edit. Failed or lost publications retain the original recovery journal.
     owner.pending();
-    let edit = ordered_pages::edit_tree_staged_batches(
+    let edit_batches = if base.rebuild().is_none()
+        && changed.values().map(BTreeSet::len).sum::<usize>() <= BUFFERED_EDIT_IDS
+    {
+        ordered_pages::edit_tree_buffered_batches
+    } else {
+        ordered_pages::edit_tree_staged_batches
+    };
+    let edit = edit_batches(
         store,
         &base.page_space,
         &base.records,
         MAX_EDIT_BATCHES,
-        |apply| {
+        |apply: &mut dyn FnMut(&[Edit<'_>]) -> Result<()>| {
             let lease_count = 3 * WINDOW_IDS;
             let _lease_table = memory.clone().reserve_installed(u64::try_from(
                 lease_count * std::mem::size_of::<kasumi_store::DiskMemoryLease>(),

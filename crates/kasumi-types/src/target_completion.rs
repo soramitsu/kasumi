@@ -97,9 +97,8 @@ impl TargetCompletionAttempt {
         self.input.validate(&self.origin, &self.intent)?;
         position(&self.origin, &self.position, self.revision)?;
         require(
-            self.admitted_at_ms >= self.intent.accepted_at_ms
-                && self.admitted_at_ms < self.dispatch_not_after_ms
-                && self.dispatch_not_after_ms <= self.intent.original_credential_expires_at_ms
+            self.intent
+                .admits_dispatch(self.admitted_at_ms, self.dispatch_not_after_ms)
                 && self.reserved_terminal_bytes == TARGET_COMPLETION_RESERVE_BYTES
                 && self.reserved_audit_bytes == TARGET_COMPLETION_AUDIT_RESERVE_BYTES,
             "completion preparation changed original admission or terminal reservation",
@@ -124,11 +123,7 @@ impl TargetCompletionAttemptObservation {
     pub fn validate(&self) -> Result<()> {
         self.attempt.validate()?;
         require(
-            self.attempt
-                .origin
-                .input
-                .voters
-                .contains_key(&self.observer_node_id)
+            self.attempt.origin.has_voter(self.observer_node_id)
                 && self.observed_revision >= self.attempt.revision
                 && self.observed_term >= self.attempt.position.term,
             "completion preparation observation differs from current target quorum",
@@ -154,14 +149,12 @@ impl TargetCompletionResolutionInput {
         Ok(staged_digest(&("kasumi.resolve-target-completion-input.v1", self))?.0)
     }
     pub fn validate(&self, origin: &TargetOrigin, intent: &LifecycleIntent) -> Result<()> {
-        self.attempt.validate()?;
+        let digest = self.digest()?;
         exact_phase(origin, intent, LifecyclePhase::ResolveComplete)?;
         require(
             self.attempt.origin == *origin
-                && self.attempt.intent.control_incarnation == intent.control_incarnation
-                && self.attempt.intent.revision < intent.revision
-                && self.attempt.intent.request.command_id != intent.request.command_id
-                && intent.request.phase_input_sha256 == self.digest()?,
+                && intent.is_later_command_than(&self.attempt.intent)
+                && intent.request.phase_input_sha256 == digest,
             "resolution changed exact original target attempt or Control order",
         )?;
         bounded(self)
@@ -200,30 +193,29 @@ impl TargetCompletionResolutionFact {
         position(&attempt.origin, &self.position, self.revision)?;
         require(
             self.revision > attempt.revision
-                && self.admitted_at_ms >= self.resolution_intent.accepted_at_ms
-                && self.admitted_at_ms < self.dispatch_not_after_ms
-                && self.dispatch_not_after_ms
-                    <= self.resolution_intent.original_credential_expires_at_ms,
+                && self
+                    .resolution_intent
+                    .admits_dispatch(self.admitted_at_ms, self.dispatch_not_after_ms),
             "terminal resolution predates its attempt or extends original authority",
         )?;
-        if matches!(self.terminal, TargetCompletionTerminal::Sealed) {
-            require(
+        match &self.terminal {
+            TargetCompletionTerminal::Sealed => require(
                 self.admitted_at_ms >= attempt.dispatch_not_after_ms,
                 "negative resolution cannot seal an unexpired original dispatch",
-            )?;
-        }
-        if let TargetCompletionTerminal::Committed(completion) = &self.terminal {
-            completion.validate()?;
-            require(
-                completion.origin == attempt.origin
-                    && completion.completion_intent == attempt.intent
-                    && completion.materialized == attempt.input.quorum.materialized
-                    && completion.predecessor == attempt.input.predecessor
-                    && completion.revision > attempt.revision
-                    && completion.revision < self.revision
-                    && completion.admitted_at_ms < attempt.dispatch_not_after_ms,
-                "committed resolution substituted the exact original completion",
-            )?;
+            )?,
+            TargetCompletionTerminal::Committed(completion) => {
+                completion.validate()?;
+                require(
+                    completion.origin == attempt.origin
+                        && completion.completion_intent == attempt.intent
+                        && completion.materialized == attempt.input.quorum.materialized
+                        && completion.predecessor == attempt.input.predecessor
+                        && completion.revision > attempt.revision
+                        && completion.revision < self.revision
+                        && completion.admitted_at_ms < attempt.dispatch_not_after_ms,
+                    "committed resolution substituted the exact original completion",
+                )?;
+            }
         }
         bounded(self)
     }
@@ -232,7 +224,7 @@ impl TargetCompletionResolutionFact {
         Ok(staged_digest(&("kasumi.target-completion-resolution.v1", self))?.0)
     }
     pub fn sealed_reference(&self) -> Result<TargetCompletionResolutionReference> {
-        self.validate()?;
+        let fact_sha256 = self.digest()?;
         require(
             matches!(self.terminal, TargetCompletionTerminal::Sealed),
             "committed completion cannot authorize a successor",
@@ -243,7 +235,7 @@ impl TargetCompletionResolutionFact {
             original_command_id: self.input.attempt.intent.request.command_id,
             resolution_command_id: self.resolution_intent.request.command_id,
             resolution_control_revision: self.resolution_intent.revision,
-            fact_sha256: self.digest()?,
+            fact_sha256,
         })
     }
 }
@@ -265,13 +257,9 @@ impl TargetCompletionResolutionObservation {
         let origin = &self.fact.input.attempt.origin;
         self.fact.input.validate(origin, &self.observation_intent)?;
         require(
-            ((self.observation_intent.request.command_id
-                == self.fact.resolution_intent.request.command_id
-                && self.observation_intent == self.fact.resolution_intent)
-                || (self.observation_intent.request.command_id
-                    != self.fact.resolution_intent.request.command_id
-                    && self.observation_intent.revision > self.fact.resolution_intent.revision))
-                && origin.input.voters.contains_key(&self.observer_node_id)
+            self.observation_intent
+                .is_same_or_later_command(&self.fact.resolution_intent)
+                && origin.has_voter(self.observer_node_id)
                 && self.observed_revision >= self.fact.revision
                 && self.observed_term >= self.fact.position.term,
             "terminal observation differs from exact retained resolution or current quorum",
@@ -387,9 +375,8 @@ impl TargetResolutionBudgetFact {
         self.input.validate(&self.origin, &self.intent)?;
         position(&self.origin, &self.position, self.revision)?;
         require(
-            self.admitted_at_ms >= self.intent.accepted_at_ms
-                && self.admitted_at_ms < self.dispatch_not_after_ms
-                && self.dispatch_not_after_ms <= self.intent.original_credential_expires_at_ms,
+            self.intent
+                .admits_dispatch(self.admitted_at_ms, self.dispatch_not_after_ms),
             "target budget maintenance exceeded its original authorization",
         )?;
         bounded(self)
@@ -416,17 +403,9 @@ impl TargetResolutionBudgetObservation {
             .input
             .validate(&self.fact.origin, &self.observation_intent)?;
         require(
-            ((self.observation_intent.request.command_id == self.fact.intent.request.command_id
-                && self.observation_intent == self.fact.intent)
-                || (self.observation_intent.request.command_id
-                    != self.fact.intent.request.command_id
-                    && self.observation_intent.revision > self.fact.intent.revision))
-                && self
-                    .fact
-                    .origin
-                    .input
-                    .voters
-                    .contains_key(&self.observer_node_id)
+            self.observation_intent
+                .is_same_or_later_command(&self.fact.intent)
+                && self.fact.origin.has_voter(self.observer_node_id)
                 && self.observed_revision >= self.fact.revision
                 && self.observed_term >= self.fact.position.term,
             "target budget observation changed its exact permanent effect or quorum",
@@ -548,15 +527,7 @@ fn exact_phase(
 fn position(origin: &TargetOrigin, position: &TargetCommitPosition, revision: u64) -> Result<()> {
     position.validate()?;
     require(
-        origin.input.voters.contains_key(&position.leader_node_id)
-            && origin
-                .materialization
-                .request
-                .checkpoint
-                .revision
-                .checked_add(1)
-                .and_then(|base| base.checked_add(position.index))
-                == Some(revision),
+        position.matches_revision(origin, revision),
         "completion position differs from actual target generation",
     )
 }
@@ -564,21 +535,31 @@ fn bounded(value: &impl Serialize) -> Result<()> {
     bounded_to(value, MAX_TARGET_COMPLETION_RECORD_BYTES)
 }
 fn bounded_to(value: &impl Serialize, maximum: u64) -> Result<()> {
-    let bytes = serde_json::to_vec(value).map_err(|_| {
-        Error::new(
-            ErrorCode::InvalidArgument,
-            "completion record encoding failed",
-        )
-    })?;
+    let bytes = canonical_json::encoded_len(value)
+        .map_err(|_| invalid("completion record encoding failed"))?;
     require(
-        u64::try_from(bytes.len()).is_ok_and(|length| length <= maximum),
+        bytes as u64 <= maximum,
         "completion record exceeds bounded canonical format",
     )
 }
-fn require(value: bool, message: &str) -> Result<()> {
-    if value {
-        Ok(())
-    } else {
-        Err(Error::new(ErrorCode::InvalidArgument, message))
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completion_limit_uses_exact_encoded_bytes() {
+        let text = "雪\n\"";
+        let bytes = serde_json::to_vec(text).unwrap().len() as u64;
+        bounded_to(&text, bytes).unwrap();
+        assert_eq!(
+            bounded_to(&text, bytes - 1).unwrap_err().message,
+            "completion record exceeds bounded canonical format"
+        );
+        let bad_keys = std::collections::BTreeMap::from([((1, 2), 3)]);
+        assert_eq!(
+            bounded(&bad_keys).unwrap_err().message,
+            "completion record encoding failed"
+        );
     }
 }

@@ -1,8 +1,10 @@
 //! Explicit offline enrollment input. Runtime never derives genesis from current
 //! operational configuration or from a missing applied Control document.
-use crate::runtime::{DeploymentMode, RuntimeConfig};
+use crate::runtime::{DeploymentMode, ReplicationConfig, RuntimeConfig};
 use anyhow::{Context, Result, ensure};
-use kasumi_engine::control::{ControlTopology, DeploymentMode as RouteMode, TenantRoute};
+use kasumi_engine::control::{
+    ControlNode, ControlTopology, DeploymentMode as RouteMode, TenantRoute,
+};
 use kasumi_engine::{
     ControlGenesis, ControlLifecycleGenesis, ReplicatedBootstrap, ReplicatedGenesis,
 };
@@ -28,15 +30,32 @@ pub(crate) fn dedicated_topology(
             .all(|route| route.mode == RouteMode::Replicated),
         "dedicated Control requires replicated data routes"
     );
-    let mut nodes = config
+    let replication = config
         .replication
         .as_ref()
-        .context("Control replication roster missing")?
-        .control_nodes()?;
-    let mut endpoints = nodes
-        .values()
-        .map(|node| node.endpoint.clone())
-        .collect::<std::collections::BTreeSet<_>>();
+        .context("Control replication roster missing")?;
+    let topology = ControlTopology {
+        nodes: configured_nodes(replication, Some(remote))?,
+        tenants: remote.tenants.clone(),
+    };
+    topology.validate()?;
+    Ok(topology)
+}
+
+/// Genesis and live peer approval share exactly the same node identities.
+/// Tenant routes come from the caller, never from a peer-pool update.
+pub(crate) fn configured_nodes(
+    replication: &ReplicationConfig,
+    remote: Option<&ControlTopology>,
+) -> Result<BTreeMap<u64, ControlNode>> {
+    let mut nodes = replication.control_nodes()?;
+    let Some(remote) = remote else {
+        return Ok(nodes);
+    };
+    let mut endpoints = std::collections::BTreeSet::new();
+    for node in nodes.values() {
+        endpoints.insert(node.endpoint.clone());
+    }
     for (id, node) in &remote.nodes {
         let endpoint = url::Url::parse(&node.endpoint)?
             .origin()
@@ -46,12 +65,7 @@ pub(crate) fn dedicated_topology(
             "data placement reuses a Control or data endpoint or node ID"
         );
     }
-    let topology = ControlTopology {
-        nodes,
-        tenants: remote.tenants.clone(),
-    };
-    topology.validate()?;
-    Ok(topology)
+    Ok(nodes)
 }
 
 pub(crate) fn bootstrap(config: &RuntimeConfig) -> Result<ReplicatedBootstrap> {

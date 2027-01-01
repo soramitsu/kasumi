@@ -1,0 +1,155 @@
+//! Flat programs for filters. A program tests the fields of a document one
+//! after the other and skips the tests that cannot change the result.
+//!
+//! An instruction has seven words: a test, four operands and the jump for each
+//! result. A jump is an instruction times 65,536 plus the cancellation checks
+//! that the caller owes on the way. The instruction behind the last one stands
+//! for a match and the next one for a mismatch. Words behind the instructions
+//! are lists of operands. A text operand is its start among the texts times
+//! 2^32 plus its end.
+
+/// Whether `at` is an instruction of a program of at most 65,536.
+pub spec fn ready(words: int, count: int, at: int) -> bool {
+    at < count && count <= 65536 && 7 * count <= words
+}
+
+/// Whether a jump leads forward and not beyond the two results.
+pub spec fn forward(jump: int, count: int, at: int) -> bool {
+    at < jump / 65536 && jump / 65536 <= count + 1
+}
+
+/// A word that orders like the number that a plain decimal text denotes: an
+/// optional minus, digits and optionally a point with more digits. Zero for
+/// other texts, more than 19 bytes, 16 places or 17 digits. Every word of a
+/// negative number is below that of zero, which is 2^63.
+pub fn number(text: &[u8]) -> u64
+    ensures result == 0 || 4467570830351532032 < result && result < 13979173243358019584
+    ensures text.len() == 0 || text.len() > 19 ==> result == 0
+    ensures result != 0 && text[0] == 45 ==> result <= 9223372036854775808
+    ensures result != 0 && text[0] != 45 ==> 9223372036854775808 <= result;
+
+example number(b"0") == 9223372036854775808;
+example number(b"-0.00") == 9223372036854775808;
+example number(b"1") == 11539215046068469760;
+example number(b"1.0") == 11539215046068469760;
+example number(b"-1") == 6907529027641081856;
+example number(b"99999999999999999") == 13935057202097652735;
+example number(b"0.0000000000000001") == 9233372036854775808;
+example number(b"100000000000000000") == 0;
+example number(b"0.00000000000000001") == 0;
+example number(b"1e3") == 0;
+example number(b"") == 0;
+example number(b"-") == 0;
+example number(b"1.") == 0;
+example number(b".5") == 0;
+example number(b"1.2.3") == 0;
+example number(b"1") forbids 5;
+
+/// Tests a value with the instruction `at` and follows the jump for the result.
+///
+/// Kinds 0 to 6 are a missing value, null, false, true, the text of a number,
+/// a text, and a value that equals no operand. Tests 0 to 4 are presence or
+/// absence, a word between two others, an equal text, a text between two
+/// others and membership in a list. Lists are ascending.
+///
+/// Returns the next instruction times 2^32 plus the checks of the jump.
+/// Returns 0 for a number without a word and for an invalid program.
+pub fn step(program: &[u64], count: u64, texts: &[u8], value: &[u8], kind: u32, at: u64) -> u64
+    ensures !ready(program.len() as int, count as int, at as int) ==> result == 0
+    ensures result != 0 ==> at < result / 4294967296 && result / 4294967296 <= count + 1
+    ensures result != 0 ==> result % 4294967296 < 65536;
+
+example step([0, 1, 0, 0, 0, 65536, 131075], 1, b"", b"", 1, 0) == 4294967296;
+example step([0, 1, 0, 0, 0, 65536, 131075], 1, b"", b"", 0, 0) == 8589934595;
+example step([0, 0, 0, 0, 0, 65536, 131075], 1, b"", b"", 0, 0) == 4294967296;
+example step([0, 0, 0, 0, 0, 65536, 131075], 1, b"", b"", 6, 0) == 8589934595;
+example step(
+    [1, 11539215046068469760, 11539215046068469760, 0, 0, 65536, 131075],
+    1,
+    b"",
+    b"1.0",
+    4,
+    0,
+) == 4294967296;
+example step(
+    [1, 11539215046068469760, 11539215046068469760, 0, 0, 65536, 131075],
+    1,
+    b"",
+    b"2",
+    4,
+    0,
+) == 8589934595;
+example step(
+    [1, 11539215046068469760, 11539215046068469760, 0, 0, 65536, 131075],
+    1,
+    b"",
+    b"1e0",
+    4,
+    0,
+) == 0;
+example step(
+    [1, 11539215046068469760, 11539215046068469760, 0, 0, 65536, 131075],
+    1,
+    b"",
+    b"1",
+    5,
+    0,
+) == 8589934595;
+example step([1, 1, 2, 0, 0, 65536, 131075], 1, b"", b"", 2, 0) == 4294967296;
+example step([1, 1, 2, 0, 0, 65536, 131075], 1, b"", b"", 3, 0) == 4294967296;
+example step([1, 1, 2, 0, 0, 65536, 131075], 1, b"", b"", 1, 0) == 8589934595;
+example step([1, 1, 2, 0, 0, 65536, 131075], 1, b"", b"", 0, 0) == 8589934595;
+example step([2, 0, 0, 2, 0, 65536, 131075], 1, b"ab", b"ab", 5, 0) == 4294967296;
+example step([2, 0, 0, 2, 0, 65536, 131075], 1, b"ab", b"ac", 5, 0) == 8589934595;
+example step([2, 0, 0, 2, 0, 65536, 131075], 1, b"ab", b"a", 5, 0) == 8589934595;
+example step([3, 1, 2, 1, 4294967298, 65536, 131075], 1, b"bd", b"b", 5, 0) == 4294967296;
+example step([3, 1, 2, 1, 4294967298, 65536, 131075], 1, b"bd", b"cc", 5, 0) == 4294967296;
+example step([3, 1, 2, 1, 4294967298, 65536, 131075], 1, b"bd", b"d", 5, 0) == 8589934595;
+example step([3, 1, 2, 1, 4294967298, 65536, 131075], 1, b"bd", b"a", 5, 0) == 8589934595;
+example step([4, 7, 9, 0, 0, 65536, 131075, 0, 2], 1, b"", b"", 3, 0) == 4294967296;
+example step([4, 7, 9, 0, 0, 65536, 131075, 0, 2], 1, b"", b"", 2, 0) == 8589934595;
+example step([4, 0, 0, 7, 9, 65536, 131075, 1, 4294967298], 1, b"bd", b"d", 5, 0) == 4294967296;
+example step([4, 0, 0, 7, 9, 65536, 131075, 1, 4294967298], 1, b"bd", b"c", 5, 0) == 8589934595;
+// The second instruction of two.
+example step(
+    [0, 1, 0, 0, 0, 65537, 196610, 1, 1, 1, 0, 0, 131072, 196613],
+    2,
+    b"",
+    b"",
+    2,
+    1,
+) == 8589934592;
+example step(
+    [0, 1, 0, 0, 0, 65537, 196610, 1, 1, 1, 0, 0, 131072, 196613],
+    2,
+    b"",
+    b"",
+    3,
+    1,
+) == 12884901893;
+example step([0, 1, 0, 0, 0, 65537, 196610, 1, 1, 1, 0, 0, 131072, 196613], 2, b"", b"", 3, 2) == 0;
+example step([0, 0, 0, 0, 0, 0, 0], 1, b"", b"", 1, 0) == 0;
+example step([], 0, b"", b"", 0, 0) == 0;
+example step([0, 1, 0, 0, 0, 65536, 131075], 1, b"", b"", 1, 0) forbids 7;
+
+/// Follows the jump of the instruction `at` for a result that the caller
+/// found. Returns as `step` does.
+pub fn decide(program: &[u64], count: u64, at: u64, pass: u8) -> u64
+    ensures !ready(program.len() as int, count as int, at as int) ==> result == 0
+    ensures ready(program.len() as int, count as int, at as int)
+        && pass != 0
+        && forward(program[7 * at + 5] as int, count as int, at as int)
+        ==> result / 4294967296 == program[7 * at + 5] / 65536
+            && result % 4294967296 == program[7 * at + 5] % 65536
+    ensures ready(program.len() as int, count as int, at as int)
+        && pass == 0
+        && forward(program[7 * at + 6] as int, count as int, at as int)
+        ==> result / 4294967296 == program[7 * at + 6] / 65536
+            && result % 4294967296 == program[7 * at + 6] % 65536
+    ensures result != 0 ==> at < result / 4294967296 && result / 4294967296 <= count + 1
+    ensures result != 0 ==> result % 4294967296 < 65536;
+
+example decide([0, 0, 0, 0, 0, 65536, 131075], 1, 0, 1) == 4294967296;
+example decide([0, 0, 0, 0, 0, 65536, 131075], 1, 0, 0) == 8589934595;
+example decide([0, 0, 0, 0, 0, 65536, 0], 1, 0, 0) == 0;
+example decide([], 0, 0, 0) forbids 1;

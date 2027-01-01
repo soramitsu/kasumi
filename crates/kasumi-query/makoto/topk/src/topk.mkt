@@ -1,0 +1,496 @@
+// The greater of two siblings.
+fn greater(heap: &[u64], child: usize) -> usize
+    requires child < heap.len() && heap.len() <= 65536
+    ensures result == child || result == child + 1
+    ensures result < heap.len() && heap[child] <= heap[result]
+    ensures child + 1 < heap.len() ==> heap[child + 1] <= heap[result]
+{
+    if child + 1 < heap.len() && heap[child] <= heap[child + 1] { child + 1 } else { child }
+}
+
+// Replace the greatest entry of a heap by a smaller one.
+fn settle(heap: &mut [u64], x: u64)
+    requires 0 < heap.len() && heap.len() <= 65536
+    ensures heaped(old(heap)@, heap.len() as int) && x <= old(heap)[0]
+        ==> heaped(heap@, heap.len() as int) && heap[0] <= old(heap)[0]
+    ensures seated(old(heap)@, heap.len() as int, heap.len() as int) && x % 65536 < heap.len()
+        ==> seated(heap@, heap.len() as int, heap.len() as int)
+{
+    let mut at = 0usize;
+    let mut child = 1usize;
+    while child < heap.len() && at < heap.len()
+        invariant 0 < heap.len() && heap.len() <= 65536
+        invariant at < heap.len() && child == 2 * at + 1
+        invariant heaped(old(heap)@, heap.len() as int) && x <= old(heap)[0]
+            ==> heaped(heap@, heap.len() as int)
+        invariant heaped(old(heap)@, heap.len() as int) && x <= old(heap)[0]
+            ==> heap[0] <= old(heap)[0]
+        invariant heaped(old(heap)@, heap.len() as int) && x <= old(heap)[0] ==> x <= heap[at]
+        invariant seated(old(heap)@, heap.len() as int, heap.len() as int)
+            ==> seated(heap@, heap.len() as int, heap.len() as int)
+        decreases heap.len() - at
+    {
+        let next = greater(&heap, child);
+        let best = heap[next];
+        ghost let was = heap@;
+        if x >= best {
+            heap[at] = x;
+            proof {
+                if seated(old(heap)@, heap.len() as int, heap.len() as int)
+                    && x % 65536 < heap.len() {
+                    reseated(was, heap@, heap.len() as int, at as int, x as int);
+                }
+                if heaped(old(heap)@, heap.len() as int) && x <= old(heap)[0] {
+                    lowered(was, heap@, heap.len() as int, at as int, x as int);
+                }
+            }
+            return;
+        }
+        heap[at] = best;
+        proof {
+            if seated(old(heap)@, heap.len() as int, heap.len() as int) {
+                seat(was, heap.len() as int, next as int);
+                reseated(was, heap@, heap.len() as int, at as int, best as int);
+            }
+            if heaped(old(heap)@, heap.len() as int) && x <= old(heap)[0] {
+                under(was, heap.len() as int, at as int, next as int);
+                lowered(was, heap@, heap.len() as int, at as int, best as int);
+            }
+        }
+        at = next;
+        child = 2 * at + 1;
+    }
+    if at < heap.len() {
+        ghost let was = heap@;
+        heap[at] = x;
+        proof {
+            if seated(old(heap)@, heap.len() as int, heap.len() as int) && x % 65536 < heap.len() {
+                reseated(was, heap@, heap.len() as int, at as int, x as int);
+            }
+            if heaped(old(heap)@, heap.len() as int) && x <= old(heap)[0] {
+                lowered(was, heap@, heap.len() as int, at as int, x as int);
+            }
+        }
+    }
+}
+
+// Add an entry behind the first `n` entries of a heap.
+fn rise(heap: &mut [u64], n: usize, x: u64)
+    requires n < heap.len()
+    ensures heaped(old(heap)@, n as int) ==> heaped(heap@, n + 1)
+    ensures seated(old(heap)@, n as int, n as int) && x % 65536 == n ==> seated(heap@, n + 1, n + 1)
+{
+    let mut at = n;
+    proof {
+        if seated(heap@, n as int, n as int) {
+            roomy(heap@, n as int);
+        }
+    }
+    while at > 0 && at < heap.len()
+        invariant at <= n && n < heap.len()
+        invariant heaped(old(heap)@, n as int)
+            ==> heaped(heap@, n as int) && (at < n ==> heaped(heap@, n + 1) && heap[at] <= x)
+        invariant seated(old(heap)@, n as int, n as int)
+            ==> seated(heap@, n as int, n + 1) && (at < n ==> seated(heap@, n + 1, n + 1))
+        decreases at
+    {
+        let up = (at - 1) / 2;
+        let above = heap[up];
+        ghost let was = heap@;
+        if x <= above {
+            heap[at] = x;
+            proof {
+                if seated(old(heap)@, n as int, n as int) && x % 65536 == n {
+                    joined(was, heap@, n as int, at as int, x as int);
+                }
+                if heaped(old(heap)@, n as int) {
+                    raised(was, heap@, n as int, at as int, x as int);
+                }
+            }
+            return;
+        }
+        heap[at] = above;
+        proof {
+            if seated(old(heap)@, n as int, n as int) {
+                assert was[up as int] % 65536 < n + 1;
+                joined(was, heap@, n as int, at as int, above as int);
+            }
+            if heaped(old(heap)@, n as int) {
+                raised(was, heap@, n as int, at as int, above as int);
+            }
+        }
+        at = up;
+    }
+    if at < heap.len() {
+        ghost let was = heap@;
+        heap[at] = x;
+        proof {
+            if seated(old(heap)@, n as int, n as int) && x % 65536 == n {
+                joined(was, heap@, n as int, at as int, x as int);
+            }
+            if heaped(old(heap)@, n as int) {
+                raised(was, heap@, n as int, at as int, x as int);
+            }
+        }
+    }
+}
+
+fn word(key: u64, place: u64, slot: u64) -> u64
+    requires key < 268435456 && place < 1048576 && slot < 65536
+    ensures result == key * 68719476736 + place * 65536 + slot
+    ensures result % 65536 == slot
+    ensures result / 68719476736 == key
+{
+    key * 68719476736 + place * 65536 + slot
+}
+
+// Take offers while the page has free slots.
+fn fill(heap: &mut [u64], offers: &[u64], slots: &mut [u32], scan: &mut Scan) -> u8
+    requires valid(heap.len() as int, offers.len() as int, slots.len() as int, scan)
+    requires scan.placed == 0
+    ensures result <= 5 && result != 4
+    ensures valid(heap.len() as int, offers.len() as int, slots.len() as int, scan)
+    ensures scan.limit == old(scan).limit && scan.descending == old(scan).descending
+    ensures old(scan).used <= scan.used && old(scan).len <= scan.len
+    ensures heaped(old(heap)@, old(scan).len as int) ==> heaped(heap@, scan.len as int)
+    ensures seated(old(heap)@, old(scan).len as int, old(scan).len as int)
+        ==> seated(heap@, scan.len as int, scan.len as int)
+    ensures result == 0 ==> scan.len == scan.limit || (scan.used == offers.len() && scan.left > 0)
+    ensures result == 1 ==> scan.left == 0 && scan.len < scan.limit
+    ensures result == 2 ==> scan.len == heap.len() && scan.len < scan.limit
+    ensures result == 2 || result == 3 || result == 5 ==> scan.used < offers.len()
+    ensures result == 3 ==> scan.left < offers[scan.used] / 4294967296
+    ensures scan.placed <= scan.used - old(scan).used
+    ensures noted(slots@, scan.placed as int, scan.len as int, scan.used as int)
+{
+    let limit = scan.limit;
+    let descending = scan.descending;
+    let mut len = scan.len;
+    let mut left = scan.left;
+    let mut i = scan.used as usize;
+    let mut m = 0usize;
+    let mut code = 0u8;
+    while i < offers.len() && len < limit && code == 0
+        invariant 0 < limit && limit <= 65536 && len <= limit && len <= heap.len()
+        invariant offers.len() <= 65536
+        invariant offers.len() <= slots.len()
+        invariant old(scan).used <= i && i <= offers.len() && old(scan).len <= len
+        invariant m <= i - old(scan).used && code <= 5 && code != 4
+        invariant heaped(old(heap)@, old(scan).len as int) ==> heaped(heap@, len as int)
+        invariant seated(old(heap)@, old(scan).len as int, old(scan).len as int)
+            ==> seated(heap@, len as int, len as int)
+        invariant code == 1 ==> left == 0 && len < limit
+        invariant code == 2 ==> len == heap.len() && len < limit
+        invariant code >= 2 ==> i < offers.len()
+        invariant code == 3 ==> left < offers[i] / 4294967296
+        invariant noted(slots@, m as int, len as int, i as int)
+        decreases offers.len() - i + (if code == 0 { 1 } else { 0 })
+    {
+        let count = offers[i] / 4294967296;
+        let place = offers[i] % 4294967296;
+        if left == 0 {
+            code = 1;
+        } else if count > left {
+            code = 3;
+        } else if count >= 268435456 || place >= 1048576 {
+            code = 5;
+        } else if len as usize >= heap.len() {
+            code = 2;
+        } else {
+            let key = if descending != 0 { 268435455 - count } else { count };
+            rise(&mut heap, len as usize, word(key, place, len));
+            ghost let was = slots@;
+            slots[m] = i as u32 * 65536 + len as u32;
+            proof {
+                noting(was, slots@, m as int, len as int, len as int, len + 1, i as int);
+            }
+            m = m + 1;
+            len = len + 1;
+            left = left - count;
+            i = i + 1;
+        }
+    }
+    if left == 0 && len < limit {
+        code = 1;
+    }
+    scan.len = len;
+    scan.left = left;
+    scan.used = i as u64;
+    scan.placed = m as u64;
+    code
+}
+
+// Whether no count can enter a full page any more.
+fn closed(root: u64, left: u64, descending: u64) -> bool
+    ensures descending == 0 ==> (result <==> left == 0 || root / 68719476736 == 1)
+    ensures descending != 0 ==> (result <==> left <= 268435455 - root / 68719476736)
+{
+    let key = root / 68719476736;
+    if descending == 0 { left == 0 || key == 1 } else { left <= 268435455 - key }
+}
+
+// Let better offers take the slots of the worst groups of a full page.
+fn replace(heap: &mut [u64], offers: &[u64], slots: &mut [u32], scan: &mut Scan) -> u8
+    requires valid(heap.len() as int, offers.len() as int, slots.len() as int, scan)
+    requires scan.len == scan.limit && scan.placed <= scan.used
+    requires noted(slots@, scan.placed as int, scan.len as int, scan.used as int)
+    ensures result <= 5 && result != 4 && result != 2
+    ensures valid(heap.len() as int, offers.len() as int, slots.len() as int, scan)
+    ensures scan.limit == old(scan).limit && scan.descending == old(scan).descending
+    ensures old(scan).used <= scan.used && old(scan).len == scan.len
+    ensures heaped(old(heap)@, scan.len as int) ==> heaped(heap@, scan.len as int)
+    ensures heaped(old(heap)@, scan.len as int) ==> heap[0] <= old(heap)[0]
+    ensures seated(old(heap)@, scan.len as int, scan.len as int)
+        ==> seated(heap@, scan.len as int, scan.len as int)
+    ensures result == 0 ==> scan.used == offers.len() && !decided(heap@, scan)
+    ensures result == 1 ==> decided(heap@, scan)
+    ensures result == 3 || result == 5 ==> scan.used < offers.len()
+    ensures result == 3 ==> scan.left < offers[scan.used] / 4294967296
+    ensures scan.placed + old(scan).used <= scan.used + old(scan).placed
+    ensures seated(old(heap)@, scan.len as int, scan.len as int)
+        ==> noted(slots@, scan.placed as int, scan.len as int, scan.used as int)
+{
+    let descending = scan.descending;
+    let mut left = scan.left;
+    let mut i = scan.used as usize;
+    let mut m = scan.placed as usize;
+    let mut code = 0u8;
+    let mut root = heap[0];
+    while i < offers.len() && code == 0 && !closed(root, left, descending)
+        invariant 0 < heap.len() && heap.len() <= 65536
+        invariant heap.len() == scan.limit
+        invariant offers.len() <= 65536
+        invariant offers.len() <= slots.len()
+        invariant old(scan).used <= i && i <= offers.len()
+        invariant m + old(scan).used <= i + old(scan).placed && old(scan).placed <= old(scan).used
+        invariant code == 0 || code == 3 || code == 5
+        invariant root == heap[0]
+        invariant heaped(old(heap)@, heap.len() as int) ==> heaped(heap@, heap.len() as int)
+        invariant heaped(old(heap)@, heap.len() as int) ==> heap[0] <= old(heap)[0]
+        invariant seated(old(heap)@, heap.len() as int, heap.len() as int)
+            ==> seated(heap@, heap.len() as int, heap.len() as int)
+        invariant code != 0 ==> i < offers.len()
+        invariant code == 3 ==> left < offers[i] / 4294967296
+        invariant seated(old(heap)@, heap.len() as int, heap.len() as int)
+            ==> noted(slots@, m as int, heap.len() as int, i as int)
+        decreases offers.len() - i + (if code == 0 { 1 } else { 0 })
+    {
+        let count = offers[i] / 4294967296;
+        let place = offers[i] % 4294967296;
+        if count > left {
+            code = 3;
+        } else if count >= 268435456 || place >= 1048576 {
+            code = 5;
+        } else {
+            let key = if descending != 0 { 268435455 - count } else { count };
+            if key < root / 68719476736 {
+                let slot = root % 65536;
+                proof {
+                    if seated(old(heap)@, heap.len() as int, heap.len() as int) {
+                        seat(heap@, heap.len() as int, 0);
+                    }
+                }
+                settle(&mut heap, word(key, place, slot));
+                ghost let was = slots@;
+                slots[m] = i as u32 * 65536 + slot as u32;
+                proof {
+                    if seated(old(heap)@, heap.len() as int, heap.len() as int) {
+                        let n = heap.len() as int;
+                        noting(was, slots@, m as int, slot as int, n, n, i as int);
+                    }
+                }
+                m = m + 1;
+                left = left - count;
+                root = heap[0];
+            } else {
+                proof {
+                    if seated(old(heap)@, heap.len() as int, heap.len() as int) {
+                        later(slots@, m as int, heap.len() as int, i as int);
+                    }
+                }
+                if descending == 0 {
+                    left = left - count;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    if code == 0 && closed(root, left, descending) {
+        code = 1;
+    }
+    scan.left = left;
+    scan.used = i as u64;
+    scan.placed = m as u64;
+    code
+}
+
+pub fn offer(heap: &mut [u64], offers: &[u64], slots: &mut [u32], scan: &mut Scan) -> u8 {
+    if scan.limit == 0
+        || scan.limit > 65536
+        || scan.len > scan.limit
+        || scan.len > heap.len() as u64
+        || heap.len() as u64 > scan.limit
+        || scan.used > offers.len() as u64
+        || offers.len() > 65536
+        || offers.len() > slots.len() {
+        return 4;
+    }
+    scan.placed = 0;
+    if scan.len < scan.limit {
+        let code = fill(&mut heap, &offers, &mut slots, &mut scan);
+        if code != 0 || scan.len < scan.limit {
+            return code;
+        }
+    }
+    replace(&mut heap, &offers, &mut slots, &mut scan)
+}
+
+// Restore the order of a heap after the word at `root` changed: follow the
+// greater children to a leaf, climb back to where that word belongs and move
+// the words above it up one level. Returns the number of comparisons.
+fn sift(words: &mut [u64], root: usize) -> u64
+    requires root < words.len() && words.len() <= 4294967296
+    ensures result < 2 * words.len()
+    ensures 2 * root + 1 < words.len() ==> 0 < result
+{
+    let mut node = root;
+    let mut child = 2 * root + 1;
+    let mut steps = 0u64;
+    while child + 1 < words.len()
+        invariant root <= node && node < words.len() && child == 2 * node + 1
+        invariant steps <= node - root && (node == root ==> steps == 0)
+        invariant words.len() <= 4294967296
+        decreases words.len() - node
+    {
+        node = if words[child] < words[child + 1] { child + 1 } else { child };
+        child = 2 * node + 1;
+        steps = steps + 1;
+    }
+    if child < words.len() {
+        node = child;
+    }
+    let x = words[root];
+    ghost let leaf = node;
+    ghost let down = steps;
+    let mut below = false;
+    while node > root && !below
+        invariant node <= leaf && leaf < words.len() && down <= leaf
+        invariant words.len() <= 4294967296
+        invariant steps + node <= down + leaf + (if below { 1 } else { 0 })
+        invariant down <= steps
+        invariant leaf == node && !below || down < steps
+        decreases node + (if below { 0 } else { 1 })
+    {
+        steps = steps + 1;
+        if x < words[node] {
+            below = true;
+        } else {
+            node = (node - 1) / 2;
+        }
+    }
+    let mut held = x;
+    while node > root
+        invariant node < words.len() && root < words.len()
+        decreases node
+    {
+        let above = words[node];
+        words[node] = held;
+        held = above;
+        node = (node - 1) / 2;
+    }
+    words[root] = held;
+    steps
+}
+
+// Sift the nodes that are not in heap order yet, the last ones first.
+fn gather(words: &mut [u64], state: &mut Drain, budget: u64) -> u64
+    requires ready(words.len() as int, state, budget as int) && state.build > 0
+    ensures 0 < result && result <= budget + 2 * words.len()
+    ensures state.rest == old(state).rest && state.end == old(state).end
+    ensures state.build < old(state).build
+    ensures state.build > 0 ==> budget <= result
+    ensures same(words@, old(words)@, state.end as int)
+{
+    let end = state.end as usize;
+    let mut build = state.build as usize;
+    let mut steps = 0u64;
+    while build > 0 && steps < budget
+        invariant words.len() <= 4294967296 && budget <= 4294967296 && 0 < budget
+        invariant end == old(state).end && end <= words.len()
+        invariant build <= old(state).build && 2 * build <= end
+        invariant steps <= budget + 2 * end
+        invariant build < old(state).build ==> steps > 0
+        invariant build == old(state).build ==> steps == 0
+        invariant same(words@, old(words)@, end as int)
+        decreases build
+    {
+        ghost let was = words@;
+        build = build - 1;
+        let done = sift(&mut words[0..end], build);
+        steps = steps + done;
+        assert forall |i in end as int..words.len()| words[i] == was[i];
+        proof {
+            kept(words@, was, old(words)@, end as int, end as int);
+        }
+    }
+    state.build = build as u64;
+    steps
+}
+
+// Move the greatest word of the heap behind it until few enough are left.
+fn empty(words: &mut [u64], state: &mut Drain, budget: u64) -> u64
+    requires ready(words.len() as int, state, budget as int)
+    requires state.build == 0 && !drained(state)
+    ensures 0 < result && result <= budget + 2 * words.len()
+    ensures state.rest == old(state).rest && state.build == 0
+    ensures state.end < old(state).end
+    ensures !drained(state) ==> budget <= result
+    ensures same(words@, old(words)@, old(state).end as int)
+{
+    let rest = state.rest;
+    let mut end = state.end as usize;
+    let mut steps = 0u64;
+    while end as u64 > rest && end > 1 && steps < budget
+        invariant words.len() <= 4294967296 && budget <= 4294967296 && 0 < budget
+        invariant end <= old(state).end && old(state).end <= words.len()
+        invariant steps <= budget + 2 * words.len()
+        invariant end < old(state).end ==> steps > 0
+        invariant end == old(state).end ==> steps == 0
+        invariant same(words@, old(words)@, old(state).end as int)
+        decreases end
+    {
+        ghost let was = words@;
+        end = end - 1;
+        let top = words[0];
+        words[0] = words[end];
+        words[end] = top;
+        assert forall |i in end + 1..words.len()| words[i] == was[i];
+        ghost let then = words@;
+        let done = sift(&mut words[0..end], 0);
+        steps = steps + 1 + done;
+        assert forall |i in end + 1..words.len()| words[i] == then[i];
+        proof {
+            kept(words@, then, was, end + 1, old(state).end as int);
+            kept(words@, was, old(words)@, end + 1, old(state).end as int);
+        }
+    }
+    state.end = end as u64;
+    steps
+}
+
+pub fn drain(words: &mut [u64], state: &mut Drain, budget: u64) -> u64 {
+    if words.len() > 4294967296
+        || state.end > words.len() as u64
+        || state.build > state.end / 2
+        || budget == 0
+        || budget > 4294967296 {
+        return 0;
+    }
+    if state.build > 0 {
+        return gather(&mut words, &mut state, budget);
+    }
+    if state.end <= state.rest || state.end <= 1 {
+        return 0;
+    }
+    empty(&mut words, &mut state, budget)
+}

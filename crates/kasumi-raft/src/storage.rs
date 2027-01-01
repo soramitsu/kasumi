@@ -30,8 +30,10 @@ use std::{
 
 #[path = "storage/original_snapshot.rs"]
 mod original_snapshot;
+pub(crate) mod receive;
 #[path = "storage/retained_logs.rs"]
 pub(crate) mod retained_logs;
+mod streaming;
 use retained_logs::{EntryBatches, RetainedSpan, read_header, retained_span};
 
 const LOG: &str = "raft.log";
@@ -415,9 +417,16 @@ impl LogStore {
 }
 
 pub(crate) fn encode_entry(entry: &Entry<TypeConfig>) -> Result<Vec<u8>> {
-    let mut bytes = LOG_FORMAT.to_vec();
-    bytes.extend(postcard::to_allocvec(entry)?);
-    Ok(bytes)
+    // Leave space for the log ID, tags, length and trailing initialization
+    // field so an ordinary command needs only the final journal allocation.
+    // This is a capacity hint, never a wire limit or an admission quote.
+    let payload = match &entry.payload {
+        EntryPayload::Normal(command) => command.bytes().len(),
+        _ => 0,
+    };
+    let mut bytes = Vec::with_capacity(LOG_FORMAT.len() + 64 + payload);
+    bytes.extend_from_slice(LOG_FORMAT);
+    Ok(postcard::to_extend(entry, bytes)?)
 }
 
 // Generated consensus metadata and admitted stored records have distinct
@@ -1320,7 +1329,7 @@ fn cleanup_snapshots(store: &TenantStore, limit: u64, commits: &BackgroundCommit
     Ok(())
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SnapshotCoverage {
     pub(crate) kind: SnapshotKind,
@@ -1386,8 +1395,18 @@ pub fn recovery_snapshot_bytes(domains: &TenantStorageSet) -> Result<u64> {
 pub fn recovery_snapshot_backend(
     domains: &TenantStorageSet,
 ) -> Result<SnapshotImage, ScratchOperationFailure> {
+    recovery_snapshot_backend_while(domains, &|| Ok(()))
+}
+
+/// Authenticate the same selected envelope under the opening operation's
+/// deadline and cancellation. Both native passes can cover the entire image.
+pub fn recovery_snapshot_backend_while(
+    domains: &TenantStorageSet,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<SnapshotImage, ScratchOperationFailure> {
     let limit = RaftLimits::default().max_snapshot_bytes;
-    let snapshot = original_snapshot::load(domains, limit)?.context("recovery snapshot absent")?;
+    let snapshot = original_snapshot::load_while(domains, limit, check)?
+        .context("recovery snapshot absent")?;
     Ok(snapshot.backend)
 }
 
@@ -1439,7 +1458,20 @@ pub(crate) fn validate_target_history_snapshot(
     let custody = domains.custody().store();
     let limit = RaftLimits::default().max_snapshot_bytes;
     let coverage = load_snapshot_coverage(custody)?;
-    let snapshot = load_snapshot(domains.application(), limit)?;
+    let snapshot = original_snapshot::load(domains, limit)?;
+    let checked = check_target_history(coverage, snapshot.as_ref(), first, applied);
+    if let Some(snapshot) = snapshot {
+        snapshot.backend.close()?;
+    }
+    checked
+}
+
+fn check_target_history(
+    coverage: Option<SnapshotCoverage>,
+    snapshot: Option<&SnapshotEnvelope>,
+    first: &crate::control::FirstAppliedMembership,
+    applied: &crate::control::AppliedCursor,
+) -> Result<(), ScratchOperationFailure> {
     match (coverage, snapshot) {
         (None, None) => {
             ensure!(
@@ -1453,7 +1485,8 @@ pub(crate) fn validate_target_history_snapshot(
                 coverage.kind == SnapshotKind::Application,
                 "target history snapshot has another kind"
             );
-            validate_snapshot_coverage(domains, &snapshot, limit)?;
+            // original_snapshot::load checked the full manifest, backend
+            // digest, membership and custody under the same control gate.
             if snapshot
                 .meta
                 .last_log_id
@@ -1500,37 +1533,21 @@ fn stage_snapshot(
     snapshot: &SnapshotEnvelope,
     commits: &BackgroundCommits,
 ) -> Result<PendingSnapshot> {
-    let meta = &snapshot.meta;
     let store = domains.application();
-    ensure!(bytes.len() <= limit, "snapshot exceeds byte limit");
-    // All application publication paths pass through this function. Refuse a
-    // deterministic projection overflow before cleanup or pending chunk writes.
-    crate::snapshot_custody::preflight_projection(
-        meta,
+    let digest = crate::snapshot_codec::StreamDigest {
+        len: bytes.len(),
+        sha256: bytes.sha256().into(),
+        backend_len: snapshot.backend.len(),
+        backend_sha256: snapshot.backend.sha256().into(),
+    };
+    let (manifest, pending) = begin_staging(
+        domains,
+        &snapshot.meta,
         snapshot.retirement.as_ref(),
-        bytes.sha256(),
+        &digest,
+        limit,
+        commits,
     )?;
-    let manifest = SnapshotManifest {
-        version: 1,
-        sha256: bytes.sha256().to_owned(),
-        id: uuid::Uuid::new_v4().to_string(),
-        bytes: bytes.len(),
-        chunks: bytes.len().div_ceil(SNAPSHOT_CHUNK_BYTES as u64),
-    };
-    let coverage = SnapshotCoverage {
-        kind: SnapshotKind::Application,
-        manifest_id: manifest.id.clone(),
-        snapshot_sha256: manifest.sha256.clone(),
-        backend_sha256: snapshot.backend.sha256().to_owned(),
-        meta: meta.clone(),
-    };
-    // Reject before cleanup or the first pending/chunk write; the prior
-    // snapshot remains intact when current-format coverage is too large.
-    let coverage_bytes = encode_snapshot_coverage(&coverage)?;
-    cleanup_snapshots(store, limit, commits)?;
-    let previous = load_manifest(store, b"current", limit)?;
-    let encoded = serde_json::to_vec(&manifest)?;
-    commits.snapshot_commit(store, &[put(SNAPSHOT, b"pending", encoded.clone())])?;
     let mut reader = bytes.reader();
     let mut remaining = bytes.len();
     for index in 0..manifest.chunks {
@@ -1539,6 +1556,71 @@ fn stage_snapshot(
         remaining -= chunk.len() as u64;
         commits.snapshot_commit(store, &[put(SNAPSHOT, &chunk_key(&manifest, index), chunk)])?;
     }
+    Ok(pending)
+}
+
+fn begin_staging(
+    domains: &TenantStorageSet,
+    meta: &SnapshotMeta<u64, BasicNode>,
+    retirement: Option<&crate::snapshot_custody::SnapshotRetirement>,
+    digest: &crate::snapshot_codec::StreamDigest,
+    limit: u64,
+    commits: &BackgroundCommits,
+) -> Result<(SnapshotManifest, PendingSnapshot)> {
+    begin_staging_from(domains, meta, retirement, digest, limit, commits, None)
+}
+
+fn begin_staging_from(
+    domains: &TenantStorageSet,
+    meta: &SnapshotMeta<u64, BasicNode>,
+    retirement: Option<&crate::snapshot_custody::SnapshotRetirement>,
+    digest: &crate::snapshot_codec::StreamDigest,
+    limit: u64,
+    commits: &BackgroundCommits,
+    received: Option<(&[u8], &SnapshotManifest)>,
+) -> Result<(SnapshotManifest, PendingSnapshot)> {
+    let store = domains.application();
+    ensure!(digest.len <= limit, "snapshot exceeds byte limit");
+    // All application publication paths pass through this function. Refuse a
+    // deterministic projection overflow before cleanup or pending chunk writes.
+    crate::snapshot_custody::preflight_projection(meta, retirement, &digest.sha256)?;
+    let manifest = SnapshotManifest {
+        version: 1,
+        sha256: digest.sha256.clone(),
+        id: received.map_or_else(
+            || uuid::Uuid::new_v4().to_string(),
+            |(_, input)| input.id.clone(),
+        ),
+        bytes: digest.len,
+        chunks: digest.len.div_ceil(SNAPSHOT_CHUNK_BYTES as u64),
+    };
+    let coverage = SnapshotCoverage {
+        kind: SnapshotKind::Application,
+        manifest_id: manifest.id.clone(),
+        snapshot_sha256: manifest.sha256.clone(),
+        backend_sha256: digest.backend_sha256.clone(),
+        meta: meta.clone(),
+    };
+    // Reject before cleanup or the first pending/chunk write; the prior
+    // snapshot remains intact when current-format coverage is too large.
+    let coverage_bytes = encode_snapshot_coverage(&coverage)?;
+    if let Some((marker, input)) = received {
+        ensure!(
+            &manifest == input && load_manifest(store, marker, limit)?.as_ref() == Some(input),
+            "received snapshot changed before staging"
+        );
+    }
+    cleanup_snapshots(store, limit, commits)?;
+    let previous = load_manifest(store, b"current", limit)?;
+    let encoded = serde_json::to_vec(&manifest)?;
+    let pending = put(SNAPSHOT, b"pending", encoded.clone());
+    if let Some((marker, _)) = received {
+        // Move the cleanup obligation with the same atomic commit. From
+        // here on, only ordinary pending/current/obsolete recovery applies.
+        commits.snapshot_commit(store, &[pending, delete(SNAPSHOT, marker.to_vec())])?;
+    } else {
+        commits.snapshot_commit(store, &[pending])?;
+    }
     let mut install = vec![
         put(SNAPSHOT, b"current", encoded),
         delete(SNAPSHOT, b"pending".to_vec()),
@@ -1546,29 +1628,57 @@ fn stage_snapshot(
     if let Some(previous) = previous {
         install.push(put(SNAPSHOT, b"obsolete", serde_json::to_vec(&previous)?));
     }
-    Ok(PendingSnapshot {
-        application: install,
-        coverage,
-        coverage_bytes,
-    })
+    Ok((
+        manifest,
+        PendingSnapshot {
+            application: install,
+            coverage,
+            coverage_bytes,
+        },
+    ))
+}
+
+enum InstallSource {
+    Received(receive::Sealed),
+    Detached(SnapshotImage),
 }
 
 // The caller holds the state-machine applied lock through this exact publication.
 // Chunk upload does not hold that lock, and cannot advance the durable cursor.
+#[cfg(test)]
 fn publish_snapshot(
     domains: &TenantStorageSet,
     pending: PendingSnapshot,
     snapshot: &SnapshotEnvelope,
     backend: Option<&dyn crate::PreparedStateMachineRestore>,
 ) -> Result<()> {
+    publish_staged(
+        domains,
+        pending,
+        snapshot.retirement.as_ref(),
+        snapshot.first_membership.as_ref(),
+        snapshot.initialization_association.as_ref(),
+        backend,
+    )?;
+    Ok(())
+}
+
+fn publish_staged(
+    domains: &TenantStorageSet,
+    pending: PendingSnapshot,
+    retirement: Option<&crate::snapshot_custody::SnapshotRetirement>,
+    first_membership: Option<&crate::control::FirstAppliedMembership>,
+    initialization_association: Option<&crate::initialization_association::AssociationState>,
+    backend: Option<&dyn crate::PreparedStateMachineRestore>,
+) -> Result<SnapshotCoverage> {
     let coverage = pending.coverage;
     let coverage_bytes = pending.coverage_bytes;
     let mut custody = crate::snapshot_custody::installation_writes(
         domains.custody(),
-        &snapshot.meta,
-        snapshot.retirement.as_ref(),
-        snapshot.first_membership.as_ref(),
-        snapshot.initialization_association.as_ref(),
+        &coverage.meta,
+        retirement,
+        first_membership,
+        initialization_association,
         &coverage.backend_sha256,
         &coverage.snapshot_sha256,
     )?;
@@ -1596,7 +1706,7 @@ fn publish_snapshot(
         drop(history);
         kasumi_store::NamespaceStage::reclaim_unselected(custody_store)?;
     }
-    Ok(())
+    Ok(coverage)
 }
 
 #[cfg(test)]
@@ -1772,6 +1882,7 @@ impl StateMachine {
                             captured_domains.custody().store(),
                         )?;
                     }
+                    receive::recover(&captured_domains, limit)?;
                     cleanup_snapshots(&captured, limit, &BackgroundCommits::Direct)?;
                     let snapshot = original_snapshot::load(&captured_domains, limit)?;
                     if let Some(snapshot) = &snapshot {
@@ -1780,7 +1891,11 @@ impl StateMachine {
                     target
                         .verify_reopen_image(snapshot.as_ref().map(|envelope| &envelope.backend))?;
                     if target.resumes_durable_selection() {
-                        return Ok(durable_applied_state(&captured_domains, snapshot.as_ref())?);
+                        let state = durable_applied_state(&captured_domains, snapshot.as_ref())?;
+                        if let Some(snapshot) = snapshot {
+                            snapshot.backend.close()?;
+                        }
+                        return Ok(state);
                     }
                     if let Some(snapshot) = snapshot {
                         let context = crate::SnapshotRestoreContext {
@@ -1789,7 +1904,15 @@ impl StateMachine {
                             meta: snapshot.meta.clone(),
                         };
                         let prepared =
-                            target.prepare_restore(&context, &mut snapshot.backend.reader())?;
+                            target.prepare_restore(&context, &mut snapshot.backend.reader());
+                        let close = snapshot.backend.close();
+                        // A creation failure owns a registered native resource.
+                        // Other read failures retain their typed cause at close.
+                        if let Err(error @ ScratchOperationFailure::Creation(_)) = prepared {
+                            return Err(error);
+                        }
+                        close?;
+                        let prepared = prepared?;
                         crate::snapshot_custody::check_backend(
                             &snapshot.meta,
                             snapshot.retirement.as_ref(),
@@ -1922,17 +2045,37 @@ pub(crate) fn as_snapshot(
     })
 }
 
+// Bind the source grants to every application transfer, including
+// detached spools. A cached byte must still be authorized at release.
+fn application_transfer(
+    meta: SnapshotMeta<u64, BasicNode>,
+    image: SnapshotImage,
+    domains: &StorageHandle<TenantStorageSet>,
+    owner: &Arc<SnapshotBufferOwner>,
+) -> Result<Snapshot<TypeConfig>> {
+    Ok(Snapshot {
+        meta,
+        snapshot: Box::new(SnapshotBuffer::from_stored(image, domains.clone(), owner)?),
+    })
+}
+
 // How a build returns the snapshot covering its capture. Consensus transfers
 // the encoded image in a snapshot buffer; the standalone writer needs only
 // the covered position, and nothing waits on an image it could defer.
 trait CoveringSnapshot: Sized + Send + 'static {
+    fn local_publication(_meta: &SnapshotMeta<u64, BasicNode>) -> Option<Self> {
+        None
+    }
     fn current(
-        snapshot: &SnapshotEnvelope,
+        domains: &StorageHandle<TenantStorageSet>,
         limit: u64,
         snapshot_buffers: &Arc<SnapshotBufferOwner>,
-    ) -> Result<Self>;
+        commits: &BackgroundCommits,
+        accept: impl FnOnce(&SnapshotEnvelope) -> Result<bool>,
+    ) -> Result<Option<Self>, ScratchOperationFailure>;
     /// The covering value and the encoded image to stage.
     fn captured(
+        domains: &StorageHandle<TenantStorageSet>,
         snapshot: &SnapshotEnvelope,
         limit: u64,
         snapshot_buffers: &Arc<SnapshotBufferOwner>,
@@ -1943,20 +2086,28 @@ trait CoveringSnapshot: Sized + Send + 'static {
 }
 impl CoveringSnapshot for Snapshot<TypeConfig> {
     fn current(
-        snapshot: &SnapshotEnvelope,
+        domains: &StorageHandle<TenantStorageSet>,
         limit: u64,
         snapshot_buffers: &Arc<SnapshotBufferOwner>,
-    ) -> Result<Self> {
-        as_snapshot(snapshot, limit, snapshot_buffers)
+        _commits: &BackgroundCommits,
+        accept: impl FnOnce(&SnapshotEnvelope) -> Result<bool>,
+    ) -> Result<Option<Self>, ScratchOperationFailure> {
+        original_snapshot::transfer(domains, limit, snapshot_buffers, accept)
     }
     fn captured(
+        domains: &StorageHandle<TenantStorageSet>,
         snapshot: &SnapshotEnvelope,
         limit: u64,
         snapshot_buffers: &Arc<SnapshotBufferOwner>,
         _commits: &BackgroundCommits,
     ) -> Result<(Self, SnapshotImage)> {
-        let transfer = as_snapshot(snapshot, limit, snapshot_buffers)?;
-        let image = transfer.snapshot.image()?;
+        let image = snapshot.encode(limit)?;
+        let transfer = application_transfer(
+            snapshot.meta.clone(),
+            image.clone(),
+            domains,
+            snapshot_buffers,
+        )?;
         Ok((transfer, image))
     }
     fn deferred() -> Option<Self> {
@@ -1964,15 +2115,31 @@ impl CoveringSnapshot for Snapshot<TypeConfig> {
     }
 }
 impl CoveringSnapshot for crate::local::LocalSnapshot {
+    fn local_publication(meta: &SnapshotMeta<u64, BasicNode>) -> Option<Self> {
+        Some(Self::Published(meta.last_log_id))
+    }
     fn current(
-        snapshot: &SnapshotEnvelope,
-        _limit: u64,
+        domains: &StorageHandle<TenantStorageSet>,
+        limit: u64,
         snapshot_buffers: &Arc<SnapshotBufferOwner>,
-    ) -> Result<Self> {
+        commits: &BackgroundCommits,
+        accept: impl FnOnce(&SnapshotEnvelope) -> Result<bool>,
+    ) -> Result<Option<Self>, ScratchOperationFailure> {
+        let Some(snapshot) =
+            original_snapshot::load_while(domains, limit, &|| commits.check_private_capture())?
+        else {
+            return Ok(None);
+        };
+        let accepted = accept(&snapshot);
+        snapshot.backend.close()?;
+        if !accepted? {
+            return Ok(None);
+        }
         snapshot_buffers.check()?;
-        Ok(Self::Published(snapshot.meta.last_log_id))
+        Ok(Some(Self::Published(snapshot.meta.last_log_id)))
     }
     fn captured(
+        _domains: &StorageHandle<TenantStorageSet>,
         snapshot: &SnapshotEnvelope,
         limit: u64,
         snapshot_buffers: &Arc<SnapshotBufferOwner>,
@@ -2113,55 +2280,70 @@ impl SnapshotBuilder {
                 let captured_index = captured.meta.last_log_id.map(|id| id.index);
                 stage = "snapshot_read_current";
                 if stored_snapshot_may_cover(&domains, &store, limit, captured_index)?
-                    && let Some(current) = load_snapshot(&store, limit)?
-                    && current.meta.last_log_id.map(|id| id.index) >= captured_index
+                    && let Some(covering) = O::current(
+                        &domains, limit, &snapshot_buffers, &commits, |current| {
+                            let index = current.meta.last_log_id.map(|id| id.index);
+                            if index < captured_index {
+                                return Ok(false);
+                            }
+                            stage = "snapshot_verify_current";
+                            if index == captured_index {
+                                ensure!(
+                                    current.meta.last_log_id == captured.meta.last_log_id
+                                        && current.meta.last_membership == captured.meta.last_membership,
+                                    "snapshot log or membership identity differs at the same position"
+                                );
+                                crate::snapshot_custody::check_same_retirement(
+                                    current.retirement.as_ref(),
+                                    captured.retirement.as_ref(),
+                                )?;
+                            }
+                            Ok(true)
+                        },
+                    )?
                 {
-                    stage = "snapshot_verify_current";
-                    validate_snapshot_coverage(&domains, &current, limit)?;
-                    if current.meta.last_log_id.map(|id| id.index)
-                        == captured.meta.last_log_id.map(|id| id.index)
-                    {
-                        ensure!(
-                            current.meta.last_log_id == captured.meta.last_log_id
-                                && current.meta.last_membership == captured.meta.last_membership,
-                            "snapshot log or membership identity differs at the same position"
-                        );
-                        crate::snapshot_custody::check_same_retirement(
-                            current.retirement.as_ref(),
-                            captured.retirement.as_ref(),
-                        )?;
-                    }
-                    return Ok(O::current(&current, limit, &snapshot_buffers)?);
+                    return Ok(covering);
                 }
                 let logical = captured;
-                let captured = SnapshotEnvelope {
-                    version: 2,
-                    kind: SnapshotKind::Application,
-                    meta: logical.meta.clone(),
-                    backend: {
-                        stage = "snapshot_open_spool";
-                        let mut spool = EncryptedSpool::new(store.scratch_disk(), limit)?;
-                        let mut output = PrivateCaptureWriter {
-                            spool: &mut spool,
-                            commits: &commits,
-                        };
-                        stage = "snapshot_encode_generation";
-                        logical.backend.write(&mut output)?;
-                        commits.check_private_capture()?;
-                        stage = "snapshot_freeze";
-                        SnapshotImage::freeze(spool)?
-                    },
-                    retirement: logical.retirement.clone(),
-                    first_membership: logical.first_membership.clone(),
-                    initialization_association: logical.initialization_association.clone(),
+                let (covering, mut pending) = if logical.backend.streams(local) {
+                    snapshot_buffers.check()?;
+                    stage = "snapshot_stream_generation";
+                    (
+                        O::local_publication(&logical.meta),
+                        streaming::stage(&domains, &logical, limit, &commits)?,
+                    )
+                } else {
+                    let captured = SnapshotEnvelope {
+                        version: 2,
+                        kind: SnapshotKind::Application,
+                        meta: logical.meta.clone(),
+                        backend: {
+                            stage = "snapshot_open_spool";
+                            let mut spool = EncryptedSpool::new(store.scratch_disk(), limit)?;
+                            let mut output = PrivateCaptureWriter {
+                                spool: &mut spool,
+                                commits: &commits,
+                            };
+                            stage = "snapshot_encode_generation";
+                            logical.backend.write(&mut output)?;
+                            commits.check_private_capture()?;
+                            stage = "snapshot_freeze";
+                            SnapshotImage::freeze(spool)?
+                        },
+                        retirement: logical.retirement.clone(),
+                        first_membership: logical.first_membership.clone(),
+                        initialization_association: logical.initialization_association.clone(),
+                    };
+                    stage = "snapshot_encode_envelope";
+                    let (covering, image) =
+                        O::captured(&domains, &captured, limit, &snapshot_buffers, &commits)?;
+                    commits.check_private_capture()?;
+                    // Staging transfers ownership to the durable publication
+                    // protocol. Finish it even if the standalone group now closes.
+                    stage = "snapshot_stage_chunks";
+                    let pending = stage_snapshot(&domains, &image, limit, &captured, &commits)?;
+                    (Some(covering), pending)
                 };
-                stage = "snapshot_encode_envelope";
-                let (covering, image) = O::captured(&captured, limit, &snapshot_buffers, &commits)?;
-                commits.check_private_capture()?;
-                // Staging transfers ownership to the durable publication
-                // protocol. Finish it even if the standalone group now closes.
-                stage = "snapshot_stage_chunks";
-                let mut pending = stage_snapshot(&domains, &image, limit, &captured, &commits)?;
                 stage = "snapshot_checkpoint";
                 pending
                     .application
@@ -2170,8 +2352,8 @@ impl SnapshotBuilder {
                             .backend
                             .checkpoint_writes(&crate::SnapshotRestoreContext {
                                 mode: crate::SnapshotRestoreMode::Install,
-                                backend_sha256: captured.backend.sha256().into(),
-                                meta: captured.meta.clone(),
+                                backend_sha256: pending.coverage.backend_sha256.clone(),
+                                meta: logical.meta.clone(),
                             })?,
                     );
                 stage = "snapshot_publish";
@@ -2181,7 +2363,14 @@ impl SnapshotBuilder {
                 let control_publication = control
                     .lock()
                     .map_err(|_| anyhow::anyhow!("control publication lock poisoned"))?;
-                publish_snapshot(&domains, pending, &captured, None)?;
+                let published = publish_staged(
+                    &domains,
+                    pending,
+                    logical.retirement.as_ref(),
+                    logical.first_membership.as_ref(),
+                    logical.initialization_association.as_ref(),
+                    None,
+                )?;
                 drop(control_publication);
                 drop(publication);
                 // Once the image is published its predecessor's chunks are
@@ -2194,7 +2383,28 @@ impl SnapshotBuilder {
                         None => return Err(error.into()),
                     }
                 }
-                Ok(covering)
+                if let Some(covering) = covering {
+                    return Ok(covering);
+                }
+                // A streamed Raft build has no detached transfer. Keep the
+                // snapshot gate, but release both publication locks before
+                // authenticating the newly selected wire image for the sender.
+                stage = "snapshot_verify_publication";
+                let transfer = O::current(
+                    &domains, limit, &snapshot_buffers, &commits, |current| {
+                        ensure!(
+                            current.meta == published.meta
+                                && current.backend.sha256() == published.backend_sha256
+                                && load_snapshot_coverage(domains.custody().store())?.as_ref()
+                                    == Some(&published),
+                            "streamed snapshot publication differs from capture"
+                        );
+                        Ok(true)
+                    },
+                )?
+                .context("streamed snapshot publication missing")?;
+                domains.check_access()?;
+                Ok(transfer)
             })();
             // A refusal before publication leaves the published snapshot, the
             // applied state and the journal unchanged. Staged chunks are
@@ -2706,10 +2916,14 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
     }
 
     async fn begin_receiving_snapshot(&mut self) -> Result<Box<SnapshotBuffer>, StorageError<u64>> {
-        self.store.check_access().map_err(err)?;
+        // No data or disk access at admission. If a key writer owns a
+        // lock, the first tracked I/O must still check both domains.
+        if let Some(checked) = self.domains.try_snapshot_release() {
+            checked.map_err(err)?;
+        }
         Ok(Box::new(
-            SnapshotBuffer::new(
-                self.store.scratch_disk(),
+            SnapshotBuffer::receiving_application(
+                self.domains.clone(),
                 self.limits.max_snapshot_bytes,
                 &self.snapshot_buffers,
             )
@@ -2730,104 +2944,162 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         let machine = self.clone();
         tokio::task::spawn_blocking(move || -> Result<(), ScratchOperationFailure> {
             let scratch_guard = machine.snapshot_buffers.scratch_failure_guard()?;
-            let result = (|| -> Result<_, ScratchOperationFailure> {
-                let failure = StorageWorkFailure::new(machine.failure_flag());
-                let _gate = gate;
-                ensure!(!machine.failed(), "state machine requires recovery");
-                // Parsing stages bounded records into encrypted scratch. Keep disk,
-                // crypto, validation and materialization off the async runtime.
-                let snapshot = snapshot.into_image()?;
-                let envelope =
-                    SnapshotEnvelope::decode_image(&snapshot, machine.limits.max_snapshot_bytes)?;
-                ensure!(
-                    envelope.version == 2 && envelope.meta == meta,
-                    "snapshot metadata mismatch"
-                );
-                let mut state = machine
-                    .state
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("state machine lock poisoned"))?;
-                ensure!(
-                    envelope.meta.last_log_id.map(|id| id.index) >= state.log_id.map(|id| id.index),
-                    "snapshot would revert applied state"
-                );
-                if envelope.kind == SnapshotKind::Custody {
-                    ensure!(
-                        envelope.backend.is_empty(),
-                        "custody snapshot contains application payload"
-                    );
-                    envelope
-                        .retirement
-                        .as_ref()
-                        .context("custody snapshot retirement absent")?
-                        .validate(&meta)?;
-                    let _control = machine
-                        .control_gate
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("control publication lock poisoned"))?;
-                    // A serving engine must stop releasing plaintext before the
-                    // closed retirement boundary becomes visible. Recovery then
-                    // opens the same group using custody storage only.
-                    machine.failed.store(true, Ordering::Release);
-                    machine.backend.close_application();
-                    crate::custody_machine::publish(
-                        machine.domains.custody(),
-                        &envelope,
-                        machine.limits.max_snapshot_bytes,
-                    )?;
+            let _gate = gate;
+            let mut snapshot = snapshot;
+            let mut cleanup = None;
+            let result =
+                (|| -> Result<_, ScratchOperationFailure> {
+                    let failure = StorageWorkFailure::new(machine.failure_flag());
+                    ensure!(!machine.failed(), "state machine requires recovery");
+                    // Keep the original cell until adoption, even when the
+                    // network stream was already closed. Its marker cannot be
+                    // reused by another receiver during validation.
+                    use crate::snapshot_buffer::Installation;
+                    let (envelope, source) =
+                        match snapshot.take_installation(machine.store.scratch_disk())? {
+                            Installation::Incoming(receiver) => {
+                                let _permit = snapshot.transfer_permit()?;
+                                cleanup = Some(receiver.cleanup_token());
+                                let (envelope, sealed) = receiver.finish(&machine.domains)?;
+                                if envelope.kind == SnapshotKind::Custody {
+                                    cleanup = None;
+                                }
+                                (envelope, InstallSource::Received(sealed))
+                            }
+                            Installation::Detached(image) => {
+                                let envelope = SnapshotEnvelope::decode_image(
+                                    &image,
+                                    machine.limits.max_snapshot_bytes,
+                                )?;
+                                (envelope, InstallSource::Detached(image))
+                            }
+                        };
+                    let ready = (|| -> Result<_, ScratchOperationFailure> {
+                        ensure!(
+                            envelope.version == 2 && envelope.meta == meta,
+                            "snapshot metadata mismatch"
+                        );
+                        let state = machine
+                            .state
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("state machine lock poisoned"))?;
+                        ensure!(
+                            envelope.meta.last_log_id.map(|id| id.index)
+                                >= state.log_id.map(|id| id.index),
+                            "snapshot would revert applied state"
+                        );
+                        if envelope.kind == SnapshotKind::Custody {
+                            ensure!(
+                                envelope.backend.is_empty(),
+                                "custody snapshot contains application payload"
+                            );
+                            envelope
+                                .retirement
+                                .as_ref()
+                                .context("custody snapshot retirement absent")?
+                                .validate(&meta)?;
+                            // Fence apply while serialized. Queued apply workers recheck
+                            // this flag under the same lock. The snapshot gate remains
+                            // held, so neither builders nor installers can replace state.
+                            machine.failed.store(true, Ordering::Release);
+                            drop(state);
+                            machine.snapshot_buffers.retire_application_transfers()?;
+                            // A custody-only restart cannot recover application markers.
+                            // An interrupted cleanup must leave the application selected.
+                            receive::recover(&machine.domains, machine.limits.max_snapshot_bytes)?;
+                            let state = machine
+                                .state
+                                .lock()
+                                .map_err(|_| anyhow::anyhow!("state machine lock poisoned"))?;
+                            let _control = machine.control_gate.lock().map_err(|_| {
+                                anyhow::anyhow!("control publication lock poisoned")
+                            })?;
+                            machine.backend.close_application();
+                            crate::custody_machine::publish(
+                                machine.domains.custody(),
+                                &envelope,
+                                machine.limits.max_snapshot_bytes,
+                            )?;
+
+                            return Ok((state, None));
+                        }
+                        let context = crate::SnapshotRestoreContext {
+                            mode: crate::SnapshotRestoreMode::Install,
+                            backend_sha256: envelope.backend.sha256().into(),
+                            meta: envelope.meta.clone(),
+                        };
+                        let prepared = machine
+                            .backend
+                            .prepare_restore_image(&context, &envelope.backend)?;
+                        crate::snapshot_custody::check_backend(
+                            &meta,
+                            envelope.retirement.as_ref(),
+                            prepared.retirement(),
+                        )?;
+
+                        let pending = match source {
+                            InstallSource::Received(sealed) => {
+                                let pending = sealed.stage(&machine.domains, &envelope)?;
+                                cleanup = None;
+                                pending
+                            }
+                            InstallSource::Detached(image) => stage_snapshot(
+                                &machine.domains,
+                                &image,
+                                machine.limits.max_snapshot_bytes,
+                                &envelope,
+                                &BackgroundCommits::Direct,
+                            )?,
+                        };
+                        // Rows too large for that one publication are written first.
+                        // Until it commits no published state names them.
+                        prepared.stage_application()?;
+
+                        Ok((state, Some((pending, prepared))))
+                    })();
+                    // All verification aliases are gone. Any failed source
+                    // read or close must still prevent application publication.
+                    let (mut state, prepared) = machine
+                        .snapshot_buffers
+                        .settle_transfer(ready, envelope.backend.close())?;
+                    if let Some((pending, prepared)) = prepared {
+                        {
+                            let _control = machine.control_gate.lock().map_err(|_| {
+                                anyhow::anyhow!("control publication lock poisoned")
+                            })?;
+                            publish_staged(
+                                &machine.domains,
+                                pending,
+                                envelope.retirement.as_ref(),
+                                envelope.first_membership.as_ref(),
+                                envelope.initialization_association.as_ref(),
+                                Some(prepared.as_ref()),
+                            )?;
+                        }
+                        cleanup_snapshots(
+                            &machine.store,
+                            machine.limits.max_snapshot_bytes,
+                            &BackgroundCommits::Direct,
+                        )?;
+                        prepared.publish()?;
+                    }
                     state.log_id = envelope.meta.last_log_id;
                     state.membership = envelope.meta.last_membership;
                     failure.complete();
-                    return Ok(());
-                }
-                let context = crate::SnapshotRestoreContext {
-                    mode: crate::SnapshotRestoreMode::Install,
-                    backend_sha256: envelope.backend.sha256().into(),
-                    meta: envelope.meta.clone(),
-                };
-                let prepared = machine
-                    .backend
-                    .prepare_restore(&context, &mut envelope.backend.reader())?;
-                crate::snapshot_custody::check_backend(
-                    &meta,
-                    envelope.retirement.as_ref(),
-                    prepared.retirement(),
-                )?;
-                // Durably install encrypted chunks and their manifest, then atomically publish backend state.
-                // A crash between these steps recovers the new snapshot on restart.
-                let pending = stage_snapshot(
-                    &machine.domains,
-                    &snapshot,
-                    machine.limits.max_snapshot_bytes,
-                    &envelope,
-                    &BackgroundCommits::Direct,
-                )?;
-                // Rows too large for that one publication are written first.
-                // Until it commits no published state names them.
-                prepared.stage_application()?;
-                {
-                    let _control = machine
-                        .control_gate
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("control publication lock poisoned"))?;
-                    publish_snapshot(
-                        &machine.domains,
-                        pending,
-                        &envelope,
-                        Some(prepared.as_ref()),
-                    )?;
-                }
-                cleanup_snapshots(
-                    &machine.store,
-                    machine.limits.max_snapshot_bytes,
-                    &BackgroundCommits::Direct,
-                )?;
-                prepared.publish()?;
-                state.log_id = envelope.meta.last_log_id;
-                state.membership = envelope.meta.last_membership;
-                failure.complete();
-                Ok(())
-            })();
+                    Ok(())
+                })();
+            let result = match cleanup {
+                Some(token) => match snapshot.transfer_permit() {
+                    Ok(_permit) => machine
+                        .snapshot_buffers
+                        .settle_transfer(result, token.abandon()),
+                    // A foreign source may have retired while the destination
+                    // rejected its identity. Its own fence owns that cleanup.
+                    Err(_) => result,
+                },
+                None => result,
+            };
+            drop(snapshot);
             scratch_guard.capture_result(result)
         })
         .await
@@ -2841,21 +3113,17 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         // OpenRaft runs builds concurrently with this read. A build publishes
         // a new manifest and deletes its predecessor's chunks, so the manifest,
         // its chunks and the control coverage are read under the same gate.
-        let _gate = self.snapshot_gate.clone().lock_owned().await;
-        let store = self.store.clone();
+        let gate = self.snapshot_gate.clone().lock_owned().await;
         let domains = self.domains.clone();
         let limit = self.limits.max_snapshot_bytes;
         let snapshot_buffers = self.snapshot_buffers.clone();
         tokio::task::spawn_blocking(move || -> Result<_, ScratchOperationFailure> {
+            let _gate = gate;
             let scratch_guard = snapshot_buffers.scratch_failure_guard()?;
             let result = (|| -> Result<_, ScratchOperationFailure> {
                 domains.check_access()?;
-                let result = load_snapshot(&store, limit)?
-                    .map(|snapshot| {
-                        validate_snapshot_coverage(&domains, &snapshot, limit)?;
-                        as_snapshot(&snapshot, limit, &snapshot_buffers)
-                    })
-                    .transpose()?;
+                let result =
+                    original_snapshot::transfer(&domains, limit, &snapshot_buffers, |_| Ok(true))?;
                 domains.check_access()?;
                 Ok::<_, ScratchOperationFailure>(result)
             })();

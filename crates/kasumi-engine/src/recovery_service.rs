@@ -207,18 +207,18 @@ impl VerifiedRecoveryPhase {
     /// Current finite wait allowance, measured using the same installed clock as
     /// dispatch admission. It never changes a recorded target command deadline.
     pub async fn dispatch_remaining(&self) -> Result<std::time::Duration> {
-        let limit = self.admitted_dispatch_limit().await?.min(
-            self.context.authorization.expires_at_ms().ok_or_else(|| {
-                error(
-                    ErrorCode::Forbidden,
-                    "recovery dispatch requires finite authorization",
-                )
-            })?,
-        );
-        let remaining = limit.saturating_sub(self.database.lifecycle_now()?);
+        let (original, marked_start) = self.admitted_dispatch_limit().await?;
+        let limit = original.min(self.context.authorization.expires_at_ms().ok_or_else(|| {
+            error(
+                ErrorCode::Forbidden,
+                "recovery dispatch requires finite authorization",
+            )
+        })?);
+        let now = self.database.lifecycle_now()?;
+        let remaining = limit.saturating_sub(now);
         if remaining == 0 {
-            return Err(error(
-                ErrorCode::Conflict,
+            return Err(dispatch_denial(
+                marked_start && now >= original,
                 "original recovery dispatch expired",
             ));
         }
@@ -227,7 +227,9 @@ impl VerifiedRecoveryPhase {
     pub async fn admit_dispatch(&self) -> Result<()> {
         self.admitted_dispatch_limit().await.map(|_| ())
     }
-    async fn admitted_dispatch_limit(&self) -> Result<u64> {
+    // Carry the marker observed at the same quorum fence as the deadline.
+    // The caller's older phase observation can predate BeginEffect.
+    async fn admitted_dispatch_limit(&self) -> Result<(u64, bool)> {
         self.release().await?;
         let current = self.database.engine.generation()?;
         let head = current
@@ -238,20 +240,38 @@ impl VerifiedRecoveryPhase {
             .ok_or_else(|| error(ErrorCode::NotFound, "recovery operation absent"))?;
         let phase = recovery::phase(&current.state, head, self.record.phase_id)?;
         let limit = recovery::effect_dispatch_limit(head, phase)?;
-        if head.pending_phase != Some(self.record.phase_id)
-            || phase.input_sha256 != self.record.input_sha256
-            || phase.outcome.is_some()
-            || self.database.lifecycle_now()? >= limit
-        {
-            return Err(error(
-                ErrorCode::Conflict,
+        let pending = head.pending_phase == Some(self.record.phase_id)
+            && phase.input_sha256 == self.record.input_sha256
+            && phase.outcome.is_none();
+        let marked_start = pending
+            && phase
+                .effect_attempts
+                .contains_key(&RecoveryEffect::TargetCommand)
+            && matches!(&phase.input, RecoveryDispatch::Target { request, .. }
+                if matches!(request.step, TargetRuntimeStep::Start(TargetReplicaInput::Quorum(_))));
+        if !pending || self.database.lifecycle_now()? >= limit {
+            return Err(dispatch_denial(
+                marked_start,
                 "original recovery dispatch is no longer eligible",
             ));
         }
         self.context.authorization.check_live()?;
-        Ok(limit)
+        Ok((limit, marked_start))
     }
 }
+
+// Expiry closes the original Start and its status read. It says nothing
+// about whether the target executed a command with a committed marker.
+fn dispatch_denial(expired_marked_start: bool, reason: &str) -> Error {
+    if expired_marked_start {
+        return error(
+            ErrorCode::UnknownOutcome,
+            "original quorum Start expired with an unresolved target attempt",
+        );
+    }
+    error(ErrorCode::Conflict, reason)
+}
+
 impl Database {
     async fn recovery_release(
         &self,
@@ -568,7 +588,7 @@ impl Database {
             database: self.clone(),
             command,
             term,
-            _reservation: reservation,
+            reservation,
             _registration: registration,
         };
         let result = tokio::time::timeout(Duration::from_secs(10), tokio::spawn(worker.run()))
@@ -613,7 +633,7 @@ impl Database {
         } else {
             0
         };
-        let _reservation = self.admission().reserve(
+        let mut reservation = self.admission().reserve(
             workspace
                 .checked_add((MAX_RECOVERY_RECORD_BYTES * 4) as u64)
                 .ok_or_else(|| {
@@ -788,6 +808,10 @@ impl Database {
                 ));
             }
         }
+        recovery::route::preflight(state, operation, current.document_resolver(), |bytes| {
+            reservation.reserve_additional(bytes)
+        })
+        .map_err(source_read_error)?;
         let input = match operation.phase {
             RecoveryPhase::Prepare | RecoveryPhase::StopTarget | RecoveryPhase::FenceSource => {
                 let action = recovery::issuer_action(operation, operation.phase)?;
@@ -1096,13 +1120,41 @@ struct RecoveryProposal {
     database: Arc<Database>,
     command: RecoveryCommand,
     term: u64,
-    _reservation: Reservation,
+    reservation: Reservation,
     _registration: WorkRegistration,
 }
 impl RecoveryProposal {
+    fn preflight_effect(&mut self) -> Result<()> {
+        let RecoveryMutation::BeginEffect {
+            operation_id,
+            phase_id,
+            effect,
+            ..
+        } = &self.command.mutation
+        else {
+            return Ok(());
+        };
+        let current = self.database.engine.generation()?;
+        let state = &current.state;
+        let operation = state
+            .recovery_control
+            .operations
+            .get(&operation_id.to_string())
+            .ok_or_else(|| error(ErrorCode::NotFound, "recovery operation absent"))?;
+        recovery::route::preflight_effect(
+            state,
+            operation,
+            *phase_id,
+            *effect,
+            current.document_resolver(),
+            |bytes| self.reservation.reserve_additional(bytes),
+        )
+        .map_err(source_read_error)
+    }
+
     async fn run(mut self) -> anyhow::Result<Result<RecoveryRecord>> {
         let _gate = self.database.proposal_gate.clone().lock_owned().await;
-        let authorization = &mut self.command.authorization;
+        let authorization = &self.command.authorization;
         if let Err(error) = self
             .database
             .recovery_release(
@@ -1114,6 +1166,12 @@ impl RecoveryProposal {
         {
             return Ok(Err(error));
         }
+        // The topology may have changed since planning or before a restart.
+        // Recheck under the proposal gate, before consuming a dispatch ticket.
+        if let Err(error) = self.preflight_effect() {
+            return Ok(Err(error));
+        }
+        let authorization = &mut self.command.authorization;
         authorization.admitted_at_ms = self.database.lifecycle_now()?;
         if authorization.admitted_at_ms >= authorization.expires_at_ms {
             return Ok(Err(error(

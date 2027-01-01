@@ -1,0 +1,88 @@
+/// Parse an optional minus, one or more whole digits and an optional
+/// fractional part. Both sides of a decimal point must contain digits.
+/// At most 18 digits are allowed. Return zero for the general parser.
+pub fn short_parts(text: &[u8], coefficient: &mut i64, scale: &mut i64) -> u32
+    ensures result <= 1
+    ensures result == 0 ==> coefficient == old(coefficient) && scale == old(scale)
+    ensures result == 1 ==> 1 <= text.len() <= 20
+    ensures result == 1 ==> -1000000000000000000 < coefficient < 1000000000000000000
+    ensures result == 1 ==> -17 <= scale <= 17
+    ensures result == 1 && coefficient == 0 ==> scale == 0
+    ensures result == 1 && coefficient != 0 ==> coefficient % 10 != 0
+    ensures result == 1 && coefficient < 0 ==> text[0] == 45
+    ensures result == 1 && coefficient > 0 ==> text[0] != 45
+    ensures result == 1
+        ==> forall |k in 0..text.len()|
+            (k == 0 && text[k] == 45) || text[k] == 46 || (48 <= text[k] && text[k] <= 57)
+    ensures result == 1 ==> text[text.len() - 1] != 46
+    ensures result == 1 ==> text[0] != 46
+    ensures result == 1 && text[0] == 45 ==> text.len() >= 2 && text[1] != 46;
+
+example short_parts(b"0", 42 => 0, 23 => 0) == 1;
+example short_parts(b"-0.00", 42 => 0, 23 => 0) == 1;
+example short_parts(b"-12.30", 42 => -123, 23 => 1) == 1;
+example short_parts(b"100", 42 => 1, 23 => -2) == 1;
+example short_parts(b"001.00200", 42 => 1002, 23 => 3) == 1;
+example short_parts(b"-999999999999999999", 42 => -999999999999999999, 23 => 0) == 1;
+example short_parts(b"100000000000000000", 42 => 1, 23 => -17) == 1;
+example short_parts(b"-0.00000000000000001", 42 => -1, 23 => 17) == 1;
+example short_parts(b"", 42 => 42, 23 => 23) == 0;
+example short_parts(b"-", 42 => 42, 23 => 23) == 0;
+example short_parts(b"+1", 42 => 42, 23 => 23) == 0;
+example short_parts(b"1e2", 42 => 42, 23 => 23) == 0;
+example short_parts(b"1_0", 42 => 42, 23 => 23) == 0;
+example short_parts(b".12", 42 => 42, 23 => 23) == 0;
+example short_parts(b"1.", 42 => 42, 23 => 23) == 0;
+example short_parts(b"1.2.3", 42 => 42, 23 => 23) == 0;
+example short_parts(b"0000000000000000000", 42 => 42, 23 => 23) == 0;
+example short_parts([], 8 => 0, 9 => 0) != 1;
+
+fn exponent(text: &[u8], start: usize) -> u32
+    ensures result == 0 || result == 3 || result == 4
+    ensures start >= text.len() ==> result == 3
+    ensures result != 3
+        ==> forall |k in start..text.len()|
+            (k == start && (text[k] == 43 || text[k] == 45)) || (48 <= text[k] && text[k] <= 57);
+
+/// Check the byte, digit and exponent limits before the exact decimal parser.
+/// Zero permits that parser to run. It can still reject the coefficient.
+/// Codes 1 and 2 flag input length and coefficient digit count respectively.
+/// Code 3 means malformed or overflowing signed i32. Code 4 means an
+/// otherwise valid exponent outside the permitted range.
+pub fn limits(text: &[u8]) -> u32
+    ensures result <= 4
+    ensures result == 1 <==> text.len() > 256
+    ensures result == 2 ==> 100 < text.len() <= 256
+    ensures text.len() == 0 ==> result == 0;
+
+example limits(b"") admits 0;
+example limits(b"1e") admits 3;
+example limits(b"7E+0001000") admits 0;
+example limits(b"1E-1001") admits 4;
+example limits(b"1e2147483648") admits 3;
+example limits(b"1e-2147483648") admits 4;
+example limits(b"1e-2147483649") admits 3;
+example limits(b"") forbids 2;
+example limits(b"1e+1001") admits 4;
+example limits(b"1E-1000") admits 0;
+example limits(b"1E+2147483647") admits 4;
+example limits(b"1e+") admits 3;
+example limits(b"1e-") admits 3;
+example limits(b"1e_0") admits 3;
+example limits(b"1e 1") admits 3;
+example limits(b"1e2e3") admits 3;
+example limits(b"1e1001x") admits 3;
+example limits(b"abc") admits 0;
+example limits(b"e0000000000000000000000001") admits 0;
+example limits(
+    b"0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+) admits 0;
+example limits(
+    b"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e+",
+) admits 2;
+example limits(
+    b"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+) admits 0;
+example limits(
+    b"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+) admits 1;

@@ -3,9 +3,10 @@
 The data-node daemon serves `GET /health`, `GET /ready`, `GET /metrics`,
 `GET /recovery/{operation_id}` and `POST /maintenance/compaction` on its private
 administrative listener (loopback port 9445 in a fresh standalone install).
-All five require TLS 1.3, an installed client certificate, and a current Control
-administrator bearer credential. Application administrator credentials cannot
-scrape these routes. There is no anonymous health endpoint.
+All five require [hybrid TLS 1.3](operations.md#tls-compatibility), an admitted
+ML-DSA-65 client certificate and a current Control administrator bearer
+credential. Application administrator credentials cannot scrape these routes.
+There is no anonymous health endpoint.
 
 `/health`, `/ready`, and exact recovery status return JSON; `/metrics` returns
 Prometheus text. Responses are at most 1 MiB and carry `Cache-Control: no-store`.
@@ -238,8 +239,13 @@ response every family is one contiguous group introduced by its `# TYPE` line. D
 daemon metrics, distributed recovery-coordinator phases, and peer-maintenance
 counters are not yet instrumented here. Their absence is not a zero value.
 
-Example local scrape using Prometheus's documented
-[authorization and TLS settings](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config):
+Check that the scraper's TLS library can load an ML-DSA-65 client key,
+validate the ML-DSA-65 certificate chain and negotiate `mldsa65`,
+`X25519MLKEM768` and either AES-256-GCM or ChaCha20-Poly1305. Setting the
+TLS version alone cannot add those capabilities. Verify a successful
+authenticated scrape with the exact build you deploy. This example uses
+Prometheus's documented
+[authorization and TLS settings](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config).
 
 ```yaml
 scrape_configs:
@@ -485,8 +491,10 @@ maintenance deferrals since the store opened; `last_deferral` is `capacity` or
 
 The same object reports how the database's background work shared it with
 foreground operations. Every tenant of a node database shares its write gate
-and its state lock: a maintenance step or a commit excludes other writes and,
-while the step runs or the commit stages, every read. Background work therefore
+and state lock. Maintenance steps and commits exclude other writes. Reads
+wait for maintenance steps and for the state updates at the start and end
+of a commit. During private log and directory I/O and root publication,
+readers can pin and read the previous root. Background work therefore
 yields. After each iteration the node worker pauses at least four times as long
 as the iteration kept the database (at most one second) whenever a foreground
 operation began, read, committed or waited meanwhile, so it uses at most about

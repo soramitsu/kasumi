@@ -1,0 +1,7 @@
+prefix-cgen exit 0 141s | 18 passed; 0 failed; 0 ignored |  | 19.39 30.48 39.74
+prefix-kamotsu exit 0 241s | 1 passed; 0 failed; 0 ignored |  | 17.85 22.99 34.11
+cgen exit 0 249s | 307 passed; 0 failed; 1 ignored |  | 32.80 31.70 34.55
+inline exit 0 47s | 4 passed; 0 failed; 0 ignored |  | 32.21 32.00 34.53
+makotoc exit 0 53s | 17 passed; 0 failed; 1 ignored |  | 31.42 31.49 34.16
+near-shape exit 0 23s | 18 passed; 0 failed; 0 ignored |  | 32.81 28.16 25.13
+cgen-final exit 0 257s | 307 passed; 0 failed; 1 ignored |  | 37.67 31.19 27.78

@@ -90,12 +90,7 @@ impl KasumiLifecycleClient {
         };
         request.validate()?;
         let caller = self.topology_caller(bearer, principal)?;
-        let wire = self.authorized(
-            bearer,
-            proto::ControlJsonRequest {
-                request_json: encode(&request)?,
-            },
-        )?;
+        let wire = crate::control_request(bearer, &request, self.deadline)?;
         let anchor = EpochClock::system()?.observe()?;
         let response = tokio::time::timeout(
             Duration::from_millis(maximum_lifetime_ms),
@@ -133,12 +128,7 @@ impl KasumiLifecycleClient {
             request_id: uuid::Uuid::new_v4(),
             original: original.signed.clone(),
         };
-        let wire = self.authorized(
-            bearer,
-            proto::ControlJsonRequest {
-                request_json: encode(&request)?,
-            },
-        )?;
+        let wire = crate::control_request(bearer, &request, self.deadline)?;
         let response = tokio::time::timeout(
             original.deadline.remaining()?,
             self.inner.release_topology(wire),

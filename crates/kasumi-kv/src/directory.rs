@@ -30,8 +30,14 @@ use crate::core::{
 use crate::segment::{ValueLocation, le_u16, le_u32, le_u64};
 use sha2::{Digest, Sha256};
 
+#[cfg(all(not(test), feature = "test-utils", feature = "makoto-directory"))]
+#[path = "directory_bench.rs"]
+pub mod bench;
 #[path = "directory_leaf.rs"]
 mod leaf;
+#[cfg(feature = "makoto-directory")]
+#[path = "directory_makoto.rs"]
+mod makoto;
 #[path = "directory_ordinal.rs"]
 mod ordinal;
 #[path = "directory_pack.rs"]
@@ -48,6 +54,14 @@ pub(crate) use update::{
 #[cfg(test)]
 pub(crate) use walk::DirectoryWalkProgress;
 pub(crate) use walk::DirectoryWalker;
+
+#[path = "directory_forward.rs"]
+mod forward;
+pub(crate) use forward::ForwardLeafCursor;
+
+#[path = "directory_point.rs"]
+mod point;
+pub(crate) use point::PreparedDirectory;
 
 #[path = "directory_reverse.rs"]
 mod reverse;
@@ -88,6 +102,12 @@ pub(crate) fn page_digest(bytes: &[u8]) -> [u8; 32] {
     });
     Sha256::digest(bytes).into()
 }
+
+/// The generation of the publication that wrote these page bytes, as their
+/// header names it; every reader checks the header itself.
+pub(crate) fn page_generation(bytes: &[u8]) -> u64 {
+    le_u64(&bytes[36..44])
+}
 const MAX_ENCODED_KEY: usize = KEY_HEADER_BYTES + MAX_TABLE_BYTES + MAX_KEY_BYTES;
 // Match cache.rs's conservative allocation ledger. These allowances are in
 // addition to Rust layouts and retained Vec capacities, not an RSS estimate.
@@ -108,7 +128,7 @@ pub(crate) struct DirectoryPageRef {
 }
 
 impl DirectoryPageRef {
-    fn validate(self) -> Result<(), CoreError> {
+    pub(crate) fn validate(self) -> Result<(), CoreError> {
         if self.arena_id == 0 || self.arena_id == u64::MAX || self.page_index == u64::MAX {
             return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
                 "directory page reference is invalid",
@@ -216,109 +236,55 @@ pub(crate) fn read_checks_owner<B: DirectoryBackend + ?Sized>(
         .is_some_and(|owner| Arc::ptr_eq(owner, admission))
 }
 
+// Forward the optional methods so the backend still controls page lending,
+// digest validation, owner checks and ordered synchronization.
+macro_rules! forward_directory_backend {
+    () => {
+        fn read_page(&self, reference: DirectoryPageRef, out: &mut [u8]) -> Result<(), CoreError> {
+            (**self).read_page(reference, out)
+        }
+        fn lend_page(
+            &self,
+            reference: DirectoryPageRef,
+            out: &mut [u8],
+        ) -> Result<Option<CachedBytes>, CoreError> {
+            (**self).lend_page(reference, out)
+        }
+        fn append_page(&self, bytes: &[u8]) -> Result<DirectoryPageRef, CoreError> {
+            (**self).append_page(bytes)
+        }
+        fn append_digested_page(
+            &self,
+            bytes: &[u8],
+            sha256: [u8; 32],
+        ) -> Result<DirectoryPageRef, CoreError> {
+            (**self).append_digested_page(bytes, sha256)
+        }
+        fn sync_pages(&self) -> Result<(), CoreError> {
+            (**self).sync_pages()
+        }
+        fn sync_pages_ordered(&self) -> Result<(), CoreError> {
+            (**self).sync_pages_ordered()
+        }
+        fn page_check(&self) -> PageCheck {
+            (**self).page_check()
+        }
+        fn read_owner(&self) -> Option<&Arc<dyn StorageAdmission>> {
+            (**self).read_owner()
+        }
+    };
+}
+
 impl<T: DirectoryBackend + ?Sized> DirectoryBackend for &T {
-    fn read_page(&self, reference: DirectoryPageRef, out: &mut [u8]) -> Result<(), CoreError> {
-        (**self).read_page(reference, out)
-    }
-    fn lend_page(
-        &self,
-        reference: DirectoryPageRef,
-        out: &mut [u8],
-    ) -> Result<Option<CachedBytes>, CoreError> {
-        (**self).lend_page(reference, out)
-    }
-    fn append_page(&self, bytes: &[u8]) -> Result<DirectoryPageRef, CoreError> {
-        (**self).append_page(bytes)
-    }
-    fn append_digested_page(
-        &self,
-        bytes: &[u8],
-        sha256: [u8; 32],
-    ) -> Result<DirectoryPageRef, CoreError> {
-        (**self).append_digested_page(bytes, sha256)
-    }
-    fn sync_pages(&self) -> Result<(), CoreError> {
-        (**self).sync_pages()
-    }
-    fn sync_pages_ordered(&self) -> Result<(), CoreError> {
-        (**self).sync_pages_ordered()
-    }
-    fn page_check(&self) -> PageCheck {
-        (**self).page_check()
-    }
-    fn read_owner(&self) -> Option<&Arc<dyn StorageAdmission>> {
-        (**self).read_owner()
-    }
+    forward_directory_backend!();
 }
 
 impl<T: DirectoryBackend + ?Sized> DirectoryBackend for Arc<T> {
-    fn read_page(&self, reference: DirectoryPageRef, out: &mut [u8]) -> Result<(), CoreError> {
-        (**self).read_page(reference, out)
-    }
-    fn lend_page(
-        &self,
-        reference: DirectoryPageRef,
-        out: &mut [u8],
-    ) -> Result<Option<CachedBytes>, CoreError> {
-        (**self).lend_page(reference, out)
-    }
-    fn append_page(&self, bytes: &[u8]) -> Result<DirectoryPageRef, CoreError> {
-        (**self).append_page(bytes)
-    }
-    fn append_digested_page(
-        &self,
-        bytes: &[u8],
-        sha256: [u8; 32],
-    ) -> Result<DirectoryPageRef, CoreError> {
-        (**self).append_digested_page(bytes, sha256)
-    }
-    fn sync_pages(&self) -> Result<(), CoreError> {
-        (**self).sync_pages()
-    }
-    fn sync_pages_ordered(&self) -> Result<(), CoreError> {
-        (**self).sync_pages_ordered()
-    }
-    fn page_check(&self) -> PageCheck {
-        (**self).page_check()
-    }
-    fn read_owner(&self) -> Option<&Arc<dyn StorageAdmission>> {
-        (**self).read_owner()
-    }
+    forward_directory_backend!();
 }
 
 impl<T: DirectoryBackend> DirectoryBackend for crate::native_owned_arc::NativeOwnedArc<T> {
-    fn read_page(&self, reference: DirectoryPageRef, out: &mut [u8]) -> Result<(), CoreError> {
-        (**self).read_page(reference, out)
-    }
-    fn lend_page(
-        &self,
-        reference: DirectoryPageRef,
-        out: &mut [u8],
-    ) -> Result<Option<CachedBytes>, CoreError> {
-        (**self).lend_page(reference, out)
-    }
-    fn append_page(&self, bytes: &[u8]) -> Result<DirectoryPageRef, CoreError> {
-        (**self).append_page(bytes)
-    }
-    fn append_digested_page(
-        &self,
-        bytes: &[u8],
-        sha256: [u8; 32],
-    ) -> Result<DirectoryPageRef, CoreError> {
-        (**self).append_digested_page(bytes, sha256)
-    }
-    fn page_check(&self) -> PageCheck {
-        (**self).page_check()
-    }
-    fn read_owner(&self) -> Option<&Arc<dyn StorageAdmission>> {
-        (**self).read_owner()
-    }
-    fn sync_pages(&self) -> Result<(), CoreError> {
-        (**self).sync_pages()
-    }
-    fn sync_pages_ordered(&self) -> Result<(), CoreError> {
-        (**self).sync_pages_ordered()
-    }
+    forward_directory_backend!();
 }
 
 /// The owner persists all fields together with the corresponding log commit.
@@ -960,6 +926,12 @@ impl PageInfo {
         } else {
             (0, HEADER_BYTES)
         };
+        #[cfg(feature = "makoto-directory")]
+        if index != rank
+            && let Some(at) = makoto::nth(bytes, &self, index)
+        {
+            return Ok(at);
+        }
         for _ in rank..index {
             at = page_entry(bytes, at, self.used)?.1;
         }
@@ -993,6 +965,31 @@ impl PageInfo {
         } else {
             (lo..split, lo_at)
         })
+    }
+
+    /// Select a branch entry in a validated page, keeping its byte offset
+    /// so the child bounds can be read without walking to the entry again.
+    fn floor_child(
+        self,
+        page: &[u8],
+        key: DirectoryKey<'_>,
+        exclusive: bool,
+    ) -> Result<Option<(usize, usize)>, CoreError> {
+        #[cfg(feature = "makoto-directory")]
+        if let Some(floor) = makoto::floor(page, &self, key, exclusive) {
+            return Ok(floor.map(|found| (found.index, found.at)));
+        }
+        let mut selected = None;
+        let (indices, mut at) = self.floor_window(page, key, exclusive)?;
+        for index in indices {
+            let (entry, end) = page_entry(page, at, self.used)?;
+            if entry.key > key || (exclusive && entry.key == key) {
+                break;
+            }
+            selected = Some((index, at));
+            at = end;
+        }
+        Ok(selected)
     }
 
     /// The header's fields, which full validation checked for these bytes.
@@ -1077,6 +1074,15 @@ fn validate_checked_page(
             "directory page digest differs",
         )));
     }
+    #[cfg(feature = "makoto-directory")]
+    return makoto::validate(bytes, root);
+    #[cfg(not(feature = "makoto-directory"))]
+    validate_entries(bytes, root)
+}
+
+/// The Rust reference of `makoto::validate`: everything after the digest.
+#[cfg(any(test, feature = "test-utils", not(feature = "makoto-directory")))]
+fn validate_entries(bytes: &[u8], root: DirectoryRoot) -> Result<PageInfo, CoreError> {
     if bytes[..16] != MAGIC
         || le_u32(&bytes[16..20]) != FORMAT_VERSION
         || bytes[20..36] != root.group_id
@@ -1236,6 +1242,51 @@ fn nth_entry(bytes: &[u8], info: PageInfo, index: usize) -> Result<Entry<'_>, Co
     Ok(page_entry(bytes, at, info.used)?.0)
 }
 
+fn leaf_successor<'a>(
+    page: &'a [u8],
+    info: PageInfo,
+    lower: DirectoryKey<'_>,
+    exclusive: bool,
+) -> Result<Option<(usize, Entry<'a>)>, CoreError> {
+    #[cfg(feature = "makoto-directory")]
+    let (start, mut at) =
+        makoto::successor(page, &info, lower, exclusive).unwrap_or((0, HEADER_BYTES));
+    #[cfg(not(feature = "makoto-directory"))]
+    let (start, mut at) = (0, HEADER_BYTES);
+    for _ in start..info.count {
+        let (entry, end) = page_entry(page, at, info.used)?;
+        if entry.key > lower || (!exclusive && entry.key == lower) {
+            return Ok(Some((at, entry)));
+        }
+        at = end;
+    }
+    Ok(None)
+}
+
+/// The index and the offset of the last child whose separator is at most `key`,
+/// or of the first child.
+fn floor_child(
+    bytes: &[u8],
+    info: PageInfo,
+    key: DirectoryKey<'_>,
+) -> Result<(usize, usize), CoreError> {
+    #[cfg(feature = "makoto-directory")]
+    if let Some(floor) = makoto::floor(bytes, &info, key, false) {
+        return Ok(floor.map_or((0, HEADER_BYTES), |found| (found.index, found.at)));
+    }
+    let mut selected = (0, HEADER_BYTES);
+    let mut at = HEADER_BYTES;
+    for index in 0..info.count {
+        let (entry, end) = page_entry(bytes, at, info.used)?;
+        if entry.key > key {
+            break;
+        }
+        selected = (index, at);
+        at = end;
+    }
+    Ok(selected)
+}
+
 pub(crate) const fn point_bounds_request_bytes() -> u64 {
     (std::mem::size_of::<Bounds>() + LEASE_ALLOWANCE) as u64
 }
@@ -1243,22 +1294,24 @@ pub(crate) const fn point_page_request_bytes() -> u64 {
     (PageBuffer::payload_request_bytes() + LEASE_ALLOWANCE) as u64
 }
 
-struct Bounds {
-    lower: [u8; MAX_ENCODED_KEY],
+type Bounds = BoundsStorage<MAX_ENCODED_KEY>;
+
+struct BoundsStorage<const K: usize> {
+    lower: [u8; K],
     lower_len: usize,
-    upper: [u8; MAX_ENCODED_KEY],
+    upper: [u8; K],
     upper_len: usize,
     entries: u64,
     level: u8,
     generation: u64,
 }
 
-impl Bounds {
+impl<const K: usize> BoundsStorage<K> {
     fn root(root: DirectoryRoot) -> Self {
         Self {
-            lower: [0; MAX_ENCODED_KEY],
+            lower: [0; K],
             lower_len: 0,
-            upper: [0; MAX_ENCODED_KEY],
+            upper: [0; K],
             upper_len: 0,
             entries: root.entries,
             level: root.height - 1,
@@ -1285,25 +1338,46 @@ impl Bounds {
         index: usize,
         at: usize,
     ) -> Result<DirectoryPageRef, CoreError> {
+        self.try_child_at(bytes, info, index, at)?
+            .ok_or(CoreError::new(crate::CoreErrorCause::Corrupt(
+                "directory separator exceeds key limit",
+            )))
+    }
+
+    /// A compact point route can decline a long separator. The ordinary
+    /// traversal holds the full encoded key limit and always fits valid keys.
+    fn try_child_at(
+        &mut self,
+        bytes: &[u8],
+        info: PageInfo,
+        index: usize,
+        at: usize,
+    ) -> Result<Option<DirectoryPageRef>, CoreError> {
         if index >= info.count {
             return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
                 "directory child index exceeds page",
             )));
         }
         let (entry, end) = page_entry(bytes, at, info.used)?;
-        self.lower_len = entry.key_bytes.len();
-        self.lower[..self.lower_len].copy_from_slice(entry.key_bytes);
+        if entry.key_bytes.len() > K {
+            return Ok(None);
+        }
         // The last child retains its parent's upper limit. Earlier children
         // receive the next sibling's minimum instead.
         if index + 1 < info.count {
             let (next, _) = page_entry(bytes, end, info.used)?;
+            if next.key_bytes.len() > K {
+                return Ok(None);
+            }
             self.upper_len = next.key_bytes.len();
             self.upper[..self.upper_len].copy_from_slice(next.key_bytes);
         }
+        self.lower_len = entry.key_bytes.len();
+        self.lower[..self.lower_len].copy_from_slice(entry.key_bytes);
         self.entries = le_u64(&entry.value[PAGE_REF_BYTES..]);
         self.level = info.level - 1;
         self.generation = info.generation;
-        DirectoryPageRef::decode(&entry.value[..PAGE_REF_BYTES])
+        DirectoryPageRef::decode(&entry.value[..PAGE_REF_BYTES]).map(Some)
     }
 
     fn check(&self, bytes: &[u8], info: PageInfo) -> Result<(), CoreError> {
@@ -1314,6 +1388,17 @@ impl Bounds {
             return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
                 "directory child shape differs from parent",
             )));
+        }
+        #[cfg(feature = "makoto-directory")]
+        if self.lower_len | self.upper_len != 0
+            && let Some(result) = makoto::within(
+                bytes,
+                &info,
+                &self.lower[..self.lower_len],
+                &self.upper[..self.upper_len],
+            )
+        {
+            return result;
         }
         if self.lower_len != 0
             && nth_entry(bytes, info, 0)?.key != decode_key(&self.lower[..self.lower_len])?.0
@@ -1570,12 +1655,12 @@ impl<'a> DirectoryReader<'a> {
 
     /// As `load`, but a page the backend lends is read in place rather than
     /// copied into `buffer`.
-    fn view<'b>(
+    fn view<'b, const K: usize>(
         &self,
         buffer: &'b mut [u8],
         root: DirectoryRoot,
         reference: DirectoryPageRef,
-        bounds: &Bounds,
+        bounds: &BoundsStorage<K>,
     ) -> Result<(PageBytes<'b>, PageInfo), CoreError> {
         let lent = self.lend(buffer, reference)?;
         let check = self.backend.page_check();
@@ -1807,37 +1892,12 @@ impl<'a> DirectoryReader<'a> {
         &self,
         root: DirectoryRoot,
         key: DirectoryKey<'_>,
-        mut reference: DirectoryPageRef,
+        reference: DirectoryPageRef,
         buffer: &mut [u8],
     ) -> Result<Option<DirectoryValue>, CoreError> {
-        let mut bounds = Bounds::root(root);
-        loop {
-            let (page, info) = self.view(buffer, root, reference, &bounds)?;
-            let mut selected = None;
-            let (indices, mut at) = info.floor_window(&page, key, false)?;
-            for index in indices {
-                let (entry, end) = page_entry(&page, at, info.used)?;
-                match entry.key.cmp(&key) {
-                    Ordering::Greater => break,
-                    Ordering::Equal if info.level == 0 => {
-                        return Ok(Some(DirectoryValue::decode(
-                            entry.key,
-                            entry.value,
-                            info.generation,
-                        )?));
-                    }
-                    _ => selected = Some((index, at)),
-                }
-                at = end;
-            }
-            if info.level == 0 {
-                return Ok(None);
-            }
-            let Some((index, at)) = selected else {
-                return Ok(None);
-            };
-            reference = bounds.child_at(&page, info, index, at)?;
-        }
+        self.with_floor_leaf(root, key, false, reference, buffer, |page, info| {
+            point::lookup_leaf(&page, info, key)
+        })
     }
 
     fn record(&self, entry: Entry<'_>, generation: u64) -> Result<DirectoryRecord, CoreError> {
@@ -1860,6 +1920,31 @@ impl<'a> DirectoryReader<'a> {
         })
     }
 
+    /// As `record`, for the entry at `at` that a search of a validated leaf
+    /// found. This does not decode its key again.
+    #[cfg(feature = "makoto-directory")]
+    fn record_at(
+        &self,
+        page: &[u8],
+        at: usize,
+        generation: u64,
+    ) -> Result<DirectoryRecord, CoreError> {
+        let (key_bytes, rest) = page[at..].split_at(makoto::key_len(page, at));
+        // `record` copies `key_bytes`. The value depends only on whether the
+        // key has a row.
+        let key = DirectoryKey {
+            table: "",
+            row: (key_bytes[4] == 1).then_some(&[]),
+        };
+        let value = &rest[..LEAF_VALUE_BYTES];
+        let entry = Entry {
+            key,
+            key_bytes,
+            value,
+        };
+        self.record(entry, generation)
+    }
+
     /// Branch separators are the exact minima of their subtrees. The last
     /// admissible separator therefore leads straight to the predecessor,
     /// even when the upper bound falls in the gap between two leaves.
@@ -1872,6 +1957,13 @@ impl<'a> DirectoryReader<'a> {
         let _workspace = reserve(&self.admission, std::mem::size_of::<Bounds>())?;
         let mut buffer = PageBuffer::new(&self.admission)?;
         self.with_previous_leaf(root, upper, exclusive, &mut buffer, |page, info| {
+            #[cfg(feature = "makoto-directory")]
+            if let Some(floor) = makoto::floor(&page, &info, upper, exclusive) {
+                let Some(found) = floor else {
+                    return Ok(None);
+                };
+                return self.record_at(&page, found.at, info.generation).map(Some);
+            }
             let mut last = None;
             let (indices, mut at) = info.floor_window(&page, upper, exclusive)?;
             for _ in indices {
@@ -1900,26 +1992,30 @@ impl<'a> DirectoryReader<'a> {
             .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))?;
         root.validate()?;
         upper.validate()?;
-        let Some(mut reference) = root.page else {
+        let Some(reference) = root.page else {
             return Ok(None);
         };
+        self.with_floor_leaf(root, upper, exclusive, reference, buffer, visit)
+    }
+
+    /// Shared descent for point lookups and predecessor scans. The caller has
+    /// checked the key, root and owner before selecting the root reference.
+    fn with_floor_leaf<T>(
+        &self,
+        root: DirectoryRoot,
+        upper: DirectoryKey<'_>,
+        exclusive: bool,
+        mut reference: DirectoryPageRef,
+        buffer: &mut [u8],
+        visit: impl FnOnce(PageBytes<'_>, PageInfo) -> Result<Option<T>, CoreError>,
+    ) -> Result<Option<T>, CoreError> {
         let mut bounds = Bounds::root(root);
         loop {
             let (page, info) = self.view(buffer, root, reference, &bounds)?;
             if info.level == 0 {
                 return visit(page, info);
             }
-            let mut selected = None;
-            let (indices, mut at) = info.floor_window(&page, upper, exclusive)?;
-            for index in indices {
-                let (entry, end) = page_entry(&page, at, info.used)?;
-                if entry.key > upper || (exclusive && entry.key == upper) {
-                    break;
-                }
-                selected = Some((index, at));
-                at = end;
-            }
-            let Some((index, at)) = selected else {
+            let Some((index, at)) = info.floor_child(&page, upper, exclusive)? else {
                 return Ok(None);
             };
             reference = bounds.child_at(&page, info, index, at)?;
@@ -1957,13 +2053,8 @@ impl<'a> DirectoryReader<'a> {
         loop {
             let (page, info) = self.view(&mut buffer, root, reference, &bounds)?;
             if info.level == 0 {
-                let mut at = HEADER_BYTES;
-                for _ in 0..info.count {
-                    let (entry, end) = page_entry(&page, at, info.used)?;
-                    if entry.key > lower || (!exclusive && entry.key == lower) {
-                        return self.record(entry, info.generation).map(Some);
-                    }
-                    at = end;
+                if let Some((_, entry)) = leaf_successor(&page, info, lower, exclusive)? {
+                    return self.record(entry, info.generation).map(Some);
                 }
                 drop(page);
                 if next_len == 0 {
@@ -1980,33 +2071,15 @@ impl<'a> DirectoryReader<'a> {
                     if info.level == 0 {
                         break;
                     }
-                    let mut selected = (0, HEADER_BYTES);
-                    let mut at = HEADER_BYTES;
-                    for index in 0..info.count {
-                        let (entry, end) = page_entry(&page, at, info.used)?;
-                        if entry.key > target {
-                            break;
-                        }
-                        selected = (index, at);
-                        at = end;
-                    }
-                    reference = bounds.child_at(&page, info, selected.0, selected.1)?;
+                    let (selected, selected_at) = floor_child(&page, info, target)?;
+                    reference = bounds.child_at(&page, info, selected, selected_at)?;
                 }
                 // Reload and execute the leaf output path in the outer
                 // loop. A valid separator equals the reached leaf minimum.
                 next_len = 0;
                 continue;
             }
-            let (mut selected, mut selected_at) = (0, HEADER_BYTES);
-            let mut at = HEADER_BYTES;
-            for index in 0..info.count {
-                let (entry, end) = page_entry(&page, at, info.used)?;
-                if entry.key > lower {
-                    break;
-                }
-                (selected, selected_at) = (index, at);
-                at = end;
-            }
+            let (selected, selected_at) = floor_child(&page, info, lower)?;
             if selected + 1 < info.count {
                 let (_, end) = page_entry(&page, selected_at, info.used)?;
                 let (next, _) = page_entry(&page, end, info.used)?;
@@ -2049,6 +2122,11 @@ mod tests {
 
     mod splitting {
         include!("directory_split_tests.rs");
+    }
+
+    #[cfg(feature = "makoto-directory")]
+    mod makoto_pages {
+        include!("directory_makoto_tests.rs");
     }
 
     const GROUP: [u8; 16] = [37; 16];
@@ -2161,18 +2239,7 @@ mod tests {
             self.0.failed.store(true, AtomicOrdering::Relaxed);
         }
 
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
+        crate::cache_test::cache_memory_methods!(crate::cache_test);
     }
     impl crate::cache_test::Provider for Admission {
         fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
@@ -3810,6 +3877,65 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn forward_cursor_descends_once_per_leaf_across_parent_boundaries() {
+        const ROWS: usize = 81;
+        let backend = MemoryPages::default();
+        let admission: Arc<dyn StorageAdmission> = Admission::new(256 << 10);
+        let mut builder = DirectoryBuilder::new(&backend, admission.clone(), GROUP, 1).unwrap();
+        for id in 0..ROWS {
+            builder
+                .push(
+                    DirectoryKey::row("t", &long_key(id * 2)),
+                    value(1, id as u64),
+                )
+                .unwrap();
+        }
+        let root = builder.finish().unwrap();
+        assert!(root.height >= 3);
+        let leaves = backend
+            .pages
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|page| page[44] == 0)
+            .count();
+        let reader = DirectoryReader::new(&backend, admission.clone());
+        let mut cursor = ForwardLeafCursor::new(&admission).unwrap();
+        let lower = DirectoryKey::row("t", &[]);
+        let start = backend.reads.load(AtomicOrdering::Relaxed);
+        for id in 0..ROWS {
+            assert_eq!(
+                cursor.next(&reader, root, lower, false).unwrap(),
+                Some((
+                    DirectoryKey::row("t", &long_key(id * 2)),
+                    value(1, id as u64)
+                ))
+            );
+        }
+        assert!(cursor.next(&reader, root, lower, false).unwrap().is_none());
+        assert_eq!(
+            backend.reads.load(AtomicOrdering::Relaxed) - start,
+            leaves * usize::from(root.height)
+        );
+        // Three maximum-sized keys fit a leaf. Both probes here exhaust
+        // that first leaf and must start on the second leaf's minimum.
+        for (id, exclusive) in [(4, true), (5, false)] {
+            let mut cursor = ForwardLeafCursor::new(&admission).unwrap();
+            assert_eq!(
+                cursor
+                    .next(
+                        &reader,
+                        root,
+                        DirectoryKey::row("t", &long_key(id)),
+                        exclusive
+                    )
+                    .unwrap(),
+                Some((DirectoryKey::row("t", &long_key(6)), value(1, 3)))
+            );
         }
     }
 

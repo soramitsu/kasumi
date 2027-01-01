@@ -1,0 +1,24 @@
+13:19  up 4 days,  3:11, 21 users, load averages: 72.30 59.26 75.78
+13:26  up 4 days,  3:17, 21 users, load averages: 153.79 134.21 106.19
+original 1
+13:44  up 4 days,  3:36, 21 users, load averages: 211.40 200.53 178.25
+shifted 1
+13:45  up 4 days,  3:37, 21 users, load averages: 206.71 200.76 179.36
+unseen 1
+13:46  up 4 days,  3:38, 21 users, load averages: 203.55 200.43 180.21
+original 2
+13:46  up 4 days,  3:38, 21 users, load averages: 207.88 201.54 181.63
+shifted 2
+13:47  up 4 days,  3:39, 21 users, load averages: 197.91 199.83 181.70
+unseen 2
+13:48  up 4 days,  3:40, 21 users, load averages: 202.50 200.64 182.82
+original 3
+13:48  up 4 days,  3:40, 21 users, load averages: 217.93 204.57 185.26
+shifted 3
+13:49  up 4 days,  3:41, 21 users, load averages: 215.10 205.93 186.67
+unseen 3
+13:50  up 4 days,  3:42, 21 users, load averages: 202.64 203.91 186.81
+13:51  up 4 days,  3:42, 21 users, load averages: 198.74 203.38 187.54
+unseen fixed
+13:51  up 4 days,  3:42, 21 users, load averages: 198.74 203.38 187.54
+13:55  up 4 days,  3:47, 21 users, load averages: 145.97 180.52 182.15

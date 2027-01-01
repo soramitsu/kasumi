@@ -72,6 +72,31 @@ test('durable ordered binary batches, bounded ranges, snapshot inputs and exclus
   }
 });
 
+test('mutation snapshots precede proxy traps and later batch getters', (t) => {
+  const db = LiveDatabase.create(fixture(t));
+  t.after(() => db.close());
+  const key = Buffer.alloc(4096, 0xab);
+  const original = Buffer.from(key);
+  const value = buf('before');
+  const first = new Proxy({key, value}, {
+    has(target, name) {
+      if (name === 'value') key.fill(0);
+      return Reflect.has(target, name);
+    },
+  });
+  const second = {get key() { value.fill(0); return empty; }, value: empty};
+  assert.deepEqual(db.commitGroup([[first], [second]]), [1n, 2n]);
+  assert.deepEqual(db.get(original), buf('before'));
+  assert.equal(db.get(key), null);
+  assert.deepEqual(db.get(empty), empty);
+  assert.throws(() => db.commit([{key: original, value: undefined}]), /Buffer/);
+  assert.throws(() => db.commit([{key: Buffer.alloc(4097)}]), /key exceeds/);
+  assert.equal(db.sequence(), 2n);
+  assert.equal(db.commit([{key: original}, {key: empty}]), 3n);
+  assert.equal(db.get(original), null);
+  assert.equal(db.get(empty), null);
+});
+
 test('acknowledged WAL survives SIGKILL without an orderly close or checkpoint', (t) => {
   const path = fixture(t);
   const worker = spawnSync(process.execPath, ['-e', `
@@ -1137,4 +1162,34 @@ test('a retention cache changes no result, whatever its size', (t) => {
       for (const reader of readers) assert.deepEqual(scanAll(reader), sorted);
     }
   });
+});
+
+test('background merges retain strict automatic checkpoint and WAL recovery', (t) => {
+  const path = fixture(t);
+  let db = LiveDatabase.create(path, 512 * 1024, undefined, { cacheBytes: 1 << 20 });
+  db.enableBackgroundMerges();
+  const deleted = buf('deleted');
+  for (let n = 1; n <= 25; n++) {
+    const key = buf('key' + n);
+    const seq = db.commit([{ key, value: Buffer.alloc(512 * 1024, n) },
+      ...(n === 1 ? [{ key: deleted, value: key }] : n === 7 ? [{ key: deleted }] : [])]);
+    assert.equal(db.durableSequence(), seq);
+    assert.equal(readFileSync(join(path, 'MANIFEST')).readBigUInt64LE(16), seq);
+    if (n === 11) {
+      db.close();
+      db = LiveDatabase.open(path);
+      db.enableBackgroundMerges();
+    }
+  }
+  db.commit([{key: buf('tail'), value: empty}]);
+  db.close();
+  db = LiveDatabase.open(path);
+  assert.equal(db.sequence(), 26n);
+  assert.deepEqual(db.get(buf('tail')), empty);
+  assert.equal(db.get(deleted), null);
+  for (let n = 1; n <= 25; n++) assert.deepEqual(db.get(buf('key' + n)), Buffer.alloc(512 * 1024, n));
+  db.close();
+  db = LiveDatabase.open(path, {durability: 'interval', syncIntervalMs: 1000});
+  assert.throws(() => db.enableBackgroundMerges(), /per-commit/);
+  db.close();
 });

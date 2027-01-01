@@ -1,0 +1,34 @@
+// Leave a whole comparison word after the prefix. MAX cannot be a valid offset.
+pub fn reserve(width: u64) -> u64 {
+    if width < 8 {
+        return u64::MAX;
+    }
+    width - 8
+}
+
+pub fn required(shared: u64) -> u64 {
+    if shared < 8 { shared } else { 8 }
+}
+
+pub fn bound(shared: u64, width: u64) -> u64 {
+    if shared < width { shared } else { width }
+}
+
+pub fn enough(shared: u64, required: u64) -> u8 {
+    if shared >= required { 1 } else { 0 }
+}
+
+pub fn common(a: &[u8], b: &[u8]) -> usize {
+    let mut i: usize = 0;
+    while i < a.len() && i < b.len()
+        invariant i <= a.len() && i <= b.len()
+        invariant forall |j in 0..i| a[j] == b[j]
+        decreases a.len() - i
+    {
+        if a[i] != b[i] {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}

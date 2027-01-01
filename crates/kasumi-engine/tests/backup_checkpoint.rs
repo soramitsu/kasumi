@@ -693,9 +693,22 @@ impl Fixture {
         config: kasumi_engine::admission::AdmissionConfig,
         production: bool,
     ) -> Self {
+        Self::bounded(limits, config, production, 256 << 30).await
+    }
+
+    async fn bounded(
+        limits: Limits,
+        config: kasumi_engine::admission::AdmissionConfig,
+        production: bool,
+        scratch: u64,
+    ) -> Self {
         let directory = kasumi_store::test_utils::private_tempdir().unwrap();
         let config = kasumi_engine::test_utils::admission_config_with_bookkeeping(config).unwrap();
-        let physical = common::PhysicalFixture::new(&directory.path().join("node.kv"), config);
+        let physical = common::PhysicalFixture::with_scratch_limit(
+            &directory.path().join("node.kv"),
+            config,
+            scratch,
+        );
         let admission = physical.storage.admission.clone();
         let node = physical
             .storage
@@ -932,6 +945,8 @@ async fn checkpoint_binds_actual_generation_complete_graph_keys_and_encrypted_re
 enum ObjectReadFault {
     Missing,
     Corrupt,
+    CorruptReplay,
+    PauseReplay,
 }
 
 // Model one faulty remote response without mutating an enrolled local file.
@@ -942,6 +957,7 @@ struct FaultyObjectRead {
     session: uuid::Uuid,
     object: uuid::Uuid,
     fault: ObjectReadFault,
+    paused: tokio::sync::Notify,
     reads: std::sync::atomic::AtomicUsize,
 }
 impl FaultyObjectRead {
@@ -956,6 +972,7 @@ impl FaultyObjectRead {
             session,
             object,
             fault,
+            paused: Default::default(),
             reads: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -997,15 +1014,311 @@ impl BackupDestination for FaultyObjectRead {
             let last = bytes
                 .last_mut()
                 .ok_or_else(|| anyhow::anyhow!("fault fixture object is empty"))?;
-            self.reads
+            let prior = self
+                .reads
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             match self.fault {
                 ObjectReadFault::Missing => value = None,
-                ObjectReadFault::Corrupt => *last ^= 1,
+                ObjectReadFault::CorruptReplay | ObjectReadFault::PauseReplay if prior == 0 => {}
+                ObjectReadFault::PauseReplay => {
+                    self.paused.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                ObjectReadFault::Corrupt | ObjectReadFault::CorruptReplay => *last ^= 1,
             }
         }
         Ok(value)
     }
+}
+
+async fn first_chunk(fixture: &Fixture, session: uuid::Uuid) -> uuid::Uuid {
+    let manifest = fixture
+        .destination
+        .session_get(
+            session,
+            kasumi_store::BackupSessionSlot::Object(session),
+            8 << 20,
+        )
+        .await
+        .unwrap();
+    let manifest = manifest.unwrap();
+    let contents = fixture
+        .store
+        .decrypt_backup_object(&manifest, session, 4 << 20)
+        .await
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&contents.snapshot).unwrap();
+    let page_id = uuid::Uuid::parse_str(value["last_page"]["object_id"].as_str().unwrap()).unwrap();
+    let encrypted_page = fixture
+        .destination
+        .session_get(
+            session,
+            kasumi_store::BackupSessionSlot::Object(page_id),
+            8 << 20,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let page = fixture
+        .store
+        .decrypt_backup_object(&encrypted_page, page_id, 4 << 20)
+        .await
+        .unwrap();
+    let page: serde_json::Value = serde_json::from_slice(&page.snapshot).unwrap();
+    let resident = page["chunks"][0]["object_id"].as_str().unwrap();
+    uuid::Uuid::parse_str(resident).unwrap()
+}
+
+fn replay_body(index: usize) -> serde_json::Value {
+    let text: String = (0..16)
+        .map(|part| format!("r{index:03x}{part:04x}").repeat(6 << 10))
+        .collect();
+    json!({"payload":text})
+}
+
+fn assert_replayed_documents(db: &Database, count: usize) {
+    let generation = db.engine().generation().unwrap();
+    assert_eq!(generation.state.document_count as usize, count);
+    for index in 0..36 {
+        let document = kasumi_engine::test_utils::fixture_document(
+            &generation,
+            "journal",
+            &format!("oversized-{index}"),
+        )
+        .unwrap();
+        assert_eq!(document.body, replay_body(index));
+    }
+    assert!(
+        !generation.state.collections["journal"]
+            .documents
+            .contains_key("newer")
+    );
+    if count == 37 {
+        let document =
+            kasumi_engine::test_utils::fixture_document(&generation, "journal", "after-recovery")
+                .unwrap();
+        assert_eq!(document.body, json!({"new":true}));
+    }
+}
+
+async fn replay_restore_and_reopen(fixture: &Fixture, checkpoint: &FullBackupCheckpoint) {
+    let path = fixture.directory.path().join("streaming-restore.kv");
+    let storage = &fixture.physical.storage;
+    let node = storage
+        .create_new(path.clone(), kasumi_store::test_utils::NODE_STORE_ID)
+        .unwrap();
+    let mut retirement = node.clone().retire();
+    let app_keys = Arc::new(LocalKeyProvider::new([0xD8; 32]));
+    let raft_keys = Arc::new(LocalKeyProvider::new([241; 32]));
+    let target = TenantStore::initialize_catalog_fixture(
+        node.clone(),
+        "checkpoint".into(),
+        app_keys.clone(),
+    )
+    .await
+    .unwrap();
+    let domains =
+        kasumi_store::test_utils::initialize_custody_fixture(target.clone(), raft_keys.clone())
+            .await
+            .unwrap();
+    let source = kasumi_engine::RestoreSource {
+        destination_alias: "approved".into(),
+        destination: fixture.destination.clone(),
+        keys: app_keys.clone(),
+        timeout_ms: 60_000,
+    };
+    let restored = Box::pin(kasumi_engine::restore_local(
+        &source,
+        domains.clone(),
+        common::local_restore_request(context(), checkpoint, uuid::Uuid::new_v4()),
+        fixture.audit.admission().clone(),
+        fixture.audit.clone(),
+    ))
+    .await
+    .unwrap();
+    drop(source);
+    assert_replayed_documents(&restored, 36);
+    assert!(restored.engine().generation().unwrap().state.suspended);
+    restored.complete_restore(context()).await.unwrap();
+    restored
+        .administer(context(), Operation::Suspend(false))
+        .await
+        .unwrap();
+    assert_eq!(
+        restored
+            .get(&context(), "journal", "oversized-35")
+            .await
+            .unwrap()
+            .unwrap()
+            .body,
+        replay_body(35)
+    );
+    mutate_resolved(
+        &restored,
+        MutationBatch {
+            idempotency_key: "after-recovery".into(),
+            read_set: vec![],
+            operations: vec![Mutation::Put {
+                collection: "journal".into(),
+                id: "after-recovery".into(),
+                body: json!({"new":true}),
+                expected: Precondition::Absent,
+            }],
+        },
+    )
+    .await;
+    assert_replayed_documents(&restored, 37);
+    restored.shutdown().await.unwrap();
+    domains.custody().store().shutdown().await.unwrap();
+    target.shutdown().await.unwrap();
+    node.shutdown().await.unwrap();
+    drop((restored, domains, target, node));
+    assert_eq!(
+        retirement.retry(),
+        kasumi_store::StorageCensusDisposition::Retired
+    );
+    let node = storage
+        .open_existing(path, kasumi_store::test_utils::NODE_STORE_ID)
+        .unwrap();
+    let mut retirement = node.clone().retire();
+    let target = TenantStore::open_existing_fixture(node.clone(), "checkpoint".into(), app_keys)
+        .await
+        .unwrap();
+    let domains = kasumi_store::test_utils::open_existing_custody_fixture(target, raft_keys)
+        .await
+        .unwrap();
+    let reopened = Box::pin(kasumi_engine::open_local(
+        domains,
+        policy(),
+        Limits::default(),
+        fixture.audit.clone(),
+    ))
+    .await
+    .unwrap();
+    assert_replayed_documents(&reopened, 37);
+    assert_eq!(
+        reopened
+            .get(&context(), "journal", "oversized-0")
+            .await
+            .unwrap()
+            .unwrap()
+            .body,
+        replay_body(0)
+    );
+    reopened.shutdown().await.unwrap();
+    node.shutdown().await.unwrap();
+    drop((reopened, node));
+    assert_eq!(
+        retirement.retry(),
+        kasumi_store::StorageCensusDisposition::Retired
+    );
+}
+
+// The replay reader cannot occupy the only executor or the sole blocking
+// slot needed by the real filesystem destination's session_get.
+#[test]
+fn historical_verification_replays_a_larger_image_and_rejects_changed_rereads() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(Box::pin(exercise_replay()));
+}
+
+async fn exercise_replay() {
+    let fixture = Fixture::bounded(
+        Limits {
+            max_batch_bytes: 1 << 20,
+            max_result_bytes: 1 << 20,
+            ..Limits::default()
+        },
+        Default::default(),
+        true,
+        24 << 20,
+    )
+    .await;
+    for index in 0..36 {
+        let id = format!("oversized-{index}");
+        mutate_resolved(
+            &fixture.db,
+            MutationBatch {
+                idempotency_key: id.clone(),
+                read_set: vec![],
+                operations: vec![Mutation::Put {
+                    collection: "journal".into(),
+                    id,
+                    body: replay_body(index),
+                    expected: Precondition::Absent,
+                }],
+            },
+        )
+        .await;
+    }
+    let proof = fixture
+        .db
+        .backup_checkpoint_named(context(), "approved", uuid::Uuid::new_v4())
+        .await
+        .unwrap();
+    let session = proof.backup_id();
+    fixture.write("newer").await;
+    let disk = fixture.store.scratch_disk();
+    let before = disk.snapshot();
+    assert!(before.max_bytes < 36 * (768 << 10));
+    let resident = first_chunk(&fixture, session).await;
+    // Drop the verifier with an outstanding second-pass request. Its
+    // reader must release its resources and leave no failed child behind.
+    let paused = FaultyObjectRead::new(
+        fixture.destination.clone(),
+        session,
+        resident,
+        ObjectReadFault::PauseReplay,
+    );
+    tokio::select! {
+        result = Box::pin(fixture.db.verify_backup_checkpoint(context(), &paused, session)) => {
+            panic!("verification finished before the second read: {:?}", result.err());
+        }
+        _ = paused.paused.notified() => {}
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        fixture.audit.admission().drain_blocking_children(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(paused.reads.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert_eq!(disk.snapshot().charged_bytes, before.charged_bytes);
+    assert_eq!(disk.snapshot().live_files, before.live_files);
+    let fault = FaultyObjectRead::new(
+        fixture.destination.clone(),
+        session,
+        resident,
+        ObjectReadFault::CorruptReplay,
+    );
+    let failure = fixture
+        .db
+        .verify_backup_checkpoint(context(), &fault, session)
+        .await
+        .unwrap_err();
+    assert_eq!(fault.reads.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert_eq!(
+        failure.operation_error().unwrap().code,
+        ErrorCode::Corruption
+    );
+    assert_eq!(disk.snapshot().live_files, before.live_files);
+    let verified = fixture
+        .db
+        .verify_backup_checkpoint_named(context(), "approved", session)
+        .await
+        .unwrap();
+    assert_eq!(verified.checkpoint(), proof.checkpoint());
+    assert_eq!(disk.snapshot().charged_bytes, before.charged_bytes);
+    assert_eq!(disk.snapshot().live_files, before.live_files);
+    Box::pin(replay_restore_and_reopen(&fixture, proof.checkpoint())).await;
+    assert_eq!(disk.snapshot().charged_bytes, before.charged_bytes);
+    assert_eq!(disk.snapshot().live_files, before.live_files);
+    fixture.close().await;
 }
 
 #[tokio::test]
@@ -1057,42 +1370,11 @@ async fn missing_corrupt_resident_or_cold_dependency_and_history_subset_never_yi
             .code,
         ErrorCode::NotFound
     );
-    let manifest = fixture
-        .destination
-        .session_get(
-            proof.backup_id(),
-            kasumi_store::BackupSessionSlot::Object(proof.backup_id()),
-            8 << 20,
-        )
-        .await
-        .unwrap();
-    let manifest = manifest.unwrap();
-    let contents = fixture
-        .store
-        .decrypt_backup_object(&manifest, proof.backup_id(), 4 << 20)
-        .await
-        .unwrap();
-    let value: serde_json::Value = serde_json::from_slice(&contents.snapshot).unwrap();
-    let page_id = uuid::Uuid::parse_str(value["last_page"]["object_id"].as_str().unwrap()).unwrap();
-    let encrypted_page = fixture
-        .destination
-        .session_get(
-            proof.backup_id(),
-            kasumi_store::BackupSessionSlot::Object(page_id),
-            8 << 20,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    let page = fixture
-        .store
-        .decrypt_backup_object(&encrypted_page, page_id, 4 << 20)
-        .await
-        .unwrap();
-    let page: serde_json::Value = serde_json::from_slice(&page.snapshot).unwrap();
-    let resident = page["chunks"][0]["object_id"].as_str().unwrap();
-    for object in [resident, archive.manifest.chunks[0].object_id.as_str()] {
-        let object = uuid::Uuid::parse_str(object).unwrap();
+    let resident = first_chunk(&fixture, proof.backup_id()).await;
+    for object in [
+        resident,
+        uuid::Uuid::parse_str(&archive.manifest.chunks[0].object_id).unwrap(),
+    ] {
         for (fault, expected) in [
             (ObjectReadFault::Missing, ErrorCode::Unavailable),
             (ObjectReadFault::Corrupt, ErrorCode::Corruption),
@@ -1334,6 +1616,62 @@ impl BackupDestination for SessionFault {
         }
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn pending_outcome_retry_proves_original_checkpoint_after_a_new_write() {
+    let fixture = Fixture::new().await;
+    fixture.write("before-publication").await;
+    let session = uuid::Uuid::new_v4();
+    let fault = SessionFault {
+        inner: fixture.destination.clone(),
+        fail_objects: false,
+        fail_outcome: true,
+        lose_outcome_ack: false,
+    };
+    let failure = fixture
+        .db
+        .backup_checkpoint(context(), &fault, session)
+        .await
+        .unwrap_err();
+    let error = failure.operation_error().unwrap();
+    assert_eq!(error.code, ErrorCode::UnknownOutcome);
+    assert!(!error.has_physical_source());
+    let pending = fixture
+        .db
+        .backup_session_status(
+            context(),
+            BackupSessionRequest {
+                destination: "approved".into(),
+                session_id: session,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(pending.outcome.is_none());
+    assert_eq!(pending.intent.session_id, session);
+
+    // The current source has advanced. Resolving the original publication
+    // must prove its original revision, even after the client lost the reply.
+    fixture.write("after-publication").await;
+    let proof = fixture
+        .db
+        .backup_checkpoint(context(), fixture.destination.as_ref(), session)
+        .await
+        .unwrap();
+    assert_eq!(proof.backup_id(), session);
+    assert_eq!(
+        proof.source_incarnation(),
+        pending.intent.source_incarnation
+    );
+    assert_eq!(proof.revision(), pending.intent.revision);
+    let verified = fixture
+        .db
+        .verify_backup_checkpoint_named(context(), "approved", session)
+        .await
+        .unwrap();
+    assert_eq!(proof.checkpoint(), verified.checkpoint());
+    fixture.close().await;
 }
 
 #[tokio::test]

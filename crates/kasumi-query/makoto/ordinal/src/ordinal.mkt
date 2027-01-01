@@ -1,0 +1,17 @@
+// A cleared bin has already contributed to a retained group.
+pub fn nonempty(count: u64) -> u8 {
+    if count > 0 { 1 } else { 0 }
+}
+
+// Only string slots are eligible. The caller has just stored an ordinal.
+pub fn advance(used: u64) -> u64 {
+    if used >= 64 {
+        return used;
+    }
+    used + 1
+}
+
+// The first excluded position must be inside the populated prefix.
+pub fn partition(limit: u64, used: u64) -> u8 {
+    if limit < used { 1 } else { 0 }
+}

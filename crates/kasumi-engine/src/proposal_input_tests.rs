@@ -263,3 +263,18 @@ fn command_nesting_bound_matches_the_committed_decoder() {
     let quoted = format!(r#"["\"{}{}"]"#, "[".repeat(200), "{".repeat(200));
     assert!(check_command_nesting(quoted.as_bytes()).is_ok());
 }
+
+#[test]
+fn nesting_scan_skips_only_quoted_brackets_and_resumes_after_backslashes() {
+    for count in 0..=5 {
+        let value = format!("{}\\\"{{{}", "[".repeat(65_536), "\\".repeat(count));
+        let quoted = serde_json::to_string(&value).unwrap();
+        for depth in [MAX_COMMAND_NESTING - 1, MAX_COMMAND_NESTING] {
+            let raw = format!("[{quoted},{}0{}]", "[".repeat(depth), "]".repeat(depth));
+            assert_eq!(
+                check_command_nesting(raw.as_bytes()).is_ok(),
+                depth < MAX_COMMAND_NESTING
+            );
+        }
+    }
+}

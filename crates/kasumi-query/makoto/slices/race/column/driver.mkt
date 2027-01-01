@@ -1,0 +1,308 @@
+// Compare a supplied dense field with the same field extracted from
+// four-wide rows inside every timed pass. Only one request reaches the
+// selector at a time. No projection is retained across charged starts.
+fn project(rows: &[[u32; 4]], keys: &mut [u32])
+    requires rows.len() == 50000 && keys.len() == 50000
+{
+    let mut i = 0usize;
+    while i < 50000
+        invariant i <= 50000
+        decreases 50000 - i
+    {
+        keys[i] = rows[i][0];
+        i = i + 1;
+    }
+}
+
+fn run_keys(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    xs: &mut [u32],
+    ys: &mut [u32],
+    first: &mut [u16],
+    second: &mut [u16],
+    packed_a: &mut [u64],
+    packed_b: &mut [u64],
+    queries: &[[u32; 8]],
+    layout: usize,
+    copy: bool,
+    verify: bool,
+    totals: &mut [u64],
+) -> bool
+    requires rows.len() == 50000 && tail.len() == 50000
+    requires xs.len() == 50000 && ys.len() == 50000 && totals.len() == 3
+{
+    let mut state = [0u32; 2];
+    let mut mask = [0u64; 1563];
+    let mut work = [0u64; 2];
+    if copy {
+        project(&rows, &mut xs);
+        project(&tail, &mut ys);
+    }
+    totals[0] = 0;
+    totals[1] = if copy { 100000u64 } else { 0u64 };
+    totals[2] = 0;
+    let mut j = 0usize;
+    while j < queries.len()
+        invariant j <= queries.len()
+        decreases queries.len() - j
+    {
+        let key = queries[j][0];
+        if verify {
+            let mut w = 0usize;
+            while w < 1563
+                invariant w <= 1563
+                decreases 1563 - w
+            {
+                mask[w] = u64::MAX;
+                w = w + 1;
+            }
+        }
+        let ok = if layout >= 14 {
+            if j == 0 {
+                let found = keycolumn::capture(
+                    &xs,
+                    &ys,
+                    key,
+                    &mut state,
+                    &mut first,
+                    &mut second,
+                    &mut mask,
+                    &mut work,
+                );
+                found
+            } else {
+                let found = keycolumn::probe(
+                    &xs,
+                    &ys,
+                    key,
+                    &state,
+                    &first,
+                    &second,
+                    &mut mask,
+                    &mut work,
+                );
+                found
+            }
+        } else if layout >= 12 {
+            let found = keycolumn::tiles(
+                &xs,
+                &ys,
+                key,
+                &mut state,
+                &mut first,
+                &mut second,
+                &mut mask,
+                &mut work,
+            );
+            found
+        } else if layout >= 10 {
+            let found = keycolumn::fused(
+                &xs,
+                &ys,
+                key,
+                &mut state,
+                &mut packed_a,
+                &mut packed_b,
+                &mut mask,
+                &mut work,
+            );
+            found
+        } else if layout >= 8 {
+            let found = keycolumn::adaptive(
+                &xs,
+                &ys,
+                key,
+                &mut state,
+                &mut first,
+                &mut second,
+                &mut mask,
+                &mut work,
+            );
+            found
+        } else if packed_a.len() != 0 {
+            let found = keycolumn::packed(
+                &xs,
+                &ys,
+                key,
+                &mut state,
+                &mut packed_a,
+                &mut packed_b,
+                &mut mask,
+                &mut work,
+            );
+            found
+        } else {
+            let found = keycolumn::lookup(
+                &xs,
+                &ys,
+                key,
+                &mut state,
+                &mut first,
+                &mut second,
+                &mut mask,
+                &mut work,
+            );
+            found
+        };
+        if !ok {
+            return false;
+        }
+        if verify {
+            let mut expected = [0u64; 1563];
+            let mut i = 0usize;
+            while i < 50000
+                invariant i <= 50000
+                decreases 50000 - i
+            {
+                if rows[i][0] == key {
+                    mark(&mut expected, i as u32);
+                }
+                if tail[i][0] == key {
+                    mark(&mut expected, (50000 + i) as u32);
+                }
+                i = i + 1;
+            }
+            if mask != expected
+                || consume(&mask, totals[2], false) != blocked_digest(&mask, totals[2]) {
+                return false;
+            }
+        }
+        totals[0] = totals[0] +% work[0];
+        totals[1] = totals[1] +% work[1];
+        totals[2] = blocked_digest(&mask, totals[2]);
+        j = j + 1;
+    }
+    true
+}
+
+// Length, layout and log2 of independent starts. Even modes use the raw
+// column. Odd modes also pay for projection. Pairs select scan, folded
+// links, retained tags, packed direct links, adaptive lookup, fused links, tag-to-mask conversion and immutable fingerprints.
+fn main() -> u8
+    uses env, time, io
+{
+    let n = race_arg(1, 32);
+    let mode = race_arg(2, 0);
+    let power = race_arg(3, 0);
+    if n == 0 || n > 32 || mode > 15 || power > 18 {
+        return 1;
+    }
+    let passes = 1usize <<% (power as u32);
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut xs = [0u32; 50000];
+    let mut ys = [0u32; 50000];
+    let mut first = [u16::MAX; 58192];
+    let mut second = [u16::MAX; 58192];
+    let copy = mode % 2 == 1;
+    let mut packed_a = [u64::MAX; 14548];
+    let mut packed_b = [u64::MAX; 14548];
+    let dense = if mode == 6 || mode == 7 || mode == 10 || mode == 11 {
+        14548usize
+    } else {
+        0usize
+    };
+    let limit = if mode >= 14 {
+        50000usize
+    } else if mode == 8 || mode == 9 || mode >= 12 {
+        58192usize
+    } else if mode >= 6 || mode < 2 {
+        0usize
+    } else if mode >= 4 {
+        50000usize
+    } else {
+        58192usize
+    };
+    let mut i = 0usize;
+    while i < 50000
+        invariant i <= 50000
+        decreases 50000 - i
+    {
+        let x = record(i, 12);
+        let y = record(i + 50000, 12);
+        rows[i] = x;
+        tail[i] = y;
+        if !copy {
+            xs[i] = x[0];
+            ys[i] = y[0];
+        }
+        i = i + 1;
+    }
+    let mut qs = [[0u32; 8]; 32];
+    let mut k = 0usize;
+    while k < n
+        invariant k <= n
+        decreases n - k
+    {
+        qs[k] = race_request(&rows, &tail, 17, k);
+        k = k + 1;
+    }
+    let mut expected = [0u64; 3];
+    let good = run_keys(
+        &rows,
+        &tail,
+        &mut xs,
+        &mut ys,
+        &mut first[0..limit],
+        &mut second[0..limit],
+        &mut packed_a[0..dense],
+        &mut packed_b[0..dense],
+        &qs[0..n],
+        mode,
+        copy,
+        true,
+        &mut expected,
+    );
+    if !good {
+        return 2;
+    }
+    let mut pass = 0usize;
+    let start = os_steady_ms();
+    while pass < passes
+        invariant pass <= passes
+        decreases passes - pass
+    {
+        let mut totals = [0u64; 3];
+        let ok = run_keys(
+            &rows,
+            &tail,
+            &mut xs,
+            &mut ys,
+            &mut first[0..limit],
+            &mut second[0..limit],
+            &mut packed_a[0..dense],
+            &mut packed_b[0..dense],
+            &qs[0..n],
+            mode,
+            copy,
+            false,
+            &mut totals,
+        );
+        if !ok || totals != expected {
+            return 3;
+        }
+        pass = pass + 1;
+    }
+    let end = os_steady_ms();
+    if start < 0 || end < start {
+        return 4;
+    }
+    let ms = (end - start) as u64;
+    let count = (passes as u64) *% (n as u64);
+    if ms > 10000000 || count == 0 || count > 8388608 {
+        return 5;
+    }
+    print_uint(17);
+    column(n as u64);
+    column((9 + mode) as u64);
+    column(passes as u64);
+    column(ms);
+    column((ms * 1000000 + count / 2) / count);
+    column(expected[0]);
+    column(expected[1]);
+    column(0);
+    column(expected[2]);
+    println();
+    0
+}

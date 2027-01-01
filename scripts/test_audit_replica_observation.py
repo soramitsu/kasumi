@@ -87,6 +87,36 @@ class InstalledReplicaEvidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run(bad)
 
+    def test_pages_are_bound_to_one_snapshot_and_the_previous_archive_head(self):
+        links = [{"first_sequence": i, "next_sequence": i + 1} for i in range(4)]
+        before = {"stream_id": "s", "archive_segments": 1, "archive_head": {"object": links[0]}}
+        pages = []
+        for i in (3, 2, 1):
+            ref = {"stream_id": "s", "object": links[i], "previous": links[i - 1],
+                   "record_count": 1, "ciphertext_bytes": 50}
+            result = {"index": i, "cache": "verified", "object": links[i], "reference": ref}
+            pages.append({"tenant": "t", "incarnation": "i", "stream_id": "s",
+                          "through_index": 4, "snapshot_head": links[3], "results": [result],
+                          "cursor": str(i)})
+
+        def fetch(index, cursor):
+            self.assertEqual(cursor, [None, "3", "2"][index])
+            return pages[index]
+
+        through, refs = audit.verified_chain("t", "i", before, fetch)
+        self.assertEqual(through, 4)
+        self.assertEqual([ref["object"] for ref in refs], [links[3], links[2], links[1]])
+        for change, message in (({"snapshot_head": links[2]}, "switched captured head"),
+                                ({"cursor": "3"}, "cursor missing or repeated")):
+            original = pages[1]
+            pages[1] = {**original, **change}
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                audit.verified_chain("t", "i", before, fetch)
+            pages[1] = original
+        before["archive_head"] = {"object": links[1]}
+        with self.assertRaisesRegex(ValueError, "link to the original head"):
+            audit.verified_chain("t", "i", before, fetch)
+
     def test_cache_root_defaults_to_the_installed_database_directory(self):
         cfg = {"database_path": "/var/lib/t/node.kv", "tenant_audit_cache": None}
         self.assertEqual(
@@ -295,6 +325,10 @@ class InstalledReplicaEvidence(unittest.TestCase):
                     )
 
                 self.assertEqual(replay(), result)
+                report["processes"].append({"id": "unexpected"})
+                with self.assertRaisesRegex(ValueError, "remaining operation roster"):
+                    replay()
+                report["processes"].pop()
                 (custody / "data-data-three-0000.audit").write_bytes(b"changed")
                 with self.assertRaisesRegex(ValueError, "original voter ciphertext"):
                     replay()

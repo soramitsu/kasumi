@@ -1,0 +1,455 @@
+pub lemma order_next(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int, tie: int)
+    requires left > 0
+    requires byte(s, a) == byte(t, b)
+    ensures order(s, a, t, b, left, tie) == order(s, a + 1, t, b + 1, left - 1, tie)
+{}
+
+pub lemma order_smaller(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int, tie: int)
+    requires left > 0
+    requires byte(s, a) < byte(t, b)
+    ensures order(s, a, t, b, left, tie) == 0
+{}
+
+pub lemma order_greater(s: Seq<u8>, a: int, t: Seq<u8>, b: int, left: int, tie: int)
+    requires left > 0
+    requires byte(s, a) > byte(t, b)
+    ensures order(s, a, t, b, left, tie) == 2
+{}
+
+/// Equal ranges start with equal bytes and leave equal rests.
+pub lemma same_first(s: Seq<u8>, a: int, t: Seq<u8>, b: int, n: int)
+    requires n > 0
+    requires same(s, a, t, b, n)
+    ensures byte(s, a) == byte(t, b)
+    ensures same(s, a + 1, t, b + 1, n - 1)
+{}
+
+pub lemma same_rest(s: Seq<u8>, a: int, t: Seq<u8>, b: int, n: int, k: int)
+    requires 0 <= k && k <= n
+    requires same(s, a, t, b, n)
+    ensures same(s, a + k, t, b + k, n - k)
+    decreases k
+{
+    if k > 0 {
+        same_first(s, a, t, b, n);
+        same_rest(s, a + 1, t, b + 1, n - 1, k - 1);
+    }
+}
+
+pub lemma peek_same(s: Seq<u8>, a: int, b: int, n: int, k: int)
+    requires 0 <= k
+    requires same(s, a, s, b, n)
+    ensures peek(s, a + k, a + n) == peek(s, b + k, b + n)
+{
+    if k < n {
+        same_rest(s, a, s, b, n, k);
+        same_first(s, a + k, s, b + k, n - k);
+    }
+}
+
+pub lemma scalar_same(s: Seq<u8>, a: int, b: int, n: int)
+    requires same(s, a, s, b, n)
+    ensures scalar(s, a, a + n) == scalar(s, b, b + n)
+{
+    peek_same(s, a, b, n, 0);
+    peek_same(s, a, b, n, 1);
+    peek_same(s, a, b, n, 2);
+    peek_same(s, a, b, n, 3);
+}
+
+pub lemma shape_fits(a: int, b: int, c: int, d: int, left: int)
+    requires left >= 1
+    requires left <= 1 ==> b == 0
+    requires left <= 2 ==> c == 0
+    requires left <= 3 ==> d == 0
+    ensures 0 <= shape(a, b, c, d)
+    ensures shape(a, b, c, d) <= left
+{
+    if left <= 1 {
+        assert !cont(b);
+    } else if left <= 2 {
+        assert !cont(c);
+    } else if left <= 3 {
+        assert !cont(d);
+    }
+}
+
+pub lemma scalar_fits(s: Seq<u8>, i: int, end: int)
+    requires i < end
+    ensures 0 <= scalar(s, i, end)
+    ensures scalar(s, i, end) <= end - i
+{
+    shape_fits(
+        peek(s, i, end),
+        peek(s, i + 1, end),
+        peek(s, i + 2, end),
+        peek(s, i + 3, end),
+        end - i,
+    );
+}
+
+pub lemma utf8_stop(s: Seq<u8>, i: int, end: int)
+    requires i < end
+    requires scalar(s, i, end) == 0
+    ensures !utf8(s, i, end)
+{}
+
+pub lemma utf8_next(s: Seq<u8>, i: int, end: int)
+    requires i < end
+    requires scalar(s, i, end) > 0
+    ensures utf8(s, i, end) == utf8(s, i + scalar(s, i, end), end)
+{}
+
+/// Equal bytes are both UTF-8 or both not.
+pub lemma utf8_same(s: Seq<u8>, a: int, b: int, n: int)
+    requires same(s, a, s, b, n)
+    ensures utf8(s, a, a + n) == utf8(s, b, b + n)
+    decreases n
+{
+    if n > 0 {
+        scalar_same(s, a, b, n);
+        scalar_fits(s, a, a + n);
+        if scalar(s, a, a + n) == 0 {
+            utf8_stop(s, a, a + n);
+            utf8_stop(s, b, b + n);
+        } else {
+            utf8_next(s, a, a + n);
+            utf8_next(s, b, b + n);
+            same_rest(s, a, s, b, n, scalar(s, a, a + n));
+            utf8_same(s, a + scalar(s, a, a + n), b + scalar(s, a, a + n), n - scalar(s, a, a + n));
+        }
+    }
+}
+
+/// A key without a failure lies in the used part.
+pub lemma key_holds(s: Seq<u8>, used: int, at: int)
+    requires key_status(s, used, at) == 0
+    ensures at + 5 <= used
+    ensures key_end(s, at) <= used
+    ensures 1 <= half_at(s, at)
+    ensures utf8(s, at + 5, at + 5 + half_at(s, at))
+{}
+
+pub lemma walk_key(
+    s: Seq<u8>,
+    used: int,
+    leaf: bool,
+    generation: int,
+    entries: int,
+    at: int,
+    left: int,
+    prior: int,
+    total: int,
+)
+    requires left > 0
+    requires key_status(s, used, at) != 0
+    ensures walk(s, used, leaf, generation, entries, at, left, prior, total)
+        == key_status(s, used, at)
+{}
+
+pub lemma walk_body(
+    s: Seq<u8>,
+    used: int,
+    leaf: bool,
+    generation: int,
+    entries: int,
+    at: int,
+    left: int,
+    prior: int,
+    total: int,
+)
+    requires left > 0
+    requires key_status(s, used, at) == 0
+    requires body_status(s, used, leaf, generation, at, prior, total) != 0
+    ensures walk(s, used, leaf, generation, entries, at, left, prior, total)
+        == body_status(s, used, leaf, generation, at, prior, total)
+{}
+
+pub lemma walk_next(
+    s: Seq<u8>,
+    used: int,
+    leaf: bool,
+    generation: int,
+    entries: int,
+    at: int,
+    left: int,
+    prior: int,
+    total: int,
+)
+    requires left > 0
+    requires key_status(s, used, at) == 0
+    requires body_status(s, used, leaf, generation, at, prior, total) == 0
+    ensures walk(s, used, leaf, generation, entries, at, left, prior, total)
+        == walk(
+            s,
+            used,
+            leaf,
+            generation,
+            entries,
+            next_at(s, leaf, at),
+            left - 1,
+            at,
+            total + counted(s, leaf, at),
+        )
+{}
+
+pub lemma walk_end(
+    s: Seq<u8>,
+    used: int,
+    leaf: bool,
+    generation: int,
+    entries: int,
+    at: int,
+    prior: int,
+    total: int,
+)
+    ensures at == used && total == entries
+        ==> walk(s, used, leaf, generation, entries, at, 0, prior, total) == 0
+    ensures at != used || total != entries
+        ==> walk(s, used, leaf, generation, entries, at, 0, prior, total) == 15
+{}
+
+/// An entry without a failure ends in the used part and its count fits.
+pub lemma body_holds(
+    s: Seq<u8>,
+    used: int,
+    leaf: bool,
+    generation: int,
+    at: int,
+    prior: int,
+    total: int,
+)
+    requires body_status(s, used, leaf, generation, at, prior, total) == 0
+    ensures next_at(s, leaf, at) <= used
+    ensures !leaf ==> total + word_at(s, key_end(s, at) + 48) <= 18446744073709551615
+{}
+
+pub lemma entry_next(s: Seq<u8>, leaf: bool, index: int)
+    requires index > 0
+    ensures entry_at(s, leaf, index) == next_at(s, leaf, entry_at(s, leaf, index - 1))
+{}
+
+pub lemma body_short(
+    s: Seq<u8>,
+    used: int,
+    leaf: bool,
+    generation: int,
+    at: int,
+    prior: int,
+    total: int,
+)
+    requires next_at(s, leaf, at) > used
+    ensures body_status(s, used, leaf, generation, at, prior, total) == 7
+{}
+
+pub lemma body_unsorted(
+    s: Seq<u8>,
+    used: int,
+    leaf: bool,
+    generation: int,
+    at: int,
+    prior: int,
+    total: int,
+)
+    requires next_at(s, leaf, at) <= used
+    requires prior != 0
+    requires !rises(s, prior, at)
+    ensures body_status(s, used, leaf, generation, at, prior, total) == 8
+{}
+
+pub lemma body_leaf(
+    s: Seq<u8>,
+    used: int,
+    leaf: bool,
+    generation: int,
+    at: int,
+    prior: int,
+    total: int,
+)
+    requires next_at(s, leaf, at) <= used
+    requires prior == 0 || rises(s, prior, at)
+    requires leaf
+    ensures body_status(s, used, leaf, generation, at, prior, total)
+        == value_status(s, key_end(s, at), byte(s, at + 4), generation)
+{}
+
+pub lemma body_branch(
+    s: Seq<u8>,
+    used: int,
+    leaf: bool,
+    generation: int,
+    at: int,
+    prior: int,
+    total: int,
+)
+    requires next_at(s, leaf, at) <= used
+    requires prior == 0 || rises(s, prior, at)
+    requires !leaf
+    ensures body_status(s, used, leaf, generation, at, prior, total)
+        == child_status(s, key_end(s, at), total)
+{}
+
+pub lemma scan_damaged(
+    s: Seq<u8>,
+    used: int,
+    leaf: bool,
+    at: int,
+    index: int,
+    stop: int,
+    t: Seq<u8>,
+    r: Seq<u8>,
+    kind: int,
+    limit: int,
+    best: int,
+)
+    requires index < stop
+    requires !fits(s, used, leaf, at)
+    ensures scan(s, used, leaf, at, index, stop, t, r, kind, limit, best) == 1
+{}
+
+pub lemma scan_past(
+    s: Seq<u8>,
+    used: int,
+    leaf: bool,
+    at: int,
+    index: int,
+    stop: int,
+    t: Seq<u8>,
+    r: Seq<u8>,
+    kind: int,
+    limit: int,
+    best: int,
+)
+    requires index < stop
+    requires fits(s, used, leaf, at)
+    requires sought(s, at, t, r, kind) >= limit
+    ensures scan(s, used, leaf, at, index, stop, t, r, kind, limit, best) == best
+{}
+
+pub lemma scan_found(
+    s: Seq<u8>,
+    used: int,
+    leaf: bool,
+    at: int,
+    index: int,
+    stop: int,
+    t: Seq<u8>,
+    r: Seq<u8>,
+    kind: int,
+    limit: int,
+    best: int,
+)
+    requires index < stop
+    requires fits(s, used, leaf, at)
+    requires sought(s, at, t, r, kind) < limit
+    requires sought(s, at, t, r, kind) == 1
+    ensures scan(s, used, leaf, at, index, stop, t, r, kind, limit, best)
+        == place(at, index) + 4294967296
+{}
+
+pub lemma scan_next(
+    s: Seq<u8>,
+    used: int,
+    leaf: bool,
+    at: int,
+    index: int,
+    stop: int,
+    t: Seq<u8>,
+    r: Seq<u8>,
+    kind: int,
+    limit: int,
+    best: int,
+)
+    requires index < stop
+    requires fits(s, used, leaf, at)
+    requires sought(s, at, t, r, kind) < limit
+    requires sought(s, at, t, r, kind) != 1
+    ensures scan(s, used, leaf, at, index, stop, t, r, kind, limit, best)
+        == scan(
+            s,
+            used,
+            leaf,
+            next_at(s, leaf, at),
+            index + 1,
+            stop,
+            t,
+            r,
+            kind,
+            limit,
+            place(at, index),
+        )
+{}
+
+pub lemma hop_next(s: Seq<u8>, used: int, leaf: bool, at: int, left: int)
+    requires left > 0
+    requires fits(s, used, leaf, at)
+    ensures hop(s, used, leaf, at, left) == hop(s, used, leaf, next_at(s, leaf, at), left - 1)
+{}
+
+pub lemma hop_damaged(s: Seq<u8>, used: int, leaf: bool, at: int, left: int)
+    requires left > 0
+    requires !fits(s, used, leaf, at)
+    ensures hop(s, used, leaf, at, left) == 1
+{}
+
+pub lemma choose_next(s: Seq<u8>, used: int, at: int, index: int, stop: int, ordinal: int)
+    requires index < stop
+    requires fits(s, used, false, at)
+    requires ordinal >= counted(s, false, at)
+    ensures choose(s, used, at, index, stop, ordinal)
+        == choose(s, used, next_at(s, false, at), index + 1, stop, ordinal - counted(s, false, at))
+    ensures inner(s, used, at, index, stop, ordinal)
+        == inner(s, used, next_at(s, false, at), index + 1, stop, ordinal - counted(s, false, at))
+{}
+
+pub lemma choose_damaged(s: Seq<u8>, used: int, at: int, index: int, stop: int, ordinal: int)
+    requires index < stop
+    requires !fits(s, used, false, at)
+    ensures choose(s, used, at, index, stop, ordinal) == 1
+    ensures inner(s, used, at, index, stop, ordinal) == ordinal
+{}
+
+pub lemma choose_here(s: Seq<u8>, used: int, at: int, index: int, stop: int, ordinal: int)
+    requires index < stop
+    requires fits(s, used, false, at)
+    requires ordinal < counted(s, false, at)
+    ensures choose(s, used, at, index, stop, ordinal) == place(at, index)
+    ensures inner(s, used, at, index, stop, ordinal) == ordinal
+{}
+
+pub lemma tally_next(s: Seq<u8>, used: int, at: int, left: int, total: int)
+    requires left > 0
+    requires fits(s, used, false, at)
+    requires total + counted(s, false, at) < 18446744073709551615
+    ensures tally(s, used, at, left, total)
+        == tally(s, used, next_at(s, false, at), left - 1, total + counted(s, false, at))
+{}
+
+pub lemma tally_failed(s: Seq<u8>, used: int, at: int, left: int, total: int)
+    requires left > 0
+    requires !fits(s, used, false, at) || total + counted(s, false, at) >= 18446744073709551615
+    ensures tally(s, used, at, left, total) == 18446744073709551615
+{}
+
+pub lemma next_leaf(s: Seq<u8>, leaf: bool, at: int)
+    requires leaf
+    ensures next_at(s, leaf, at) == key_end(s, at) + 32
+{}
+
+pub lemma next_branch(s: Seq<u8>, leaf: bool, at: int)
+    requires !leaf
+    ensures next_at(s, leaf, at) == key_end(s, at) + 56
+{}
+
+lemma wide(leaf: bool)
+    ensures width(leaf) >= 32
+{}
+
+pub lemma fits_key(s: Seq<u8>, used: int, leaf: bool, at: int)
+    requires fits(s, used, leaf, at)
+    ensures key_end(s, at) <= used
+{
+    wide(leaf);
+    assert next_at(s, leaf, at) <= used;
+    assert next_at(s, leaf, at) == key_end(s, at) + width(leaf);
+}

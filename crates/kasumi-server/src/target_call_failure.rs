@@ -209,20 +209,17 @@ impl Original {
         }
     }
 }
-/// An installed pool measured its own operation deadline before any member
-/// returned a verified reply: for example `KasumiAuthorityPool` while StopLocal
-/// acquires its lifecycle lease. Only that typed, crate-constructed reason
-/// qualifies, and only as the outermost object; it owns a static reason and
-/// nothing else, so the producer's return settles it and Control retries the
-/// same committed phase. A transport status (whose source, details or metadata
-/// may own anything), JSON, connection or contextual error stays retained, and
-/// neither a matching gRPC code nor matching text establishes provenance.
+/// Only an installed pool's local deadline or a live phase reader's closed
+/// callback qualifies, and only as the outermost object. Both diagnostics
+/// have fixed data and no native owner. Neither establishes a target outcome.
+/// Transport, JSON, connection and contextual errors stay retained. Neither
+/// a matching gRPC code nor matching text establishes provenance.
 fn installed_route_failure(error: &anyhow::Error) -> bool {
     let outer: &(dyn std::error::Error + Send + Sync + 'static) = error.as_ref();
     matches!(
         outer.downcast_ref::<kasumi_client::ClientError>(),
         Some(kasumi_client::ClientError::LocalDeadline(_))
-    )
+    ) || outer.is::<crate::target_phase_runtime::InactiveTargetCallback>()
 }
 /// The two actual owning failures reach the same prepaid cell whole.
 /// Captured failures leave `run` as their closed diagnostic facade.

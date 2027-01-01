@@ -1,0 +1,22 @@
+pub fn empty(left: u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> left == 0;
+example empty(0) == 1;
+example empty(1) == 0;
+example empty(18446744073709551615) != 1;
+
+pub fn consume(left: u64, count: u64, next: &mut u64) -> u8
+    ensures result <= 1
+    ensures result == 1 <==> count <= left
+    ensures next <= left
+    ensures result == 1 ==> next + count == left
+    ensures result == 0 ==> next == left;
+example consume(0, 0, 1 => 0) == 1;
+example consume(0, 1, 7 => 0) == 0;
+example consume(7, 0, 4 => 7) == 1;
+example consume(7, 3, 0 => 4) == 1;
+example consume(7, 7, 9 => 0) == 1;
+example consume(7, 8, 0 => 7) != 1;
+example consume(18446744073709551615, 0, 0 => 18446744073709551615) == 1;
+example consume(18446744073709551615, 18446744073709551615, 1 => 0) == 1;
+example consume(1, 18446744073709551615, 0 => 1) == 0;

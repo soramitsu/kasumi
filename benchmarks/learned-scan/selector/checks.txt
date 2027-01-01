@@ -1,0 +1,1 @@
+Passed 256 tie patterns, 96-row model recovery, mixed inference, input limits and rejection.

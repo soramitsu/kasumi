@@ -1,0 +1,72 @@
+// F148 follow-up. Construct the actual residual row stream for learned
+// scans, including leaf clipping in the hybrid. The union of k disjoint
+// windows and 128 contiguous leaf intervals has at most k+127 pieces.
+fn scan_stream(
+    models: &[[u32; 294]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    arm: usize,
+    spans: &mut [[u32; 2]],
+) -> [u32; 2]
+    requires models.len() == 4 && tree.len() == 128 && n >= 2 && n <= 4 && spans.len() == 192
+{
+    let mut windows = [0u32; 130];
+    let mut stats = [0u64; 5];
+    let k = select_windows(&models, n, q, arm, &mut windows, &mut stats);
+    if k > 65 {
+        return [100001, 0];
+    }
+    let mut size = 0u32;
+    let mut direct = 0u32;
+    let mut pieces = 0usize;
+    let mut i = 0usize;
+    let mut leaf = 0usize;
+    while i < k
+        invariant i <= k && leaf <= 128
+        decreases k - i
+    {
+        let left = windows[2 * i];
+        let end = windows[2 * i + 1] +% 1;
+        if left >= end || end > 100000 {
+            return [100001, 0];
+        }
+        if arm != 7 {
+            size = size +% (end - left);
+            spans[i] = [left, size];
+        } else {
+            while leaf < 128
+                invariant leaf <= 128
+                decreases 128 - leaf
+            {
+                let h = tree[leaf];
+                if h[0] >= end {
+                    break;
+                }
+                let lo = if left < h[0] { h[0] } else { left };
+                let hi = if end > h[1] { h[1] } else { end };
+                if lo < hi {
+                    let kind = regions::decide(h, q, n);
+                    if kind == 1 {
+                        if pieces >= 192 {
+                            return [100001, 0];
+                        }
+                        size = size +% (hi - lo);
+                        spans[pieces] = [lo, size];
+                        pieces = pieces + 1;
+                    }
+                    if kind == 2 {
+                        direct = direct +% (hi - lo);
+                    }
+                }
+                if h[1] > end {
+                    break;
+                }
+                leaf = leaf + 1;
+            }
+        }
+        i = i + 1;
+    }
+    let result_row = [size, direct];
+    result_row
+}

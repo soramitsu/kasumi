@@ -1,0 +1,14 @@
+// For four to seven bytes the two big-endian loads overlap. The first
+// four bytes decide the order unless they tie.
+pub fn join(first: u32, last: u32) -> u64 {
+    ((first as u64) << 32) | (last as u64)
+}
+
+pub fn word(left: u64, right: u64) -> u8 {
+    if left < right { 0 } else if left == right { 1 } else { 2 }
+}
+
+// Equal lengths of eight to sixteen bytes are covered by two words.
+pub fn pair(left: u64, tail: u64, right: u64, end: u64) -> u8 {
+    if left == right { word(tail, end) } else { word(left, right) }
+}

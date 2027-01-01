@@ -1,0 +1,183 @@
+rejected                 contract               validate: result >= 64 weakened to >= 0
+rejected                 contract               floor: damaged result 1 also allowed as 0
+rejected                 contract               vacuous: floor requires false
+rejected                 contract               private contract of `after` dropped to <= used
+rejected                 contract               lemma with a false premise added to the proof file
+rejected                 constant               value offset limit 116 -> 115 in source and spec
+ACCEPTED                 constant               MAX_ENCODED_KEY one byte larger
+rejected                 constant               binding: FIRST_PLACE 64 -> 17
+rejected                 constant               binding: messages 9 and 10 exchanged
+rejected                 generated C            one constant in the UTF-8 test
+rejected                 generated C            mk_same_bytes compares one word less
+rejected                 generated C            a second C file in the package
+rejected                 build script           another path for the C file
+rejected                 build script           -ffast-math style flag
+rejected                 binding                floor ignores `exclusive`
+rejected                 binding                successor uses floor inclusively
+rejected                 binding                pick returns a damaged result as child 0
+rejected                 binding                local macro_rules in the binding file
+rejected                 caller                 get_in returns the value without the equality test
+rejected                 caller                 ordinal_after counts one entry too few
+ACCEPTED                 caller                 directory_batch: the parent's upper bound from the wrong child
+ACCEPTED                 caller                 directory_update: minimum of the wrong child
+ACCEPTED                 caller                 directory_pack: entry 1 instead of 0 for the separator
+NOT APPLICABLE           caller                 directory_reachability: digest check skipped
+ACCEPTED                 caller                 directory_walk: digest check skipped
+ACCEPTED                 caller                 cache.rs: a page reports other stored offsets than validation recorded
+ACCEPTED                 caller                 cache.rs: every page counts as validated
+ACCEPTED                 caller                 encoded_len, which places the value in get_in, one too long
+ACCEPTED                 caller                 Bounds::child passes another index
+ACCEPTED                 caller                 page_digest hashes a part of the page
+ACCEPTED                 caller                 DirectoryKey::validate accepts longer rows
+ACCEPTED                 caller                 PageInfo compares equal to anything (hand-written PartialEq)
+ACCEPTED                 caller                 fresh_child skips an entry
+rejected                 feature gate           default feature of kasumi-kv
+rejected                 feature gate           workspace dependency turns it on
+rejected                 feature gate           a new workspace member turns it on by feature unification
+rejected                 feature gate           nested module gate removed
+rejected                 tests                  all unit tests of directory.rs disabled
+rejected                 tests                  differential test compares the reference with itself
+rejected                 tests                  a test returns early
+rejected                 tests                  harness of the unit tests switched off in Cargo.toml
+rejected                 regeneration wrapper   decorator on regenerate (functools)
+rejected                 regeneration wrapper   second definition of regenerate below
+rejected                 regeneration wrapper   main guard returns before main
+rejected                 regeneration wrapper   module that shadows tempfile beside the script
+rejected                 regeneration wrapper   package directory that shadows json beside the script
+ACCEPTED                 regeneration wrapper   compiled module beside the script (.so name)
+rejected                 regeneration wrapper   shared query script: package() wrapped
+ACCEPTED                 regeneration wrapper   shared query script: helper that reject_mutation does not use
+rejected                 regeneration wrapper   shared query script: subprocess.run replaced by an expression
+rejected                 Rust shadowing         local assert_eq macro in the test module of directory.rs
+ACCEPTED                 Rust shadowing         assert_eq from another crate module by a glob import
+rejected                 Rust shadowing         macro_use on a module declared earlier in lib.rs
+rejected                 Rust shadowing         macro from an extern crate (macro_use) under another spelling
+rejected                 Rust shadowing         le_u64 of segment.rs imported under the name le_u32
+ACCEPTED                 Rust shadowing         function in an inner module named like the reference
+ACCEPTED                 Rust shadowing         exported C symbol defined in Rust with an escaped name
+rejected                 disabled cfg           floor_child pinned text under cfg(any()), live copy with a changed signature
+rejected                 disabled cfg           record_at live copy in a second impl block
+rejected                 disabled cfg           statement-level cfg in entry_offset
+rejected                 disabled cfg           MAX_HEIGHT under cfg with a live copy
+rejected                 C compiler             .cargo/config.toml at the root sets CC
+rejected                 C compiler             .cargo/config.toml in the crate sets rustflags
+ACCEPTED                 C compiler             .cargo/config.toml in crates/kasumi-server
+ACCEPTED                 C compiler             rust-toolchain.toml names a local toolchain path
+rejected                 C compiler             cc from vendor by [patch] with a renamed key
+rejected (full run only) C compiler             another version of cc in Cargo.lock
+ACCEPTED                 C compiler             release profile builds kasumi-kv without optimization
+rejected                 audit                  allow-list with an extra axiom
+rejected                 audit                  theorem removed from the required list
+ACCEPTED                 audit                  check.py skips the audit
+ACCEPTED                 audit                  check.py runs no source checks
+ACCEPTED                 audit                  lakefile takes the library from another directory
+ACCEPTED                 audit                  another Lean toolchain
+rejected                 Lean shadowing         Kasumi.DirectoryPage.validate shadows Source.validate
+rejected                 Lean shadowing         shadow through notation3
+rejected                 Lean shadowing         shadow by an abbreviation in an earlier module
+rejected                 Lean shadowing         shadow in a new module that DirectoryPageBytes imports
+rejected                 Lean shadowing         shadow inside `mutual`
+rejected                 Lean shadowing         shadow with a guillemet name
+rejected                 Lean shadowing         the model file changes `rust` to call `validate`
+rejected                 Lean statement         floor_finds with a stronger hypothesis
+rejected                 Lean statement         Accepted without the order of the keys
+rejected                 Lean statement         tree model of ordinal_walk changed
+ACCEPTED                 caller                 directory_reachability: candidate bounds not checked
+ACCEPTED                 caller                 page_cache.rs: digest of an uncached page not compared
+ACCEPTED                 caller                 DirectoryPageRef::encode exchanges two fields (writer side)
+ACCEPTED                 Rust shadowing         six C symbols replaced by Rust functions with an escaped export name
+ACCEPTED                 Rust shadowing         global_asm with a symbol name in two parts
+rejected                 Rust shadowing         a C symbol named in another crate
+ACCEPTED                 build script           build.rs of kasumi-store compiles C with the same symbols
+rejected                 feature gate           target-specific dependency turns the feature on
+rejected                 feature gate           slash form in a feature of another crate
+NOT APPLICABLE           feature gate           resolver 1, which unifies build and normal features
+rejected                 generated C            `-DNDEBUG` in the manifest of cc features
+rejected                 binding                binding calls the floor of the C with the row kind inverted
+rejected                 contract               spec example removed
+ACCEPTED                 regeneration wrapper   sourceless module subprocess.pyc beside the script
+ACCEPTED                 regeneration wrapper   sitecustomize-like .pth beside the script
+ACCEPTED                 regeneration wrapper   stand-in for tomllib.pyc beside the shared script
+rejected                 regeneration wrapper   EXPORTS shortened in regenerate.py
+rejected                 tests                  case count in the environment helper lowered
+NOT APPLICABLE           tests                  cache tests that cover validated() removed
+ACCEPTED                 Lean statement         axiom in another Lean module of Kasumi
+ACCEPTED                 Lean statement         autoImplicit for the whole library in the lakefile
+ACCEPTED                 Lean statement         proof body replaced by `by decide`-like text
+rejected                 audit                  helper rust_source.py: tokens() drops everything
+ACCEPTED                 audit                  the check itself: digest of the C taken from the file
+
+Library tests of kasumi-kv, feature on, on edits that the check accepts
+Thu Dec 24 02:46:00 JST 2026
+ 2:46  up 6 days, 16:37, 5 users, load averages: 61.70 69.77 100.12
+exit 0 | none | test result: ok. 708 passed; 0 failed; 0 ignored; 0 measured | failing:  | 190 s
+exit 101 | Bounds::child passes entry 0 | test result: FAILED. 631 passed; 77 failed; 0 ignored; 0 mea | failing: directory::tests::batch::deeper_batches_copy_one_path_and_consume_only_the_first_leaf_prefix, directory::tests::batch::oversized_leaf_declines_bef
+exit 101 | encoded_len one too long | test result: FAILED. 367 passed; 341 failed; 0 ignored; 0 me | failing: arena::tests::streamed_directory_reads_from_real_group_arenas_after_crash, core::tests::cache_hit_still_obeys_owner_and_read_bound, core::tests::flush
+exit 101 | cache.rs: stored last offset replaced by 64 | test result: FAILED. 652 passed; 56 failed; 0 ignored; 0 mea | failing: core::tests::explicit_run_reports_capacity_deferral_without_spinning, core::tests::snapshot_root_survives_overwrite_delete_and_late
+exit 101 | cache.rs: every page counts as validated | test result: FAILED. 634 passed; 74 failed; 0 ignored; 0 mea | failing: core::tests::maintenance_status_is_published_by_each_step_and_read_without_the_state_lock, core::tests::explicit_run_reports_capacity_
+exit 101 | directory_batch: upper bound from the wrong child | test result: FAILED. 704 passed; 4 failed; 0 ignored; 0 meas | failing: directory::tests::batch::deeper_batches_copy_one_path_and_consume_only_the_first_leaf_prefix, directory::tests::batch::corrup
+exit 101 | directory_update: minimum of the wrong child | test result: FAILED. 707 passed; 1 failed; 0 ignored; 0 meas | failing: directory::tests::cow_same_value_rewrite_copies_paths_preserving_versions_counts_and_old_roots, result: | 134 s
+exit 0 | directory_reachability: candidate bounds not checked | test result: ok. 708 passed; 0 failed; 0 ignored; 0 measured | failing:  | 168 s
+exit 0 | directory_walk: digest check skipped | test result: ok. 708 passed; 0 failed; 0 ignored; 0 measured | failing:  | 190 s
+exit 101 | page_cache.rs: digest of an uncached page not compared | test result: FAILED. 701 passed; 7 failed; 0 ignored; 0 meas | failing: directory::tests::cached_page_corruption_fails_closed_on_every_read, page_cache::tests::commit_warming::commit_warm_prop
+exit 101 | fresh_child skips an entry | test result: FAILED. 663 passed; 45 failed; 0 ignored; 0 mea | failing: directory::tests::generation_warming_retains_final_split_pages_and_skips_private_orphans, directory::tests::generation_warming_loads_each_visited_pa
+exit 0 | PageInfo equal to anything | test result: ok. 708 passed; 0 failed; 0 ignored; 0 measured | failing:  | 300 s
+exit 101 | rows up to twice the limit | test result: FAILED. 707 passed; 1 failed; 0 ignored; 0 meas | failing: directory::tests::batch::invalid_batch_inputs_reject_without_reads_or_appends_and_do_not_poison, result: | 432 s
+exit 101 | assert_eq shadowed by a glob import in the test module | ['error[E0659]: `assert_eq` is ambiguous', 'error[E0659]: `assert_eq` is ambiguous'] | failing:  | 102 s
+exit 101 | six C symbols defined in Rust (escaped export names) | test result: FAILED. 363 passed; 345 failed; 0 ignored; 0 me | failing: arena::tests::streamed_directory_reads_from_real_group_arenas_after_crash, core::tests::cache_hit_still_obeys_owner_and_re
+Thu Dec 24 03:39:19 JST 2026
+
+Defects planted in the C, the binding and the callers, against the driver
+Thu Dec 24 02:29:46 JST 2026
+ 2:29  up 6 days, 16:21, 5 users, load averages: 115.29 123.30 164.80
+CAUGHT C: surrogates ED A0 accepted | exit 1 | SEED 1 comparisons 1443602 mismatches 14 | first: BAD UTF-8: Rust = C alone: 6
+CAUGHT C: UTF-8 lead byte C1 accepted | exit 1 | SEED 1 comparisons 1443602 mismatches 18 | first: BAD UTF-8: Rust = C alone: 6
+MISSED C: F4 90 accepted | exit 0 | SEED 1 comparisons 1443602 mismatches 0 | first: SEED 1 comparisons 1443602 mismatches 0
+CAUGHT C: zero test skips one word in eight | exit 1 | SEED 1 comparisons 1443602 mismatches 163 | first: BAD damaged pages: Rust = C alone: 65
+CAUGHT C: value offset 115 accepted | exit 1 | SEED 1 comparisons 1443602 mismatches 110 | first: BAD damaged pages: Rust = C alone: 55
+CAUGHT C: value that ends the segment rejected | exit 1 | SEED 1 comparisons 1100689 mismatches 11345 | first: BAD damaged pages: Rust = C alone: 5266
+CAUGHT C: child count that just fits rejected | exit 1 | SEED 1 comparisons 1333723 mismatches 1449 | first: BAD damaged pages: Rust = C alone: 632
+CAUGHT C: child offset 2^64-1 accepted | exit 1 | SEED 1 comparisons 1443602 mismatches 746 | first: BAD damaged pages: Rust = C alone: 373
+CAUGHT C: row key of 4097 bytes accepted | exit 1 | SEED 1 comparisons 1443602 mismatches 50 | first: BAD damaged pages: Rust = C alone: 25
+CAUGHT C: key kind 2 accepted | exit 1 | SEED 1 comparisons 1443602 mismatches 320 | first: BAD damaged pages: Rust = C alone: 160
+CAUGHT C: equal kinds count as less | exit 1 | SEED 1 comparisons 1443602 mismatches 298178 | first: BAD damaged floor: C = oracle: 49245
+CAUGHT C: third quartile never recorded | exit 101 | thread 'main' (145207323) panicked at kv-on/src/m55probe.rs:108:14: | first: thread 'main' (145207323) panicked at kv-on/src/m55probe.rs:108:14:
+CAUGHT C: total not compared | exit 1 | SEED 1 comparisons 1443602 mismatches 1973 | first: BAD damaged pages: Rust = C alone: 908
+CAUGHT C: linear search stops one entry late | exit 1 | SEED 1 comparisons 1443602 mismatches 199764 | first: BAD damaged floor: C = oracle: 37046
+CAUGHT C: upper half starts at the wrong index | exit 101 | thread 'main' (145233819) panicked at kv-on/src/m55probe.rs:108:14: | first: thread 'main' (145233819) panicked at kv-on/src/m55probe.rs:108:14:
+CAUGHT C: pick takes the child before | exit 1 | SEED 1 comparisons 1443602 mismatches 33277 | first: BAD damaged pick: C = oracle: 2134
+CAUGHT C: preceding leaves out one child | exit 1 | SEED 1 comparisons 1443602 mismatches 24668 | first: BAD damaged preceding: C = oracle: 5776
+CAUGHT C: nth from the third quartile is one off | exit 1 | SEED 1 comparisons 1443602 mismatches 11782 | first: BAD child: off = on: 1978
+CAUGHT C: last byte of the parent's lower key ignored | exit 1 | SEED 1 comparisons 1443602 mismatches 1157 | first: BAD damaged within: C = oracle: 463
+CAUGHT C: range status 17 given as 16 | exit 1 | SEED 1 comparisons 1443602 mismatches 32374 | first: BAD damaged within: C = oracle: 6440
+CAUGHT C: reserved header word not checked | exit 1 | SEED 1 comparisons 1443602 mismatches 1407 | first: BAD damaged pages: Rust = C alone: 650
+CAUGHT C: mk_same_bytes ignores bytes 8..n-8 for n = 17..24 | exit 1 | SEED 1 comparisons 1443602 mismatches 508 | first: BAD damaged floor: C = oracle: 13
+CAUGHT C: mk_order_bytes compares signed bytes | exit 1 | SEED 1 comparisons 752232 mismatches 80545 | first: BAD damaged floor: C = oracle: 24478
+CAUGHT binding: second quartile sent twice | exit 1 | SEED 1 comparisons 1443602 mismatches 58580 | first: BAD child: off = on: 1978
+CAUGHT binding: messages 9 and 10 exchanged | exit 1 | SEED 1 comparisons 1443602 mismatches 1927 | first: BAD damaged pages: feature off = feature on: 1885
+CAUGHT binding: exclusive never passed | exit 1 | SEED 1 comparisons 1443602 mismatches 20584 | first: BAD floor: Rust = feature on: 16060
+CAUGHT binding: successor returns the entry itself | exit 1 | SEED 1 comparisons 1443602 mismatches 1225 | first: BAD tree: admission calls off = on: 417
+CAUGHT binding: pick leaves the ordinal | exit 1 | SEED 1 comparisons 1443602 mismatches 37155 | first: BAD pick: off = on: 35658
+CAUGHT binding: lower and upper key exchanged | exit 1 | SEED 1 comparisons 1443602 mismatches 44558 | first: BAD range: off = on: 26046
+CAUGHT binding: table key sent as a row key | exit 1 | SEED 1 comparisons 1443602 mismatches 17041 | first: BAD floor: Rust = feature on: 13330
+CAUGHT binding: status 15 taken as success | exit 1 | SEED 1 comparisons 1443602 mismatches 1329 | first: BAD damaged pages: feature off = feature on: 1171
+CAUGHT binding: preceding asks for one child more | exit 101 | thread 'main' (145511811) panicked at kv-on/src/directory_makoto.rs:241:79: | first: thread 'main' (145511811) panicked at kv-on/src/directory_makoto.rs:241:79:
+CAUGHT binding: every match counts as equal | exit 1 | SEED 1 comparisons 1443602 mismatches 107901 | first: BAD floor: Rust = feature on: 104839
+MISSED binding: nth(0) answers None (only a slower fallback) | exit 0 | SEED 1 comparisons 1443602 mismatches 0 | first: SEED 1 comparisons 1443602 mismatches 0
+CAUGHT caller: ordinal_after one too few | exit 1 | SEED 1 comparisons 1443602 mismatches 1963 | first: BAD tree: ordinal_after = model: 408
+MISSED caller: leaf_after searches exclusively | exit 0 | SEED 1 comparisons 1443602 mismatches 0 | first: SEED 1 comparisons 1443602 mismatches 0
+CAUGHT caller: previous/seek with the bound inverted | exit 1 | SEED 1 comparisons 1443602 mismatches 2620 | first: BAD tree: admission calls off = on: 971
+CAUGHT caller: get reads the value one byte late | exit 101 | thread 'main' (145585637) panicked at kv-on/src/directory.rs:1404:14: | first: thread 'main' (145585637) panicked at kv-on/src/directory.rs:1404:14:
+restored build 0 (0, ['SEED 1 comparisons 1443602 mismatches 0'])
+caught 35 of 38
+python3 -B $W/plant.py $W  908.02s user 30.63s system 84% cpu 18:35.59 total
+diff: WORK/kv-on-backup/src/m55probe.rs: No such file or directory
+restored identical
+Thu Dec 24 02:48:21 JST 2026
+With the full phase:
+BAD UTF-8: Rust = C alone: 72
+BAD UTF-8: feature off = feature on: 72
+SEED 1 comparisons 2108960 mismatches 144
+Over-read under ASan:
+==63484==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x629002de0200 at pc 0x000100ff6d94 bp 0x00016f8d5690 sp 0x00016f8d4e40
+SUMMARY: AddressSanitizer: heap-buffer-overflow (driver:arm64+0x1000510ec) in makoto_6kasumi_9directory_validate+0x1070

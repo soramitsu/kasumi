@@ -183,6 +183,25 @@ Changed destinations, resources, endpoints, or TLS trust require explicit operat
 resolution using the original session identity. Status and verification accept
 that identity directly with a currently authorized installed client profile.
 
+### Control leadership
+
+Control records the claim and the outcome of each backup session, and only its
+leader can write them. The tenant and Control elect independent leaders, and
+voters do not forward the request to each other. Where the same voters host both
+groups, creation and abort need a voter that leads both. Compare `leader` and
+`control_leader` in the [status](administration.md#routing-and-outcomes) first.
+
+If another voter leads Control, the tenant leader answers `UNAVAILABLE` and names
+the node that leads Control. That request proposed nothing to Control, and the
+voter keeps serving. Repeat the identical command once one voter leads both
+groups. The attempt journal pins the endpoint, so use a new checkpoint path to
+send a new session to a different voter. Status, verification and repeated
+creation of a completed session do not need Control leadership.
+
+Control leadership can also move while a claim or an outcome is being written.
+The reply is then `UNKNOWN_OUTCOME`, because the redirect does not prove that
+nothing was written. Repeat the identical command to resolve the original session.
+
 Checkpoint outputs require an absolute path under an existing owner-only
 directory. Publication is atomic and never replaces a different checkpoint.
 Verification prints the authenticated checkpoint for the selected completed

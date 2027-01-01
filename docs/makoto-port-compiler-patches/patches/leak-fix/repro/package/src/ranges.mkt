@@ -1,0 +1,17 @@
+pub fn same(a: &[u32], b: &[u32], x: u64) -> bool {
+    let big = (x as BigUint) * 340282366920938463463374607431768211457BigUint;
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len()
+        invariant i <= a.len() && a.len() == b.len()
+        decreases a.len() - i
+    {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    big != 3BigUint
+}

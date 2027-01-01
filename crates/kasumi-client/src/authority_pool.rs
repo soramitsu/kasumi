@@ -3,23 +3,17 @@
 //! lease attempt and each operation has one deadline across all connections.
 use crate::{
     ClientError, KasumiAuthorityClient, KasumiClientConfig,
-    installed_pool::{Connected, Connections, RoutedClient, attempt_slice},
+    installed_pool::{
+        Connected, Connections, PoolKind, Reply, RoutedClient, attempt_slice, retryable,
+    },
 };
 use kasumi_serving::{
     AuthorityCommand, AuthorityTrust, LeaseAttempt, LeaseDiscovery, ServingIdentity,
     SignedAuthorityReceipt, VerifiedLease,
 };
 use kasumi_transport::credentials::{CredentialSource, token};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    future::Future,
-    pin::Pin,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::time::Instant;
-
-type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, ClientError>> + Send + 'a>>;
 
 #[derive(Clone)]
 pub struct KasumiAuthorityPool {
@@ -48,9 +42,8 @@ impl KasumiAuthorityPool {
     ) -> Result<crate::CurrentControlSignerObservation, ClientError> {
         let anchor = kasumi_clock::EpochClock::system()?.observe()?;
         let reply = self
-            .request(timeout, |client, token| {
-                let request = request.clone();
-                Box::pin(async move { client.observe_control_signer_wire(token, &request).await })
+            .request(None, timeout, request, |client, token, request| {
+                Box::pin(client.observe_control_signer_wire(token, request))
             })
             .await?;
         crate::CurrentControlSignerObservation::from_current_response(reply, anchor)
@@ -67,9 +60,8 @@ impl KasumiAuthorityPool {
             }
             _ => None,
         };
-        self.routed_request(member, timeout, |client, token| {
-            let request = request.clone();
-            Box::pin(async move { client.maintenance(token, &request).await })
+        self.request(member, timeout, request, |client, token, request| {
+            Box::pin(client.maintenance(token, request))
         })
         .await
     }
@@ -79,35 +71,9 @@ impl KasumiAuthorityPool {
         trust: AuthorityTrust,
         credential: Arc<dyn CredentialSource>,
     ) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            !endpoints.is_empty() && endpoints.len() <= 64 && !endpoints.contains_key(&0),
-            "authority requires one to 64 installed nonzero member IDs"
-        );
-        let mut origins = BTreeSet::new();
-        let certificate = endpoints
-            .values()
-            .next()
-            .unwrap()
-            .identity
-            .certificate_pin();
-        for config in endpoints.values() {
-            let url = url::Url::parse(&config.endpoint)?;
-            anyhow::ensure!(
-                url.scheme() == "https"
-                    && url.host_str().is_some()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.query().is_none()
-                    && url.fragment().is_none()
-                    && url.path() == "/"
-                    && !config.server_certificate_pins.is_empty()
-                    && config.identity.certificate_pin() == certificate
-                    && origins.insert(url.to_string()),
-                "invalid or duplicate authority member endpoint"
-            );
-        }
+        let preferred = PoolKind::Authority.validate(&endpoints)?;
         Ok(Self {
-            preferred: *endpoints.keys().next().unwrap(),
+            preferred,
             connections: Connections::new(endpoints, trust.clone()),
             trust,
             credential,
@@ -121,39 +87,25 @@ impl KasumiAuthorityPool {
         self
     }
 
-    async fn request<T, F>(&mut self, timeout: Duration, dispatch: F) -> Result<T, ClientError>
-    where
-        T: Send,
-        F: for<'a> FnMut(&'a mut KasumiAuthorityClient, &'a str) -> Reply<'a, T>,
-    {
-        self.routed_request(None, timeout, dispatch).await
-    }
-
-    async fn routed_request<T, F>(
+    async fn request<I: ?Sized, T>(
         &mut self,
         exact_member: Option<u64>,
         timeout: Duration,
-        dispatch: F,
-    ) -> Result<T, ClientError>
-    where
-        T: Send,
-        F: for<'a> FnMut(&'a mut KasumiAuthorityClient, &'a str) -> Reply<'a, T>,
-    {
-        self.routed_request_before_deadline(exact_member, timeout, dispatch)
+        input: &I,
+        dispatch: impl for<'a> Fn(&'a mut KasumiAuthorityClient, &'a str, &'a I) -> Reply<'a, T>,
+    ) -> Result<T, ClientError> {
+        self.request_before_deadline(exact_member, timeout, input, dispatch)
             .await?
             .ok_or_else(deadline)
     }
 
-    async fn routed_request_before_deadline<T, F>(
+    async fn request_before_deadline<I: ?Sized, T>(
         &mut self,
         exact_member: Option<u64>,
         timeout: Duration,
-        mut dispatch: F,
-    ) -> Result<Option<T>, ClientError>
-    where
-        T: Send,
-        F: for<'a> FnMut(&'a mut KasumiAuthorityClient, &'a str) -> Reply<'a, T>,
-    {
+        input: &I,
+        dispatch: impl for<'a> Fn(&'a mut KasumiAuthorityClient, &'a str, &'a I) -> Reply<'a, T>,
+    ) -> Result<Option<T>, ClientError> {
         if timeout.is_zero() {
             return Ok(None);
         }
@@ -172,10 +124,7 @@ impl KasumiAuthorityPool {
             }
             vec![member]
         } else {
-            let mut members = self.connections.members();
-            let index = members.iter().position(|id| *id == self.preferred).unwrap();
-            members.rotate_left(index);
-            members
+            self.connections.members_from(self.preferred)
         };
         loop {
             for (tried, member) in members.iter().enumerate() {
@@ -190,7 +139,7 @@ impl KasumiAuthorityPool {
                     continue;
                 };
                 client.set_deadline(deadline_at);
-                match tokio::time::timeout_at(attempt_end, dispatch(client, &bearer)).await {
+                match tokio::time::timeout_at(attempt_end, dispatch(client, &bearer, input)).await {
                     Ok(Ok(reply)) => {
                         if exact_member.is_none() {
                             self.preferred = *member;
@@ -216,9 +165,8 @@ impl KasumiAuthorityPool {
         request: &kasumi_serving::LifecycleAttempt,
         timeout: Duration,
     ) -> Result<kasumi_serving::VerifiedLifecycleLease, ClientError> {
-        self.request(timeout, |client, token| {
-            let request = request.clone();
-            Box::pin(async move { client.acquire_lifecycle(token, &request).await })
+        self.request(None, timeout, request, |client, token, request| {
+            Box::pin(client.acquire_lifecycle(token, request))
         })
         .await
     }
@@ -250,103 +198,30 @@ impl KasumiAuthorityPool {
             .manifest()
             .verify_lifecycle_request(partition, request)?;
         let request_sha256 = request.digest()?;
-        let deadline_at = Instant::now().checked_add(timeout).ok_or_else(deadline)?;
-        let bearer = token(self.credential.as_ref()).map_err(|_| ClientError::Authorization)?;
-        let mut members = self.connections.members();
-        let index = members.iter().position(|id| *id == self.preferred).unwrap();
-        members.rotate_left(index);
-        let mut dispatched = false;
-        loop {
-            for (tried, member) in members.iter().enumerate() {
-                let remaining = deadline_at.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Err(if dispatched {
-                        unresolved_lifecycle()
-                    } else {
-                        deadline()
-                    });
-                }
-                let slice = attempt_slice(remaining, members.len() - tried);
-                let attempt_end =
-                    deadline_at.min(Instant::now().checked_add(slice).ok_or_else(deadline)?);
-                let Connected::Ready(client) = self.connections.client(*member, attempt_end).await
-                else {
-                    continue;
-                };
-                client.set_deadline(deadline_at);
-                let observation = tokio::time::timeout_at(
-                    attempt_end,
-                    client.read_lifecycle_receipt(&bearer, &reference),
+        self.execute_once(
+            timeout,
+            &(request, reference),
+            |client, token, (_, reference)| {
+                Box::pin(client.read_lifecycle_receipt(token, reference))
+            },
+            |client, token, (request, _)| Box::pin(client.execute_lifecycle(token, request)),
+            |receipt| {
+                check_receipt(
+                    receipt.receipt.request_sha256 == request_sha256,
+                    "lifecycle issuer identity conflicts with committed receipt",
                 )
-                .await;
-                match observation {
-                    Ok(Ok(Some(receipt))) => {
-                        if receipt.receipt.request_sha256 != request_sha256 {
-                            return Err(authority_outcome_status(
-                                tonic::Code::Aborted,
-                                kasumi_types::ErrorCode::Conflict,
-                                "lifecycle issuer identity conflicts with committed receipt",
-                            ));
-                        }
-                        self.preferred = *member;
-                        return Ok(receipt);
-                    }
-                    Ok(Ok(None)) => {}
-                    Ok(Err(error)) => {
-                        if !retryable(&error) {
-                            return Err(if dispatched {
-                                unresolved_lifecycle()
-                            } else {
-                                error
-                            });
-                        }
-                        continue;
-                    }
-                    Err(_) => {
-                        self.connections.discard(*member);
-                        continue;
-                    }
-                }
-                if dispatched || attempt_end <= Instant::now() {
-                    continue;
-                }
-                client.set_deadline(deadline_at);
-                // Cancellation can make a sent request's outcome unknowable.
-                dispatched = true;
-                let effect = tokio::time::timeout_at(
-                    attempt_end,
-                    client.execute_lifecycle(&bearer, request),
-                )
-                .await;
-                match effect {
-                    Ok(Ok(receipt)) => {
-                        self.preferred = *member;
-                        return Ok(receipt);
-                    }
-                    // The member answered, so its connection stays.
-                    Ok(Err(_)) => {}
-                    Err(_) => self.connections.discard(*member),
-                }
-            }
-            let remaining = deadline_at.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(if dispatched {
-                    unresolved_lifecycle()
-                } else {
-                    deadline()
-                });
-            }
-            tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
-        }
+            },
+            unresolved_lifecycle,
+        )
+        .await
     }
     pub async fn read_lifecycle_receipt(
         &mut self,
         request: &kasumi_serving::LifecycleAuthorityReference,
         timeout: Duration,
     ) -> Result<Option<kasumi_serving::SignedLifecycleAuthorityReceipt>, ClientError> {
-        self.request(timeout, |client, token| {
-            let request = request.clone();
-            Box::pin(async move { client.read_lifecycle_receipt(token, &request).await })
+        self.request(None, timeout, request, |client, token, request| {
+            Box::pin(client.read_lifecycle_receipt(token, request))
         })
         .await
     }
@@ -355,9 +230,8 @@ impl KasumiAuthorityPool {
         request: &kasumi_types::ControlEpochStop,
         timeout: Duration,
     ) -> Result<kasumi_types::SignedControlEpochStop, ClientError> {
-        self.request(timeout, |client, token| {
-            let request = request.clone();
-            Box::pin(async move { client.verify_control_stop(token, &request).await })
+        self.request(None, timeout, request, |client, token, request| {
+            Box::pin(client.verify_control_stop(token, request))
         })
         .await
     }
@@ -366,9 +240,8 @@ impl KasumiAuthorityPool {
         query: &kasumi_types::IssuerStopQuery,
         timeout: Duration,
     ) -> Result<Option<kasumi_types::IssuerStopStatus>, ClientError> {
-        self.request(timeout, |client, token| {
-            let query = query.clone();
-            Box::pin(async move { client.read_issuer_stop(token, &query).await })
+        self.request(None, timeout, query, |client, token, query| {
+            Box::pin(client.read_issuer_stop(token, query))
         })
         .await
     }
@@ -378,9 +251,8 @@ impl KasumiAuthorityPool {
         request: &kasumi_serving::TargetStopReference,
         timeout: Duration,
     ) -> Result<kasumi_serving::VerifiedTargetStop, ClientError> {
-        self.request(timeout, |client, token| {
-            let request = request.clone();
-            Box::pin(async move { client.verify_target_stop(token, &request).await })
+        self.request(None, timeout, request, |client, token, request| {
+            Box::pin(client.verify_target_stop(token, request))
         })
         .await
     }
@@ -400,9 +272,8 @@ impl KasumiAuthorityPool {
         request: &LeaseDiscovery,
         timeout: Duration,
     ) -> Result<Option<ServingIdentity>, ClientError> {
-        self.routed_request_before_deadline(None, timeout, |client, token| {
-            let request = request.clone();
-            Box::pin(async move { client.discover_lease(token, &request).await })
+        self.request_before_deadline(None, timeout, request, |client, token, request| {
+            Box::pin(client.discover_lease(token, request))
         })
         .await
     }
@@ -413,9 +284,8 @@ impl KasumiAuthorityPool {
         request: &LeaseDiscovery,
         timeout: Duration,
     ) -> Result<Option<kasumi_serving::LeaseDiscoveryObservation>, ClientError> {
-        self.routed_request_before_deadline(None, timeout, |client, token| {
-            let request = request.clone();
-            Box::pin(async move { client.discovery(token, &request, true).await })
+        self.request_before_deadline(None, timeout, request, |client, token, request| {
+            Box::pin(client.discovery(token, request, true))
         })
         .await
     }
@@ -435,10 +305,8 @@ impl KasumiAuthorityPool {
         attempt: &LeaseAttempt,
         timeout: Duration,
     ) -> Result<Option<VerifiedLease>, ClientError> {
-        self.routed_request_before_deadline(None, timeout, |client, token| {
-            // Clone retains the same clock anchor, boot and attempt nonce.
-            let attempt = attempt.clone();
-            Box::pin(async move { client.acquire_lease(token, &attempt).await })
+        self.request_before_deadline(None, timeout, attempt, |client, token, attempt| {
+            Box::pin(client.acquire_lease(token, attempt))
         })
         .await
     }
@@ -457,106 +325,125 @@ impl KasumiAuthorityPool {
         command.validate().map_err(|_| {
             ClientError::Transport(tonic::Status::invalid_argument("invalid authority command"))
         })?;
+        self.execute_once(
+            timeout,
+            command,
+            |client, token, command| {
+                Box::pin(client.receipt(token, &command.tenant, command.command_id))
+            },
+            |client, token, command| Box::pin(client.execute(token, command)),
+            |receipt| {
+                check_receipt(
+                    receipt.receipt.command == *command,
+                    "authority command identity conflicts with committed receipt",
+                )
+            },
+            unresolved_command,
+        )
+        .await
+    }
+
+    /// Both command types read their signed receipt before attempting an effect.
+    /// Once the effect is consumed, only receipt reads may run on later members.
+    async fn execute_once<I, T>(
+        &mut self,
+        timeout: Duration,
+        input: &I,
+        observe: impl for<'a> Fn(&'a mut KasumiAuthorityClient, &'a str, &'a I) -> Reply<'a, Option<T>>,
+        effect: impl for<'a> FnOnce(&'a mut KasumiAuthorityClient, &'a str, &'a I) -> Reply<'a, T>,
+        verify: impl FnOnce(&T) -> Result<(), ClientError>,
+        unresolved: fn() -> ClientError,
+    ) -> Result<T, ClientError> {
         let deadline_at = Instant::now().checked_add(timeout).ok_or_else(deadline)?;
-        // One credential and one installed member set belong to this invocation.
         let bearer = token(self.credential.as_ref()).map_err(|_| ClientError::Authorization)?;
-        let mut members = self.connections.members();
-        let index = members.iter().position(|id| *id == self.preferred).unwrap();
-        members.rotate_left(index);
-        let mut dispatched = false;
-        loop {
-            for (tried, member) in members.iter().enumerate() {
+        let members = self.connections.members_from(self.preferred);
+        let mut effect = Some(effect);
+        'attempts: loop {
+            for (tried, &member) in members.iter().enumerate() {
                 let remaining = deadline_at.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    return Err(if dispatched {
-                        unresolved_command()
-                    } else {
-                        deadline()
-                    });
+                    break 'attempts;
                 }
                 let slice = attempt_slice(remaining, members.len() - tried);
                 let attempt_end =
                     deadline_at.min(Instant::now().checked_add(slice).ok_or_else(deadline)?);
-                let Connected::Ready(client) = self.connections.client(*member, attempt_end).await
+                let Connected::Ready(client) = self.connections.client(member, attempt_end).await
                 else {
                     continue;
                 };
                 client.set_deadline(deadline_at);
-                let observation = tokio::time::timeout_at(
-                    attempt_end,
-                    client.receipt(&bearer, &command.tenant, command.command_id),
-                )
-                .await;
-                match observation {
+                match tokio::time::timeout_at(attempt_end, observe(client, &bearer, input)).await {
                     Ok(Ok(Some(receipt))) => {
-                        if receipt.receipt.command != *command {
-                            return Err(authority_outcome_status(
-                                tonic::Code::Aborted,
-                                kasumi_types::ErrorCode::Conflict,
-                                "authority command identity conflicts with committed receipt",
-                            ));
-                        }
-                        self.preferred = *member;
+                        verify(&receipt)?;
+                        self.preferred = member;
                         return Ok(receipt);
                     }
                     Ok(Ok(None)) => {}
+                    Ok(Err(error)) if retryable(&error) => continue,
                     Ok(Err(error)) => {
-                        if !retryable(&error) {
-                            return Err(if dispatched {
-                                unresolved_command()
-                            } else {
-                                error
-                            });
-                        }
-                        continue;
+                        return Err(if effect.is_none() {
+                            unresolved()
+                        } else {
+                            error
+                        });
                     }
                     Err(_) => {
-                        self.connections.discard(*member);
+                        self.connections.discard(member);
                         continue;
                     }
                 }
-                if dispatched || attempt_end <= Instant::now() {
+                if attempt_end <= Instant::now() {
                     continue;
                 }
+                // Take before polling because cancellation can hide a sent request.
+                let Some(dispatch) = effect.take() else {
+                    continue;
+                };
                 client.set_deadline(deadline_at);
-                // Conservatively mark the effect before polling its future.
-                // Cancellation can make a sent request's outcome unknowable.
-                dispatched = true;
-                let effect =
-                    tokio::time::timeout_at(attempt_end, client.execute(&bearer, command)).await;
-                match effect {
+                match tokio::time::timeout_at(attempt_end, dispatch(client, &bearer, input)).await {
                     Ok(Ok(receipt)) => {
-                        self.preferred = *member;
+                        self.preferred = member;
                         return Ok(receipt);
                     }
                     // The member answered, so its connection stays.
                     Ok(Err(_)) => {}
-                    Err(_) => self.connections.discard(*member),
+                    Err(_) => self.connections.discard(member),
                 }
             }
             let remaining = deadline_at.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(if dispatched {
-                    unresolved_command()
-                } else {
-                    deadline()
-                });
+                break;
             }
             tokio::time::sleep(remaining.min(Duration::from_millis(25))).await;
         }
+        Err(if effect.is_none() {
+            unresolved()
+        } else {
+            deadline()
+        })
     }
+
     pub async fn receipt(
         &mut self,
         tenant: &str,
         command_id: uuid::Uuid,
         timeout: Duration,
     ) -> Result<Option<SignedAuthorityReceipt>, ClientError> {
-        self.request(timeout, |client, token| {
-            let tenant = tenant.to_owned();
-            Box::pin(async move { client.receipt(token, &tenant, command_id).await })
+        self.request(None, timeout, tenant, |client, token, tenant| {
+            Box::pin(client.receipt(token, tenant, command_id))
         })
         .await
     }
+}
+fn check_receipt(matches: bool, conflict: &'static str) -> Result<(), ClientError> {
+    if !matches {
+        return Err(authority_outcome_status(
+            tonic::Code::Aborted,
+            kasumi_types::ErrorCode::Conflict,
+            conflict,
+        ));
+    }
+    Ok(())
 }
 fn authority_outcome_status(
     code: tonic::Code,
@@ -584,21 +471,6 @@ fn unresolved_lifecycle() -> ClientError {
 /// The pool measured its own budget; no member reply produced this outcome.
 fn deadline() -> ClientError {
     ClientError::LocalDeadline(crate::LocalDeadline::INSTALLED_AUTHORITY)
-}
-fn retryable(error: &ClientError) -> bool {
-    match error {
-        ClientError::Connection(_) => false,
-        // The same classification as the `DeadlineExceeded` status it replaces.
-        ClientError::LocalDeadline(_) => true,
-        ClientError::Transport(status) => matches!(
-            status.code(),
-            tonic::Code::Unavailable
-                | tonic::Code::DeadlineExceeded
-                | tonic::Code::Unknown
-                | tonic::Code::Cancelled
-        ),
-        _ => false,
-    }
 }
 
 #[cfg(test)]

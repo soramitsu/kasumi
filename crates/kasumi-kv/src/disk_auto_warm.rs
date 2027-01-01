@@ -25,10 +25,12 @@ pub(super) struct AutoWarm {
 
 /// Identities a publication superseded while an older snapshot pin still
 /// reached them, so they stayed cached. Each witness binds a proof to the exact
-/// cache incarnation: the pinned root reaches it, but the selected root at
-/// `superseded` does not. Later roots cannot reintroduce an old physical identity,
-/// so only pins older than that generation need checking after the witnessed
-/// root is released. A replaced payload or absent witness requires a full proof.
+/// cache incarnation: the roots from generation `born` up to, but not including,
+/// `superseded` reach it, and `root` is a captured one of them. Later roots
+/// cannot reintroduce an old physical identity, so once the witnessed root is
+/// released any other captured root of those generations takes its place, and
+/// without one nothing reaches it. A replaced payload must first prove its
+/// content again; an absent witness requires a full proof.
 /// Witnesses never serve bytes; removal still requires capture validation and
 /// an unchanged cache candidate. Fixed capacity: an identity deferred while
 /// this is full stays cached until a warm pass or reclamation removes it.
@@ -45,6 +47,7 @@ pub(super) struct DeferredIdentity {
 #[derive(Clone, Copy)]
 pub(super) struct DeferredWitness {
     pub(super) root: DirectoryRoot,
+    pub(super) born: u64,
     pub(super) superseded: u64,
 }
 

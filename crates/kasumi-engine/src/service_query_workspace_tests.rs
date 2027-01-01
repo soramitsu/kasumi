@@ -95,6 +95,60 @@ fn query_memory_snapshot_work(
 }
 
 #[test]
+fn snapshot_byte_limit_counts_missing_points_and_distinct_collection_epochs() {
+    let node = query_memory_node(2 << 20);
+    let mut generation = query_memory_generation();
+    let selected = Arc::get_mut(&mut generation).unwrap();
+    let mut other = selected.state.collections["docs"].clone();
+    Arc::make_mut(&mut other.definition).name = "other".into();
+    selected.state.collections.insert("other".into(), other);
+    selected.indexes = Arc::new(crate::index_source::build(&selected.state).unwrap());
+
+    let mut request = ReadSnapshotRequest {
+        documents: ["a", "absent"]
+            .map(|id| DocumentKey {
+                collection: "docs".into(),
+                id: id.into(),
+            })
+            .into(),
+        queries: Vec::new(),
+        time_bounds: None,
+    };
+    let mut other_query = query_memory_request();
+    other_query.collection = "other".into();
+    for query in [
+        None,
+        Some(query_memory_request()),
+        Some(query_memory_request()),
+        Some(other_query),
+    ] {
+        request.queries.extend(query);
+        let mut read = |limit| {
+            Arc::get_mut(&mut generation)
+                .unwrap()
+                .state
+                .limits
+                .max_result_bytes = limit;
+            let (mut work, _, _) =
+                query_memory_snapshot_work(&node, generation.clone(), request.clone());
+            work.read()
+        };
+        let expected = read(16 << 10).unwrap();
+        assert!(expected.documents[0].document.is_some());
+        assert!(expected.documents[1].document.is_none());
+        let exact = serde_json::to_vec(&expected).unwrap().len();
+        assert_eq!(read(exact).unwrap(), expected);
+        assert_eq!(
+            read(exact - 1).unwrap_err(),
+            Error::new(
+                ErrorCode::ResourceExhausted,
+                "snapshot result exceeds byte limit"
+            )
+        );
+    }
+}
+
+#[test]
 fn query_memory_reuses_prepaid_slot_and_preserves_growth_on_denial_and_cancellation() {
     let node = query_memory_node(4096);
     let baseline = node.snapshot();
@@ -130,6 +184,60 @@ fn query_memory_reuses_prepaid_slot_and_preserves_growth_on_denial_and_cancellat
         node.snapshot().live_reservations,
         baseline.live_reservations
     );
+}
+
+#[tokio::test]
+async fn snapshot_result_accepts_the_exact_wire_limit_and_rejects_one_byte_less() {
+    let mut generation = query_memory_generation();
+    let fixture = Arc::get_mut(&mut generation).unwrap();
+    let mut other = fixture.state.collections["docs"].clone();
+    Arc::make_mut(&mut other.definition).name = "other".into();
+    other.data_epoch = 10;
+    fixture.state.collections.insert("other".into(), other);
+    fixture.indexes = Arc::new(crate::index_source::build(&fixture.state).unwrap());
+    let mut other_query = query_memory_request();
+    other_query.collection = "other".into();
+    let points = ["a", "missing-₪-\"\\\n"].map(|id| DocumentKey {
+        collection: "docs".into(),
+        id: id.into(),
+    });
+    let queries = vec![query_memory_request(), query_memory_request(), other_query];
+    for (documents, queries) in [
+        (points.to_vec(), vec![]),
+        (vec![], queries.clone()),
+        (points.to_vec(), queries),
+    ] {
+        let request = ReadSnapshotRequest {
+            documents,
+            queries,
+            time_bounds: None,
+        };
+        let node = query_memory_node(1 << 20);
+        let mut read = |limit| {
+            Arc::get_mut(&mut generation)
+                .unwrap()
+                .state
+                .limits
+                .max_result_bytes = limit;
+            let (mut work, _fence, _slots) =
+                query_memory_snapshot_work(&node, generation.clone(), request.clone());
+            work.read()
+        };
+        let response = read(16 << 10).unwrap();
+        if !request.documents.is_empty() {
+            assert!(response.documents[0].document.is_some());
+            assert!(response.documents[1].document.is_none());
+        }
+        if !request.queries.is_empty() {
+            assert_eq!(response.queries.len(), 3);
+            assert_eq!(response.collection_epochs.len(), 2);
+        }
+        let bytes = serde_json::to_vec(&response).unwrap().len();
+        assert_eq!(read(bytes).unwrap(), response);
+        let error = read(bytes - 1).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ResourceExhausted);
+        assert_eq!(crate::test_utils::reserved_payload_bytes(&node), 0);
+    }
 }
 
 #[tokio::test]

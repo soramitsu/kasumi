@@ -34,6 +34,7 @@ import gate_process
 
 TOOLCHAIN = "1.97.1"
 CARGO_JSON = "--message-format=json-render-diagnostics"
+AWS_LC_USE_SYSTEM = "AWS_LC_SYS_USE_SYSTEM"
 FORBIDDEN_FIXTURE_FEATURES = frozenset({"test-utils", "embedded-fixture", "loopback-fixture"})
 
 _SERDE_JSON = ("--manifest-path", "vendor/serde_json-1.0.151/Cargo.toml")
@@ -308,26 +309,61 @@ def memory_observation(membership=Path("/proc/self/cgroup"), root=Path("/sys/fs/
     return record
 
 
-def collect_compiler_outputs(log, command, target):
+def compiler_inventory(log, command, target, *, replay):
+    """Index Cargo outputs by target-relative path, including packages without binaries."""
     artifacts = {}
     compiled_packages = {}
     for message in compiler_artifact_messages(log, command):
         record_compiled_package(compiled_packages, message)
         raw = message.get("executable")
-        if raw is not None:
-            if (not isinstance(raw, str) or not Path(raw).is_absolute()
-                    or os.path.normpath(raw) != raw):
-                raise ValueError("compiler-artifact executable path is malformed")
-            identity = compiler_executable_identity(message)
-            executable = Path(raw).resolve()
-            relative = str(executable.relative_to(target))
-            if relative in artifacts:
-                raise ValueError("duplicate compiler-artifact executable identity")
-            artifacts[relative] = identity
+        if raw is None:
+            continue
+        if not isinstance(raw, str) or not Path(raw).is_absolute() or os.path.normpath(raw) != raw:
+            raise ValueError("compiler-artifact executable path is malformed")
+        # Only the original host can resolve links in the build directory.
+        executable = Path(raw) if replay else Path(raw).resolve()
+        if not executable.is_relative_to(target) or executable == target:
+            raise ValueError("compiler-artifact executable is outside the owned target")
+        relative = executable.relative_to(target).as_posix()
+        if relative in artifacts:
+            raise ValueError("duplicate compiler-artifact executable identity")
+        artifacts[relative] = compiler_executable_identity(message)
+    return artifacts, compiled_packages
+
+
+def collect_compiler_outputs(log, command, target):
+    artifacts, compiled_packages = compiler_inventory(log, command, target, replay=False)
     for relative, artifact in artifacts.items():
         path = target / relative
         artifact.update(sha256=sha256(path), bytes=path.stat().st_size)
     return artifacts, compiled_packages
+
+
+def independent_compiler_outputs(log, target_release, *, problems=None):
+    """Only the producer collects errors so it can retain valid partial products."""
+    packages, executables = {}, set()
+    for message in compiler_artifact_messages(log):
+        record_compiled_package(packages, message)
+        raw = message.get("executable")
+        if raw is None:
+            continue
+        emitted = compiler_executable_identity(message)
+        name = emitted["target"]
+        if (name in PRODUCTION_BINARIES and not emitted["test"] and name not in executables
+                and message["target"]["kind"] == ["bin"]
+                and message["target"]["crate_types"] == ["bin"]
+                and raw == str(target_release / name)):
+            executables.add(name)
+        elif problems is None:
+            raise ValueError("independent Cargo emitted an unexpected executable")
+        else:
+            problems.append("Cargo emitted an unexpected executable: " + repr(raw))
+    return packages, executables
+
+
+def has_fixture_features(packages):
+    return any(not FORBIDDEN_FIXTURE_FEATURES.isdisjoint(item["features"])
+               for item in packages.values())
 
 
 def run_gate(name, command, source, output, environment, timeout_seconds=14400):
@@ -395,7 +431,7 @@ def functional_gates(jobs, python_executable):
            + ([] if subcommand == "clippy" else encoded) + list(trailing))
           for name, subcommand, selection, trailing in VENDOR_SUITES),
         ("workspace", cargo + ["test", "--workspace", "--all-features", "--all-targets", "--no-fail-fast"]
-         + locked + encoded + ["--", "--test-threads=2"]),
+         + locked + encoded),
         ("workspace-docs", cargo + ["test", "--workspace", "--all-features", "--doc", "--no-fail-fast"]
          + locked + encoded + ["--", "--test-threads=2"]),
         ("clippy", cargo + ["clippy", "--workspace", "--all-features", "--all-targets"]
@@ -414,7 +450,7 @@ def functional_gates(jobs, python_executable):
 
 def validate_production_artifacts(name, result):
     """Check the actual compilation, independently of the earlier feature tree."""
-    required = {"production": {"kasumid", "kasumictl", "kasumi-authority"},
+    required = {"production": set(PRODUCTION_BINARIES),
                 "network-driver": {"kasumi-bench-network", "kasumi-bench-capacity"}}.get(name)
     if required is None:
         return
@@ -423,9 +459,7 @@ def validate_production_artifacts(name, result):
             or len(artifacts) != len(required) or any(artifact["test"] for artifact in artifacts)):
         result["missing_production_executables"] = True
         result["exit_code"] = result["exit_code"] or 1
-    if not result["compiled_packages"] or any(
-            set(package["features"]) & FORBIDDEN_FIXTURE_FEATURES
-            for package in result["compiled_packages"].values()):
+    if not result["compiled_packages"] or has_fixture_features(result["compiled_packages"]):
         result["fixture_feature_violation"] = True
         result["exit_code"] = result["exit_code"] or 1
 
@@ -479,8 +513,22 @@ def retain_generated_outputs(name, source, output):
     return retained
 
 
+def locked_crypto_environment(environment):
+    """Compile AWS-LC from the source that Cargo.lock pins.
+
+    By default aws-lc-sys links an AWS-LC it finds installed on the build host.
+    Its other build variables can change the library as well, so none may be
+    inherited. Kasumi's TLS provider would otherwise depend on the host.
+    """
+    inherited = sorted(name for name in environment if name.upper().startswith("AWS_LC_"))
+    if any(name != AWS_LC_USE_SYSTEM or environment[name] != "0" for name in inherited):
+        raise ValueError("inherited AWS-LC build settings are unsupported: " + ", ".join(inherited))
+    return {**environment, AWS_LC_USE_SYSTEM: "0"}
+
+
 def production_environment(environment, source, target):
     """Give generated Rust sources and registry dependencies stable paths in native products."""
+    environment = locked_crypto_environment(environment)
     source = Path(source).resolve()
     cargo_home = environment.get("CARGO_HOME") or str(Path(environment.get("HOME", Path.home())) / ".cargo")
     registry = source / cargo_home / "registry"
@@ -514,7 +562,11 @@ def dispatch_gates(gates, source, output, environment, timeout_seconds, record, 
     for name, command in gates:
         print("Running " + name + " (" + str(Path(output) / (name + ".log")) + ")", flush=True)
         child_environment = environment
-        if name in ("network-driver", "production"):
+        if name == "workspace":
+            # Cargo forwards trailing arguments to harness-free benchmarks too.
+            # Only libtest should interpret the workspace concurrency limit.
+            child_environment = {**environment, "RUST_TEST_THREADS": "2"}
+        elif name in ("network-driver", "production"):
             child_environment = production_environment(environment, source, Path(output) / "target")
             record["release_rustflags"] = child_environment["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
         result = run_gate(name, command, source, output, child_environment, timeout_seconds)
@@ -603,11 +655,12 @@ def prepare_source(record, repository, commit, output):
     record["lockfile_sha256"] = sha256(source / "Cargo.lock")
     epoch = subprocess.check_output(["git", "-C", str(repository), "show", "-s", "--format=%ct", commit],
                                     text=True).strip()
-    environment = os.environ.copy()
+    environment = locked_crypto_environment(os.environ)
     environment.update(CARGO_TARGET_DIR=str(output / "target"), RUSTUP_TOOLCHAIN=TOOLCHAIN,
                        PYTHONDONTWRITEBYTECODE="1", SOURCE_DATE_EPOCH=epoch)
     record["build_environment"] = {name: environment.get(name) for name in
-                                   ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CC", "CXX", "AR", "SOURCE_DATE_EPOCH"]}
+                                   ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CC", "CXX", "AR", "SOURCE_DATE_EPOCH",
+                                    AWS_LC_USE_SYSTEM]}
     return source, original, environment
 
 

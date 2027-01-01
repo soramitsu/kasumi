@@ -1,5 +1,8 @@
 """Acceptance preflight must observe container limits before expensive linking."""
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -10,6 +13,24 @@ from release_host import MIN_MEMORY_BYTES, linux_effective_memory
 
 
 class EffectiveMemoryTests(unittest.TestCase):
+    def test_preflight_leaves_frozen_scripts_cache_free(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            scripts = Path(temporary)
+            for source in ("release_host.py", "release_gate.py", "gate_process.py"):
+                shutil.copyfile(Path(__file__).with_name(source), scripts / source)
+            for flags in (("-I", "-S", "-B"), ("-E", "-S")):
+                with self.subTest(flags=flags):
+                    process = subprocess.run([sys.executable, *flags, scripts / "release_host.py", "--help"],
+                                             capture_output=True, text=True)
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    self.assertFalse((scripts / "__pycache__").exists())
+                    self.assertEqual(list(scripts.rglob("*.pyc")), [])
+            (scripts / "__pycache__").mkdir()
+            process = subprocess.run([sys.executable, "-I", "-S", "-B", scripts / "release_host.py",
+                                      "--help"], capture_output=True, text=True)
+            self.assertNotEqual(process.returncode, 0)
+            self.assertIn("source-only", process.stderr)
+
     def test_preflight_records_explicit_kernel_os_and_native_machine(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "host.json"

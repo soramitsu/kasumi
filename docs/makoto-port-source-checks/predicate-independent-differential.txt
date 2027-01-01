@@ -1,0 +1,25 @@
+off seed 57101: 6000 queries, 5482 succeed, 2213 with rows, 418302 runs, 367980 cancellations, 44322 refusals, reads of another flag 0
+on seed 57101: 6000 queries, 5482 succeed, 2213 with rows, 418302 runs, 367980 cancellations, 44322 refusals, reads of another flag 3007
+seed 1 IDENTICAL 59d8b5f5b9ffda38 lines   418302
+off seed 57102: 6000 queries, 5452 succeed, 2172 with rows, 429294 runs, 377263 cancellations, 46031 refusals, reads of another flag 0
+on seed 57102: 6000 queries, 5452 succeed, 2172 with rows, 429294 runs, 377263 cancellations, 46031 refusals, reads of another flag 2866
+seed 2 IDENTICAL e30106b3b17f5f4e lines   429294
+off seed 57103: 6000 queries, 5485 succeed, 2181 with rows, 438191 runs, 384974 cancellations, 47217 refusals, reads of another flag 0
+on seed 57103: 6000 queries, 5485 succeed, 2181 with rows, 438191 runs, 384974 cancellations, 47217 refusals, reads of another flag 2955
+seed 3 IDENTICAL 76b30821661414f9 lines   438191
+off seed 57104: 6000 queries, 5472 succeed, 2223 with rows, 413089 runs, 362040 cancellations, 45049 refusals, reads of another flag 0
+on seed 57104: 6000 queries, 5472 succeed, 2223 with rows, 413089 runs, 362040 cancellations, 45049 refusals, reads of another flag 2711
+seed 4 IDENTICAL 0d903e03ef5d352e lines   413089
+off seed 57105: 6000 queries, 5486 succeed, 2225 with rows, 440589 runs, 388500 cancellations, 46089 refusals, reads of another flag 0
+on seed 57105: 6000 queries, 5486 succeed, 2225 with rows, 440589 runs, 388500 cancellations, 46089 refusals, reads of another flag 3133
+seed 5 IDENTICAL 2af26e22cba02166 lines   440589
+off seed 57106: 6000 queries, 5477 succeed, 2238 with rows, 440945 runs, 386985 cancellations, 47960 refusals, reads of another flag 0
+on seed 57106: 6000 queries, 5477 succeed, 2238 with rows, 440945 runs, 386985 cancellations, 47960 refusals, reads of another flag 3101
+seed 6 IDENTICAL b01bc0f03d67cfdd lines   440945
+off seed 57107: 6000 queries, 5474 succeed, 2183 with rows, 426594 runs, 374646 cancellations, 45948 refusals, reads of another flag 0
+on seed 57107: 6000 queries, 5474 succeed, 2183 with rows, 426594 runs, 374646 cancellations, 45948 refusals, reads of another flag 2996
+seed 7 IDENTICAL 98a12585cb051753 lines   426594
+off seed 57108: 6000 queries, 5432 succeed, 2173 with rows, 408480 runs, 358502 cancellations, 43978 refusals, reads of another flag 0
+on seed 57108: 6000 queries, 5432 succeed, 2173 with rows, 408480 runs, 358502 cancellations, 43978 refusals, reads of another flag 2766
+seed 8 IDENTICAL 9147ebd0c3f13ce8 lines   408480
+DONE

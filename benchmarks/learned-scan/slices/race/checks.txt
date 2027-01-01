@@ -1,0 +1,1 @@
+Passed 131072 grid, 16512 mixed-domain, 128 drift, 392 clipped, 24576 boundary, 768 point-transition and 512 clustered queries, plus shape and size checks.

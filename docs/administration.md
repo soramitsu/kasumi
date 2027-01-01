@@ -8,6 +8,7 @@ by an administrative command, it administers through that profile's
 administrative endpoint instead, for example
 `kasumictl --profile /var/lib/kasumi/profiles/operator.json create-collection collection.json`
 with a standalone installation's tenant operator profile.
+The [admin console](admin-console.md) offers the common administrative commands as a local web page.
 `kasumictl example-config` emits a client template. Store one client configuration per node, with its actual administrator certificate, CA, server certificate pin, and private renewable credential file. Keep private-key files readable only by their owner. The CLI never accepts access tokens as command-line arguments.
 
 ```
@@ -115,7 +116,7 @@ S3 destinations use `kind: "s3"`, an HTTPS `endpoint`, `region`, `bucket`, `pref
 {"operation":"backup","destination":"nightly","session_id":"5daa40b0-d0a4-4ad3-bec1-83ed5880e75a"}
 ```
 
-Persist a newly chosen session UUID before sending the request and reuse it for ambiguous retries. See [durable backup sessions](backup-sessions.md) for status, abort, and cleanup. Run backup on the current tenant leader. The returned UUID identifies an encrypted, authenticated logical backup containing documents, schemas/index definitions, receipts, integrity metadata and wrapped-key dependencies. Backup and restore audit events are durable. Requests cannot choose filesystem paths or S3 URLs.
+Persist a newly chosen session UUID before sending the request and reuse it for ambiguous retries. See [durable backup sessions](backup-sessions.md) for status, abort, and cleanup. Run backup on the current tenant leader. In a replicated installation whose voters host both the tenant and Control, that voter must also lead Control; see [Control leadership](backup-sessions.md#control-leadership). The returned UUID identifies an encrypted, authenticated logical backup containing documents, schemas/index definitions, receipts, integrity metadata and wrapped-key dependencies. Backup and restore audit events are durable. Requests cannot choose filesystem paths or S3 URLs.
 
 ```json
 {"operation":"rotate_data_key"}

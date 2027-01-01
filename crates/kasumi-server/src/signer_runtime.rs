@@ -573,18 +573,6 @@ pub struct InitializeSignerVerifier {
     pub verifier: SignerVerifierConfig,
     pub initial_certificates: Vec<SigningCertificate>,
 }
-// Only a drained result crosses the acknowledged startup handoff. Abandoned
-// errors remain observable through the retained initialization registry.
-struct InitializedVerifier;
-impl crate::startup_owner::Runtime for InitializedVerifier {
-    fn close(
-        &mut self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = kasumi_types::drain::DrainResult> + Send + '_>,
-    > {
-        Box::pin(async { Ok(()) })
-    }
-}
 impl InitializeSignerVerifier {
     pub async fn initialize(&self) -> Result<()> {
         let storage = crate::runtime_memory::RuntimeStorage::installed(&self.admission)?;
@@ -606,7 +594,7 @@ impl InitializeSignerVerifier {
     async fn initialize_owned(
         self,
         storage: crate::runtime_memory::RuntimeStorage,
-    ) -> Result<InitializedVerifier> {
+    ) -> Result<crate::startup_owner::Drained<()>> {
         self.verifier.validate()?;
         crate::persistent_disk::validate(
             &self.persistent_disk,
@@ -717,7 +705,7 @@ impl InitializeSignerVerifier {
         }
         let drained = crate::startup_owner::finish(&mut pending).await;
         match (result, drained) {
-            (Ok(()), Ok(())) => Ok(InitializedVerifier),
+            (Ok(()), Ok(())) => Ok(crate::startup_owner::Drained(())),
             (Err(error), Ok(())) => Err(error),
             (Ok(()), Err(drain)) => Err(drain.into()),
             (Err(error), Err(drain)) => Err(error.context(drain)),

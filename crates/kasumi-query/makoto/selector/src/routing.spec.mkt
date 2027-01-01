@@ -1,0 +1,27 @@
+// Nanoseconds at 100,000 units per feature. An invalid feature or weight
+// gives a sentinel strictly above every valid cost.
+pub fn cost(w: [u64; 8], x: [u32; 8]) -> u64
+    ensures result <= 32000000001
+    ensures x[0] != 100000 ==> result == 32000000001;
+example cost([1000, 2300, 0, 0, 0, 0, 0, 0], [100000, 50000, 0, 0, 0, 0, 0, 0]) == 2150;
+example cost([1000, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0]) != 0;
+
+// Prefer the earlier plan when costs are equal.
+pub fn pick(costs: [u64; 8]) -> usize
+    ensures result < 8
+    ensures costs[result] <= costs[0]
+    ensures costs[result] <= costs[1]
+    ensures costs[result] <= costs[2]
+    ensures costs[result] <= costs[3]
+    ensures costs[result] <= costs[4]
+    ensures costs[result] <= costs[5]
+    ensures costs[result] <= costs[6]
+    ensures costs[result] <= costs[7];
+example pick([2, 3, 4, 5, 0, 9, 0, 1]) == 4;
+example pick([1, 2, 3, 4, 5, 6, 7, 8]) != 7;
+
+// One timing model per candidate. A malformed batch returns all zeros.
+pub fn fit(x: &[[u32; 8]], y: &[u64]) -> [u64; 8]
+    ensures x.len() == 0 || x.len() > 1024 || x.len() != y.len() ==> result == [0u64; 8];
+example fit([], []) == [0, 0, 0, 0, 0, 0, 0, 0];
+example fit([], []) != [10, 0, 0, 0, 0, 0, 0, 0];

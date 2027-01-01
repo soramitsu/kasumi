@@ -117,7 +117,7 @@ def runtime_layer(files, epoch):
 
     checksums = "".join(hashlib.sha256(files["bin/" + name][0]).hexdigest() + "  bin/" + name + "\n"
                         for name in BINARIES).encode()
-    contents = {**{name: data for name, data in files.items()}, "binary-sha256": (checksums, False)}
+    contents = {**files, "binary-sha256": (checksums, False)}
     directories = {PREFIX}
     for name in contents:
         directories |= {PREFIX + "/" + parent.as_posix()
@@ -138,11 +138,11 @@ def runtime_layer(files, epoch):
     return raw.getvalue()
 
 
-def dpkg_packages(layout, layers):
-    """Installed Debian packages from the last dpkg database in the base layers."""
+def dpkg_packages(streams):
+    """Read the last dpkg database, closing each base layer before opening the next."""
     status = None
-    for layer in layers:
-        with tarfile.open(read_blob(layout, layer["digest"]), "r:*") as archive:
+    for stream in streams:
+        with stream, tarfile.open(fileobj=stream, mode="r:*") as archive:
             for member in archive:
                 name = member.name.lstrip("./")
                 if name == "var/lib/dpkg/.wh.status" or name == "var/lib/.wh.dpkg":
@@ -236,46 +236,54 @@ def compose(source, layout, package, target, epoch):
     require(config.get("os") == "linux" and config.get("architecture") == base["architecture"]
             and len(config["rootfs"]["diff_ids"]) == len(manifest["layers"]),
             "pinned base configuration differs from its platform")
-    for layer in manifest["layers"]:
-        require(read_blob(layout, layer["digest"]).stat().st_size == layer["size"],
-                "base layer size differs from its descriptor")
+
+    def base_streams():
+        for layer in manifest["layers"]:
+            path = read_blob(layout, layer["digest"])
+            require(path.stat().st_size == layer["size"], "base layer size differs from its descriptor")
+            yield path.open("rb")
+
+    packages = dpkg_packages(base_streams())
     files = package_files(package)
     provenance = json.loads(files["provenance.json"][0])
     require(provenance.get("target") == target, "package provenance names another image target")
     require(provenance.get("source_date_epoch", epoch) == epoch,
             "image build time differs from the package provenance")
     layer = runtime_layer(files, epoch)
+    layer_digest = digest(layer)
     created = dt.datetime.fromtimestamp(epoch, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     config["created"] = created
     config["config"] = {**config.get("config", {}), **RUNTIME}
-    config["rootfs"]["diff_ids"] = [*config["rootfs"]["diff_ids"], digest(layer)]
+    config["rootfs"]["diff_ids"] = [*config["rootfs"]["diff_ids"], layer_digest]
     config["history"] = [*config.get("history", []),
                          {"created": created, "created_by": "kasumi oci_image.py",
                           "comment": "delivered package under /" + PREFIX}]
     image_config = canonical(config)
+    config_digest = digest(image_config)
     image_manifest = canonical({
         "schemaVersion": 2, "mediaType": MANIFEST,
-        "config": {"mediaType": CONFIG, "digest": digest(image_config), "size": len(image_config)},
+        "config": {"mediaType": CONFIG, "digest": config_digest, "size": len(image_config)},
         "layers": [*manifest["layers"],
-                   {"mediaType": LAYER, "digest": digest(layer), "size": len(layer)}],
+                   {"mediaType": LAYER, "digest": layer_digest, "size": len(layer)}],
         "annotations": {"org.opencontainers.image.base.digest": base["manifest_digest"],
                         "org.opencontainers.image.base.name": base["source"]}})
     platform = {"architecture": base["architecture"], "os": "linux"}
     if "variant" in config:
         platform["variant"] = config["variant"]
+    manifest_digest = digest(image_manifest)
+    reference = "kasumi:" + manifest_digest[7:19]
     index = canonical({"schemaVersion": 2, "mediaType": INDEX, "manifests": [{
-        "mediaType": MANIFEST, "digest": digest(image_manifest), "size": len(image_manifest),
+        "mediaType": MANIFEST, "digest": manifest_digest, "size": len(image_manifest),
         "platform": platform,
-        "annotations": {"org.opencontainers.image.ref.name":
-                        "kasumi:" + digest(image_manifest)[7:19]}}]})
-    image = {"manifest_digest": digest(image_manifest), "config_digest": digest(image_config),
-             "layer_digest": digest(layer), "reference": "kasumi:" + digest(image_manifest)[7:19]}
+        "annotations": {"org.opencontainers.image.ref.name": reference}}]})
+    image = {"manifest_digest": manifest_digest, "config_digest": config_digest,
+             "layer_digest": layer_digest, "reference": reference}
     # The pinned base manifest and configuration ride along unreferenced, so a
     # verifier can prove the inherited layers from the archive alone.
-    blobs = {digest(data): data for data in (layer, image_config, image_manifest,
-                                             manifest_bytes, config_bytes)}
+    blobs = {layer_digest: layer, config_digest: image_config, manifest_digest: image_manifest,
+             base["manifest_digest"]: manifest_bytes, manifest["config"]["digest"]: config_bytes}
     base_layers = [item["digest"] for item in manifest["layers"]]
-    sbom = image_sbom(image, dpkg_packages(layout, manifest["layers"]), files, base, epoch)
+    sbom = image_sbom(image, packages, files, base, epoch)
     return image, index, blobs, base_layers, sbom
 
 
@@ -392,40 +400,25 @@ def verify(source, archive, sbom, target, binaries, *, provenance=None):
                 if member.isfile():
                     files[name[len(PREFIX) + 1:]] = (contents.extractfile(member).read(),
                                                      bool(member.mode & 0o111))
-    if provenance is not None:
-        packed = json.loads(files["provenance.json"][0])
-        require(all(packed.get(key) == value for key, value in provenance.items()),
-                "image contains another functional build's package provenance")
-    for name in BINARIES:
-        require(name in binaries and "bin/" + name in files and files["bin/" + name][1]
-                and hashlib.sha256(files["bin/" + name][0]).hexdigest() == binaries[name],
-                "image binary differs from the qualified candidate: " + name)
-    image = {"manifest_digest": descriptor["digest"], "config_digest": manifest["config"]["digest"],
-             "layer_digest": layer["digest"],
-             "reference": descriptor["annotations"]["org.opencontainers.image.ref.name"]}
-    require(image["reference"] == "kasumi:" + image["manifest_digest"][7:19],
-            "image reference does not name its own manifest")
-    epoch = int(dt.datetime.fromisoformat(config["created"].replace("Z", "+00:00")).timestamp())
-    packages = _dpkg_from_archive(archive, inherited["layers"])
+        if provenance is not None:
+            packed = json.loads(files["provenance.json"][0])
+            require(all(packed.get(key) == value for key, value in provenance.items()),
+                    "image contains another functional build's package provenance")
+        for name in BINARIES:
+            require(name in binaries and "bin/" + name in files and files["bin/" + name][1]
+                    and hashlib.sha256(files["bin/" + name][0]).hexdigest() == binaries[name],
+                    "image binary differs from the qualified candidate: " + name)
+        image = {"manifest_digest": descriptor["digest"], "config_digest": manifest["config"]["digest"],
+                 "layer_digest": layer["digest"],
+                 "reference": descriptor["annotations"]["org.opencontainers.image.ref.name"]}
+        require(image["reference"] == "kasumi:" + image["manifest_digest"][7:19],
+                "image reference does not name its own manifest")
+        epoch = int(dt.datetime.fromisoformat(config["created"].replace("Z", "+00:00")).timestamp())
+        packages = dpkg_packages(bundle.extractfile("blobs/sha256/" + item["digest"][7:])
+                                 for item in inherited["layers"])
     require(json.loads(Path(sbom).read_text()) == image_sbom(image, packages, files, base, epoch),
             "image SBOM differs from the image's own contents")
     return image
-
-
-def _dpkg_from_archive(archive, layers):
-    """dpkg_packages over an image archive: stage the base blobs as a layout."""
-    import tempfile
-    with tempfile.TemporaryDirectory(prefix="kasumi-oci-verify-") as directory:
-        blobs = Path(directory) / "blobs" / "sha256"
-        blobs.mkdir(parents=True)
-        with tarfile.open(archive, "r:") as bundle:
-            for layer in layers:
-                member = bundle.getmember("blobs/sha256/" + layer["digest"][7:])
-                with bundle.extractfile(member) as stream, \
-                        (blobs / layer["digest"][7:]).open("wb") as copy:
-                    while block := stream.read(1 << 20):
-                        copy.write(block)
-        return dpkg_packages(directory, layers)
 
 
 def main(argv=None):

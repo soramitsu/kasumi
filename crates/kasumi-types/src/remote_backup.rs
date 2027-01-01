@@ -31,7 +31,7 @@ impl RemoteBackupAction {
     }
     pub fn validate(&self) -> Result<()> {
         if self.session().is_nil() {
-            return Err(Error::new(ErrorCode::InvalidArgument, "nil backup session"));
+            return Err(invalid("nil backup session"));
         }
         match self {
             Self::Read { .. } => Ok(()),
@@ -65,10 +65,7 @@ impl RemoteBackupReference {
             || self.control_incarnation.is_nil()
             || self.source_node == 0
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid remote backup operation identity",
-            ));
+            return Err(invalid("invalid remote backup operation identity"));
         }
         Ok(())
     }
@@ -87,20 +84,14 @@ impl RemoteBackupCommand {
         if self.action.session() != self.reference.session
             || staged_digest(&self.action)?.0 != self.reference.action_sha256
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "remote backup input differs from its reference",
-            ));
+            return Err(invalid("remote backup input differs from its reference"));
         }
         if let RemoteBackupAction::Claim { claim } | RemoteBackupAction::Decide { claim, .. } =
             &self.action
             && (claim.tenant != self.reference.tenant
                 || claim.source_incarnation != self.reference.source_incarnation)
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "remote backup claim differs from its source",
-            ));
+            return Err(invalid("remote backup claim differs from its source"));
         }
         Ok(())
     }
@@ -154,10 +145,7 @@ impl RemoteBackupConfirmation {
             || !self.voters.contains(&self.original.reference.source_node)
             || self.voters.contains(&0)
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid data quorum backup confirmation",
-            ));
+            return Err(invalid("invalid data quorum backup confirmation"));
         }
         Ok(())
     }

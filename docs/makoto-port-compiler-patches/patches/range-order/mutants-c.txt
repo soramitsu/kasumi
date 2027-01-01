@@ -1,0 +1,12 @@
+none: passes (99 s) 
+ranges exchanged: FAILS (47 s) assertion `left == right` failed: -fwrapv: function left: "2" right: "0"
+stops at a zero byte: FAILS (54 s) assertion `left == right` failed: -fwrapv: function left: "1" right: "0"
+signed bytes: FAILS (52 s) assertion `left == right` failed: -fwrapv: function left: "2" right: "0"
+last byte ignored: FAILS (50 s) assertion `left == right` failed: -fwrapv: function left: "1" right: "0"
+one byte more: FAILS (50 s) assertion `left == right` failed: -fwrapv: function left: "2" right: "1"
+at most 32 bytes: FAILS (54 s) assertion `left == right` failed: -fwrapv: function left: "1" right: "0"
+results exchanged: FAILS (46 s) assertion `left == right` failed: -fwrapv: function left: "2" right: "0"
+any difference is less: FAILS (55 s) assertion `left == right` failed: -fwrapv: function left: "0" right: "2"
+no range check: FAILS (56 s) -fsanitize=address,undefined: ============================== 
+a zero length compared: passes (63 s) 
+range one byte too long: FAILS (58 s) -fsanitize=address,undefined: ============================== 

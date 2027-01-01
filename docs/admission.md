@@ -270,10 +270,12 @@ The standalone writer's own storage work runs outside any committed apply and
 spends no escrow: the journal append (or, for a write that joins its journal
 entry to its publication, preparing that entry) before an entry commits, and
 the periodic snapshot (every 5000 entries) that builds beside later appends.
-Admission may refuse either, and a refusal does not close the tenant. A joined
-write, an ordinary mutation of at most 16 operations and 64 KiB, commits its
-journal entry inside its apply, in its publication's transaction; its escrow
-also covers the entry's native leases, so native traffic or RSS pressure after
+Admission may refuse either, and a refusal does not close the tenant. An ordinary
+mutation of at most 16 operations and 64 KiB can commit its journal entry and
+publication together. A single `Put` can use up to 96 KiB because its output has
+one body manifest and no patch expansion. A group still holds at most 16 entries,
+32 operations and 1 MiB of encoded proposals. The publication escrow also covers
+the journal entry's native leases, so native traffic or RSS pressure after
 the proposal cannot refuse it, but a disk allowance or census refusal of that
 transaction can, and it ends the same way as a refused append: the completion
 releases the queued source preparation and candidate, and nothing is applied
@@ -309,7 +311,7 @@ read audits still persist before this release gate.
 | Proposal workspace | Three times configured maximum batch bytes plus 64 KiB framing per copy; a read audit, complete before admission, counts its own encoded command instead of the maximum batch, and a mutation batch counts its own encoded command within the fixed 8 MiB request envelope instead of the envelope. Neither follows the tenant's current budget, so a replay of a committed identity is still admitted after the budget is lowered. Reservation persists through actual Raft completion. |
 | Text writers | An additional 15,000,000-byte writer-buffer allowance on relevant client proposals; sequential collection writers use the configured Tantivy buffer. |
 | Structured/search queries | Candidate/group/result limits plus reserved candidate, sort, group and output workspace; cancellation checkpoints and a deadline. |
-| Cursor results | Tenant byte/count/age quotas plus a shared reservation of three times maximum result bytes; continuation pages reserve a separate copy allowance. Old generations are released after evaluation. |
+| Cursor results | Tenant byte, count and age quotas apply. Snapshot row pages release planner scratch at handoff. The first page and cursor share a charge for the request, page and pinned rows with their source. Each continuation reserves its own request and page. Seek and aggregate outputs retain their provisional workspace. |
 | Receipts and audits | Permanent command identities and outcomes in encrypted point-addressed tables under byte quotas; bounded reads and audit hot/archive budgets. Required audit failure prevents its associated release. |
 | Wrapped-key dependencies | At most 1024 retained keys and an exact catalog quota of 2 MiB minus 16 KiB, enforced before persistence; reserved header space keeps accepted key changes backup-compatible. |
 | Staged indexes and old generations | Structural sharing plus RSS observation; transient allocator usage is **not** measured exactly by reservations. |

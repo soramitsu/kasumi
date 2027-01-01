@@ -1,0 +1,84 @@
+fn gather(
+    s: usize,
+    posts: &mut [[u32; 8]],
+    drives: &mut [[u32; 8]],
+    full: &mut [[u32; 8]],
+    adaptive: &mut [[u32; 8]],
+) -> bool
+    requires s < 56
+        && posts.len() == 704
+        && drives.len() == 704
+        && full.len() == 704
+        && adaptive.len() == 704
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let layout = if s < 12 { s } else if s < 24 { s + 8 } else if s < 40 { s + 16 } else { s + 80 };
+    let n = if s < 24 {
+        dimensions(layout)
+    } else if s < 40 {
+        1 + (s - 24) / 4
+    } else {
+        group_size(s - 40)
+    };
+    if n == 1 {
+        return true;
+    }
+    if n < 2 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, layout, n);
+    let f = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let t = regions::fit(&rows, &tail, n, true, &mut tree);
+    if f != 128 || t != 128 {
+        return false;
+    }
+    let meta = ordering_counts(&a, &b, n);
+    let mut j = 0usize;
+    let size = if s < 24 { 8usize } else { 16usize };
+    while j < size
+        invariant j <= size
+        decreases size - j
+    {
+        let q = if s < 12 {
+            training_query(s, j)
+        } else if s < 24 {
+            calibration_query(j)
+        } else if s < 40 {
+            gate_query(s - 24, j)
+        } else {
+            pair_query(s - 40, j)
+        };
+        let at = if s < 24 { s *% 8 +% j } else { 192 +% (s - 24) *% 16 +% j };
+        if at >= 704 {
+            return false;
+        }
+        let cuts = bounds(&a, &b, n, q);
+        let info = quick(&models, &fixed, &tree, n, q, cuts);
+        let raw = after_bounds(&a, &b, &models, &fixed, &tree, n, q, 3, cuts);
+        let scores = work_scores(raw);
+        let best = routing::pick(scores);
+        if best != info[0] as usize || scores[best] != info[5] as u64 {
+            return false;
+        }
+        let driver = info[6] as usize;
+        if driver >= n || info[2] != raw[4][2] || info[3] != raw[3][1] {
+            return false;
+        }
+        let p = expected_bitmap(meta, n, cuts, info[3]);
+        if p[2] > info[3] {
+            return false;
+        }
+        posts[at] = p;
+        drives[at] = expected_rows(meta, n, cuts, 4, driver, info[2]);
+        full[at] = expected_rows(meta, n, cuts, 0, driver, 100000);
+        adaptive[at] = expected_rows(meta, n, cuts, 6, driver, raw[6][1]);
+        j = j + 1;
+    }
+    true
+}

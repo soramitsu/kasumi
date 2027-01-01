@@ -27,6 +27,13 @@ impl Edit<'_> {
 }
 
 const STAGE_BYTES: usize = 3 << 20;
+// Match the bounded publication used by structured index edits. Beyond
+// these limits use the existing journal, with its original on-disk bounds.
+const BUFFERED_ROWS: usize = 32;
+const BUFFERED_PUT_BYTES: usize = 512 << 10;
+// Encrypted puts each carry the active key ID. Limit their combined framing
+// to 16 KiB, including after a rotation to a locally generated UUID.
+const BUFFERED_ENCRYPTION_OVERHEAD: usize = 512;
 
 /// The new root, writes that commit with its selector, and their admitted
 /// workspace. A staged edit publishes a single fixed-size owner decision.
@@ -175,6 +182,22 @@ pub fn edit_tree_staged_batches(
     produce: impl FnOnce(&mut dyn FnMut(&[Edit<'_>]) -> Result<()>) -> Result<()>,
 ) -> Result<TreeEdit> {
     let staging = EditJournal::new(store, space, max_batches)?;
+    run(store, space, base, Some(staging), produce)
+}
+
+/// As `edit_tree_staged_batches`, allowing edits of up to 32 rows
+/// and 512 KiB of puts to join publication before starting a journal. This
+/// lets later windows discard pages that only earlier windows referenced.
+/// Large imported key identifiers retain the ordinary journal thresholds.
+pub fn edit_tree_buffered_batches(
+    store: &TenantStore,
+    space: &str,
+    base: &TreeRoot,
+    max_batches: u32,
+    produce: impl FnOnce(&mut dyn FnMut(&[Edit<'_>]) -> Result<()>) -> Result<()>,
+) -> Result<TreeEdit> {
+    let mut staging = EditJournal::new(store, space, max_batches)?;
+    staging.buffer_first = store.record_encryption_overhead()? <= BUFFERED_ENCRYPTION_OVERHEAD;
     run(store, space, base, Some(staging), produce)
 }
 
@@ -527,36 +550,42 @@ impl Editor<'_> {
     }
 
     fn flush_if_full(&mut self) -> Result<()> {
-        if self.staging.is_some()
-            && (self.pending.len() + self.obsolete.len() >= STAGE_ROWS
-                || self.pending_bytes >= STAGE_BYTES)
-        {
-            self.flush()?;
+        let Some(journal) = &self.staging else {
+            return Ok(());
+        };
+        let rows = self.pending.len() + self.obsolete.len();
+        // Use only existing credit. Leave room for the next (possibly
+        // overflow) row so deferring a flush cannot starve its admission.
+        if journal.buffer_first && journal.batches == 0 {
+            let next_row = (OVERFLOW_CHUNK_BYTES + 21 + 64) as u64;
+            if rows <= BUFFERED_ROWS
+                && self.pending_bytes + self.pending.len() * self.space.len() <= BUFFERED_PUT_BYTES
+                && (rows < STAGE_ROWS || self.workspace.reserved - self.workspace.used >= next_row)
+            {
+                return Ok(());
+            }
+        } else if rows < STAGE_ROWS && self.pending_bytes < STAGE_BYTES {
+            return Ok(());
         }
-        Ok(())
+        self.flush()
     }
 
     fn flush(&mut self) -> Result<()> {
         let Some(journal) = self.staging.as_mut() else {
             return Ok(());
         };
-        if self.pending.is_empty() && self.obsolete.is_empty() {
-            return Ok(());
+        // After a buffered edit spills, leave its short tail available to
+        // later windows. Finalization flushes that last partial batch.
+        while !self.pending.is_empty() || !self.obsolete.is_empty() {
+            let rows = (self.pending.len() + self.obsolete.len()).min(STAGE_ROWS);
+            let (puts, retired) =
+                journal.stage(self.space, &mut self.pending, &mut self.obsolete)?;
+            self.pending_bytes -= puts;
+            self.workspace.release((puts + retired + 64 * rows) as u64);
+            if self.pending.len() + self.obsolete.len() < STAGE_ROWS {
+                break;
+            }
         }
-        let released = self.pending_bytes as u64
-            + 64 * self.pending.len() as u64
-            + self
-                .obsolete
-                .iter()
-                .map(|key| key.len() as u64 + 64)
-                .sum::<u64>();
-        journal.stage(
-            self.space,
-            std::mem::take(&mut self.pending),
-            std::mem::take(&mut self.obsolete),
-        )?;
-        self.workspace.release(released);
-        self.pending_bytes = 0;
         Ok(())
     }
 

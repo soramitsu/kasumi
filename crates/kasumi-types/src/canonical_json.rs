@@ -4,6 +4,63 @@ use serde::{
     ser::{Error, SerializeMap, SerializeSeq},
 };
 use serde_json::Value;
+use std::io;
+
+/// Count the exact JSON encoding without buffering it. A caller can consume
+/// the same bytes as they are counted. Stop before accepting an oversized write.
+pub(crate) fn measure(
+    value: &(impl Serialize + ?Sized),
+    limit: u64,
+    consume: impl FnMut(&[u8]),
+) -> serde_json::Result<u64> {
+    struct Counter<F> {
+        bytes: u64,
+        limit: u64,
+        consume: F,
+    }
+    impl<F: FnMut(&[u8])> io::Write for Counter<F> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.bytes = self
+                .bytes
+                .checked_add(bytes.len() as u64)
+                .filter(|&total| total <= self.limit)
+                .ok_or_else(|| io::Error::other("document byte length overflow"))?;
+            (self.consume)(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut counter = Counter {
+        bytes: 0,
+        limit,
+        consume,
+    };
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.bytes)
+}
+
+/// Byte length of the ordinary JSON encoding, without allocating the payload.
+pub(crate) fn encoded_len(value: &(impl Serialize + ?Sized)) -> serde_json::Result<usize> {
+    measure(value, usize::MAX as u64, |_| {}).map(|bytes| bytes as usize)
+}
+
+/// Hash the exact writer output, preserving the type's field order.
+pub(crate) fn digest_and_len(value: &impl Serialize) -> serde_json::Result<(String, usize)> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    let bytes = measure(value, usize::MAX as u64, |part| digest.update(part))?;
+    Ok((format!("{:x}", digest.finalize()), bytes as usize))
+}
+
+pub(crate) fn sha256(value: &impl Serialize, failure: &str) -> crate::Result<String> {
+    digest_and_len(value)
+        .map(|(digest, _)| digest)
+        .map_err(|_| crate::invalid(failure))
+}
 
 /// Borrowed JSON serialization with recursively sorted object keys.
 ///

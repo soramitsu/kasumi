@@ -67,6 +67,7 @@ struct ActiveArena {
 struct Writer {
     encoder: Option<Box<packed::Encoder>>,
     active: Option<ActiveArena>,
+    pending: PendingPages,
     poisoned: bool,
     // This exact header buffer is charged with DirectoryArenaBackend before
     // any transaction effects; rolling never competes for another grant.
@@ -77,14 +78,63 @@ impl Default for Writer {
         Self {
             encoder: None,
             active: None,
+            pending: PendingPages::default(),
             poisoned: false,
             header: [0; HEADER_BYTES],
         }
     }
 }
 
+/// A contiguous suffix of the active arena, in its final on-disk encoding.
+/// The active counters include this suffix so references and append floors
+/// remain identical to the unbuffered path. No allocation when disabled.
+#[derive(Default)]
+pub(crate) struct PendingPages {
+    bytes: Vec<u8>,
+    pages: u64,
+}
+
+impl PendingPages {
+    /// The foreground writer lends part of its abort-replay reservation.
+    /// Allocate before the first effect and release before replay can run.
+    pub(crate) fn for_transaction(operations: usize, replay_bytes: u64) -> Self {
+        const WINDOW: usize = 256 << 10;
+        let mut pending = Self::default();
+        if operations >= 8
+            && replay_bytes >= (WINDOW + ALLOCATION_ALLOWANCE) as u64
+            && pending.bytes.try_reserve_exact(WINDOW).is_ok()
+            && pending.bytes.capacity() == WINDOW
+        {
+            pending
+        } else {
+            Self::default()
+        }
+    }
+
+    fn flush(
+        &mut self,
+        arena: &DirectoryArenaBackend,
+        active: &ActiveArena,
+    ) -> Result<(), CoreError> {
+        if self.bytes.is_empty() {
+            return Ok(());
+        }
+        check_owner(&arena.admission)?;
+        arena.backend.write(
+            GroupFile::directory(active.id),
+            HEADER_BYTES as u64 + active.payload_bytes - self.bytes.len() as u64,
+            &self.bytes,
+        )?;
+        record_pages(&arena.pages_written, self.pages);
+        check_owner(&arena.admission)?;
+        self.bytes.clear();
+        self.pages = 0;
+        Ok(())
+    }
+}
+
 /// Cumulative confirmed arena I/O since this adapter was constructed.
-/// Counters saturate at u64::MAX. They count successful backend callbacks,
+/// Counters saturate at u64::MAX. They count pages in successful callbacks,
 /// even if a subsequent owner or digest check rejects their result. A failed
 /// callback may have had partial effects, so these are not exact device I/O
 /// counts. Standalone intent recovery is not included.
@@ -129,6 +179,59 @@ mod opening;
 pub(crate) use opening::ArenaOpening;
 
 impl DirectoryArenaBackend {
+    /// Only the serialized private editor appends during this scope. Its
+    /// normal finish orders all appends. A capacity refusal also has to write
+    /// its private suffix before settlement so no offset can ever be reused.
+    pub(crate) fn with_write_batch<T>(
+        &self,
+        pending: PendingPages,
+        edit: impl FnOnce() -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        if pending.bytes.capacity() == 0 {
+            return edit();
+        }
+        let owner_failed = || CoreError::new(crate::CoreErrorCause::OwnerFailed);
+        {
+            let mut writer = self.writer.lock().map_err(|_| owner_failed())?;
+            if writer.poisoned || writer.pending.bytes.capacity() != 0 {
+                return Err(owner_failed());
+            }
+            writer.pending = pending;
+        }
+        // Also release the borrowed replay space on unwind. A failed or
+        // interrupted write must never be retried, even during cleanup.
+        struct Scope<'a>(&'a Mutex<Writer>);
+        impl Drop for Scope<'_> {
+            fn drop(&mut self) {
+                let mut writer = self.0.lock().unwrap_or_else(|error| error.into_inner());
+                writer.poisoned |= !writer.pending.bytes.is_empty();
+                writer.pending = PendingPages::default();
+            }
+        }
+        let scope = Scope(&self.writer);
+        let result = edit();
+        if result
+            .as_ref()
+            .is_err_and(|error| error.is_capacity_denied())
+        {
+            let mut writer = self.writer.lock().map_err(|_| owner_failed())?;
+            if writer.poisoned {
+                return Err(owner_failed());
+            }
+            let Writer {
+                active, pending, ..
+            } = &mut *writer;
+            if let Some(active) = active {
+                pending.flush(self, active)?;
+            }
+        }
+        drop(scope);
+        if result.is_ok() && self.writer.lock().map_err(|_| owner_failed())?.poisoned {
+            return Err(owner_failed());
+        }
+        result
+    }
+
     #[cfg(test)]
     pub(crate) fn _lease_address_for_test(&self) -> usize {
         self._lease
@@ -243,6 +346,7 @@ impl DirectoryArenaBackend {
 
     fn roll(&self, writer: &mut Writer) -> Result<(), CoreError> {
         if let Some(active) = &writer.active {
+            writer.pending.flush(self, active)?;
             self.backend.sync(GroupFile::directory(active.id))?;
             record_io(&self.syncs);
             check_owner(&self.admission)?;
@@ -300,12 +404,21 @@ impl DirectoryArenaBackend {
             },
             sha256,
         };
-        self.backend.write(
-            GroupFile::directory(active.id),
-            HEADER_BYTES as u64 + active.payload_bytes,
-            payload,
-        )?;
-        record_io(&self.pages_written);
+        let pending = &mut writer.pending;
+        if pending.bytes.capacity() == 0 {
+            self.backend.write(
+                GroupFile::directory(active.id),
+                HEADER_BYTES as u64 + active.payload_bytes,
+                payload,
+            )?;
+            record_io(&self.pages_written);
+        } else {
+            if pending.bytes.len() + payload.len() > pending.bytes.capacity() {
+                pending.flush(self, active)?;
+            }
+            pending.bytes.extend_from_slice(payload);
+            pending.pages += 1;
+        }
         check_owner(&self.admission)?;
         active.pages += 1;
         active.payload_bytes += payload.len() as u64;
@@ -370,7 +483,7 @@ impl DirectoryBackend for DirectoryArenaBackend {
             .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))?;
         // The owner may have expired while this reader waited for scratch.
         check_owner(&self.admission)?;
-        self.backend.read(file, 0, &mut header.header)?;
+        let observed_len = self.backend.read_with_len(file, 0, &mut header.header)?;
         if !checked {
             check_owner(&self.admission)?;
         }
@@ -395,16 +508,52 @@ impl DirectoryBackend for DirectoryArenaBackend {
         } else {
             Some(header)
         };
-        let len = self.backend.len(file)?;
-        if !checked {
-            check_owner(&self.admission)?;
-        }
-        if len < at + stored_bytes as u64 || len > ARENA_BYTES {
+        // A verified length belongs only to this read. The payload read
+        // below still verifies its own range and owner.
+        let len = if let Some(len) = observed_len {
+            len
+        } else {
+            let len = self.backend.len(file)?;
+            if !checked {
+                check_owner(&self.admission)?;
+            }
+            len
+        };
+        if len > ARENA_BYTES {
             return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
                 "directory arena length is invalid",
             )));
         }
-        if let Some(mut scratch) = scratch {
+        if len < at + stored_bytes as u64 {
+            // Only private references can reach the unwritten suffix.
+            // Published reads never wait for the writer's sync. Require
+            // the exact physical prefix so truncation still fails closed.
+            drop(scratch);
+            let writer = self
+                .writer
+                .lock()
+                .map_err(|_| CoreError::new(crate::CoreErrorCause::OwnerFailed))?;
+            let bytes = &writer.pending.bytes;
+            let payload = writer
+                .active
+                .as_ref()
+                .filter(|active| {
+                    !writer.poisoned
+                        && active.id == reference.arena_id
+                        && len + bytes.len() as u64 == HEADER_BYTES as u64 + active.payload_bytes
+                })
+                .and_then(|_| at.checked_sub(len))
+                .and_then(|offset| bytes.get(offset as usize..offset as usize + stored_bytes))
+                .ok_or(CoreError::new(crate::CoreErrorCause::Corrupt(
+                    "directory arena length is invalid",
+                )))?;
+            if stored_bytes == DIRECTORY_PAGE_BYTES {
+                out.copy_from_slice(payload);
+            } else {
+                packed::decode(payload, out)?;
+            }
+            check_owner(&self.admission)?;
+        } else if let Some(mut scratch) = scratch {
             let payload = &mut scratch.compressed[..stored_bytes];
             self.backend.read(file, at, payload)?;
             record_io(&self.pages_read);
@@ -473,7 +622,11 @@ impl DirectoryArenaBackend {
             return Err(CoreError::new(crate::CoreErrorCause::OwnerFailed));
         }
         let result = (|| {
-            if let Some(active) = &writer.active {
+            let Writer {
+                active, pending, ..
+            } = &mut *writer;
+            if let Some(active) = active {
+                pending.flush(self, active)?;
                 let file = GroupFile::directory(active.id);
                 if ordered {
                     self.backend.sync_ordered(file)?;
@@ -492,8 +645,12 @@ impl DirectoryArenaBackend {
 }
 
 fn record_io(counter: &AtomicU64) {
+    record_pages(counter, 1);
+}
+
+fn record_pages(counter: &AtomicU64, pages: u64) {
     let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-        Some(value.saturating_add(1))
+        Some(value.saturating_add(pages))
     });
 }
 
@@ -667,18 +824,7 @@ mod tests {
             self.failed.store(true, Ordering::SeqCst);
         }
 
-        fn quote_cache_memory(
-            &self,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryQuote, crate::AdmissionError> {
-            crate::cache_test::quote::<Self>(bytes)
-        }
-        fn reserve_cache_memory(
-            self: std::sync::Arc<Self>,
-            bytes: u64,
-        ) -> Result<crate::CacheMemoryLease, crate::AdmissionError> {
-            crate::cache_test::reserve(self, bytes)
-        }
+        crate::cache_test::cache_memory_methods!(crate::cache_test);
     }
     impl crate::cache_test::Provider for Admission {
         fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), crate::AdmissionError> {
@@ -690,9 +836,6 @@ mod tests {
             } else {
                 Ok(())
             }
-        }
-        fn release_cache(&self, bytes: u64, last: bool) {
-            let _ = (bytes, last);
         }
     }
 
@@ -817,6 +960,7 @@ mod tests {
             inner: group,
             admission,
             expire: Mutex::new(None),
+            read_len: None,
             effects: Mutex::new(Vec::new()),
         });
         arena.backend = BackendRef::Original(
@@ -912,7 +1056,14 @@ mod tests {
                 syncs: 2
             }
         );
+        // The bytes just appended are still at hand.
         let mut out = [0; DIRECTORY_PAGE_BYTES];
+        for (page, byte) in [(first, 1), (second, 2)] {
+            private.read_page(page, &mut out).unwrap();
+            assert_eq!(out, [byte; DIRECTORY_PAGE_BYTES]);
+        }
+        assert_eq!(arena.stats().unwrap().pages_read, 0);
+        cached.clear().unwrap();
         cached.read_page(first, &mut out).unwrap();
         for _ in 0..3 {
             cached.read_page(first, &mut out).unwrap();
@@ -1297,6 +1448,7 @@ mod tests {
         inner: InMemoryGroup,
         admission: Arc<Admission>,
         expire: Mutex<Option<Effect>>,
+        read_len: Option<u64>,
         effects: Mutex<Vec<Effect>>,
     }
 
@@ -1358,6 +1510,15 @@ mod tests {
                 self.inner.read(file, at, out),
             )
         }
+        fn read_with_len(
+            &self,
+            file: GroupFile,
+            at: u64,
+            out: &mut [u8],
+        ) -> io::Result<Option<u64>> {
+            self.read(file, at, out)?;
+            Ok(self.read_len)
+        }
         fn write(&self, file: GroupFile, at: u64, bytes: &[u8]) -> io::Result<()> {
             self.observed(
                 if at == 0 {
@@ -1403,6 +1564,7 @@ mod tests {
                     inner: group,
                     admission,
                     expire: Mutex::new(Some(effect)),
+                    read_len: None,
                     effects: Mutex::new(Vec::new()),
                 });
                 arena.backend = BackendRef::Original(
@@ -1443,6 +1605,7 @@ mod tests {
                 inner: group,
                 admission,
                 expire: Mutex::new(Some(effect)),
+                read_len: None,
                 effects: Mutex::new(Vec::new()),
             });
             arena.backend = BackendRef::Original(
@@ -1475,6 +1638,7 @@ mod tests {
                 inner: group,
                 admission,
                 expire: Mutex::new(Some(effect)),
+                read_len: None,
                 effects: Mutex::new(Vec::new()),
             });
             arena.backend = BackendRef::Original(
@@ -1485,6 +1649,53 @@ mod tests {
                 matches!(&(arena.read_page(reference, &mut bytes)), Err(native_error) if matches!(native_error.rejected_cause(), Some(crate::CoreErrorCause::OwnerFailed)))
             );
             assert_eq!(*backend.effects.lock().unwrap(), read_effects[..=index]);
+        }
+    }
+
+    #[test]
+    fn header_length_skips_only_the_separate_length_call_and_checks_both_bounds() {
+        use crate::checked_group::CheckedGroup;
+        use crate::native_backend::OriginalBackend;
+
+        let (group, _, admission, mut arena) = setup();
+        let reference = arena.append_page(&[3; DIRECTORY_PAGE_BYTES]).unwrap();
+        let file = GroupFile::directory(reference.arena_id);
+        let len = group.len(file).unwrap();
+        for read_len in [None, Some(len), Some(len - 1), Some(ARENA_BYTES + 1)] {
+            let backend = Arc::new(ExpiringGroup {
+                inner: group.clone(),
+                admission: admission.clone(),
+                expire: Mutex::new(None),
+                read_len,
+                effects: Mutex::new(Vec::new()),
+            });
+            arena.backend = BackendRef::Checked(NativeOwnedArc::new(CheckedGroup::new(
+                OriginalBackend::component_fixture(backend.clone()),
+                admission.clone(),
+            )));
+            let mut bytes = [0; DIRECTORY_PAGE_BYTES];
+            let result = arena.read_page(reference, &mut bytes);
+            let effects = backend.effects.lock().unwrap();
+            if read_len.is_some_and(|observed| observed != len) {
+                assert!(matches!(
+                    result.unwrap_err().rejected_cause(),
+                    Some(crate::CoreErrorCause::Corrupt(
+                        "directory arena length is invalid"
+                    ))
+                ));
+                assert_eq!(*effects, [Effect::HeaderRead]);
+            } else {
+                result.unwrap();
+                assert_eq!(bytes, [3; DIRECTORY_PAGE_BYTES]);
+                if read_len.is_some() {
+                    assert_eq!(*effects, [Effect::HeaderRead, Effect::PageRead]);
+                } else {
+                    assert_eq!(
+                        *effects,
+                        [Effect::HeaderRead, Effect::Length, Effect::PageRead]
+                    );
+                }
+            }
         }
     }
 
@@ -1715,6 +1926,7 @@ mod tests {
                 inner: InMemoryGroup::new(),
                 admission: concrete.clone(),
                 expire: Mutex::new(Some(effect)),
+                read_len: None,
                 effects: Mutex::new(Vec::new()),
             };
             if matches!(

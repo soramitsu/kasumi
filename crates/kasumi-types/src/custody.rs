@@ -1,8 +1,7 @@
 //! Closed administration of one permanently retired source. These wire records
 //! cannot enable serving or construct a current-authority retirement proof.
-use crate::{Error, ErrorCode, Result, RetirementRef, validate_name, validate_sha256};
+use crate::{Error, ErrorCode, Result, RetirementRef, invalid, validate_name, validate_sha256};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 /// Dedicated custody budgets, independent of the frozen application limits.
@@ -29,10 +28,7 @@ impl CustodyLimits {
                 .and_then(|n| n.checked_add(64 << 20))
                 .is_none()
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid custody durable byte budget",
-            ));
+            return Err(invalid("invalid custody durable byte budget"));
         }
         Ok(())
     }
@@ -66,10 +62,7 @@ impl CustodyRequest {
         self.retirement.validate()?;
         validate_name(&self.command_id)?;
         if self.expected_policy_epoch == 0 {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "custody epoch is zero",
-            ));
+            return Err(invalid("custody epoch is zero"));
         }
         match &self.action {
             CustodyAction::ReplaceAdministrators(principals) => {
@@ -80,23 +73,16 @@ impl CustodyRequest {
     }
     pub fn digest(&self) -> Result<String> {
         self.validate()?;
-        let bytes =
-            serde_json::to_vec(&("kasumi.retirement-custody-command.v1", self)).map_err(|_| {
-                Error::new(
-                    ErrorCode::InvalidArgument,
-                    "custody request encoding failed",
-                )
-            })?;
-        Ok(format!("{:x}", Sha256::digest(bytes)))
+        crate::canonical_json::sha256(
+            &("kasumi.retirement-custody-command.v1", self),
+            "custody request encoding failed",
+        )
     }
 }
 
 pub fn validate_custody_administrators(principals: &BTreeSet<String>) -> Result<()> {
     if principals.is_empty() || principals.len() > 1024 {
-        return Err(Error::new(
-            ErrorCode::InvalidArgument,
-            "custody requires 1..1024 administrators",
-        ));
+        return Err(invalid("custody requires 1..1024 administrators"));
     }
     for principal in principals {
         validate_name(principal)?;

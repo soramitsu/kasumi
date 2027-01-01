@@ -3,6 +3,7 @@
 //! cannot prove that a claim committed.
 #[path = "lifecycle_intent_store.rs"]
 pub(crate) mod intents;
+use crate::mutation_receipt::{Ordinal, digest, id_key, ordinal_key};
 use crate::namespace_installation::PreparedRows;
 use anyhow::{Context, Result, ensure};
 use kasumi_store::{EncryptedTable, ScratchDisk, TenantStore, WriteOp};
@@ -22,25 +23,12 @@ pub(crate) fn scratch_limit(canonical_bytes: u64) -> Result<u64> {
         .and_then(|n| n.checked_add(64 << 20))
         .context("backup binding scratch budget overflow")
 }
-fn digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
 fn point_key(session: uuid::Uuid, terminal: bool) -> String {
     if terminal {
         format!("terminal/{session}")
     } else {
         session.to_string()
     }
-}
-
-fn id_key(key: &str) -> Vec<u8> {
-    [b"id/".as_slice(), key.as_bytes()].concat()
-}
-fn ordinal_key(ordinal: u64) -> Vec<u8> {
-    [b"ordinal/".as_slice(), &ordinal.to_be_bytes()].concat()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,12 +123,6 @@ impl Row {
         );
         Ok(())
     }
-}
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-struct Ordinal {
-    key: String,
-    sha256: String,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -707,24 +689,7 @@ pub(crate) fn advance(head: &mut BackupBindingHead, row: &Row) -> Result<()> {
     head.sha256 = row.sha256()?;
     Ok(())
 }
-pub(crate) struct Installation {
-    rows: Option<PreparedRows>,
-    writes: Vec<WriteOp>,
-    pub(crate) view: View,
-    // Last: selection-write buffers retire before the stage's descriptor credit.
-    staging: Option<kasumi_store::NamespaceStage>,
-}
-impl Installation {
-    pub(crate) fn stage(&self) -> Result<()> {
-        if let Some(rows) = &self.rows {
-            rows.stage(self.staging.as_ref().context("namespace stage absent")?)?;
-        }
-        Ok(())
-    }
-    pub(crate) fn writes(&self) -> &[WriteOp] {
-        &self.writes
-    }
-}
+pub(crate) type Installation = crate::namespace_installation::Installation<View>;
 
 pub(crate) struct Pending {
     sessions: ControlBackupSessions,

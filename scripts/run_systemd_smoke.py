@@ -3,15 +3,14 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import socket
-import ssl
 import sys
 import time
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 if __name__ == "__main__":
@@ -22,6 +21,11 @@ if __name__ == "__main__":
         raise SystemExit("systemd smoke requires source-only Python imports")
     sys.path.insert(0, str(scripts))
 
+import probe_tls
+if __name__ == "__main__" and sys.argv[1:3] == ["helper", "tls"]:
+    probe_tls.initialize()
+
+import hashlib
 import domain_run
 from domain_run import require
 import process_ha_topology as topology
@@ -31,7 +35,7 @@ import verify_release_acceptance as acceptance
 
 KIND = "systemd-smoke"
 RUNNER = "scripts/run_systemd_smoke.py"
-MODULES = ("scripts/systemd_evidence.py",)
+MODULES = ("scripts/systemd_evidence.py", "scripts/probe_tls.py")
 
 
 def ports(role, config):
@@ -60,7 +64,7 @@ def tls_probe(role, config, profile):
     cfg, client = owned.read(Path(config)), owned.read(Path(profile))
     leaf = topology.certificate(cfg["admin" if role == "data" else "native"]["tls"]["certificate"])["leaf_sha256"]
     host, port = trust(role, cfg, client, leaf)
-    context = ssl.create_default_context(cafile=client["server_ca"])
+    context = probe_tls.client(client["server_ca"])
     identity = client["identity"]
     context.load_cert_chain(identity["certificate"], identity["private_key"])
     with socket.create_connection((host,port), timeout=10) as connection, context.wrap_socket(connection,server_hostname=host) as secured:
@@ -94,13 +98,16 @@ def package_inputs(package, artifacts, binaries):
 def cmd_map(tools, root, plan):
     systemctl = [tools["systemctl"], "--system", "--no-pager"]
     helper = [tools["python"], "-I","-B","-S",str(Path(tools["source"]) / RUNNER),"helper"]
-    units = [sd.unit(role) for role in sd.ROLES]
-    return {"manager":systemctl,"helper":helper,"units":units,
+    return {"manager":systemctl,"helper":helper,
             "preflight":[*systemctl,"list-unit-files","--type=service","--full","--no-legend"],
             "transient":[*systemctl,"list-units","--all","--type=service","--full","--plain","--no-legend"],
             "reload":[*systemctl,"daemon-reload"],
-            "lint":[tools["systemd-analyze"],"verify",*[str(sd.UNIT_ROOT / u) for u in units]],
-            "configuration-request":str(Path(root) / "configuration.json")}
+            "lint":[tools["systemd-analyze"],"verify",*(str(sd.UNIT_ROOT / sd.unit(r)) for r in sd.ROLES)],
+            "ready":{"data":[tools["kasumictl"],"--profile",plan["data_client"],"ready"],
+                     "authority":[tools["kasumictl"],"--config",plan["authority_client"],
+                                  "authority-maintenance",str(Path(root) / "configuration.json")]},
+            "tls":{role:[*helper,"tls",role,config,plan[role+"_client"]]
+                   for role,(_,_,config) in sd.ROLES.items()}}
 
 
 def require_units_absent(listing):
@@ -124,24 +131,21 @@ def check_config_command(tools, role):
             sd.program(role), "check-config", config]
 
 
-def journal_command(tools, role, invocation):
+def journal_fields(role, invocation):
     # SD_MESSAGE_UNIT_SUCCESS, emitted by systemd PID 1 after deactivation.
-    return [tools["journalctl"],"--boot","--no-pager","--output=json","_PID=1","UNIT="+sd.unit(role),
-            "INVOCATION_ID="+invocation,"MESSAGE_ID=7ad2d189f7e94e70a38c781354912448"]
+    return {"_PID":"1", "UNIT":sd.unit(role), "INVOCATION_ID":invocation,
+            "MESSAGE_ID":"7ad2d189f7e94e70a38c781354912448"}
+
+
+def journal_command(tools, role, invocation):
+    return [tools["journalctl"],"--boot","--no-pager","--output=json",
+            *(f"{key}={value}" for key,value in journal_fields(role, invocation).items())]
 
 
 def completed(text, role, invocation):
     records = [json.loads(row) for row in text.splitlines()]
-    require(len(records) == 1 and records[0].get("_PID") == "1" and records[0].get("UNIT") == sd.unit(role)
-            and records[0].get("INVOCATION_ID") == invocation
-            and records[0].get("MESSAGE_ID") == "7ad2d189f7e94e70a38c781354912448",
+    require(len(records) == 1 and all(records[0].get(k) == v for k,v in journal_fields(role, invocation).items()),
             "PID 1 did not record successful deactivation of that exact service invocation")
-
-
-def native_command(tools, plan, c, role):
-    if role == "data":
-        return [tools["kasumictl"],"--profile",plan["data_client"],"ready"]
-    return [tools["kasumictl"],"--config",plan["authority_client"],"authority-maintenance",c["configuration-request"]]
 
 
 def read_tools(run):
@@ -157,14 +161,23 @@ def read_tools(run):
     return paths
 
 
-def status_probes(run, role, generation, cfg, client, c, tools, plan, details):
-    command = native_command(tools,plan,c,role)
+class Invocation(NamedTuple):
+    id: str
+    birth: tuple[int, int]
+    cgroup: str
+    sample: dict
+
+    def gone_command(self, c):
+        return [*c["helper"], "gone", *map(str, self.birth), self.cgroup]
+
+
+def status_probes(run, role, generation, cfg, c, details):
     key = f"{role}-{generation}"
-    details["polls"][key] = []
+    polls = details["polls"][key] = []
     for i in range(120):
         step = f"{key}-ready-{i:03d}"
-        item = owned.run_owned(run.output,step,command,str(run.source),run.environment,60)
-        details["polls"][key].append(item["receipt"])
+        item = owned.run_owned(run.output,step,c["ready"][role],str(run.source),run.environment,60)
+        polls.append(item["receipt"])
         run.save()
         receipt = owned.read(owned.check_ref(run.output,item["receipt"]))
         if receipt["exit_code"] == 0:
@@ -174,13 +187,11 @@ def status_probes(run, role, generation, cfg, client, c, tools, plan, details):
     else:
         raise ValueError("systemd service never reached authenticated readiness: " + key)
     show = sd.properties(run.command(key+"-show",manager_command(c,role,"show"),60).read_text())
-    executable = sd.ROLES[role][0]
-    proc = owned.read(run.command(key+"-proc",[*c["helper"],"proc",role,show["MainPID"],
-            *map(str,ports(role,cfg))],60))
-    identity = sd.active(role,show,proc,run.report["binaries"][executable],ports(role,cfg))
-    run.command(key+"-tls",[*c["helper"],"tls",role,sd.ROLES[role][2],plan[role+"_client"]],60,
-                scenario=("start-"+role) if generation == 1 else "restart")
-    return identity,show,proc
+    listeners = ports(role,cfg)
+    proc = owned.read(run.command(key+"-proc",[*c["helper"],"proc",role,show["MainPID"],*map(str,listeners)],60))
+    invocation, birth = sd.active(role,show,proc,run.report["binaries"][sd.ROLES[role][0]],listeners)
+    run.command(key+"-tls",c["tls"][role],60,scenario="start-"+role if generation == 1 else "restart")
+    return Invocation(invocation, birth, show["ControlGroup"], proc)
 
 
 def execute(run, pack, units, plan_file):
@@ -195,23 +206,23 @@ def execute(run, pack, units, plan_file):
     plan = owned.read(run.configuration("systemd-plan",plan_file))
     owned.exact(plan,{"schema","data_client","authority_client"},"systemd smoke plan")
     require(plan["schema"] == "kasumi-systemd-smoke-v1","unsupported systemd smoke plan")
-    configs, clients = {}, {}
+    configs = {}
     for role,(exe,_,conf) in sd.ROLES.items():
         configs[role] = owned.read(run.configuration(role+"-config",conf))
-        clients[role] = owned.read(run.configuration(role+"-client",plan[role+"_client"]))
+        client = owned.read(run.configuration(role+"-client",plan[role+"_client"]))
         cert = Path(configs[role]["admin" if role == "data" else "native"]["tls"]["certificate"])
         details["certificates"][role] = owned.retain(run.output,cert)
-        trust(role,configs[role],clients[role],topology.certificate(cert)["leaf_sha256"])
+        trust(role,configs[role],client,topology.certificate(cert)["leaf_sha256"])
         require(owned.sha256(Path(sd.program(role))) == run.report["binaries"][exe],
                 "installed service executable differs from functional candidate")
     require(owned.sha256(Path(tools["kasumictl"])) == run.report["binaries"]["kasumictl"],"installed operator executable differs")
     details["artifacts"] = {"package:"+target:owned.sha256(pack), **{"systemd-"+k:owned.sha256(v) for k,v in units.items()}}
     package_inputs(pack,details["artifacts"],run.report["binaries"])
-    exercise_units(run, units, configs, clients, tools, plan, details)
+    exercise_units(run, units, configs, tools, plan, details)
     run.passed(details)
 
 
-def exercise_units(run, units, configs, clients, tools, plan, details):
+def exercise_units(run, units, configs, tools, plan, details):
     q = run.output / "configuration.json"
     domain_run.durable_json(q,{"kind":"configuration"})
     c = cmd_map(tools,run.output,plan)
@@ -235,27 +246,26 @@ def exercise_units(run, units, configs, clients, tools, plan, details):
                 run.command("check-config-"+role,check_config_command(tools,role),180)
                 active.add(role)
                 run.command("start-"+role,manager_command(c,role,"start"),180)
-                previous[role] = status_probes(run,role,1,configs[role],clients[role],c,tools,plan,details)
+                previous[role] = status_probes(run,role,1,configs[role],c,details)
             for role in sd.ROLES:
-                prior,old,proc = previous[role]
+                prior = previous[role]
                 run.command("restart-"+role,manager_command(c,role,"restart"),600)
-                current = status_probes(run,role,2,configs[role],clients[role],c,tools,plan,details)
-                require(current[0][0] != prior[0] and current[0][1] != prior[1],"restart reused the original invocation")
-                displaced = owned.read(run.command("replaced-"+role,[*c["helper"],"gone",str(prior[1][0]),str(prior[1][1]),old["ControlGroup"]],60,scenario="restart"))
-                require(current[0][1][0] in displaced["processes"], "replacement is outside the original service cgroup")
-                journal = run.command("restart-journal-"+role,journal_command(tools,role,prior[0]),60,scenario="restart")
-                completed(journal.read_text(),role,prior[0])
+                current = status_probes(run,role,2,configs[role],c,details)
+                require(current.id != prior.id and current.birth != prior.birth, "restart reused the original invocation")
+                displaced = owned.read(run.command("replaced-"+role,prior.gone_command(c),60,scenario="restart"))
+                require(current.birth[0] in displaced["processes"], "replacement is outside the original service cgroup")
+                journal = run.command("restart-journal-"+role,journal_command(tools,role,prior.id),60,scenario="restart")
+                completed(journal.read_text(),role,prior.id)
                 previous[role] = current
             for role in reversed(sd.ROLES):
-                identity,show,proc = previous[role]
+                current = previous[role]
                 with sd.hold_unit(role):
                     run.command("stop-"+role,manager_command(c,role,"stop"),600)
                     after = sd.properties(run.command("stopped-"+role,manager_command(c,role,"show"),60).read_text())
-                dead = owned.read(run.command("drained-"+role,[*c["helper"],"gone",str(identity[1][0]),str(identity[1][1]),show["ControlGroup"]],
-                                              60,scenario="clean-stop"))
-                sd.stopped(role,after,dead,proc)
-                journal = run.command("stop-journal-"+role,journal_command(tools,role,identity[0]),60,scenario="clean-stop")
-                completed(journal.read_text(),role,identity[0])
+                dead = owned.read(run.command("drained-"+role,current.gone_command(c),60,scenario="clean-stop"))
+                sd.stopped(role,after,dead,current.sample)
+                journal = run.command("stop-journal-"+role,journal_command(tools,role,current.id),60,scenario="clean-stop")
+                completed(journal.read_text(),role,current.id)
                 active.remove(role)
         finally:
             # Stop every start that this attempt requested, even when the named
@@ -345,48 +355,47 @@ def verify_domain(root, domain, files, configs, artifacts, candidates):
         pin = topology.certificate(owned.check_ref(custody,details["certificates"][role]))["leaf_sha256"]
         host,port = trust(role,cfg,cli,pin)
         key = f"{role}-{gen}"
-        native = native_command(tools,plan,c,role)
         polls = details["polls"][key]
         require(1 <= len(polls) <= 120,"missing authenticated readiness probe")
         for n,item in enumerate(polls):
             p = owned.check_ref(custody,item)
             original = owned.read(p)
-            require(p == custody / f"{key}-ready-{n:03d}" / "process.json" and original["command"] == native
+            require(p == custody / f"{key}-ready-{n:03d}" / "process.json" and original["command"] == c["ready"][role]
                     and original["executable"]["sha256"] == domain["binaries"]["kasumictl"]
                     and (original["exit_code"] == 0) == (n == len(polls)-1), "startup probe substituted or a success skipped")
         probe_result(role,cfg,owned.read(owned.check_ref(custody,original["stdout"])))
         show = sd.properties(raw(key+"-show",manager_command(c,role,"show")))
-        proc = value(key+"-proc",[*c["helper"],"proc",role,show["MainPID"],*map(str,ports(role,cfg))])
-        identity = sd.active(role,show,proc,domain["binaries"][sd.ROLES[role][0]],ports(role,cfg))
-        tls = value(key+"-tls",[*c["helper"],"tls",role,sd.ROLES[role][2],plan[role+"_client"]],
-                    scenario="start-"+role if gen == 1 else "restart")
+        listeners = ports(role,cfg)
+        proc = value(key+"-proc",[*c["helper"],"proc",role,show["MainPID"],*map(str,listeners)])
+        invocation, birth = sd.active(role,show,proc,domain["binaries"][sd.ROLES[role][0]],listeners)
+        tls = value(key+"-tls",c["tls"][role],scenario="start-"+role if gen == 1 else "restart")
         require(tls["leaf_sha256"] == pin and tls["port"] == port and tls["host"] == host
-                and tls["version"] in {"TLSv1.2","TLSv1.3"}, "live TLS endpoint does not match the installed daemon")
-        return identity,show,proc
+                and tls["version"] == "TLSv1.3", "live TLS endpoint does not match the installed daemon")
+        return Invocation(invocation, birth, show["ControlGroup"], proc)
     prev = {}
     for role in sd.ROLES:
         raw("check-config-"+role,check_config_command(tools,role))
         raw("start-"+role,manager_command(c,role,"start"))
         prev[role] = generation(role,1)
     for role in sd.ROLES:
-        prior,old,proc = prev[role]
+        prior = prev[role]
         raw("restart-"+role,manager_command(c,role,"restart"))
         current = generation(role,2)
-        require(prior[0] != current[0][0] and prior[1] != current[0][1],"no new systemd invocation or actual process generation")
-        gone = value("replaced-"+role,[*c["helper"],"gone",str(prior[1][0]),str(prior[1][1]),old["ControlGroup"]],scenario="restart")
-        require((gone["original_pid"],gone["original_birth"]) == prior[1] and gone["cgroup"] == old["ControlGroup"]
-                and (gone["observed_stat"] is None or sd.birth(gone["observed_stat"]) != prior[1])
-                and current[0][1][0] in gone["processes"], "old daemon survived or replacement is outside its unit")
-        completed(raw("restart-journal-"+role,journal_command(tools,role,prior[0]),scenario="restart"),role,prior[0])
+        require(current.id != prior.id and current.birth != prior.birth, "no new systemd invocation or actual process generation")
+        gone = value("replaced-"+role,prior.gone_command(c),scenario="restart")
+        require((gone["original_pid"],gone["original_birth"]) == prior.birth and gone["cgroup"] == prior.cgroup
+                and (gone["observed_stat"] is None or sd.birth(gone["observed_stat"]) != prior.birth)
+                and current.birth[0] in gone["processes"], "old daemon survived or replacement is outside its unit")
+        completed(raw("restart-journal-"+role,journal_command(tools,role,prior.id),scenario="restart"),role,prior.id)
         prev[role] = current
     for role in reversed(sd.ROLES):
-        identity,show,proc = prev[role]
+        current = prev[role]
         raw("stop-"+role,manager_command(c,role,"stop"))
         after = sd.properties(raw("stopped-"+role,manager_command(c,role,"show")))
-        dead = value("drained-"+role,[*c["helper"],"gone",str(identity[1][0]),str(identity[1][1]),show["ControlGroup"]],scenario="clean-stop")
-        require(dead["cgroup"] == show["ControlGroup"], "checked a different service cgroup after stop")
-        sd.stopped(role,after,dead,proc)
-        completed(raw("stop-journal-"+role,journal_command(tools,role,identity[0]),scenario="clean-stop"),role,identity[0])
+        dead = value("drained-"+role,current.gone_command(c),scenario="clean-stop")
+        require(dead["cgroup"] == current.cgroup, "checked a different service cgroup after stop")
+        sd.stopped(role,after,dead,current.sample)
+        completed(raw("stop-journal-"+role,journal_command(tools,role,current.id),scenario="clean-stop"),role,current.id)
     for role in reversed(sd.ROLES):
         created = details["installed"][role]
         require(value("unlink-"+role,[*c["helper"],"unlink",role,json.dumps(created,sort_keys=True)]) == {"removed":created},

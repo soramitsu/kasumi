@@ -1,0 +1,107 @@
+diff -ru tree/crates/kasumi-query/src/allocation.rs trace/crates/kasumi-query/src/allocation.rs
+--- tree/crates/kasumi-query/src/allocation.rs	2026-12-19 20:29:21
++++ trace/crates/kasumi-query/src/allocation.rs	2026-12-24 10:58:35
+@@ -194,6 +194,7 @@
+ /// this helper fails closed for them. Escapes only shorten a token, so the
+ /// maximum 1024-byte input also bounds the stack buffer for any decoded token.
+ pub(crate) fn pointer<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
++    crate::cancellation::trace::push(b'F', crate::cancellation::trace::text(path));
+     if path.len() > 1024 {
+         return None;
+     }
+diff -ru tree/crates/kasumi-query/src/cancellation.rs trace/crates/kasumi-query/src/cancellation.rs
+--- tree/crates/kasumi-query/src/cancellation.rs	2026-12-24 05:59:25
++++ trace/crates/kasumi-query/src/cancellation.rs	2026-12-24 10:58:35
+@@ -29,6 +29,7 @@
+         self.0.cancelled.store(true, Ordering::Release);
+     }
+     pub fn is_cancelled(&self) -> bool {
++        trace::check(Arc::as_ptr(&self.0) as usize, self);
+         self.0.cancelled.load(Ordering::Acquire)
+     }
+     pub fn check(&self) -> Result<()> {
+@@ -269,5 +270,72 @@
+             "{} comparisons",
+             count.get()
+         );
++    }
++}
++
++/// Instrumentation of the independent check: not part of the crate.
++pub mod trace {
++    use super::QueryCancellation;
++    use std::cell::{Cell, RefCell};
++    use std::sync::Arc;
++    thread_local! {
++        pub static ON: Cell<bool> = const { Cell::new(false) };
++        pub static LOG: RefCell<Vec<(u8, u64)>> = const { RefCell::new(Vec::new()) };
++        static TOKEN: Cell<usize> = const { Cell::new(0) };
++        static LEFT: Cell<usize> = const { Cell::new(usize::MAX) };
++        pub static OTHER: Cell<u64> = const { Cell::new(0) };
++        pub static CLOCK: Cell<bool> = const { Cell::new(false) };
++        static LAST: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
++        pub static GAP: Cell<(u64, usize)> = const { Cell::new((0, 0)) };
++        pub static CHECKS: Cell<usize> = const { Cell::new(0) };
++    }
++    pub fn start(token: &QueryCancellation, left: usize, clock: bool) {
++        LOG.with_borrow_mut(Vec::clear);
++        TOKEN.set(Arc::as_ptr(&token.0) as usize);
++        LEFT.set(left);
++        OTHER.set(0);
++        CHECKS.set(0);
++        CLOCK.set(clock);
++        LAST.set(None);
++        GAP.set((0, 0));
++        ON.set(!clock);
++    }
++    pub fn stop() {
++        ON.set(false);
++        CLOCK.set(false);
++        TOKEN.set(0);
++    }
++    pub fn push(kind: u8, value: u64) {
++        if ON.get() {
++            LOG.with_borrow_mut(|log| log.push((kind, value)));
++        }
++    }
++    pub fn check(pointer: usize, token: &QueryCancellation) {
++        if TOKEN.get() == 0 {
++            return;
++        }
++        if TOKEN.get() != pointer {
++            OTHER.set(OTHER.get() + 1);
++            return;
++        }
++        let n = CHECKS.get();
++        CHECKS.set(n + 1);
++        if CLOCK.get() {
++            let now = std::time::Instant::now();
++            if let Some(last) = LAST.get() {
++                let gap = now.duration_since(last).as_nanos() as u64;
++                if gap > GAP.get().0 {
++                    GAP.set((gap, n));
++                }
++            }
++            LAST.set(Some(std::time::Instant::now()));
++        }
++        push(b'C', 0);
++        if n == LEFT.get() {
++            token.cancel();
++        }
++    }
++    pub fn text(text: &str) -> u64 {
++        text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+     }
+ }
+diff -ru tree/crates/kasumi-query/src/lib.rs trace/crates/kasumi-query/src/lib.rs
+--- tree/crates/kasumi-query/src/lib.rs	2026-12-24 10:24:43
++++ trace/crates/kasumi-query/src/lib.rs	2026-12-24 10:58:35
+@@ -37,7 +37,7 @@
+ pub use document_source::{
+     DocumentSource, Header, ReadFailure, ReadResult, Record, RecordKind, SourceIdentity,
+ };
+-mod cancellation;
++pub mod cancellation;
+ pub use cancellation::QueryCancellation;
+ mod workspace;
+ pub use workspace::{QueryMemory, QueryWorkspace, query_workspace_estimate};

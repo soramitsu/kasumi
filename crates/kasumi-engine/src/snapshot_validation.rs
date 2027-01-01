@@ -155,32 +155,59 @@ impl ValidatedApplicationSnapshot {
                 .context("restored history catalog size overflow")?;
             Ok(())
         })?;
-        let image = SnapshotImage::capture(
-            self.image().disk(),
-            crate::target_resolution::snapshot_limit(&self.header)?,
-            |writer| {
+        let limit = crate::target_resolution::snapshot_limit(&self.header)?;
+        let rewrite = |mut record: Record| -> anyhow::Result<Record> {
+            match &mut record {
+                Record::Header(header) => {
+                    header.history_archive_bytes = usize::try_from(history_bytes)?
+                }
+                Record::Archive(_, archive) => {
+                    Arc::make_mut(archive).storage_destination = alias.to_owned();
+                    Arc::make_mut(archive).storage_backup_session = Some(backup_id);
+                }
+                _ => {}
+            }
+            Ok(record)
+        };
+        let image = if self.image().is_replay() {
+            // The validated point index already certifies every class.
+            // Keep document offsets independent of changed catalog lengths.
+            let source = VerifiedRecords {
+                image: self.image().clone(),
+                summary: self.index.summary(),
+            };
+            let mut assembly = kasumi_store::SnapshotAssembly::new(self.image().disk(), limit)?;
+            let original = std::cell::RefCell::new(&mut check);
+            let check = || (original.borrow_mut())();
+            let mut encoder = crate::snapshot_codec::Encoder::assembly(&mut assembly, &check)?;
+            for kind in 0..crate::snapshot_codec::RECORD_KINDS {
+                check()?;
+                if matches!(kind, 3 | 10) {
+                    encoder.verified_documents(&source, kind)?;
+                } else {
+                    self.index.visit(kind, |record| {
+                        check()?;
+                        encoder.record(rewrite(record)?)
+                    })?;
+                }
+            }
+            check()?;
+            encoder.finish()?;
+            assembly.finish()?
+        } else {
+            SnapshotImage::capture(self.image().disk(), limit, |writer| {
                 let mut encoder = crate::snapshot_codec::Encoder::new(writer)?;
                 crate::snapshot_codec::visit::<anyhow::Error>(
                     &mut self.image().reader(),
-                    |_, mut record| {
+                    |_, record| {
                         check()?;
-                        match &mut record {
-                            Record::Header(header) => {
-                                header.history_archive_bytes = usize::try_from(history_bytes)?
-                            }
-                            Record::Archive(_, archive) => {
-                                Arc::make_mut(archive).storage_destination = alias.to_owned();
-                                Arc::make_mut(archive).storage_backup_session = Some(backup_id);
-                            }
-                            _ => {}
-                        }
-                        encoder.record(record)
+                        encoder.record(rewrite(record)?)
                     },
                 )?;
                 check()?;
                 encoder.finish()
-            },
-        )?;
+            })?
+        };
         // The old image/index are released before constructing the replacement
         // point index. No logical tenant is materialized for relocation.
         drop(self);
@@ -236,12 +263,6 @@ impl ValidatedApplicationSnapshot {
             _ => anyhow::bail!("snapshot archived reference absent"),
         }
     }
-    fn archive(&self, id: &str) -> anyhow::Result<Arc<RetainedHistoryArchive>> {
-        match self.index.get(11, id, "")? {
-            Some(Record::Archive(_, archive)) => Ok(archive),
-            _ => anyhow::bail!("snapshot history archive absent"),
-        }
-    }
     fn stage(&self, id: &str) -> anyhow::Result<StagedTransaction> {
         match self.index.get(6, id, "")? {
             Some(Record::Stage(_, stage)) => Ok(stage),
@@ -268,6 +289,14 @@ impl ValidatedApplicationSnapshot {
         let Some(ordinal) = get::<u64>(&self.lineage, &(kind, incarnation))? else {
             return Ok(None);
         };
+        // Audit authorization runs on the async owner. For a replayed
+        // image, read the validated link from encrypted local scratch so
+        // this task never has to wait on its own backup-object reader.
+        if self.image().is_replay() {
+            return Ok(Some(
+                get(&self.lineage, &("link", ordinal))?.context("replay lineage link absent")?,
+            ));
+        }
         match self.index.get(1, &format!("{ordinal:020}"), "")? {
             Some(Record::Lineage(_, link)) => Ok(Some(link)),
             _ => anyhow::bail!("snapshot indexed lineage absent"),
@@ -399,6 +428,9 @@ impl ValidatedApplicationSnapshot {
                 &("lineage-target", &link.target_incarnation),
                 &ordinal,
             )?;
+            if self.image().is_replay() {
+                insert(&self.lineage, &("link", ordinal), &link)?;
+            }
             bytes = bytes
                 .checked_add(encoded_len(&link)? as u64)
                 .and_then(|n| n.checked_add(u64::from(ordinal != 0)))
@@ -572,18 +604,25 @@ impl ValidatedApplicationSnapshot {
                 && self.index.count(8)? <= h.limits.atomic.max_active_transactions as u64,
             "staged transaction quota exceeded"
         );
+        // Chunks of one stage are adjacent, so read their parent only once.
+        let mut parent: Option<(String, StagedTransaction)> = None;
         self.index.visit(7, |record| {
             check()?;
             let Record::StageChunk(key, ordinal, chunk) = record else {
                 unreachable!()
             };
-            let stage = self.stage(&key)?;
+            if parent.as_ref().is_none_or(|(id, _)| id != &key) {
+                drop(parent.take());
+                parent = Some((key.clone(), self.stage(&key)?));
+            }
+            let (_, stage) = parent.as_ref().context("snapshot staged identity absent")?;
             let accumulator = ("stage", &key);
             let mut counts =
                 get::<staging::SnapshotChunks>(&self.lineage, &accumulator)?.unwrap_or_default();
-            counts.add(ordinal, &chunk, &stage, &h.limits)?;
+            counts.add(ordinal, &chunk, stage, &h.limits)?;
             set(&self.lineage, &accumulator, &counts)
         })?;
+        drop(parent);
         let mut active = 0u64;
         let mut reserved = 0u64;
         let mut permanent_bytes = h.staged_terminal_head.encoded_bytes;
@@ -606,7 +645,7 @@ impl ValidatedApplicationSnapshot {
                 .checked_add(charge.1)
                 .context("staged terminal reserve overflow")?;
             ensure!(
-                uploading == self.index.get(8, &key, "")?.is_some(),
+                uploading == self.index.contains(8, &key, "")?,
                 "staged active index differs"
             );
             if uploading {
@@ -638,7 +677,7 @@ impl ValidatedApplicationSnapshot {
                 self.staging_lineage(&row.stage.scope.incarnation, Some(&row.applied.incarnation))?;
             row.validate(&proof_state)?;
             ensure!(
-                self.index.get(6, &row.key, "")?.is_none(),
+                !self.index.contains(6, &row.key, "")?,
                 "identity is both uploading and terminal"
             );
             insert(&self.lineage, &("terminal-key", &row.key), &row.ordinal)?;
@@ -705,79 +744,110 @@ impl ValidatedApplicationSnapshot {
         let mut total = Counts::default();
         let mut identities = PendingIndex::new(&self.lineage);
         let mut last_collection = None;
-        self.index.visit(9, |record| {
-            check()?;
-            let Record::Change(sequence, commit) = record else {
-                unreachable!()
-            };
-            // The structural index proves the span for this parent. Keep only
-            // its counters while checking the original records, including
-            // uniqueness across encrypted scratch transaction boundaries.
-            let mut count = Counts::default();
-            for item in self.index.cursor(10, Some(&format!("{sequence:020}")))? {
-                check()?;
-                let Record::ChangeItem(_, _, record) = item? else {
+        // Commits and their items occupy separate spans, and a replayed image
+        // keeps a single chunk. Read a bounded group of commit headers before
+        // any of its items so that the two spans do not evict each other.
+        let capacity = usize::try_from(self.index.count(9)?.min(FEED_GROUP as u64))?;
+        let _charge = (capacity > 0)
+            .then(|| {
+                self.image()
+                    .disk()
+                    .memory()
+                    .clone()
+                    .reserve_installed((capacity * std::mem::size_of::<FeedCommit>()) as u64)
+            })
+            .transpose()?;
+        let mut group = Vec::with_capacity(capacity);
+        let mut commits = self.index.cursor(9, None)?;
+        loop {
+            group.clear();
+            for record in commits.by_ref().take(FEED_GROUP) {
+                let Record::Change(sequence, commit) = record? else {
                     unreachable!()
                 };
-                validate_name(&record.collection)?;
-                validate_name(&record.id)?;
-                if last_collection.as_ref() != Some(&record.collection) {
+                check()?;
+                group.push(FeedCommit {
+                    sequence,
+                    first_sequence: commit.first_sequence,
+                    revision: commit.revision,
+                    record_bytes: commit.record_bytes as u64,
+                    entry_bytes: crate::change_feed_state::entry_bytes(sequence, &commit)? as u64,
+                });
+            }
+            if group.is_empty() {
+                break;
+            }
+            for commit in &group {
+                check()?;
+                let sequence = commit.sequence;
+                // The structural index proves the span for this parent. Keep only
+                // its counters while checking the original records, including
+                // uniqueness across encrypted scratch transaction boundaries.
+                let mut count = Counts::default();
+                for item in self.index.cursor(10, Some(&format!("{sequence:020}")))? {
+                    let Record::ChangeItem(_, _, record) = item? else {
+                        unreachable!()
+                    };
+                    check()?;
+                    validate_name(&record.collection)?;
+                    validate_name(&record.id)?;
+                    if last_collection.as_ref() != Some(&record.collection) {
+                        ensure!(
+                            self.index.contains(2, &record.collection, "")?,
+                            "change record collection is missing"
+                        );
+                        last_collection = Some(record.collection.clone());
+                    }
                     ensure!(
-                        self.index.get(2, &record.collection, "")?.is_some(),
-                        "change record collection is missing"
+                        record.document.as_ref().is_none_or(
+                            |doc| doc.id == record.id && doc.version == commit.revision
+                        ),
+                        "invalid retained change record"
                     );
-                    last_collection = Some(record.collection.clone());
+                    identities.insert(
+                        &serde_json::to_vec(&(
+                            "change-identity",
+                            sequence,
+                            &record.collection,
+                            &record.id,
+                        ))?,
+                        &[],
+                        check,
+                    )?;
+                    count.add(encoded_len(&record)? as u64)?;
                 }
                 ensure!(
-                    record
-                        .document
-                        .as_ref()
-                        .is_none_or(|doc| doc.id == record.id && doc.version == commit.revision),
-                    "invalid retained change record"
+                    expected.is_none_or(|v| v == sequence)
+                        && commit.first_sequence == sequence
+                        && count.count > 0
+                        && commit.revision > revision
+                        && commit.revision <= h.revision,
+                    "change feed sequence or revision differs"
                 );
-                identities.insert(
-                    &serde_json::to_vec(&(
-                        "change-identity",
-                        sequence,
-                        &record.collection,
-                        &record.id,
-                    ))?,
-                    &[],
-                    check,
-                )?;
-                count.add(encoded_len(&record)? as u64)?;
-            }
-            ensure!(
-                expected.is_none_or(|v| v == sequence)
-                    && commit.first_sequence == sequence
-                    && count.count > 0
-                    && commit.revision > revision
-                    && commit.revision <= h.revision,
-                "change feed sequence or revision differs"
-            );
-            ensure!(
-                count.bytes == commit.record_bytes as u64,
-                "change record accounting mismatch"
-            );
-            expected = Some(
-                sequence
+                ensure!(
+                    count.bytes == commit.record_bytes,
+                    "change record accounting mismatch"
+                );
+                expected = Some(
+                    sequence
+                        .checked_add(count.count)
+                        .context("change sequence overflow")?,
+                );
+                revision = commit.revision;
+                let bytes = commit
+                    .entry_bytes
+                    .checked_add(count.count - 1)
+                    .context("change commit byte overflow")?;
+                total.count = total
+                    .count
                     .checked_add(count.count)
-                    .context("change sequence overflow")?,
-            );
-            revision = commit.revision;
-            let bytes = (crate::change_feed_state::entry_bytes(sequence, &commit)? as u64)
-                .checked_add(count.count - 1)
-                .context("change commit byte overflow")?;
-            total.count = total
-                .count
-                .checked_add(count.count)
-                .context("change event count overflow")?;
-            total.bytes = total
-                .bytes
-                .checked_add(bytes)
-                .context("change feed bytes overflow")?;
-            Ok(())
-        })?;
+                    .context("change event count overflow")?;
+                total.bytes = total
+                    .bytes
+                    .checked_add(bytes)
+                    .context("change feed bytes overflow")?;
+            }
+        }
         identities.flush(check)?;
         ensure!(
             expected.unwrap_or(feed.next_sequence) == feed.next_sequence
@@ -797,85 +867,11 @@ impl ValidatedApplicationSnapshot {
             self.index.count(11)? <= h.limits.history.max_archive_segments as u64,
             "archive catalog exceeds quota"
         );
-        self.index.visit(4, |record| {
-            check()?;
-            let Record::Archived(name, id, reference) = record else {
-                unreachable!()
-            };
-            let collection = self.collection(&name)?;
-            ensure!(
-                collection.definition.retention_class
-                    == CollectionRetentionClass::ArchivableHistory
-                    && collection.definition.write_mode == CollectionWriteMode::AppendOnly
-                    && collection
-                        .definition
-                        .indexes
-                        .iter()
-                        .all(|index| index.text.is_none()),
-                "ineligible collection has archived history"
-            );
-            validate_name(&id)?;
-            validate_sha256(&reference.document_sha256)?;
-            let archive = self.archive(&reference.archive_id)?;
-            let descriptor = archive
-                .manifest
-                .chunks
-                .get(reference.chunk_index)
-                .context("archived identity has no chunk")?;
-            ensure!(
-                archive.manifest.collection == name
-                    && reference.version <= archive.manifest.cutoff_revision
-                    && reference.version <= collection.data_epoch
-                    && self.index.get(3, &name, &id)?.is_none()
-                    && id >= descriptor.first_id
-                    && id <= descriptor.last_id
-                    && reference.document_bytes > 0
-                    && reference.document_bytes <= (1 << 20) + 4096
-                    && reference.indexed_fields.keys().all(|field| collection
-                        .definition
-                        .indexes
-                        .iter()
-                        .flat_map(|index| &index.fields)
-                        .any(|f| &f.path == field)),
-                "invalid archived identity or index metadata"
-            );
-            let key = ("archived", &name);
-            let mut bytes = get::<u64>(&self.lineage, &key)?.unwrap_or_default();
-            bytes = bytes
-                .checked_add(history::metadata_entry(&id, &reference)? as u64)
-                .context("archive metadata overflow")?;
-            set(&self.lineage, &key, &bytes)?;
-            let key = (
-                "archive-chunk",
-                &reference.archive_id,
-                reference.chunk_index,
-            );
-            let mut counts = get::<Interval>(&self.lineage, &key)?.unwrap_or_default();
-            counts.count = counts
-                .count
-                .checked_add(1)
-                .context("archive reference count overflow")?;
-            if counts.first.as_ref().is_none_or(|first| &id < first) {
-                counts.first = Some(id.clone());
-            }
-            if counts.last.as_ref().is_none_or(|last| &id > last) {
-                counts.last = Some(id);
-            }
-            set(&self.lineage, &key, &counts)
-        })?;
-        self.index.visit(2, |record| {
-            check()?;
-            let Record::Collection(name, collection) = record else {
-                unreachable!()
-            };
-            ensure!(
-                get::<u64>(&self.lineage, &("archived", name))?.unwrap_or_default()
-                    == collection.archived_document_bytes as u64,
-                "archive reference byte accounting mismatch"
-            );
-            Ok(())
-        })?;
+        // Archived rows may name any archive. Copy the few manifest fields they
+        // are checked against to encrypted scratch before reading the rows, so
+        // no row has to fetch its manifest from the source again.
         let mut bytes = 0u64;
+        let mut chunks = PendingIndex::new(&self.lineage);
         self.index.visit(11, |record| {
             check()?;
             let Record::Archive(id, archive) = record else {
@@ -893,9 +889,125 @@ impl ValidatedApplicationSnapshot {
                 "invalid archive manifest identity"
             );
             for (i, descriptor) in archive.manifest.chunks.iter().enumerate() {
+                chunks.insert(
+                    &serde_json::to_vec(&("archive-chunk", &id, i))?,
+                    &serde_json::to_vec(&ArchiveChunk {
+                        collection: archive.manifest.collection.clone(),
+                        cutoff_revision: archive.manifest.cutoff_revision,
+                        first_id: descriptor.first_id.clone(),
+                        last_id: descriptor.last_id.clone(),
+                    })?,
+                    check,
+                )?;
+            }
+            bytes = bytes
+                .checked_add(history::metadata_entry(&id, &archive)? as u64)
+                .context("archive catalog overflow")?;
+            Ok(())
+        })?;
+        chunks.flush(check)?;
+        ensure!(
+            bytes == h.history_archive_bytes as u64,
+            "archive catalog accounting mismatch"
+        );
+        // Archived IDs are ordered by collection, even when their archives
+        // interleave. Persist one checked total per nonempty collection.
+        let mut current: Option<(String, CollectionState, u64)> = None;
+        self.index.visit(4, |record| {
+            check()?;
+            let Record::Archived(name, id, reference) = record else {
+                unreachable!()
+            };
+            if current.as_ref().is_none_or(|(key, ..)| key != &name) {
+                if let Some((prior, _, total)) = current.take() {
+                    insert(&self.lineage, &("archived", prior), &total)?;
+                }
+                current = Some((name.clone(), self.collection(&name)?, 0));
+            }
+            let (_, collection, total) = current.as_mut().context("snapshot collection absent")?;
+            ensure!(
+                collection.definition.retention_class
+                    == CollectionRetentionClass::ArchivableHistory
+                    && collection.definition.write_mode == CollectionWriteMode::AppendOnly
+                    && collection
+                        .definition
+                        .indexes
+                        .iter()
+                        .all(|index| index.text.is_none()),
+                "ineligible collection has archived history"
+            );
+            validate_name(&id)?;
+            validate_sha256(&reference.document_sha256)?;
+            let chunk_key = (
+                "archive-chunk",
+                &reference.archive_id,
+                reference.chunk_index,
+            );
+            let chunk = get::<ArchiveChunk>(&self.lineage, &chunk_key)?
+                .context("archived identity has no chunk")?;
+            ensure!(
+                chunk.collection == name
+                    && reference.version <= chunk.cutoff_revision
+                    && reference.version <= collection.data_epoch
+                    && !self.index.contains(3, &name, &id)?
+                    && id >= chunk.first_id
+                    && id <= chunk.last_id
+                    && reference.document_bytes > 0
+                    && reference.document_bytes <= (1 << 20) + 4096
+                    && reference.indexed_fields.keys().all(|field| collection
+                        .definition
+                        .indexes
+                        .iter()
+                        .flat_map(|index| &index.fields)
+                        .any(|f| &f.path == field)),
+                "invalid archived identity or index metadata"
+            );
+            *total = total
+                .checked_add(history::metadata_entry(&id, &reference)? as u64)
+                .context("archive metadata overflow")?;
+            let interval_key = (
+                "archive-interval",
+                &reference.archive_id,
+                reference.chunk_index,
+            );
+            let mut counts = get::<Interval>(&self.lineage, &interval_key)?.unwrap_or_default();
+            counts.count = counts
+                .count
+                .checked_add(1)
+                .context("archive reference count overflow")?;
+            if counts.first.as_ref().is_none_or(|first| &id < first) {
+                counts.first = Some(id.clone());
+            }
+            if counts.last.as_ref().is_none_or(|last| &id > last) {
+                counts.last = Some(id);
+            }
+            set(&self.lineage, &interval_key, &counts)
+        })?;
+        if let Some((name, _, total)) = current.take() {
+            check()?;
+            insert(&self.lineage, &("archived", name), &total)?;
+        }
+        self.index.visit(2, |record| {
+            check()?;
+            let Record::Collection(name, collection) = record else {
+                unreachable!()
+            };
+            ensure!(
+                get::<u64>(&self.lineage, &("archived", name))?.unwrap_or_default()
+                    == collection.archived_document_bytes as u64,
+                "archive reference byte accounting mismatch"
+            );
+            Ok(())
+        })?;
+        self.index.visit(11, |record| {
+            check()?;
+            let Record::Archive(id, archive) = record else {
+                unreachable!()
+            };
+            for (i, descriptor) in archive.manifest.chunks.iter().enumerate() {
                 check()?;
-                let counts = get::<Interval>(&self.lineage, &("archive-chunk", &id, i))?
-                    .context("archive manifest has no referenced rows")?;
+                let counts = get::<Interval>(&self.lineage, &("archive-interval", &id, i))?
+                    .unwrap_or_default();
                 ensure!(
                     counts.count == descriptor.document_count as u64
                         && counts.first.as_ref() == Some(&descriptor.first_id)
@@ -903,15 +1015,8 @@ impl ValidatedApplicationSnapshot {
                     "archive referenced interval mismatch"
                 );
             }
-            bytes = bytes
-                .checked_add(history::metadata_entry(&id, &archive)? as u64)
-                .context("archive catalog overflow")?;
             Ok(())
         })?;
-        ensure!(
-            bytes == h.history_archive_bytes as u64,
-            "archive catalog accounting mismatch"
-        );
         Ok(())
     }
     fn validate_permanent(
@@ -1011,22 +1116,32 @@ impl ValidatedApplicationSnapshot {
                 || self.lineage_source(&selected.origin_incarnation)?.is_some(),
             "target terminal prefix origin is outside lineage"
         );
+        // Only the immutable lineage and target are shared by adjacent rows.
+        // Causal state and terminal identities are checked for each row below.
+        let mut origin: Option<(String, Box<TenantState>)> = None;
         self.index.visit(22, |record| {
             check()?;
             let Record::TargetResolution(row) = record else {
                 unreachable!()
             };
             let incarnation = row.record.origin().input.target_incarnation.to_string();
-            let mut state = self.staging_lineage(&incarnation, None)?;
-            let Record::Target(_, target) = self
-                .index
-                .get(17, &incarnation, "")?
-                .context("target terminal origin is absent")?
-            else {
-                unreachable!()
-            };
-            state.target_lifecycle.insert(incarnation.clone(), *target);
-            row.validate(&state)?;
+            if origin.as_ref().is_none_or(|(id, _)| id != &incarnation) {
+                drop(origin.take());
+                let mut state = self.staging_lineage(&incarnation, None)?;
+                let Record::Target(_, target) = self
+                    .index
+                    .get(17, &incarnation, "")?
+                    .context("target terminal origin is absent")?
+                else {
+                    unreachable!()
+                };
+                state.target_lifecycle.insert(incarnation.clone(), *target);
+                origin = Some((incarnation.clone(), Box::new(state)));
+            }
+            let (_, state) = origin
+                .as_ref()
+                .context("target terminal origin is absent")?;
+            row.validate(state)?;
             let mut causal: crate::target_resolution::CausalHead =
                 get(&self.lineage, &("target-terminal-causal", &incarnation))?.unwrap_or_default();
             crate::target_resolution::validate_causal(h, &row, &mut causal, |key| {
@@ -1056,6 +1171,7 @@ impl ValidatedApplicationSnapshot {
             )?;
             Ok(())
         })?;
+        drop(origin);
         ensure!(
             selected == h.target_resolution_head && selected.count == self.index.count(22)?,
             "target terminal snapshot prefix count/root/bytes differ"
@@ -1181,6 +1297,27 @@ fn target_budget_state(
             .insert(state.incarnation.clone(), *target);
     }
     Ok(state)
+}
+
+/// The largest group of commit headers held while their items are read.
+const FEED_GROUP: usize = 16 << 10;
+
+/// The header fields checked against one commit's items.
+struct FeedCommit {
+    sequence: u64,
+    first_sequence: u64,
+    revision: u64,
+    record_bytes: u64,
+    entry_bytes: u64,
+}
+
+/// Immutable manifest fields. Updating an interval never rewrites these strings.
+#[derive(Serialize, Deserialize)]
+struct ArchiveChunk {
+    collection: String,
+    cutoff_revision: u64,
+    first_id: String,
+    last_id: String,
 }
 
 #[derive(Default)]
@@ -1407,6 +1544,314 @@ mod tests {
     ) -> std::result::Result<ValidatedApplicationSnapshot, kasumi_store::ScratchOperationFailure>
     {
         ValidatedApplicationSnapshot::validate(image(disk, state), 128 << 20, || Ok(()))
+    }
+
+    const REPLAY_CHUNK: usize = 64 << 10;
+
+    /// The same bytes behind a source that must fetch every chunk it does not
+    /// currently hold, as a backup too large for local scratch does.
+    fn replayed(
+        disk: &Arc<kasumi_store::ScratchDisk>,
+        image: &SnapshotImage,
+        check: impl Fn() -> anyhow::Result<()> + Send + 'static,
+    ) -> (SnapshotImage, Arc<std::sync::atomic::AtomicU64>) {
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        image.reader().read_to_end(&mut bytes).unwrap();
+        let mut replay =
+            kasumi_store::SnapshotReplay::new(disk, bytes.len() as u64, REPLAY_CHUNK).unwrap();
+        for chunk in bytes.chunks(REPLAY_CHUNK) {
+            replay.push(chunk).unwrap();
+        }
+        let fetches = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let observed = fetches.clone();
+        let replayed = replay
+            .finish(
+                move |index| {
+                    observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let start = usize::try_from(index)? * REPLAY_CHUNK;
+                    let end = bytes.len().min(start + REPLAY_CHUNK);
+                    Ok(zeroize::Zeroizing::new(bytes[start..end].to_vec()))
+                },
+                check,
+            )
+            .unwrap();
+        (replayed, fetches)
+    }
+
+    /// Append-only rows spread in ID order over several archives, so adjacent
+    /// rows always refer to different manifests.
+    fn archived_state(rows: usize, archives: usize) -> TenantState {
+        let mut state = state();
+        let id = |row: usize| format!("row-{row:06}");
+        let mut history = state.collections["rows"].clone();
+        let definition = Arc::make_mut(&mut history.definition);
+        definition.name = "history".into();
+        definition.write_mode = CollectionWriteMode::AppendOnly;
+        definition.retention_class = CollectionRetentionClass::ArchivableHistory;
+        definition.indexes.clear();
+        history.documents = Default::default();
+        for archive in 0..archives {
+            let members: Vec<_> = (archive..rows).step_by(archives).map(id).collect();
+            let archive_id = format!("archive-{archive:03}");
+            state.history_archives.insert(
+                archive_id.clone(),
+                Arc::new(RetainedHistoryArchive {
+                    storage_destination: "archive-store".into(),
+                    storage_backup_session: None,
+                    manifest: HistoryArchiveManifest {
+                        kind: HistoryArchiveKind::HistorySubset,
+                        archive_id: archive_id.clone(),
+                        tenant: state.tenant.clone(),
+                        source_incarnation: state.incarnation.clone(),
+                        collection: "history".into(),
+                        cutoff_revision: 2,
+                        destination: "archive-store".into(),
+                        document_count: members.len(),
+                        chunks: vec![ArchiveChunkDescriptor {
+                            object_id: uuid::Uuid::from_u128(archive as u128 + 1).to_string(),
+                            ciphertext_sha256: "12".repeat(32),
+                            plaintext_sha256: "34".repeat(32),
+                            plaintext_bytes: 128,
+                            document_count: members.len(),
+                            first_id: members.first().unwrap().clone(),
+                            last_id: members.last().unwrap().clone(),
+                        }],
+                    },
+                    manifest_object_id: uuid::Uuid::from_u128(archive as u128 + 1001).to_string(),
+                    manifest_ciphertext_sha256: "56".repeat(32),
+                    published_revision: 3,
+                }),
+            );
+            for member in members {
+                history.archived_documents.insert(
+                    member,
+                    Arc::new(ArchivedDocument {
+                        version: 2,
+                        archive_id: archive_id.clone(),
+                        chunk_index: 0,
+                        document_sha256: "78".repeat(32),
+                        document_bytes: 128,
+                        indexed_fields: Default::default(),
+                    }),
+                );
+            }
+        }
+        state.collections.insert("history".into(), history);
+        recount_archives(&mut state);
+        state
+    }
+
+    /// Keep every total consistent, so only the relation under test differs.
+    fn recount_archives(state: &mut TenantState) {
+        state.history_archive_bytes = state
+            .history_archives
+            .iter()
+            .map(|(id, archive)| history::metadata_entry(id, archive).unwrap())
+            .sum();
+        let mut documents = 0;
+        for rows in state.collections.values_mut() {
+            rows.archived_document_bytes = rows
+                .archived_documents
+                .iter()
+                .map(|(id, reference)| history::metadata_entry(id, reference).unwrap())
+                .sum();
+            documents += rows.documents.len() + rows.archived_documents.len();
+        }
+        state.document_count = documents as u64;
+    }
+
+    fn removal_feed(commits: usize) -> ChangeFeedState {
+        let mut feed = ChangeFeedState::empty();
+        for revision in 1..=commits as u64 {
+            let sequence = feed.next_sequence;
+            let records = vec![ChangeRecord {
+                collection: "rows".into(),
+                id: format!("removed-{revision:06}"),
+                document: None,
+            }];
+            let commit = Arc::new(ChangeCommit {
+                revision,
+                first_sequence: sequence,
+                record_bytes: records.iter().map(|r| encoded_len(r).unwrap()).sum(),
+                records,
+            });
+            feed.encoded_commit_bytes +=
+                crate::change_feed_state::entry_bytes(sequence, &commit).unwrap();
+            feed.event_count += 1;
+            feed.next_sequence += 1;
+            feed.commits.insert(sequence, commit);
+        }
+        feed
+    }
+
+    #[test]
+    fn replayed_validation_fetches_stay_proportional_to_the_image() {
+        let scratch = crate::codec_fixture::ScratchScope::new(
+            kasumi_store::test_utils::TestDiskMemory::new(64 << 20, 64),
+        )
+        .unwrap();
+        // More commits than one group holds, so the pass must also resume.
+        let commits = FEED_GROUP + 100;
+        let mut state = archived_state(4_000, 40);
+        state.change_feed = removal_feed(commits);
+        state.revision = commits as u64;
+        let image = image(&scratch.disk, &state);
+        let (replay, fetches) = replayed(&scratch.disk, &image, || Ok(()));
+        let chunks = image.len().div_ceil(REPLAY_CHUNK as u64);
+        assert!(chunks > 32, "the fixture spans only {chunks} chunks");
+        let validated =
+            ValidatedApplicationSnapshot::validate(replay, 128 << 20, || Ok(())).unwrap();
+        assert_eq!(validated.index.count(9).unwrap(), commits as u64);
+        assert_eq!(validated.index.count(4).unwrap(), 4_000);
+        let fetches = fetches.load(std::sync::atomic::Ordering::Relaxed);
+        // One indexing pass, one semantic pass and a few returns to small
+        // classes. Rereading a parent per row would need thousands.
+        assert!(
+            fetches <= 3 * chunks + 32,
+            "{fetches} fetches for {chunks} chunks"
+        );
+    }
+
+    #[test]
+    fn change_feed_preserves_a_replay_failure_when_the_caller_cancels() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let scratch = crate::codec_fixture::ScratchScope::new(
+            kasumi_store::test_utils::TestDiskMemory::new(64 << 20, 64),
+        )
+        .unwrap();
+        let armed = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let fail = armed.clone();
+        let cancel = cancelled.clone();
+        let (replay, _) = replayed(&scratch.disk, &image(&scratch.disk, &state()), move || {
+            if fail.load(Ordering::Relaxed) {
+                cancel.store(true, Ordering::Relaxed);
+                anyhow::bail!("injected replay failure");
+            }
+            Ok(())
+        });
+        let validated =
+            ValidatedApplicationSnapshot::validate(replay, 128 << 20, || Ok(())).unwrap();
+        armed.store(true, Ordering::Relaxed);
+        let error = validated
+            .validate_change_feed(&mut || {
+                ensure!(!cancelled.load(Ordering::Relaxed), "caller cancelled");
+                Ok(())
+            })
+            .unwrap_err();
+        let io = error
+            .downcast_ref::<std::io::Error>()
+            .expect("replay I/O failure");
+        let cause = kasumi_store::SnapshotReplay::take_read_failure(io).unwrap();
+        assert_eq!(cause.to_string(), "injected replay failure");
+    }
+
+    #[test]
+    fn archive_byte_totals_cover_each_collection_including_those_without_references() {
+        let scratch = crate::codec_fixture::ScratchScope::new(
+            kasumi_store::test_utils::TestDiskMemory::new(64 << 20, 64),
+        )
+        .unwrap();
+        let mut state = archived_state(3, 3);
+        let first = state.collections.get_mut("history").unwrap();
+        let moved = first.archived_documents.remove("row-000001").unwrap();
+        let mut second = first.clone();
+        Arc::make_mut(&mut second.definition).name = "history-z".into();
+        second.archived_documents = Default::default();
+        second.archived_documents.insert("row-000001".into(), moved);
+        state.collections.insert("history-z".into(), second);
+        let archive = state.history_archives.get_mut("archive-001").unwrap();
+        Arc::make_mut(archive).manifest.collection = "history-z".into();
+        recount_archives(&mut state);
+        indexed(&scratch.disk, &state).unwrap();
+        for name in ["history", "history-z", "rows"] {
+            let mut bad = state.clone();
+            bad.collections
+                .get_mut(name)
+                .unwrap()
+                .archived_document_bytes += 1;
+            let error = indexed(&scratch.disk, &bad).err().expect(name);
+            assert!(
+                format!("{error:#}").contains("archive reference byte accounting mismatch"),
+                "{name}: {error:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn indexed_archive_references_must_match_their_staged_manifest() {
+        let scratch = crate::codec_fixture::ScratchScope::new(
+            kasumi_store::test_utils::TestDiskMemory::new(64 << 20, 64),
+        )
+        .unwrap();
+        type Edit = fn(&mut TenantState);
+        fn row(state: &mut TenantState, id: &str, edit: impl FnOnce(&mut ArchivedDocument)) {
+            let rows = state.collections.get_mut("history").unwrap();
+            edit(Arc::make_mut(rows.archived_documents.get_mut(id).unwrap()));
+        }
+        fn manifest(state: &mut TenantState, edit: impl FnOnce(&mut HistoryArchiveManifest)) {
+            let archive = state.history_archives.get_mut("archive-000").unwrap();
+            edit(&mut Arc::make_mut(archive).manifest);
+        }
+        let cases: [(&str, Edit, &str); 8] = [
+            (
+                "missing archive",
+                |s| row(s, "row-000003", |r| r.archive_id = "archive-999".into()),
+                "archived identity has no chunk",
+            ),
+            (
+                "missing chunk",
+                |s| row(s, "row-000003", |r| r.chunk_index = 1),
+                "archived identity has no chunk",
+            ),
+            (
+                "newer than the archive",
+                |s| row(s, "row-000003", |r| r.version = 3),
+                "invalid archived identity",
+            ),
+            (
+                "outside the chunk's range",
+                |s| row(s, "row-000001", |r| r.archive_id = "archive-000".into()),
+                "archive referenced interval mismatch",
+            ),
+            (
+                "before the chunk's first row",
+                |s| row(s, "row-000000", |r| r.archive_id = "archive-001".into()),
+                "invalid archived identity",
+            ),
+            (
+                "another collection's archive",
+                |s| manifest(s, |m| m.collection = "rows".into()),
+                "invalid archived identity",
+            ),
+            (
+                "unreferenced archive",
+                |s| {
+                    let mut spare = s.history_archives["archive-000"].as_ref().clone();
+                    spare.manifest.archive_id = "archive-spare".into();
+                    s.history_archives
+                        .insert("archive-spare".into(), Arc::new(spare));
+                },
+                "archive referenced interval mismatch",
+            ),
+            (
+                "row removed",
+                |s| {
+                    let rows = s.collections.get_mut("history").unwrap();
+                    rows.archived_documents.remove("row-000005").unwrap();
+                },
+                "archive referenced interval mismatch",
+            ),
+        ];
+        indexed(&scratch.disk, &archived_state(12, 4)).unwrap();
+        for (case, edit, expected) in cases {
+            let mut state = archived_state(12, 4);
+            edit(&mut state);
+            recount_archives(&mut state);
+            let error = indexed(&scratch.disk, &state).err().expect(case);
+            assert!(format!("{error:#}").contains(expected), "{case}: {error:#}");
+        }
     }
 
     #[test]

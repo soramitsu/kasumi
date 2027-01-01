@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Kasumi console</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/console.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body class="is-closed">
+<a class="skip" href="#page">Skip to the page</a>
+<div class="frame">
+  <aside class="side">
+    <p class="brand"><img src="/icon.svg" alt="" width="66" height="31"><span>Kasumi<small>Console</small></span></p>
+    <nav id="nav" aria-label="Pages"></nav>
+    <p class="side__foot" id="version"></p>
+  </aside>
+  <div class="work">
+    <div class="bar" id="bar" role="toolbar" aria-label="Instance"></div>
+    <main id="page"><noscript>The console needs JavaScript.</noscript></main>
+  </div>
+</div>
+<div id="toasts" aria-live="polite"></div>
+</body>
+</html>

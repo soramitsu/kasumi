@@ -118,9 +118,10 @@ struct RegisteredPoint<T> {
     _registration: Arc<WorkRegistration>,
     _charge: Arc<Reservation>,
 }
-pub(super) struct PendingPoint<T> {
-    response: T,
-    read: PointRead,
+pub(super) enum SelectedPoint<T> {
+    Live(T),
+    Archived(Arc<ArchivedDocument>),
+    Missing,
 }
 
 fn point_deadline_error() -> Error {
@@ -128,153 +129,173 @@ fn point_deadline_error() -> Error {
 }
 
 impl PointRead {
-    async fn primary(
+    fn resident(
+        generation: &crate::Generation,
+        collection: &str,
+        id: &str,
+    ) -> Result<PrimaryPoint> {
+        let state = &generation.state;
+        let selected = state
+            .collections
+            .get(collection)
+            .ok_or_else(|| Error::new(ErrorCode::NotFound, "collection not found"))?;
+        PrimaryPoint::resident(selected, id, state.revision, generation.document_resolver())
+    }
+
+    fn lookup_primary(
+        &mut self,
+        generation: &Arc<crate::Generation>,
+        collection: &str,
+        id: &str,
+        token: &QueryCancellation,
+        deadline: tokio::time::Instant,
+    ) -> Result<PrimaryPoint> {
+        let state = &generation.state;
+        let selection = generation
+            .application_selection
+            .get()
+            .expect("application selection checked above");
+        with_document_reads(generation, deadline.into_std(), |reads| {
+            token.check()?;
+            reads.check_deadline()?;
+            let point = selection
+                .primary_point(
+                    reads
+                        .shared()
+                        .map(crate::document_store::SharedRead::selected),
+                    state,
+                    collection,
+                    id,
+                    |bytes| {
+                        let work =
+                            crate::snapshot_codec::inspect_external_json_work(bytes, &mut || {
+                                token.check()?;
+                                Ok(())
+                            })?;
+                        self.claim(
+                            work.checked_add((bytes.len() as u64).saturating_mul(2))
+                                .and_then(|n| n.checked_add(256))
+                                .ok_or_else(query_workspace_overflow)?,
+                        )?;
+                        Ok(())
+                    },
+                )
+                .map_err(document_load_error)?;
+            // Snapshots written by deployed revisions precede the directory.
+            let point = match point {
+                Some(point) => point,
+                None => Self::resident(generation, collection, id)?,
+            };
+            if let (Some(source), PrimaryPoint::Live(slot)) = (reads.shared(), &point) {
+                token.check()?;
+                reads.check_deadline()?;
+                self.document = Some(slot.load_owned(Some(source)).map_err(document_load_error)?);
+            }
+            Ok(point)
+        })
+    }
+
+    /// A single registered child looks up the descriptor, loads the body and
+    /// selects the output. A cancelled waiter cannot release its source, input
+    /// credit or worker permit while any of those steps are running.
+    pub(super) async fn read_native<T: Send + 'static>(
         mut self,
         collection: &str,
         id: &str,
+        deadline: tokio::time::Instant,
         permit: tokio::sync::OwnedSemaphorePermit,
         cancellation: &QueryCancellation,
-        deadline: tokio::time::Instant,
-    ) -> Result<(Self, tokio::sync::OwnedSemaphorePermit, PrimaryPoint)> {
+        select: fn(&mut Self) -> Result<T>,
+    ) -> Result<(SelectedPoint<T>, Self, tokio::sync::OwnedSemaphorePermit)> {
+        enum Lookup {
+            Resident(Arc<DocumentSlot>),
+            Primary { collection: String, id: String },
+        }
         let generation = self
             .generation
             .as_ref()
             .expect("selected point generation")
             .clone();
-        let state = &generation.state;
-        let resident = |state: &TenantState,
-                        collection: &str,
-                        id: &str,
-                        resolver: Option<&dyn DocumentResolver>| {
-            let selected = state
-                .collections
-                .get(collection)
-                .ok_or_else(|| Error::new(ErrorCode::NotFound, "collection not found"))?;
-            PrimaryPoint::resident(selected, id, state.revision, resolver)
-        };
-        if generation.application_selection.get().is_none() {
-            let point = resident(state, collection, id, generation.document_resolver())?;
-            return Ok((self, permit, point));
-        }
-        if validate_name(id).is_err() {
-            return Ok((self, permit, PrimaryPoint::Missing));
-        }
-        // Query input and typed descriptor allocations outlive the forked
-        // native reader. Charge them to the operation before taking ownership.
         let before_primary = self
             .memory
             .as_ref()
             .expect("point workspace present")
             .live_bytes();
-        self.claim((collection.len() + id.len()) as u64 + 4096)?;
-        let collection = collection.to_owned();
-        let id = id.to_owned();
+        let lookup = if generation.application_selection.get().is_none() {
+            match Self::resident(&generation, collection, id)? {
+                PrimaryPoint::Live(slot) => Lookup::Resident(slot),
+                PrimaryPoint::Missing => return Ok((SelectedPoint::Missing, self, permit)),
+                PrimaryPoint::Archived(reference) => {
+                    return Ok((SelectedPoint::Archived(reference), self, permit));
+                }
+            }
+        } else {
+            if validate_name(id).is_err() {
+                return Ok((SelectedPoint::Missing, self, permit));
+            }
+            // Charge the lookup strings and typed descriptor before taking ownership.
+            self.claim((collection.len() + id.len()) as u64 + 4096)?;
+            Lookup::Primary {
+                collection: collection.to_owned(),
+                id: id.to_owned(),
+            }
+        };
         let owner = self
             .memory
             .as_ref()
             .expect("point workspace present")
             .workspace()
             .blocking_owner();
-        let worker = owner.read_child(cancellation.clone(), None, move |token| {
-            let state = &generation.state;
-            let selection = generation
-                .application_selection
-                .get()
-                .expect("application selection checked above");
-            let point = with_document_reads(&generation, deadline.into_std(), |reads| {
-                token.check()?;
-                let point = selection
-                    .primary_point(
-                        reads
-                            .shared()
-                            .map(crate::document_store::SharedRead::selected),
-                        state,
-                        &collection,
-                        &id,
-                        |bytes| {
-                            let work = crate::snapshot_codec::inspect_external_json_work(
-                                bytes,
-                                &mut || {
-                                    token.check()?;
-                                    Ok(())
-                                },
-                            )?;
-                            self.claim(
-                                work.checked_add((bytes.len() as u64).saturating_mul(2))
-                                    .and_then(|n| n.checked_add(256))
-                                    .ok_or_else(query_workspace_overflow)?,
-                            )?;
-                            Ok(())
-                        },
-                    )
-                    .map_err(document_load_error)?;
-                // Snapshots written by deployed revisions precede the directory.
-                let point = match point {
-                    Some(point) => point,
-                    None => resident(state, &collection, &id, generation.document_resolver())?,
+        let worker = owner.read_child(
+            cancellation.clone(),
+            Some(DocumentReads::deadline_error),
+            move |token| {
+                let point = match lookup {
+                    Lookup::Resident(slot) => PrimaryPoint::Live(slot),
+                    Lookup::Primary { collection, id } => {
+                        self.lookup_primary(&generation, &collection, &id, token, deadline)?
+                    }
                 };
-                if let (Some(source), PrimaryPoint::Live(slot)) = (reads.shared(), &point) {
+                // The waiter may not have polled its timer while the reader was
+                // busy. Do not start a fallback load or clone after the deadline.
+                let check = || {
                     token.check()?;
-                    reads.check_deadline()?;
-                    self.document =
-                        Some(slot.load_owned(Some(source)).map_err(document_load_error)?);
-                }
-                Ok(point)
-            })?;
-            token.check()?;
-            self.primary_bytes = self
-                .memory
-                .as_ref()
-                .expect("point workspace present")
-                .live_bytes()
-                - before_primary;
-            Ok((self, permit, point))
-        });
+                    if std::time::Instant::now() >= deadline.into_std() {
+                        return Err(DocumentReads::deadline_error());
+                    }
+                    Ok(())
+                };
+                check()?;
+                self.primary_bytes = self
+                    .memory
+                    .as_ref()
+                    .expect("point workspace present")
+                    .live_bytes()
+                    - before_primary;
+                // The shared view has retired. Drop the descriptor before selection
+                // releases the temporary lookup charge.
+                let response = match point {
+                    PrimaryPoint::Live(slot) => {
+                        if self.document.is_none() {
+                            self.document = Some(
+                                slot.load_owned(generation.document_resolver())
+                                    .map_err(document_load_error)?,
+                            );
+                            check()?;
+                        }
+                        drop(slot);
+                        let response = select(&mut self)?;
+                        drop(self.document.take());
+                        SelectedPoint::Live(response)
+                    }
+                    PrimaryPoint::Archived(reference) => SelectedPoint::Archived(reference),
+                    PrimaryPoint::Missing => SelectedPoint::Missing,
+                };
+                Ok((response, self, permit))
+            },
+        );
         tokio::select! {
             result = tokio::time::timeout_at(deadline, worker) => result.map_err(|_| point_deadline_error())?,
-            _ = cancelled(cancellation) => Err(cancelled_error()),
-        }
-    }
-
-    /// The original registered owner moves into the blocking child. A cancelled
-    /// waiter cannot release its source, input credit or worker permit early.
-    pub(super) async fn read_native<T: Send + 'static>(
-        mut self,
-        slot: Arc<DocumentSlot>,
-        deadline: tokio::time::Instant,
-        permit: tokio::sync::OwnedSemaphorePermit,
-        cancellation: &QueryCancellation,
-        select: impl FnOnce(&mut Self) -> Result<T> + Send + 'static,
-    ) -> Result<PendingPoint<Option<T>>> {
-        let owner = self
-            .memory
-            .as_ref()
-            .expect("point workspace present")
-            .workspace()
-            .blocking_owner();
-        let worker = owner.read_child(cancellation.clone(), None, move |worker_cancellation| {
-            let _permit = permit;
-            worker_cancellation.check()?;
-            let generation = self.generation.as_ref().expect("selected point generation");
-            if self.document.is_none() {
-                self.document = Some(
-                    slot.load_owned(generation.document_resolver())
-                        .map_err(document_load_error)?,
-                );
-            }
-            drop(slot);
-            worker_cancellation.check()?;
-            let response = Some(select(&mut self)?);
-            drop(self.document.take());
-            self.history = history_reads::HistoryReadCache::new();
-            Ok(PendingPoint {
-                response,
-                read: self,
-            })
-        });
-        tokio::select! {
-            result = tokio::time::timeout_at(deadline, worker) => result
-                .map_err(|_| point_deadline_error())?,
             _ = cancelled(cancellation) => Err(cancelled_error()),
         }
     }
@@ -319,7 +340,7 @@ impl Database {
         context: &RequestContext,
         collection: &str,
         id: &str,
-        select: impl FnOnce(&mut PointRead) -> Result<T> + Send + 'static,
+        select: fn(&mut PointRead) -> Result<T>,
     ) -> Result<RegisteredPoint<Option<T>>> {
         self.access()?;
         self.engine
@@ -366,23 +387,16 @@ impl Database {
         let strict =
             generation.state.policy.strict_read_audit || selected.definition.strict_read_audit;
         let deadline = tokio::time::Instant::now() + kasumi_store::NATIVE_READ_TIMEOUT;
-        let (mut read, permit, point) = read
-            .primary(collection, id, permit, &cancellation, deadline)
+        let (point, mut read, permit) = read
+            .read_native(collection, id, deadline, permit, &cancellation, select)
             .await?;
-        let mut pending = match point {
-            PrimaryPoint::Live(slot) => {
-                read.read_native(slot, deadline, permit, &cancellation, select)
-                    .await?
-            }
-            PrimaryPoint::Missing => {
+        let response = match point {
+            SelectedPoint::Live(response) => Some(response),
+            SelectedPoint::Missing => {
                 read.retain_charge();
-                drop(permit);
-                PendingPoint {
-                    response: None,
-                    read,
-                }
+                None
             }
-            PrimaryPoint::Archived(reference) => {
+            SelectedPoint::Archived(reference) => {
                 let generation = read.generation.as_ref().expect("selected point generation");
                 let document = tokio::select! {
                     result = tokio::time::timeout_at(deadline, self.archived_document(
@@ -396,13 +410,13 @@ impl Database {
                 let response = Some(select(&mut read)?);
                 drop(read.document.take());
                 read.history = history_reads::HistoryReadCache::new();
-                drop(permit);
-                PendingPoint { response, read }
+                response
             }
         };
+        drop(permit);
         // A hot returned handle retains only its exact Document, never the
         // complete Generation and unrelated indexes/history/state roots.
-        drop(pending.read.generation.take());
+        drop(read.generation.take());
         tokio::select! {
             result = self.release(
                 context, collection, revision, strict, policy_epoch,
@@ -413,19 +427,13 @@ impl Database {
         self.admission().check_release(&cancellation)?;
         self.access()?;
         Ok(RegisteredPoint {
-            response: pending.response,
-            _registration: pending
-                .read
+            response,
+            _registration: read
                 .registration
                 .as_ref()
                 .expect("point registration")
                 .clone(),
-            _charge: pending
-                .read
-                .charge
-                .as_ref()
-                .expect("retained point charge")
-                .clone(),
+            _charge: read.charge.as_ref().expect("retained point charge").clone(),
         })
     }
 }

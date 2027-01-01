@@ -200,3 +200,44 @@ fn admitted_cached_length_and_checksum_mismatches_are_typed_corruption_before_co
         assert_eq!(admission.used.load(Ordering::Acquire), 0);
     }
 }
+
+#[test]
+fn uncached_point_reads_share_only_their_own_validated_marker_leaf() {
+    let reads = Reads::new(InMemoryGroup::new());
+    let mut state = create(reads, Admission::new(u64::MAX), CacheConfig::default());
+    state
+        .commit(&[
+            Operation::create_table("one"),
+            Operation::put("one", b"a", vec![7]),
+        ])
+        .unwrap();
+    let old = state.snapshot().unwrap();
+    let before = state.cache_stats().unwrap().loads;
+    assert!(state.key_exists(&old, "one", b"a").unwrap());
+    assert!(state.get_admitted(&old, "one", b"b", 1).unwrap().is_none());
+    assert_eq!(state.cache_stats().unwrap().loads - before, 2);
+    let rows: Vec<_> = (0..800u32)
+        .map(|i| Operation::put("one", i.to_be_bytes(), vec![9]))
+        .collect();
+    state.commit(&rows).unwrap();
+    let new = state.snapshot().unwrap();
+    assert!(state.selected.height > 1);
+    let key = 799u32.to_be_bytes();
+    assert_eq!(
+        state
+            .get_admitted(&new, "one", &key, 1)
+            .unwrap()
+            .unwrap()
+            .as_bytes(),
+        &[9]
+    );
+    assert!(!state.key_exists(&old, "one", &key).unwrap());
+    assert!(matches!(
+        state
+            .key_exists(&new, "bad", &key)
+            .unwrap_err()
+            .rejected_cause(),
+        Some(crate::CoreErrorCause::MissingTable)
+    ));
+    assert_eq!(state.cache_stats().unwrap().entries, 0);
+}

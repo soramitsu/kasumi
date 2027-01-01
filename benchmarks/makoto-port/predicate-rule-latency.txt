@@ -1,0 +1,72 @@
+# off, run 1, load averages: 314.41 282.94 253.22
+LATENCY one_eq over 1 longest time between two reads of the flag 0.4 us (median of 15, at read 15), peak heap 1198, charged 12815121
+LATENCY one_in_256 over 1 longest time between two reads of the flag 7.8 us (median of 15, at read 3), peak heap 21928, charged 13154257
+LATENCY eq_x_255 over 1 longest time between two reads of the flag 10.2 us (median of 15, at read 1), peak heap 40848, charged 13944768
+LATENCY in_256_x_255_ints over 1 longest time between two reads of the flag 2071.2 us (median of 15, at read 4), peak heap 3031528, charged 101615808
+LATENCY in_256_x_255_16_places over 1 longest time between two reads of the flag 23451.5 us (median of 15, at read 1), peak heap 3501544, charged 101615808
+LATENCY in_256_x_255_last_long over 1 longest time between two reads of the flag 2133.6 us (median of 15, at read 4), peak heap 3033568, charged 101615808
+LATENCY in_256_x_255_texts over 1 longest time between two reads of the flag 1846.1 us (median of 15, at read 4), peak heap 3553768, charged 89604288
+LATENCY in_256_x_9_ints over 100000 longest time between two reads of the flag 5595.1 us (median of 15, at read 133973), peak heap 117208, charged 15936704
+LATENCY in_256_x_9_16_places over 100000 longest time between two reads of the flag 7414.2 us (median of 15, at read 411879), peak heap 133800, charged 15936704
+LATENCY in_256_x_10_ints_stays_in_rust over 100000 longest time between two reads of the flag 16752.9 us (median of 15, at read 658348), peak heap 129008, charged 16285888
+LATENCY in_256_x_120_short_texts over 100000 longest time between two reads of the flag 20827.6 us (median of 15, at read 54887), peak heap 1493824, charged 48761024
+# on, run 1, load averages: 311.81 283.39 253.73
+LATENCY one_eq over 1 longest time between two reads of the flag 0.3 us (median of 15, at read 15), peak heap 1198, charged 12815121
+LATENCY one_in_256 over 1 longest time between two reads of the flag 7.6 us (median of 15, at read 3), peak heap 21928, charged 13154257
+LATENCY eq_x_255 over 1 longest time between two reads of the flag 10.2 us (median of 15, at read 1), peak heap 40848, charged 13944768
+LATENCY in_256_x_255_ints over 1 longest time between two reads of the flag 2050.7 us (median of 15, at read 4), peak heap 3031528, charged 101615808
+LATENCY in_256_x_255_16_places over 1 longest time between two reads of the flag 17915.9 us (median of 15, at read 1), peak heap 3501544, charged 101615808
+LATENCY in_256_x_255_last_long over 1 longest time between two reads of the flag 2153.8 us (median of 15, at read 4), peak heap 3033568, charged 101615808
+LATENCY in_256_x_255_texts over 1 longest time between two reads of the flag 3290.2 us (median of 15, at read 1), peak heap 3553768, charged 89604288
+LATENCY in_256_x_9_ints over 100000 longest time between two reads of the flag 11112.9 us (median of 15, at read 4952), peak heap 126280, charged 15936704
+LATENCY in_256_x_9_16_places over 100000 longest time between two reads of the flag 9060.4 us (median of 15, at read 81812), peak heap 142872, charged 15936704
+LATENCY in_256_x_10_ints_stays_in_rust over 100000 longest time between two reads of the flag 7755.1 us (median of 15, at read 536843), peak heap 129008, charged 16285888
+LATENCY in_256_x_120_short_texts over 100000 longest time between two reads of the flag 15254.4 us (median of 15, at read 444771), peak heap 1838232, charged 48761024
+# off, run 2, load averages: 305.46 283.04 253.96
+LATENCY one_eq over 1 longest time between two reads of the flag 0.3 us (median of 15, at read 15), peak heap 1198, charged 12815121
+LATENCY one_in_256 over 1 longest time between two reads of the flag 8.2 us (median of 15, at read 3), peak heap 21928, charged 13154257
+LATENCY eq_x_255 over 1 longest time between two reads of the flag 21.4 us (median of 15, at read 1), peak heap 40848, charged 13944768
+LATENCY in_256_x_255_ints over 1 longest time between two reads of the flag 2036.5 us (median of 15, at read 4), peak heap 3031528, charged 101615808
+LATENCY in_256_x_255_16_places over 1 longest time between two reads of the flag 51524.2 us (median of 15, at read 4), peak heap 3501544, charged 101615808
+LATENCY in_256_x_255_last_long over 1 longest time between two reads of the flag 2093.3 us (median of 15, at read 4), peak heap 3033568, charged 101615808
+LATENCY in_256_x_255_texts over 1 longest time between two reads of the flag 1935.0 us (median of 15, at read 10), peak heap 3553768, charged 89604288
+LATENCY in_256_x_9_ints over 100000 longest time between two reads of the flag 16905.3 us (median of 15, at read 720733), peak heap 117208, charged 15936704
+LATENCY in_256_x_9_16_places over 100000 longest time between two reads of the flag 5978.3 us (median of 15, at read 597687), peak heap 133800, charged 15936704
+LATENCY in_256_x_10_ints_stays_in_rust over 100000 longest time between two reads of the flag 1561.2 us (median of 15, at read 438459), peak heap 129008, charged 16285888
+LATENCY in_256_x_120_short_texts over 100000 longest time between two reads of the flag 2111.8 us (median of 15, at read 4), peak heap 1493824, charged 48761024
+# on, run 2, load averages: 301.82 282.66 253.99
+LATENCY one_eq over 1 longest time between two reads of the flag 0.3 us (median of 15, at read 15), peak heap 1198, charged 12815121
+LATENCY one_in_256 over 1 longest time between two reads of the flag 7.8 us (median of 15, at read 3), peak heap 21928, charged 13154257
+LATENCY eq_x_255 over 1 longest time between two reads of the flag 22.2 us (median of 15, at read 1), peak heap 40848, charged 13944768
+LATENCY in_256_x_255_ints over 1 longest time between two reads of the flag 2027.5 us (median of 15, at read 4), peak heap 3031528, charged 101615808
+LATENCY in_256_x_255_16_places over 1 longest time between two reads of the flag 49723.7 us (median of 15, at read 4), peak heap 3501544, charged 101615808
+LATENCY in_256_x_255_last_long over 1 longest time between two reads of the flag 2097.3 us (median of 15, at read 4), peak heap 3033568, charged 101615808
+LATENCY in_256_x_255_texts over 1 longest time between two reads of the flag 1842.6 us (median of 15, at read 4), peak heap 3553768, charged 89604288
+LATENCY in_256_x_9_ints over 100000 longest time between two reads of the flag 18807.8 us (median of 15, at read 654347), peak heap 126280, charged 15936704
+LATENCY in_256_x_9_16_places over 100000 longest time between two reads of the flag 37642.6 us (median of 15, at read 371085), peak heap 142872, charged 15936704
+LATENCY in_256_x_10_ints_stays_in_rust over 100000 longest time between two reads of the flag 51493.2 us (median of 15, at read 574606), peak heap 129008, charged 16285888
+LATENCY in_256_x_120_short_texts over 100000 longest time between two reads of the flag 28300.2 us (median of 15, at read 123357), peak heap 1838232, charged 48761024
+# off, run 3, load averages: 285.81 279.97 253.53
+LATENCY one_eq over 1 longest time between two reads of the flag 0.4 us (median of 15, at read 15), peak heap 1198, charged 12815121
+LATENCY one_in_256 over 1 longest time between two reads of the flag 18.7 us (median of 15, at read 3), peak heap 21928, charged 13154257
+LATENCY eq_x_255 over 1 longest time between two reads of the flag 22.5 us (median of 15, at read 1), peak heap 40848, charged 13944768
+LATENCY in_256_x_255_ints over 1 longest time between two reads of the flag 2067.7 us (median of 15, at read 4), peak heap 3031528, charged 101615808
+LATENCY in_256_x_255_16_places over 1 longest time between two reads of the flag 32886.2 us (median of 15, at read 1), peak heap 3501544, charged 101615808
+LATENCY in_256_x_255_last_long over 1 longest time between two reads of the flag 2092.0 us (median of 15, at read 4), peak heap 3033568, charged 101615808
+LATENCY in_256_x_255_texts over 1 longest time between two reads of the flag 1854.6 us (median of 15, at read 4), peak heap 3553768, charged 89604288
+LATENCY in_256_x_9_ints over 100000 longest time between two reads of the flag 26669.2 us (median of 15, at read 674058), peak heap 117208, charged 15936704
+LATENCY in_256_x_9_16_places over 100000 longest time between two reads of the flag 18451.5 us (median of 15, at read 313409), peak heap 133800, charged 15936704
+LATENCY in_256_x_10_ints_stays_in_rust over 100000 longest time between two reads of the flag 14969.5 us (median of 15, at read 519474), peak heap 129008, charged 16285888
+LATENCY in_256_x_120_short_texts over 100000 longest time between two reads of the flag 5801.5 us (median of 15, at read 600004), peak heap 1493824, charged 48761024
+# on, run 3, load averages: 282.30 279.34 253.46
+LATENCY one_eq over 1 longest time between two reads of the flag 0.4 us (median of 15, at read 15), peak heap 1198, charged 12815121
+LATENCY one_in_256 over 1 longest time between two reads of the flag 18.1 us (median of 15, at read 3), peak heap 21928, charged 13154257
+LATENCY eq_x_255 over 1 longest time between two reads of the flag 22.5 us (median of 15, at read 1), peak heap 40848, charged 13944768
+LATENCY in_256_x_255_ints over 1 longest time between two reads of the flag 2061.9 us (median of 15, at read 4), peak heap 3031528, charged 101615808
+LATENCY in_256_x_255_16_places over 1 longest time between two reads of the flag 12700.1 us (median of 15, at read 4), peak heap 3501544, charged 101615808
+LATENCY in_256_x_255_last_long over 1 longest time between two reads of the flag 2080.5 us (median of 15, at read 4), peak heap 3033568, charged 101615808
+LATENCY in_256_x_255_texts over 1 longest time between two reads of the flag 1892.0 us (median of 15, at read 4), peak heap 3553768, charged 89604288
+LATENCY in_256_x_9_ints over 100000 longest time between two reads of the flag 7504.4 us (median of 15, at read 600585), peak heap 126280, charged 15936704
+LATENCY in_256_x_9_16_places over 100000 longest time between two reads of the flag 10717.2 us (median of 15, at read 465924), peak heap 142872, charged 15936704
+LATENCY in_256_x_10_ints_stays_in_rust over 100000 longest time between two reads of the flag 8833.5 us (median of 15, at read 7651), peak heap 129008, charged 16285888
+LATENCY in_256_x_120_short_texts over 100000 longest time between two reads of the flag 2287.9 us (median of 15, at read 476365), peak heap 1838232, charged 48761024

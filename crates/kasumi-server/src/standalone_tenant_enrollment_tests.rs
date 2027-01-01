@@ -393,11 +393,7 @@ async fn explicitly_enrolled_standalone_tenant_requires_bound_profile_and_surviv
         .context("write with enrolled tenant credential")?;
     // A profile for another tenant is bound to its own resource, not this one.
     assert_ne!(original_profile.resource, profile.resource);
-    let http = reqwest::Client::builder()
-        .add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(
-            &profile.server_ca,
-        )?)?)
-        .build()?;
+    let http = crate::tls::fixture_client(&std::fs::read(&profile.server_ca)?, None).build()?;
     // MCP refuses the bound native credential and takes the tenant's own
     // MCP credential, which a Control administrator issues.
     let mcp_credential = admin

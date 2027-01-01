@@ -2,6 +2,7 @@ use kasumi_kv as cache_types;
 #[path = "../src/cache_test.rs"]
 mod cache_test;
 
+use cache_test::UnlimitedAdmission;
 use kasumi_kv::group::InMemoryGroup;
 use kasumi_kv::{
     AdmissionError, BackendCloseOutcome, BackendNativeDisposition, CacheConfig, Core, CoreError,
@@ -15,52 +16,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-#[derive(Default)]
-struct UnlimitedAdmission;
-
-impl StorageAdmission for UnlimitedAdmission {
-    fn check_owner(&self) -> Result<(), OwnerFailed> {
-        Ok(())
-    }
-
-    fn reserve_workspace(&self, _bytes: u64) -> Result<Box<dyn ResidentLease>, AdmissionError> {
-        Ok(Box::new(()))
-    }
-
-    fn reserve_growth(&self, _current: u64, _requested: u64) -> Result<(), AdmissionError> {
-        Ok(())
-    }
-
-    fn settle_growth(&self, _actual: u64) -> Result<(), OwnerFailed> {
-        Ok(())
-    }
-
-    fn owner_failed(&self) {}
-
-    fn quote_cache_memory(
-        &self,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryQuote, kasumi_kv::AdmissionError> {
-        cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: std::sync::Arc<Self>,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryLease, kasumi_kv::AdmissionError> {
-        cache_test::reserve(self, bytes)
-    }
-}
-impl cache_test::Provider for UnlimitedAdmission {
-    fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), kasumi_kv::AdmissionError> {
-        let _ = first;
-        let _ = bytes;
-        Ok(())
-    }
-    fn release_cache(&self, bytes: u64, last: bool) {
-        let _ = (bytes, last);
-    }
-}
 
 #[derive(Clone, Copy)]
 enum FailureMode {
@@ -286,18 +241,7 @@ impl StorageAdmission for SlotAdmission {
 
     fn owner_failed(&self) {}
 
-    fn quote_cache_memory(
-        &self,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryQuote, kasumi_kv::AdmissionError> {
-        cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: std::sync::Arc<Self>,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryLease, kasumi_kv::AdmissionError> {
-        cache_test::reserve(self, bytes)
-    }
+    cache_test::cache_memory_methods!(cache_test);
 }
 impl cache_test::Provider for SlotAdmission {
     fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), kasumi_kv::AdmissionError> {
@@ -346,18 +290,7 @@ impl StorageAdmission for CheckpointAdmission {
 
     fn owner_failed(&self) {}
 
-    fn quote_cache_memory(
-        &self,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryQuote, kasumi_kv::AdmissionError> {
-        cache_test::quote::<Self>(bytes)
-    }
-    fn reserve_cache_memory(
-        self: std::sync::Arc<Self>,
-        bytes: u64,
-    ) -> Result<kasumi_kv::CacheMemoryLease, kasumi_kv::AdmissionError> {
-        cache_test::reserve(self, bytes)
-    }
+    cache_test::cache_memory_methods!(cache_test);
 }
 impl cache_test::Provider for CheckpointAdmission {
     fn acquire_cache(&self, bytes: u64, first: bool) -> Result<(), kasumi_kv::AdmissionError> {
@@ -370,9 +303,6 @@ impl cache_test::Provider for CheckpointAdmission {
         } else {
             Ok(())
         }
-    }
-    fn release_cache(&self, bytes: u64, last: bool) {
-        let _ = (bytes, last);
     }
 }
 

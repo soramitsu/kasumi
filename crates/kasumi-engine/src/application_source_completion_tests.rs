@@ -51,7 +51,16 @@ impl OrdinaryFixture {
         clippy::result_large_err,
         reason = "Reopen retains the original native drain/startup errors."
     )]
-    pub(super) async fn reopen(mut self) -> crate::test_fixture_failure::FixtureResult<Self> {
+    pub(super) async fn reopen(self) -> crate::test_fixture_failure::FixtureResult<Self> {
+        Self::over(self.reopen_storage().await?)
+    }
+    #[allow(
+        clippy::result_large_err,
+        reason = "Reopen retains the original native drain/startup errors."
+    )]
+    pub(super) async fn reopen_storage(
+        mut self,
+    ) -> crate::test_fixture_failure::FixtureResult<Fixture> {
         self.engine.seal();
         require_positive_drain(self.fixture._buffers.drain_startup().await);
         require_positive_drain(std::future::poll_fn(|cx| self.fixture.roots.poll_drain(cx)).await);
@@ -81,7 +90,7 @@ impl OrdinaryFixture {
         self.fixture.roots = roots;
         self.fixture._buffers = buffers;
         drop(self.engine);
-        Self::over(self.fixture)
+        Ok(self.fixture)
     }
 
     pub(super) fn input(&self, operation: Operation) -> Result<Input> {

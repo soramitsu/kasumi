@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import advisory_upstream
 import check_dependency_patches
@@ -389,6 +390,28 @@ class DependencyRunnerTests(unittest.TestCase):
                 "drain": cleanup, "timed_out": False, "received_signals": [],
                 "process_error": None, "counts": {"complete": True}}
         return selected, receipt_path, alternate, step, receipt
+
+    def test_scanner_findings_are_a_clean_exit_only_if_cleanup_succeeded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            selected, receipt_path, _, step, receipt = self.scanner_receipt_fixture(root)
+            source = receipt["working_directory"]
+            plan = {"id": step["id"], "kind": "advisory", "command": selected,
+                    "mode": None, "launches": None, "generated_output": None}
+            item = step["process"]
+            with patch.object(owned, "run_owned", return_value=item):
+                original = runner.run_step(root, Path(source), {}, plan, [])
+                self.assertTrue(original["owned_clean"])
+                launcher.check_child_receipt(root, original, selected, source, {0, 1})
+                with self.assertRaisesRegex(ValueError, "receipt or displayed fields"):
+                    launcher.check_child_receipt(root, original, selected, source, {0})
+
+                receipt["cleanup"]["signals"] = ["SIGTERM"]
+                receipt_path.write_text(json.dumps(receipt))
+                item["receipt"] = owned.ref(root, receipt_path)
+                interrupted = runner.run_step(root, Path(source), {}, plan, [])
+                self.assertFalse(interrupted["owned_clean"])
+                self.assertEqual(interrupted["counts"], {"complete": False})
 
     def test_scanner_original_stdout_reference_cannot_be_substituted(self):
         with tempfile.TemporaryDirectory() as directory:

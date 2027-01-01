@@ -1,0 +1,229 @@
+// Collect exact field counts for calibration. The shared table holds
+// columns for bitmap, driver, full and adaptive scans. Layout IDs never
+// enter the cost vectors.
+fn gather(
+    s: usize,
+    posts: &mut [[u32; 8]],
+    drives: &mut [[u32; 8]],
+    full: &mut [[u32; 8]],
+    adaptive: &mut [[u32; 8]],
+) -> bool
+    requires s < 56
+        && posts.len() == 704
+        && drives.len() == 704
+        && full.len() == 704
+        && adaptive.len() == 704
+{
+    let mut rows = [[0u32; 4]; 50000];
+    let mut tail = [[0u32; 4]; 50000];
+    let mut a = [[0u64; 50000]; 4];
+    let mut b = [[0u64; 50000]; 4];
+    let mut models = [[0u32; 294]; 4];
+    let mut fixed = [[0u32; 10]; 128];
+    let mut tree = [[0u32; 10]; 128];
+    let layout = if s < 12 { s } else if s < 24 { s + 8 } else if s < 40 { s + 16 } else { s + 80 };
+    let n = if s < 24 {
+        dimensions(layout)
+    } else if s < 40 {
+        1 + (s - 24) / 4
+    } else {
+        group_size(s - 40)
+    };
+    if n == 1 {
+        return true;
+    }
+    if n < 2 || n > 4 {
+        return false;
+    }
+    prepare(&mut rows, &mut tail, &mut a, &mut b, &mut models, layout, n);
+    let f = regions::fit(&rows, &tail, n, false, &mut fixed);
+    let t = regions::fit(&rows, &tail, n, true, &mut tree);
+    if f != 128 || t != 128 {
+        return false;
+    }
+    let mut j = 0usize;
+    let size = if s < 24 { 8usize } else { 16usize };
+    while j < size
+        invariant j <= size
+        decreases size - j
+    {
+        let q = if s < 12 {
+            training_query(s, j)
+        } else if s < 24 {
+            calibration_query(j)
+        } else if s < 40 {
+            gate_query(s - 24, j)
+        } else {
+            pair_query(s - 40, j)
+        };
+        let at = if s < 24 { s *% 8 +% j } else { 192 +% (s - 24) *% 16 +% j };
+        if at >= 704 {
+            return false;
+        }
+        let cuts = bounds(&a, &b, n, q);
+        let info = quick(&models, &fixed, &tree, n, q, cuts);
+        let raw = after_bounds(&a, &b, &models, &fixed, &tree, n, q, 3, cuts);
+        let scores = work_scores(raw);
+        let best = routing::pick(scores);
+        if best != info[0] as usize || scores[best] != info[5] as u64 {
+            return false;
+        }
+        let p = bitmap_inputs(&a, &b, n, cuts, info[3]);
+        let d = residuals(&rows, &tail, &a, &b, &tree, n, q, cuts, info, 4, true);
+        let x = residuals(&rows, &tail, &a, &b, &tree, n, q, cuts, info, 0, true);
+        let h = residuals(&rows, &tail, &a, &b, &tree, n, q, cuts, info, 6, true);
+        if p[0] == 0
+            || d[0] == 0
+            || x[0] == 0
+            || h[0] == 0
+            || d[1] != raw[4][2]
+            || x[1] != 100000
+            || h[1] != raw[6][1]
+            || h[6] != raw[6][2]
+            || p[1] +% p[2] != raw[3][1]
+            || x[3] != d[3]
+            || x[3] != h[3] +% h[6] {
+            return false;
+        }
+        posts[at] = p;
+        drives[at] = d;
+        full[at] = x;
+        adaptive[at] = h;
+        j = j + 1;
+    }
+    true
+}
+// Absolute timing error per unit with padding to limit the leverage of
+// tiny ranges. Cap individual losses at 24 ns per unit against stalls.
+fn loss(x: &[[u32; 8]], y: &[u64], w: [u32; 8], bitmap: bool) -> u64
+    requires x.len() == 704 && y.len() == 704
+{
+    let mut cost = 0u64;
+    let mut i = 0usize;
+    while i < 704
+        invariant i <= 704
+        decreases 704 - i
+    {
+        let v = x[i];
+        if v[0] != 0 {
+            let actual = y[i] *% 1000;
+            let expected = predict_ps(v, w);
+            let error = if actual >= expected { actual - expected } else { expected - actual };
+            let units = 4096u64 + (v[1] as u64) + (if bitmap { v[2] as u64 } else { 0u64 });
+            let charge = error / units;
+            cost = cost +% (if charge > 24000 { 24000u64 } else { charge });
+        }
+        i = i + 1;
+    }
+    cost
+}
+// Deterministic multiscale coordinate descent in integer picoseconds.
+// Cost components can be zero. Prefer the existing value on ties.
+fn fit_prices(x: &[[u32; 8]], y: &[u64], bitmap: bool, plain: bool) -> [u32; 8]
+    requires x.len() == 704 && y.len() == 704
+{
+    let mut w = [0u32; 8];
+    let mut best = loss(&x, &y, w, bitmap);
+    let steps = [1000u32, 1000, 500, 500, 250, 250, 100, 100, 50, 50, 25, 25];
+    let order = [1usize, 2, 4, 5, 3, 6, 0];
+    let mut pass = 0usize;
+    while pass < 12
+        invariant pass <= 12
+        decreases 12 - pass
+    {
+        let step = steps[pass];
+        let mut k = 0usize;
+        while k < 7
+            invariant k <= 7
+            decreases 7 - k
+        {
+            let d = order[k];
+            if d >= 8 {
+                return [0; 8];
+            }
+            if (bitmap && d <= 3) || (!bitmap && (!plain || d < 2 || d > 4)) {
+                let mut candidate = 0u32;
+                while candidate <= 16000
+                    invariant candidate <= 17000
+                    decreases 17000 - candidate
+                {
+                    let mut test = w;
+                    test[d] = candidate;
+                    let score = loss(&x, &y, test, bitmap);
+                    if score < best {
+                        best = score;
+                        w = test;
+                    }
+                    if step < 1 || step > 1000 {
+                        return [0; 8];
+                    }
+                    candidate = candidate + step;
+                }
+            }
+            k = k + 1;
+        }
+        pass = pass + 1;
+    }
+    w
+}
+fn emit_rates(w: [u32; 8])
+    uses io
+{
+    print_str("        [");
+    let mut i = 0usize;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        if i > 0 {
+            print_str(", ");
+        }
+        print_uint(w[i] as u64);
+        i = i + 1;
+    }
+    print_str("],");
+    println();
+}
+fn main() -> u8
+    uses io, env, fs
+{
+    let mut y = [[0u64; 704]; 8];
+    let a = load_times(1, &mut y, 0);
+    let b = load_times(2, &mut y, 96);
+    let c = load_times(3, &mut y, 192);
+    let d = load_times(4, &mut y, 448);
+    if !a || !b || !c || !d {
+        return 1;
+    }
+    let mut posts = [[0u32; 8]; 704];
+    let mut drives = [[0u32; 8]; 704];
+    let mut full = [[0u32; 8]; 704];
+    let mut adaptive = [[0u32; 8]; 704];
+    let mut s = 0usize;
+    while s < 56
+        invariant s <= 56
+        decreases 56 - s
+    {
+        let ok = gather(s, &mut posts, &mut drives, &mut full, &mut adaptive);
+        if !ok {
+            return 2;
+        }
+        s = s + 1;
+    }
+    print_str("fn rates() -> [[u32; 8]; 7] {");
+    println();
+    print_str("    [");
+    println();
+    emit_rates(fit_prices(&posts, &y[3], true, false));
+    emit_rates(fit_prices(&drives, &y[4], false, false));
+    emit_rates(fit_prices(&full, &y[0], false, false));
+    emit_rates(fit_prices(&adaptive, &y[6], false, false));
+    emit_rates(fit_prices(&drives, &y[4], false, true));
+    emit_rates(fit_prices(&full, &y[0], false, true));
+    emit_rates(fit_prices(&adaptive, &y[6], false, true));
+    print_str("    ]");
+    println();
+    print_str("}");
+    println();
+    0
+}

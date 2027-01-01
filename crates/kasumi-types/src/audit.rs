@@ -1,5 +1,5 @@
 //! Permanent audit positions and bounded immutable archive dependencies.
-use crate::{Error, ErrorCode, Result, validate_sha256};
+use crate::{Result, invalid, validate_sha256};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -32,8 +32,7 @@ impl AuditRetentionBudget {
         if self.hot_bytes < (2 * MAX_AUDIT_EVENT_BYTES) as u64
             || self.archive_bytes < MAX_AUDIT_SEGMENT_BYTES as u64
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
+            return Err(invalid(
                 "audit budget cannot hold a bounded maintenance segment",
             ));
         }
@@ -121,10 +120,7 @@ impl AuditCapacity {
             || self.max_segment_bytes != MAX_AUDIT_SEGMENT_BYTES as u64
             || self.maintenance_reserved_bytes < AuditRetentionBudget::MAINTENANCE_BYTES
         {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "audit capacity differs from its retention budget",
-            ));
+            return Err(invalid("audit capacity differs from its retention budget"));
         }
         if let Some(pending) = &self.pending_publication {
             pending.validate()?;
@@ -145,10 +141,7 @@ pub struct AuditArchiveLink {
 impl AuditArchiveLink {
     pub fn validate(&self) -> Result<()> {
         if self.object_id.is_nil() || self.first_sequence >= self.next_sequence {
-            return Err(Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid audit archive link",
-            ));
+            return Err(invalid("invalid audit archive link"));
         }
         validate_sha256(&self.ciphertext_sha256)
     }
@@ -178,12 +171,7 @@ pub struct AuditArchiveReference {
 
 impl AuditArchiveReference {
     pub fn validate(&self) -> Result<()> {
-        let invalid = || {
-            Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid audit archive reference",
-            )
-        };
+        let invalid = || crate::invalid("invalid audit archive reference");
         if self.stream_id.is_nil()
             || self.object.object_id.is_nil()
             || self.record_count == 0
@@ -253,12 +241,7 @@ impl AuditRetentionState {
     }
 
     pub fn validate(&self) -> Result<()> {
-        let invalid = || {
-            Error::new(
-                ErrorCode::InvalidArgument,
-                "invalid audit retention position",
-            )
-        };
+        let invalid = || crate::invalid("invalid audit retention position");
         if self.stream_id.is_nil() || self.pruned_before > self.next_sequence {
             return Err(invalid());
         }

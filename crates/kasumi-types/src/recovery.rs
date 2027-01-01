@@ -52,13 +52,13 @@ pub struct RecoveryStart {
 }
 impl RecoveryStart {
     pub fn validate(&self) -> Result<()> {
-        require_recovery(
+        require(
             !self.operation_id.is_nil() && self.authority_policy_epoch > 0,
             "invalid recovery operation or issuer policy epoch",
         )?;
         validate_sha256(&self.source_purpose_sha256)?;
         validate_sha256(&self.dispatch_configuration_sha256)?;
-        require_recovery(
+        require(
             (1..=600_000).contains(&self.phase_timeout_ms),
             "recovery phase timeout exceeds work bounds",
         )?;
@@ -78,7 +78,7 @@ impl RecoveryStart {
             resume_origin: None,
         };
         intent.validate()?;
-        require_recovery(
+        require(
             self.materialization.backup_id == self.checkpoint.backup_id
                 && self.materialization.source_purpose_sha256 == self.source_purpose_sha256
                 && self.materialization.target_incarnation == self.target_incarnation
@@ -94,7 +94,7 @@ impl RecoveryStart {
         validate_name(&self.materialization.destination_alias)?;
         for peer in self.materialization.voters.values() {
             validate_name(&peer.failure_domain)?;
-            require_recovery(
+            require(
                 !peer.endpoint.is_empty()
                     && peer.endpoint.len() <= 2048
                     && domains.insert(&peer.failure_domain),
@@ -168,7 +168,7 @@ pub struct RecoveryCompletionScope {
 }
 impl RecoveryCompletionScope {
     pub fn validate(&self) -> Result<()> {
-        require_recovery(
+        require(
             !self.intent.is_nil()
                 && self
                     .predecessor
@@ -196,7 +196,7 @@ pub struct RecoveryCompletionHistory {
 impl RecoveryCompletionHistory {
     pub fn validate(&self) -> Result<()> {
         self.scope.validate()?;
-        require_recovery(
+        require(
             [
                 self.operation_id,
                 self.current_intent,
@@ -419,16 +419,23 @@ pub struct RecoveryPhaseRecord {
     pub resolved_revision: Option<u64>,
 }
 impl RecoveryPhaseRecord {
+    pub(super) fn target_dispatch(&self, missing: &str) -> Result<(u64, &TargetRuntimeRequest)> {
+        match &self.input {
+            RecoveryDispatch::Target { node_id, request } => Ok((*node_id, request)),
+            _ => Err(invalid(missing)),
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         if let Some(scope) = &self.completion_scope {
             scope.validate()?;
         }
-        require_recovery(
+        require(
             (self.phase == RecoveryPhase::Complete) == self.completion_scope.is_some(),
             "recovery phase completion scope differs",
         )?;
         validate_name(&self.principal)?;
-        require_recovery(
+        require(
             !self.operation_id.is_nil()
                 && !self.phase_id.is_nil()
                 && self.sequence > 0
@@ -444,7 +451,7 @@ impl RecoveryPhaseRecord {
                     .is_none_or(|revision| revision >= self.prepared_revision),
             "recovery phase identity, deadline, or durable outcome differs",
         )?;
-        require_recovery(
+        require(
             self.effect_attempts.len() <= 2
                 && self.effect_attempts.iter().all(|(effect, attempt)| {
                     let allowed = match (&self.input, effect) {
@@ -525,14 +532,14 @@ impl RecoveryPhaseRecord {
 }
 impl RecoveryRecord {
     pub fn validate(&self) -> Result<()> {
-        require_recovery(
+        require(
             self.completion_predecessor.is_none_or(|id| {
                 !id.is_nil() && self.completion_intent.is_some_and(|current| current != id)
             }),
             "active completion predecessor lacks its original intent",
         )?;
         self.request.validate()?;
-        require_recovery(
+        require(
             match self.initialization_attempt {
                 Some(id) => {
                     !id.is_nil()
@@ -550,7 +557,7 @@ impl RecoveryRecord {
             "initialization history lacks its exact original Start references",
         )?;
         validate_name(&self.original_principal)?;
-        require_recovery(
+        require(
             self.request_sha256 == self.request.digest()?
                 && self.created_revision > 0
                 && self.updated_revision >= self.created_revision
@@ -560,7 +567,7 @@ impl RecoveryRecord {
             "recovery head identity, placement, or durable position differs",
         )?;
         if self.activation.is_some() {
-            require_recovery(
+            require(
                 matches!(
                     self.phase,
                     RecoveryPhase::Activate
@@ -572,7 +579,7 @@ impl RecoveryRecord {
             )?;
         }
         if self.phase == RecoveryPhase::Finished {
-            require_recovery(
+            require(
                 self.activation.is_some()
                     && self.route_publication.is_some()
                     && self
@@ -583,7 +590,7 @@ impl RecoveryRecord {
             )?;
         }
         if self.phase == RecoveryPhase::Stopped {
-            require_recovery(
+            require(
                 self.activation.is_none()
                     && self.target_stop.is_some()
                     && self.voters.values().all(|voter| voter.cleanup.is_some()),
@@ -627,15 +634,9 @@ pub enum RecoveryControlCommand {
     },
 }
 
-fn require_recovery(condition: bool, message: &str) -> Result<()> {
-    if !condition {
-        return Err(Error::new(ErrorCode::InvalidArgument, message));
-    }
-    Ok(())
-}
 fn bounded_recovery<T: Serialize>(value: &T, limit: usize) -> Result<()> {
-    require_recovery(
-        staged_digest(value)?.1 <= limit,
+    require(
+        staged_len(value)? <= limit,
         "recovery record exceeds its work limit",
     )
 }

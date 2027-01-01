@@ -1,0 +1,44 @@
+--- a/crates/kasumi-query/makoto/offset/inline.rs
++++ b/crates/kasumi-query/makoto/offset/inline.rs
+@@ -90,7 +90,7 @@
+     if n >= 17 {
+         let diff = u128::from_le_bytes(*a.first_chunk().unwrap()) ^ u128::from_le_bytes(*b.first_chunk().unwrap());
+         if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+-        if n > 48 {
++        if n > 32 {
+             if a[16..] == b[16..] { return n; }
+             #[inline(never)]
+             fn mismatch(a: &[u8], b: &[u8]) -> usize {
+@@ -104,10 +104,6 @@
+             }
+             return 16 + mismatch(&a[16..], &b[16..]);
+         }
+-        if n > 32 {
+-            let diff = u128::from_le_bytes(*a[16..].first_chunk().unwrap()) ^ u128::from_le_bytes(*b[16..].first_chunk().unwrap());
+-            if diff != 0 { return 16 + diff.trailing_zeros() as usize / 8; }
+-        }
+         let diff = u128::from_le_bytes(*a.last_chunk().unwrap()) ^ u128::from_le_bytes(*b.last_chunk().unwrap());
+         if diff == 0 { return n; }
+         return n - 16 + diff.trailing_zeros() as usize / 8;
+@@ -116,18 +112,21 @@
+         let diff = u64::from_le_bytes(*a.first_chunk().unwrap()) ^ u64::from_le_bytes(*b.first_chunk().unwrap());
+         if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+         let diff = u64::from_le_bytes(*a.last_chunk().unwrap()) ^ u64::from_le_bytes(*b.last_chunk().unwrap());
++        if diff == 0 { return n; }
+         return n - 8 + diff.trailing_zeros() as usize / 8;
+     }
+     if n >= 4 {
+         let diff = u32::from_le_bytes(*a.first_chunk().unwrap()) ^ u32::from_le_bytes(*b.first_chunk().unwrap());
+         if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+         let diff = u32::from_le_bytes(*a.last_chunk().unwrap()) ^ u32::from_le_bytes(*b.last_chunk().unwrap());
++        if diff == 0 { return n; }
+         return n - 4 + diff.trailing_zeros() as usize / 8;
+     }
+     if n >= 2 {
+         let diff = u16::from_le_bytes(*a.first_chunk().unwrap()) ^ u16::from_le_bytes(*b.first_chunk().unwrap());
+         if diff != 0 { return diff.trailing_zeros() as usize / 8; }
+         let diff = u16::from_le_bytes(*a.last_chunk().unwrap()) ^ u16::from_le_bytes(*b.last_chunk().unwrap());
++        if diff == 0 { return n; }
+         return n - 2 + diff.trailing_zeros() as usize / 8;
+     }
+     usize::from(a[0] == b[0])

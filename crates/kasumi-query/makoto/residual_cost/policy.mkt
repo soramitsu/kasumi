@@ -1,0 +1,77 @@
+// Keep cheap or unrelated plans. A lower bound on the amount of
+// sequential posting work screens out highly asymmetric alternatives.
+fn inspect_rows(n: usize, info: [u32; 8]) -> bool {
+    let plan = info[0];
+    n > 1
+        && (plan == 0 || plan == 4 || plan == 5 || plan == 6)
+        && info[5] >= 4096
+        && (info[3] as u64) <= 5 * (info[5] as u64)
+}
+fn role(arm: usize) -> usize
+    ensures result >= 1 && result <= 3
+{
+    if arm == 4 { 1usize } else if arm == 0 { 2usize } else { 3usize }
+}
+// All costs in picoseconds. Require a 5% margin on the bitmap estimate
+// and a further 2 microseconds to offset incremental inspection.
+fn override_plan(arm: usize, cost: u64, bitmap: u64) -> usize
+    requires arm < 8
+    ensures result == arm || result == 3
+    ensures result < 8
+    ensures bitmap >= cost ==> result == arm
+{
+    if bitmap < cost && cost - bitmap > 2000000 + bitmap / 20 { 3usize } else { arm }
+}
+fn select_plan(
+    rows: &[[u32; 4]],
+    tail: &[[u32; 4]],
+    a: &[[u64; 50000]],
+    b: &[[u64; 50000]],
+    models: &[[u32; 294]],
+    fixed: &[[u32; 10]],
+    tree: &[[u32; 10]],
+    n: usize,
+    q: [u32; 8],
+    policy: usize,
+) -> usize
+    requires rows.len() == 50000 && tail.len() == 50000 && a.len() == 4 && b.len() == 4
+    requires models.len() == 4 && fixed.len() == 128 && tree.len() == 128 && n >= 1 && n <= 4
+    ensures result < 8
+{
+    if policy == 3 {
+        return pick_plan(&a, &b, &models, &fixed, &tree, n, q, 3);
+    }
+    let cuts = bounds(&a, &b, n, q);
+    let info = quick(&models, &fixed, &tree, n, q, cuts);
+    let arm = info[0] as usize;
+    if arm >= 8 {
+        return 0;
+    }
+    if policy == 1 {
+        let fees = charges();
+        let choice = challenge(&a, &b, &fixed, n, q, cuts, info, fees[n - 1], false);
+        if choice[0] < 8 {
+            return choice[0] as usize;
+        }
+        return arm;
+    }
+    if policy == 0 || n < 2 || !inspect_rows(n, info) {
+        return arm;
+    }
+    let v = if arm == 5 {
+        residuals(&rows, &tail, &a, &b, &fixed, n, q, cuts, info, arm, false)
+    } else {
+        residuals(&rows, &tail, &a, &b, &tree, n, q, cuts, info, arm, false)
+    };
+    if v[0] == 0 {
+        return arm;
+    }
+    let p = bitmap_inputs(&a, &b, n, cuts, info[3]);
+    if p[0] == 0 {
+        return arm;
+    }
+    let w = rates();
+    let staying = predict_ps(v, w[role(arm)]);
+    let switching = predict_ps(p, w[0]);
+    override_plan(arm, staying, switching)
+}

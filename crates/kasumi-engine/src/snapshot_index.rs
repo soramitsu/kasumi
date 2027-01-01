@@ -247,6 +247,17 @@ impl StagedSnapshot {
         )
     }
 
+    /// Whether the canonical stream holds this key. The structural index was
+    /// built from the same verified records, so no source record is reread.
+    pub(crate) fn contains(&self, kind: u8, primary: &str, secondary: &str) -> Result<bool> {
+        let key = (kind, primary.to_owned(), secondary.to_owned());
+        Ok(if locations::packed(kind) {
+            locations::get(&self.index, &key)?.is_some()
+        } else {
+            self.index.get(&serde_json::to_vec(&key)?)?.is_some()
+        })
+    }
+
     pub(crate) fn count(&self, kind: u8) -> Result<u64> {
         self.counts
             .get(usize::from(kind))

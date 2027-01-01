@@ -362,6 +362,11 @@ def show(state):
 if args[:1] == ["control-recovery"]:
     begun = time.time()
     action = args[1]
+    if action == "configuration-digest":
+        config = json.loads(Path(args[2]).read_text())
+        route = config["control"]["lifecycle"]["recovery"]["routes"][args[3]]
+        print(route["fixture_digest"])
+        sys.exit(0)
     with Lock():
         cluster = cluster_state()
     if cluster["control_leader"] is None:
@@ -875,6 +880,24 @@ class HaFaultTests(FaultFixture):
         outcome = owned.read(self.root / "runs/faults-staged/outcome.json")
         self.assertEqual((outcome["status"], outcome["dispatch_started"]), ("failed", False))
 
+    def test_replay_requires_the_exact_retained_input_set(self):
+        admitted = topology.inspect(self.topology, os.environ)
+        retained = {"ha-topology": self.topology}
+
+        def keep(identifier, path):
+            retained[identifier] = Path(path)
+            return retained[identifier]
+
+        def replay(files):
+            return driver.replay_inputs(faults.retained_inputs, files, admitted, "HA faults")
+
+        expected = faults.retained_inputs(driver.Configurations(keep), self.plan_path, admitted)
+        self.assertEqual(replay(retained), expected)
+        with self.assertRaisesRegex(ValueError, "unused input"):
+            replay(dict(retained, extra=self.plan_path))
+        del retained["trust-invalid-certificate"]
+        with self.assertRaisesRegex(ValueError, "missing retained input: trust-invalid-certificate"):
+            replay(retained)
 
     def test_replacement_load_uses_the_rotated_native_pin_and_original_writer(self):
         self.plan["trust_rotation"]["listener"] = "native"
@@ -883,9 +906,8 @@ class HaFaultTests(FaultFixture):
         original["native_certificate_pin"] = self.leaves[2]
         Path(self.plan["data_profile"]).write_text(json.dumps(original))
         admitted = topology.inspect(self.topology, os.environ)
-        inputs = faults.retained_inputs(lambda _, p: owned.read(Path(p)),
-                                        lambda _, p: topology.certificate(p)["leaf_sha256"],
-                                        lambda *_: None, self.plan_path, admitted)
+        files = driver.Configurations(lambda _, path: Path(path))
+        inputs = faults.retained_inputs(files, self.plan_path, admitted)
         ctx = faults.Context(inputs, admitted, {}, "rotation", self.PARAMETERS)
         for leader in (2, 3):
             route = inputs["profiles"]["members"][str(leader)]
@@ -958,6 +980,20 @@ class RecoveryFixture(FaultFixture):
         for home, config in configs:
             config["replication"].update(peers=peers, initial_voters=[11, 12, 13])
             (home / "config.json").write_text(json.dumps(config))
+        for number in (1, 2, 3):
+            path = self.homes[f"control-{number}"] / "config.json"
+            control_config = json.loads(path.read_text())
+            for peer in peers:
+                control_config["control"]["remote_data"]["nodes"][str(peer["node_id"])] = {
+                    key: peer[key] for key in ("endpoint", "failure_domain", "certificate_pins")}
+            route = {"tenant": "unit", "source_incarnation": INCARNATION, "source_purpose_sha256": "b" * 64,
+                     "fixture_digest": "d" * 64, "targets": {
+                         str(p["node_id"]): {"node": {"node_id": p["node_id"],
+                                                      "certificate_sha256": p["certificate_pins"][0]},
+                                            "replication": {k: p[k] for k in ("endpoint", "failure_domain")}}
+                         for p in peers}}
+            control_config["control"]["lifecycle"]["recovery"] = {"routes": {"fixture": route}}
+            path.write_text(json.dumps(control_config))
         registry["targets"] = [11, 12, 13]
         (release / "state/registry.json").write_text(json.dumps(registry))
         plan = json.loads(self.plan_path.read_text())
@@ -968,7 +1004,13 @@ class RecoveryFixture(FaultFixture):
             path.write_text(json.dumps({
                 "operation_id": operation, "tenant": "unit", "source_incarnation": INCARNATION,
                 "target_incarnation": target, "source_mode": {"mode": "source_unavailable"},
-                "target_nodes": {str(n): {"failure_domain": f"zone-{n}"} for n in (11, 12, 13)},
+                "dispatch_configuration_sha256": "d" * 64, "source_purpose_sha256": "b" * 64,
+                "target_nodes": {str(p["node_id"]): {"node_id": p["node_id"],
+                                                       "certificate_sha256": p["certificate_pins"][0]}
+                                 for p in peers},
+                "materialization": {"target_incarnation": target, "source_purpose_sha256": "b" * 64,
+                                    "voters": {str(p["node_id"]): {k: p[k] for k in
+                                               ("endpoint", "failure_domain")} for p in peers}},
                 "phase_timeout_ms": 60000}))
             return str(path)
 
@@ -1177,6 +1219,124 @@ class RecoveryTests(RecoveryFixture):
         outcome = owned.read(self.root / "runs/recovery-same/outcome.json")
         self.assertEqual((outcome["status"], outcome["dispatch_started"]), ("failed", False))
 
+    def test_extra_cleanup_attempt_is_checked_before_source_quorum_loss(self):
+        plan = json.loads(self.recovery_plan_path.read_text())
+        duplicate = self.recovery_plan_path.with_name("extra-stopped.json")
+        duplicate.write_bytes(Path(plan["stopped_request"]).read_bytes())
+        plan["additional_stopped_requests"] = [str(duplicate)]
+        self.recovery_plan_path.write_text(json.dumps(plan))
+        with self.assertRaisesRegex(ValueError, "not distinct attempts"):
+            self.run_recovery("recovery-repeated-stop")
+        outcome = owned.read(self.root / "runs/recovery-repeated-stop/outcome.json")
+        self.assertEqual((outcome["status"], outcome["dispatch_started"]), ("failed", False))
+
+    def test_stale_dispatch_digest_rejects_before_any_voter_starts(self):
+        control = self.homes["control-3"] / "config.json"
+        config = json.loads(control.read_text())
+        config["control"]["lifecycle"]["recovery"]["routes"]["fixture"]["fixture_digest"] = "a" * 64
+        control.write_text(json.dumps(config))
+        with patch.object(driver.Live, "spawn", side_effect=AssertionError("spawned")):
+            with self.assertRaisesRegex(ValueError, "configuration differs on control-3"):
+                self.run_recovery("stale-digest")
+        outcome = owned.read(self.root / "runs/stale-digest/outcome.json")
+        self.assertEqual(outcome["status"], "failed")
+
+    def test_stale_target_principal_rejects_before_dispatch(self):
+        stopped = Path(self.recovery_plan["stopped_request"])
+        request = json.loads(stopped.read_text())
+        request["target_nodes"]["11"]["principal"] = "foreign"
+        stopped.write_text(json.dumps(request))
+        with patch.object(domain_run.Run, "start_services", side_effect=AssertionError("dispatched")):
+            with self.assertRaisesRegex(ValueError, "no installed dispatch route"):
+                self.run_recovery("stale-principal")
+        outcome = owned.read(self.root / "runs/stale-principal/outcome.json")
+        self.assertEqual((outcome["status"], outcome["dispatch_started"]), ("failed", False))
+
+    def test_missing_target_approval_rejects_before_source_quorum_loss(self):
+        control = self.homes["control-3"] / "config.json"
+        config = json.loads(control.read_text())
+        del config["control"]["remote_data"]["nodes"]["12"]
+        control.write_text(json.dumps(config))
+        with patch.object(domain_run.Run, "start_services", side_effect=AssertionError("dispatched")):
+            with self.assertRaisesRegex(ValueError, "approved Control topology"):
+                self.run_recovery("missing-target")
+        outcome = owned.read(self.root / "runs/missing-target/outcome.json")
+        self.assertEqual((outcome["status"], outcome["dispatch_started"]), ("failed", False))
+
+
+class RecoveryRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.targets = [{"node_id": n, "endpoint": f"https://voter-{n}:443/",
+                         "failure_domain": f"zone-{n}", "leaf_sha256": str(n) * 64}
+                        for n in (1, 2, 3)]
+        self.request = {
+            "target_nodes": {str(n): {"node_id": n, "certificate_sha256": str(n) * 64}
+                             for n in (1, 2, 3)},
+            "target_incarnation": INCARNATION,
+            "materialization": {"target_incarnation": INCARNATION,
+                                "voters": {str(n): {"endpoint": f"https://voter-{n}",
+                                                    "failure_domain": f"zone-{n}"}
+                                           for n in (1, 2, 3)}}}
+        self.catalogs = [{str(n): {"endpoint": f"https://voter-{n}",
+                                  "failure_domain": f"zone-{n}", "certificate_pins": [str(n) * 64]}
+                          for n in (1, 2, 3)} for _ in range(3)]
+
+    def test_route_approval_requires_each_voter_and_permits_pin_overlap(self):
+        def check():
+            recovery.check_route_approvals(self.request, self.targets, self.catalogs)
+        check()
+        self.request["target_nodes"]["1"]["certificate_sha256"] = "a" * 64
+        for catalog in self.catalogs:
+            with self.assertRaisesRegex(ValueError, "approved Control topology"):
+                check()
+            catalog["1"]["certificate_pins"].append("a" * 64)
+        check()
+        for key, different in (("failure_domain", "zone-4"), ("endpoint", "https://voter-4"),
+                               ("certificate_pins", ["a" * 64])):
+            with self.subTest(key=key), patch.dict(self.catalogs[1]["1"], {key: different}):
+                with self.assertRaisesRegex(ValueError, "approved Control topology"):
+                    check()
+
+    def test_route_approval_binds_the_request_to_installed_targets(self):
+        for change in ({"endpoint": "https://wrong"}, {"failure_domain": "other"}):
+            with self.subTest(change=change), patch.dict(self.request["materialization"]["voters"]["2"], change):
+                with self.assertRaisesRegex(ValueError, "placement differs"):
+                    recovery.check_route_approvals(self.request, self.targets, self.catalogs)
+        self.targets[2] = self.targets[0]
+        with self.assertRaisesRegex(ValueError, "three installed targets"):
+            recovery.check_route_approvals(self.request, self.targets, self.catalogs)
+
+    def test_replication_origin_requires_a_plain_https_origin(self):
+        self.assertEqual(recovery.replication_origin("https://[::1]:8443/"), "https://[::1]:8443")
+        for url in ("http://node", "https://user@node", "https://node/other", "https://node?x",
+                    "https://node#x", "https://node:65536", "https://node\n", None):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                recovery.replication_origin(url)
+
+    def test_cleanup_trials_never_reuse_an_operation_or_generation(self):
+        plan = {"stopped_request": "/first", "additional_stopped_requests": ["/second", "/third"]}
+        requests = {name: {"operation_id": f"op-{i}", "target_incarnation": f"target-{i}",
+                           "tenant": "unit", "source_incarnation": INCARNATION,
+                           "target_nodes": self.request["target_nodes"]}
+                    for i, name in enumerate(("finished", "stopped", "stopped-1", "stopped-2"))}
+        trials = recovery.stopped_trials(plan, requests)
+        self.assertEqual([path for _, path, _ in trials], ["/first", "/second", "/third"])
+        for key, value in (("operation_id", "op-2"), ("target_incarnation", "target-0"),
+                           ("target_incarnation", INCARNATION), ("target_incarnation", "target-1"),
+                           ("tenant", "foreign"), ("source_incarnation", "other"), ("target_nodes", {})):
+            with self.subTest(key=key, value=value), patch.dict(requests["stopped-2"], {key: value}):
+                with self.assertRaisesRegex(ValueError, "not distinct attempts"):
+                    recovery.stopped_trials(plan, requests)
+
+    def test_unrelated_file_and_restart_proofs_must_hold_in_every_trial(self):
+        trial = {"unrelated_kept": True, "remaining": [], "survived": True, "persisted": True}
+        facts = {"stopped": trial, "additional_stopped": [trial.copy(), trial.copy()]}
+        self.assertTrue(recovery.all_isolated(facts))
+        for key, value in (("unrelated_kept", False), ("remaining", ["stale"]),
+                           ("survived", False), ("persisted", False)):
+            with self.subTest(key=key), patch.dict(facts["additional_stopped"][0], {key: value}):
+                self.assertFalse(recovery.all_isolated(facts))
+
 
 class DeletionObservationTests(unittest.TestCase):
     def test_stopped_cleanup_follows_each_installed_generation(self):
@@ -1238,11 +1398,12 @@ class DeletionObservationTests(unittest.TestCase):
                 "stop_receipt_sha256": "a" * 64, "binding_sha256": "b" * 64,
                 "progress": progress}
 
-    def run_fault(self, node, stages, interrupted=True, begun=False):
+    def run_fault(self, node, stages, interrupted=True, begun=False, trial_index=0, prior=None):
         targets = [{"id": f"target-{i}", "node_id": i, "observer_profile": "observer"}
                    for i in [11, 12, 13]]
         router = lambda *fields: list(fields)
         ctx = SimpleNamespace(targets=targets, live={11, 12, 13}, stopped={"target_incarnation": self.incarnation},
+                              trial_index=trial_index,
                               polls=2, pause=0, timeout=9000, recovery=router, kasumid=router,
                               resume=router, parameters={"fault_delays": [0.2]},
                               by_node={t["node_id"]: {**t, "executable": {}, "config": "installed"} for t in targets})
@@ -1256,9 +1417,29 @@ class DeletionObservationTests(unittest.TestCase):
         d.crash.return_value = {"id": "caller"}
         d.faulted.return_value = {"process": "target", "exit_code": 1 if interrupted else 0,
                                   "started": 1, "fault_elapsed": 2, "finished": 3, "client_live": True}
-        facts = {"cells": {}}
+        facts = {"cells": dict(prior or {})}
         recovery.target_deletion_fault(d, ctx, self.operation, self.phase, 0, facts)
         return d, facts
+
+    def test_cleanup_trials_can_observe_every_physical_stage_and_keep_the_first_proof(self):
+        cells = {}
+        stages = {kind: iter(recovery.PENDING_DELETION) for kind in recovery.FAULTS}
+        for trial in range(4):
+            for node in (11, 12, 13):
+                cancel = (node == 11) == (trial % 2 == 0)
+                kind = "cancellation" if cancel else "crash"
+                stage = next(stages[kind])
+                observation = self.observed(node, stage)
+                replies = [observation] * (2 if cancel else 1)
+                d, facts = self.run_fault(node, replies, trial_index=trial, prior=cells)
+                cell = recovery.PENDING_DELETION[stage] + "-" + kind
+                d.mark.assert_called_once_with(cell, "caller" if cancel else "target", -9)
+                cells = facts["cells"]
+        self.assertEqual(set(cells), {stage + "-" + fault for stage in recovery.PENDING_DELETION.values()
+                                      for fault in recovery.FAULTS})
+        d, facts = self.run_fault(13, [self.observed(13)], trial_index=4, prior=cells)
+        d.mark.assert_not_called()
+        self.assertEqual(facts["cells"], cells)
 
     def test_distinct_target_certificate_observes_original_cleanup_via_control(self):
         expected = self.observed(11)
@@ -1346,7 +1527,7 @@ class IssuerObservationTests(unittest.TestCase):
         return {"phase": {"phase_id": self.phase_id, "operation_id": self.op}, "query": query,
                 "attempt_id": self.attempt if begun else None, "observed": observed}
 
-    def trial(self, phase_input, views):
+    def trial(self, phase_input, views, prior=None):
         route = lambda *fields: list(fields)
         node = {"id": "issuer-22", "role": "authority", "executable": {}, "config": "installed"}
         ctx = SimpleNamespace(stopped={"tenant": "city", "target_incarnation": self.target}, issuer_domains={22: (self.authority, 0)},
@@ -1360,7 +1541,7 @@ class IssuerObservationTests(unittest.TestCase):
         d.crash.return_value = {"id": "caller"}
         d.faulted.return_value = {"process": "original-issuer", "exit_code": 1,
                                   "started": 1, "fault_elapsed": 2, "finished": 3, "client_live": True}
-        facts = {"cells": {}}
+        facts = {"cells": dict(prior or {})}
         recovery.issuer_stop_fault(d, ctx, self.op, self.phase_id, 0, facts)
         return d, facts["cells"]
 
@@ -1375,6 +1556,16 @@ class IssuerObservationTests(unittest.TestCase):
             self.assertEqual(set(facts), {label + "-crash", label + "-cancellation"})
             self.assertEqual(facts[label + "-crash"]["victim"], 22)
             self.assertEqual(d.mark.call_args_list[-1].args, (label + "-crash", "original-issuer", -9))
+
+    def test_issuer_retry_retains_the_first_cancellation_while_proving_crash(self):
+        command = {"tenant": "city", "command_id": self.command}
+        packet = {"kind": "target", "input": {"request": {"step": {"Stop": command}}}}
+        pending = self.observation("draining")
+        earlier = {"landed": True, "phase": {"operation_id": "previous"}}
+        d, cells = self.trial(packet, [self.observation("committed", False), pending, pending, pending],
+                              prior={"issuer-drain-cancellation": earlier})
+        self.assertEqual(cells["issuer-drain-cancellation"], earlier)
+        d.mark.assert_called_once_with("issuer-drain-crash", "original-issuer", -9)
 
     def test_restarted_grace_or_other_process_cannot_prove_the_original_crash(self):
         packet = {"kind": "target", "input": {"request": {"step": {"Stop": {"tenant": "city", "command_id": self.command}}}}}

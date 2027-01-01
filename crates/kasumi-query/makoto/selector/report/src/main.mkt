@@ -1,0 +1,367 @@
+// Read one complete benchmark panel. Bound input size and reject truncation.
+fn read_panel(bytes: &mut [u8]) -> usize
+    uses fs, env
+    requires bytes.len() == 32768
+{
+    let mut path = [0u8; 4096];
+    let n = os_arg(1, &mut path);
+    if n < 1 || n > 4096 {
+        return 0;
+    }
+    let fd = os_open(&path, n as usize, 0);
+    if fd < 1 {
+        return 0;
+    }
+    let mut end = 0usize;
+    while end < 32768
+        invariant end <= 32768
+        decreases 32768 - end
+    {
+        let got = os_read(fd, &mut bytes, end, 32768 - end);
+        if got == 0 {
+            let rc = os_close(fd);
+            if rc == 0 {
+                return end;
+            }
+            return 0;
+        }
+        if got < 0 || got > 32768 {
+            break;
+        }
+        let count = got as usize;
+        if count == 0 || count > 32768 - end {
+            break;
+        }
+        end = end + count;
+    }
+    let rc = os_close(fd);
+    0
+}
+
+// The benchmark emits 128 rows after one header. Require 15 columns,
+// increasing workload/query order and valid arm IDs. A zero duration
+// would invalidate the comparison. The isolated decision can round to 0.
+fn valid(v: [u64; 15], index: usize) -> bool
+    requires index < 128
+{
+    if v[0] != (12 + index / 16) as u64 || v[1] != (index % 16) as u64 || v[2] >= 8 || v[3] >= 8 {
+        return false;
+    }
+    let mut j = 4usize;
+    while j < 15
+        invariant j <= 15
+        decreases 15 - j
+    {
+        if v[j] > 1000000000000 || (v[j] == 0 && j < 14) {
+            return false;
+        }
+        j = j + 1;
+    }
+    true
+}
+
+fn parse(bytes: &[u8], table: &mut [[u64; 15]]) -> bool
+    requires bytes.len() <= 32768 && table.len() == 128
+{
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut v = [0u64; 15];
+    let mut content = false;
+    let mut i = 0usize;
+    while i < bytes.len()
+        invariant i <= bytes.len() && row <= 129 && col < 15
+        decreases bytes.len() - i
+    {
+        if row >= 129 {
+            return false;
+        }
+        let c = bytes[i];
+        if c == 10 || c == 44 {
+            if !content {
+                return false;
+            }
+            content = false;
+            if c == 10 {
+                if col != 14 {
+                    return false;
+                }
+                if row > 0 {
+                    if !valid(v, row - 1) {
+                        return false;
+                    }
+                    table[row - 1] = v;
+                }
+                row = row + 1;
+                col = 0;
+                v = [0u64; 15];
+            } else {
+                if col >= 14 {
+                    return false;
+                }
+                col = col + 1;
+            }
+        } else if c == 13 {
+            if i + 1 >= bytes.len() || bytes[i + 1] != 10 {
+                return false;
+            }
+        } else if row == 0 {
+            if c < 33 || c > 126 {
+                return false;
+            }
+            content = true;
+        } else {
+            if c < 48 || c > 57 || v[col] > 100000000000 {
+                return false;
+            }
+            v[col] = 10 * v[col] + ((c - 48) as u64);
+            content = true;
+        }
+        i = i + 1;
+    }
+    if row == 128 && col == 14 && content && valid(v, 127) {
+        table[127] = v;
+        return true;
+    }
+    row == 129 && col == 0 && !content
+}
+
+fn column(v: u64)
+    uses io
+{
+    print_str(",");
+    print_uint(v);
+}
+
+fn columns(v: &[u64])
+    uses io
+{
+    let mut i = 0usize;
+    while i < v.len()
+        invariant i <= v.len()
+        decreases v.len() - i
+    {
+        column(v[i]);
+        i = i + 1;
+    }
+}
+
+fn header()
+    uses io
+{
+    print_str(
+        "scenario,queries,full_ns,single_ns,joint_ns,bitmap_ns,driver_ns,fixed_ns,adaptive_ns,hybrid_ns",
+    );
+    print_str(
+        ",best_arm,best_ns,ideal_ns,picked_ns,heuristic_ns,selector_ns,baseline_ns,decision_ns",
+    );
+    print_str(
+        ",exact,within10,within25,over2x,p50_x100,p95_x100,worst_x100,heuristic_exact,heuristic_within25,ties",
+    );
+    print_str(
+        ",pick0,pick1,pick2,pick3,pick4,pick5,pick6,pick7,win0,win1,win2,win3,win4,win5,win6,win7",
+    );
+    print_str(
+        ",selector_mean_ns,decision_mean_ns,picked_vs_ideal_x100,selector_vs_ideal_x100,static_vs_selector_x100,heuristic_vs_selector_x100,selector_within25,selector_faster_static,selector_faster_rule,selector_faster_full",
+    );
+    print_str(
+        ",different,pick_faster,rule_faster,on_disagreement_picked_ns,on_disagreement_rule_ns,slowest_loss_ns,loss_s,loss_query",
+    );
+    println();
+}
+
+fn flag(b: bool) -> u64 {
+    if b { 1u64 } else { 0u64 }
+}
+
+// Both samples and sums are bounded by 128*10^12 ns. Multiplying by
+// 100 for ratios fits u64. Thresholds use the raw times before rounding.
+fn summarize(panel: &[[u64; 15]], scenario: usize) -> bool
+    uses io
+    requires panel.len() == 16 || panel.len() == 128
+{
+    let mut arms = [0u64; 8];
+    let mut sums = [0u64; 6];
+    let mut chosen = [0u64; 8];
+    let mut wins = [0u64; 8];
+    let mut ratios = [0u64; 128];
+    let mut exact = 0u64;
+    let mut near10 = 0u64;
+    let mut near25 = 0u64;
+    let mut over2 = 0u64;
+    let mut rule_exact = 0u64;
+    let mut rule_near = 0u64;
+    let mut difference = [0u64; 8];
+    let mut ties = 0u64;
+    let mut i = 0usize;
+    while i < panel.len()
+        invariant i <= panel.len()
+        decreases panel.len() - i
+    {
+        let v = panel[i];
+        if v[2] >= 8 || v[3] >= 8 {
+            return false;
+        }
+        let pick = v[2] as usize;
+        let rule = v[3] as usize;
+        let mut winner = 0usize;
+        let mut tie = false;
+        let mut j = 0usize;
+        while j < 8
+            invariant j <= 8 && winner < 8
+            decreases 8 - j
+        {
+            arms[j] = arms[j] +% v[4 + j];
+            if v[4 + j] < v[4 + winner] {
+                winner = j;
+                tie = false;
+            } else if winner != j && v[4 + j] == v[4 + winner] {
+                tie = true;
+            }
+            j = j + 1;
+        }
+        // Lowest ID breaks ties for counts. All tied fastest picks get credit.
+        if tie {
+            ties = ties +% 1;
+        }
+        chosen[pick] = chosen[pick] +% 1;
+        wins[winner] = wins[winner] +% 1;
+        let best = v[4 + winner];
+        let got = v[4 + pick];
+        let alt = v[4 + rule];
+        if best == 0 {
+            return false;
+        }
+        sums[0] = sums[0] +% best;
+        sums[1] = sums[1] +% got;
+        sums[2] = sums[2] +% alt;
+        sums[3] = sums[3] +% v[12];
+        sums[4] = sums[4] +% v[13];
+        sums[5] = sums[5] +% v[14];
+        exact = exact +% flag(got == best);
+        near10 = near10 +% flag(got *% 10 <= best *% 11);
+        near25 = near25 +% flag(got *% 4 <= best *% 5);
+        over2 = over2 +% flag(got > best *% 2);
+        rule_exact = rule_exact +% flag(alt == best);
+        rule_near = rule_near +% flag(alt *% 4 <= best *% 5);
+        let ratio = (100 *% got +% best / 2) / best;
+        let mut slot = i;
+        while slot > 0 && ratios[slot - 1] > ratio
+            invariant slot <= i
+            decreases slot
+        {
+            ratios[slot] = ratios[slot - 1];
+            slot = slot - 1;
+        }
+        ratios[slot] = ratio;
+        if pick != rule {
+            difference[0] = difference[0] +% 1;
+            difference[1] = difference[1] +% flag(got < alt);
+            difference[2] = difference[2] +% flag(got > alt);
+            difference[3] = difference[3] +% got;
+            difference[4] = difference[4] +% alt;
+        }
+        if got > best && got - best > difference[5] {
+            difference[5] = got - best;
+            difference[6] = v[0];
+            difference[7] = v[1];
+        }
+        i = i + 1;
+    }
+    let mut best = 0usize;
+    let mut a = 1usize;
+    while a < 8
+        invariant a <= 8 && best < 8
+        decreases 8 - a
+    {
+        if arms[a] < arms[best] {
+            best = a;
+        }
+        a = a + 1;
+    }
+    print_uint(scenario as u64);
+    column(panel.len() as u64);
+    columns(&arms);
+    column(best as u64);
+    column(arms[best]);
+    columns(&sums);
+    column(exact);
+    column(near10);
+    column(near25);
+    column(over2);
+    // Nearest-rank percentiles. Rank 16 of 16 and 122 of 128 at 95%.
+    column(ratios[if panel.len() == 16 { 7usize } else { 63usize }]);
+    column(ratios[if panel.len() == 16 { 15usize } else { 121usize }]);
+    column(ratios[panel.len() - 1]);
+    column(rule_exact);
+    column(rule_near);
+    column(ties);
+    columns(&chosen);
+    columns(&wins);
+    if sums[0] == 0 || sums[3] == 0 {
+        return false;
+    }
+    let count = panel.len() as u64;
+    column((sums[3] +% count / 2) / count);
+    column((sums[5] +% count / 2) / count);
+    column((100 *% sums[1] +% sums[0] / 2) / sums[0]);
+    column((100 *% sums[3] +% sums[0] / 2) / sums[0]);
+    column((100 *% arms[best] +% sums[3] / 2) / sums[3]);
+    column((100 *% sums[4] +% sums[3] / 2) / sums[3]);
+    let mut wins_paid = [0u64; 4];
+    let mut p = 0usize;
+    while p < panel.len()
+        invariant p <= panel.len()
+        decreases panel.len() - p
+    {
+        let record = panel[p];
+        let mut cheapest = record[4];
+        let mut k = 1usize;
+        while k < 8
+            invariant k <= 8
+            decreases 8 - k
+        {
+            if record[4 + k] < cheapest {
+                cheapest = record[4 + k];
+            }
+            k = k + 1;
+        }
+        wins_paid[0] = wins_paid[0] +% flag(record[12] *% 4 <= cheapest *% 5);
+        wins_paid[1] = wins_paid[1] +% flag(record[12] < record[4 + best]);
+        wins_paid[2] = wins_paid[2] +% flag(record[12] < record[13]);
+        wins_paid[3] = wins_paid[3] +% flag(record[12] < record[4]);
+        p = p + 1;
+    }
+    columns(&wins_paid);
+    columns(&difference);
+    println();
+    true
+}
+
+fn main() -> u8
+    uses io, fs, env
+{
+    let mut table = [[0u64; 15]; 128];
+    let mut bytes = [0u8; 32768];
+    let n = read_panel(&mut bytes);
+    if n == 0 || n > 32768 {
+        return 1;
+    }
+    let ok = parse(&bytes[0..n], &mut table);
+    if !ok {
+        return 2;
+    }
+    header();
+    let mut i = 0usize;
+    while i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        let good = summarize(&table[16 * i..16 * i + 16], 12 + i);
+        if !good {
+            return 3;
+        }
+        i = i + 1;
+    }
+    let all = summarize(&table, 99);
+    if all { 0u8 } else { 4u8 }
+}

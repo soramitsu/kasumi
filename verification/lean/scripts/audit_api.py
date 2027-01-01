@@ -83,10 +83,26 @@ def generate():
                    ('audit','const MAX_AUDIT_SEGMENT_BYTES:usize=8<<20;'),('audit','const MAINTENANCE_BYTES:u64=64<<20;'),
                    ('maintenance','const WORKSPACE_BYTES:u64=2*AuditRetentionBudget::MAINTENANCE_BYTES;')]:
         at(src[f],frag)
-    for typ,lim in [('SecurityAuditExportRequest',1024),('SecurityAuditArchivePageRequest',256)]:
-        at(body(src['stypes'],'impl '+typ),f'if !(1..={lim}).contains(&self.limit)')
-    at(body(src['ttypes'],'impl TenantAuditExportRequest'),'page_limit(self.limit,1024,')
-    at(body(src['ttypes'],'impl TenantAuditVerifyRequest'),'page_limit(self.limit,MAX_TENANT_AUDIT_VERIFY_LIMIT,')
+    types=read('crates/kasumi-types/src/lib.rs')
+    for decl,expected in [('fn require(', 'if condition { Ok(()) } else { Err(invalid(message)) }'),
+                          ('fn invalid(', 'Error::new(ErrorCode::InvalidArgument, message)')]:
+        c=Cursor(body(types,decl))
+        c.expect(expected)
+        c.done()
+    for f,typ,lim,cursor in [
+            ('stypes','SecurityAuditExportRequest',1024,'SecurityAuditCursor'),
+            ('stypes','SecurityAuditArchivePageRequest',256,'SecurityAuditArchiveCursor'),
+            ('ttypes','TenantAuditExportRequest',1024,'TenantAuditCursor'),
+            ('ttypes','TenantAuditVerifyRequest','MAX_TENANT_AUDIT_VERIFY_LIMIT',None)]:
+        c=Cursor(body(src[f],'impl '+typ))
+        c.expect('pub fn validate(&self) -> Result<()> {')
+        c.expect(f'require((1..={lim}).contains(&self.limit),')
+        c.string()
+        c.expect(',)?;')
+        c.expect(f'self.cursor.as_ref().map_or(Ok(()),{cursor}::validate)' if cursor
+                 else 'validate_continuation(self.cursor.as_deref())')
+        c.expect('}')
+        c.done()
     out+=['def maxPageBytes := 2^20', 'def maxSegmentBytes := 8 * 2^20',
           'def reservation : Stream → Nat | .security => 64 * 2^20 | .tenant => 128 * 2^20','',
           'def pageLimit : Stream → Operation → Option Nat', '  | _, .exportPage => some 1024',
