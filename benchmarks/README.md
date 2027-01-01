@@ -4,6 +4,10 @@ Benchmark output under `benchmarks/results/` and `benchmarks/indexer-kv/results/
 stays on the machine that produced it and is not tracked in the repository.
 Paths to result files in these documents name that local output.
 
+[Runtime comparisons](runtime.md) cover embedded queries, mutation preparation,
+staged uploads, storage registration, ordered scans and post-flush reads. Each
+comparison checks its results as well as reporting timing.
+
 The [Polkaswap storage comparison](indexer-kv/RESULTS.md) separately measures
 durable indexing and sealed historical reads on a reproducible Stats workload.
 

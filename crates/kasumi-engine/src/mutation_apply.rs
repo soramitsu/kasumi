@@ -4,6 +4,31 @@
 use super::*;
 use crate::mutation_receipt::{Absent, Lookup, Pending, Row, View};
 
+/// One pass over a batch, with a fixed action and immutable state and caller.
+/// Only equal collection names can reuse the last successful policy decision.
+/// Keep checking the credential resource on every item, including repeats.
+pub(super) fn collection_authorizer<'a>(
+    state: &'a TenantState,
+    context: &'a RequestContext,
+    action: Action,
+) -> impl FnMut(&'a str) -> Result<()> {
+    let mut last = None;
+    #[cfg(test)]
+    let full_scan = policy_tests::FULL_SCAN.get();
+    move |collection| {
+        #[cfg(test)]
+        if full_scan {
+            last = None;
+        }
+        if last == Some(collection) {
+            return authorize_resource(state, context);
+        }
+        authorize_state(state, context, Some(collection), action)?;
+        last = Some(collection);
+        Ok(())
+    }
+}
+
 fn audit(command: &Command, state: &TenantState, outcome: &str) -> AuditEvent {
     AuditEvent {
         event_id: format!("{}:{}", state.incarnation, state.revision),
@@ -160,19 +185,16 @@ impl TenantEngine {
                 .check_admitted_at(command.timestamp_ms)?;
             authorize_resource(state, &command.context)?;
             lifecycle::guard(state, &command.operation)?;
+            let mut authorize_write = collection_authorizer(state, &command.context, Action::Write);
             for mutation in &batch.operations {
-                authorize_state(
-                    state,
-                    &command.context,
-                    Some(mutation.target().0),
-                    Action::Write,
-                )?;
+                authorize_write(mutation.target().0)?;
             }
+            let mut authorize_read = collection_authorizer(state, &command.context, Action::Read);
             for assertion in &batch.read_set {
                 if let ReadAssertion::Document { collection, .. }
                 | ReadAssertion::Collection { collection, .. } = assertion
                 {
-                    authorize_state(state, &command.context, Some(collection), Action::Read)?;
+                    authorize_read(collection)?;
                 }
             }
             // Canonical permanent records have the same immutable per-operation
@@ -499,3 +521,7 @@ impl TenantEngine {
 #[cfg(test)]
 #[path = "mutation_apply_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mutation_policy_tests.rs"]
+mod policy_tests;

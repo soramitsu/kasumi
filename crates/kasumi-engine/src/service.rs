@@ -194,18 +194,80 @@ impl std::fmt::Debug for PinnedRows {
             .finish()
     }
 }
+// A short unscored ID fits in the space otherwise needed for a boxed
+// string and its optional score. Length is in bytes and includes any NULs.
+const INLINE_CURSOR_ID_BYTES: usize = 22;
+
+#[derive(Debug)]
+enum PinnedKey {
+    Inline {
+        len: u8,
+        bytes: [u8; INLINE_CURSOR_ID_BYTES],
+    },
+    Long(Box<str>),
+    Scored {
+        id: Box<str>,
+        score: f32,
+    },
+}
+
 #[derive(Debug)]
 struct PinnedRow {
-    id: Box<str>,
+    key: PinnedKey,
     version: u64,
-    score: Option<f32>,
+}
+
+impl PinnedRow {
+    /// The row vector already covers inline data. Admit any separately
+    /// owned backing (and the caller's document slot) before cloning the ID.
+    fn new(
+        id: &str,
+        score: Option<f32>,
+        version: u64,
+        admit: impl FnOnce(u64) -> Result<()>,
+    ) -> Result<Self> {
+        let key = if score.is_none() && id.len() <= INLINE_CURSOR_ID_BYTES {
+            admit(0)?;
+            let mut bytes = [0; INLINE_CURSOR_ID_BYTES];
+            bytes[..id.len()].copy_from_slice(id.as_bytes());
+            PinnedKey::Inline {
+                len: id.len() as u8,
+                bytes,
+            }
+        } else {
+            admit(id.len() as u64 + 32)?;
+            match score {
+                None => PinnedKey::Long(id.into()),
+                Some(score) => PinnedKey::Scored {
+                    id: id.into(),
+                    score,
+                },
+            }
+        };
+        Ok(Self { key, version })
+    }
+
+    fn id(&self) -> &str {
+        match &self.key {
+            PinnedKey::Inline { len, bytes } => std::str::from_utf8(&bytes[..usize::from(*len)])
+                .expect("inline ID copies a complete str"),
+            PinnedKey::Long(id) | PinnedKey::Scored { id, .. } => id,
+        }
+    }
+
+    fn score(&self) -> Option<f32> {
+        match &self.key {
+            PinnedKey::Scored { score, .. } => Some(*score),
+            _ => None,
+        }
+    }
 }
 
 /// Pin the rows after a query's first page for its cursor, in result order.
 fn pin_rows(
     remaining: kasumi_query::RemainingRows<'_>,
     generation: &Arc<crate::Generation>,
-    collection: &str,
+    request: &QueryRequest,
     reads: &DocumentReads,
     max_cursor_bytes: usize,
     cancellation: &QueryCancellation,
@@ -221,34 +283,38 @@ fn pin_rows(
     memory.reserve(charged)?;
     let (source, source_bytes) = CursorDocuments::capture(
         generation,
-        collection,
+        &request.collection,
         (max_cursor_bytes as u64).saturating_sub(charged),
         memory,
     )?;
     charged += source_bytes;
     let mut rows = Vec::with_capacity(remaining.len());
-    source.visit_versions(
-        collection,
-        remaining,
-        reads,
-        cancellation,
-        |id, score, version, slot_bytes| {
-            let bytes = (id.len() as u64 + 32)
+    let mut pin = |id: &str, score, version, slot_bytes| -> Result<()> {
+        let row = PinnedRow::new(id, score, version, |id_bytes| {
+            let bytes = id_bytes
                 .checked_add(slot_bytes)
                 .ok_or_else(query_workspace_overflow)?;
             charged = charged
                 .checked_add(bytes)
                 .filter(|charged| *charged <= max_cursor_bytes as u64)
                 .ok_or_else(cursor_budget_exceeded)?;
-            memory.reserve(bytes)?;
-            rows.push(PinnedRow {
-                id: id.into(),
-                version,
-                score,
-            });
-            Ok(())
-        },
-    )?;
+            memory.reserve(bytes)
+        })?;
+        rows.push(row);
+        Ok(())
+    };
+    if let Some(disk) = source.sorted_tail(generation, request, remaining.len()) {
+        // Charge the persistent rows before attempting optional merge scratch.
+        // The private rows can escape only after every version has been filled.
+        for (id, score) in remaining {
+            cancellation.check()?;
+            reads.check_deadline()?;
+            pin(id, score, 0, 0)?;
+        }
+        disk.fill_versions(&mut rows, request.page_size(), reads, cancellation, memory)?;
+    } else {
+        source.visit_versions(request, remaining, reads, cancellation, pin)?;
+    }
     let bytes = usize::try_from(charged).map_err(|_| query_workspace_overflow())?;
     Ok((
         PinnedRows {
@@ -853,7 +919,7 @@ impl QueryWork {
                                 pin_rows(
                                     remaining,
                                     generation,
-                                    &self.request.collection,
+                                    &self.request,
                                     reads,
                                     limits.max_cursor_bytes,
                                     cancellation,
@@ -955,20 +1021,31 @@ impl QueryResultOwner {
         })
     }
 
+    fn retain_page_workspace(&mut self) -> Result<Arc<Reservation>> {
+        // Keep the ledger in this owner through the last fallible admission.
+        self.memory
+            .as_mut()
+            .expect("completed page keeps its operation ledger")
+            .reserve(OUTPUT_CHARGE_BYTES)?;
+        let memory = self.memory.take().expect("admitted page ledger");
+        let live = memory.live_bytes();
+        let mut reservation = memory.into_workspace();
+        if self.request.paging.is_snapshot() && !self.request.is_aggregate() {
+            // The worker has dropped its scratch. Both snapshot row paths
+            // retain the request and PageWriter's admitted vector and clones.
+            // A fresh page also holds the pins charged by pin_rows, while a
+            // continuation shares the original cursor's separate reservation.
+            reservation.retain(live);
+        } else {
+            // Aggregate and seek outputs keep their provisional allowances.
+            reservation.retain_workspace();
+        }
+        Ok(Arc::new(reservation))
+    }
+
     fn cursor_reservation(&mut self) -> Result<Arc<Reservation>> {
         if self.reservation.is_none() {
-            let memory = self
-                .memory
-                .as_mut()
-                .expect("fresh cursor keeps its operation ledger");
-            memory.reserve(OUTPUT_CHARGE_BYTES)?;
-            let mut reservation = self
-                .memory
-                .take()
-                .expect("fresh cursor keeps its operation ledger")
-                .into_workspace();
-            reservation.retain_workspace();
-            self.reservation = Some(Arc::new(reservation));
+            self.reservation = Some(self.retain_page_workspace()?);
         }
         Ok(self
             .reservation
@@ -981,17 +1058,7 @@ impl QueryResultOwner {
         if self.reservation.is_some() && self.memory.is_some() {
             // A completed continuation releases its operation slot before the
             // strict audit, while its page and request retain their own bytes.
-            self.memory
-                .as_mut()
-                .expect("continuation keeps its page ledger")
-                .reserve(OUTPUT_CHARGE_BYTES)?;
-            let mut reservation = self
-                .memory
-                .take()
-                .expect("continuation keeps its page ledger")
-                .into_workspace();
-            reservation.retain_workspace();
-            self.page_charge = Some(Arc::new(reservation));
+            self.page_charge = Some(self.retain_page_workspace()?);
         }
         drop(self.cursor_reservation()?);
         Ok(())
@@ -3785,7 +3852,7 @@ impl Database {
             }
         }
         // Each completed page releases its operation slot before a strict
-        // read needs to submit its audit, while retaining every admitted byte.
+        // read needs to submit its audit, retaining all live allocations.
         // Continuations retain a page charge independent of the full cursor.
         full.prepare_page_handoff()?;
         let request = &full.request;
@@ -4048,6 +4115,7 @@ mod tests {
     include!("service_backup_leader_tests.rs");
     include!("service_query_workspace_tests.rs");
     include!("service_query_pagination_memory_tests.rs");
+    include!("query_cursor_source_tests.rs");
     include!("service_change_feed_memory_tests.rs");
     include!("service_point_memory_tests.rs");
     include!("service_archive_flight_tests.rs");

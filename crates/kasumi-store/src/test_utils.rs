@@ -17,6 +17,9 @@ use zeroize::Zeroizing;
 use crate::{GeneratedKey, KeyProvider, SecretKey, WrappedKey, decrypt, encrypt};
 use kasumi_clock::LeaseClock;
 
+#[cfg(feature = "sync-trace")]
+pub use crate::sync_trace::sync_trace_snapshot;
+
 use kasumi_kv as cache_types;
 #[path = "test_utils_fixed_diagnostic.rs"]
 mod fixed_diagnostic;

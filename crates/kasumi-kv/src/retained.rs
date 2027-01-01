@@ -310,6 +310,9 @@ pub struct BoundedReadRow {
 
 #[must_use]
 pub struct RetainedReadTransaction {
+    // This reader never changes its pin. Remember only a static table name,
+    // never a page or row. A fork or a later snapshot starts unverified.
+    verified_table: OnceLock<&'static str>,
     retirement_observer: Option<crate::tables::read_retirement::ReadRetirementObserver>,
     native_retirement: Attempt<StorageError>,
     transaction: Option<ReadTransaction>,
@@ -350,6 +353,7 @@ impl ReadCloseReport<'_> {
 impl ReadTransaction {
     pub fn retain(self) -> RetainedReadTransaction {
         RetainedReadTransaction {
+            verified_table: OnceLock::new(),
             retirement_observer: None,
             native_retirement: Attempt::Pending,
             transaction: Some(self),
@@ -508,19 +512,29 @@ impl RetainedReadTransaction {
         if key.len() > 8192 || max_value_bytes > 64 << 20 {
             return Err(BoundedReadError::BoundExceeded);
         }
-        self.readable()?
-            .get_bytes(table, key, max_value_bytes)
-            .map_err(|error| match error {
-                error
-                    if matches!(
-                        error.rejected_cause(),
-                        Some(crate::CoreErrorCause::InvalidInput(_))
-                    ) =>
-                {
-                    BoundedReadError::BoundExceeded
-                }
-                other => BoundedReadError::Storage(other.into()),
-            })
+        let reader = self.readable()?;
+        let result = if self.verified_table.get().copied() == Some(table) {
+            reader.get_bytes_in_open_table(table, key, max_value_bytes)
+        } else {
+            let result = reader.get_bytes(table, key, max_value_bytes);
+            if result.is_ok() {
+                // A missing row also proves that the table exists. A
+                // missing table or a refused read never creates a proof.
+                let _ = self.verified_table.set(table);
+            }
+            result
+        };
+        result.map_err(|error| match error {
+            error
+                if matches!(
+                    error.rejected_cause(),
+                    Some(crate::CoreErrorCause::InvalidInput(_))
+                ) =>
+            {
+                BoundedReadError::BoundExceeded
+            }
+            other => BoundedReadError::Storage(other.into()),
+        })
     }
 
     pub fn prepare_point_read(
@@ -1805,6 +1819,78 @@ mod tests {
             DatabaseOpenSettlement::Closed
         );
         assert_eq!(closes.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn retained_points_verify_one_table_once_per_pinned_reader() {
+        let mut opening =
+            builder().retain_backend(Box::new(InMemoryGroup::new()), DatabaseOpenMode::Create);
+        assert_eq!(opening.open().settlement(), DatabaseOpenSettlement::Ready);
+        let db = opening.database().unwrap();
+        db.configure_cache(CacheConfig { byte_limit: 0 }).unwrap();
+        let rows: TableDefinition<&[u8], &[u8]> = TableDefinition::new("rows");
+        let later: TableDefinition<&[u8], &[u8]> = TableDefinition::new("later");
+        let write = db.begin_write().unwrap();
+        write.open_table(rows).unwrap();
+        write.commit().unwrap();
+        let mut old = db.begin_read_retained().unwrap();
+        assert!(old.get_bytes(later, b"x", 8).is_err());
+        assert!(old.verified_table.get().is_none());
+        let loads = || db.cache_stats().unwrap().loads;
+        // Compare both paths on the same pin and keys, with no page cache.
+        {
+            let direct = old.readable().unwrap();
+            let before = loads();
+            for key in 0..=u8::MAX {
+                assert!(direct.get_bytes(rows.name(), &[key], 8).unwrap().is_none());
+            }
+            assert_eq!(loads() - before, 512, "one marker and row per direct read");
+        }
+        let before = loads();
+        assert!(old.get_bytes(rows, &[0], 8).unwrap().is_none());
+        let first = loads();
+        assert_eq!(first - before, 2, "marker and row");
+        for key in 1..=u8::MAX {
+            assert!(old.get_bytes(rows, &[key], 8).unwrap().is_none());
+        }
+        assert_eq!(loads() - first, 255, "one uncached descent per row");
+        let mut fork = old.fork().unwrap();
+        assert!(fork.verified_table.get().is_none());
+        let write = db.begin_write().unwrap();
+        write.open_table(later).unwrap();
+        write
+            .open_table(rows)
+            .unwrap()
+            .insert(&b"x"[..], &b"value"[..])
+            .unwrap();
+        write.commit().unwrap();
+        assert!(old.get_bytes(later, b"x", 8).is_err());
+        assert!(old.get_bytes(rows, b"x", 8).unwrap().is_none());
+        assert!(fork.get_bytes(rows, b"x", 8).unwrap().is_none());
+        let mut new = db.begin_read_retained().unwrap();
+        assert!(new.verified_table.get().is_none());
+        assert_eq!(
+            new.get_bytes(rows, b"x", 8).unwrap().unwrap().as_bytes(),
+            b"value"
+        );
+        assert!(new.get_bytes(rows, b"x", 4).is_err());
+        assert!(new.get_bytes(later, b"x", 8).unwrap().is_none());
+        let owner = opening.retained_database().unwrap();
+        for reader in [&mut old, &mut fork, &mut new] {
+            assert_eq!(
+                reader.close(owner).settlement(),
+                ReadCloseSettlement::Settled
+            );
+            assert!(matches!(
+                reader.get_bytes(rows, b"x", 8),
+                Err(BoundedReadError::Closed)
+            ));
+            assert_eq!(
+                reader.dispose_settled(owner).settlement(),
+                ReadCloseSettlement::Disposed
+            );
+        }
+        assert_eq!(opening.close().settlement(), DatabaseOpenSettlement::Closed);
     }
 
     #[test]

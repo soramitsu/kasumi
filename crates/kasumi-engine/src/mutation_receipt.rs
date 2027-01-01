@@ -961,9 +961,34 @@ impl PreparedPublication {
         position: &kasumi_raft::AppliedEntryContext,
         documents: &[WriteOp],
     ) -> bool {
+        documents.len() <= 32 && Self::ordinary_shape(position, documents)
+    }
+
+    /// A single prepared pair proves that these application rows share the
+    /// store whose encryption framing was bounded in `prepare_publication`.
+    /// That bound includes future key rotations. Even 256 bodies add at most
+    /// 128 KiB of framing to the same 1 MiB logical limit. Larger imported
+    /// key IDs and oversized receipts never produce a prepared pair.
+    pub(crate) fn can_join_ordinary(
+        position: &kasumi_raft::AppliedEntryContext,
+        documents: &[WriteOp],
+        receipts: &[Self],
+    ) -> bool {
+        const MAX_BODIES: usize = 256;
+        // Even if the write vector moves, both shells fit in the receipt
+        // owner's 64 KiB floor. The body payloads themselves never move.
+        const _: () = assert!((MAX_BODIES * 2 + 2) * size_of::<WriteOp>() <= 64 << 10);
+        if documents.len() <= 32 {
+            return Self::can_join(position, documents);
+        }
+        receipts.len() == 1
+            && documents.len() <= MAX_BODIES
+            && Self::ordinary_shape(position, documents)
+    }
+
+    fn ordinary_shape(position: &kasumi_raft::AppliedEntryContext, documents: &[WriteOp]) -> bool {
         if position.retirement_seed.is_some()
             || *position.membership.log_id() == Some(position.log_id)
-            || documents.len() > 32
         {
             return false;
         }
@@ -1033,8 +1058,8 @@ impl PreparedPublication {
     }
 
     pub(crate) fn append_to(&mut self, writes: &mut Vec<WriteOp>) -> Result<()> {
-        // The <=32-entry destination's reallocation/shell overlap is covered
-        // by this owner's 64 KiB floor. Payloads move once, never clone.
+        // The destination's growth is funded by the receipt owners' floors.
+        // Only vector shells move, never the payload allocations.
         writes.try_reserve_exact(self.writes.len())?;
         writes.append(&mut self.writes);
         Ok(())

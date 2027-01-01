@@ -365,10 +365,22 @@ pub(crate) fn snapshot_headroom(state: &TenantState) -> Result<u64> {
             )
         })
 }
-fn stage(key: &str, value: &StagedTransaction) -> Result<usize> {
+/// Charge the whole header and any chunks not shared with the same stage in
+/// the other generation. A rebuild has no peer and measures every record.
+fn stage(key: &str, value: &StagedTransaction, other: Option<&StagedTransaction>) -> Result<usize> {
+    #[cfg(test)]
+    let other = other.filter(|_| !staged_accounting_tests::FULL_SCAN.get());
     let mut size = usize::try_from(staged_header(key, value)?)
         .map_err(|_| Error::new(ErrorCode::Corruption, "staged header size overflow"))?;
     for (i, chunk) in &value.chunks {
+        // Only an identical immutable payload at this index has the same
+        // already-checked StageChunk framing on both sides of the change.
+        if other
+            .and_then(|stage| stage.chunks.get(i))
+            .is_some_and(|peer| Arc::ptr_eq(chunk, peer))
+        {
+            continue;
+        }
         change(
             &mut size,
             0,
@@ -511,7 +523,7 @@ impl SnapshotAccounting {
             )?;
         }
         for (key, value) in &state.staged_transactions {
-            change(&mut result.staged, 0, stage(key, value)?)?;
+            change(&mut result.staged, 0, stage(key, value, None)?)?;
         }
         for (i, commit) in &state.change_feed.commits {
             change(&mut result.feed, 0, feed(*i, commit)?)?;
@@ -610,10 +622,12 @@ impl SnapshotAccounting {
             }
         }
         for key in changed_stages {
+            let old = previous.staged_transactions.get(key);
+            let new = next.staged_transactions.get(key);
             change(
                 &mut result.staged,
-                optional(previous.staged_transactions.get(key), |s| stage(key, s))?,
-                optional(next.staged_transactions.get(key), |s| stage(key, s))?,
+                optional(old, |s| stage(key, s, new))?,
+                optional(new, |s| stage(key, s, old))?,
             )?;
         }
         let before = &previous.audit_retention;
@@ -967,3 +981,7 @@ mod shared_accounting_tests {
         assert_eq!(serde_json::to_vec(&decoded).unwrap(), encoded);
     }
 }
+
+#[cfg(test)]
+#[path = "staged_accounting_tests.rs"]
+mod staged_accounting_tests;

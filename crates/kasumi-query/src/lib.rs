@@ -61,6 +61,8 @@ mod group_counts;
 mod groups;
 mod joint_counts;
 mod rank;
+mod resident_aggregates;
+mod resident_order;
 mod scalar;
 pub use field_postings::{FieldPostingRow, FieldPredicate, FieldValue};
 mod search;
@@ -83,7 +85,7 @@ pub use validation::{check_unique, unique_index_key, validate_collection, valida
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use bigdecimal::{BigDecimal, Signed, Zero, num_bigint::BigInt};
 use kasumi_types::*;
@@ -96,11 +98,58 @@ use search::TextSnapshot;
 use select::Selection;
 use structured::{IdSet, Structured};
 
+/// Shared across deltas and projections with the two digests computed at
+/// construction. A weak owner lets the original schema drop and prevents
+/// address reuse. Even a sole strong owner must detach before mutation.
+#[derive(Debug)]
+struct IndexedValidator {
+    compiled: Arc<jsonschema::Validator>,
+    definition: Weak<CollectionDefinition>,
+}
+
+impl IndexedValidator {
+    fn matches(&self, definition: &CollectionDefinition) -> bool {
+        self.definition
+            .upgrade()
+            .is_some_and(|owner| std::ptr::eq(owner.as_ref(), definition))
+    }
+}
+
+impl std::ops::Deref for IndexedValidator {
+    type Target = jsonschema::Validator;
+
+    fn deref(&self) -> &Self::Target {
+        &self.compiled
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CollectionBuild {
+    /// A standalone adapter keeps the checked digest path.
+    Standalone,
+    /// Installed row roots can also supply the logical IDs.
+    Installed,
+    /// Catalog actions can bind the definition but must build their own IDs.
+    Rebuild,
+}
+
+enum DefinitionSource<'a> {
+    Shared(&'a Arc<CollectionDefinition>),
+    Borrowed(&'a CollectionDefinition),
+}
+
+// SnapshotIndexBuilder supplies the original Arc directly.
+impl<'a> From<&'a Arc<CollectionDefinition>> for DefinitionSource<'a> {
+    fn from(definition: &'a Arc<CollectionDefinition>) -> Self {
+        Self::Shared(definition)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CollectionIndexes {
     #[cfg(feature = "learned-scan")]
     learned: learned::Learner,
-    validator: std::sync::Arc<jsonschema::Validator>,
+    validator: Arc<IndexedValidator>,
     schema_sha256: [u8; 32],
     definition_sha256: [u8; 32],
     structured: Structured,
@@ -109,12 +158,19 @@ struct CollectionIndexes {
 }
 
 impl CollectionIndexes {
-    fn empty(definition: &CollectionDefinition) -> Result<Self> {
+    fn empty<'a>(source: impl Into<DefinitionSource<'a>>) -> Result<Self> {
+        let (definition, owner) = match source.into() {
+            DefinitionSource::Shared(arc) => (arc.as_ref(), Arc::downgrade(arc)),
+            DefinitionSource::Borrowed(value) => (value, Weak::new()),
+        };
         let (validator, schema_sha256) = validation::validate_definition_and_compile(definition)?;
         Ok(Self {
             #[cfg(feature = "learned-scan")]
             learned: learned::Learner::new(definition),
-            validator,
+            validator: Arc::new(IndexedValidator {
+                compiled: validator,
+                definition: owner,
+            }),
             schema_sha256,
             definition_sha256: index_input::definition_sha256(definition)?,
             structured: Structured::empty(definition),
@@ -159,7 +215,10 @@ impl CollectionIndexes {
         Ok(Some(Self {
             #[cfg(feature = "learned-scan")]
             learned: self.learned.clone(),
-            validator,
+            validator: Arc::new(IndexedValidator {
+                compiled: validator,
+                definition: Arc::downgrade(&current.definition),
+            }),
             schema_sha256,
             definition_sha256: index_input::definition_sha256(definition)?,
             structured: self.structured.clone(),
@@ -170,14 +229,26 @@ impl CollectionIndexes {
 
     fn prepare<R: CollectionRecords>(
         source: &index_input::CheckedRecords<'_, R>,
-        installed: bool,
+        build: CollectionBuild,
     ) -> ReadResult<Self, R::Failure> {
-        let mut indexes = Self::empty(source.definition())?;
-        if installed
-            && indexes.structured.fields.is_empty()
-            && let Some(rows) = source.identity().collection_state()
+        // A named source may lend a separate, even different, definition.
+        // Only bind the exact allocation we validate and digest.
+        let rows = source.identity().collection_state();
+        let definition = source.definition();
+        let input = if build != CollectionBuild::Standalone
+            && let Some(rows) = rows
+            && std::ptr::eq(rows.definition.as_ref(), definition)
         {
-            if !std::ptr::eq(rows.definition.as_ref(), source.definition()) {
+            DefinitionSource::Shared(&rows.definition)
+        } else {
+            DefinitionSource::Borrowed(definition)
+        };
+        let mut indexes = Self::empty(input)?;
+        if build == CollectionBuild::Installed
+            && indexes.structured.fields.is_empty()
+            && let Some(rows) = rows
+        {
+            if !std::ptr::eq(rows.definition.as_ref(), definition) {
                 return Err(
                     Error::new(ErrorCode::Corruption, "installed row definition differs").into(),
                 );
@@ -244,10 +315,9 @@ pub struct QueryIndexes {
     structured_layout: std::sync::OnceLock<[u8; 32]>,
 }
 
-/// One collection definition's compiled document schema. Resolving it encodes
-/// and hashes the whole schema; validating a document with it does neither, so
-/// callers that check several documents of one definition, such as one batch's
-/// writes to a collection, resolve it once.
+/// One collection definition's compiled document schema. Without its exact
+/// installed owner, resolution encodes and hashes the whole schema. Resolve
+/// once per collection when checking a batch of documents.
 #[derive(Clone)]
 pub struct SchemaValidator {
     collection: String,
@@ -294,10 +364,19 @@ impl QueryIndexes {
     /// A missing collection or changed schema takes the fully checked compiler
     /// path. Index and text constraints always use the supplied definition.
     pub fn schema_validator(&self, definition: &CollectionDefinition) -> Result<SchemaValidator> {
-        let schema = validation::DigestedSchema::new(&definition.schema)?;
-        let validator = match self.collections.get(&definition.name) {
-            Some(indexes) if indexes.schema_sha256 == schema.sha256 => indexes.validator.clone(),
-            _ => validation::compile_digested(&schema)?,
+        let indexes = self.collections.get(&definition.name);
+        let validator = if let Some(indexes) = indexes
+            && indexes.validator.matches(definition)
+        {
+            indexes.validator.compiled.clone()
+        } else {
+            let schema = validation::DigestedSchema::new(&definition.schema)?;
+            match indexes {
+                Some(indexes) if indexes.schema_sha256 == schema.sha256 => {
+                    indexes.validator.compiled.clone()
+                }
+                _ => validation::compile_digested(&schema)?,
+            }
         };
         Ok(SchemaValidator {
             collection: definition.name.clone(),
@@ -505,7 +584,7 @@ impl QueryIndexes {
         sources: impl IntoIterator<Item = R>,
         residency: TextResidency,
     ) -> ReadResult<Self, R::Failure> {
-        Self::prepare_sources(sources, residency, false)
+        Self::prepare_sources(sources, residency, CollectionBuild::Standalone)
     }
 
     /// Build an installed generation from the canonical collection owners.
@@ -515,13 +594,13 @@ impl QueryIndexes {
         sources: impl IntoIterator<Item = R>,
         residency: TextResidency,
     ) -> ReadResult<Self, R::Failure> {
-        Self::prepare_sources(sources, residency, true)
+        Self::prepare_sources(sources, residency, CollectionBuild::Installed)
     }
 
     fn prepare_sources<R: CollectionRecords>(
         sources: impl IntoIterator<Item = R>,
         residency: TextResidency,
-        installed: bool,
+        build: CollectionBuild,
     ) -> ReadResult<Self, R::Failure> {
         let sources: Vec<_> = sources.into_iter().collect();
         let mut prepared = Vec::with_capacity(sources.len());
@@ -534,7 +613,7 @@ impl QueryIndexes {
             if !names.insert(name.clone()) {
                 return Err(invalid("duplicate index collection source").into());
             }
-            let indexes = CollectionIndexes::prepare(&source, installed)?;
+            let indexes = CollectionIndexes::prepare(&source, build)?;
             prepared.push((name, source, indexes));
         }
         let mut collections = BTreeMap::new();
@@ -635,7 +714,7 @@ impl QueryIndexes {
                     };
                     let indexes = match shared {
                         Some(indexes) => indexes,
-                        None => CollectionIndexes::prepare(&source, false)?,
+                        None => CollectionIndexes::prepare(&source, CollectionBuild::Rebuild)?,
                     };
                     prepared.push(PreparedIndexCollection {
                         name,
@@ -693,6 +772,8 @@ impl QueryIndexes {
                     let indexes = CollectionIndexes {
                         #[cfg(feature = "learned-scan")]
                         learned,
+                        // A delta can lend equal definitions from distinct
+                        // allocations. Keep only the originally proven owner.
                         validator: previous.validator.clone(),
                         schema_sha256: previous.schema_sha256,
                         definition_sha256: previous.definition_sha256,
@@ -764,13 +845,18 @@ impl QueryIndexes {
                 "index delta prior owner differs",
             ));
         }
-        let indexes = self
-            .collections
-            .get(&source.old_definition().name)
-            .ok_or_else(|| {
-                Error::new(ErrorCode::Corruption, "index delta prior collection absent")
-            })?;
-        if indexes.definition_sha256 != index_input::definition_sha256(source.old_definition())? {
+        let definition = source.old_definition();
+        let indexes = self.collections.get(&definition.name).ok_or_else(|| {
+            Error::new(ErrorCode::Corruption, "index delta prior collection absent")
+        })?;
+        let bound = source
+            .old_identity()
+            .collection_state()
+            .is_some_and(|rows| {
+                std::ptr::eq(rows.definition.as_ref(), definition)
+                    && indexes.validator.matches(definition)
+            });
+        if !bound && indexes.definition_sha256 != index_input::definition_sha256(definition)? {
             return Err(Error::new(
                 ErrorCode::Corruption,
                 "index delta prior definition differs",
@@ -1132,16 +1218,36 @@ impl QueryIndexes {
             // its sort keys are read, so no document is loaded a second time.
             let copy = (!request.sort.is_empty() && candidates.len() <= bound.rows)
                 .then_some((selection.as_ref(), bound.bytes));
-            let (ordered, ordered_bytes, copies) = order(
-                source,
-                request,
-                &candidates,
-                scores.as_ref(),
-                &sort_kinds,
-                copy,
-                cancellation,
-                memory,
-            )?;
+            // For a partial page, a complete scalar index can order the
+            // cursor too. Keep the document loans for archivable collections
+            // so an unhydrated row beyond this page still fails the query.
+            let (ordered, ordered_bytes, copies) = if candidates.len() > bound.rows
+                && matches!(resident_filter, Some(structured::Node::All))
+                && self.seek_projection.is_none()
+                && candidates.ptr_eq(&structured.ids)
+                && let [sort] = request.sort.as_slice()
+                && let Some(field) = structured.fields.get(&sort.field)
+                && source.definition().retention_class == CollectionRetentionClass::Operational
+                && let Some((rows, bytes)) = resident_order::rows(
+                    field,
+                    sort.direction,
+                    candidates.len(),
+                    cancellation,
+                    memory,
+                )? {
+                (rows, bytes, None)
+            } else {
+                order(
+                    source,
+                    request,
+                    &candidates,
+                    scores.as_ref(),
+                    &sort_kinds,
+                    copy,
+                    cancellation,
+                    memory,
+                )?
+            };
             let (mut copies, mut unused) =
                 copies.map_or((Vec::new(), 0), |copies| (copies.rows, copies.admitted));
             let mut copied = 0;
@@ -1719,6 +1825,18 @@ fn collect_groups<S: DocumentSource + ?Sized, W: QueryWorkspace>(
     } else {
         let iterator_bytes = workspace::imbl_iterator_bytes()?;
         memory.reserve(iterator_bytes)?;
+        // Reuse the admitted iterator for one field dictionary at a time.
+        if request.group_by.is_empty()
+            && matches!(resident_filter, Some(structured::Node::All))
+            // History records still require the normal hydration checks.
+            && source.definition().retention_class == CollectionRetentionClass::Operational
+            && !candidates.is_empty()
+            && candidates.ptr_eq(&structured.ids)
+            && resident_aggregates::collect(structured, aggregates, &mut groups, cancellation)?
+        {
+            memory.release(iterator_bytes)?;
+            return Ok(groups);
+        }
         for id in candidates {
             cancellation.check()?;
             document_source::with_live(source, id, None, cancellation, |document| {
@@ -2338,6 +2456,9 @@ mod source_test_utils;
 
 #[cfg(test)]
 mod index_input_tests;
+
+#[cfg(test)]
+mod definition_identity_tests;
 
 #[cfg(test)]
 mod bench_tests;

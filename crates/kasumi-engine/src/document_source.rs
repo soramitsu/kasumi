@@ -6,17 +6,36 @@
 
 use crate::Generation;
 use crate::application_records::PrimaryPoint;
-use crate::document_store::SharedRead;
+use crate::document_store::{SelectedRead, SharedRead};
 use crate::index_source::DocumentSourceFailure;
 use kasumi_query::{
     CollectionRecords, DocumentSource, Header, QueryCancellation, QueryIndexes, ReadResult, Record,
     SourceIdentity,
 };
+use kasumi_store::ordered_pages::{PageCache, PageSource};
 use kasumi_types::{
     CollectionDefinition, CollectionState, DocumentResolver, Error, ErrorCode, Result,
     validate_name,
 };
 use std::{sync::Arc, time::Instant};
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BYPASS_TEXT_PAGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Both directories belong to the same selected view. The cache distinguishes
+/// page spaces, trees and digests, and its credit ends with the bounded read.
+pub(crate) fn text_directory_pages<'r>(
+    shared: Option<&'r SelectedRead>,
+    source: &kasumi_store::TenantStorageReadView,
+) -> Option<&'r PageCache> {
+    #[cfg(test)]
+    if BYPASS_TEXT_PAGES.get() {
+        return None;
+    }
+    shared.map(|read| read.directory_pages(&source.memory()))
+}
 
 /// One selected collection of an immutable generation, including any verified
 /// hydration overlay. Cloning the source retains that exact owner and view.
@@ -219,7 +238,7 @@ impl GenerationDocumentSource<'_> {
         &self.generation.state.collections[&self.collection]
     }
 
-    fn directory_reader(&self) -> Option<&crate::document_store::SelectedRead> {
+    fn directory_reader(&self) -> Option<&SelectedRead> {
         self.reads
             .and_then(DocumentReads::shared)
             .map(SharedRead::selected)
@@ -712,9 +731,11 @@ impl DocumentSource for GenerationDocumentSource<'_> {
         let Some(selection) = self.generation.application_selection.get() else {
             return Ok(None);
         };
+        let shared = self.directory_reader();
         let selected = selection
             .with_text_records(
-                self.directory_reader(),
+                // The loan checks that this reader pins the same selection.
+                shared,
                 state,
                 |tree, source, manifest, memory| {
                     if let Err(stopped) = stop.check() {
@@ -726,7 +747,10 @@ impl DocumentSource for GenerationDocumentSource<'_> {
                         .as_ref()
                         .map(|(space, records)| {
                             kasumi_store::ordered_pages::TreeReader::new(
-                                source, space, *records, None,
+                                source,
+                                space,
+                                *records,
+                                text_directory_pages(shared, source),
                             )
                         })
                         .transpose()?;

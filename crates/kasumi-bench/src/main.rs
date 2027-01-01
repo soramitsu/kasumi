@@ -298,6 +298,9 @@ use benchmark_startup::{BenchmarkFailure, BenchmarkResult};
 
 mod benchmark_retirement;
 
+#[cfg(test)]
+mod runtime_queries;
+
 struct Databases {
     resources: benchmark_retirement::ResourcesOwner,
     tenant_count: usize,
@@ -647,13 +650,16 @@ fn rss() -> Option<u64> {
         .ok()?
         .checked_mul(1024)
 }
-fn peak_rss() -> Option<u64> {
+fn process_usage() -> Option<libc::rusage> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
     // getrusage initializes the entire output on success; no pointers escape.
     if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
         return None;
     }
-    let bytes = unsafe { usage.assume_init() }.ru_maxrss as u64;
+    Some(unsafe { usage.assume_init() })
+}
+fn peak_rss() -> Option<u64> {
+    let bytes = process_usage()?.ru_maxrss as u64;
     Some(if cfg!(target_os = "macos") {
         bytes
     } else {

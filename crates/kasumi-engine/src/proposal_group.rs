@@ -40,7 +40,11 @@ pub(super) fn take(queue: &mut VecDeque<Queued>) -> Vec<Queued> {
             break;
         }
         let conflict = selected.iter().any(|prior| {
-            let prior_batch = batch(prior).expect("selected mutation");
+            // Every selected command passed batch() and stays immutable during
+            // selection. Don't serialize it again for each later candidate.
+            let Operation::Mutate(prior_batch) = &prior.command.command.operation else {
+                unreachable!("selected mutation")
+            };
             (prior.command.command.context.principal == next.command.command.context.principal
                 && prior_batch.idempotency_key == candidate.idempotency_key)
                 || prior_batch.operations.iter().any(|previous| {

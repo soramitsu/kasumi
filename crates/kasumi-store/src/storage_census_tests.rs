@@ -890,3 +890,137 @@ fn occupancy_bits_follow_claims_and_vacates_so_sweeps_skip_only_vacant_slots() {
     assert_eq!(census.snapshot().readers, 0);
     assert_eq!(memory.snapshot().live_reservations, 0);
 }
+
+#[test]
+fn full_census_refuses_before_construction_then_reuses_lowest_holes_across_words() {
+    // Leave byte headroom for all 130 grants so it is the slot limit we hit.
+    let memory = TestDiskMemory::new(1 << 24, 130);
+    let census = memory.storage_census();
+    let vacant = || census.registration_candidates().map(|(i, _)| i);
+    assert!(vacant().eq(0..130));
+    let parent = census
+        .register_native(memory.clone(), 0, |_| ReadyDatabase)
+        .unwrap();
+    for i in 1..129 {
+        // Cancelling the facade keeps this cell and its lease occupied.
+        let owner = census.register(memory.clone(), 0, || ReadyChild).unwrap();
+        assert_eq!(owner.id().index, i);
+    }
+    assert!(vacant().eq([129]));
+    // The last preclaim fills the bitmap before it asks for its lease. This
+    // leaves one grant for ordinary admission to take and then roll back.
+    let probe = NativeConstructorProbe::prepare(memory.clone(), 1).unwrap();
+    assert_eq!(vacant().next(), None);
+    let mut expected = memory.snapshot();
+    let native = census
+        .register_native::<ReadyDatabase>(memory.clone(), 0, |_| panic!("no receiver available"));
+    assert!(matches!(
+        native,
+        Err(NativeConstructorFailure::Preclaim(e)) if e.kind() == io::ErrorKind::WouldBlock
+    ));
+    assert_eq!(memory.snapshot(), expected);
+    let child = census.register_child::<ReadyChild, _>(memory.clone(), 0, &parent, || {
+        panic!("no slot available")
+    });
+    assert!(matches!(child, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    expected.attempts += 1;
+    assert_eq!(memory.snapshot(), expected);
+    assert_eq!(census.child_count_for_test(parent.id()), Some(0));
+    assert!(probe.run());
+    assert_eq!(probe.cleanup(), StorageCensusDisposition::Retired);
+
+    for index in [128, 127, 64, 63] {
+        let id = census.owner_at(index).unwrap();
+        assert_eq!(census.drain_owner(id), StorageCensusDisposition::Retired);
+    }
+    let holes = [63, 64, 127, 128, 129];
+    assert!(vacant().eq(holes));
+    for index in holes {
+        let id = if index % 2 == 0 {
+            census
+                .register(memory.clone(), 0, || ReadyChild)
+                .unwrap()
+                .id()
+        } else {
+            census
+                .register_native(memory.clone(), 0, |_| ReadyDatabase)
+                .unwrap()
+                .id()
+        };
+        assert_eq!(id.index, index);
+        assert_eq!(census.owner_at(index), Some(id));
+    }
+    assert_eq!(vacant().next(), None);
+    assert_eq!(parent.retire(), StorageCensusDisposition::Retired);
+    census.drain().unwrap();
+    assert!(vacant().eq(0..130));
+    assert_eq!(memory.snapshot().live_reservations, 0);
+    assert_eq!(memory.snapshot().used_bytes, 0);
+}
+
+#[test]
+fn registration_skips_poisoned_and_busy_candidates_without_claiming_them() {
+    let memory = fixture_memory(4);
+    let census = memory.storage_census();
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let _guard = census.slots[0].metadata.lock().unwrap();
+        panic!("poison vacant metadata");
+    }));
+    let busy = census.slots[1].metadata.lock().unwrap();
+    let receiver = census.slots[2].native_constructor.lock();
+    let native = census
+        .register_native(memory.clone(), 0, |_| ReadyDatabase)
+        .unwrap();
+    assert_eq!(native.id().index, 3);
+    let ordinary = census.register(memory.clone(), 0, || ReadyChild).unwrap();
+    assert_eq!(ordinary.id().index, 2);
+    assert!(census.occupied_indices().eq([2, 3]));
+    assert!(!census.fenced.load(Ordering::Acquire));
+    drop(receiver);
+    drop(busy);
+    assert_eq!(ordinary.retire(), StorageCensusDisposition::Retired);
+    assert_eq!(native.retire(), StorageCensusDisposition::Retired);
+    assert_eq!(census.occupied_indices().count(), 0);
+    assert_eq!(memory.snapshot().live_reservations, 0);
+}
+
+#[test]
+fn concurrent_claims_leave_one_exact_owner_and_lease_per_slot() {
+    const N: usize = 8;
+    let memory = fixture_memory(N);
+    let census = memory.storage_census();
+    let start = std::sync::Barrier::new(N);
+    let mut ids = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..N)
+            .map(|i| {
+                let memory = memory.clone();
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    if i % 2 == 0 {
+                        census.register(memory, 0, || ReadyChild).unwrap().id()
+                    } else {
+                        census
+                            .register_native(memory, 0, |_| ReadyDatabase)
+                            .unwrap()
+                            .id()
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    ids.sort_unstable_by_key(|id| id.index);
+    assert_eq!(memory.snapshot().live_reservations, N);
+    assert!(census.occupied_indices().eq(0..N));
+    for (i, id) in ids.into_iter().enumerate() {
+        assert_eq!(census.owner_at(i), Some(id));
+        assert_eq!(census.drain_owner(id), StorageCensusDisposition::Retired);
+    }
+    assert_eq!(memory.snapshot().live_reservations, 0);
+    assert_eq!(memory.snapshot().used_bytes, 0);
+    assert_eq!(census.occupied_indices().count(), 0);
+}

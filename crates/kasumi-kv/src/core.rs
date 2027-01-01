@@ -814,6 +814,13 @@ impl Drop for ReadSnapshot {
         self.shared.snapshots.fetch_sub(1, Ordering::AcqRel);
     }
 }
+
+/// One step borrows the cursor kept by the same snapshot for its entire scan.
+pub(crate) enum ScanLeaf<'a> {
+    Ascending(&'a mut Option<crate::directory::ForwardLeafCursor>),
+    Descending(&'a mut crate::directory::ReverseLeafCursor),
+}
+
 /// A recent-first byte-key scan over one pinned snapshot. The input bounds
 /// stay borrowed while the cursor retains its current validated leaf.
 pub struct DescendingCursor<'a> {
@@ -832,12 +839,12 @@ impl DescendingCursor<'_> {
         if self.done {
             return Ok(None);
         }
-        let row = self.snapshot.next_descending(
+        let row = self.snapshot.next_in_leaf(
             self.table,
             self.lower,
             self.upper,
             self.max_value_bytes,
-            &mut self.leaf,
+            ScanLeaf::Descending(&mut self.leaf),
         );
         self.done = !matches!(row, Ok(Some(_)));
         row
@@ -921,19 +928,19 @@ impl ReadSnapshot {
         })
     }
 
-    pub(crate) fn next_descending(
+    pub(crate) fn next_in_leaf(
         &self,
         table: &str,
         lower: Bound<&[u8]>,
         upper: Bound<&[u8]>,
         max_value_bytes: usize,
-        leaf: &mut crate::directory::ReverseLeafCursor,
+        leaf: ScanLeaf<'_>,
     ) -> Result<Option<(AdmittedValue, AdmittedValue)>, CoreError> {
         self.shared.read(|state| {
             self.shared.check_open(state)?;
             state
                 .disk()?
-                .next_descending(&self.pin, table, lower, upper, max_value_bytes, leaf)
+                .next_in_leaf(&self.pin, table, lower, upper, max_value_bytes, leaf)
         })
     }
 
@@ -1502,6 +1509,23 @@ impl Core {
                 .get_admitted(&snapshot.pin, table, key, max_value_bytes)
         })
     }
+
+    pub(crate) fn get_in_open_table(
+        &self,
+        snapshot: &ReadSnapshot,
+        table: &str,
+        key: &[u8],
+        max_value_bytes: usize,
+    ) -> Result<Option<AdmittedValue>, CoreError> {
+        self.check_snapshot(snapshot)?;
+        self.shared.read(|state| {
+            self.shared.check_open(state)?;
+            state
+                .disk()?
+                .get_in_table(&snapshot.pin, table, key, max_value_bytes, true)
+        })
+    }
+
     pub fn key_exists(
         &self,
         snapshot: &ReadSnapshot,

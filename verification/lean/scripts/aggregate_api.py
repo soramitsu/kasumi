@@ -1,7 +1,49 @@
 """Check the query count paths and translate BigInt quotient and remainder rounding."""
 from mutation import exactly
 from publication import at, sequence
-from rust_source import body, read, write_or_check
+from rust_source import body, read, reviewed_body, write_or_check
+
+
+def indexed_aggregates(query):
+    # The fast path requires the same complete, already admitted set as the
+    # document loop. The count proof assumes faithful presence and null postings.
+    at(body(query, 'fn collect_groups<'), '''
+        if request.group_by.is_empty()
+            && matches!(resident_filter, Some(structured::Node::All))
+            && source.definition().retention_class == CollectionRetentionClass::Operational
+            && !candidates.is_empty()
+            && candidates.ptr_eq(&structured.ids)
+            && resident_aggregates::collect(structured, aggregates, &mut groups, cancellation)?
+        { memory.release(iterator_bytes)?; return Ok(groups); }
+        for id in candidates {
+    ''')
+    src = read('crates/kasumi-query/src/resident_aggregates.rs')
+    reviewed_body(src, 'fn collect(', '58292e29f8c69692c1cee6a276762bf63381d9f2059eac375d253f886d6dd1b0')
+    sequence(body(src, 'fn collect('), 'let rows = structured.ids.len()',
+             'let Some(field) = structured.fields.get(path) else { return Ok(false); }',
+             'if field.present.len().checked_add(missing) != Some(rows) { return Ok(false); }',
+             'values[index] = Accumulator::Count(count(rows)?)',
+             '''Count => {
+                let nulls = field.entries.get(&Scalar::Null).map_or(0, Posting::len);
+                Accumulator::Count(count(field.present.len() - nulls)?)
+             }''', 'field.entries.keys().find_map(number)',
+             'field.entries.get_max().and_then(|(key, _)| number(key))',
+             'total(field, cancellation)?')
+    exactly(body(src, 'fn count('), 'u64::try_from(rows).map_err(|_| exhausted("count overflow"))')
+    # The unrounded sum and its divisor still enter the ordinary finish path.
+    exactly(body(src, 'fn total('), '''
+        let mut sum = BigDecimal::zero();
+        let mut inputs = 0;
+        for (key, posting) in &field.entries {
+            cancellation.check()?;
+            if let Scalar::Number(value) = key {
+                let weight = count(posting.len())?;
+                inputs += weight;
+                sum += value * weight;
+            }
+        }
+        Ok(Accumulator::Sum { count: inputs, sum: Exact::Big(sum), })
+    ''')
 
 
 def average_routes(src):
@@ -138,6 +180,7 @@ def makoto_average():
 
 def generate():
     query = read('crates/kasumi-query/src/lib.rs')
+    indexed_aggregates(query)
     acc = body(query, 'impl Accumulator')
     at(body(acc, 'fn add('), """
         if let Self::Count(count) = self {

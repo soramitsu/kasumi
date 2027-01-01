@@ -1,4 +1,5 @@
 //! Full future-batch shape validation without executing or retaining an intent.
+use super::mutation_apply::collection_authorizer;
 use super::*;
 
 pub(crate) fn admit_mutation_capacity(
@@ -43,11 +44,12 @@ pub(crate) fn admit_mutation_capacity(
         ));
     }
     let mut targets = BTreeSet::new();
+    let mut authorize_write = collection_authorizer(state, context, Action::Write);
     for operation in &batch.operations {
         let (collection, id) = operation.target();
         validate_name(collection)?;
         validate_name(id)?;
-        authorize_state(state, context, Some(collection), Action::Write)?;
+        authorize_write(collection)?;
         if !targets.insert((collection, id)) {
             return Err(Error::new(
                 ErrorCode::InvalidArgument,
@@ -75,6 +77,7 @@ pub(crate) fn admit_mutation_capacity(
         }
     }
     let mut assertion_identities = BTreeSet::new();
+    let mut authorize_read = collection_authorizer(state, context, Action::Read);
     for assertion in &batch.read_set {
         let identity = match assertion {
             ReadAssertion::Snapshot { .. } => (0, "", ""),
@@ -92,10 +95,10 @@ pub(crate) fn admit_mutation_capacity(
         if let ReadAssertion::Document { collection, id, .. } = assertion {
             validate_name(collection)?;
             validate_name(id)?;
-            authorize_state(state, context, Some(collection), Action::Read)?;
+            authorize_read(collection)?;
         } else if let ReadAssertion::Collection { collection, .. } = assertion {
             validate_name(collection)?;
-            authorize_state(state, context, Some(collection), Action::Read)?;
+            authorize_read(collection)?;
         }
     }
     Ok(MutationCapacityAdmission {

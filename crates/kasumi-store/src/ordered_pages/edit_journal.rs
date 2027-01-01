@@ -23,6 +23,7 @@ pub(super) struct EditJournal<'a> {
     store: &'a TenantStore,
     owner: Vec<u8>,
     pub(super) batches: u32,
+    pub(super) buffer_first: bool,
     max_batches: u32,
 }
 
@@ -37,17 +38,20 @@ impl<'a> EditJournal<'a> {
             store,
             owner,
             batches: 0,
+            buffer_first: false,
             max_batches,
         })
     }
 
+    /// Consume one bounded prefix. Return the put and retired key bytes
+    /// released from the editor's workspace.
     pub(super) fn stage(
         &mut self,
         space: &str,
-        created: BTreeMap<Vec<u8>, Vec<u8>>,
-        retired: std::collections::BTreeSet<Vec<u8>>,
-    ) -> Result<()> {
-        let rows = created.len() + retired.len();
+        created: &mut BTreeMap<Vec<u8>, Vec<u8>>,
+        retired: &mut std::collections::BTreeSet<Vec<u8>>,
+    ) -> Result<(usize, usize)> {
+        let rows = (created.len() + retired.len()).min(STAGE_ROWS);
         ensure!(
             (1..=STAGE_ROWS).contains(&rows),
             "edit batch row count differs"
@@ -61,15 +65,20 @@ impl<'a> EditJournal<'a> {
             "ordered edit exceeds its staged transaction budget"
         );
         let mut entries = Vec::with_capacity(rows * 22);
-        let mut writes = Vec::with_capacity(created.len() + 2);
-        for (key, value) in created {
-            entries.push(b'+');
-            entries.extend_from_slice(&key);
-            writes.push(WriteOp::put(space, key, value));
-        }
-        for key in retired {
-            entries.push(b'-');
-            entries.extend_from_slice(&key);
+        let mut writes = Vec::with_capacity(created.len().min(rows) + 2);
+        let (mut put_bytes, mut retired_bytes) = (0, 0);
+        for _ in 0..rows {
+            if let Some((key, value)) = created.pop_first() {
+                put_bytes += key.len() + value.len();
+                entries.push(b'+');
+                entries.extend_from_slice(&key);
+                writes.push(WriteOp::put(space, key, value));
+            } else {
+                let key = retired.pop_first().context("missing edit disposition")?;
+                retired_bytes += key.len();
+                entries.push(b'-');
+                entries.extend_from_slice(&key);
+            }
         }
         writes.push(WriteOp::put(
             BATCHES,
@@ -79,7 +88,7 @@ impl<'a> EditJournal<'a> {
         writes.push(owner_write(&self.owner, false, next));
         self.store.write_batch(&writes)?;
         self.batches = next;
-        Ok(())
+        Ok((put_bytes, retired_bytes))
     }
 
     pub(super) fn publish(&self) -> WriteOp {

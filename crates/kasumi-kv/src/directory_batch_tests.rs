@@ -827,11 +827,12 @@ fn path_runs_refuse_a_late_split_before_writing_and_fence_partial_appends() {
     let before = backend.inner.pages.lock().unwrap().len();
     // The first two puts replace rows in separate leaves. The final insert
     // would overflow the second leaf after the first was found to fit.
-    assert!(
+    assert_eq!(
         writer
             .try_set_paths(root, 2, &edits, &mut previous)
             .unwrap()
-            .is_none()
+            .break_value(),
+        Some(1..3)
     );
     assert_eq!(backend.inner.pages.lock().unwrap().len(), before);
     backend.append.store(2, AtomicOrdering::Relaxed);
@@ -911,7 +912,7 @@ fn path_runs_match_a_model_and_copy_each_touched_page_once_at_every_height() {
                 .try_set_paths(root, generation, &edits, &mut previous)
                 .unwrap();
             let appended = backend.pages.lock().unwrap().len() - before;
-            let next = if let Some(next) = result {
+            let next = if let std::ops::ControlFlow::Continue(next) = result {
                 applied += 1;
                 assert_eq!(appended, touched.len());
                 assert_eq!(next.height, root.height);
@@ -999,7 +1000,7 @@ fn path_runs_decline_every_topology_change_and_no_op_without_effects() {
             writer
                 .try_set_paths(root, 2, &edits, &mut previous)
                 .unwrap()
-                .is_none()
+                .is_break()
         );
         assert_eq!(backend.pages.lock().unwrap().len(), before);
     };
@@ -1030,7 +1031,7 @@ fn path_runs_decline_every_topology_change_and_no_op_without_effects() {
         writer
             .try_set_paths(tall, 2, &[edit(&ordinary, Some(update))], &mut [None])
             .unwrap()
-            .is_none()
+            .is_break()
     );
     drop(ws);
     assert_directory_model(&backend, admission.clone(), root, &model);

@@ -86,9 +86,10 @@ pub struct LiveOptions {
     pub durability: Durability,
     pub recovery: Recovery,
     /// Optional point-read cache budget, as in [`ReadOnlyOptions::cache_bytes`].
-    /// Zero (the default) disables this cache. A flush or checkpoint empties
-    /// it. Each level's resident indexes, decoded blocks and writer-built
-    /// membership filter have separate bounds.
+    /// Zero (the default) disables this cache. A flush can retain entries
+    /// for unchanged levels. A full merge clears it. Each level's resident
+    /// indexes, decoded blocks and writer-built membership filter have
+    /// separate bounds.
     pub cache_bytes: usize,
 }
 
@@ -809,7 +810,7 @@ impl LiveDb {
         self.head = head;
         self.levels.splice(..take, [level]);
         if let Some(cache) = &mut self.cache {
-            cache.reset(self.levels.len());
+            cache.replace_prefix(take, self.levels.len());
         }
         self.wal = wal;
         self.delta.clear();

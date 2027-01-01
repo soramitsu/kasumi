@@ -3550,6 +3550,9 @@ async fn ordinary_primary_round_trip(
 #[path = "document_store_native_tests.rs"]
 mod document_store_native_tests;
 
+#[path = "application_text_page_tests.rs"]
+mod text_pages;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(
     clippy::result_large_err,

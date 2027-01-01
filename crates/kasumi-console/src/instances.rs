@@ -1,5 +1,6 @@
 //! The instances this console can reach, and the identities it reaches them with.
 
+use crate::data_channel::DataChannel;
 use anyhow::{Context, Result, bail, ensure};
 use kasumi_client::ClientProfile;
 use kasumi_server::runtime::AdminClientConfig;
@@ -27,6 +28,7 @@ enum Source {
 pub struct Identity {
     pub name: String,
     source: Source,
+    pub(crate) data: Arc<DataChannel>,
 }
 
 #[derive(Debug)]
@@ -98,16 +100,23 @@ impl Identity {
                 Source::Config(path.to_owned())
             }
         };
-        Ok(Self { name, source })
+        Ok(Self {
+            name,
+            source,
+            data: Arc::default(),
+        })
     }
 
     pub fn profile(&self) -> Result<Option<ClientProfile>> {
+        Ok(self.profile_with_sha256()?.map(|(profile, _)| profile))
+    }
+
+    pub(crate) fn profile_with_sha256(&self) -> Result<Option<(ClientProfile, String)>> {
         match &self.source {
-            Source::Profile(path) => {
-                Ok(Some(ClientProfile::load(path).map_err(|_| {
-                    anyhow::anyhow!("cannot read the client profile {}", self.name)
-                })?))
-            }
+            Source::Profile(path) => Ok(Some(
+                ClientProfile::load_with_sha256(path)
+                    .map_err(|_| anyhow::anyhow!("cannot read the client profile {}", self.name))?,
+            )),
             Source::Config(_) => Ok(None),
         }
     }

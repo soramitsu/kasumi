@@ -508,7 +508,8 @@ impl LiveDatabase {
     /// `sync()` makes all acknowledged commits durable.
     /// `{ recovery: "valid-prefix" }` keeps the longest valid prefix of a WAL
     /// that a power loss left damaged, which a default open refuses.
-    /// `{ cacheBytes }` gives point reads a cache, emptied by every flush.
+    /// `{ cacheBytes }` gives point reads a cache that can retain unchanged
+    /// levels across flushes. A full merge clears it.
     #[napi(factory)]
     pub fn open(
         path: String,

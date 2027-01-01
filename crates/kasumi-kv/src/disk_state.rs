@@ -897,6 +897,12 @@ impl DiskState {
             };
             (plan, first_directory)
         };
+        // Replay and the directory editor never overlap. The optional
+        // append window borrows that reservation only through this edit.
+        let page_batch = crate::arena::PendingPages::for_transaction(
+            operations.len(),
+            workspace_bytes - values_bytes,
+        );
         *stage = "transaction_reserve";
         reserve_transaction(self.owner.backend.as_ref(), &plan)?;
         *stage = "log_prepare";
@@ -927,7 +933,7 @@ impl DiskState {
             Some(publication) => (Some(&publication.superseded), Some(&mut publication.proof)),
             None => (None, None),
         };
-        let result = (|| {
+        let result = self.arena.with_write_batch(page_batch, || {
             if let Some(record) = record {
                 // Without an active arena the first append rolls a fresh
                 // one, so every older page is committed.
@@ -966,12 +972,13 @@ impl DiskState {
                     prepared.values()[index],
                     generation,
                 )?;
-                begin_step()?;
-                let mut before = root.page;
-                if first.key.row.is_none() && mutator.get(root, first.key)?.is_some() {
-                    end_step(false)?;
-                    index += 1;
-                    continue;
+                if first.key.row.is_none() {
+                    begin_step()?;
+                    if mutator.get(root, first.key)?.is_some() {
+                        end_step(false)?;
+                        index += 1;
+                        continue;
+                    }
                 }
                 let mut edits = [first; MAX_DIRECTORY_BATCH_EDITS];
                 let mut count = 1;
@@ -1027,70 +1034,90 @@ impl DiskState {
                     lock_record(record)?.record_value(identity, batch_seq);
                     Ok(())
                 };
-                if first.key.row.is_some() {
-                    let mut previous = [None; MAX_DIRECTORY_BATCH_EDITS];
-                    if let Some(next) = mutator.try_set_paths(
-                        root,
-                        generation,
-                        &edits[..count],
-                        &mut previous[..count],
-                    )? {
-                        end_step(true)?;
-                        for (edit, old) in edits.iter().zip(previous).take(count) {
-                            supersede(edit, old)?;
-                        }
-                        root = next;
-                        index += count;
-                        continue;
-                    }
-                    // The refused attempt may have inspected leaves the steps
-                    // below keep. Discard those observations before recording
-                    // the ordinary editor's actual superseded pages.
-                    end_step(false)?;
-                }
-                for edit in &edits[..count] {
-                    // The copied pages of these paths are recorded by the
-                    // steps below; this lookup only finds the prior value. The
-                    // run's keys are distinct, so earlier edits in it cannot
-                    // replace this key's prior logical value.
-                    if let Some(proof) = proof.as_deref_mut()
-                        && edit.key.row.is_some()
-                    {
-                        let old = DirectoryReader::new(&untracked, self.owner.admission.clone())
-                            .get_with_workspace(root, edit.key, &mut proof.directory)?;
-                        supersede(edit, old)?;
-                    }
-                }
                 let mut applied = 0;
                 while applied < count {
-                    begin_step()?;
-                    let remaining = &edits[applied..count];
-                    let batched = if remaining.len() > 1 {
-                        mutator.try_set_leaf_batch(root, generation, remaining)?
-                    } else {
-                        None
-                    };
-                    if let Some((next, consumed)) = batched {
-                        root = next;
-                        applied += consumed;
-                    } else {
-                        // Unsupported shapes append nothing in the batch
-                        // helper. Apply the first edit with the ordinary
-                        // split/collapse path, then reconsider the remaining
-                        // ordered prefix against its new immutable root.
-                        let edit = remaining[0];
-                        root = mutator.set(root, generation, edit.key, edit.value)?;
-                        applied += 1;
+                    let mut ordinary_end = count;
+                    if first.key.row.is_some() {
+                        // Only the refusing leaf needs the ordinary editor.
+                        // Retry a fitting prefix with fresh observations, then
+                        // route the suffix against the new immutable root.
+                        let mut path_end = count;
+                        loop {
+                            begin_step()?;
+                            let run = &edits[applied..path_end];
+                            let mut previous = [None; MAX_DIRECTORY_BATCH_EDITS];
+                            match mutator.try_set_paths(
+                                root,
+                                generation,
+                                run,
+                                &mut previous[..run.len()],
+                            )? {
+                                std::ops::ControlFlow::Continue(next) => {
+                                    end_step(true)?;
+                                    for (edit, old) in run.iter().zip(previous) {
+                                        supersede(edit, old)?;
+                                    }
+                                    root = next;
+                                    applied = path_end;
+                                    break;
+                                }
+                                std::ops::ControlFlow::Break(leaf) => {
+                                    // This preflight may have read pages that
+                                    // the next step keeps. It appended none.
+                                    end_step(false)?;
+                                    ordinary_end = applied + leaf.end;
+                                    path_end = applied + leaf.start;
+                                    if leaf.start == 0 {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                     }
-                    end_step(root.page != before)?;
-                    before = root.page;
+                    for edit in &edits[applied..ordinary_end] {
+                        // The copied pages of these paths are recorded by the
+                        // steps below; this lookup only finds the prior value. The
+                        // run's keys are distinct, so earlier edits in it cannot
+                        // replace this key's prior logical value.
+                        if let Some(proof) = proof.as_deref_mut()
+                            && edit.key.row.is_some()
+                        {
+                            let old =
+                                DirectoryReader::new(&untracked, self.owner.admission.clone())
+                                    .get_with_workspace(root, edit.key, &mut proof.directory)?;
+                            supersede(edit, old)?;
+                        }
+                    }
+                    while applied < ordinary_end {
+                        let before = root.page;
+                        begin_step()?;
+                        let remaining = &edits[applied..ordinary_end];
+                        let batched = if remaining.len() > 1 {
+                            mutator.try_set_leaf_batch(root, generation, remaining)?
+                        } else {
+                            None
+                        };
+                        if let Some((next, consumed)) = batched {
+                            root = next;
+                            applied += consumed;
+                        } else {
+                            // Unsupported shapes append nothing in the batch
+                            // helper. Apply the first edit with the ordinary
+                            // split/collapse path, then reconsider the remaining
+                            // ordered prefix against its new immutable root.
+                            let edit = remaining[0];
+                            root = mutator.set(root, generation, edit.key, edit.value)?;
+                            applied += 1;
+                        }
+                        end_step(root.page != before)?;
+                    }
                 }
                 index += count;
             }
             // A batch of duplicate table creates still advances its commit.
             root.generation = generation;
             mutator.finish(root)
-        })();
+        });
         drop(directory_workspace);
         let root = match result {
             Ok(root) => root,

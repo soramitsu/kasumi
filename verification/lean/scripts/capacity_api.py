@@ -1,5 +1,6 @@
 """Extract the admission result and capacity bounds, and check the effectful callers."""
 from native import position
+from replay import check_collection_authorizer
 from rust_source import Cursor, body, read, reviewed_body, tokens, write_or_check
 
 
@@ -8,7 +9,9 @@ def generate():
     service = read('crates/kasumi-engine/src/mutation_capacity_service.rs')
     handler = read('crates/kasumi-server/src/rpc.rs')
     types = read('crates/kasumi-types/src/mutation_capacity.rs')
-    reviewed_body(engine, 'fn admit_mutation_capacity(', '56ae6b78bc8b40ec1f1c794c0c54da074483114bdc5b69fa4d2d5f070bfe3b21')
+    check_collection_authorizer(read('crates/kasumi-engine/src/mutation_apply.rs'))
+    position(engine, 'use super::mutation_apply::collection_authorizer;')
+    reviewed_body(engine, 'fn admit_mutation_capacity(', '2c1ecb8ce0f3ef70e2ba003f2e609afe6faa9199c59b243bfeaaf2df18075e60')
     reviewed_body(service, 'fn admit_mutation_capacity_inner(', '475afaf48a046e466065d5c7b0f34bffd674cfb62095b0a10c419466d3f1d5ae')
     reviewed_body(service, 'fn admit_mutation_capacity(', '04da14473d03fcf097886f8d24a8b588c7196860348db95e01b12702a2d31b93')
     reviewed_body(handler, 'fn admit_mutation_capacity(', '6d05f81e6023a7bdb973c727c7e22ddf544a6289f00fbe86c6b543cb41a314d2')

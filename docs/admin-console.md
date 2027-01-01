@@ -41,6 +41,19 @@ With a profile that names several members, choose the node at the top of the pag
 The console never forwards a request to another node by itself. When Kasumi names
 another node as the leader, the page offers a button that switches to it.
 
+### Reusing data connections
+
+The default build opens a fresh authenticated connection for each query and
+document lookup. To share a connection across reads with the same identity,
+build with `cargo build --locked --release -p kasumi-console --features reuse-data-channel`.
+The console still reads the profile and credential files for every call.
+Changes to the profile, bearer, CA or client certificate chain select a new
+connection. A failed call is never automatically replayed.
+
+With reuse enabled, certificate validity is checked at the TLS handshake.
+A busy connection can remain open past certificate expiry. The server still
+checks the bearer on every request. Administrative calls are unchanged.
+
 ## What it does
 
 | Page | Reads | Changes |

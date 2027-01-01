@@ -537,8 +537,12 @@ impl SelectedApplication {
             {
                 return Ok(None);
             }
-            let tree =
-                TreeReader::new(view.as_ref(), &manifest.page_space, manifest.records, None)?;
+            let tree = TreeReader::new(
+                view.as_ref(),
+                &manifest.page_space,
+                manifest.records,
+                crate::document_source::text_directory_pages(shared, view.as_ref()),
+            )?;
             read(&tree, view.as_ref(), &manifest, &reader.roots.admission).map(Some)
         })
     }

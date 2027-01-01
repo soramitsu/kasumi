@@ -297,9 +297,9 @@ payload is always checked, even if its trailer is short.
 `cache_bytes` gives point reads a cache of authenticated piece tables, block
 directories and verified blocks kept in compressed chunks. A hit avoids
 rereading and authenticating that block. Eviction uses a second-chance clock.
-`LiveOptions::cache_bytes` gives a writer the same cache, emptied whenever a
-flush or checkpoint replaces its levels. A read-only open needs no write
-permission and creates nothing; see the
+`LiveOptions::cache_bytes` gives a writer the same cache. A flush can keep
+entries for unchanged levels within the budget. A full merge clears the
+cache. A read-only open needs no write permission and creates nothing. See the
 [Node binding](../kasumi-live-node/README.md#reading-without-writing) for the
 exact permissions.
 

@@ -1129,6 +1129,68 @@ fn large_batch(rng: &mut Rng, universe: u64) -> Vec<(Vec<u8>, Option<Vec<u8>>)> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buffered_edits_keep_journal_limits_and_recover_both_decisions() -> Result<()> {
+    let (_directory, scratch) = scratch();
+    let stores = pair(FaultBackend::new(), scratch, true).await;
+    let store = stores.application();
+    let keys: Vec<_> = (0..20).map(key).collect();
+    let edit = |root: &TreeRoot, value: &[u8], max_batches| {
+        edit_tree_buffered_batches(store, SPACE, root, max_batches, |apply| {
+            for key in &keys {
+                apply(&[Edit::Put(key, value)])?;
+            }
+            Ok(())
+        })
+    };
+    let empty = TreeRoot::new_tree();
+    // Twenty overflow chunks and a leaf fit the row bound. Larger chunks
+    // exceed the byte bound even though the row count is unchanged.
+    let large = edit(&empty, &[0; 32 << 10], 4)?;
+    assert!(large.staged_batches() >= 2);
+    assert_eq!(
+        recover_abandoned_edits(store)?,
+        u64::from(large.staged_batches())
+    );
+    assert_eq!(space_rows(store, SPACE)?, 0);
+    let first = edit(&empty, &[1; 3000], 0)?;
+    assert_eq!(first.staged_batches(), 0);
+    assert_eq!(first.writes().len(), keys.len() + 1);
+    publish(&stores, &first, 1)?;
+    let pinned = store.read_view()?;
+    // Replacing them requires both creations and retirements. Exhaust the
+    // budget mid-flush and recover the already committed prefix.
+    let refused = edit(&first.root, &[2; 3000], 1);
+    assert!(refused.is_err());
+    assert_eq!(recover_abandoned_edits(store)?, 1);
+    assert_eq!(
+        space_rows(store, SPACE)?,
+        reachable_rows(&pinned, SPACE, first.root)?
+    );
+    let next = edit(&first.root, &[2; 3000], 8)?;
+    assert!(next.staged_batches() > 1);
+    publish(&stores, &next, 2)?;
+    assert_eq!(
+        recover_abandoned_edits(store)?,
+        u64::from(next.staged_batches())
+    );
+    let view = store.read_view()?;
+    assert_eq!(
+        space_rows(store, SPACE)?,
+        reachable_rows(&view, SPACE, next.root)?
+    );
+    for (source, root, byte) in [(&pinned, first.root, 1), (&view, next.root, 2)] {
+        let rows = read_all(source, SPACE, root)?;
+        assert_eq!(rows.len(), keys.len());
+        for ((key, value), expected) in rows.iter().zip(&keys) {
+            assert_eq!(key, expected);
+            assert_eq!(value, &[byte; 3000]);
+        }
+    }
+    pinned.close()?;
+    view.close()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_large_staged_edit_publishes_one_decision_and_preserves_pinned_readers() -> Result<()> {
     let (_directory, scratch) = scratch();
     let stores = pair(FaultBackend::new(), scratch, true).await;

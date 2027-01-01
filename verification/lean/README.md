@@ -999,7 +999,7 @@ function of the Makoto package, the generated C, the regeneration script, the Le
 statements and the program of the axiom audit. The attributes and enclosing blocks
 of each compared Rust item are fixed too, and so are the imports. Reviewed text can
 therefore not stay under a disabled `cfg` beside other code. No manifest may
-enable the feature or replace the `cc` crate. The self-test changes 33 tokens,
+enable the feature or replace the `cc` crate. The self-test changes 35 tokens,
 makes 92 edits of its own in 14 groups and the 44 shared ones, one at a time. Each
 must be rejected.
 
@@ -1038,7 +1038,7 @@ On an accepted block of at most 32,768 bytes:
 
 The [source check](scripts/frozen_block.py) compares the text of the modelled Rust
 functions and of the whole contract file with the reviewed text beside the Lean
-name that models it. It holds digests of the 77 Rust functions through which
+name that models it. It holds digests of the 81 Rust functions through which
 blocks, offsets and rows pass. They include every function of the writer, its parallel
 workers and the readers, because no test notices a port that these do not call. It
 also holds digests of the binding, its comparison with Rust, the block tests and
@@ -1046,7 +1046,7 @@ benchmarks, every import of the seven files involved, every function of the
 Makoto package, the generated C, the regeneration script and the Lean statements with all
 definitions beside them. The rest comes from the [shared part](#makoto-packages). No
 manifest may turn the feature on, or the switch with which benchmarks select the Rust
-code. The self-test changes 36 tokens and makes 123 edits of its own in 17 groups and
+code. The self-test changes 39 tokens and makes 123 edits of its own in 17 groups and
 the 44 shared ones, one at a time. Each must be rejected.
 
 The tests that write and read blocks through this code are compared in full. In the
@@ -1377,8 +1377,8 @@ python3 verification/lean/compare_wire.py --mcp
 | Canonical native request and response | The response codecs cover all 32 top-level reply messages, including optional, repeated and oneof fields. For each of the 99 signatures a client/server frame exchange preserves the decoded handler result. Collections instantiates the handler with tenant routing, permission filtering and ordered serialized definitions. Get instantiates it for absent and returned documents, including their ID, version and body. The generated Tonic client paths and server unary dispatch select the same registered implementation for every signature. General handler effects, compression, HTTP/2 trailers and network delivery remain open. [Generated dispatch](Kasumi/TonicDispatch.lean), [exchange](Kasumi/ApiExchange.lean), [responses](Kasumi/ResponseWire.lean) |
 | Compiled Rust query defaults | Lean interprets the MIR emitted for QueryRequest::is_aggregate, page_size and result_limit. These results use the actual compiler control flow and trust the stated Rust and standard-library semantics, including the 64-bit target. [MIR refinement](Kasumi/MirApi.lean) |
 | Query projections | The field-selection trie, missing branches, selected rows and page boundaries have proofs for fresh default-ID scans. Scalar encoding, physical sources and admission are inputs. [Projection](Kasumi/QueryProjection.lean) |
-| Count and average | A count over an admitted group counts every row for a fieldless count and only present, nonnull fields for a field count. The decimal average coefficient rounds to the nearest integer at the requested scale, including negative halfway cases. A successful short long-division path agrees with the arbitrary-precision result, including exact early returns. Group enumeration, decimal input parsing and serialization remain external. [Aggregate arithmetic](Kasumi/AggregateApi.lean) |
-| Explicit query sorting | For either registered Query adapter, a fresh unranked snapshot with explicit scalar sort keys returns the ordered prefix when it fits. An omitted selection keeps the full bodies, and a valid field selection projects them. For any candidate count, the normal-return Floyd heapsort preserves all matches and orders them by each requested direction, then by document ID. Byte-limited pages retain the remaining ordered suffix. The model takes resolved scalar keys, measured row bytes and physical source rows as inputs. [Ordered query](Kasumi/OrderedQueryApi.lean), [Heap restoration](Kasumi/HeapOrder.lean), [Heap extraction](Kasumi/OrderedQueryApiDrain.lean) |
+| Count and average | A count over an admitted group counts every row for a fieldless count and only present, nonnull fields for a field count. Given exact postings, subtracting the null count from field presence agrees with the row counter. The decimal average coefficient rounds to the nearest integer at the requested scale, including negative halfway cases. A successful short long-division path agrees with the arbitrary-precision result, including exact early returns. Group enumeration, weighted decimal sums, decimal input parsing and serialization remain external. [Aggregate arithmetic](Kasumi/AggregateApi.lean) |
+| Explicit query sorting | For either registered Query adapter, a fresh unranked snapshot with explicit scalar sort keys returns the ordered prefix when it fits. An omitted selection keeps the full bodies, and a valid field selection projects them. For any candidate count, the normal-return Floyd heapsort preserves all matches and orders them by each requested direction, then by document ID. For a single field, traversing the postings yields the same order given unique IDs, a complete partition by key in the requested direction and ascending IDs within each posting. Byte-limited pages retain the remaining ordered suffix. The model takes resolved scalar keys, measured row bytes and physical source rows as inputs. [Ordered query](Kasumi/OrderedQueryApi.lean), [Heap restoration](Kasumi/HeapOrder.lean), [Heap extraction](Kasumi/OrderedQueryApiDrain.lean) |
 | Replicated read barrier | The vendored majority loop requires a strict majority in each voting configuration. Two accepted rounds sharing a configuration must share a real voter. A released indexed read has applied through the requested index in the sampled term. This does not cover elections, replication of the logs, or progress. [Quorum reads](Kasumi/QuorumRead.lean) |
 | MCP discovery | The supported version, tools capability, private discovery result and scope-filtered tool list follow the server settings and vendored handler. The declared MCP version rejects the legacy ping and initialize methods at their modeled handlers. [Protocol](Kasumi/McpProtocol.lean) |
 | All 99 native requests | For every typed request fitting its supplied decode limit and the 32-bit frame length, decoding its canonical uncompressed protobuf/gRPC encoding returns the original arguments. The theorem handles all five request shapes, default-field omission, UTF-8, varint lengths and the big-endian frame. A separate decoder proves last-value semantics for repeated singular fields, reordering of independent fields and skipping unknown length-delimited fields numbered 3 or higher. [Request bytes](Kasumi/RequestWire.lean), [merged fields](Kasumi/RequestMerge.lean) |
@@ -1462,7 +1462,13 @@ drop four pairs and keep thirty, pair the port with Rust and the control with Ru
 print the middle ratio of Rust to Makoto. No digest excuses their absence. The 138 files of
 `kasumi-query` and the one of each other crate that hand two sides to a harness are
 compared in full too, because they choose the code of each side. A further one stops the check, and so does a file that takes
-or prints such times by itself. What a file means by "Rust" is still a matter of reading.
+or prints such times by itself. Five additional Rust comparisons with `bench_` entry
+points are pinned separately. Three cover schema checks, aggregates and ordering in
+`kasumi-query`. Two measure the storage census and the live writer's point cache.
+The check also pins the timing code for persisted text counts in `kasumi-engine`
+and ascending table scans in `kasumi-kv`.
+These comparisons use their own sample counts and measure changes within Rust.
+What a file means by "Rust" is still a matter of reading.
 
 These checks catch drift and the listed kinds of tampering. They do not turn a model
 that was transcribed by hand into a proof about the source. That a Lean definition

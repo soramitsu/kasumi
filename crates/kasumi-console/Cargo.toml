@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 description = "Local web console that administers a running Kasumi instance."
 
+[features]
+# Opt in to checking peer certificate validity at connection establishment.
+reuse-data-channel = []
+
 [dependencies]
 anyhow.workspace = true
 axum = "0.8"

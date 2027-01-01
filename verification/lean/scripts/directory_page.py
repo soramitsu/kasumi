@@ -13,6 +13,7 @@ from rust_source import tokens, write_or_check
 
 KV = "crates/kasumi-kv/"
 DIRECTORY = KV + "src/directory.rs"
+FORWARD = KV + "src/directory_forward.rs"
 ORDINAL = KV + "src/directory_ordinal.rs"
 LEAF = KV + "src/directory_leaf.rs"
 SEGMENT = KV + "src/segment.rs"
@@ -484,6 +485,8 @@ PLACES = {
         ("", "impl < ' a > DirectoryReader < ' a >",),
     (DIRECTORY, "fn nth_entry("):
         ("",),
+    (DIRECTORY, "fn leaf_successor<'a>("):
+        ("",),
     (DIRECTORY, "fn floor_child("):
         ("",),
     (DIRECTORY, "fn child_at("):
@@ -506,6 +509,8 @@ PLACES = {
         ("# [ cfg ( all ( not ( test ) , feature = \"test-utils\" , feature = \"makoto-directory\" ) ) ] # [ path = \"directory_bench.rs\" ] pub",),
     (DIRECTORY, "mod leaf;"):
         ("# [ path = \"directory_leaf.rs\" ]",),
+    (DIRECTORY, "mod forward;"):
+        ("# [ path = \"directory_forward.rs\" ]",),
     (DIRECTORY, "mod makoto;"):
         ("# [ cfg ( feature = \"makoto-directory\" ) ] # [ path = \"directory_makoto.rs\" ]",),
     (DIRECTORY, "mod ordinal;"):
@@ -552,7 +557,8 @@ PLACES = {
 
 # What the names in these files refer to: their top-level imports, by digest.
 IMPORTS = {
-    DIRECTORY: "66f12b1e3650b492",
+    DIRECTORY: "0314a0ca52f02d6a",
+    FORWARD: "5a4d9e04e013c201",
     ORDINAL: "5a4d9e04e013c201",
     LEAF: "5a4d9e04e013c201",
     SEGMENT: "7ae75d9140654cd5",
@@ -568,6 +574,7 @@ CALLERS = {
     (DIRECTORY, "fn load("): "0fafbafc275b8f06",
     (DIRECTORY, "fn view<'b>("): "3c9bfe2c5ac54285",
     (DIRECTORY, "fn nth_entry("): "6e3a782bf08a3a45",
+    (DIRECTORY, "fn leaf_successor<'a>("): "83feed74eb443c9b",
     (DIRECTORY, "fn floor_child("): "795d114c5949317b",
     (DIRECTORY, "fn child_at("): "fe50913a10b91846",
     (DIRECTORY, "fn get_in("): "389c24e38e077e92",
@@ -575,7 +582,7 @@ CALLERS = {
     (DIRECTORY, "fn record_at("): "126cc17f3233725d",
     (DIRECTORY, "pub(crate) fn previous("): "967727806563acfd",
     (DIRECTORY, "fn with_previous_leaf<T>("): "93728eadb38abf7e",
-    (DIRECTORY, "pub(crate) fn next("): "257b427858a5e1cc",
+    (DIRECTORY, "pub(crate) fn next("): "41899ecfbd78b852",
     (ORDINAL, "pub(crate) fn at_ordinal("): "ecb5a6e9e333d885",
     (ORDINAL, "pub(crate) fn ordinal_after("): "5eb83cb6c7cab626",
     (LEAF, "pub(crate) fn leaf_after("): "a6650407cc83c1b8",
@@ -1497,7 +1504,11 @@ RECEIVERS = {
     (DIRECTORY, "DirectoryReader::record_at"): "7e297c0d3569e40d",
     (DIRECTORY, "DirectoryReader::previous"): "c3a72670ca341b3d",
     (DIRECTORY, "DirectoryReader::with_previous_leaf"): "fe9ddbdce688e37a",
-    (DIRECTORY, "DirectoryReader::next"): "73f72bcd94fcab70",
+    (DIRECTORY, "DirectoryReader::next"): "2b1e9a551287922f",
+    (DIRECTORY, "leaf_successor"): "08d48f0b6cbe3aea",
+    (FORWARD, "ForwardLeafCursor::new"): "598dc4cf291c596a",
+    (FORWARD, "ForwardLeafCursor::next"): "d76ad30f2cf893a0",
+    (FORWARD, "ForwardLeaf::load"): "c62e9402999e23d0",
     (ORDINAL, "DirectoryReader::at_ordinal"): "5fcd66e233043661",
     (ORDINAL, "DirectoryReader::ordinal_after"): "3e5886d6f851e15f",
     (LEAF, "DirectoryReader::leaf_after"): "6ca11e752e257195",
@@ -1530,7 +1541,8 @@ STATEMENTS_OF_CALLERS = {
     (CRATE, ""): "896bbaea2fddfa21",
 }
 SCOPES = {
-    DIRECTORY: "11b148963dc429f1",
+    DIRECTORY: "54dbcffdf2ae100c",
+    FORWARD: "9fb75e18c155ea5d",
     ORDINAL: "3d2416f22ac1a21f",
     LEAF: "e34d43d2c667be6e",
     UPDATE: "b30752783bc1b57e",
@@ -1730,6 +1742,9 @@ MUTATIONS = (
     (DIRECTORY, "if exclusive { probe < key } else { probe <= key }", "if exclusive { probe <= key } else { probe < key }"),
     (DIRECTORY, "floor.map_or((0, HEADER_BYTES),", "floor.map_or((1, HEADER_BYTES),"),
     (DIRECTORY, "found.at + key.encoded_len()", "found.at + key.encoded_len() + 8"),
+    (DIRECTORY, "makoto::successor(page, &info, lower, exclusive)", "makoto::successor(page, &info, lower, !exclusive)"),
+    (FORWARD, "leaf.load(reader, root, successor.key(), false)", "leaf.load(reader, root, successor.key(), true)"),
+    (FORWARD, "leaf.try_reserve_exact(1)", "leaf.try_reserve_exact(2)"),
     (ORDINAL, "found.index as u64 + 1", "found.index as u64"),
     (BINDING, "8 => \"directory page keys are not strictly ordered\"", "8 => \"directory key is invalid\""),
     (BINDING, "1..FIRST_PLACE => None", "1..FIRST_PLACE => Some(None)"),

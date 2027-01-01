@@ -15,12 +15,14 @@ fn pagination_memory_rows() -> PinnedRows {
             version: 7,
             body: json!({"nested": vec![json!({}); 128], "label": "value"}),
         })));
-        bytes += id.len() + 32 + pinned_slot_bytes(&document).unwrap() as usize;
-        rows.push(PinnedRow {
-            id: id.clone().into_boxed_str(),
-            version: 7,
-            score: None,
-        });
+        bytes += pinned_slot_bytes(&document).unwrap() as usize;
+        rows.push(
+            PinnedRow::new(&id, None, 7, |extra| {
+                bytes += extra as usize;
+                Ok(())
+            })
+            .unwrap(),
+        );
         collection.documents.insert(id, document);
     }
     PinnedRows {
@@ -40,7 +42,7 @@ fn pagination_page(rows: &PinnedRows, range: std::ops::Range<usize>) -> QueryRes
                     panic!("fixture resident source")
                 };
                 let DocumentSlot::Pending(document) =
-                    generation.state.collections["docs"].documents[row.id.as_ref()].as_ref()
+                    generation.state.collections["docs"].documents[row.id()].as_ref()
                 else {
                     panic!("fixture pending document");
                 };
@@ -48,7 +50,7 @@ fn pagination_page(rows: &PinnedRows, range: std::ops::Range<usize>) -> QueryRes
                     id: document.id.clone(),
                     version: document.version,
                     body: document.body.clone(),
-                    score: row.score,
+                    score: row.score(),
                 }
             })
             .collect(),
@@ -134,6 +136,150 @@ fn pagination_continuation_owner(
     };
     owner.memory.as_mut().unwrap().reserve(initial).unwrap();
     owner
+}
+
+#[test]
+fn pagination_memory_handoff_returns_planner_peak_and_continuation_floor() {
+    let node = query_memory_node(16 << 20);
+    let cancellation = QueryCancellation::default();
+    let fence = Arc::new(WorkFence::default());
+    let mut generation = query_memory_generation();
+    let worker = Arc::get_mut(&mut generation).unwrap();
+    worker.state.limits.max_query_candidates = Limits::default().max_query_candidates;
+    let docs = worker.state.collections.get_mut("docs").unwrap();
+    docs.documents.insert(
+        "b".into(),
+        Arc::new(DocumentSlot::Pending(Arc::new(Document {
+            id: "b".into(),
+            version: 7,
+            // Together with the first KiB this overflows the 16 KiB page.
+            body: json!({"value": "x".repeat(15 << 10)}),
+        }))),
+    );
+    worker.indexes = Arc::new(crate::index_source::build(&worker.state).unwrap());
+    let limits = generation.state.limits.clone();
+    let input = |request: QueryRequest| {
+        let floor = query_workspace(&limits, &request).unwrap();
+        let waiting =
+            query_admission::WaitingQuery::admit(&node, &fence, request, &cancellation).unwrap();
+        let (mut input, registration) = waiting.into_input(&node, floor, &cancellation).unwrap();
+        input
+            .memory
+            .reserve(query_input_workspace(&input.request, 3).unwrap())
+            .unwrap();
+        (input, registration)
+    };
+    let request = query_memory_request().limit(2);
+    let planner = query_workspace(&limits, &request).unwrap();
+    let (first, registration) = input(request);
+    let inputs = first.memory.live_bytes();
+    let output = QueryWork {
+        generation,
+        request: first.request,
+        cancellation: cancellation.clone(),
+        deadline: read_deadline(),
+        _permit: Arc::new(tokio::sync::Semaphore::new(1))
+            .try_acquire_owned()
+            .unwrap(),
+        memory: first.memory,
+        registration,
+    }
+    .run();
+    let (page, pins) = output.response.unwrap();
+    assert_eq!(page.rows[0].id, "a");
+    assert_eq!(pins.rows[0].id(), "b");
+    // The byte bound stops the page before its row limit. A quote for
+    // cloning just the accepted row would miss the unused second slot.
+    assert_eq!((page.rows.len(), page.rows.capacity()), (1, 2));
+    let retained = inputs
+        + kasumi_query::vec_bytes::<QueryRow>(2).unwrap()
+        + kasumi_query::document_parts_clone_bytes(&page.rows[0].id, &page.rows[0].body).unwrap()
+        + pins.bytes as u64
+        + OUTPUT_CHARGE_BYTES;
+    let peak = output.memory.peak_bytes();
+    assert!(peak >= planner + inputs);
+    assert_eq!(output.memory.live_bytes() + OUTPUT_CHARGE_BYTES, retained);
+    let payload = || crate::test_utils::reserved_payload_bytes(&node);
+    assert_eq!(payload(), peak);
+    assert!(node.reserve(planner, None).is_err());
+    let mut owner = QueryResultOwner {
+        request: output.request,
+        rows: Arc::new(pins),
+        memory: Some(output.memory),
+        reservation: None,
+        page_charge: None,
+        pins: None,
+        _registration: output._registration,
+    };
+    owner.prepare_page_handoff().unwrap();
+    let cursor = pagination_cursor(&mut owner, 0);
+    let first = AdmittedOutput::new(page, owner.take_page_charge());
+    drop(owner);
+    assert_eq!(node.snapshot().inflight_operations, 0);
+    assert_eq!(payload(), retained);
+    // The next query can claim the entire planner budget while this cursor
+    // is still open. Both owners of the first charge must drop to retire it.
+    drop(node.reserve(planner, None).unwrap());
+    drop(first);
+    assert_eq!(payload(), retained);
+
+    let mut request = query_memory_request().limit(2);
+    request.cursor = Some("cursor".into());
+    let (next, registration) = input(request);
+    let inputs = next.memory.live_bytes();
+    let mut continuation = QueryResultOwner {
+        request: next.request,
+        rows: cursor.rows.clone(),
+        memory: Some(next.memory),
+        reservation: Some(cursor.reservation.clone()),
+        page_charge: None,
+        pins: None,
+        _registration: registration,
+    };
+    let page = continuation
+        .copy_page(
+            0,
+            7,
+            limits.max_result_bytes,
+            &cancellation,
+            read_deadline(),
+        )
+        .unwrap();
+    assert_eq!(page.rows[0].id, "b");
+    let copied = inputs
+        + kasumi_query::query_response_clone_bytes(&page, 0..1).unwrap()
+        + OUTPUT_CHARGE_BYTES;
+    assert!(payload() > retained + copied);
+    continuation.prepare_page_handoff().unwrap();
+    let last = AdmittedOutput::new(page, continuation.take_page_charge());
+    assert_eq!(payload(), retained + copied);
+    drop((cursor, continuation));
+    assert_eq!(payload(), copied);
+    drop(last);
+    assert_eq!(payload(), 0);
+}
+
+#[test]
+fn pagination_memory_seek_and_aggregate_keep_their_provisional_workspace() {
+    let node = query_memory_node(1 << 20);
+    let fence = Arc::new(WorkFence::default());
+    for request in [
+        query_memory_request().paging(Paging::Seek),
+        query_memory_request().aggregate("total", Aggregation::count()),
+    ] {
+        let mut owner = QueryResultOwner {
+            request,
+            rows: Arc::default(),
+            memory: Some(QueryMemory::empty(node.reserve(1 << 20, None).unwrap())),
+            reservation: None,
+            page_charge: None,
+            pins: None,
+            _registration: Arc::new(fence.begin(QueryCancellation::default()).unwrap()),
+        };
+        owner.prepare_page_handoff().unwrap();
+        assert_eq!(crate::test_utils::reserved_payload_bytes(&node), 1 << 20);
+        assert_eq!(node.snapshot().inflight_operations, 0);
+    }
 }
 
 #[test]
@@ -866,7 +1012,7 @@ async fn pagination_native_continuation_keeps_worker_and_decode_charge_after_can
             CursorDocuments::Disk(disk) => disk.resolver = pause(disk.resolver.clone()),
             CursorDocuments::Generation(generation) => {
                 assert!(rows.rows.iter().all(|row| matches!(
-                    generation.state.collections["docs"].documents[row.id.as_ref()].as_ref(),
+                    generation.state.collections["docs"].documents[row.id()].as_ref(),
                     DocumentSlot::Stored(_) | DocumentSlot::Located(_)
                 )));
                 let mut selected = generation.lease_view();

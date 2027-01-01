@@ -360,3 +360,163 @@ fn a_checkpoint_that_fails_with_a_warm_cache_leaves_exactly_the_acknowledged_sta
         }
     }
 }
+
+#[test]
+fn a_warm_base_survives_automatic_flushes_but_newer_writes_win() {
+    let dir = tempdir().unwrap();
+    let mut db = LiveDb::create_with_options(
+        dir.path(),
+        LIVE_CHECKPOINT_BYTES,
+        BlockCodec::Lz4,
+        LiveOptions {
+            cache_bytes: 1 << 20,
+            ..LiveOptions::default()
+        },
+    )
+    .unwrap();
+    let keys: &[&[u8]] = &[b"\0", b"delete", b"empty", b"value"];
+    db.load_sorted_with_filter(
+        keys.iter().map(|k| Ok((k.to_vec(), b"base".to_vec()))),
+        keys.len() as u64,
+    )
+    .unwrap();
+    for key in keys {
+        assert_eq!(db.get_ref(key).unwrap(), Some(b"base".as_slice()));
+    }
+    let padding = vec![7; LIVE_CHECKPOINT_BYTES as usize];
+    for round in 1..=8u8 {
+        // Alternate a delete with a resurrection. Check both the unflushed
+        // delta and the published replacement, including equal-length splices.
+        let deleted = round % 2 == 1;
+        db.commit(&[
+            if deleted {
+                WalOp::Delete(b"delete")
+            } else {
+                WalOp::Put(b"delete", b"back")
+            },
+            WalOp::Put(b"empty", b""),
+            WalOp::Put(b"value", &[round]),
+        ])
+        .unwrap();
+        for flush in [false, true] {
+            if flush {
+                db.commit(&[WalOp::Put(b"z", &padding)]).unwrap();
+                assert_eq!(db.stats().base_sequence, db.sequence());
+                let reads = crate::read::BLOCK_READS.with(Cell::get);
+                assert_eq!(db.get_ref(b"\0").unwrap(), Some(b"base".as_slice()));
+                assert_eq!(crate::read::BLOCK_READS.with(Cell::get), reads);
+            }
+            assert_eq!(
+                db.get_ref(b"delete").unwrap(),
+                (!deleted).then_some(b"back".as_slice())
+            );
+            assert_eq!(db.get_ref(b"empty").unwrap(), Some(b"".as_slice()));
+            assert_eq!(db.get_ref(b"value").unwrap(), Some(&[round][..]));
+            assert_eq!(db.get_ref(b"absent").unwrap(), None);
+            assert!(db.cache_bytes() <= 1 << 20);
+        }
+    }
+    db.checkpoint().unwrap();
+    let reads = crate::read::BLOCK_READS.with(Cell::get);
+    assert_eq!(db.get_ref(b"\0").unwrap(), Some(b"base".as_slice()));
+    assert!(crate::read::BLOCK_READS.with(Cell::get) > reads);
+    assert_eq!(db.get_ref(b"value").unwrap(), Some(&[8][..]));
+}
+
+/// cargo test --release -p kasumi-frozen-run --lib bench_warm_base_flush -- --ignored --nocapture
+#[test]
+#[ignore = "paired writer cache timings with durable automatic flushes"]
+fn bench_warm_base_flush() {
+    const ROWS: u32 = 1 << 17;
+    const CACHE: usize = 64 << 20;
+    fn value(n: u32) -> [u8; 256] {
+        let mut state = u64::from(n) + 1;
+        let mut bytes = [0; 256];
+        for word in bytes.chunks_exact_mut(8) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            word.copy_from_slice(&state.to_le_bytes());
+        }
+        bytes
+    }
+    fn cpu_ns() -> u64 {
+        let mut t = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the out-pointer is valid for the call.
+        assert_eq!(
+            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) },
+            0
+        );
+        t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+    }
+    let dir = tempdir().unwrap();
+    let hot: Vec<_> = (0..4096u32)
+        .map(|i| {
+            let n = i.wrapping_mul(0x9e37_79b1) % ROWS;
+            (n.to_be_bytes(), value(n))
+        })
+        .collect();
+    let read = |db: &mut LiveDb| {
+        for (key, expected) in &hot {
+            assert_eq!(db.get_ref(key).unwrap(), Some(expected.as_slice()));
+        }
+    };
+    let mut writers = ["reset", "retain"].map(|name| {
+        let mut db = LiveDb::create_with_options(
+            dir.path().join(name),
+            LIVE_CHECKPOINT_BYTES,
+            BlockCodec::Lz4,
+            LiveOptions {
+                cache_bytes: CACHE,
+                ..LiveOptions::default()
+            },
+        )
+        .unwrap();
+        db.cache.as_mut().unwrap().reset_on_publish = name == "reset";
+        db.load_sorted((0..ROWS).map(|n| Ok((n.to_be_bytes().to_vec(), value(n).to_vec()))))
+            .unwrap();
+        read(&mut db);
+        (name, db)
+    });
+    let keys: Vec<_> = (ROWS..ROWS + 1024).map(u32::to_be_bytes).collect();
+    eprintln!(
+        "mode round flush_wall_ns flush_cpu_ns reads_wall_ns reads_cpu_ns block_reads charged_bytes"
+    );
+    for round in 1..=32u8 {
+        let changed = [round; 256];
+        let batch: Vec<_> = keys.iter().map(|key| WalOp::Put(key, &changed)).collect();
+        // Balance first/second position for both prepends and binary carries.
+        if round % 2 == 1 {
+            writers.reverse();
+        }
+        for (name, db) in &mut writers {
+            let start = Instant::now();
+            let cpu = cpu_ns();
+            let seq = db.commit(&batch).unwrap();
+            let flush_cpu = cpu_ns() - cpu;
+            let flush_wall = start.elapsed().as_nanos();
+            assert_eq!(seq, 1 + u64::from(round));
+            assert_eq!(db.stats().base_sequence, seq);
+            let before = crate::read::BLOCK_READS.with(Cell::get);
+            let start = Instant::now();
+            let cpu = cpu_ns();
+            read(db);
+            let reads_cpu = cpu_ns() - cpu;
+            let reads_wall = start.elapsed().as_nanos();
+            let blocks = crate::read::BLOCK_READS.with(Cell::get) - before;
+            assert_eq!(blocks == 0, *name == "retain");
+            // Warm the new tier outside the timer, exercising retirement too.
+            for key in keys.iter().step_by(64) {
+                assert_eq!(db.get_ref(key).unwrap(), Some(changed.as_slice()));
+            }
+            assert!(db.cache_bytes() <= CACHE);
+            eprintln!(
+                "{name} {round} {flush_wall} {flush_cpu} {reads_wall} {reads_cpu} {blocks} {}",
+                db.cache_bytes()
+            );
+        }
+    }
+}

@@ -304,6 +304,40 @@ mod imp {
         }
     }
 
+    /// Process-wide cumulative counters. Take two samples around isolated
+    /// fixture work. Concurrent background activity also contributes, and
+    /// the independent atomics do not form a single consistent transaction.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn sync_trace_snapshot() -> std::collections::BTreeMap<String, u64> {
+        let mut counts = std::collections::BTreeMap::new();
+        counts.insert("commits".into(), COMMITS.load(Relaxed));
+        let mut syncs = 0;
+        let mut sync_ns = 0;
+        for (index, (_, name)) in SITES.iter().enumerate() {
+            let calls = SYNCS[index].load(Relaxed);
+            let ns = NANOS[index].load(Relaxed);
+            syncs += calls;
+            sync_ns += ns;
+            counts.insert(format!("{name}_syncs"), calls);
+            counts.insert(format!("{name}_sync_ns"), ns);
+        }
+        counts.insert("syncs".into(), syncs);
+        counts.insert("sync_ns".into(), sync_ns);
+        for (name, counters) in TRANSFERS.iter().zip(&MOVED) {
+            for (unit, counter) in ["calls", "bytes", "ns"].iter().zip(counters) {
+                counts.insert(format!("{name}_{unit}"), counter.load(Relaxed));
+            }
+        }
+        for (index, name) in ["state", "file"].iter().enumerate() {
+            counts.insert(format!("{name}_waits"), LOCK_WAITS[index].load(Relaxed));
+            counts.insert(
+                format!("{name}_wait_ns"),
+                LOCK_WAIT_NANOS[index].load(Relaxed),
+            );
+        }
+        counts
+    }
+
     fn start_reporter() {
         REPORTER.call_once(|| {
             let Some(seconds) = std::env::var("KASUMI_SYNC_TRACE_SECS")
@@ -420,6 +454,8 @@ mod imp {
     }
 }
 
+#[cfg(all(feature = "sync-trace", any(test, feature = "test-utils")))]
+pub use imp::sync_trace_snapshot;
 pub(crate) use imp::{commit, lock, site, skipped, sync, transfer};
 
 #[cfg(all(test, feature = "sync-trace"))]

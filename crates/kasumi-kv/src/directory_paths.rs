@@ -81,18 +81,18 @@ struct Paths<'a, 'e> {
 
 impl DirectoryMutator<'_> {
     /// Apply a whole ordered run of distinct row edits, writing the previous
-    /// value of each into `previous`. `None` means some edit needs a split, a
-    /// new minimum, an emptied leaf or changes nothing: no page has been
-    /// appended, `previous` is unspecified and this mutator remains reusable.
-    /// The caller drops what its backend observed of that attempt before it
-    /// uses the ordinary editor.
+    /// value of each into `previous`. On refusal, return the nonempty range
+    /// routed to the first unsupported leaf, or the whole run if unsupported
+    /// at the root. No page has been appended and `previous` is unspecified.
+    /// Discard this attempt's observations before retrying a fitting prefix
+    /// or using the ordinary editor.
     pub(crate) fn try_set_paths(
         &mut self,
         root: DirectoryRoot,
         generation: u64,
         edits: &[DirectoryEdit<'_>],
         previous: &mut [Option<DirectoryValue>],
-    ) -> Result<Option<DirectoryRoot>, CoreError> {
+    ) -> Result<std::ops::ControlFlow<std::ops::Range<usize>, DirectoryRoot>, CoreError> {
         self.validate_edit_batch(root, generation, edits, 1)?;
         if previous.len() != edits.len() {
             return Err(CoreError::new(crate::CoreErrorCause::InvalidInput(
@@ -100,12 +100,12 @@ impl DirectoryMutator<'_> {
             )));
         }
         let Some(reference) = root.page else {
-            return Ok(None);
+            return Ok(std::ops::ControlFlow::Break(0..edits.len()));
         };
         if usize::from(root.height) * DIRECTORY_PAGE_BYTES > self.buffers.len()
             || edits.iter().any(|edit| edit.key.row.is_none())
         {
-            return Ok(None);
+            return Ok(std::ops::ControlFlow::Break(0..edits.len()));
         }
         let editor = Editor {
             backend: self.backend,
@@ -133,7 +133,7 @@ impl Paths<'_, '_> {
         reference: DirectoryPageRef,
         buffers: &mut [u8],
         previous: &mut [Option<DirectoryValue>],
-    ) -> Result<Option<DirectoryRoot>, CoreError> {
+    ) -> Result<std::ops::ControlFlow<std::ops::Range<usize>, DirectoryRoot>, CoreError> {
         let span = Span {
             lower: None,
             upper: None,
@@ -145,11 +145,11 @@ impl Paths<'_, '_> {
         // Every path is read and every leaf checked before the first append.
         // Besides making refusal effect-free, a recording backend then knows
         // exactly which pages this run supersedes.
-        if !self.plan(reference, span, run.clone(), buffers, previous)? {
-            return Ok(None);
+        if let Some(refused) = self.plan(reference, span, run.clone(), buffers, previous)? {
+            return Ok(std::ops::ControlFlow::Break(refused));
         }
         let (page, entries) = self.copy(reference, span, run, buffers)?;
-        Ok(Some(DirectoryRoot {
+        Ok(std::ops::ControlFlow::Continue(DirectoryRoot {
             generation: self.generation,
             page: Some(page),
             entries,
@@ -202,7 +202,7 @@ impl Paths<'_, '_> {
         })
     }
 
-    /// Whether every edit of `run` below `reference` can be applied in place.
+    /// The first leaf run that cannot be edited in place, if any.
     fn plan(
         &mut self,
         reference: DirectoryPageRef,
@@ -210,18 +210,19 @@ impl Paths<'_, '_> {
         run: std::ops::Range<usize>,
         buffers: &mut [u8],
         previous: &mut [Option<DirectoryValue>],
-    ) -> Result<bool, CoreError> {
+    ) -> Result<Option<std::ops::Range<usize>>, CoreError> {
         let (page, below) = buffers.split_at_mut(DIRECTORY_PAGE_BYTES);
         let info = self.load(page, reference, span)?;
         if info.level == 0 {
-            return self.plan_leaf(page, info, run, previous);
+            let fits = self.plan_leaf(page, info, run.clone(), previous)?;
+            return Ok((!fits).then_some(run));
         }
         let mut start = run.start;
         let mut at = HEADER_BYTES;
         while start < run.end {
             let route = self.route(page, info, span, at, (start, run.end))?;
             if route.end != start
-                && !self.plan(
+                && let Some(refused) = self.plan(
                     route.reference,
                     route.span,
                     start..route.end,
@@ -229,11 +230,11 @@ impl Paths<'_, '_> {
                     previous,
                 )?
             {
-                return Ok(false);
+                return Ok(Some(refused));
             }
             (start, at) = (route.end, route.next);
         }
-        Ok(true)
+        Ok(None)
     }
 
     fn plan_leaf(

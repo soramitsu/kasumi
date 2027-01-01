@@ -18,7 +18,10 @@ pub(crate) struct DirectoryCursor {
 }
 
 impl DirectoryCursor {
-    fn new(key: &[u8], admission: &Arc<dyn StorageAdmission>) -> Result<Self, CoreError> {
+    pub(super) fn new(
+        key: &[u8],
+        admission: &Arc<dyn StorageAdmission>,
+    ) -> Result<Self, CoreError> {
         let lease = reserve(
             admission,
             key.len() + std::mem::size_of::<Self>() + ALLOCATION_ALLOWANCE,

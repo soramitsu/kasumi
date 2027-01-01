@@ -251,7 +251,7 @@ RECEIVERS = {
     (GROUPS, "KnownCounts::collect"): "0623338254c99953",
     (GROUPS, "collect_known"): "97f80983e6407b04",
     (REQUEST, "posting"): "15ce23e79f64a4b3",
-    (CRATE, "collect_groups"): "f29e1f67dd2a0d28",
+    (CRATE, "collect_groups"): "845df8bd7a0a071a",
     (SCALAR, "scalar"): "96ed4261c594383e",
     (SCALAR, "decimal"): "6be34f93f5f10a6f",
     (SCALAR, "short_decimal"): "603da34b94d886b1",
@@ -300,7 +300,7 @@ RECEIVERS = {
     (STRUCTURED, "Structured::field_kind"): "99ff43fb86959fc4",
     (STRUCTURED, "Structured::validate"): "007eecaa306ae9e7",
     # Which changes of the documents it gets, and when an index is built instead.
-    (CRATE, "QueryIndexes::update_with_residency"): "ee7ffbc4ec283b2f",
+    (CRATE, "QueryIndexes::update_with_residency"): "76ce72d785514400",
     (INPUT, "CheckedRecords::visit_records"): "f94610a6df56c70f",
     (INPUT, "CheckedChanges::visit_changes"): "69aa9f4e54d46239",
     # When its counts answer at once, and how they become groups.
@@ -357,7 +357,7 @@ SCOPES = {
     GROUPS: "fbb985804ce4947f",
     SCALAR: "f445ae902322e782",
     TOKEN: "fd4a3f36fde1a196",
-    CRATE: "77c3ddf845193dc7",
+    CRATE: "36802c642d2c6316",
 }
 
 PACKAGED = Package(

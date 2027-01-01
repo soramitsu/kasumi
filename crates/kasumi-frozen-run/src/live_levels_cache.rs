@@ -11,7 +11,7 @@
 //! Resident entries and slot tables share one budget. Bounded working
 //! buffers are reused between calls. A second-chance clock evicts blocks,
 //! then directories. A cached block skips file I/O and block authentication.
-//! A writer resets the cache whenever its levels change.
+//! A writer can keep entries for immutable levels untouched by a flush.
 use super::{
     Level, PointProbe,
     index::{self, HEIGHT, Leaf, Link, Node},
@@ -68,7 +68,9 @@ struct Piece {
 /// A cached block, authenticated and checked when it was read, and the run
 /// whose slot table names it.
 struct Slot {
-    level_at: usize,
+    /// A flush only replaces a prefix of the newest-first level list.
+    /// Counting from the other end keeps every surviving slot valid.
+    from_oldest: usize,
     at: usize,
     run: Run,
     id: usize,
@@ -93,6 +95,9 @@ enum Found {
 }
 
 pub(crate) struct ReadCache {
+    /// Run the old publication path in the paired writer benchmark.
+    #[cfg(test)]
+    pub(crate) reset_on_publish: bool,
     budget: usize,
     /// False once the piece tables alone would take more than half the
     /// budget: reads then use the levels' bounded caches instead.
@@ -119,6 +124,8 @@ pub(crate) struct ReadCache {
 impl ReadCache {
     pub(crate) fn new(budget: usize, levels: usize) -> Self {
         let mut cache = Self {
+            #[cfg(test)]
+            reset_on_publish: false,
             budget,
             usable: false,
             tables: 0,
@@ -152,6 +159,48 @@ impl ReadCache {
             self.levels = (0..levels).map(|_| None).collect();
             self.tables = self.levels.capacity() * size_of::<Option<Vec<Piece>>>();
         }
+    }
+
+    /// Mirror the writer's replacement of the newest `take` levels by one
+    /// cold level. Only the retired directories need to be walked.
+    pub(crate) fn replace_prefix(&mut self, take: usize, levels: usize) {
+        #[cfg(test)]
+        if self.reset_on_publish {
+            return self.reset(levels);
+        }
+        // A full merge leaves nothing to keep. Retry admission after a
+        // previously oversized table disabled the cache, too.
+        if !self.usable || take >= self.levels.len() || self.levels.len() - take + 1 != levels {
+            return self.reset(levels);
+        }
+        self.release();
+        // Only a prepend can grow the outer table. Charge its actual
+        // capacity, including spare entries left by earlier merges.
+        if levels > self.levels.capacity() {
+            let extra = size_of::<Option<Vec<Piece>>>();
+            if self.tables + extra > self.budget / 2 || !self.make_room(extra, None) {
+                return self.reset(levels);
+            }
+            self.levels.reserve_exact(1);
+            self.tables += extra;
+        }
+        for i in 0..take {
+            if let Some(pieces) = self.levels[i].take() {
+                for piece in pieces {
+                    self.tables -= size_of::<Piece>() + piece.first.len() + piece.last.len();
+                    self.discard_directories(piece.directories);
+                }
+            }
+        }
+        self.levels.splice(..take, [None]);
+        // Slot indices and the block hand are unchanged. The directory
+        // hand follows its piece, or starts at the replacement level.
+        let (level, at) = self.index_hand;
+        self.index_hand = if level < take {
+            (0, 0)
+        } else {
+            (level - take + 1, at)
+        };
     }
 
     /// Resident entries, including the outer level table and both slot arrays.
@@ -429,7 +478,7 @@ impl ReadCache {
         // The final exact allocations are made only after admission.
         let rows = self.writer.as_ref().unwrap().finish();
         let slot = Slot {
-            level_at,
+            from_oldest: self.levels.len() - 1 - level_at,
             at,
             run,
             id,
@@ -491,9 +540,9 @@ impl ReadCache {
     /// Drop the block in a slot and clear its run's entry for it.
     fn evict(&mut self, at: usize) {
         let slot = self.slots[at].take().unwrap();
-        if let Some(directory) = self.levels[slot.level_at].as_mut().unwrap()[slot.at].directories
-            [slot.run as usize]
-            .as_mut()
+        let level_at = self.levels.len() - 1 - slot.from_oldest;
+        if let Some(directory) =
+            self.levels[level_at].as_mut().unwrap()[slot.at].directories[slot.run as usize].as_mut()
         {
             directory.slots[slot.id] = NONE;
         }
@@ -545,17 +594,23 @@ impl ReadCache {
             if std::mem::take(&mut piece.referenced) {
                 continue;
             }
-            for directory in piece.directories.iter_mut().filter_map(Option::take) {
-                for &slot_at in directory.slots.iter().filter(|&&slot| slot != NONE) {
-                    let slot = self.slots[slot_at as usize].take().unwrap();
-                    self.blocks -= slot.rows.heap_bytes();
-                    self.free.push(slot_at);
-                }
-                self.directories -= directory.heap_bytes();
-            }
+            let directories = std::mem::take(&mut piece.directories);
+            self.discard_directories(directories);
             return true;
         }
         false
+    }
+
+    /// Unlink both runs of a piece, returning their blocks to the free list.
+    fn discard_directories(&mut self, directories: [Option<Box<Directory>>; 2]) {
+        for directory in directories.into_iter().flatten() {
+            for &slot_at in directory.slots.iter().filter(|&&slot| slot != NONE) {
+                let slot = self.slots[slot_at as usize].take().unwrap();
+                self.blocks -= slot.rows.heap_bytes();
+                self.free.push(slot_at);
+            }
+            self.directories -= directory.heap_bytes();
+        }
     }
 }
 

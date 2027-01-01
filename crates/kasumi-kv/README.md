@@ -180,8 +180,11 @@ For recent-first queries, use
 Continue on the same read transaction with `Excluded(last_key)` as the upper
 bound. Ascending pages continue by excluding the last key as the lower bound.
 Either end accepts `Unbounded`. Bounds use the table codec's encoded order.
-A descending snapshot scan retains one validated leaf and its record offsets,
-seeking again at each leaf boundary. The raw equivalent is
+Read-only table scans retain one validated leaf and seek again at each
+leaf boundary. Ascending scans advance by byte offset. If the leaf and
+the requested output cannot fit together, the scan releases its leaf and
+resumes with individual seeks after the last returned key. Descending
+scans keep the leaf's record offsets. The raw descending equivalent is
 `snapshot.descending_cursor(table, lower, upper, max_value_bytes)?.next_row()`.
 Each selected value is read using its immutable directory location.
 

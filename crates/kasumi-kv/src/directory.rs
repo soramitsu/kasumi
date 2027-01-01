@@ -55,6 +55,9 @@ pub(crate) use update::{
 pub(crate) use walk::DirectoryWalkProgress;
 pub(crate) use walk::DirectoryWalker;
 
+#[path = "directory_forward.rs"]
+mod forward;
+pub(crate) use forward::ForwardLeafCursor;
 #[path = "directory_reverse.rs"]
 mod reverse;
 pub(crate) use reverse::ReverseLeafCursor;
@@ -1263,6 +1266,27 @@ fn nth_entry(bytes: &[u8], info: PageInfo, index: usize) -> Result<Entry<'_>, Co
     Ok(page_entry(bytes, at, info.used)?.0)
 }
 
+fn leaf_successor<'a>(
+    page: &'a [u8],
+    info: PageInfo,
+    lower: DirectoryKey<'_>,
+    exclusive: bool,
+) -> Result<Option<(usize, Entry<'a>)>, CoreError> {
+    #[cfg(feature = "makoto-directory")]
+    let (start, mut at) =
+        makoto::successor(page, &info, lower, exclusive).unwrap_or((0, HEADER_BYTES));
+    #[cfg(not(feature = "makoto-directory"))]
+    let (start, mut at) = (0, HEADER_BYTES);
+    for _ in start..info.count {
+        let (entry, end) = page_entry(page, at, info.used)?;
+        if entry.key > lower || (!exclusive && entry.key == lower) {
+            return Ok(Some((at, entry)));
+        }
+        at = end;
+    }
+    Ok(None)
+}
+
 /// The index and the offset of the last child whose separator is at most `key`,
 /// or of the first child.
 fn floor_child(
@@ -2074,17 +2098,8 @@ impl<'a> DirectoryReader<'a> {
         loop {
             let (page, info) = self.view(&mut buffer, root, reference, &bounds)?;
             if info.level == 0 {
-                #[cfg(feature = "makoto-directory")]
-                let (start, mut at) =
-                    makoto::successor(&page, &info, lower, exclusive).unwrap_or((0, HEADER_BYTES));
-                #[cfg(not(feature = "makoto-directory"))]
-                let (start, mut at) = (0, HEADER_BYTES);
-                for _ in start..info.count {
-                    let (entry, end) = page_entry(&page, at, info.used)?;
-                    if entry.key > lower || (!exclusive && entry.key == lower) {
-                        return self.record(entry, info.generation).map(Some);
-                    }
-                    at = end;
+                if let Some((_, entry)) = leaf_successor(&page, info, lower, exclusive)? {
+                    return self.record(entry, info.generation).map(Some);
                 }
                 drop(page);
                 if next_len == 0 {
@@ -3907,6 +3922,65 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn forward_cursor_descends_once_per_leaf_across_parent_boundaries() {
+        const ROWS: usize = 81;
+        let backend = MemoryPages::default();
+        let admission: Arc<dyn StorageAdmission> = Admission::new(256 << 10);
+        let mut builder = DirectoryBuilder::new(&backend, admission.clone(), GROUP, 1).unwrap();
+        for id in 0..ROWS {
+            builder
+                .push(
+                    DirectoryKey::row("t", &long_key(id * 2)),
+                    value(1, id as u64),
+                )
+                .unwrap();
+        }
+        let root = builder.finish().unwrap();
+        assert!(root.height >= 3);
+        let leaves = backend
+            .pages
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|page| page[44] == 0)
+            .count();
+        let reader = DirectoryReader::new(&backend, admission.clone());
+        let mut cursor = ForwardLeafCursor::new(&admission).unwrap();
+        let lower = DirectoryKey::row("t", &[]);
+        let start = backend.reads.load(AtomicOrdering::Relaxed);
+        for id in 0..ROWS {
+            assert_eq!(
+                cursor.next(&reader, root, lower, false).unwrap(),
+                Some((
+                    DirectoryKey::row("t", &long_key(id * 2)),
+                    value(1, id as u64)
+                ))
+            );
+        }
+        assert!(cursor.next(&reader, root, lower, false).unwrap().is_none());
+        assert_eq!(
+            backend.reads.load(AtomicOrdering::Relaxed) - start,
+            leaves * usize::from(root.height)
+        );
+        // Three maximum-sized keys fit a leaf. Both probes here exhaust
+        // that first leaf and must start on the second leaf's minimum.
+        for (id, exclusive) in [(4, true), (5, false)] {
+            let mut cursor = ForwardLeafCursor::new(&admission).unwrap();
+            assert_eq!(
+                cursor
+                    .next(
+                        &reader,
+                        root,
+                        DirectoryKey::row("t", &long_key(id)),
+                        exclusive
+                    )
+                    .unwrap(),
+                Some((DirectoryKey::row("t", &long_key(6)), value(1, 3)))
+            );
         }
     }
 

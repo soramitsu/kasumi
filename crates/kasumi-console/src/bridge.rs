@@ -274,11 +274,14 @@ impl Target<'_> {
         ))
     }
 
-    async fn connect_data(&self) -> Answer<(KasumiDataClient<Channel>, Authorization)> {
+    async fn read_data<T>(
+        &self,
+        send: impl AsyncFnOnce((KasumiDataClient<Channel>, Authorization)) -> Answer<T>,
+    ) -> Answer<T> {
         let connection = async {
-            let profile = self
+            let (profile, digest) = self
                 .identity
-                .profile()?
+                .profile_with_sha256()?
                 .context("an administrative client file has no data endpoint")?;
             let config = profile.connection(false)?;
             let bearer = profile.bearer()?;
@@ -286,27 +289,31 @@ impl Target<'_> {
                 .parse()
                 .map_err(|_| anyhow::anyhow!("the bearer token is malformed"))?;
             authorization.set_sensitive(true);
-            let channel = tokio::time::timeout(
+            let (channel, entry) = tokio::time::timeout(
                 CONNECT_TIMEOUT,
-                kasumi_transport::grpc_channel(
-                    &config.endpoint,
-                    &config.identity,
-                    &config.trusted_ca_pem,
-                    config.server_certificate_pins.clone(),
-                ),
+                self.identity.data.connect(&digest, &config, &bearer),
             )
             .await
             .with_context(|| format!("{} did not answer in time", config.endpoint))?
             .with_context(|| format!("cannot connect to {}", config.endpoint))?;
-            anyhow::Ok((channel, authorization))
+            anyhow::Ok((channel, authorization, entry))
         };
-        let (channel, authorization) = connection.await.map_err(|e| Failure::unreachable(&e))?;
-        Ok((
+        let (channel, authorization, entry) =
+            connection.await.map_err(|e| Failure::unreachable(&e))?;
+        let result = send((
             KasumiDataClient::new(channel)
                 .max_encoding_message_size(MAX_REQUEST_BYTES)
                 .max_decoding_message_size(MAX_RESPONSE_BYTES),
             authorization,
         ))
+        .await;
+        if result.is_err()
+            && let Some(entry) = entry
+        {
+            // Only a later request may start a new connection. Never replay.
+            self.identity.data.discard(&entry);
+        }
+        result
     }
 
     /// Run one operation. Reads never carry an outcome; a failed change always
@@ -538,13 +545,16 @@ impl Target<'_> {
             }
             Operation::Query => {
                 let (_, query_json) = typed::<QueryRequest>(input)?;
-                let mut connection = self.connect_data().await?;
-                let page = send!(
-                    connection,
-                    query,
-                    proto::QueryRequest { query_json },
-                    TIMEOUT
-                )?;
+                let page = self
+                    .read_data(async |mut connection| {
+                        send!(
+                            connection,
+                            query,
+                            proto::QueryRequest { query_json },
+                            TIMEOUT
+                        )
+                    })
+                    .await?;
                 let rows = page
                     .rows
                     .into_iter()
@@ -574,13 +584,16 @@ impl Target<'_> {
                     id: String,
                 }
                 let (Input { collection, id }, _) = typed(input)?;
-                let mut connection = self.connect_data().await?;
-                let found = send!(
-                    connection,
-                    get,
-                    proto::GetRequest { collection, id },
-                    TIMEOUT
-                )?;
+                let found = self
+                    .read_data(async |mut connection| {
+                        send!(
+                            connection,
+                            get,
+                            proto::GetRequest { collection, id },
+                            TIMEOUT
+                        )
+                    })
+                    .await?;
                 Ok(json!({ "document": found.document.map(document).transpose()? }))
             }
         }

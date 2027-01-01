@@ -202,6 +202,23 @@ pub(crate) fn visit_snapshot_headers(
     collection: &str,
     after: Option<&str>,
     revision: u64,
+    visit: impl FnMut(&str, u64, kasumi_query::RecordKind) -> Result<bool>,
+) -> Result<()> {
+    use std::ops::Bound;
+    visit_snapshot_headers_from(
+        tree,
+        collection,
+        after.map_or(Bound::Unbounded, Bound::Excluded),
+        revision,
+        visit,
+    )
+}
+
+pub(crate) fn visit_snapshot_headers_from(
+    tree: &kasumi_store::ordered_pages::TreeReader<'_>,
+    collection: &str,
+    from: std::ops::Bound<&str>,
+    revision: u64,
     mut visit: impl FnMut(&str, u64, kasumi_query::RecordKind) -> Result<bool>,
 ) -> Result<()> {
     use kasumi_store::ordered_pages::{Direction, ValueRef};
@@ -209,13 +226,19 @@ pub(crate) fn visit_snapshot_headers(
 
     let prefix = header_prefix(collection);
     let mut start = prefix.clone();
-    let bound = if let Some(after) = after {
-        // A stored ID occupies at most 256 bytes. Its equality with even a
-        // truncated longer bound is excluded, so the seek stays bounded.
-        start.extend_from_slice(&after.as_bytes()[..after.len().min(256)]);
-        Bound::Excluded(start.as_slice())
-    } else {
-        Bound::Included(start.as_slice())
+    let bound = match from {
+        Bound::Included(first) => {
+            validate_name(first)?;
+            start.extend_from_slice(first.as_bytes());
+            Bound::Included(start.as_slice())
+        }
+        Bound::Excluded(after) => {
+            // A stored ID occupies at most 256 bytes. Its equality with even a
+            // truncated longer bound is excluded, so the seek stays bounded.
+            start.extend_from_slice(&after.as_bytes()[..after.len().min(256)]);
+            Bound::Excluded(start.as_slice())
+        }
+        Bound::Unbounded => Bound::Included(start.as_slice()),
     };
     tree.scan(bound, Direction::Forward, &mut |key, value| {
         if let Some(id) = key.strip_prefix(prefix.as_slice()) {

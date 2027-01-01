@@ -27,9 +27,9 @@ FENCES = {
 
     ('kasumi-engine/src/service', 'pub async fn query(', None): "59b282d43b34ebc4137375673cc783dcf0f882c8c5d698b699cdff57fd64b9e0",
     ('kasumi-engine/src/service', 'async fn query_inner(', None): "7b8db762271b8b876071bea4dfb332c9b1d66b1f26d2ccd9304c7fd72d64613d",
-    ('kasumi-engine/src/service', 'fn run(mut self)', 'impl QueryWork'): "90c62915f979b52f2065c30ac443a896696c5cc616986e18219d3f47b53b4288",
+    ('kasumi-engine/src/service', 'fn run(mut self)', 'impl QueryWork'): "a0234901f9e618919f64f12bc53b675b6ac77fd73d8b6ccc24015c2168ed35e7",
     ('kasumi-query/src/lib', 'pub fn execute_page<', None): "4b94551f8df52bb49c85dd5f9db10460425bbe94ee4666afacecd27881dfb55a",
-    ('kasumi-query/src/lib', 'fn execute_in<', None): "40c75cd652df540a4549e8688da05ce98c7d7481290530cc31af210573d6a5fc",
+    ('kasumi-query/src/lib', 'fn execute_in<', None): "d3dd2040dbb6c9386c85bef8beacba5b6986e2472725c4347bd2a3e1ca0aacc3",
     ('kasumi-client/src/literal_decode/mod', 'fn prepare_query(', None): "721c109bef4091adb474e3e7574296050abbbed30ea163177eb5bcc1325564b2",
     ('kasumi-server/src/rpc', 'async fn query(', None): "8ea96387580d8edc5b1649e3231372354175abca5331f544c80af3d4c5b99f69",
     ('kasumi-server/src/mcp', 'async fn execute(', None): "4bb023a3028b2411f1f4fdd9018aa3fca0a4d4ce33aba4140f8502fac4bb805f",
@@ -101,7 +101,8 @@ def generate():
              "page.cursor = Some(token)")
     work = checked(service, "fn run(mut self)", "impl QueryWork")
     sequence(work, "if self.request.paging == Paging::Seek", "rows: self.request.page_size()",
-             "let source = reads.source(&self.request.collection)?", ".execute_page(", "pin_rows(")
+             "let source = reads.source(&self.request.collection)?", ".execute_page(",
+             "pin_rows(remaining, generation, &self.request, reads, limits.max_cursor_bytes, cancellation, memory,)")
     lib = "kasumi-query/src/lib"
     at(checked(lib, "pub fn execute_page<"), "self.execute_in(")
     execute = checked(lib, "fn execute_in<")

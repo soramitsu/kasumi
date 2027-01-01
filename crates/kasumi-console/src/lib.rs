@@ -6,7 +6,11 @@
 //! Private keys and bearer tokens stay in this process: no response contains
 //! one, and operations that would return one are not offered.
 
+// The loopback fixture awaits the complete server startup future.
+#![cfg_attr(all(test, feature = "reuse-data-channel"), recursion_limit = "256")]
+
 pub mod bridge;
+mod data_channel;
 pub mod http;
 pub mod instances;
 pub mod options;

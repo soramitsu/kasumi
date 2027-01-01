@@ -189,8 +189,8 @@ tell such a tail from damage to frames that were durable, so it is never
 implied by `durability`. Neither option is stored in the database.
 
 `{ cacheBytes }` gives a writer's point reads the cache described for
-[read-only handles](#reading-without-writing). A flush or checkpoint, which
-replaces the levels, empties it.
+[read-only handles](#reading-without-writing). A flush can keep entries
+for unchanged levels within the budget. A full merge clears the cache.
 
 With any cache setting, the writer can skip levels that definitely lack a
 key using [in-memory Bloom filters](../kasumi-frozen-run/README.md#looking-up-new-keys-during-ingestion).

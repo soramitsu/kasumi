@@ -347,8 +347,10 @@ impl AcceptedGeneration<'_> {
         position: &kasumi_raft::AppliedEntryContext,
     ) -> anyhow::Result<PreparedApplicationWrites> {
         let revision = self.candidate.state.revision;
-        self.prepare_writes(roots, position, revision, |documents| {
-            crate::mutation_receipt::PreparedPublication::can_join(position, documents)
+        self.prepare_writes(roots, position, revision, |documents, receipts| {
+            crate::mutation_receipt::PreparedPublication::can_join_ordinary(
+                position, documents, receipts,
+            )
         })
     }
 
@@ -362,7 +364,7 @@ impl AcceptedGeneration<'_> {
         members: usize,
         first_revision: u64,
     ) -> anyhow::Result<PreparedApplicationWrites> {
-        self.prepare_writes(roots, position, first_revision, |documents| {
+        self.prepare_writes(roots, position, first_revision, |documents, _| {
             crate::mutation_receipt::PreparedPublication::can_join_group(
                 position, documents, members,
             )
@@ -374,7 +376,10 @@ impl AcceptedGeneration<'_> {
         roots: &crate::application_sources::SourceRootsRef,
         position: &kasumi_raft::AppliedEntryContext,
         first_revision: u64,
-        can_join: impl FnOnce(&[kasumi_store::WriteOp]) -> bool,
+        can_join: impl FnOnce(
+            &[kasumi_store::WriteOp],
+            &[crate::mutation_receipt::PreparedPublication],
+        ) -> bool,
     ) -> anyhow::Result<PreparedApplicationWrites> {
         // Index pending after-images before they are staged: their bodies are
         // still resident, and staged bodies are unreadable until committed.
@@ -395,6 +400,7 @@ impl AcceptedGeneration<'_> {
                 documents
                     .as_ref()
                     .map_or(&[][..], |documents| documents.writes()),
+                &receipts,
             )
         {
             // This is the original immutable pair commit, before the publisher

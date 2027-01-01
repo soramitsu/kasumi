@@ -499,3 +499,7 @@ async fn retirement_workspace_rejection_is_definite_and_does_not_poison_custody(
         .unwrap();
     fixture.close().await;
 }
+
+mod proposal_paths {
+    include!("proposal_path_tests.rs");
+}

@@ -798,6 +798,61 @@ async fn a_staged_primary_edit_is_recovered_when_its_publication_never_commits()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bounded_multi_window_append_joins_its_publication() -> Result<()> {
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    let owner = PrimaryOwner::default();
+    let s0 = genesis();
+    let start = 10_240;
+    let ids: Vec<String> = (0..start + 256).map(|n| n.to_string()).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let (s1, _) = next(&s0, s0.revision + 1, "docs", &ids[..start], &[]);
+    let mut writes = Vec::new();
+    prepare_restore(
+        &owner,
+        store,
+        &s1,
+        None,
+        &snapshot_meta(&s1),
+        true,
+        &mut writes,
+    )?;
+    store.write_batch(&writes)?;
+    let (s2, changed) = next(&s1, s1.revision + 1, "docs", &ids[start..], &[]);
+    let pinned = store.read_view()?;
+    let original = fixture.current();
+    let prepare = || prepare_publication(&owner, store, &s1, &s2, &changed, applied(&s2, 1));
+    let before = fixture.node.fixture_native_generation()?;
+    // Abandoning the first preparation must leave no writes to reclaim.
+    drop(prepare()?);
+    assert_eq!(fixture.current(), original);
+    assert_eq!(fixture.node.fixture_native_generation()?, before);
+    let publication = prepare()?.expect("primary edit");
+    let rows = publication.writes.len() - 1; // exclude the manifest
+    let staged = fixture.node.fixture_native_generation()? - before;
+    fixture.publish(Some(publication));
+    let reclaimed = ordered_pages::recover_abandoned_edits_in(store, primary::FAMILY)?;
+    let commits = fixture.node.fixture_native_generation()? - before;
+    eprintln!(
+        "primary append of 256 over {start} documents: {rows} page writes, \
+         {staged} staged, {reclaimed} reclaimed, {commits} total commits"
+    );
+    assert_eq!((staged, reclaimed, commits), (0, 0, 1));
+    assert!((14..=32).contains(&rows));
+    fixture.verify(&s2);
+    verify_rows(
+        &pinned,
+        &original,
+        &s1,
+        None,
+        store.plaintext_memory_owner(),
+    )?;
+    pinned.close()?;
+    fixture.close().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_single_document_edit_rewrites_only_its_paths() {
     let fixture = Fixture::new().await;
     let owner = PrimaryOwner::default();

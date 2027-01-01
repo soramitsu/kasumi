@@ -92,12 +92,14 @@ def check_directory():
 
     source = read(ENGINE + 'document_source.rs')
     reviewed_body(source, 'fn with_text_shards_until',
-                  '44c5679a765f164e10bf1d2765c92b7e4fe71971ef73ec821588e51d8b1ce0e4')
+                  '5f37367286c7cadf3624ba758872d3d5a37e85d654fc14c0532b8b793dc81bfd')
     sequence(body(source, 'fn with_text_shards_until'),
              'let state = &self.generation.state;',
              'let Some(selection) = self.generation.application_selection.get()',
-             '.with_text_records(self.directory_reader(), state,',
+             'let shared = self.directory_reader();',
+             '.with_text_records(shared, state,',
              'selection.text_version_root_at(source, state, &self.collection)?',
+             'TreeReader::new(source, space, *records, text_directory_pages(shared, source),)',
              '''let collection = self.collection();
                 crate::application_text::search_collection(tree, source, manifest, &collection.definition,
                     |id, version| match &primary {
@@ -107,7 +109,7 @@ def check_directory():
                     }, (memory, &stop), search,)''')
     reader = read(ENGINE + 'application_source_reader.rs')
     reviewed_body(reader, 'fn with_text_records',
-                  '4fd4ba0dd7df94fa2ef2a14b1ec1fe2ca338dec3be5944bfc44d1b76c0d4e56d')
+                  '13bbda652b005104dca7c6e47d4d40cec56867941f8f28f3482ee7d86b37e50a')
     at(body(reader, 'fn with_text_records'), '''
         if !manifest.is_current() || !manifest.matches(&boundary) || manifest.revision != state.revision
             || manifest.incarnation != state.incarnation || manifest.revision_base != state.revision_base

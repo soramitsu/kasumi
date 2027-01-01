@@ -18,7 +18,7 @@ REVIEWS = {
     ('tables', 'fn commit_inner_with_writer(', None): "061a8d767a0a90393213fbc4c8951191240682957e75c526a097bb191bd51028",
     ('tables', 'pub fn commit(mut self)', None): "722255ff50cd0c8c1b139654da9ba7245ce0fc309ac0f19f7890e61dd229be86",
     ('core', 'pub fn commit(', None): "ab1c783c908b25e3a43ab5fb0c7d284babf4c1c05f36da011ecd13e79b880707",
-    ('disk_state', 'fn prepare_staged(', None): "5b0f3fb7be4c84bc0fbede817e3a6ddabdd1b422968e48dca958b951da682358",
+    ('disk_state', 'fn prepare_staged(', None): "397a9bbaca1ab519af0de2cb45b87c9e3dc8a7f10bf008f4ffcd36dbe33d0184",
     ('segment', 'fn write_operations(', None): "95b5dd2f5ffdc75d10eb5321f028e200775be8e31061a03d4ad6ff24f499fab4",
     ('segment', 'fn write_commit(', None): "0f40b58161e8001d1183d7f26157b092dd79d6ab7df1ff2ad2e403cbc46282f9",
     ('directory_update', 'pub(crate) fn finish(&mut self, root:', None): "2d5b9cc3553f3dc17a9dc7226024b51d9353cc8dcc65c47f9688bddcc9096f32",
@@ -30,7 +30,9 @@ REVIEWS = {
     ('disk_state', 'fn publish_staged(', None): "8ee7efa40ff5c12ded65d0ad9ea407ac83905ff9aa88e02cbac9216cba0c056a",
     ('root', 'pub(crate) fn publish_root(', None): "3c6c01e7e91daf5db5ec093a09451126134ebcc41189dfbc7f8d9e6dfd1d34f9",
     ('arena', 'fn sync_pages_ordered(', None): "685e695637ed897cae1d5f37549f930fa1e4cd43315c90b258aa6f5a64e65260",
-    ('arena', 'fn sync_active(', None): "0735f258b39fca9a57522c96a999474852b6ca2ef74ea89aa78fbcdf70e8d73d",
+    ('arena', 'fn sync_active(', None): "c167af77879c950cf1ae8854fc756175e97dbb4e27d01b009186a94c2bcddbd0",
+    ('arena', 'fn flush(', None): "54becc39d2c6ebe944d8e0036036f34606fb0dab819a060a8c7224fb94c04d2c",
+    ('arena', 'pub(crate) fn with_write_batch<T>(', None): "5e4e87bb619195fb40c3cae12b74284983b4350c47912b21ae8f32fd7966406e",
     ('disk_opening', 'pub(crate) fn open(', None): "527dd0e2fad292ef96f8b3e5bbefe36dfaba494cc7565f0a8304137d19a22755",
     ('root', 'pub(crate) fn select_root(', None): "039f46ac190b57dbd248bae07eded5e621f2d01a835c0cb114b99fdb6618cc4c",
     ('root', 'fn read_selection(', None): "b09a1fed88974186be77c9dda3a83d69332a70ed23906e192a29dfb70bda6330",
@@ -84,6 +86,13 @@ def generate():
     sequence(operations, "ops.update(header)", "ops.update(&record.inline)", "ops.update(record.value)",
              "self.stage(backend, &header)?", "self.stage(backend, &record.inline)?", "self.stage(backend, record.value)?")
     at(directory, "self.backend.sync_pages_ordered()")
+    # A page write can cover a contiguous run of private pages. The arena
+    # must drain the last run before the existing no-roll pages barrier.
+    sequence(prep, "self.arena.with_write_batch(page_batch", "mutator.finish(root)", ".finish_batch(")
+    sequence(load("arena", "pub(crate) fn with_write_batch<T>("),
+             "writer.pending = pending", "let result = edit()", "drop(scope)")
+    sequence(load("arena", "fn flush("), "arena.backend.write(", "self.bytes.clear()")
+    sequence(load("arena", "fn sync_active("), "pending.flush(self, active)?", "self.backend.sync_ordered(file)?")
     log_program = ordered(finish, [
         ("backend.write(file, self.end, &record)?", [".write .directory"]),
         ("backend.sync_ordered(file)?", [".barrier .directory"]),

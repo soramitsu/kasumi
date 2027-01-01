@@ -369,6 +369,28 @@ impl StorageCensus {
         }
         occupied
     }
+    fn set_bit_indices(word_index: usize, bits: u64) -> impl Iterator<Item = usize> {
+        std::iter::successors((bits != 0).then_some(bits), |bits| {
+            let rest = bits & (bits - 1);
+            (rest != 0).then_some(rest)
+        })
+        .map(move |bits| word_index * 64 + bits.trailing_zeros() as usize)
+    }
+    /// First-fit hints only. Another claimant may win after the word load, so
+    /// both admission paths still try_lock and check Vacant. A concurrent
+    /// retirement behind the scan can be picked up by the next registration.
+    fn registration_candidates(&self) -> impl Iterator<Item = (usize, &Slot)> {
+        let candidates = self
+            .occupied
+            .iter()
+            .enumerate()
+            .flat_map(|(i, word)| Self::set_bit_indices(i, !word.load(Ordering::Acquire)))
+            // The first padding bit ends the ascending scan of the last word.
+            .map_while(|index| Some((index, self.slots.get(index)?)));
+        #[cfg(test)]
+        let candidates = registration_bench::select_scan(self, candidates);
+        candidates
+    }
     /// Indices whose cells may be occupied, ascending. Each bitmap word is read
     /// once; a slot claimed after its word was read is not visited, exactly as
     /// a sequential sweep misses a claim behind its position.
@@ -388,11 +410,7 @@ impl StorageCensus {
                         self.maybe_occupied(index);
                     }
                 }
-                std::iter::successors((bits != 0).then_some(bits), |bits| {
-                    let rest = bits & (bits - 1);
-                    (rest != 0).then_some(rest)
-                })
-                .map(move |bits| word_index * 64 + bits.trailing_zeros() as usize)
+                Self::set_bit_indices(word_index, bits)
             })
             .filter(move |index| *index < self.slots.len())
     }
@@ -844,7 +862,7 @@ impl StorageCensus {
         let lease = provider
             .clone()
             .reserve_installed(Self::registration_request_bytes::<T>(backing_bytes)?)?;
-        for (index, slot) in self.slots.iter().enumerate() {
+        for (index, slot) in self.registration_candidates() {
             let Ok(mut metadata) = slot.metadata.try_lock() else {
                 continue;
             };
@@ -1443,6 +1461,10 @@ impl<T> StorageRegistration<T> {
 #[cfg(test)]
 #[path = "storage_census_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "storage_census_registration_bench.rs"]
+mod registration_bench;
 
 #[cfg(test)]
 #[path = "storage_census_write_output_tests.rs"]

@@ -60,12 +60,22 @@ fn cache_table_admission_and_rejection_boundaries() {
         );
         if admitted {
             assert_eq!(cache.tables, tables);
+            // Even one more outer entry would exceed half the budget.
+            cache.replace_prefix(0, 3);
+            assert_eq!(cache.charged(), 3 * size_of::<Option<Vec<Piece>>>());
+            assert!(cache.levels.iter().all(Option::is_none));
         } else {
             assert_eq!(cache.charged(), 0);
             assert!(cache.writer.is_none() && cache.scratch.capacity() == 0);
             let before = node_reads();
             assert_eq!(cache.get(&levels, &delta, b"warm").unwrap(), None);
             assert_eq!(node_reads(), before);
+            // A disabled cache gets another chance at publication.
+            cache.replace_prefix(1, 2);
+            assert_eq!(
+                cache.get(&levels, &delta, b"warm").unwrap(),
+                Some(Some(&[2][..]))
+            );
         }
     }
 
@@ -119,6 +129,82 @@ fn cache_table_admission_and_rejection_boundaries() {
 
 fn block_reads() -> usize {
     crate::read::BLOCK_READS.with(Cell::get)
+}
+
+#[test]
+fn prefix_replacement_preserves_slots_clocks_and_charges() {
+    let one = |key: u8, value| level(&Delta::from([(vec![key], value)]), usize::MAX);
+    let mut levels = vec![one(b'z', Some(vec![9]))];
+    let mut cache = ReadCache::new(MIN_BUDGET, 1);
+    let delta = Delta::new();
+    let outer = size_of::<Option<Vec<Piece>>>();
+    assert_eq!(
+        cache.get(&levels, &delta, b"z").unwrap(),
+        Some(Some(&[9][..]))
+    );
+    let base = (cache.tables, cache.directories, cache.blocks);
+    let charged = cache.charged();
+
+    // Fill the other three slots with a row, its tombstone and a newer row.
+    levels.insert(0, one(b'b', None));
+    cache.replace_prefix(0, 2);
+    assert_eq!(cache.get(&levels, &delta, b"b").unwrap(), Some(None));
+    levels.insert(0, one(b'a', Some(vec![1])));
+    cache.replace_prefix(0, 3);
+    assert_eq!(
+        cache.get(&levels, &delta, b"a").unwrap(),
+        Some(Some(&[1][..]))
+    );
+    assert_eq!(cache.slots.len(), 4);
+    let before = block_reads();
+    assert_eq!(cache.get(&levels, &delta, b"b").unwrap(), Some(None));
+    assert_eq!(block_reads(), before);
+
+    // Retire both younger levels. The third outer entry remains allocated.
+    cache.hand = 2;
+    cache.index_hand = (2, 0);
+    levels.splice(..2, [one(b'b', Some(vec![2]))]);
+    cache.replace_prefix(2, 2);
+    assert_eq!((cache.hand, cache.index_hand), (2, (1, 0)));
+    assert_eq!(
+        (cache.tables - 2 * outer, cache.directories, cache.blocks),
+        base
+    );
+    assert_eq!(cache.charged(), charged + 2 * outer);
+    assert_eq!(cache.free.len(), 3);
+    let before = block_reads();
+    assert_eq!(
+        cache.get(&levels, &delta, b"z").unwrap(),
+        Some(Some(&[9][..]))
+    );
+    assert_eq!(block_reads(), before);
+    assert_eq!(
+        cache.get(&levels, &delta, b"b").unwrap(),
+        Some(Some(&[2][..]))
+    );
+    assert_eq!(block_reads(), before + 1);
+    assert_eq!(cache.slots.len(), 4);
+
+    // The hand pointing into a retired level starts at the new level.
+    // Sweeping the retained slot must clear the relocated backpointer.
+    cache.index_hand = (0, 1);
+    levels[0] = one(b'a', Some(vec![3]));
+    cache.replace_prefix(1, 2);
+    assert_eq!(cache.index_hand, (0, 0));
+    assert!(cache.sweep());
+    assert_eq!(cache.blocks, 0);
+    let before = block_reads();
+    assert_eq!(
+        cache.get(&levels, &delta, b"z").unwrap(),
+        Some(Some(&[9][..]))
+    );
+    assert_eq!(block_reads(), before + 1);
+    assert!(cache.release_directory(None));
+    assert_eq!((cache.directories, cache.blocks), (0, 0));
+    cache.free.sort_unstable();
+    assert_eq!(cache.free, [0, 1, 2, 3]);
+    cache.replace_prefix(2, 1);
+    assert_eq!(cache.charged(), outer);
 }
 
 #[test]

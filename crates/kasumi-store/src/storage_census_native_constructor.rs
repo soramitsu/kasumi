@@ -459,7 +459,7 @@ impl StorageCensus {
         if self.fenced.load(Ordering::Acquire) {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        for (index, slot) in self.slots.iter().enumerate() {
+        for (index, slot) in self.registration_candidates() {
             let Ok(mut metadata) = slot.metadata.try_lock() else {
                 continue;
             };

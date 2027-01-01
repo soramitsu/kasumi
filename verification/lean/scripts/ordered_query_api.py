@@ -7,7 +7,8 @@ from rust_source import body, read, reviewed_body, tokens, write_or_check
 
 FENCES = {
     ('kasumi-types/src/query', 'fn deserialize<', "impl<'de> Deserialize<'de> for Sort"): 'ae435214ded9de2a0f1b4ce10fdf4ba353e7f43102d0473f91734bf0fc3114e7',
-    ('kasumi-query/src/lib', 'fn execute_in<', None): '40c75cd652df540a4549e8688da05ce98c7d7481290530cc31af210573d6a5fc',
+    ('kasumi-query/src/lib', 'fn execute_in<', None): 'd3dd2040dbb6c9386c85bef8beacba5b6986e2472725c4347bd2a3e1ca0aacc3',
+    ('kasumi-query/src/resident_order', 'fn rows<', None): '0140221327aafbcbe42d6bbe38b536ea8a9afe6bb9af46f5a6046b4a1026193f',
     ('kasumi-query/src/lib', 'fn order<', None): '7e53be8abafe1f9c721f0fd6278bdafe85302a11f43d64da826c8dc512527b89',
     ('kasumi-query/src/scalar', 'pub(crate) fn scalar(', None): 'd1e5980e37da0b7401f3a4bbfdef6bb00efe8ffbeb7daf7657b83e70b53622e3',
     ('kasumi-query/src/scalar', 'pub(crate) enum Scalar', None): '3aae37d71223c10b1f6796980b61a464a69ac8771bf161b2521dfcef9d9e00d0',
@@ -29,8 +30,21 @@ def generate():
     sequence(seq,"key.strip_prefix('-')","Some(field) => (field, Direction::Desc)", "None => (key.as_str(), Direction::Asc)", "!field.starts_with('/')")
     shape = checked(q+"lib","fn execute_in<")
     sequence(shape,"request.sort.iter()", "let candidates = candidate_ids(memory)?", "if request.sort.is_empty() && scores.is_none()",
-             "let (ordered, ordered_bytes, copies) = order(", "for row in &ordered", "if page.is_full() {", ".get_mut(row.position)", "*id == row.id",
+             "let (ordered, ordered_bytes, copies) = if candidates.len() > bound.rows",
+             "matches!(resident_filter, Some(structured::Node::All))", "self.seek_projection.is_none()",
+             "candidates.ptr_eq(&structured.ids)", "let [sort] = request.sort.as_slice()",
+             "let Some(field) = structured.fields.get(&sort.field)",
+             "source.definition().retention_class == CollectionRetentionClass::Operational",
+             "resident_order::rows(field, sort.direction, candidates.len(), cancellation, memory,)?",
+             "(rows, bytes, None) } else { order(", "for row in &ordered", "if page.is_full() {", ".get_mut(row.position)", "*id == row.id",
              "page.push_owned(row, *bytes)?", "page.push(document, row.score, memory)", "if !pushed", "if !pushed { break; } copied += 1", "Remaining::Ordered(ordered[copied..].iter())")
+    # posting_order assumes a scalar partition. Only the dictionary reverses.
+    sequence(checked(q+"resident_order","fn rows<"),
+             "field.present.len().checked_add(missing) != Some(count)",
+             "let mut postings = field.entries.values()",
+             "Direction::Asc => postings.next(), Direction::Desc => postings.next_back(),",
+             "for id in posting", "ordered.push(OrderedRow { id, score: None,",
+             "if ordered.len() != count", "Ok((Some((ordered, bytes)), bytes))")
     sort = checked(q+"lib","fn order<")
     sequence(sort,"for (position, id) in candidates.iter().enumerate()", "for (sort, kind) in request.sort.iter().zip(sort_kinds)", "scalar::query_scalar(",
              "allocation::pointer(&document.body, &sort.field)", "keys.push(key)", "ordered.push(OrderedRow", "cancellation::sort(",
@@ -83,7 +97,7 @@ def generate():
     sequence(shape, "let group_order = request.is_aggregate().then(|| GroupOrder::new(request))",
              "let scores = match &request.search", "None => None,", "if let Some(order) = group_order",
              "return Ok(((response, kept)", "if request.sort.is_empty() && scores.is_none()",
-             "let (ordered, ordered_bytes, copies) = order(", "Remaining::Ordered")
+             "let (ordered, ordered_bytes, copies) =", "resident_order::rows(", "else { order(", "Remaining::Ordered")
     plan = """
 inductive QueryPath where | continuation | seek | groups | candidates | ordered
   deriving DecidableEq, Repr

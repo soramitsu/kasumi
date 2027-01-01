@@ -12,7 +12,7 @@ use crate::core::ResidentLease;
 use crate::core::{
     AdmittedValue, BackendCloseEntry, BackendCloseOutcome, BackendNativeDisposition, Core,
     CoreError, MAX_BATCH_BYTES, MAX_KEY_BYTES, MAX_VALUE_BYTES, NativeResidentLease, Operation,
-    ReadSnapshot, ScanDirection, StorageAdmission,
+    ReadSnapshot, ScanDirection, ScanLeaf, StorageAdmission,
 };
 use crate::core::{CacheWarmup, CacheWarmupStatus};
 use crate::group::SegmentGroupBackend;
@@ -1691,6 +1691,18 @@ impl ReadTransaction {
             .get_admitted(&self.snapshot, table, key, max_value_bytes)
     }
 
+    /// The retained reader has already read this table through this pin.
+    pub(crate) fn get_bytes_in_open_table(
+        &self,
+        table: &str,
+        key: &[u8],
+        max_value_bytes: usize,
+    ) -> Result<Option<AdmittedValue>, CoreError> {
+        self.inner
+            .core
+            .get_in_open_table(&self.snapshot, table, key, max_value_bytes)
+    }
+
     pub fn key_exists(&self, table: &str, key: &[u8]) -> Result<bool, CoreError> {
         self.inner.core.key_exists(&self.snapshot, table, key)
     }
@@ -2511,7 +2523,7 @@ pub struct TableRange<K: TableCodec, V: TableCodec> {
     snapshot: SnapshotHandle,
     staged: Option<SharedPending>,
     table: SharedTableName,
-    reverse: Vec<crate::directory::ReverseLeafCursor>,
+    cursor: RangeCursor,
     start: OwnedKeyBytes,
     start_exclusive: bool,
     end: Bound<OwnedKeyBytes>,
@@ -2520,6 +2532,12 @@ pub struct TableRange<K: TableCodec, V: TableCodec> {
     after: Option<OwnedKeyBytes>,
     done: bool,
     _codec: PhantomData<fn() -> (K, V)>,
+}
+
+enum RangeCursor {
+    Forward(Option<crate::directory::ForwardLeafCursor>),
+    Reverse(Vec<crate::directory::ReverseLeafCursor>),
+    Seek,
 }
 
 // Continuations own only their admitted bytes and original opaque grant. Vec
@@ -2568,8 +2586,8 @@ impl<K: TableCodec, V: TableCodec> TableRange<K, V> {
         }
         inner.core.check_read_owner()?;
         let stream_reverse = staged.is_none() && direction == ScanDirection::Descending;
-        // At most one read-only cursor, kept out of every forward iterator's
-        // inline layout. The start grant owns its slot until the Vec drops.
+        // The start grant owns the reverse cursor's slot until the Vec drops.
+        // A forward cursor admits its workspace lazily on the first step.
         let cursor_charge = if stream_reverse {
             size_of::<crate::directory::ReverseLeafCursor>() + 64
         } else {
@@ -2601,8 +2619,10 @@ impl<K: TableCodec, V: TableCodec> TableRange<K, V> {
             Excluded(end) => start.bytes >= end.bytes,
             Unbounded => false,
         };
-        let mut reverse = Vec::new();
-        if stream_reverse && !done {
+        let cursor = if staged.is_some() || done {
+            RangeCursor::Seek
+        } else if stream_reverse {
+            let mut reverse = Vec::new();
             reverse
                 .try_reserve_exact(1)
                 .map_err(|_| CoreError::new(crate::CoreErrorCause::CapacityDenied))?;
@@ -2619,13 +2639,16 @@ impl<K: TableCodec, V: TableCodec> TableRange<K, V> {
                 lower,
                 end.as_ref().map(OwnedKeyBytes::as_bytes),
             )?);
-        }
+            RangeCursor::Reverse(reverse)
+        } else {
+            RangeCursor::Forward(None)
+        };
         Ok(Self {
             inner,
             snapshot,
             staged,
             table,
-            reverse,
+            cursor,
             start,
             start_exclusive,
             end,
@@ -2662,24 +2685,67 @@ impl<K: TableCodec, V: TableCodec> TableRange<K, V> {
         Ok(())
     }
 
+    fn next_snapshot_row(&mut self) -> Result<Option<OwnedByteRow>, TableError> {
+        let lower = if self.start_exclusive {
+            Bound::Excluded(self.start.as_bytes())
+        } else {
+            Bound::Included(self.start.as_bytes())
+        };
+        let upper = self.end.as_ref().map(OwnedKeyBytes::as_bytes);
+        let next = |leaf| {
+            self.snapshot
+                .next_in_leaf(&self.table, lower, upper, MAX_TABLE_VALUE_BYTES, leaf)
+        };
+        match &mut self.cursor {
+            RangeCursor::Reverse(leaves) => return Ok(next(ScanLeaf::Descending(&mut leaves[0]))?),
+            RangeCursor::Forward(slot) => match next(ScanLeaf::Ascending(slot)) {
+                Ok(Some((key, value))) => {
+                    // Save the last successful key for a pressure fallback.
+                    // Fixed-width keys can reuse the exact admitted backing.
+                    let bytes = key.as_bytes();
+                    if let Some(after) = &mut self.after
+                        && after.bytes.len() == bytes.len()
+                    {
+                        after.bytes.copy_from_slice(bytes);
+                    } else if let Err(error) = self.advance(bytes) {
+                        if !error.is_capacity_denied() {
+                            return Err(error);
+                        }
+                        self.cursor = RangeCursor::Seek;
+                        self.advance(bytes)?;
+                    }
+                    return Ok(Some((key, value)));
+                }
+                Ok(None) => return Ok(None),
+                Err(error) if error.is_capacity_denied() => {
+                    // A seek releases traversal workspace before admitting the
+                    // value. Drop the optional leaf and resume strictly after
+                    // the last row delivered to the caller.
+                    self.cursor = RangeCursor::Seek;
+                }
+                Err(error) => return Err(error.into()),
+            },
+            RangeCursor::Seek => {}
+        }
+        let (lower, upper) = self.bounds();
+        let row = self.snapshot.seek_admitted(
+            &self.table,
+            lower,
+            upper,
+            self.direction,
+            MAX_TABLE_VALUE_BYTES,
+        )?;
+        if let Some((key, _)) = &row {
+            self.advance(key.as_bytes())?;
+        }
+        Ok(row)
+    }
+
     fn next_entry(&mut self) -> Result<Option<TableRow<K, V>>, TableError> {
         loop {
             self.inner.core.check_read_owner()?;
-            if let Some(leaf) = self.reverse.first_mut() {
-                let lower = if self.start_exclusive {
-                    Bound::Excluded(self.start.as_bytes())
-                } else {
-                    Bound::Included(self.start.as_bytes())
-                };
-                let upper = self.end.as_ref().map(OwnedKeyBytes::as_bytes);
-                let Some((key, value)) = self.snapshot.next_descending(
-                    &self.table,
-                    lower,
-                    upper,
-                    MAX_TABLE_VALUE_BYTES,
-                    leaf,
-                )?
-                else {
+            if self.staged.is_none() && !self.prefix_only {
+                let Some((key, value)) = self.next_snapshot_row()? else {
                     return Ok(None);
                 };
                 return Ok(Some((
@@ -2688,23 +2754,6 @@ impl<K: TableCodec, V: TableCodec> TableRange<K, V> {
                 )));
             }
             let (lower, upper) = self.bounds();
-            if self.staged.is_none() && !self.prefix_only {
-                let Some((key, value)) = self.snapshot.seek_admitted(
-                    &self.table,
-                    lower,
-                    upper,
-                    self.direction,
-                    MAX_TABLE_VALUE_BYTES,
-                )?
-                else {
-                    return Ok(None);
-                };
-                self.advance(key.as_bytes())?;
-                return Ok(Some((
-                    AccessGuard::decode_admitted(key, &self.snapshot)?,
-                    AccessGuard::decode_admitted(value, &self.snapshot)?,
-                )));
-            }
             let new_table = self
                 .staged
                 .as_ref()
@@ -2790,7 +2839,11 @@ impl<K: TableCodec, V: TableCodec> Iterator for TableRange<K, V> {
         if self.done {
             return None;
         }
-        match self.next_entry() {
+        let entry = self.next_entry();
+        if !matches!(entry, Ok(Some(_))) && matches!(self.cursor, RangeCursor::Forward(_)) {
+            self.cursor = RangeCursor::Seek;
+        }
+        match entry {
             Ok(Some(row)) => Some(Ok(row)),
             Ok(None) => {
                 self.done = true;
@@ -2822,6 +2875,11 @@ mod tests {
 
     const BYTES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("records");
     const INTEGERS: TableDefinition<u64, u64> = TableDefinition::new("records");
+
+    mod forward {
+        use super::*;
+        include!("table_forward_tests.rs");
+    }
 
     struct UnprovedCloseBackend {
         inner: InMemoryGroup,
