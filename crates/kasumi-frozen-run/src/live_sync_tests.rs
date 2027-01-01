@@ -475,7 +475,6 @@ fn bench_warm_base_flush() {
             },
         )
         .unwrap();
-        db.cache.as_mut().unwrap().reset_on_publish = name == "reset";
         db.load_sorted((0..ROWS).map(|n| Ok((n.to_be_bytes().to_vec(), value(n).to_vec()))))
             .unwrap();
         read(&mut db);
@@ -495,6 +494,11 @@ fn bench_warm_base_flush() {
         for (name, db) in &mut writers {
             let start = Instant::now();
             let cpu = cpu_ns();
+            if *name == "reset" {
+                // Nothing reads the cache before this commit publishes, so
+                // this leaves it as empty as clearing it on publication.
+                db.cache.reset(db.levels.len());
+            }
             let seq = db.commit(&batch).unwrap();
             let flush_cpu = cpu_ns() - cpu;
             let flush_wall = start.elapsed().as_nanos();

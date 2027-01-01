@@ -826,13 +826,8 @@ fn path_runs_refuse_a_late_split_before_writing_and_fence_partial_appends() {
     let mut writer = DirectoryMutator::new(&backend, &mut ws).unwrap();
     let before = backend.inner.pages.lock().unwrap().len();
     // The first two puts replace rows in separate leaves. The final insert
-<<<<<<< HEAD
-    // would overflow the second leaf after the first was found to fit.
-    assert_eq!(
-=======
     // would overflow the second leaf even though the first fits.
-    assert!(
->>>>>>> origin/master
+    assert_eq!(
         writer
             .try_set_paths(root, 2, &edits, &mut previous)
             .unwrap()

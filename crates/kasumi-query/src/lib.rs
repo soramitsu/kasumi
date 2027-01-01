@@ -1218,38 +1218,6 @@ impl QueryIndexes {
             // its sort keys are read, so no document is loaded a second time.
             let copy = (!request.sort.is_empty() && candidates.len() <= bound.rows)
                 .then_some((selection.as_ref(), bound.bytes));
-<<<<<<< HEAD
-            // For a partial page, a complete scalar index can order the
-            // cursor too. Keep the document loans for archivable collections
-            // so an unhydrated row beyond this page still fails the query.
-            let (ordered, ordered_bytes, copies) = if candidates.len() > bound.rows
-                && matches!(resident_filter, Some(structured::Node::All))
-                && self.seek_projection.is_none()
-                && candidates.ptr_eq(&structured.ids)
-                && let [sort] = request.sort.as_slice()
-                && let Some(field) = structured.fields.get(&sort.field)
-                && source.definition().retention_class == CollectionRetentionClass::Operational
-                && let Some((rows, bytes)) = resident_order::rows(
-                    field,
-                    sort.direction,
-                    candidates.len(),
-                    cancellation,
-                    memory,
-                )? {
-                (rows, bytes, None)
-            } else {
-                order(
-                    source,
-                    request,
-                    &candidates,
-                    scores.as_ref(),
-                    &sort_kinds,
-                    copy,
-                    cancellation,
-                    memory,
-                )?
-            };
-=======
             let (ordered, ordered_bytes, copies) = order(
                 source,
                 request,
@@ -1261,7 +1229,6 @@ impl QueryIndexes {
                 cancellation,
                 memory,
             )?;
->>>>>>> origin/master
             let (mut copies, mut unused) =
                 copies.map_or((Vec::new(), 0), |copies| (copies.rows, copies.admitted));
             let mut copied = 0;
@@ -1373,50 +1340,6 @@ fn required<W: QueryWorkspace, T>(
     }
 }
 
-/// A validated scalar field partitions the collection, including missing
-/// and null. Only reverse the values: ties always keep ascending ID order.
-/// The caller admits the result vector and both tree cursors.
-fn posting_order<'a>(
-    field: &'a structured::FieldIndex,
-    direction: Direction,
-    candidates: &IdSet,
-    whole: bool,
-    cancellation: &QueryCancellation,
-) -> Result<Vec<OrderedRow<'a>>> {
-    let mut ordered = Vec::with_capacity(candidates.len());
-    let mut entries = field.entries.iter();
-    while let Some((_, posting)) = if direction == Direction::Desc {
-        entries.next_back()
-    } else {
-        entries.next()
-    } {
-        for id in posting {
-            cancellation.check()?;
-            if whole || candidates.contains(id) {
-                if ordered.len() == candidates.len() {
-                    return Err(Error::new(
-                        ErrorCode::Corruption,
-                        "excess ordered posting IDs",
-                    ));
-                }
-                ordered.push(OrderedRow {
-                    id,
-                    score: None,
-                    keys: Box::default(),
-                    position: 0, // No row copies to locate.
-                });
-            }
-        }
-    }
-    if ordered.len() != candidates.len() {
-        return Err(Error::new(
-            ErrorCode::Corruption,
-            "missing ordered posting IDs",
-        ));
-    }
-    Ok(ordered)
-}
-
 /// Result order for sorted and ranked queries. When no index supplies the
 /// order, read each candidate's sort keys. Bodies are copied later unless
 /// `copy` (the page's selection and byte bound) lets every row be copied on
@@ -1434,36 +1357,18 @@ fn order<'a, S: DocumentSource + ?Sized, W: QueryWorkspace>(
     cancellation: &QueryCancellation,
     memory: &mut QueryMemory<W>,
 ) -> ReadResult<(Vec<OrderedRow<'a>>, u64, Option<RowCopies<'a>>), S::Failure> {
-    let ordered_bytes = allocation::vec_bytes::<OrderedRow<'_>>(candidates.len())?;
-    memory.reserve(ordered_bytes)?;
-    // As for broad grouped counts, bound the scan to eight posting IDs per
-    // candidate. More selective queries sort just their own document keys.
+    // An archivable row beyond this page must still be hydrated or fail the
+    // query, so only operational collections take their order from an index.
     if let [sort] = request.sort.as_slice()
         && scores.is_none()
-        && !candidates.is_empty()
-        && candidates.len() <= structured.ids.len()
-        && structured.ids.len() <= candidates.len().saturating_mul(8)
-        && let Some(field) = structured.fields.get(&sort.field)
+        && source.definition().retention_class == CollectionRetentionClass::Operational
+        && let Some((ordered, ordered_bytes)) =
+            resident_order::rows(structured, sort, candidates, cancellation, memory)?
     {
-        // The caller admitted one tree cursor. Reserve a second for the
-        // nested posting or fall back to the one-cursor document plan.
-        let extra = workspace::imbl_iterator_bytes()?;
-        match memory.reserve(extra) {
-            Ok(()) => {
-                let ordered = posting_order(
-                    field,
-                    sort.direction,
-                    candidates,
-                    candidates.ptr_eq(&structured.ids),
-                    cancellation,
-                )?;
-                memory.release(extra)?;
-                return Ok((ordered, ordered_bytes, None));
-            }
-            Err(error) if error.code == ErrorCode::ResourceExhausted => cancellation.check()?,
-            Err(error) => return Err(error.into()),
-        }
+        return Ok((ordered, ordered_bytes, None));
     }
+    let ordered_bytes = allocation::vec_bytes::<OrderedRow<'_>>(candidates.len())?;
+    memory.reserve(ordered_bytes)?;
     let mut ordered = Vec::with_capacity(candidates.len());
     // The copies' vector is as optional as the copies.
     let mut copies = match copy {

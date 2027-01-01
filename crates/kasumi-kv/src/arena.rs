@@ -508,13 +508,6 @@ impl DirectoryBackend for DirectoryArenaBackend {
         } else {
             Some(header)
         };
-<<<<<<< HEAD
-        let len = self.backend.len(file)?;
-        if !checked {
-            check_owner(&self.admission)?;
-        }
-        if len > ARENA_BYTES {
-=======
         // A verified length belongs only to this read. The payload read
         // below still verifies its own range and owner.
         let len = if let Some(len) = observed_len {
@@ -526,8 +519,7 @@ impl DirectoryBackend for DirectoryArenaBackend {
             }
             len
         };
-        if len < at + stored_bytes as u64 || len > ARENA_BYTES {
->>>>>>> origin/master
+        if len > ARENA_BYTES {
             return Err(CoreError::new(crate::CoreErrorCause::Corrupt(
                 "directory arena length is invalid",
             )));

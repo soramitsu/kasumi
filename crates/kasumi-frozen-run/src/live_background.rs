@@ -163,6 +163,9 @@ impl LiveDb {
             .map(|e| e.name(&self.head.id))
             .collect();
         self.levels.splice(CARRY..end, [level]);
+        // The following publication retires the levels above this run, so
+        // only the older levels are worth keeping warm.
+        self.cache.replace_prefix(end, self.levels.len());
         self.file_syncs = self.file_syncs.saturating_add(1);
         self.level_bytes_written = self.level_bytes_written.saturating_add(bytes);
         self.largest_flush_bytes = self.largest_flush_bytes.max(bytes);

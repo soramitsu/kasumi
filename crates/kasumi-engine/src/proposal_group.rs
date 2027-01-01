@@ -97,13 +97,7 @@ fn prefix(queue: &VecDeque<Queued>) -> Prefix {
         {
             break;
         }
-<<<<<<< HEAD
-        let conflict = selected.iter().any(|prior| {
-            // Every selected command passed batch() and stays immutable during
-            // selection. Don't serialize it again for each later candidate.
-=======
         let conflict = queue.iter().take(selected).any(|prior| {
->>>>>>> origin/master
             let Operation::Mutate(prior_batch) = &prior.command.command.operation else {
                 unreachable!("selected mutation")
             };

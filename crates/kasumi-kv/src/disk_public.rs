@@ -71,18 +71,24 @@ impl DiskState {
             }))
     }
 
+    /// A caller that already proved the table on this pinned root needs only
+    /// the row's own descent. Otherwise prove the table first, sharing pages
+    /// between both lookups when no proof about this root can be kept.
     fn point_row(
         &mut self,
         root: DirectoryRoot,
         table: &str,
         key: &[u8],
+        table_verified: bool,
     ) -> Result<Option<DirectoryValue>, CoreError> {
-        if !self.recent_table.enabled {
-            return DirectoryReader::new(&self.pages, self.owner.admission.clone())
-                .get_row(root, table, key);
-        }
-        if !self.table_at(root, table, None)? {
-            return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
+        if !table_verified {
+            if !self.recent_table.enabled {
+                return DirectoryReader::new(&self.pages, self.owner.admission.clone())
+                    .get_row(root, table, key);
+            }
+            if !self.table_at(root, table, None)? {
+                return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
+            }
         }
         DirectoryReader::new(&self.pages, self.owner.admission.clone())
             .get(root, DirectoryKey::row(table, key))
@@ -108,15 +114,7 @@ impl DiskState {
     ) -> Result<Option<AdmittedValue>, CoreError> {
         self.run(|state| {
             let root = state.check_snapshot(pin)?;
-<<<<<<< HEAD
-            if !table_verified && !state.table_at(root, table, None)? {
-                return Err(CoreError::new(crate::CoreErrorCause::MissingTable));
-            }
-            let reader = DirectoryReader::new(&state.pages, state.owner.admission.clone());
-            match reader.get(root, DirectoryKey::row(table, key))? {
-=======
-            match state.point_row(root, table, key)? {
->>>>>>> origin/master
+            match state.point_row(root, table, key, table_verified)? {
                 None => Ok(None),
                 Some(DirectoryValue::Row { value, .. }) => state
                     .value_admitted(value, table, key, max_value_bytes)
@@ -225,7 +223,7 @@ impl DiskState {
     ) -> Result<bool, CoreError> {
         self.run(|state| {
             let root = state.check_snapshot(pin)?;
-            match state.point_row(root, table, key)? {
+            match state.point_row(root, table, key, false)? {
                 None => Ok(false),
                 Some(DirectoryValue::Row { .. }) => Ok(true),
                 Some(DirectoryValue::Table { .. }) => Err(CoreError::new(

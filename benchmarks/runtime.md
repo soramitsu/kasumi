@@ -654,8 +654,9 @@ tantivy = { opt-level = 1 }
 ## Interpreting the workloads
 
 * Whole-collection aggregates and single-field sorted pages use complete
-  resident indexes on operational collections. Filtered and archivable
-  requests retain their existing paths. A low-cardinality sum or average
+  resident indexes on operational collections. A filtered sort does too
+  while it selects at least one row in eight. Filtered aggregates, more
+  selective sorts and archivable collections read documents. A low-cardinality sum or average
   weights each distinct number by its posting length. At high cardinality,
   document scans remain available.
 * A plain snapshot page can walk contiguous primary headers when pinning

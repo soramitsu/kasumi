@@ -240,34 +240,7 @@ pub(super) fn check_command_nesting(mut bytes: &[u8]) -> Result<()> {
     while let Some((&byte, rest)) = bytes.split_first() {
         bytes = rest;
         match byte {
-<<<<<<< HEAD
             b'"' => bytes = after_string(bytes),
-=======
-            b'"' => {
-                // This is already serialized JSON. Handle escapes and short
-                // strings directly, switching to a bulk search after a run
-                // of ordinary bytes. Only quotes and backslashes matter.
-                let mut run = 0;
-                while let Some((&byte, rest)) = bytes.split_first() {
-                    bytes = rest;
-                    match byte {
-                        b'"' => break,
-                        b'\\' => {
-                            bytes = bytes.get(1..).unwrap_or_default();
-                            run = 0;
-                        }
-                        _ => {
-                            run += 1;
-                            if run == 16 {
-                                let skip =
-                                    memchr::memchr2(b'"', b'\\', bytes).unwrap_or(bytes.len());
-                                bytes = &bytes[skip..];
-                            }
-                        }
-                    }
-                }
-            }
->>>>>>> origin/master
             b'{' | b'[' => {
                 depth += 1;
                 if depth > MAX_COMMAND_NESTING {

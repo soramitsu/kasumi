@@ -917,14 +917,10 @@ impl DiskState {
             };
             (plan, first_directory)
         };
-<<<<<<< HEAD
         // Replay and the directory editor never overlap. The optional
-        // append window borrows that reservation only through this edit.
-        let page_batch = crate::arena::PendingPages::for_transaction(
-            operations.len(),
-            workspace_bytes - values_bytes,
-        );
-=======
+        // append window borrows that reservation only through the edit.
+        let page_batch =
+            PendingPages::for_transaction(operations.len(), workspace_bytes - values_bytes);
         Ok(CommitPlan {
             operations,
             owner: self.owner.clone(),
@@ -941,6 +937,7 @@ impl DiskState {
             publication,
             directory_workspace,
             values_charge,
+            page_batch,
             _workspace,
         })
     }
@@ -964,6 +961,8 @@ struct CommitPlan<'a> {
     publication: Option<publication::PublicationCache>,
     directory_workspace: DirectoryWriteWorkspace,
     values_charge: NativeResidentLease,
+    // Borrowed from the replay workspace, so it always drops first.
+    page_batch: PendingPages,
     _workspace: NativeResidentLease,
 }
 
@@ -1012,9 +1011,9 @@ impl CommitPlan<'_> {
             mut directory_workspace,
             values_charge,
             _workspace,
+            page_batch,
             ..
         } = self;
->>>>>>> origin/master
         *stage = "transaction_reserve";
         reserve_transaction(self.owner.backend.as_ref(), &plan)?;
         *stage = "log_prepare";

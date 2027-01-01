@@ -83,19 +83,13 @@ struct Paths<'a, 'e> {
 
 impl DirectoryMutator<'_> {
     /// Apply a whole ordered run of distinct row edits, writing the previous
-<<<<<<< HEAD
-    /// value of each into `previous`. On refusal, return the nonempty range
-    /// routed to the first unsupported leaf, or the whole run if unsupported
-    /// at the root. No page has been appended and `previous` is unspecified.
-    /// Discard this attempt's observations before retrying a fitting prefix
-    /// or using the ordinary editor.
-=======
     /// value of each into `previous`. Decline runs that require a split or
-    /// new minimum, or leave a visited leaf unchanged. On refusal no page
-    /// has been appended, `previous` is unspecified and the mutator is reusable.
-    /// The caller drops what its backend observed of that attempt before it
-    /// uses the ordinary editor.
->>>>>>> origin/master
+    /// new minimum, or leave a visited leaf unchanged. On refusal, return the
+    /// nonempty range routed to an unsupported leaf, or the whole run if
+    /// unsupported at the root. No page has been appended, `previous` is
+    /// unspecified and the mutator is reusable. Discard this attempt's
+    /// observations before retrying the edits ahead of that leaf or using
+    /// the ordinary editor.
     pub(crate) fn try_set_paths(
         &mut self,
         root: DirectoryRoot,
@@ -218,7 +212,8 @@ impl Paths<'_, '_> {
         })
     }
 
-    /// The first leaf run that cannot be edited in place, if any.
+    /// A leaf run that cannot be edited in place, if any. The first edit's
+    /// path comes last, so its refusal means that every later leaf fits.
     fn plan(
         &mut self,
         reference: DirectoryPageRef,
@@ -243,26 +238,15 @@ impl Paths<'_, '_> {
         let mut at = HEADER_BYTES;
         while start < run.end {
             let route = self.route(page, info, span, at, (start, run.end))?;
-<<<<<<< HEAD
-            if route.end != start
-                && let Some(refused) = self.plan(
-                    route.reference,
-                    route.span,
-                    start..route.end,
-                    below,
-                    previous,
-                )?
-            {
-                return Ok(Some(refused));
-=======
             let (end, next) = (route.end, route.next);
             if end != start {
                 if start == 0 {
                     first = Some(route);
-                } else if !self.plan(route.reference, route.span, start..end, below, previous)? {
-                    return Ok(false);
+                } else if let Some(refused) =
+                    self.plan(route.reference, route.span, start..end, below, previous)?
+                {
+                    return Ok(Some(refused));
                 }
->>>>>>> origin/master
             }
             (start, at) = (end, next);
         }

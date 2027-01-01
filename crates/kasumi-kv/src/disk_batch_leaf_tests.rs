@@ -393,7 +393,6 @@ fn dispersed_puts_copy_each_leaf_and_the_shared_root_once() {
     assert_eq!(admission.used.load(Ordering::Acquire), 0);
 }
 
-<<<<<<< HEAD
 // Reproduce the key distribution of a single encrypted namespace. Only
 // the last 32 bytes vary. This isolates the directory from encryption and
 // file system latency. Report per-interval page counts at each dataset size.
@@ -497,7 +496,6 @@ fn unsupported_middle_leaf_keeps_both_adjacent_runs_batched() {
     }
     assert_eq!(reads.count(), resident);
 }
-=======
 #[test]
 fn dispersed_puts_share_a_root_with_missed_deletes_and_replay_present_deletes() {
     for cache in [CacheConfig { byte_limit: 0 }, LARGE_CACHE] {
@@ -564,4 +562,3 @@ fn dispersed_puts_share_a_root_with_missed_deletes_and_replay_present_deletes() 
         }
     }
 }
->>>>>>> origin/master

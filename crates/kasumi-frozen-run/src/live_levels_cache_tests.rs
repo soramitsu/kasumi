@@ -76,7 +76,7 @@ fn cache_table_admission_and_rejection_boundaries() {
             // A disabled cache gets another chance at publication.
             cache.replace_prefix(1, 2);
             assert_eq!(
-                cache.get(&levels, &delta, b"warm").unwrap(),
+                cache.get(&levels, b"warm").unwrap(),
                 Some(Some(&[2][..]))
             );
         }
@@ -135,15 +135,13 @@ fn block_reads() -> usize {
 }
 
 #[test]
-<<<<<<< HEAD
 fn prefix_replacement_preserves_slots_clocks_and_charges() {
     let one = |key: u8, value| level(&Delta::from([(vec![key], value)]), usize::MAX);
     let mut levels = vec![one(b'z', Some(vec![9]))];
     let mut cache = ReadCache::new(MIN_BUDGET, 1);
-    let delta = Delta::new();
     let outer = size_of::<Option<Vec<Piece>>>();
     assert_eq!(
-        cache.get(&levels, &delta, b"z").unwrap(),
+        cache.get(&levels, b"z").unwrap(),
         Some(Some(&[9][..]))
     );
     let base = (cache.tables, cache.directories, cache.blocks);
@@ -152,16 +150,16 @@ fn prefix_replacement_preserves_slots_clocks_and_charges() {
     // Fill the other three slots with a row, its tombstone and a newer row.
     levels.insert(0, one(b'b', None));
     cache.replace_prefix(0, 2);
-    assert_eq!(cache.get(&levels, &delta, b"b").unwrap(), Some(None));
+    assert_eq!(cache.get(&levels, b"b").unwrap(), Some(None));
     levels.insert(0, one(b'a', Some(vec![1])));
     cache.replace_prefix(0, 3);
     assert_eq!(
-        cache.get(&levels, &delta, b"a").unwrap(),
+        cache.get(&levels, b"a").unwrap(),
         Some(Some(&[1][..]))
     );
     assert_eq!(cache.slots.len(), 4);
     let before = block_reads();
-    assert_eq!(cache.get(&levels, &delta, b"b").unwrap(), Some(None));
+    assert_eq!(cache.get(&levels, b"b").unwrap(), Some(None));
     assert_eq!(block_reads(), before);
 
     // Retire both younger levels. The third outer entry remains allocated.
@@ -178,12 +176,12 @@ fn prefix_replacement_preserves_slots_clocks_and_charges() {
     assert_eq!(cache.free.len(), 3);
     let before = block_reads();
     assert_eq!(
-        cache.get(&levels, &delta, b"z").unwrap(),
+        cache.get(&levels, b"z").unwrap(),
         Some(Some(&[9][..]))
     );
     assert_eq!(block_reads(), before);
     assert_eq!(
-        cache.get(&levels, &delta, b"b").unwrap(),
+        cache.get(&levels, b"b").unwrap(),
         Some(Some(&[2][..]))
     );
     assert_eq!(block_reads(), before + 1);
@@ -195,21 +193,52 @@ fn prefix_replacement_preserves_slots_clocks_and_charges() {
     levels[0] = one(b'a', Some(vec![3]));
     cache.replace_prefix(1, 2);
     assert_eq!(cache.index_hand, (0, 0));
-    assert!(cache.sweep());
+    cache.evict_block();
     assert_eq!(cache.blocks, 0);
     let before = block_reads();
     assert_eq!(
-        cache.get(&levels, &delta, b"z").unwrap(),
+        cache.get(&levels, b"z").unwrap(),
         Some(Some(&[9][..]))
     );
     assert_eq!(block_reads(), before + 1);
+    cache.evict_block();
     assert!(cache.release_directory(None));
     assert_eq!((cache.directories, cache.blocks), (0, 0));
     cache.free.sort_unstable();
     assert_eq!(cache.free, [0, 1, 2, 3]);
     cache.replace_prefix(2, 1);
     assert_eq!(cache.charged(), outer);
-=======
+}
+
+#[test]
+fn a_merge_install_keeps_only_the_older_levels_warm() {
+    let one = |key: u8, value: u8| level(&Delta::from([(vec![key], Some(vec![value]))]), usize::MAX);
+    let mut levels: Vec<_> = (0..5u8).map(|n| one(b'a' + n, n)).collect();
+    let mut cache = ReadCache::new(MIN_BUDGET, levels.len());
+    for n in 0..5u8 {
+        assert_eq!(cache.get(&levels, &[b'a' + n]).unwrap(), Some(Some(&[n][..])));
+    }
+    let tables = cache.tables;
+    // Two inputs become one run below two newer levels, which the next
+    // publication retires. Only the oldest level stays warm throughout.
+    cache.index_hand = (4, 0);
+    levels.splice(2..4, [one(b'c', 7)]);
+    cache.replace_prefix(4, levels.len());
+    assert_eq!(cache.index_hand, (3, 0));
+    levels.splice(..2, [one(b'a', 8)]);
+    cache.replace_prefix(2, levels.len());
+    assert_eq!(cache.index_hand, (2, 0));
+    assert!(cache.tables < tables);
+    assert_eq!(cache.free.len() + 1, cache.slots.len());
+    for (key, value, read) in [(b'e', 4, 0), (b'c', 7, 1), (b'a', 8, 1)] {
+        let before = block_reads();
+        assert_eq!(cache.get(&levels, &[key]).unwrap(), Some(Some(&[value][..])));
+        assert_eq!(block_reads() - before, read);
+    }
+    assert_eq!(cache.get(&levels, b"b").unwrap(), Some(None));
+}
+
+#[test]
 fn blocks_leave_before_directories_and_reused_slots_keep_tombstones_distinct() {
     let data = Delta::from([(b"a".to_vec(), None), (b"b".to_vec(), Some(vec![]))]);
     let levels = [level(&data, usize::MAX)];
@@ -231,7 +260,6 @@ fn blocks_leave_before_directories_and_reused_slots_keep_tombstones_distinct() {
     assert_eq!(cache.get(&levels, b"a").unwrap(), Some(None));
     assert_eq!(cache.slots.len(), 2);
     assert!(cache.free.is_empty());
->>>>>>> origin/master
 }
 
 #[test]

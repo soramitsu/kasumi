@@ -55,16 +55,14 @@ pub(crate) use update::{
 pub(crate) use walk::DirectoryWalkProgress;
 pub(crate) use walk::DirectoryWalker;
 
-<<<<<<< HEAD
 #[path = "directory_forward.rs"]
 mod forward;
 pub(crate) use forward::ForwardLeafCursor;
-=======
+
 #[path = "directory_point.rs"]
 mod point;
 pub(crate) use point::PreparedDirectory;
 
->>>>>>> origin/master
 #[path = "directory_reverse.rs"]
 mod reverse;
 pub(crate) use reverse::ReverseLeafCursor;

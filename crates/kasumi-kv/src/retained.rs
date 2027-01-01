@@ -521,11 +521,7 @@ impl RetainedReadTransaction {
         key: &[u8],
         max_value_bytes: usize,
     ) -> Result<Option<AdmittedValue>, BoundedReadError> {
-<<<<<<< HEAD
-        let table = Self::table_name(definition)?;
-        if key.len() > 8192 || max_value_bytes > 64 << 20 {
-            return Err(BoundedReadError::BoundExceeded);
-        }
+        let table = Self::check_bounds(definition, key, max_value_bytes)?;
         let reader = self.readable()?;
         let result = if self.verified_table.get().copied() == Some(table) {
             reader.get_bytes_in_open_table(table, key, max_value_bytes)
@@ -538,23 +534,7 @@ impl RetainedReadTransaction {
             }
             result
         };
-        result.map_err(|error| match error {
-            error
-                if matches!(
-                    error.rejected_cause(),
-                    Some(crate::CoreErrorCause::InvalidInput(_))
-                ) =>
-            {
-                BoundedReadError::BoundExceeded
-            }
-            other => BoundedReadError::Storage(other.into()),
-        })
-=======
-        let table = Self::check_bounds(definition, key, max_value_bytes)?;
-        self.readable()?
-            .get_bytes(table, key, max_value_bytes)
-            .map_err(BoundedReadError::from_value_read)
->>>>>>> origin/master
+        result.map_err(BoundedReadError::from_value_read)
     }
 
     pub fn prepare_point_read(
@@ -1752,7 +1732,13 @@ mod tests {
         let rows: TableDefinition<&[u8], &[u8]> = TableDefinition::new("rows");
         let later: TableDefinition<&[u8], &[u8]> = TableDefinition::new("later");
         let write = db.begin_write().unwrap();
-        write.open_table(rows).unwrap();
+        {
+            // Enough rows that the last ones lie in another leaf than the marker.
+            let mut table = write.open_table(rows).unwrap();
+            for id in 0..1024u16 {
+                table.insert(&id.to_be_bytes()[..], &b"old"[..]).unwrap();
+            }
+        }
         write.commit().unwrap();
         let mut old = db.begin_read_retained().unwrap();
         assert!(old.get_bytes(later, b"x", 8).is_err());
@@ -1763,18 +1749,22 @@ mod tests {
             let direct = old.readable().unwrap();
             let before = loads();
             for key in 0..=u8::MAX {
-                assert!(direct.get_bytes(rows.name(), &[key], 8).unwrap().is_none());
+                assert!(direct.get_bytes(rows.name(), &[0xff, key], 8).unwrap().is_none());
             }
-            assert_eq!(loads() - before, 512, "one marker and row per direct read");
+            assert_eq!(
+                loads() - before,
+                3 * 256,
+                "the branch, marker leaf and row leaf per direct read"
+            );
         }
         let before = loads();
-        assert!(old.get_bytes(rows, &[0], 8).unwrap().is_none());
+        assert!(old.get_bytes(rows, &[0xff, 0], 8).unwrap().is_none());
         let first = loads();
-        assert_eq!(first - before, 2, "marker and row");
+        assert_eq!(first - before, 3, "the branch, marker leaf and row leaf");
         for key in 1..=u8::MAX {
-            assert!(old.get_bytes(rows, &[key], 8).unwrap().is_none());
+            assert!(old.get_bytes(rows, &[0xff, key], 8).unwrap().is_none());
         }
-        assert_eq!(loads() - first, 255, "one uncached descent per row");
+        assert_eq!(loads() - first, 2 * 255, "only the row's own descent");
         let mut fork = old.fork().unwrap();
         assert!(fork.verified_table.get().is_none());
         let write = db.begin_write().unwrap();

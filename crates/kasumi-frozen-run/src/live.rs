@@ -837,13 +837,7 @@ impl LiveDb {
             .saturating_add(self.wal.syncs());
         self.head = head;
         self.levels.splice(..take, [level]);
-<<<<<<< HEAD
-        if let Some(cache) = &mut self.cache {
-            cache.replace_prefix(take, self.levels.len());
-        }
-=======
-        self.cache.reset(self.levels.len());
->>>>>>> origin/master
+        self.cache.replace_prefix(take, self.levels.len());
         self.wal = wal;
         self.delta.clear();
         self.pending = 0;

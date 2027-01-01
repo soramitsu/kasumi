@@ -285,14 +285,15 @@ fn a_unique_index_still_orders_missing_rows_before_and_after_a_delta() {
 }
 
 #[test]
-fn only_a_complete_resident_single_scalar_sort_skips_key_loans() {
+fn only_a_broad_resident_single_scalar_sort_skips_key_loans() {
+    const ROWS: usize = 16;
     let mut rows = collection(
         &[
             ("/n", ScalarType::Number),
             ("/s", ScalarType::String),
             ("/a", ScalarType::NumberArray),
         ],
-        (0..4).map(|n| json!({"n":n,"s":"find me","u":4-n,"a":[n]})),
+        (0..ROWS).map(|n| json!({"n":n,"s":"find me","u":ROWS-n,"a":[n]})),
     );
     Arc::make_mut(&mut rows.definition).indexes[1].text = Some(TextIndex {
         analyzer: Analyzer::UnicodeV1,
@@ -300,26 +301,26 @@ fn only_a_complete_resident_single_scalar_sort_skips_key_loans() {
     let mut source = Source::new(&rows);
     let query = QueryRequest::new("docs").sort_desc("/n");
     compare(&source, &query, 1);
-    compare(&source, &query.clone().sort_asc("/s"), 5);
-    compare(
-        &source,
-        &query.clone().filter(Filter::new().gte("/n", 0)),
-        5,
-    );
+    compare(&source, &query.clone().sort_asc("/s"), ROWS + 1);
     compare(
         &source,
         &query.clone().search(TextSearch::new("i1", "find")),
-        5,
+        ROWS + 1,
     );
     compare(
         &source,
         &QueryRequest::new("docs").sort_asc("/u").allow_scan(),
-        5,
+        ROWS + 1,
     );
-    let sparse = query.clone().filter(Filter::new().gte("/n", 2));
-    compare(&source, &sparse, 3);
-    source.disk = Some(&["d00002", "d00003"]);
-    compare(&source, &sparse, 3);
+    // A filter keeps the index order until it selects fewer than one row in
+    // eight. Its own sort keys are then cheaper than the walk.
+    let from = |n: usize| query.clone().filter(Filter::new().gte("/n", n));
+    compare(&source, &from(0), 1);
+    compare(&source, &from(ROWS - 2), 1);
+    compare(&source, &from(ROWS - 1), 2);
+    source.disk = Some(&["d00014", "d00015"]);
+    compare(&source, &from(ROWS - 2), 1);
+    source.disk = None;
     for (path, code) in [
         ("/u", ErrorCode::IndexRequired),
         ("/a", ErrorCode::InvalidArgument),
@@ -330,7 +331,7 @@ fn only_a_complete_resident_single_scalar_sort_skips_key_loans() {
                 &source,
                 &request,
                 ONE,
-                4,
+                ROWS,
                 &Default::default(),
                 &mut query_memory()
             )
@@ -347,7 +348,8 @@ fn only_a_complete_resident_single_scalar_sort_skips_key_loans() {
         .unwrap()
         .entries
         .remove(&Scalar::Number(0.into()));
-    compare(&source, &query, 5);
+    compare(&source, &query, ROWS + 1);
+    compare(&source, &from(ROWS - 2), 3);
 
     let logical = collection(&[], (0..4).map(|n| json!({"n":n})));
     let source = Source::new(&logical);

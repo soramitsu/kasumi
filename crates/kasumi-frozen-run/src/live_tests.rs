@@ -930,6 +930,46 @@ fn background_carries_preserve_scans_tombstones_and_reopen_with_a_pending_merge(
 }
 
 #[test]
+fn background_carries_keep_the_levels_below_them_cached() {
+    let dir = tempdir().unwrap();
+    let mut db = LiveDb::create_with_options(
+        dir.path(),
+        LIVE_CHECKPOINT_BYTES,
+        BlockCodec::Lz4,
+        LiveOptions {
+            cache_bytes: 1 << 20,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    db.load_sorted([Ok((b"base".to_vec(), b"warm".to_vec()))])
+        .unwrap();
+    db.enable_background_merges().unwrap();
+    assert_eq!(db.get_ref(b"base").unwrap(), Some(b"warm".as_slice()));
+    // Only an installed merge creates an ordinary tier above the carry gap.
+    let merged = |db: &LiveDb| {
+        let tiers = background::CARRY + 2..usize::from(BULK_TIER);
+        let entry = db.head.entries.iter().find(|e| tiers.contains(&usize::from(e.tier)));
+        entry.map(|e| e.sequence)
+    };
+    let (mut installs, mut last) = (0, None);
+    for i in 1..=40u8 {
+        let key = [i % 5];
+        db.commit(&[WalOp::Put(&key, &[i])]).unwrap();
+        db.flush(false).unwrap();
+        let now = merged(&db);
+        installs += usize::from(now != last);
+        last = now;
+        let reads = crate::read::BLOCK_READS.with(std::cell::Cell::get);
+        assert_eq!(db.get_ref(b"base").unwrap(), Some(b"warm".as_slice()));
+        assert_eq!(crate::read::BLOCK_READS.with(std::cell::Cell::get), reads);
+        assert_eq!(db.get_ref(&key).unwrap(), Some(&[i][..]));
+        assert!(db.cache_bytes() <= 1 << 20);
+    }
+    assert!(installs > 2, "{installs} merges installed");
+}
+
+#[test]
 fn background_carry_fences_publication_failures_and_recovers_the_complete_batch() {
     for failure in 0..3 {
         let dir = tempdir().unwrap();
