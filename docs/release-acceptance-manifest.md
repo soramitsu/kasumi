@@ -559,9 +559,21 @@ duplicated, or unfinished admission rejects acceptance. An extra file,
 symlink, attempt directory without a regular terminal receipt, or directory
 omitted from the manifest also rejects. A receipt has schema/id/status, evidence,
 an additional unqualified domain observation for a successful assembly,
-start/finish, and processes. Failed/interrupted attempts may retain nonzero
-outcomes, but their custody must be terminal and drained. They cannot be
-selected as successful gates. Every selected primary, independent build, and
+start/finish, and processes. Count every interrupted attempt as a failure.
+Keep its original status and all recorded results. Failed and interrupted
+attempts cannot supply a successful gate. They normally require terminal
+process receipts with drained custody, including for nonzero exits.
+
+A host restart can leave a dispatched functional runner and its active gate
+without a terminal observation. The [restart procedure](functional-release-gates.md#host-restart-during-a-functional-gate)
+only records a failure. The new outcome binds the host boot observation,
+the original running records, the completed gate evidence and the interrupted
+gate's log and resource sample. The verifier checks them again on replay.
+The process exits and cleanup remain unknown. The closure time records
+when the failure was entered. It cannot stand in for a process end time.
+Other unfinished admissions still block acceptance.
+
+Every selected primary, independent build, and
 domain result must appear in the attempt index. The verifier never deletes,
 rewrites, or upgrades a failed attempt. Evidence custody must also preserve
 attempts outside the bundle; a local verifier cannot discover withheld history.

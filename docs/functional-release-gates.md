@@ -74,3 +74,29 @@ run the live OpenBao/MinIO gates, real 3 GiB capacity workloads, recovery drills
 performance matrix, or the 24-hour HA soak. A functional pass does not complete
 production acceptance. Bind those separate results and their actual configurations
 to the same final source and executable hashes before publishing release artifacts.
+
+## Host restart during a functional gate
+
+An interrupted attempt counts as a failure. Keep the original admission,
+logs and process records, including any earlier failing gates. Never resume
+the attempt. Give a retry a fresh ID and output directory.
+
+If a reboot left both the functional runner and one active gate marked
+`running`, stop all journal writers on the original host. Use the latest
+independently retained head for that journal, including later admissions.
+Check the original output in place. The command reads the native boot time
+from `kern.boottime` on macOS or `/proc/stat` on Linux.
+
+~~~sh
+python3 -IBS scripts/attempt_index.py interrupt-after-reboot \
+  --root "$custody" --attempt-id "$attempt_id" --expected-head "$head_file" --check
+~~~
+
+Review the boot observation and the interrupted gate. If they match the
+incident, repeat the command without `--check`. Retain the new head separately
+alongside the old one. The command creates an outcome and an interrupted
+receipt and appends one terminal row under the journal lock. It leaves the
+process observations unchanged. Completion times, exit codes and cleanup for
+the two unfinished processes remain unknown. No product from the run can
+qualify. This procedure does not resolve a missing admission, a torn write,
+an unexplained lost process or an interruption on the current boot.

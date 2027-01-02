@@ -1811,7 +1811,16 @@ def verify_attempts(root, attempts, selected, *, head=None, original_root=None):
             selected_path = admission["output"] + "/" + ref["path"]
         selected_paths.add(selected_path)
         elapsed = (timestamp(record["finished_at"]) - timestamp(record["started_at"])).total_seconds()
-        if record["processes"]:
+        if "host_restart" in outcome:
+            # Journal replay checked the reboot and every original observation.
+            # Seal those bytes too. Nothing here qualifies a process as drained.
+            require(admission["kind"] == "functional" and record["status"] == "interrupted",
+                    "a reboot cannot qualify an attempt")
+            for ref in outcome["host_restart"]["files"]:
+                reference(root / admission["output"], ref)
+            for field in ("receipt", "log", "executable"):
+                reference(root, record["processes"][0][field])
+        elif record["processes"]:
             check_processes(root, record["processes"], elapsed, passed=record["status"] == "passed",
                             expected_exits=domain_expected_exits(admission["kind"]))
         else:
