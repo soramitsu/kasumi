@@ -25,11 +25,13 @@ fn retained_spool_retires_actual_descriptor_before_releasing_its_charge() {
     let (_directory, disk, spool) = fixture();
     let mut retained = spool.retain();
     assert_eq!(disk.snapshot().live_files, 1);
-    let (descriptor, identity) = {
-        let file = &retained.spool().unwrap().file;
-        let metadata = file.metadata().unwrap();
-        (file.as_raw_fd(), (metadata.dev(), metadata.ino()))
-    };
+    let file = &retained.spool().unwrap().file;
+    let descriptor = file.as_raw_fd();
+    // Scratch files are already unlinked. Keep this inode allocated until
+    // fstat so another test cannot reuse both its number and the descriptor.
+    let inode_witness = file.try_clone().unwrap();
+    let metadata = inode_witness.metadata().unwrap();
+    let identity = (metadata.dev(), metadata.ino());
     let outcome = retained.close();
     assert_eq!(
         outcome.native_disposition(),
@@ -43,6 +45,7 @@ fn retained_spool_retires_actual_descriptor_before_releasing_its_charge() {
     } else {
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
     }
+    drop(inode_witness);
     assert_eq!(disk.snapshot().live_files, 0);
     assert_eq!(
         retained.close().native_disposition(),
