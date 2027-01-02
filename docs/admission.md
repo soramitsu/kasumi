@@ -103,12 +103,14 @@ byte counts. This comparison uses the configured disk limits and the 2 GiB
 payload. It leaves custom budgets unchanged. A successful structural check
 alone cannot establish that requests will fit.
 
-The earlier 2 GiB total with million-file and million-subdirectory limits is
-particularly exposed. The name index alone consumes about 196 MiB of the
-previously measured 0.38 GB of idle headroom. That estimate leaves about
-40 MB above the 128 MiB maintenance floor, less than the roughly 70 MB held
-by a strict read and its audit. A node can start yet refuse strict reads.
-Review this budget before upgrading and test strict reads on the new binary.
+A fixed 2 GiB budget can prevent startup with the earlier disk limits. On
+Linux ARM64, a standalone node with one million file slots, one million
+subdirectory slots and 4,096 handles of each kind failed to reopen Control
+with both 2,147,483,648 and 2,250,000,000 bytes. The private diagnostic
+reported `ResourceExhausted: node maintenance headroom unavailable`.
+The historical idle measurement above predates the name index. Even if
+the node starts, strict reads and their audit records need working memory
+above the 128 MiB maintenance floor.
 
 To adopt the current sizing, stop the daemon and set `persistent_disk.max_persistent_files`
 to 100000, `persistent_disk.max_persistent_subdirectories` to 10000,
@@ -120,6 +122,9 @@ instead. That profile needs at least 8.7 GB of detected memory with the default
 high-water mark. Both budgets cover the generated disk layout with installation
 paths up to 4,096 bytes. Additional roots or different limits require a fresh
 estimate. Run `kasumid check-config` on the edited file before starting it.
+After restart, verify readiness and read a known document from a collection
+with strict read auditing. Both sizing options reopened the same Linux ARM64
+test installation and returned the document written before the restart.
 
 `cache_work_reserve_bytes` and `cache_work_reserve_slots` keep optional cache
 growth out of shared capacity needed for required work. Null resolves to

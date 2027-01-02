@@ -176,6 +176,7 @@ pub fn admission_warning(config: &RuntimeConfig) -> anyhow::Result<Option<String
     Ok(Some(format!(
         "admission.max_inflight_bytes is {configured} bytes. The current standalone profile \
          budgets {quoted} bytes for these disk limits with 2 GiB of working space. \
+         The node may fail to start if it cannot reserve maintenance memory. \
          Strict reads may be refused after startup. Review the disk limits, memory budget \
          and high-water mark before upgrading. See docs/admission.md."
     )))
@@ -385,6 +386,8 @@ mod tests {
             let warning = admission_warning(&config).unwrap().unwrap();
             assert!(warning.contains(&total.to_string()));
             assert!(warning.contains(&quote.to_string()));
+            assert!(warning.contains("may fail to start"));
+            assert!(warning.contains("Strict reads may be refused"));
             assert_eq!(config.admission.max_inflight_bytes, Some(total));
             assert_eq!(check(&config), Ok(()));
         }

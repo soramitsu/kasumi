@@ -157,11 +157,13 @@ Administer the tenant through the operator profile, for example `kasumictl --pro
 
 Run the new `kasumid check-config` on the installed configuration. The disk
 name index uses additional memory, especially with the earlier limits of
-one million files and one million subdirectories. Follow the
+one million files and one million subdirectories. With those limits a
+fixed 2 GiB budget can prevent startup even when the configuration passes
+structural checks. If the command warns, follow the
 [upgrade sizing guidance](admission.md#upgrade-checks-for-existing-installations)
-if the command warns about the fixed admission budget. Verify that actual
-usage fits any lower disk limits and that the machine supports the revised
-memory budget before restarting.
+before restarting. Verify that actual usage fits any lower disk limits and
+that the machine supports the revised memory budget. After restart, check
+readiness and confirm a strict read against known data.
 
 ### Client certificate admission
 
