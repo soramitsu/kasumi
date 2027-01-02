@@ -687,7 +687,7 @@ mod tests {
         }
     }
 
-    async fn status_with_missing_config(bytes: &[u8]) -> (anyhow::Error, String) {
+    async fn with_missing_config(command: &str, bytes: &[u8]) -> (anyhow::Error, String) {
         let directory = tempfile::tempdir().unwrap();
         let operation = directory.path().join("lookup.json");
         let configuration = directory.path().join("missing-client.json");
@@ -695,7 +695,7 @@ mod tests {
         let error = run(&[
             "--config".into(),
             configuration.to_str().unwrap().into(),
-            "schema-status".into(),
+            command.into(),
             operation.to_str().unwrap().into(),
         ])
         .await
@@ -704,11 +704,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn documented_authority_requests_validate_before_loading_configuration() {
+        let guide = include_str!("../../../../docs/authority-maintenance.md");
+        let examples = guide.split("```json\n").skip(1);
+        let kinds = ["member_catalog", "configuration", "start", "status"];
+        assert_eq!(examples.clone().count(), kinds.len());
+        for (block, kind) in examples.zip(kinds) {
+            let (request, _) = block.split_once("\n```").unwrap();
+            let value: serde_json::Value = serde_json::from_str(request).unwrap();
+            assert_eq!(value["kind"], kind);
+            let (error, configuration) =
+                with_missing_config("authority-maintenance", request.as_bytes()).await;
+            assert_eq!(error.to_string(), format!("opening {configuration}"));
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn schema_status_accepts_current_fenced_lookup_before_loading_configuration() {
         // Exercise the actual command path with the current SDK/server request.
         // A nonexistent configuration prevents any connection or credential read.
         let bytes = serde_json::to_vec_pretty(&lookup()).unwrap();
-        let (error, configuration) = status_with_missing_config(&bytes).await;
+        let (error, configuration) = with_missing_config("schema-status", &bytes).await;
         assert_eq!(error.to_string(), format!("opening {configuration}"));
         assert_eq!(
             error.downcast_ref::<std::io::Error>().unwrap().kind(),
@@ -727,8 +747,8 @@ mod tests {
             json!({"reference": current["reference"], "read_set": [], "extra": true}),
             json!({"reference": current["reference"], "read_set": [{"kind": "before"}]}),
         ] {
-            let (error, _) =
-                status_with_missing_config(&serde_json::to_vec(&invalid).unwrap()).await;
+            let bytes = serde_json::to_vec(&invalid).unwrap();
+            let (error, _) = with_missing_config("schema-status", &bytes).await;
             assert!(
                 error.downcast_ref::<serde_json::Error>().is_some(),
                 "invalid lookup reached configuration loading: {error:#}"

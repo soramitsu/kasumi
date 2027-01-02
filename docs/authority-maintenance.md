@@ -8,14 +8,15 @@ operation identity and uses one overall client deadline.
 
 ## Read one member's wrapping-key catalogs
 
-Send a `member_catalog` request to inspect the two catalogs physically opened
-by a particular Authority voter. Set the Authority ID, partition and node ID
-to the enrolled values. Generate a fresh nonce for each page.
+Send a `member_catalog` request with scope `wrapping` to inspect an Authority
+voter's wrapping keys. Set the Authority ID, partition and node ID to the
+enrolled values. Generate a fresh nonce for each page.
 
 ```json
 {
   "kind": "member_catalog",
   "query": {
+    "scope": "wrapping",
     "authority_id": "56e28bf6-2791-48a6-9787-e308ffd2813b",
     "partition": 0,
     "node_id": 2,
@@ -41,16 +42,21 @@ storage owner in scope.
 
 ## Read or change membership
 
-Read the current configuration first:
+Read the current configuration first.
 
 ```json
 {"kind":"configuration"}
 ```
 
 The reply contains current policy and operational revisions, three voter IDs,
-live members, byte capacity and any unfinished operation identity. Copy both
-revisions into a new command with a fresh operation UUID and an initial admission
-deadline in Unix milliseconds:
+live members, byte capacity and any unfinished operation identity.
+
+Replace the sample values below before submitting the command. Copy both
+revisions from the reply, generate a fresh operation UUID and set a future
+admission deadline in Unix milliseconds. Use the learner's node ID in both
+places. Copy its installed `signer_verifier.identity` into `member.verifier`.
+Supply its HTTPS endpoint, failure domain and full set of leaf pins. Each
+pin is the lowercase SHA-256 digest of a DER-encoded peer certificate.
 
 ```json
 {
@@ -64,21 +70,27 @@ deadline in Unix milliseconds:
       "kind":"enroll_learner",
       "node_id":4,
       "member":{
+        "verifier":{
+          "installation_id":"e8b35f76-874b-4458-b553-1ad709481c89",
+          "node_id":4
+        },
         "endpoint":"https://authority-4.example:9446",
         "failure_domain":"zone-d",
-        "certificate_pins":["REPLACE_WITH_LOWERCASE_SHA256"]
+        "certificate_pins":["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]
       }
     }
   }
 }
 ```
 
-Before enrollment, install the candidate's endpoint, failure domain and leaf pins
-in every current member's replication peer pool. Start the new learner using the
-same immutable `installation` and original `bootstrap`; its own member ID and
-durable directory must be new. The learner receives state through the original
-voters. It must never bootstrap an independent authority group. The coordinator
-checks each current member and the learner over their pinned mTLS peer endpoints
+Before enrollment, install the learner's endpoint, failure domain and leaf
+pins in each member's replication peer pool. Set the matching entry in
+`installed_verifiers` on every member, including the learner, to the same
+verifier identity. Start the learner with the same immutable `installation`
+and original `bootstrap`. Its member ID and durable directory must be new.
+The learner receives state through the original voters. It must never
+bootstrap an independent Authority group. The coordinator checks each
+current member and the learner over their pinned mTLS peer endpoints
 before recording admission. Each acknowledgement durably reserves the required
 resource floor locally, so a restart cannot silently lower a promise already seen
 by the coordinator. A request cannot substitute a URL or readiness proof.
@@ -99,7 +111,7 @@ issuer interval has elapsed. A process restart or leadership change restarts thi
 private monotonic drain. The revoked ID remains forbidden after restart and
 snapshot transfer, even if its files or endpoint are presented again.
 
-Resolve any lost response using the original identity:
+For a lost response, request status using the original operation UUID.
 
 ```json
 {"kind":"status","operation_id":"60bdbcae-6b30-4c95-9274-f7707b2175de"}
